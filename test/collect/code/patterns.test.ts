@@ -424,10 +424,19 @@ describe("queue consumer", () => {
     ["map(ns.fn)", "await Promise.all(batch.messages.map(mail.send));"],
     ["forEach(undeclared)", "batch.messages.forEach(handler);"],
     ["a spread of imported functions", "for (const m of batch.messages) Reflect.apply(...handlers);"],
+    ["one side of a conditional", "batch.messages.forEach(env.FAST ? deliver : ack);"],
+    ["one side of a fallback", "await Promise.all(batch.messages.map(deliver ?? ack));"],
   ])("reports a consumer that hands messages to code it does not examine: %s", (_, body) => {
-    const r = scan(`import { deliver, handlers } from "./deliver";\nimport * as mail from "./mail";\nexport default { async queue(batch, env) { ${body} } };`);
+    const r = scan(`import { deliver, handlers } from "./deliver";\nimport * as mail from "./mail";\nfunction ack(m) { m.ack(); }\nexport default { async queue(batch, env) { ${body} } };`);
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: false });
     expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
+  });
+
+  it("follows same-file callbacks on either side of a conditional or a fallback", () => {
+    for (const pick of ["env.FAST ? send : ack", "send ?? ack"]) {
+      const r = scan(`async function send(m) { await fetch("https://hooks.example.invalid", { body: String(m.body) }); }\nfunction ack(m) { m.ack(); }\nexport default { async queue(batch, env) { await Promise.all(batch.messages.map(${pick})); } };`);
+      expect(ofKind(r.facts, "queue.consumer")[0], pick).toMatchObject({ side_effects: ["external_fetch"], complete: true });
+    }
   });
 
   it("does not report a binding or a secret handed to a call as data, but reports a statement from elsewhere run in a batch", () => {

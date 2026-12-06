@@ -234,9 +234,16 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(await mitigations()).toEqual([expected]);
   });
 
+  // Nothing read says which constraints the table has: no claim is dropped on a guess.
   it("keeps a checked INSERT OR IGNORE's mitigations when no migration of its database was read", async () => {
     await rm(join(repo, "migrations"), { recursive: true });
     await ignoringClaim("INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT DO NOTHING");
+    expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
+  });
+
+  it("keeps a checked INSERT OR IGNORE's mitigations when the migrations read do not create its table", async () => {
+    // booking-d1's migrations create `slots` only; `bookings` is made somewhere FlarePlan does not read.
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
   });
 

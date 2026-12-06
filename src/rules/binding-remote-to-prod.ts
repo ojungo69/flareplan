@@ -15,6 +15,7 @@ export const bindingRemoteToProd: Rule = {
   limitations: [
     "Production is only what environments.<name>.production says in flareplan.yaml; names such as production or prod never decide a result.",
     "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config.",
+    "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind are written literally.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -38,6 +39,10 @@ export const bindingRemoteToProd: Rule = {
         const inProd = prodEnvs.has(env.name);
         // The config alone proves sharing, so it fails even when the environment is missing from the mapping.
         const sharesProd = !inProd && key !== null && prodResources.has(key);
+        // "No production resource is the same one" needs this binding's resource and every production one of its kind
+        // read literally: not behind a spread or a non-literal part, and each with an id or name.
+        const top = configKeyOf(b).split(".")[0];
+        const prodUnread = prodInConfig.some((e) => e.unresolved.some((u) => u.key === "*" || u.key === top) || e.bindings.some((x) => x.type === b.type && resourceKey(x) === null));
         if (inProd || sharesProd) {
           out.push(
             result(bindingRemoteToProd, {
@@ -51,14 +56,14 @@ export const bindingRemoteToProd: Rule = {
               actions: [],
             }),
           );
-        } else if (key === null && (b.type === "kv" || b.type === "d1" || b.type === "r2")) {
-          // The resource is not written literally (a spread or a non-literal id): it may be production's.
+        } else if ((b.type === "kv" || b.type === "d1" || b.type === "r2") && (key === null || prodUnread)) {
+          // A resource on either side is not written literally (a spread or a non-literal id): it may be production's.
           out.push(
             result(bindingRemoteToProd, {
               ...base,
               status: "unknown",
               severity: "critical",
-              message: `${subject} is remote, and the config does not name its resource literally, so whether a local run writes to a production resource is not known.`.slice(0, 500),
+              message: `${subject} is remote, and the config does not name it or a production resource of its kind literally, so whether a local run writes to a production resource is not known.`.slice(0, 500),
               actions: [
                 makeAction(`binding.remote-to-prod:${subject}`, {
                   kind: "ask_user",
@@ -66,7 +71,7 @@ export const bindingRemoteToProd: Rule = {
                   template: "remote_binding_resource_unknown",
                   params: { env: env.name },
                   argv: ["check"],
-                  doneWhen: `the config names the resource of this remote binding in environments.${env.name} literally`,
+                  doneWhen: `the config names the resources of this remote binding and of every production environment literally`,
                 }),
               ],
             }),

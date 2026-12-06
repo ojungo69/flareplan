@@ -256,8 +256,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       const target = targetOf(n);
       if (target === null) unseen.push(at ?? n.start);
       else if (target !== "seen") follow(target, at ?? n.start);
-      // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too.
-      for (const arg of n.type === "TaggedTemplateExpression" ? [] : n.arguments) {
+      // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; so may either side
+      // of `c ? a : b` or `a ?? b`.
+      for (const arg of n.type === "TaggedTemplateExpression" ? [] : n.arguments.flatMap(sides)) {
         const cb = callbackOf(arg);
         if (cb) follow(cb, at ?? n.start);
         // Any other function from code not examined runs unseen: `map(deliver)`, `then(mail.send)`,
@@ -268,6 +269,14 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
   };
   visit(root, null, known);
   return { scope: out, unseen };
+}
+
+/** The values an argument may pass: both branches of a conditional, both sides of `&&`, `||` and `??`. */
+function sides(arg: N): N[] {
+  const a = unwrap(arg);
+  if (a.type === "ConditionalExpression") return [...sides(a.consequent), ...sides(a.alternate)];
+  if (a.type === "LogicalExpression") return [...sides(a.left), ...sides(a.right)];
+  return [arg];
 }
 
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */

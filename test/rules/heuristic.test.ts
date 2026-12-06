@@ -201,6 +201,14 @@ describe("do.class-declaration (draft)", () => {
     expect(only(doClassDeclaration, heuristicModel("do-migrations-only"))[0]).toMatchObject({ status: "not_applicable", severity: "info" });
   });
 
+  // exports behind a spread or a non-literal part may declare the class too, which would make it a fail.
+  it.each(["exports", "*"])("is unknown, not info, for migrations only when %s could not be read", (key) => {
+    const m = heuristicModel("do-migrations-only");
+    const env = { ...m.config!.environments[0]!, unresolved: [{ key, reason: "dynamic" }] };
+    const [r] = only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } });
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user" }] });
+  });
+
   it("is unknown, with an action, when nothing declares the class or the class is not in the code", () => {
     const [none] = only(doClassDeclaration, heuristicModel("do-undeclared"));
     expect(none).toMatchObject({ status: "unknown" });
