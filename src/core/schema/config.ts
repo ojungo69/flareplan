@@ -12,6 +12,8 @@ export const Binding = z.discriminatedUnion("type", [
     database_id: z.string().nullable(),
     database_name: z.string().nullable(),
     migrations_dir: z.string().nullable(),
+    /** Set only when the config writes one: a glob Wrangler reads migration files from instead of `migrations_dir/*.sql`. */
+    migrations_pattern: z.string().optional(),
     remote: Remote,
   }),
   z.object({ type: z.literal("r2"), name: z.string(), bucket_name: z.string().nullable(), remote: Remote }),

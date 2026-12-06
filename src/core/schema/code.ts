@@ -78,6 +78,12 @@ export const CodeFact = z.discriminatedUnion("kind", [
     select_loc: Loc,
     write_loc: Loc,
     mitigations: z.array(D1Mitigation),
+    /**
+     * Columns, lower case, that the check pins with `=` and the write, an INSERT, sets to that same value: one variable
+     * never set again (or a member of it) or one number. Only on these does a UNIQUE constraint fail the second INSERT.
+     * Left out when there is none, so a record without it, older ones included, shows none.
+     */
+    same_value_columns: z.array(z.string()).optional(),
   }),
   z.object({ kind: z.literal("do.class"), key: CodeKey, class_name: z.string(), uses_block_concurrency: z.boolean(), loc: Loc }),
   z.object({

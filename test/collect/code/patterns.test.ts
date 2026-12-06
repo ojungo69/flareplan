@@ -711,6 +711,7 @@ describe("D1", () => {
         select_loc: { file: "src/index.ts", line: 3, column: 26 },
         write_loc: { file: "src/index.ts", line: 5, column: 12 },
         mitigations: [],
+        same_value_columns: ["id"],
       },
     ]);
   });
@@ -968,6 +969,80 @@ describe("D1", () => {
       { item: "src/index.ts:3", reason: "orm_or_dynamic_sql" },
       { item: "src/index.ts:2", reason: "orm_or_dynamic_sql" },
     ]);
+  });
+
+  // `deleted_at IS NULL` stays true for every racer, and a WHERE inside a string is text: neither picks one winner.
+  it("an UPDATE is not conditional on IS NULL of a column it does not set, nor on a WHERE inside a string", () => {
+    const { facts } = d1(`
+      if (await env.DB.prepare("SELECT owner FROM slots WHERE id = ?").bind(slot).first()) return false;
+      const r = await env.DB.prepare("UPDATE slots SET owner = ? WHERE id = ? AND deleted_at IS NULL").bind(user, slot).run();
+      await env.DB.prepare("UPDATE slots SET status = 'taken', note = 'set where status changed' WHERE id = ?").bind(slot).run();
+      await env.DB.prepare("UPDATE slots SET note = 'only where owner is null', owner = ? WHERE id = ?").bind(user, slot).run();
+      return r.meta.changes === 1;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.conditional])).toEqual([
+      ["select", false],
+      ["update", false],
+      ["update", false],
+      ["update", false],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[], [], []]);
+  });
+
+  // Logging `changes` decides nothing; a same-named variable of another callback is another variable.
+  it("counts a changes read only where it decides something, and only on the variable the run's result is kept in", () => {
+    const claim = (rest: string) =>
+      ofKind(d1(`if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;\n${rest}`).facts, "d1.check-then-act").map((f) => f.mitigations);
+    const insert = 'env.DB.prepare("INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user)';
+    const won = ["checks_changes", "on_conflict"];
+    expect(claim(`const r = await ${insert}.run(); console.log(r.meta.changes); return true;`)).toEqual([[]]);
+    expect(claim(`const { meta } = await ${insert}.run(); console.log(meta.changes); return true;`)).toEqual([[]]);
+    expect(claim(`const { meta: { changes } } = await ${insert}.run(); console.log(changes); return true;`)).toEqual([[]]);
+    expect(claim(`console.log((await ${insert}.run()).meta.changes); return true;`)).toEqual([[]]);
+    expect(claim(`const r = await ${insert}.run(); await Promise.all([1].map(async () => { const r = await env.DB.prepare("UPDATE stats SET n = 1").run(); return r.meta.changes > 0; })); return true;`)).toEqual([[]]);
+    expect(claim(`const r = await ${insert}.run(); if (r.meta.changes === 0) return false; return true;`)).toEqual([won]);
+    expect(claim(`const { meta: { changes } } = await ${insert}.run(); return changes === 1;`)).toEqual([won]);
+    expect(claim(`const { meta } = await ${insert}.run(); return !meta.changes ? false : true;`)).toEqual([won]);
+    expect(claim(`return (await ${insert}.run()).meta.changes > 0;`)).toEqual([won]);
+  });
+
+  it("RETURNING is no mitigation when the row it returns is not used", () => {
+    const { facts } = d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;
+      await env.DB.prepare("INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?) RETURNING id").bind(slot, user).run();
+      return true;`);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  it("keeps two same-named statements of one function apart when different blocks declare them", () => {
+    const { facts } = d1(`
+      { const s = env.DB.prepare("UPDATE seats SET n = n - 1 WHERE id = 1"); await s.run(); }
+      { const s = env.DB.prepare("SELECT n FROM seats WHERE id = 1"); return await s.first(); }`);
+    expect(ofKind(facts, "d1.check-then-act")).toEqual([]);
+  });
+
+  // A UNIQUE constraint stops the second INSERT only on the key the check tested: the INSERT must bind that very value.
+  it.each([
+    ["the same parameter", "id = ?", "bind(slot)", "(id, booked_by) VALUES (?, ?)", "bind(slot, user)", ["id"]],
+    ["numbered parameters in another order", "booked_by = ?2 AND id = ?1", "bind(slot, user)", "(booked_by, id) VALUES (?1, ?2)", "bind(user, slot)", ["booked_by", "id"]],
+    ["a member of a const", "id = ?", "bind(body.slot)", "(id, booked_by) VALUES (?, ?)", "bind(body.slot, user)", ["id"]],
+    ["the same number", "id = 7", "bind()", "(id, booked_by) VALUES (7, ?)", "bind(user)", ["id"]],
+    ["another variable", "id = ?", "bind(slot)", "(id, booked_by) VALUES (?, ?)", "bind(user, slot)", []],
+    ["a call, even the same one", "id = ?", "bind(crypto.randomUUID())", "(id, booked_by) VALUES (?, ?)", "bind(crypto.randomUUID(), user)", []],
+    ["a variable set again between them", "id = ?", "bind(key)", "(id, booked_by) VALUES (?, ?)", "bind(key, user)", []],
+    ["a column, not a value", "id = booked_by", "bind()", "(id, booked_by) VALUES (?, ?)", "bind(slot, slot)", []],
+    ["too few arguments", "id = ? AND booked_by = ?", "bind(slot)", "(id, booked_by) VALUES (?, ?)", "bind(slot, user)", []],
+    ["a spread", "id = ?", "bind(...[slot])", "(id, booked_by) VALUES (?, ?)", "bind(slot, user)", []],
+    ["two rows", "id = ?", "bind(slot)", "(id, booked_by) VALUES (?, ?), (?, ?)", "bind(slot, user, slot, user)", []],
+    ["no column list", "id = ?", "bind(slot)", "VALUES (?, ?)", "bind(slot, user)", []],
+  ])("same_value_columns with %s", (_, where, checkBind, values, writeBind, expected) => {
+    const { facts } = d1(`
+      const body = JSON.parse(user);
+      let key = slot;
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE ${where}").${checkBind}.first()) return false;
+      key = crypto.randomUUID();
+      await env.DB.prepare("INSERT INTO slots ${values}").${writeBind}.run();
+      return true;`);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.same_value_columns ?? [])).toEqual([expected]);
   });
 });
 
