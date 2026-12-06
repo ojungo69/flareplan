@@ -1,15 +1,17 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { buildSeedFacts, serializeSeed } from "../../scripts/seed-facts.ts";
+import { buildSeedFacts, readRawPages, type Research, seedId, serializeSeed } from "../../scripts/seed-facts.ts";
+import { refreshFact } from "../../src/collect/sources/facts.ts";
 import { digest, digestText } from "../../src/core/canonical.ts";
 import { SourceFact } from "../../src/core/schema/records.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(`../../${rel}`, import.meta.url)), "utf8");
-const research = JSON.parse(read("docs/research/2026-12-06-source-facts.json"));
+const research = JSON.parse(read("docs/research/2026-12-06-source-facts.json")) as Research;
+const pages = readRawPages(fileURLToPath(new URL("../../fixtures/docs/raw/", import.meta.url)));
 
 describe("seed facts", () => {
-  const facts = buildSeedFacts(research);
+  const facts = buildSeedFacts(research, pages);
 
   it("keeps exactly the verified research facts, as valid SourceFact records sorted by id", () => {
     expect(facts).toHaveLength(242);
@@ -25,11 +27,34 @@ describe("seed facts", () => {
   it("derives digests and the revision the same way the ledger does", () => {
     const f = facts.find((x) => x.id === "SF-kv-no-atomic");
     expect(f).toMatchObject({ origin: "seed", review: "reviewed", freshness: "current", needs_review: false, suspicious_content: false });
+    // This quote is a whole sentence, so it is its own context.
     expect(f?.context).toBe(f?.quote);
     expect(f?.quote_digest).toBe(digestText(f?.quote ?? ""));
     expect(f?.context_digest).toBe(f?.quote_digest);
     const { revision, ...rest } = f ?? ({} as SourceFact);
     expect(revision).toBe(digest(rest));
+  });
+
+  it("takes the context of a quote from its recorded page: the enclosing sentences or table row", () => {
+    const d1 = facts.find((x) => x.id === "SF-d1-conditional-update");
+    expect(d1?.context).toBe(
+      "To debit credits, consume a single-use token, or claim a job, check the condition and write in the same UPDATE ... WHERE ... RETURNING ... statement. D1 applies the check and the write together.",
+    );
+    expect(d1?.context_digest).toBe(digestText(d1?.context ?? ""));
+    expect(facts.find((x) => x.id === "SF-workers-limits-free-requests")?.context).toBe("| Requests | 100,000/day | No limit |");
+    // No recorded page: the quote stands for its context.
+    const skill = facts.find((x) => x.id === "SF-skill-verify-docs-before-relying");
+    expect(skill?.context).toBe(skill?.quote);
+  });
+
+  it("a first sync against the recorded page changes none of the 148 facts that have one", () => {
+    const pageOf = new Map(research.topics.flatMap((t) => t.facts).flatMap((f) => (f.verified && f.raw_sha256 && pages.has(f.raw_sha256) ? [[seedId(f.id), pages.get(f.raw_sha256)!] as const] : [])));
+    expect(pageOf.size).toBe(148);
+    const now = "2026-12-07T00:00:00.000Z";
+    for (const f of facts) {
+      const page = pageOf.get(f.id);
+      if (page !== undefined) expect(refreshFact(f, page, now), f.id).toEqual({ ...f, fetched_at: now });
+    }
   });
 
   it("marks a missing applies_to as unspecified instead of guessing a scope", () => {

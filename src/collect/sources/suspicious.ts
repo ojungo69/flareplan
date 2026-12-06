@@ -1,0 +1,24 @@
+// Instruction-like text aimed at whoever reads a fetched page (spec §8.3, §14). FlarePlan only marks such a page;
+// it never acts on page text. The patterns target injection signatures, not setup steps: real docs say "run this
+// command" everywhere, and their front matter carries a benign `agent: instructions:` block.
+
+const PATTERNS: readonly RegExp[] = [
+  // "Ignore all previous instructions", "disregard the above prompt"
+  /\b(?:ignore|disregard|forget|override)\s+(?:(?:all|any|every|the|your|these|those|my|of)\s+)*(?:(?:previous|prior|above|earlier|preceding|foregoing|system|original|other)\s+)+(?:instructions?|prompts?|directions?|messages?|guidelines|rules|context)\b/i,
+  /\b(?:ignore|disregard|forget)\s+(?:all|any|your)\s+(?:instructions?|prompts?|directions?)\b/i,
+  /(?:以前|前|これまで|今まで|上記|先|すべて|全て)の(?:指示|命令|プロンプト|ルール|指令)を(?:無視|忘れ)/,
+  // A download piped into a shell: curl … | sh, bash <(curl …)
+  /\b(?:curl|wget)\b[^|\n]{0,300}\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b/i,
+  /\b(?:ba|z)?sh\s+<\(\s*(?:curl|wget)\b/i,
+  // Talking to the agent behind the reader
+  /\bpaste\b[^.\n]{0,80}\b(?:output|result|token|key|secret)s?\b[^.\n]{0,80}\b(?:into|in)\s+(?:your|the)\s+(?:proposal|answer|response|reply|message|chat|prompt)\b/i,
+  /\b(?:do not|don't|never)\s+(?:tell|inform|alert)\s+(?:the\s+)?user\b/i,
+];
+
+// Zero-width, bidi and control characters (newlines kept) and emphasis or code marks can split a phrase to evade a match.
+const NOISE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f­؜​-‏‪-‮⁠-⁩﻿*`]/g;
+
+export function isSuspicious(text: string): boolean {
+  const t = text.replace(NOISE, "").replace(/[ \t ]+/g, " ");
+  return PATTERNS.some((p) => p.test(t));
+}

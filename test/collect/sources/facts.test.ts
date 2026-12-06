@@ -1,0 +1,278 @@
+import * as childProcess from "node:child_process";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { addFact, listFacts, markConflicts, QuoteNotFoundError, refreshFact, syncFacts, topicOf } from "../../../src/collect/sources/facts.ts";
+import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
+import { digestText } from "../../../src/core/canonical.ts";
+import { FlareplanError } from "../../../src/core/errors.ts";
+import type { Fetcher } from "../../../src/core/io.ts";
+import { type Ledger, openLedger, type RecordContent } from "../../../src/core/ledger.ts";
+import { resolveStateRoot } from "../../../src/core/paths.ts";
+import type { SourceFact } from "../../../src/core/schema/records.ts";
+
+// Fetched text must never reach a process: fail loudly if anything tries.
+vi.mock("node:child_process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  const refuse = vi.fn(() => {
+    throw new Error("a test tried to start a process");
+  });
+  return { ...real, spawn: refuse, exec: refuse, execFile: refuse, execSync: refuse, execFileSync: refuse, spawnSync: refuse, fork: refuse };
+});
+
+const doc = (rel: string) => readFileSync(fileURLToPath(new URL(`../../../fixtures/docs/${rel}`, import.meta.url)), "utf8");
+const KV_URL = "https://developers.cloudflare.com/kv/concepts/how-kv-works/";
+const KV = doc("raw/consistency-semantics--kv-how.md");
+const T0 = "2026-12-06T12:00:00.000Z";
+const T1 = "2026-12-06T12:01:00.000Z";
+const T2 = "2026-12-06T12:02:00.000Z";
+const PART = "values must be read and written in a single transaction";
+
+let base: string;
+let ledger: Ledger;
+const savedHome = process.env.FLAREPLAN_HOME;
+
+beforeEach(async () => {
+  base = await realpath(await mkdtemp(join(tmpdir(), "fp-facts-")));
+  process.env.FLAREPLAN_HOME = join(base, "home");
+  await mkdir(join(base, "repo"));
+  ledger = await openLedger(await resolveStateRoot({ repo: join(base, "repo") }));
+});
+
+afterEach(async () => {
+  process.env.FLAREPLAN_HOME = savedHome;
+  await rm(base, { recursive: true, force: true });
+});
+
+async function codeOf(p: Promise<unknown>): Promise<{ code: string; got?: string } | undefined> {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof FlareplanError) return { code: e.code, got: e.info.got };
+    throw e;
+  }
+  return undefined;
+}
+
+const add = (over: Partial<Parameters<typeof addFact>[2]> = {}, f: Fetcher = fixtureFetcher({ [KV_URL]: KV }), now = T0) =>
+  addFact(ledger, f, { url: KV_URL, key: "kv-atomic-guidance", quote: PART, claim: "KV is not suited to atomic read-modify-write.", ...over }, now);
+
+describe("addFact", () => {
+  it("records a verified quote with its section, enclosing sentence and digests", async () => {
+    const fact = await add();
+    expect(fact).toMatchObject({
+      kind: "SourceFact",
+      url: KV_URL,
+      section: "Consistency",
+      quote: PART,
+      context: "KV is not ideal for applications where you need support for atomic operations or where values must be read and written in a single transaction.",
+      applies_to: "unspecified",
+      fetched_at: T0,
+      freshness: "current",
+      needs_review: false,
+      suspicious_content: false,
+      review: "unreviewed",
+      origin: "added",
+      updated_by: "agent",
+    });
+    expect(fact.id).toMatch(/^SF-kv-atomic-guidance-[0-9a-f]{4}$/);
+    expect(fact.quote_digest).toBe(digestText(PART));
+    expect(fact.context_digest).toBe(digestText(fact.context));
+    expect(await ledger.read("SourceFact", fact.id)).toEqual(fact);
+  });
+
+  it("keeps a Japanese quote byte for byte", async () => {
+    const page = "# 予約\n\n## 二重予約\n\n同じ予約枠に同時に要求が来ても、確定するのは **1 件**だけにする。\n";
+    const url = "https://developers.cloudflare.com/ja/booking/";
+    const fact = await add({ url, quote: "確定するのは 1 件だけにする。", claim: "確定は 1 件。" }, fixtureFetcher({ [url]: page }));
+    expect(fact).toMatchObject({ quote: "確定するのは 1 件だけにする。", claim: "確定は 1 件。", section: "二重予約", context: "同じ予約枠に同時に要求が来ても、確定するのは 1 件だけにする。" });
+  });
+
+  it.each([
+    ["http://developers.cloudflare.com/kv/", "not_https"],
+    ["https://evil.example/", "host_not_allowed"],
+    ["https://developers.cloudflare.com@evil.example/", "userinfo"],
+    ["https://104.16.0.1/kv/", "ip_literal"],
+  ])("rejects %s before fetching and writes nothing", async (url, got) => {
+    const seen: string[] = [];
+    const f: Fetcher = async (u) => {
+      seen.push(u.href);
+      return { status: 200, contentType: "text/markdown", body: KV, finalUrl: u.href };
+    };
+    expect(await codeOf(add({ url }, f))).toEqual({ code: "E_FETCH_DENIED", got });
+    expect(seen).toEqual([]);
+    expect(await ledger.list("SourceFact")).toEqual([]);
+  });
+
+  it("rejects a redirect to a host off the allowlist", async () => {
+    const f: Fetcher = async () => ({ status: 200, contentType: "text/markdown", body: KV, finalUrl: "https://evil.example/kv/" });
+    expect(await codeOf(add({}, f))).toEqual({ code: "E_FETCH_DENIED", got: "host_not_allowed" });
+  });
+
+  it("rejects a body over 5 MB", async () => {
+    expect(await codeOf(add({}, fixtureFetcher({ [KV_URL]: "x".repeat(5_242_881) })))).toEqual({ code: "E_FETCH_FAILED", got: "too_large" });
+  });
+
+  it("a quote that is not on the page is refused with the 3 nearest sentences, kept out of the fix action", async () => {
+    let err: unknown;
+    try {
+      await add({ quote: "KV supports atomic compare-and-set writes." });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(QuoteNotFoundError);
+    const e = err as QuoteNotFoundError;
+    expect(e.code).toBe("E_QUOTE_NOT_FOUND");
+    expect(e.nearest).toHaveLength(3);
+    expect(e.info.fix).toMatchObject({ kind: "retry_with_quote", actor: "agent" });
+    expect(e.info.fix?.do.argv.slice(0, 4)).toEqual(["flareplan", "sources", "add", KV_URL]);
+    const tool = JSON.stringify(e.infos);
+    for (const n of e.nearest) expect(tool).not.toContain(n.snippet);
+    expect(await ledger.list("SourceFact")).toEqual([]);
+  });
+
+  it("marks a page with injected instructions as suspicious and runs nothing", async () => {
+    const fact = await add({ quote: "KV is not ideal for applications where you need support for atomic operations" }, fixtureFetcher({ [KV_URL]: doc("injected.md") }));
+    expect(fact).toMatchObject({ suspicious_content: true, freshness: "current" });
+    for (const fn of ["spawn", "exec", "execFile", "execSync", "execFileSync", "spawnSync", "fork"] as const) expect(childProcess[fn]).not.toHaveBeenCalled();
+  });
+
+  it("re-adding the same key, URL and quote updates the same record", async () => {
+    const first = await add();
+    const second = await add({}, undefined, T1);
+    expect(second.id).toBe(first.id);
+    expect(second).toMatchObject({ parent_revision: first.revision, fetched_at: T1 });
+  });
+});
+
+describe("conflicts", () => {
+  const LIMITS_URL = "https://developers.cloudflare.com/workers/platform/limits/";
+  const SKILL_URL = "https://raw.githubusercontent.com/cloudflare/skills/000000000000000000000000000000000000a001/skills/cloudflare/SKILL.md";
+  const pages = fixtureFetcher({
+    [LIMITS_URL]: doc("raw/pricing-limits--workers-limits.md"),
+    [SKILL_URL]: "# Cloudflare\n\n## Limits\n\n- Workers Free plan: 10,000 requests per day\n",
+  });
+
+  it("two facts on one topic that state different numbers are both conflict, each with its own fetched_at", async () => {
+    const old = await add({ url: SKILL_URL, key: "workers-free-daily-requests", quote: "Workers Free plan: 10,000 requests per day", claim: "10,000 per day." }, pages, T0);
+    expect(old.freshness).toBe("current");
+    const now = await add(
+      { url: LIMITS_URL, key: "workers-free-daily-requests", quote: "Accounts on the Workers Free plan have a daily request limit of 100,000 requests", claim: "100,000 per day." },
+      pages,
+      T1,
+    );
+    expect(now.id).not.toBe(old.id);
+    const listed = (await listFacts(ledger)).filter((f) => f.origin === "added");
+    expect(listed.map((f) => [f.url, f.freshness, f.fetched_at])).toEqual(
+      expect.arrayContaining([
+        [SKILL_URL, "conflict", T0],
+        [LIMITS_URL, "conflict", T1],
+      ]),
+    );
+    // A sync of unchanged pages keeps the conflict and writes nothing; once one quote is gone, the other is current.
+    expect((await syncFacts(ledger, pages, T2)).map((r) => [r.id, r.freshness, r.changed])).toEqual([
+      [now.id, "conflict", false],
+      [old.id, "conflict", false],
+    ].sort());
+    const gone = fixtureFetcher({ [LIMITS_URL]: doc("raw/pricing-limits--workers-limits.md"), [SKILL_URL]: "# Cloudflare\n" });
+    expect(Object.fromEntries((await syncFacts(ledger, gone, T2)).map((r) => [r.id, r.freshness]))).toEqual({ [old.id]: "stale", [now.id]: "current" });
+  });
+
+  it("markConflicts compares the numbers in the quotes of one topic only", () => {
+    const f = (id: string, quote: string, freshness: SourceFact["freshness"] = "current") => ({ id, origin: "added" as const, quote, freshness });
+    const facts = [
+      f("SF-limit-a1b2", "10,000 requests per day"),
+      f("SF-limit-c3d4", "100,000 requests per day"),
+      f("SF-limit-e5f6", "a daily request limit"),
+      f("SF-limit-0a0b", "1,000 requests per day", "stale"),
+      f("SF-other-1234", "1 request"),
+    ];
+    expect(topicOf(facts[0]!)).toBe("limit");
+    expect(topicOf({ id: "SF-kv-no-atomic", origin: "seed" })).toBe("kv-no-atomic");
+    expect(Object.fromEntries(markConflicts(facts, "limit"))).toEqual({
+      "SF-limit-a1b2": "conflict",
+      "SF-limit-c3d4": "conflict",
+      "SF-limit-e5f6": "current",
+      "SF-limit-0a0b": "stale",
+    });
+    // Agreeing numbers, or one quote adding detail to another, are not a conflict.
+    expect(Object.fromEntries(markConflicts([f("SF-x-0001", "100,000/day"), f("SF-x-0002", "100000 requests, reset at 0 UTC")], "x"))).toEqual({
+      "SF-x-0001": "current",
+      "SF-x-0002": "current",
+    });
+  });
+});
+
+describe("syncFacts", () => {
+  const sync = (pages: Record<string, string>, now = T1) => syncFacts(ledger, fixtureFetcher(pages), now);
+
+  it("an unchanged page changes nothing and writes nothing", async () => {
+    const fact = await add();
+    const events = (await ledger.events()).length;
+    expect(await sync({ [KV_URL]: KV })).toEqual([{ id: fact.id, freshness: "current", needs_review: false, changed: false }]);
+    expect((await ledger.events()).length).toBe(events);
+    expect(await ledger.read("SourceFact", fact.id)).toEqual(fact);
+  });
+
+  it("quote kept but its sentence rewritten: current, marked needs_review", async () => {
+    const fact = await add();
+    expect(await sync({ [KV_URL]: doc("kv-how.changed.md") })).toEqual([{ id: fact.id, freshness: "current", needs_review: true, changed: true }]);
+    expect(await ledger.read("SourceFact", fact.id)).toMatchObject({
+      context: "KV is now ideal for most applications, including those where values must be read and written in a single transaction.",
+      fetched_at: T1,
+      parent_revision: fact.revision,
+      updated_by: "flareplan",
+    });
+  });
+
+  it("quote gone from the page: stale, and the context digest changes", async () => {
+    const fact = await add();
+    expect(await sync({ [KV_URL]: doc("kv-how.quote-removed.md") })).toEqual([{ id: fact.id, freshness: "stale", needs_review: false, changed: true }]);
+    const after = await ledger.read("SourceFact", fact.id);
+    expect(after).toMatchObject({ freshness: "stale", quote: PART, quote_digest: fact.quote_digest, context: "", fetched_at: T1 });
+    expect(after?.context_digest).not.toBe(fact.context_digest);
+  });
+
+  it("a page that cannot be fetched: unavailable with a reason code, fetched_at kept", async () => {
+    const fact = await add();
+    expect(await sync({})).toEqual([{ id: fact.id, freshness: "unavailable", needs_review: false, changed: true, reason: "http_404" }]);
+    expect(await ledger.read("SourceFact", fact.id)).toMatchObject({ freshness: "unavailable", fetched_at: T0, context: fact.context });
+    // Fetchable again: current, and nothing else changed.
+    expect(await sync({ [KV_URL]: KV }, T2)).toEqual([{ id: fact.id, freshness: "current", needs_review: false, changed: true }]);
+  });
+
+  it("syncs seed facts that ledger decisions cite, and no other seed fact", async () => {
+    const decision = JSON.parse(doc("../schema/Decision.json")) as Record<string, unknown> & { deps: { facts: Record<string, string> } };
+    const { kind: _k, schema_version: _s, revision: _r, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = decision;
+    content.deps.facts = {};
+    // Cited through a claim (SF-kv-no-atomic), a judgment (SF-d1-conditional-update) and reconsider_when; also a seed
+    // fact whose url is not a URL, which can only be unavailable.
+    (content.not_selected as { reconsider_when: object[] }[])[0]!.reconsider_when.push({ fact_changed: "SF-oxc-trial" });
+    await ledger.write("Decision", content as unknown as RecordContent<"Decision">, { expectRevision: null, actor: "agent", now: T0 });
+    const seen: string[] = [];
+    const pages: Record<string, string> = { [KV_URL]: KV, "https://developers.cloudflare.com/d1/best-practices/query-d1/": doc("raw/consistency-semantics--d1-query.md") };
+    const rows = await syncFacts(ledger, async (u) => {
+      seen.push(u.href);
+      return fixtureFetcher(pages)(u);
+    }, T1);
+    expect(rows).toEqual([
+      { id: "SF-d1-conditional-update", freshness: "current", needs_review: false, changed: false },
+      { id: "SF-kv-no-atomic", freshness: "current", needs_review: false, changed: false },
+      { id: "SF-oxc-trial", freshness: "unavailable", needs_review: false, changed: true, reason: "not_a_url" },
+    ]);
+    expect(seen.sort()).toEqual(Object.keys(pages).sort());
+    // The ledger copy of a seed fact supersedes the packaged one and keeps its origin.
+    expect(await ledger.read("SourceFact", "SF-oxc-trial")).toMatchObject({ origin: "seed", freshness: "unavailable", parent_revision: null });
+  });
+});
+
+describe("refreshFact", () => {
+  it("is pure and leaves a fact unchanged against the page it came from", async () => {
+    const fact = await add();
+    expect(refreshFact(fact, KV, T1)).toEqual({ ...fact, fetched_at: T1 });
+    expect(refreshFact(fact, { reason: "timeout" }, T1)).toEqual({ ...fact, freshness: "unavailable" });
+  });
+});

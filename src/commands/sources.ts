@@ -1,4 +1,84 @@
-import { notYet } from "./stub.ts";
+import { type AddInput, addFact, listFacts, QuoteNotFoundError, syncFacts, topicOf } from "../collect/sources/facts.ts";
+import { fetchPage } from "../collect/sources/fetcher.ts";
+import { pageSentences, splitSections } from "../collect/sources/markdown.ts";
+import { isSuspicious } from "../collect/sources/suspicious.ts";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { openLedger } from "../core/ledger.ts";
+import type { Untrusted } from "../core/schema/actions.ts";
+import { type Command, type CommandOutput, type Flags, runCommand, stateRootFor } from "./context.ts";
 
-// Owner: plan Task 10. Replace this stub with the real command (spec §13.1); keep the export name.
-export const sources = notYet("sources", "plan Task 10");
+// flareplan sources add <url> --key <key> --quote <text> --claim <text> [--applies-to <text>]
+//                  sources sync
+//                  sources show <url> [--grep <word>]
+// Page text never reaches an Action or the summary: it goes to Envelope.untrusted (spec §8.3, §13.2).
+
+const OWN = { key: "string", quote: "string", claim: "string", "applies-to": "string", grep: "string" } as const;
+const USAGE: Record<string, { args: number; flags: string[] }> = {
+  add: { args: 1, flags: ["key", "quote", "claim", "applies-to"] },
+  sync: { args: 0, flags: [] },
+  show: { args: 1, flags: ["grep"] },
+};
+const SUBCOMMANDS = Object.keys(USAGE);
+const MAX_LINES = 100;
+
+function usage(sub: string | undefined, positionals: string[], flags: Flags): void {
+  const u = sub === undefined ? undefined : USAGE[sub];
+  if (!u) {
+    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "flareplan sources add|sync|show", got: sub ?? "missing", allowed: SUBCOMMANDS, did_you_mean: didYouMean(sub ?? "", SUBCOMMANDS) });
+  }
+  if (positionals.length !== u.args) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: `${u.args} argument(s) after "sources ${sub}"`, got: String(positionals.length) });
+  const stray = Object.keys(flags).filter((k) => k in OWN && !u.flags.includes(k));
+  if (stray.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: `only ${u.flags.map((f) => `--${f}`).join(", ") || "global flags"} with "sources ${sub}"`, got: `--${stray[0]}` });
+}
+
+const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
+
+export const sources: Command = (argv, ctx) =>
+  runCommand(ctx, "sources", argv, OWN, async ({ flags, positionals: [sub, ...args] }): Promise<CommandOutput> => {
+    usage(sub, args, flags);
+    if (sub === "show") {
+      const { url, body } = await fetchPage(ctx.fetcher, args[0]!);
+      const grep = str(flags.grep)?.toLowerCase();
+      const lines = grep === undefined
+        ? splitSections(body).flatMap((s) => (s.heading ? [{ heading: s.heading, text: s.heading }] : []))
+        : pageSentences(body).filter((s) => s.text.toLowerCase().includes(grep));
+      const untrusted: Untrusted[] = lines.slice(0, MAX_LINES).map((l) => ({ source: `${url.href}#${l.heading}`, provenance: "documented", text: l.text }));
+      const what = grep === undefined ? "headings" : "matching sentences";
+      return {
+        parts: {
+          results: [{ url: url.href, [grep === undefined ? "headings" : "matches"]: lines.length, suspicious_content: isSuspicious(body) }],
+          actions: [],
+          errors: [],
+          untrusted,
+          summary: `${lines.length} ${what}${lines.length > MAX_LINES ? `, first ${MAX_LINES} in untrusted` : ""}`,
+        },
+      };
+    }
+    const ledger = await openLedger(await stateRootFor(flags, ctx));
+    if (sub === "sync") {
+      const rows = await syncFacts(ledger, ctx.fetcher, ctx.now);
+      const n = (p: (r: (typeof rows)[number]) => boolean) => rows.filter(p).length;
+      const counts = (["current", "stale", "conflict", "unavailable"] as const).map((fr) => `${fr} ${n((r) => r.freshness === fr)}`).join(", ");
+      return { parts: { results: rows, actions: [], errors: [], summary: `synced ${rows.length} facts: ${counts}; needs_review ${n((r) => r.needs_review)}; changed ${n((r) => r.changed)}` } };
+    }
+    // Missing flags stay undefined: addFact validates its input and names each missing field.
+    const input = { url: args[0], key: str(flags.key), quote: str(flags.quote), claim: str(flags.claim), appliesTo: str(flags["applies-to"]) } as AddInput;
+    try {
+      const fact = await addFact(ledger, ctx.fetcher, input, ctx.now);
+      const peers = (await listFacts(ledger)).filter((f) => f.id !== fact.id && f.freshness === "conflict" && topicOf(f) === topicOf(fact));
+      const conflict = peers.length > 0 ? `, in conflict with ${peers.map((p) => p.id).join(", ")}` : "";
+      return {
+        parts: {
+          results: [fact, ...peers],
+          actions: [],
+          errors: [],
+          summary: `${fact.id}: ${fact.freshness}${conflict}${fact.suspicious_content ? "; the page holds instruction-like text (suspicious_content)" : ""}`,
+        },
+      };
+    } catch (e) {
+      // Returned, not thrown: runCommand's error path would drop the nearest sentences.
+      if (!(e instanceof QuoteNotFoundError)) throw e;
+      const untrusted: Untrusted[] = e.nearest.map((n) => ({ source: `${e.url}#${n.heading}`, provenance: "documented", text: n.snippet }));
+      return { parts: { results: [], actions: [], errors: [...e.infos], untrusted, summary: `quote not found on the page; ${untrusted.length} nearest sentences in untrusted` } };
+    }
+  });
