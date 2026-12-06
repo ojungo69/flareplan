@@ -284,6 +284,14 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
   if (losers.size === 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact that another fact disagrees with", got: "no_conflict" });
   await withOneRetry(async () => {
     const { facts, rev } = await factState(ledger);
+    // The kept fact is checked again on every pass, and written first under its own revision: two opposite resolves
+    // touch disjoint losers, so only a checked write on the kept fact makes one of them clash.
+    const kept = facts.find((f) => f.id === keep.id);
+    if (!kept || kept.set_aside || (kept.freshness !== "current" && kept.freshness !== "conflict")) {
+      const got = kept === undefined ? "missing" : kept.set_aside ? "set_aside" : kept.freshness;
+      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact whose quote was on its page at the last fetch, not set aside", got });
+    }
+    await ledger.write("SourceFact", contentOf(kept), { expectRevision: rev.get(kept.id) ?? null, actor: "human", now });
     for (const f of facts) {
       if (!losers.has(f.id) || f.set_aside) continue;
       const set_aside = { at: now, kept: keep.id, reason: why };
@@ -293,6 +301,19 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
   await remark(ledger, new Set([topicOf(keep)]), now);
   const after = await listFacts(ledger);
   return { kept: after.find((f) => f.id === keep.id)!, setAside: after.filter((f) => losers.has(f.id)) };
+}
+
+/**
+ * `facts review`, a person's check of a fact flagged needs_review (spec §8.3; the command allows it only at a
+ * terminal): marks it reviewed and clears the flag. Only a person clears it: sync keeps it and only sets it.
+ */
+export async function reviewFact(ledger: Ledger, id: string, now: string): Promise<SourceFact> {
+  const { facts, rev } = await factState(ledger);
+  const f = facts.find((x) => x.id === id);
+  if (!f) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: id, did_you_mean: didYouMean(id, facts.map((x) => x.id)) });
+  if (!f.needs_review && f.review === "reviewed") return f;
+  await ledger.write("SourceFact", contentOf({ ...f, needs_review: false, review: "reviewed" }), { expectRevision: rev.get(id) ?? null, actor: "human", now });
+  return (await ledger.read("SourceFact", id))!;
 }
 
 /**
@@ -311,7 +332,8 @@ function refreshOn(fact: SourceFact, page: readonly Unit[], suspicious_content: 
   const hit = matchQuote(page, verifiedText(fact));
   if (!hit.found) return { ...fact, freshness: "stale", context: "", context_digest: digestText(""), suspicious_content, fetched_at: now };
   const context_digest = digestText(hit.context);
-  if (context_digest === fact.context_digest) return { ...fact, freshness: "current", suspicious_content, fetched_at: now };
+  // An added fact's section is the page's heading, so a renamed heading is followed; a seed's is a curated label and stays.
+  if (context_digest === fact.context_digest) return { ...fact, ...(fact.origin === "added" ? { section: hit.section } : {}), freshness: "current", suspicious_content, fetched_at: now };
   return { ...fact, freshness: "current", section: hit.section, context: hit.context, context_digest, needs_review: true, suspicious_content, fetched_at: now };
 }
 
@@ -339,6 +361,8 @@ export interface SyncRow {
   reason?: string;
 }
 
+const FETCH_CONCURRENCY = 4;
+
 // A fetched page, split and checked for injected instructions once; or why it could not be read.
 type Page = { units: Unit[]; suspicious: boolean } | { reason: string };
 
@@ -347,8 +371,7 @@ type Page = { units: Unit[]; suspicious: boolean } | { reason: string };
  * then re-marks conflicts on the topics involved. Writes only records that changed.
  */
 export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promise<SyncRow[]> {
-  // Each page (up to 5 MB) is fetched, split and checked once, however many facts cite it, also when a revision
-  // clash makes the pass below run again from a fresh read.
+  // Each page (up to 5 MB) is fetched, split and checked once per pass, however many facts cite it.
   const pages = new Map<string, Promise<Page>>();
   const pageOf = (url: string): Promise<Page> => {
     let page = pages.get(url);
@@ -372,10 +395,21 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     return page;
   };
   const written = new Set<string>();
+  let pass = 0;
   return withOneRetry(async () => {
+    // A clash means another writer ran meanwhile, so the retry pass fetches again rather than overwrite a newer
+    // verification with the first pass's older observation.
+    if (pass++ > 0) pages.clear();
     const { facts, rev } = await factState(ledger);
     const cited = citedFacts(await ledger.list("Decision"));
     const targets = facts.filter((x) => rev.has(x.id) || cited.has(x.id));
+    // Distinct pages are fetched a few at a time (one docs host: not more), then judged in order below.
+    const queue = [...new Set(targets.map((x) => x.url))];
+    await Promise.all(
+      Array.from({ length: Math.min(FETCH_CONCURRENCY, queue.length) }, async () => {
+        for (let url = queue.shift(); url !== undefined; url = queue.shift()) await pageOf(url);
+      }),
+    );
     const next = new Map(facts.map((x) => [x.id, x]));
     const reasons = new Map<string, string>();
     for (const fact of targets) {

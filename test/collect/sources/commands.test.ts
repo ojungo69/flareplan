@@ -306,3 +306,17 @@ describe("facts", () => {
     expect((await atTerminal(() => run(["facts", "resolve", "../x", "--reason", "x"]))).env.errors[0]).toMatchObject({ code: "E_BAD_ID" });
   });
 });
+
+describe("facts review", () => {
+  it("is a person's verb: refused without a terminal, and at one it clears needs_review that sync only ever sets", async () => {
+    await add(KV_URL, "kv-atomic-guidance", "values must be read and written in a single transaction");
+    pages[KV_URL] = doc("kv-how.changed.md");
+    const synced = (await run(["sources", "sync"], "2026-12-06T12:01:00.000Z")).env.results as { id: string; needs_review: boolean }[];
+    const id = synced.find((r) => r.needs_review)!.id;
+    const refused = await run(["facts", "review", id], "2026-12-06T12:02:00.000Z");
+    expect([refused.exit, refused.env.errors[0]?.code]).toEqual([2, "E_NEEDS_TTY"]);
+    const done = await atTerminal(() => run(["facts", "review", id], "2026-12-06T12:02:00.000Z"));
+    expect(done.exit).toBe(0);
+    expect(done.env.results[0]).toMatchObject({ id, needs_review: false, review: "reviewed" });
+  });
+});

@@ -95,17 +95,16 @@ export const MUTATIONS: Mutation[] = [
     id: "fact-changed-never-fires",
     what: "a fact_changed predicate never fires (case 10)",
     file: "src/changes/predicates.ts",
-    find: '    if (f?.freshness === "unavailable") return "not_evaluated";\n    return "fired";',
-    replace: '    if (f?.freshness === "unavailable") return "not_evaluated";\n    return "not_fired";',
+    find: '    if (f && f.freshness !== "current") return "fired";',
+    replace: '    if (f && f.freshness !== "current") return "not_fired";',
     killers: ["evals/dev/10-rejection-reason-changed", "test/changes/changes.test.ts"],
   },
   {
     id: "status-quo-meets-everything",
     what: "discover marks the status-quo candidate as meeting every capability (case 01)",
     file: "src/discover/discover.ts",
-    find: '  const statusQuo = candidate(catalog, "status-quo", "status-quo", inUse, capabilities, { incomplete: !inventoryComplete });',
-    replace:
-      '  const statusQuo = { ...candidate(catalog, "status-quo", "status-quo", inUse, capabilities, { incomplete: !inventoryComplete }), satisfies: capabilities, missing: [], unverified: [] };',
+    find: '  const statusQuo = candidate(catalog, "status-quo", "status-quo", inUse, capabilities, mode);',
+    replace: '  const statusQuo = { ...candidate(catalog, "status-quo", "status-quo", inUse, capabilities, mode), satisfies: capabilities, missing: [], unverified: [] };',
     killers: ["evals/dev/01-capability-discovery", "test/discover/discover.test.ts"],
   },
   {

@@ -66,10 +66,17 @@ export interface Section {
 export function splitSections(md: string): Section[] {
   const out: Section[] = [{ heading: "", level: 0, text: "" }];
   const lines: string[][] = [[]];
-  let fence: string | null = null;
-  for (const line of md.split(/\r?\n/)) {
-    const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (f) fence = fence === null ? f[1]![0]! : f[1]![0] === fence ? null : fence;
+  // An open fence is closed only by the same character, at least as long, with nothing after it (CommonMark): a
+  // ```js or a shorter run inside a longer fence is code, and a `# x` line in that code is no heading.
+  let fence: { ch: string; len: number } | null = null;
+  // A comment can span lines, paragraphs and headings, so it goes before the page is split.
+  for (const line of dropComments(md).split(/\r?\n/)) {
+    const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (f) {
+      const [ch, len] = [f[1]![0]!, f[1]!.length];
+      if (fence === null) fence = { ch, len };
+      else if (ch === fence.ch && len >= fence.len && f[2]!.trim() === "") fence = null;
+    }
     const h = fence === null && !f ? /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(line) : null;
     if (h) {
       // Closing #s are cut after the match: in one regex with a lazy title, a long run of spaces is quadratic.

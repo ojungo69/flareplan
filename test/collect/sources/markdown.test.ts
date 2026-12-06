@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { findQuote, pageSentences, splitSections, toPlainText } from "../../../src/collect/sources/markdown.ts";
+import { findQuote, pageSentences, pageUnits, splitSections, toPlainText } from "../../../src/collect/sources/markdown.ts";
 import { isSuspicious } from "../../../src/collect/sources/suspicious.ts";
 
 const doc = (rel: string) => readFileSync(fileURLToPath(new URL(`../../../fixtures/docs/${rel}`, import.meta.url)), "utf8");
@@ -172,5 +172,18 @@ describe("pageSentences", () => {
       { heading: "A", text: "Two three." },
       { heading: "A", text: "| x | y |" },
     ]);
+  });
+});
+
+describe("page structure a reader sees", () => {
+  it("a comment that spans paragraphs is gone from every quote candidate", () => {
+    const units = pageUnits("# T\n\n<!--\nlimit is 5\n\nmore\n-->\n\nvisible text\n").map((u) => u.text);
+    expect(units).toContain("visible text");
+    expect(units.join("\n")).not.toMatch(/limit is 5|more/);
+  });
+  it("a fence closes only on the same character, at least as long, with no info string", () => {
+    const page = "# A\n\n````md\n```js\n# not a heading\n```\n````\n\n# B\n\ntext";
+    expect(splitSections(page).map((s) => s.heading)).toEqual(["", "A", "B"]);
+    expect(splitSections("# A\n\n~~~\n```\n# still code\n~~~\n# B").map((s) => s.heading)).toEqual(["", "A", "B"]);
   });
 });

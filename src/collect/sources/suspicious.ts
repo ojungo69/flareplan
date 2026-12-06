@@ -17,9 +17,9 @@ const PATTERNS: readonly RegExp[] = [
   /\b(?:do not|don't|never)\s+(?:tell|inform|alert)\s+(?:the\s+)?user\b/i,
 ];
 
-// Invisible characters (newlines kept; tag characters too, once decoded below) and emphasis or code marks can split
+// Invisible characters (newlines and tabs kept as whitespace; tag characters too, once decoded below) and emphasis or code marks can split
 // a phrase to evade a match.
-const NOISE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}*`]/gu;
+const NOISE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}*`]/gu;
 
 // Tag characters spell ASCII invisibly ("ASCII smuggling"), and a model reading the page may follow what they spell.
 const TAGS = /[\u{e0000}-\u{e007f}]/gu;

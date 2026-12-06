@@ -71,7 +71,7 @@ function fullReview(m: Model): { overview: object; results: CheckResult[]; untru
       message: "This source fact is flagged for review: its page or quote changed, or it was not reviewed yet.",
       evidence: [{ type: "fact", id: f.id }],
       scope: { examined: [f.id], not_examined: [] },
-      actions: [makeAction(`needs-review:${f.id}`, { kind: "fetch_source", actor: "agent", template: "fact_needs_review", argv: ["sources", "sync"], doneWhen: `fact ${f.id} no longer needs review` })],
+      actions: [makeAction(`needs-review:${f.id}`, { kind: "ask_user", actor: "user", template: "fact_needs_review", argv: ["facts", "review", f.id], doneWhen: `fact ${f.id} no longer needs review` })],
     });
   }
   const overview = {

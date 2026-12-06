@@ -166,6 +166,32 @@ describe("discover", () => {
     expect(sq.missing).toEqual([]);
   });
 
+  it("an unexamined item or dynamic config part keeps the alternatives on the list, only marked unverified", () => {
+    const r = discover(req(), model({ config: configWith([kv], { dynamic: [{ path: "kv_namespaces", line: 3 }] }) }));
+    expect(by(r, "minimal-change").products.length).toBeGreaterThan(by(r, "status-quo").products.length);
+    expect(r.candidates.some((c) => c.kind === "new-service")).toBe(true);
+    expect(by(r, "status-quo").missing).toEqual([]);
+  });
+
+  it("a claim whose fact is no longer current is unverified, not satisfied", () => {
+    const stale = new Map(seed);
+    stale.set("SF-d1-conditional-update", { ...seed.get("SF-d1-conditional-update")!, freshness: "stale" } as SourceFact);
+    const ask = req({ capabilities: ["atomic-conditional-write"] });
+    expect(by(discover(ask, model({ config: configWith([d1]) })), "status-quo").satisfies).toEqual(["atomic-conditional-write"]);
+    const sq = by(discover(ask, model({ config: configWith([d1]), facts: stale })), "status-quo");
+    expect(sq.satisfies).toEqual([]);
+    expect(sq.unverified).toEqual(["atomic-conditional-write"]);
+  });
+
+  it("one product's documented gap does not make a capability missing while another chosen product has none", () => {
+    const hd: Binding = { type: "other", name: "HD", config_key: "hyperdrive[0]", remote: false };
+    const ask = req({ capabilities: ["multi-statement-transaction"] });
+    expect(by(discover(ask, model({ config: configWith([kv]) })), "status-quo").missing).toEqual(["multi-statement-transaction"]);
+    const sq = by(discover(ask, model({ config: configWith([kv, hd]) })), "status-quo");
+    expect(sq.missing).toEqual([]);
+    expect(sq.unverified).toEqual(["multi-statement-transaction"]);
+  });
+
   it("covers two missing capabilities with a combination, preferring products that close most", () => {
     const r = discover(req({ capabilities: ["single-winner", "vector-similarity-search"] }), model({ config: configWith([kv]) }));
     expect(by(r, "minimal-change").products).toEqual(["kv", "d1", "vectorize"]);
@@ -216,6 +242,17 @@ describe("productsInUse", () => {
       environments: [{ ...base.environments[0]!, queue_consumers: [{ queue: "jobs", max_retries: null, dead_letter_queue: null }] }],
     });
     const code = { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [{ kind: "do.class", key: "do.class:src/a.ts#Room", class_name: "Room", uses_block_concurrency: false, loc: { file: "src/a.ts", line: 1, column: 1 } }] } as unknown as CodeSnapshot;
-    expect(productsInUse(model({ config, code }))).toEqual(["d1", "queues", "durable-objects", "hyperdrive"]);
+    // A Durable Object class in the code that no environment binds is not in use.
+    expect(productsInUse(model({ config, code }))).toEqual(["d1", "queues", "hyperdrive"]);
+    expect(productsInUse(model({ config: null, code }))).toEqual(["durable-objects"]);
+  });
+
+  it("a code fact adds a product only when every environment binds it (D1 bound in staging alone stays out)", () => {
+    const base = configWith([kv]);
+    const config = ProjectConfig.parse({ ...base, environments: [base.environments[0]!, { ...base.environments[0]!, name: "staging", bindings: [kv, d1] }] });
+    const code = { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [{ kind: "d1.statement", key: "d1.statement:src/a.ts#f" }] } as unknown as CodeSnapshot;
+    expect(productsInUse(model({ config, code }))).toEqual(["kv"]);
+    const sq = by(discover(req(), model({ config, code })), "status-quo");
+    expect(sq.satisfies).toEqual([]);
   });
 });
