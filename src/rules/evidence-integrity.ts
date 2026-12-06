@@ -79,6 +79,26 @@ export const evidenceIntegrity: Rule = {
           actions: [],
         });
       }
+      // Nothing cited means nothing was checked, which is not the same as every reference resolving.
+      if (refs.length === 0) {
+        return result(evidenceIntegrity, {
+          ...base,
+          status: "unknown",
+          severity: "medium",
+          message: "The decision cites no evidence, so there is nothing to check.",
+          actions: [
+            makeAction(`evidence.integrity:${d.id}:none`, {
+              kind: "ask_user",
+              actor: "user",
+              blocking: [d.id],
+              template: "decision_no_evidence",
+              params: { decision: d.id },
+              argv: ["check"],
+              doneWhen: `${d.id} cites at least one fact, code key or observation`,
+            }),
+          ],
+        });
+      }
       const actions = [
         ...notCurrent.map((id) =>
           makeAction(`evidence.integrity:${id}`, {

@@ -1,10 +1,10 @@
 import { makeAction } from "../core/actions.ts";
-import type { AccountSnapshot, OpName, Resource } from "../core/schema/account.ts";
+import type { OpName, Resource } from "../core/schema/account.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
-import { configKeyOf, envDeployed } from "./binding-declared-vs-used.ts";
+import { accountProblem, configKeyOf, configUnreadableAction, envDeployed } from "./binding-declared-vs-used.ts";
 import { coverageAction } from "./snapshot-coverage.ts";
 import { result, type Rule } from "./types.ts";
 
@@ -18,6 +18,9 @@ interface Wanted {
   configPath: string;
 }
 
+// shortcut: one fixed threshold, make it a setting if projects need another.
+const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
+
 function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[]; skipped: string[] } {
   const wanted: Wanted[] = [];
   const skipped: string[] = [];
@@ -30,8 +33,8 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
     matches: (r) => r.type === "queue" && (r.id === queue || r.name === queue),
     configPath,
   });
-  for (const b of env.bindings) {
-    const subject = `${env.name}.${b.name ?? b.type}`;
+  env.bindings.forEach((b, i) => {
+    const subject = `${env.name}.${b.name ?? `${b.type}#${i}`}`;
     const configPath = configKeyOf(b);
     const label = `${subject} (${b.type})`;
     switch (b.type) {
@@ -59,7 +62,7 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
       default:
         break; // service, var and other bindings name no listed resource.
     }
-  }
+  });
   for (const c of env.queue_consumers) wanted.push(queue(c.queue, `${env.name}.queue-consumer:${c.queue}`, "queues.consumers"));
   // An inferred worker name is a guess, so its absence proves nothing.
   if (env.worker_name && deployed === true) {
@@ -68,16 +71,6 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
     else skipped.push(`${env.name}.worker (name inferred)`);
   }
   return { wanted, skipped };
-}
-
-/** The environment's account must be known and must be the snapshot's account (spec §9.2); null means the precondition holds. */
-function accountProblem(m: Model, env: EnvConfig, account: AccountSnapshot): "account_unresolved" | "account_mismatch" | "identity_changed" | null {
-  if (!account.identity_consistent) return "identity_changed";
-  const label = m.settings.environments?.[env.name]?.account;
-  const hash = env.account_id_hash;
-  if (label === undefined && hash === null) return "account_unresolved";
-  if ((label !== undefined && label !== account.account.label) || (hash !== null && hash !== account.account.hash)) return "account_mismatch";
-  return null;
 }
 
 export const accountResourceExists: Rule = {
@@ -96,7 +89,25 @@ export const accountResourceExists: Rule = {
   evaluate(m: Model): CheckResult[] {
     const account = m.account;
     // Without a snapshot, snapshot.coverage already reports every missing listing with its action.
-    if (!m.config || !account) return [];
+    if (!account) return [];
+    if (!m.config) {
+      return [
+        result(accountResourceExists, {
+          subject: "config",
+          status: "unknown",
+          freshness: "unavailable",
+          provenance: "observed",
+          severity: "high",
+          message: "No Wrangler config could be read, so no resource can be compared with the account snapshot.",
+          evidence: [],
+          scope: { examined: [`account snapshot ${account.id}`], not_examined: [{ item: "wrangler config", reason: "not_configured" }] },
+          actions: [configUnreadableAction()],
+        }),
+      ];
+    }
+    // A result that rests on an old snapshot is not current: the resource may have been created or removed since.
+    const aged = Date.parse(m.now) - Date.parse(account.taken_at) > STALE_AFTER_MS;
+    const age = aged ? " The snapshot is older than 7 days." : "";
     const out: CheckResult[] = [];
     for (const env of m.config.environments) {
       const deployed = envDeployed(m, env);
@@ -174,9 +185,9 @@ export const accountResourceExists: Rule = {
             result(accountResourceExists, {
               ...base,
               status: "pass",
-              freshness: "current",
+              freshness: aged ? "stale" : "current",
               severity: "info",
-              message: `${w.type} is in the complete ${w.op} listing of account ${account.account.label}.`,
+              message: `${w.type} is in the complete ${w.op} listing of account ${account.account.label}.${age}`,
               evidence: [config, { type: "observation", snapshot: account.id, resource: `${found.type}/${id}`.slice(0, 200) }],
               actions: [],
             }),
@@ -186,9 +197,9 @@ export const accountResourceExists: Rule = {
             result(accountResourceExists, {
               ...base,
               status: "fail",
-              freshness: "current",
+              freshness: aged ? "stale" : "current",
               severity: "high",
-              message: `${w.type} is not in the complete ${w.op} listing of account ${account.account.label}.`,
+              message: `${w.type} is not in the complete ${w.op} listing of account ${account.account.label}.${age}`,
               evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
               actions: [],
             }),

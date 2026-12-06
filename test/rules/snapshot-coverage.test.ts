@@ -49,4 +49,13 @@ describe("snapshot.coverage (spec §9.2)", () => {
     const missing = AccountSnapshot.parse({ ...account, operations: account.operations.filter((o) => o.op !== "d1.databases.list") });
     expect(run({ account: missing }).find((x) => x.subject === "d1.databases.list")).toMatchObject({ status: "unknown", actions: [{ kind: "refresh_snapshot", why: { template: "listing_not_taken" } }] });
   });
+
+  it("asks the user, never to refresh, for a denied listing whose permission no fact names", () => {
+    const r = run({ account: withOp("do.namespaces.list", "denied") }).find((x) => x.subject === "do.namespaces.list");
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", actor: "user", why: { template: "listing_denied_unknown_permission" } }] });
+  });
+
+  it("is unknown, with the config question, when no config could be read", () => {
+    expect(run({ config: null })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user", why: { template: "config_unreadable" } }] }]);
+  });
 });

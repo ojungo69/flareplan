@@ -3,6 +3,7 @@ import type { OpName, OpStatus } from "../core/schema/account.ts";
 import type { Binding } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
+import { configUnreadableAction } from "./binding-declared-vs-used.ts";
 import { result, type Rule } from "./types.ts";
 
 const OP_OF: Partial<Record<Binding["type"], OpName>> = {
@@ -38,6 +39,17 @@ const refresh = (template: string, op: OpName, params: Record<string, string> = 
 /** What to do about a listing that is not complete: a denied one needs a permission, any other one needs a new snapshot. */
 export function coverageAction(op: OpName, status: OpStatus) {
   const permission = PERMISSION[op];
+  // A 403 repeats on every refresh, so a denied listing never gets a refresh action, even when no fact names the permission.
+  if (status === "denied" && !permission) {
+    return makeAction(`snapshot.coverage:${op}`, {
+      kind: "ask_user",
+      actor: "user",
+      template: "listing_denied_unknown_permission",
+      params: { op },
+      argv: ["inspect", "--account"],
+      doneWhen: `${op} is listed completely`,
+    });
+  }
   return status === "denied" && permission
     ? makeAction(`snapshot.coverage:${op}`, {
         kind: "grant_permission",
@@ -62,7 +74,21 @@ export const snapshotCoverage: Rule = {
   limitations: ["Which listings are needed is read from the bindings of every environment in the config; service bindings and queue consumers of other workers are not followed."],
   reads: ["config", "account"],
   evaluate(m: Model): CheckResult[] {
-    if (!m.config) return [];
+    if (!m.config) {
+      return [
+        result(snapshotCoverage, {
+          subject: "config",
+          status: "unknown",
+          freshness: "unavailable",
+          provenance: "observed",
+          severity: "medium",
+          message: "No Wrangler config could be read, so it is not known which account listings are needed.",
+          evidence: [],
+          scope: { examined: [], not_examined: [{ item: "wrangler config", reason: "not_configured" }] },
+          actions: [configUnreadableAction()],
+        }),
+      ];
+    }
     const ops = new Set<OpName>();
     for (const env of m.config.environments) {
       if (env.worker_name) ops.add("workers.list");

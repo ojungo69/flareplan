@@ -1,5 +1,6 @@
 import { makeAction } from "../core/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
+import type { AccountSnapshot } from "../core/schema/account.ts";
 import type { Binding, EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -21,12 +22,34 @@ export const configKeyOf = (b: Binding): string => (b.type === "other" ? b.confi
 /** The inheritance table is keyed by the top-level Wrangler key, so "queues.producers" is looked up as "queues". */
 const inheritanceStatus = (m: Model, b: Binding) => m.inheritance.keys[configKeyOf(b).split(".")[0]!]?.status ?? "unknown";
 
-/** Whether an environment is deployed: the project's mapping first, then a complete workers.list. null means "not known". */
+/** The environment's account must be known and must be the snapshot's account (spec §9.2); null means the precondition holds. */
+export function accountProblem(m: Model, env: EnvConfig, account: AccountSnapshot): "account_unresolved" | "account_mismatch" | "identity_changed" | null {
+  if (!account.identity_consistent) return "identity_changed";
+  const label = m.settings.environments?.[env.name]?.account;
+  const hash = env.account_id_hash;
+  if (label === undefined && hash === null) return "account_unresolved";
+  if ((label !== undefined && label !== account.account.label) || (hash !== null && hash !== account.account.hash)) return "account_mismatch";
+  return null;
+}
+
+/** Shared by every rule that needs the config: one salt, so actionsOf shows the question once. */
+export const configUnreadableAction = () =>
+  makeAction("binding.declared-vs-used:config", {
+    kind: "ask_user",
+    actor: "user",
+    template: "config_unreadable",
+    argv: ["check"],
+    doneWhen: "flareplan.yaml names one readable Wrangler config file",
+  });
+
+/** Whether an environment is deployed: the project's mapping first, then a complete workers.list of the environment's own account. null means "not known". */
 export function envDeployed(m: Model, env: EnvConfig): boolean | null {
   const mapped = m.settings.environments?.[env.name]?.deployed;
   if (mapped !== undefined) return mapped;
   const list = m.account?.operations.find((o) => o.op === "workers.list");
   if (!env.worker_name || list?.status !== "complete") return null;
+  // A listing of some other account says nothing about this environment.
+  if (accountProblem(m, env, m.account!) !== null) return null;
   return m.account!.resources.some((r) => r.type === "worker" && r.name === env.worker_name);
 }
 
@@ -62,15 +85,7 @@ export const bindingDeclaredVsUsed: Rule = {
           message: "The code uses bindings, but no Wrangler config could be read, so they cannot be compared with declarations.",
           evidence: uses.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key })),
           scope,
-          actions: [
-            makeAction("binding.declared-vs-used:config", {
-              kind: "ask_user",
-              actor: "user",
-              template: "config_unreadable",
-              argv: ["check"],
-              doneWhen: "flareplan.yaml names one readable Wrangler config file",
-            }),
-          ],
+          actions: [configUnreadableAction()],
         }),
       ];
     }

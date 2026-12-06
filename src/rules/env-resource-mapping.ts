@@ -48,7 +48,7 @@ export const envResourceMapping: Rule = {
         groups.set(key, envs);
       }
     }
-    const mapped = m.settings.environments !== undefined;
+    const mapped = Object.keys(m.settings.environments ?? {}).length > 0;
     const scope = { examined: [config.file, "flareplan.yaml"], not_examined: [] };
     const out: CheckResult[] = [];
     for (const [key, envs] of groups) {

@@ -48,4 +48,8 @@ describe("evidence.integrity (spec §9.2)", () => {
     facts.set("SF-kv-no-atomic", { ...seed.get("SF-kv-no-atomic")!, freshness: "stale" });
     expect(run([{ fact: "SF-kv-no-atomic" }, { fact: "SF-kv-made-up" }], { facts })).toMatchObject([{ status: "fail" }]);
   });
+
+  it("is unknown, not pass, for a decision that cites no evidence", () => {
+    expect(run([])).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user", why: { template: "decision_no_evidence" } }] }]);
+  });
 });

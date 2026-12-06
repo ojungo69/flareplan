@@ -45,4 +45,9 @@ describe("env.resource-mapping (spec §9.2)", () => {
   it("is silent without a config", () => {
     expect(run({ config: null })).toEqual([]);
   });
+
+  it("treats an empty environments map as no mapping: unknown with ask_user", () => {
+    const empty = ProjectSettings.parse({ ...settings, environments: {} });
+    expect(run({ config: sharedKv, settings: empty })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user" }] }]);
+  });
 });

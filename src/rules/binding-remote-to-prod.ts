@@ -22,38 +22,23 @@ export const bindingRemoteToProd: Rule = {
     if (!config) return [];
     const mapping = m.settings.environments;
     const prodEnvs = new Set(Object.entries(mapping ?? {}).filter(([, e]) => e.production === true).map(([name]) => name));
-    const prodResources = new Set(config.environments.filter((e) => prodEnvs.has(e.name)).flatMap((e) => e.bindings.map(resourceKey)));
+    const prodInConfig = config.environments.filter((e) => prodEnvs.has(e.name));
+    const prodResources = new Set(prodInConfig.flatMap((e) => e.bindings.map(resourceKey)));
+    // Passing needs both sides: some production is named and its resources are readable, and this environment is said not to be production.
+    const prodKnown = prodEnvs.size > 0 && prodInConfig.length === prodEnvs.size;
     const scope = { examined: [config.file, "flareplan.yaml"], not_examined: [] };
     const out: CheckResult[] = [];
     for (const env of config.environments) {
-      for (const b of env.bindings) {
-        if (!("remote" in b) || !b.remote) continue;
-        const subject = `${env.name}.${b.name ?? b.type}`;
+      env.bindings.forEach((b, i) => {
+        if (!("remote" in b) || !b.remote) return;
+        const subject = `${env.name}.${b.name ?? `${b.type}#${i}`}`;
         const evidence = [{ type: "config" as const, file: config.file, path: configKeyOf(b) }];
         const base = { subject, provenance: "observed" as const, freshness: "current" as const, evidence, scope };
         const key = resourceKey(b);
         const inProd = prodEnvs.has(env.name);
+        // The config alone proves sharing, so it fails even when the environment is missing from the mapping.
         const sharesProd = !inProd && key !== null && prodResources.has(key);
-        if (!mapping?.[env.name]) {
-          out.push(
-            result(bindingRemoteToProd, {
-              ...base,
-              status: "unknown",
-              severity: "critical",
-              message: `${subject} is remote, so local runs use the real resource, but flareplan.yaml does not say whether the ${env.name} environment is production.`.slice(0, 500),
-              actions: [
-                makeAction(`binding.remote-to-prod:${subject}`, {
-                  kind: "confirm_account",
-                  actor: "user",
-                  template: "remote_binding_unmapped",
-                  params: { env: env.name },
-                  argv: ["check"],
-                  doneWhen: `flareplan.yaml has environments.${env.name} with production set`,
-                }),
-              ],
-            }),
-          );
-        } else if (inProd || sharesProd) {
+        if (inProd || sharesProd) {
           out.push(
             result(bindingRemoteToProd, {
               ...base,
@@ -66,10 +51,29 @@ export const bindingRemoteToProd: Rule = {
               actions: [],
             }),
           );
+        } else if (mapping?.[env.name]?.production === false && prodKnown) {
+          out.push(result(bindingRemoteToProd, { ...base, status: "pass", severity: "info", message: `${subject} is remote, ${env.name} is marked not production, and no environment marked production uses the same resource.`.slice(0, 500), actions: [] }));
         } else {
-          out.push(result(bindingRemoteToProd, { ...base, status: "pass", severity: "info", message: `${subject} is remote and no environment marked production uses the same resource.`.slice(0, 500), actions: [] }));
+          out.push(
+            result(bindingRemoteToProd, {
+              ...base,
+              status: "unknown",
+              severity: "critical",
+              message: `${subject} is remote, so local runs use the real resource, but flareplan.yaml does not establish which environment is production and that ${env.name} is not.`.slice(0, 500),
+              actions: [
+                makeAction(`binding.remote-to-prod:${subject}`, {
+                  kind: "confirm_account",
+                  actor: "user",
+                  template: "remote_binding_production_unknown",
+                  params: { env: env.name },
+                  argv: ["check"],
+                  doneWhen: `flareplan.yaml sets production for environments.${env.name} and marks one mapped environment production: true`,
+                }),
+              ],
+            }),
+          );
         }
-      }
+      });
     }
     return out;
   },
