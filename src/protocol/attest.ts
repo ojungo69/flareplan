@@ -187,13 +187,20 @@ function checkArgv(argv: readonly string[], file: string): void {
 }
 
 /**
- * After the file, node --test runs every other word as another test file and vitest takes it as another filter, so
- * a test nobody registered would count toward the pass (spec §9.5). Only options may follow; a value goes after `=`,
- * since a separate value cannot be told apart from a file.
+ * What a record may add after the file. Another word there is another test file to node --test and another filter
+ * to vitest, so a test nobody registered would count toward the pass (spec §9.5). Of the options, only these leave
+ * the registered run as it is: a built-in reporter whose summary FlarePlan reads, --no-file-parallelism, and
+ * --remote (refused below unless allowed). Others pick other files or another config (--root, --dir, --config,
+ * --project), load a module that can print the summary (another reporter, setup files, --import), rewrite files
+ * (-u) or retry and filter tests: those go in the runner's argv in config.json, which the user writes.
  */
+const TEST_ARG = /^--(?:reporter=(?:default|verbose|dot|tree)|test-reporter=(?:spec|tap)|no-file-parallelism|remote)$/;
+
 function checkTestArgs(args: readonly string[]): void {
   for (const a of args) {
-    if (!a.startsWith("-") || a === "-" || a === "--") throw notAllowed(a, "options only, with values after = (--reporter=dot): never another file, - or --", "test.args");
+    if (!TEST_ARG.test(a)) {
+      throw notAllowed(a, "after the test file only --reporter=default|verbose|dot|tree, --test-reporter=spec|tap, --no-file-parallelism or --remote; other options go in the runner's argv in config.json", "test.args");
+    }
   }
 }
 
@@ -227,6 +234,10 @@ function resourceOf(b: Binding): string {
 // Wrangler's schema lets services and queue producers be remote, but their normalized form does not keep the flag:
 // unknown is refused like remote, never read as "not remote". Once the form carries `remote`, the flag decides.
 const REMOTE_UNKNOWN: ReadonlySet<Binding["type"]> = new Set(["service", "queue_producer"]);
+// Workers AI and Media Transformations connect to Cloudflare when `remote` is left out (Cloudflare's local-development
+// docs), and K2 always uses the real stream (the vendored schema). The normalizer writes `remote: false` for a key
+// left out, and Wrangler refuses `remote: false` for these, so for them it never means local.
+const REMOTE_BY_DEFAULT: ReadonlySet<string> = new Set(["ai", "media", "k2"]);
 // Vars never reach a real resource, so a computed var hides nothing.
 const REACHING_KEYS: ReadonlySet<string> = new Set(BINDING_KEYS.filter((k) => k !== "vars"));
 
@@ -243,14 +254,20 @@ function computedKeys(dynamic: readonly { path: string }[]): Set<string> {
 
 /** Whether a run would reach a real resource through this binding; null when it would not. */
 function reachOf(b: Binding, flag: boolean): "remote" | "remote_unknown" | null {
-  if (("remote" in b && b.remote === true) || (flag && b.type !== "var")) return "remote";
+  if (("remote" in b && b.remote === true) || (b.type === "other" && REMOTE_BY_DEFAULT.has(b.config_key)) || (flag && b.type !== "var")) return "remote";
   return !("remote" in b) && REMOTE_UNKNOWN.has(b.type) ? "remote_unknown" : null;
 }
 
+const REACH_EXPECTED = {
+  remote: "--allow-remote <binding> to let the test reach this real resource",
+  remote_unknown: "--allow-remote <binding>: Wrangler can make this binding remote and FlarePlan cannot tell, so the test may reach the real resource",
+  unknown_key: "--allow-remote <key>: FlarePlan's copy of Wrangler's schema does not know this key, so it cannot tell whether it declares a binding the test would reach",
+} as const;
+
 /**
- * The bindings a run would reach on real resources: every `remote: true` one, every one that may be remote, and
- * with `--remote` every binding (spec §9.5). A config FlarePlan cannot read is not "no remote bindings", so it
- * refuses too.
+ * The bindings a run would reach on real resources: every remote one, every one that may be remote, every key
+ * FlarePlan does not know, and with `--remote` every binding (spec §9.5). A config FlarePlan cannot read is not
+ * "no remote bindings", so it refuses too.
  */
 export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string): RemoteBindingRefusal | null {
   const config = m.config;
@@ -284,15 +301,19 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
     }));
     return new RemoteBindingRefusal(infos, []);
   }
-  // shortcut: keys unknown to the vendored Wrangler schema are not searched for remote bindings; Wrangler ignores
-  // unknown keys, so this matters only when the user's Wrangler is newer than the vendored schema.
   const flag = argv.some((a) => a === "--remote" || a.startsWith("--remote="));
-  const touched = config.environments.flatMap((env) =>
-    env.bindings.flatMap((b) => {
-      const reach = reachOf(b, flag);
-      return reach ? [{ env: env.name, b, reach, name: b.name ?? configKeyOf(b) }] : [];
-    }),
-  );
+  const touched = [
+    ...config.environments.flatMap((env) =>
+      env.bindings.flatMap((b) => {
+        const reach = reachOf(b, flag);
+        const name = b.name ?? configKeyOf(b);
+        return reach ? [{ name, reach, path: `${env.name === "default" ? "" : `env.${env.name}.`}${configKeyOf(b)}`, text: `${b.type} ${name} (${env.name}): ${resourceOf(b)}` }] : [];
+      }),
+    ),
+    // A key the vendored Wrangler schema does not know may be a newer Wrangler's binding kind, set remote or not:
+    // FlarePlan cannot tell, so it is refused like a binding that may be remote, and --allow-remote names its key.
+    ...config.unknown_keys.map((k) => ({ name: k.path.slice(k.path.lastIndexOf(".") + 1), reach: "unknown_key" as const, path: k.path, text: `unknown key ${k.path}` })),
+  ];
   if (flag && touched.length === 0) {
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "test.args", expected: "no --remote: the config names no binding it would reach", got: "--remote" }], []);
   }
@@ -300,8 +321,9 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   if (missing.length === 0) return null;
   // Binding names come from the repository: only identifier-shaped ones enter the Action.
   const safe = (name: string) => (IDENT.test(name) ? name : "<binding>");
-  const names = [...new Set(missing.map((t) => safe(t.name)))];
-  const unknown = [...new Set(missing.filter((t) => t.reach === "remote_unknown").map((t) => safe(t.name)))];
+  // Every name the run needs, those allowed already included, so following the Action never drops one.
+  const names = [...new Set(touched.map((t) => safe(t.name)))];
+  const unknown = [...new Set(touched.filter((t) => t.reach !== "remote").map((t) => safe(t.name)))];
   const fix = makeAction(`attest:${obligation}:remote`, {
     kind: "ask_user",
     actor: "user",
@@ -313,15 +335,12 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   });
   const infos = missing.map((t, i): ErrorInfo => ({
     code: "E_REMOTE_BINDING",
-    path: `${config.file}#${t.env === "default" ? "" : `env.${t.env}.`}${configKeyOf(t.b)}`.slice(0, 300),
-    expected:
-      t.reach === "remote"
-        ? "--allow-remote <binding> to let the test reach this real resource"
-        : "--allow-remote <binding>: Wrangler can make this binding remote and FlarePlan cannot tell, so the test may reach the real resource",
+    path: `${config.file}#${t.path}`.slice(0, 300),
+    expected: REACH_EXPECTED[t.reach],
     got: safe(t.name),
     ...(i === 0 ? { fix } : {}),
   }));
-  const untrusted = missing.map((t): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text: `${t.b.type} ${t.name} (${t.env}): ${resourceOf(t.b)}` }));
+  const untrusted = missing.map((t): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text: t.text }));
   return new RemoteBindingRefusal(infos, untrusted);
 }
 
@@ -432,8 +451,23 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   assertId(obligationId, "OBL");
   const m = await loadModel(root, { now: opts.now });
   const { d, o } = findObligation(m.decisions, obligationId);
-  // A person's waiver is not undone by an agent's run; re-proposing the obligation through review opens it again.
-  if (o.status === "waived") throw notAllowed("waived", "an obligation that a person has not waived", o.id);
+  // A person's waiver is not undone by an agent's run: whether it stands is the user's call.
+  if (o.status === "waived") {
+    throw new FlareplanError("E_NOT_ALLOWED", {
+      path: o.id,
+      expected: "an obligation that a person has not waived",
+      got: "waived",
+      fix: makeAction(`attest:${o.id}:waived`, {
+        kind: "ask_user",
+        actor: "user",
+        blocking: [o.id],
+        template: "attest_obligation_waived",
+        params: { decision: d.id },
+        argv: ["explain", d.id],
+        doneWhen: `the user decided whether ${o.id} stays waived (explain ${d.id} shows the reason); while it is, attest does not run it and what needs its test stays unproven`,
+      }),
+    });
+  }
 
   const config = await loadUserConfig();
   const runners = config?.runners ?? {};

@@ -38,7 +38,7 @@ export const obligation: Command = (argv, ctx) =>
         results: [{ obligation: waived, decision: { id: d.id, revision: written.revision } }],
         actions: [],
         errors: [],
-        summary: `${id}: waived by a person; a waiver is not a proof, so rules that need this test still ask for it`,
+        summary: `${id}: waived by a person; a waiver is not a proof, so the findings that need this test stay unproven`,
       },
     };
   });

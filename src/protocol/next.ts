@@ -127,11 +127,21 @@ function relatedTo(m: Model, req: string, impacts: readonly ChangeImpact[]): Set
   return ids;
 }
 
+/** Obligations of live decisions that a person waived: nothing asks to run them, so what needs their test stays unproven. */
+export function waivedObligations(m: Model, forReq?: string): string[] {
+  return m.decisions
+    .filter((d) => !DEAD.has(d.status) && (forReq === undefined || d.requirements.includes(forReq)))
+    .flatMap((d) => d.obligations.filter((o) => o.candidate === d.selected && o.status === "waived").map((o) => o.id));
+}
+
 /** Every pending action, ranked; actions for the user are listed apart from those the agent can do now. */
 export function nextActions(m: Model, results: readonly CheckResult[], opts: NextOptions = {}): { agent: Action[]; waiting_on_user: Action[] } {
   const impacts = opts.impacts ?? [];
+  // attest refuses a waived obligation, so a rule's request to run one would be a dead end: a person's waiver stands.
+  const waived = new Set(m.decisions.flatMap((d) => d.obligations.filter((o) => o.status === "waived").map((o) => o.id)));
+  const refused = (a: Action) => a.do.argv[1] === "attest" && waived.has(a.do.argv[2] ?? "");
   const seen = new Set<string>();
-  const all = ranked([...actionsOf(results), ...recordActions(m, results, impacts)], results).filter((a) => !seen.has(a.id) && seen.add(a.id));
+  const all = ranked([...actionsOf(results), ...recordActions(m, results, impacts)], results).filter((a) => !refused(a) && !seen.has(a.id) && seen.add(a.id));
   const related = opts.for === undefined ? null : relatedTo(m, opts.for, impacts);
   const kept = related === null ? all : all.filter((a) => a.blocking.some((b) => related.has(b)) || a.do.argv.some((x) => related.has(x)));
   const limit = opts.limit ?? Number.POSITIVE_INFINITY;
@@ -176,22 +186,31 @@ export function templatesFor(m: Model, results: readonly CheckResult[], shown: r
 // --- attempts (spec §13.3) ----------------------------------------------------------------------------------------
 
 const ATTEMPTS = "next/attempts.json";
-/** Per action: the attempts so far and the last run of its obligation when `next` last listed it. */
-const Attempts = z.record(z.string(), z.object({ n: z.int().min(0), run: z.string().nullable() }));
+/** Per action: the attempts so far and the trace its verb had left when `next` last listed it. */
+const Attempts = z.record(z.string(), z.object({ n: z.int().min(0), trace: z.string().nullable() }));
 
-/** The run an `attest` action last left on its obligation; null for other actions and for one that never ran. */
-function lastRun(m: Model, a: Action): string | null {
-  if (a.do.argv[1] !== "attest") return null;
-  return m.decisions.flatMap((d) => d.obligations).find((o) => o.id === a.do.argv[2])?.last_run?.run ?? null;
+/**
+ * What the agent running this action's verb leaves behind, as it stands now: the obligation's last run for
+ * `attest`, the decision's inputs for `review` of a recorded decision (an attest run or a person's review changes
+ * only its revision), the requirement for `req`, the account snapshot for `inspect --account`. null for a verb that
+ * leaves nothing FlarePlan can tell apart from other changes.
+ */
+function traceOf(m: Model, a: Action): string | null {
+  const [, verb, sub, id] = a.do.argv;
+  if (verb === "attest") return m.decisions.flatMap((d) => d.obligations).find((o) => o.id === sub)?.last_run?.run ?? null;
+  if (verb === "review") return m.decisions.find((d) => d.id === a.why.params.existing)?.inputs_digest ?? null;
+  if (verb === "req") return m.requirements.find((r) => r.id === id)?.digest ?? null;
+  return verb === "inspect" && sub === "--account" ? (m.account?.id ?? null) : null;
 }
 
 /**
- * Counts, per action, the attempts that left it pending: an `attest` run recorded since `next` last listed it (spec
- * §13.3). Listing an action again is no attempt. The other verbs leave no trace FlarePlan can tell apart, and an
- * action for the user is not the agent's to retry, so those stay at 0. Counts of actions that are no longer pending
- * are dropped, so a resolved action starts over. Kept in privateDir, outside the repository.
+ * Counts, per action, the attempts that left it pending: its verb's trace changed since `next` last listed it, so
+ * the agent acted and the action is still there (spec §13.3). Listing an action again is no attempt. A verb that
+ * leaves no trace, a run that failed before writing anything, and an action for the user (not the agent's to retry)
+ * stay at 0. Counts of actions that are no longer pending are dropped, so a resolved action starts over. Kept in
+ * privateDir, outside the repository.
  */
-// shortcut: two runs between two listings count once; read the runs under privateDir/attest if that hides a loop.
+// shortcut: two attempts between two listings count once; read the runs under privateDir/attest if that hides a loop.
 export async function countAttempts(root: StateRoot, m: Model, shown: readonly Action[], pending: ReadonlySet<string>): Promise<Action[]> {
   const path = await safePath(root.privateDir, ATTEMPTS);
   let text: string | null = null;
@@ -211,10 +230,10 @@ export async function countAttempts(root: StateRoot, m: Model, shown: readonly A
   for (const [id, c] of Object.entries(prev)) if (pending.has(id)) counts[id] = c;
   const out = shown.map((a) => {
     if (a.actor === "user") return a;
-    const run = lastRun(m, a);
+    const trace = traceOf(m, a);
     const before = prev[a.id];
-    const n = before === undefined ? 0 : before.n + (run !== null && run !== before.run ? 1 : 0);
-    counts[a.id] = { n, run };
+    const n = before === undefined ? 0 : before.n + (trace !== null && trace !== before.trace ? 1 : 0);
+    counts[a.id] = { n, trace };
     return { ...a, attempts: n };
   });
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });

@@ -4,12 +4,12 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS } from "../../src/commands/index.ts";
 import { makeAction } from "../../src/core/actions.ts";
-import type { Action } from "../../src/core/schema/actions.ts";
+import { type Action, ActionKind } from "../../src/core/schema/actions.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, Obligation } from "../../src/core/schema/records.ts";
 import { countAttempts, nextActions, STUCK_AFTER } from "../../src/protocol/next.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
-import { fakeRunner, run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
+import { fakeRunner, run, type Sandbox, sandbox, seedDecision, withTty, writeUserConfig } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
@@ -33,6 +33,25 @@ function res(over: Partial<CheckResult> & Pick<CheckResult, "status" | "actions"
     ...over,
   };
 }
+
+/**
+ * The verbs each kind of Action sends to across src (spec §13.1: every kind of `next` maps to a CLI verb). The table
+ * must name every kind; `flareplan next` below checks the actions it hands out against it.
+ */
+const VERBS: Record<ActionKind, readonly string[]> = {
+  ask_user: ["attest", "check", "cost", "explain", "inspect"],
+  fill_requirement: ["next"],
+  link_code: ["req"],
+  fetch_source: ["discover", "sources"],
+  retry_with_quote: ["sources"],
+  run_obligation: ["attest", "next"],
+  grant_permission: ["inspect"],
+  confirm_account: ["check", "inspect"],
+  refresh_snapshot: ["inspect"],
+  triage_change: ["change"],
+  resolve_conflict: ["facts", "review"],
+  review_decision: ["decision"],
+};
 
 const act = (subject: string, over: Partial<Parameters<typeof makeAction>[1]> = {}): Action =>
   makeAction(subject, { kind: "ask_user", actor: "agent", template: "t", argv: ["check"], doneWhen: "done", ...over });
@@ -132,6 +151,13 @@ describe("nextActions ordering and split (spec §13.3)", () => {
     ]);
   });
 
+  it("drops every attest action for an obligation a person waived, a rule's included: attest would refuse it", () => {
+    const d = decision("DEC-x-0001", { obligations: [obl("OBL-waived-0001", { status: "waived", waived_reason: "covered by the staging soak test" }), obl("OBL-open-0001")] });
+    const fromRule = act("rule", { kind: "run_obligation", blocking: ["DEC-x-0001"], argv: ["attest", "OBL-waived-0001"] });
+    const plan = nextActions(model({ decisions: [d] }), [res({ status: "unknown", actions: [fromRule] })]);
+    expect(plan.agent.map((a) => a.do.argv.slice(1))).toEqual([["attest", "OBL-open-0001"]]);
+  });
+
   it("does not repeat an obligation a rule already asks to attest", () => {
     const d = decision("DEC-x-0001", { obligations: [obl("OBL-open-0001")] });
     const fromRule = act("rule", { kind: "run_obligation", blocking: ["DEC-x-0001"], argv: ["attest", "OBL-open-0001"] });
@@ -189,9 +215,32 @@ describe("attempts", () => {
     expect(await count(3)).toBe(0);
   });
 
+  it("counts a review that re-proposed the decision but left the action pending, never another write to the decision", async () => {
+    const root = await s.root();
+    const control = act("control", { kind: "resolve_conflict", blocking: ["DEC-x-0001"], argv: ["review", "<proposal.json>"], params: { existing: "DEC-x-0001", expect_revision: ZERO } });
+    const pending = new Set([control.id]);
+    // Only review writes a decision's inputs; an attest run or a person's review gives it a new revision only.
+    const reviewed = (n: number, revision: string = ZERO) => model({ decisions: [decision("DEC-x-0001", { inputs_digest: `sha256:${String(n).repeat(64)}`, revision } as Partial<Decision>)] });
+    const count = async (m: Model) => (await countAttempts(root, m, [control], pending))[0]!.attempts;
+    expect(await count(reviewed(1))).toBe(0);
+    expect(await count(reviewed(1, `sha256:${"a".repeat(64)}`))).toBe(0);
+    for (let n = 2; n <= STUCK_AFTER + 1; n++) expect(await count(reviewed(n))).toBe(n - 1);
+  });
+
+  it("counts what req and inspect --account leave behind: the requirement and the account snapshot", async () => {
+    const root = await s.root();
+    const link = act("link", { kind: "link_code", argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
+    const refresh = act("refresh", { kind: "refresh_snapshot", argv: ["inspect", "--account"] });
+    const pending = new Set([link.id, refresh.id]);
+    const after = (n: number) => model({ requirements: [{ id: "REQ-a", digest: `sha256:${String(n).repeat(64)}` }], account: { id: `SNAP-example-${n}` } } as unknown as Partial<Model>);
+    for (let n = 1; n <= STUCK_AFTER + 1; n++) {
+      expect((await countAttempts(root, after(n), [link, refresh], pending)).map((a) => a.attempts)).toEqual([n - 1, n - 1]);
+    }
+  });
+
   it("never counts what FlarePlan cannot see the agent run, nor what waits on the user", async () => {
     const root = await s.root();
-    const other = act("other", { argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
+    const other = act("other", { kind: "fetch_source", argv: ["sources", "sync"] });
     const forUser = act("for-user", { kind: "review_decision", actor: "user", argv: ["attest", "OBL-a-0001"] });
     const pending = new Set([other.id, forUser.id]);
     for (const n of [0, 1, 2, 3, 4]) {
@@ -228,8 +277,7 @@ describe("flareplan next", () => {
     }
     const { exit, env } = last;
     expect(exit).toBe(4);
-    const verbs = Object.keys(COMMANDS);
-    for (const a of env.actions) expect(verbs).toContain(a.do.argv[1]);
+    for (const a of env.actions) expect(VERBS[a.kind], a.kind).toContain(a.do.argv[1]);
     // The rule asks for this obligation: it is first (it blocks the decision) and not repeated.
     const attest = env.actions.filter((a) => a.do.argv[1] === "attest");
     expect(attest).toHaveLength(1);
@@ -242,6 +290,19 @@ describe("flareplan next", () => {
     expect(r!.waiting_on_user).toContain(review.id);
     expect(review.attempts).toBe(0);
     expect(env.summary).toContain("stuck");
+  });
+
+  it("after a person's waiver, nothing asks the agent to attest that obligation, and next says it is waived", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const asksFor = (actions: Action[]) => actions.filter((a) => a.do.argv[1] === "attest" && a.do.argv[2] === obligation.id);
+    // The rule asks for it until then.
+    expect(asksFor((await run(s, ["next"])).env.actions)).toHaveLength(1);
+    expect((await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", "covered by the staging soak test"]))).exit).toBe(0);
+    const { env } = await run(s, ["next"]);
+    expect(asksFor(env.actions)).toEqual([]);
+    expect(env.results[0]).toMatchObject({ waived: [obligation.id] });
+    expect(env.summary).toContain("1 waived by a person");
   });
 
   it("--for an unknown requirement is not found, with near IDs", async () => {
@@ -295,6 +356,14 @@ describe("flareplan next --for REQ hands out obligation templates", () => {
 });
 
 describe("every Action names a registered verb", () => {
+  it("every Action kind maps to verbs that are registered commands", () => {
+    expect(Object.keys(VERBS).sort()).toEqual([...ActionKind.options].sort());
+    for (const [kind, verbs] of Object.entries(VERBS)) {
+      expect(verbs.length, kind).toBeGreaterThan(0);
+      for (const v of verbs) expect(Object.keys(COMMANDS), `${kind}: ${v}`).toContain(v);
+    }
+  });
+
   it("every literal argv in src starts with a registered verb", async () => {
     const src = fileURLToPath(new URL("../../src", import.meta.url));
     const files = (await readdir(src, { recursive: true })).filter((f) => f.endsWith(".ts"));

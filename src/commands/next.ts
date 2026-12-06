@@ -1,7 +1,7 @@
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
-import { countAttempts, nextActions, STUCK_AFTER, templatesFor } from "../protocol/next.ts";
+import { countAttempts, nextActions, STUCK_AFTER, templatesFor, waivedObligations } from "../protocol/next.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
@@ -30,12 +30,15 @@ export const next: Command = (argv, ctx) =>
     const user = shown.filter((a) => a.actor === "user");
     const stuck = shown.filter((a) => a.attempts >= STUCK_AFTER).map((a) => a.id);
     const templates = templatesFor(m, results, shown, forReq === undefined ? ["next"] : ["next", "--for", forReq]);
+    // Nothing asks to run these, so they are named here: what needs their test stays unproven.
+    const waived = waivedObligations(m, forReq);
     const counts = [`${agent.length} for the agent`, `${user.length} waiting on the user`];
     if (stuck.length > 0) counts.push(`${stuck.length} stuck after ${STUCK_AFTER}+ attempts`);
     if (templates.length > 0) counts.push(`${templates.length} test templates`);
+    if (waived.length > 0) counts.push(`${waived.length} waived by a person, not proven`);
     return {
       parts: {
-        results: [{ agent: agent.map((a) => a.id), waiting_on_user: user.map((a) => a.id), stuck, templates }],
+        results: [{ agent: agent.map((a) => a.id), waiting_on_user: user.map((a) => a.id), stuck, templates, waived }],
         actions: [...agent, ...user],
         errors: [],
         summary: counts.join(", "),

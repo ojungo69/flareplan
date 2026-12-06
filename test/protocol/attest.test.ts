@@ -3,9 +3,10 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
 import type { ExecFn } from "../../src/core/io.ts";
+import { openLedger } from "../../src/core/ledger.ts";
 import type { EnvConfig } from "../../src/core/schema/config.ts";
 import type { Model } from "../../src/core/schema/model.ts";
-import type { CheckResult } from "../../src/core/schema/records.ts";
+import type { CheckResult, Decision } from "../../src/core/schema/records.ts";
 import { readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
 import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
@@ -152,7 +153,7 @@ describe("remoteRefusal with a computed part in the config", () => {
   const env = (name: string, unresolved: string[]): EnvConfig => ({ name, bindings: [], unresolved: unresolved.map((key) => ({ key, reason: "r" })) }) as unknown as EnvConfig;
   // `dynamic` holds the paths of the computed parts, as the config reader reports them.
   const refusal = (dynamic: string[], ...environments: EnvConfig[]) =>
-    remoteRefusal({ config: { file: "cloudflare.config.ts", environments, dynamic: dynamic.map((path) => ({ path, line: 1 })) } } as unknown as Model, [], new Set(), OBL);
+    remoteRefusal({ config: { file: "cloudflare.config.ts", environments, dynamic: dynamic.map((path) => ({ path, line: 1 })), unknown_keys: [] } } as unknown as Model, [], new Set(), OBL);
 
   it("runs when no computed part can hide a binding", () => {
     expect(refusal(["vars.RETRIES", "compatibility_flags[0]"], env("default", ["vars", "compatibility_flags", "main"]))).toBeNull();
@@ -394,6 +395,83 @@ describe("flareplan attest", () => {
     }
   });
 
+  it("Workers AI, Media Transformations and K2 reach Cloudflare when `remote` is left out: refused unless --allow-remote names them", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    const original = await readFile(config, "utf8");
+    // Cloudflare's local-development docs: AI and Media connect remotely by default. The vendored schema: K2 always
+    // uses the real stream. The normalized config reads `remote: false` for all three.
+    const kinds = [
+      { entry: '"ai": { "binding": "AI" },', name: "AI", path: "wrangler.jsonc#ai" },
+      { entry: '"media": { "binding": "MEDIA" },', name: "MEDIA", path: "wrangler.jsonc#media" },
+      { entry: '"k2": [{ "binding": "EVENTS", "stream": "example-events" }],', name: "EVENTS", path: "wrangler.jsonc#k2" },
+    ];
+    for (const [i, k] of kinds.entries()) {
+      await writeFile(config, original.replace('"vars": {', `${k.entry}\n  "vars": {`));
+      const { obligation } = await seedDecision(s, { key: `remote-default-${i}` });
+      const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+      expect(refused.exit).toBe(2);
+      expect(refused.env.errors).toEqual([
+        expect.objectContaining({ code: "E_REMOTE_BINDING", got: k.name, path: k.path, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", k.name] } }) }),
+      ]);
+      expect(calls).toHaveLength(0);
+      expect((await run(s, ["attest", obligation.id, "--allow-remote", k.name], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }))).exit).toBe(0);
+    }
+  });
+
+  it("a binding that is remote only in a named environment is refused too", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    const production = '"env": { "production": { "kv_namespaces": [{ "binding": "BOOKINGS", "id": "0000000000000000000000000000000b", "remote": true }] } },';
+    await writeFile(config, (await readFile(config, "utf8")).replace('"vars": {', `${production}\n  "vars": {`));
+    const { obligation } = await seedDecision(s);
+    const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(exit).toBe(2);
+    expect(env.errors).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", got: "BOOKINGS", path: "wrangler.jsonc#env.production.kv_namespaces" })]);
+    expect(env.untrusted).toEqual([{ source: "config wrangler.jsonc", provenance: "observed", text: "kv BOOKINGS (production): 0000000000000000000000000000000b" }]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a key the vendored Wrangler schema does not know may declare a remote binding: refused unless --allow-remote names the key", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    const original = await readFile(config, "utf8");
+    // A newer Wrangler's binding kind, set remote; FlarePlan keeps only the key's name.
+    const future = '"example_future_bindings": [{ "binding": "FUTURE", "remote": true }],';
+    for (const [i, [entry, path]] of [
+      [future, "example_future_bindings"],
+      [`"env": { "staging": { ${future} } },`, "env.staging.example_future_bindings"],
+    ].entries()) {
+      await writeFile(config, original.replace('"vars": {', `${entry}\n  "vars": {`));
+      const { obligation } = await seedDecision(s, { key: `unknown-key-${i}` });
+      const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+      expect(refused.exit).toBe(2);
+      expect(refused.env.errors).toEqual([
+        expect.objectContaining({
+          code: "E_REMOTE_BINDING",
+          got: "example_future_bindings",
+          path: `wrangler.jsonc#${path}`,
+          fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", "example_future_bindings"] } }),
+        }),
+      ]);
+      expect(calls).toHaveLength(0);
+      expect((await run(s, ["attest", obligation.id, "--allow-remote", "example_future_bindings"], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }))).exit).toBe(0);
+    }
+  });
+
+  it("the Action names every binding the run needs, so following it never drops one allowed before", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    const original = await readFile(config, "utf8");
+    await writeFile(config, original.replace('"id": "0000000000000000000000000000000a" }', '"id": "0000000000000000000000000000000a", "remote": true }').replace('"vars": {', '"ai": { "binding": "AI" },\n  "vars": {'));
+    const { obligation } = await seedDecision(s);
+    const partly = await run(s, ["attest", obligation.id, "--allow-remote", "BOOKINGS"], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(partly.env.errors).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", got: "AI" })]);
+    const argv = partly.env.errors[0]!.fix!.do.argv;
+    expect(argv).toEqual(["flareplan", "attest", obligation.id, "--allow-remote", "BOOKINGS,AI"]);
+    expect((await run(s, argv.slice(1), fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
+  });
+
   it("a Durable Object binding cannot be remote in Wrangler's schema, so it needs no --allow-remote", async () => {
     await writeUserConfig(s);
     const config = join(s.repo, "wrangler.jsonc");
@@ -425,6 +503,47 @@ describe("flareplan attest", () => {
     const { obligation } = await seedDecision(s, { args: ["--reporter=dot", "--no-file-parallelism"], key: "args-ok" });
     expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
     expect(calls[0]!.args.slice(-2)).toEqual(["--reporter=dot", "--no-file-parallelism"]);
+  });
+
+  it("only options that leave the registered run as it is may follow the file", async () => {
+    await writeUserConfig(s);
+    const refused = [
+      // Another root, directory, config or project runs other files under the same "Test Files 1".
+      "--root=other",
+      "-r",
+      "--dir=other",
+      "--config=other.config.ts",
+      "--project=other",
+      // Rewrites snapshot files in the repository.
+      "-u",
+      "--update",
+      // Loads a module that can print the summary FlarePlan reads.
+      "--reporter=./fake-summary.mjs",
+      "--reporter=example-reporter",
+      "--test-reporter=./fake-summary.mjs",
+      "--setupFiles=./setup.ts",
+      "--import=./setup.mjs",
+      // A built-in reporter whose output carries no summary FlarePlan reads, or that writes files.
+      "--reporter=json",
+      "--reporter=blob",
+      // Retries or filters change what a pass means.
+      "--retry=3",
+      "--testNamePattern=winner",
+      "--remote=true",
+    ];
+    for (const [i, a] of refused.entries()) {
+      const { obligation } = await seedDecision(s, { args: [a], key: `arg-${i}` });
+      const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+      expect(exit, a).toBe(2);
+      expect(env.errors[0], a).toMatchObject({ code: "E_NOT_ALLOWED", path: "test.args" });
+    }
+    expect(calls).toHaveLength(0);
+    for (const [i, args] of [["--reporter=verbose"], ["--reporter=tree"]].entries()) {
+      const { obligation } = await seedDecision(s, { args, key: `arg-ok-${i}` });
+      expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
+    }
+    const { obligation } = await seedDecision(s, { runner: "node-test", file: "test/pass.test.mjs", testText: "// two passing tests\n", args: ["--test-reporter=spec"], key: "arg-ok-node" });
+    expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "node-pass", control: "node-fail" }, calls))).exit).toBe(0);
   });
 
   it("--remote in the args reaches every binding, so each must be allowed", async () => {
@@ -530,9 +649,41 @@ describe("flareplan attest", () => {
     const { decision, obligation } = await seedDecision(s, { obligation: { status: "waived" } });
     const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
     expect(exit).toBe(2);
-    expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", got: "waived" });
+    // Only the user can change a person's call; explain shows the waiver and its reason.
+    expect(env.errors[0]).toMatchObject({
+      code: "E_NOT_ALLOWED",
+      got: "waived",
+      fix: { kind: "ask_user", actor: "user", blocking: [obligation.id], why: { template: "attest_obligation_waived" }, do: { argv: ["flareplan", "explain", decision.id] } },
+    });
     expect(calls).toHaveLength(0);
     expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+  });
+
+  it("a decision rewritten while the test ran is a revision conflict, and this machine still records the run", async () => {
+    await writeUserConfig(s);
+    const { decision, obligation } = await seedDecision(s);
+    const root = await s.root();
+    let rewritten: Decision | undefined;
+    const pass = fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls);
+    const racing: ExecFn = async (file, args, opts) => {
+      // Another agent records a new revision of the decision while the test runs.
+      if (!rewritten) {
+        const ledger = await openLedger(root);
+        const { revision, parent_revision: _p, updated_at: _u, updated_by: _b, schema_version: _s, kind: _k, ...content } = (await ledger.read("Decision", decision.id))!;
+        rewritten = await ledger.write("Decision", { ...content, context: "Rewritten while the test ran." }, { expectRevision: revision, actor: "agent", now: NOW });
+      }
+      return pass(file, args, opts);
+    };
+    const { exit, env } = await run(s, ["attest", obligation.id], racing);
+    expect(exit).toBe(3);
+    expect(env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", expected: decision.revision, got: rewritten!.revision });
+    expect(calls).toHaveLength(2);
+    // The other write stands, untouched...
+    expect(await readDecision(s, decision.id)).toMatchObject({ revision: rewritten!.revision, obligations: [{ status: "open", last_run: null }] });
+    // ...and the fact that the test ran here is not lost.
+    const local = await readdir(join(root.privateDir, "attest"));
+    expect(local).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(root.privateDir, "attest", local[0]!), "utf8"))).toMatchObject({ obligation: obligation.id, decision: decision.id, status: "passed", strength: "strong" });
   });
 
   it("an unknown obligation is not found, with near IDs", async () => {
