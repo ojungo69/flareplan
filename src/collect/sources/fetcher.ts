@@ -49,6 +49,8 @@ export async function fetchPage(f: Fetcher, raw: string): Promise<{ url: URL; bo
   }
   checkUrl(res.finalUrl);
   if (res.status !== 200) throw failed(`http_${res.status}`);
+  // An empty page is a failed read, not a page from which every quote vanished.
+  if (res.body.trim() === "") throw failed("empty_body");
   if (Buffer.byteLength(res.body, "utf8") > MAX_BYTES) throw failed("too_large");
   if (!CONTENT_TYPES.includes(res.contentType.split(";")[0]!.trim().toLowerCase())) throw failed("unsupported_content_type");
   return { url, body: res.body };
@@ -75,7 +77,10 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** The real fetcher (never used by tests): redirects are followed by hand so each hop is re-checked. */
+/**
+ * The real fetcher, for cli.ts. Redirects are followed by hand so each hop is re-checked; `Accept: text/markdown`
+ * asks developers.cloudflare.com for Markdown (SF-md-accept-header). Tests pass a scripted fetchImpl, never the network.
+ */
 export function httpFetcher(limits = { maxBytes: MAX_BYTES, timeoutMs: TIMEOUT_MS }, fetchImpl: typeof fetch = fetch): Fetcher {
   return async (start) => {
     const signal = AbortSignal.timeout(limits.timeoutMs);

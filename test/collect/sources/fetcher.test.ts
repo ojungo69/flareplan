@@ -68,8 +68,9 @@ describe("fetchPage", () => {
     expect(await failure(fetchPage(fixtureFetcher({ [KV]: big }), KV))).toMatchObject({ code: "E_FETCH_FAILED", got: "too_large" });
   });
 
-  it("reports a missing page, an HTML page and a thrown error by code only", async () => {
+  it("reports a missing page, an empty page, an HTML page and a thrown error by code only", async () => {
     expect(await failure(fetchPage(fixtureFetcher({}), KV))).toMatchObject({ code: "E_FETCH_FAILED", got: "http_404" });
+    expect(await failure(fetchPage(fixtureFetcher({ [KV]: " \n" }), KV))).toMatchObject({ code: "E_FETCH_FAILED", got: "empty_body" });
     const html: Fetcher = async (u) => ({ status: 200, contentType: "text/html; charset=utf-8", body: "<html>", finalUrl: u.href });
     expect(await failure(fetchPage(html, KV))).toMatchObject({ code: "E_FETCH_FAILED", got: "unsupported_content_type" });
     const thrower: Fetcher = async () => {

@@ -57,17 +57,18 @@ const within = (a: Set<string>, b: Set<string>) => [...a].every((n) => b.has(n))
 
 /**
  * Facts on one topic whose quotes state numbers that neither contains are in conflict (spec §8.3). Both stay recorded
- * with their own fetched_at, and FlarePlan never picks one. Only current facts take part: a stale or unavailable fact
- * states nothing now. Returns the freshness of every fact of the topic.
+ * with their own fetched_at, and FlarePlan never picks one. A stale fact (quote confirmed gone) no longer disagrees;
+ * an unavailable one still does, so a failed fetch never clears a conflict. Returns the freshness of every fact of the
+ * topic; only current and conflict facts change.
  */
 export function markConflicts(facts: readonly Pick<SourceFact, "id" | "origin" | "quote" | "freshness">[], topicKey: string): Map<string, Freshness> {
   const mine = facts.filter((f) => topicOf(f) === topicKey);
-  const live = mine.filter((f) => f.freshness === "current" || f.freshness === "conflict").map((f) => ({ f, n: numbersOf(f.quote) }));
+  const voices = mine.filter((f) => f.freshness !== "stale").map((f) => ({ f, n: numbersOf(f.quote) }));
   return new Map(
     mine.map((f) => {
-      const me = live.find((l) => l.f === f);
-      if (!me) return [f.id, f.freshness];
-      const clash = live.some((o) => o !== me && me.n.size > 0 && o.n.size > 0 && !within(me.n, o.n) && !within(o.n, me.n));
+      const me = voices.find((v) => v.f === f);
+      if (!me || f.freshness === "unavailable") return [f.id, f.freshness];
+      const clash = voices.some((o) => o !== me && me.n.size > 0 && o.n.size > 0 && !within(me.n, o.n) && !within(o.n, me.n));
       return [f.id, clash ? "conflict" : "current"];
     }),
   );

@@ -172,11 +172,14 @@ describe("conflicts", () => {
         [LIMITS_URL, "conflict", T1],
       ]),
     );
-    // A sync of unchanged pages keeps the conflict and writes nothing; once one quote is gone, the other is current.
-    expect((await syncFacts(ledger, pages, T2)).map((r) => [r.id, r.freshness, r.changed])).toEqual([
-      [now.id, "conflict", false],
-      [old.id, "conflict", false],
-    ].sort());
+    const state = async (f: Fetcher) => Object.fromEntries((await syncFacts(ledger, f, T2)).map((r) => [r.id, [r.freshness, r.changed]]));
+    // A sync of unchanged pages keeps the conflict and writes nothing.
+    expect(await state(pages)).toEqual({ [old.id]: ["conflict", false], [now.id]: ["conflict", false] });
+    // An unreadable page never clears the conflict: its last verified quote still disagrees.
+    const limitsOnly = fixtureFetcher({ [LIMITS_URL]: doc("raw/pricing-limits--workers-limits.md") });
+    expect(await state(limitsOnly)).toEqual({ [old.id]: ["unavailable", true], [now.id]: ["conflict", false] });
+    expect(await state(pages)).toEqual({ [old.id]: ["conflict", true], [now.id]: ["conflict", false] });
+    // Once one quote is confirmed gone, the other is current again.
     const gone = fixtureFetcher({ [LIMITS_URL]: doc("raw/pricing-limits--workers-limits.md"), [SKILL_URL]: "# Cloudflare\n" });
     expect(Object.fromEntries((await syncFacts(ledger, gone, T2)).map((r) => [r.id, r.freshness]))).toEqual({ [old.id]: "stale", [now.id]: "current" });
   });
@@ -197,6 +200,12 @@ describe("conflicts", () => {
       "SF-limit-c3d4": "conflict",
       "SF-limit-e5f6": "current",
       "SF-limit-0a0b": "stale",
+    });
+    // An unavailable fact keeps its freshness but still disagrees; a stale one no longer does.
+    expect(Object.fromEntries(markConflicts([f("SF-y-0001", "10 ms"), f("SF-y-0002", "50 ms", "unavailable"), f("SF-y-0003", "30 ms", "stale")], "y"))).toEqual({
+      "SF-y-0001": "conflict",
+      "SF-y-0002": "unavailable",
+      "SF-y-0003": "stale",
     });
     // Agreeing numbers, or one quote adding detail to another, are not a conflict.
     expect(Object.fromEntries(markConflicts([f("SF-x-0001", "100,000/day"), f("SF-x-0002", "100000 requests, reset at 0 UTC")], "x"))).toEqual({
@@ -242,6 +251,8 @@ describe("syncFacts", () => {
     expect(await ledger.read("SourceFact", fact.id)).toMatchObject({ freshness: "unavailable", fetched_at: T0, context: fact.context });
     // Fetchable again: current, and nothing else changed.
     expect(await sync({ [KV_URL]: KV }, T2)).toEqual([{ id: fact.id, freshness: "current", needs_review: false, changed: true }]);
+    // An empty 200 response is a failed read too, never a page whose quotes all vanished.
+    expect(await sync({ [KV_URL]: "" }, T2)).toEqual([{ id: fact.id, freshness: "unavailable", needs_review: false, changed: true, reason: "empty_body" }]);
   });
 
   it("syncs seed facts that ledger decisions cite, and no other seed fact", async () => {
