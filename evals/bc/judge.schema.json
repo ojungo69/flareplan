@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "list": { "type": "string" },
+          "index": { "type": "integer" },
+          "item": { "type": "string" },
+          "answer_1": { "type": "boolean" },
+          "answer_2": { "type": "boolean" },
+          "note": { "type": "string" }
+        },
+        "required": ["list", "index", "item", "answer_1", "answer_2", "note"]
+      }
+    }
+  },
+  "required": ["items"]
+}
