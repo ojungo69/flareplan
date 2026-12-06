@@ -12,10 +12,12 @@ import { assertId, KEY_RE, makeId } from "../core/ids.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
+import type { CodeSnapshot } from "../core/schema/code.ts";
 import { RequirementInput } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
 import type { Requirement } from "../core/schema/records.ts";
 import { loadCatalog } from "../discover/catalog.ts";
+import { factProduct } from "../discover/discover.ts";
 
 const MAX_INPUT_BYTES = 256 * 1024;
 type Semantics = RequirementInput["semantics"];
@@ -97,14 +99,43 @@ function priorityAction(req: Requirement): Action {
   });
 }
 
+const MAX_LINK_OPTIONS = 25;
+
+/**
+ * Asks the agent to link a requirement to the code it is about, so the rules that compare code with a requirement
+ * run. null once any code key is linked. Candidates: facts of a product the capabilities point to, else every fact
+ * but env.use; sorted, capped, the rest counted. Nothing in the snapshot: says so and lists no key.
+ */
+export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts">): Action | null {
+  if ((req.input.links?.code ?? []).length > 0) return null;
+  const products = new Set(loadCatalog().products.filter((p) => p.capabilities.some((c) => req.input.capabilities.includes(c.capability))).map((p) => p.id));
+  const byProduct = code.facts.filter((f) => products.has(factProduct(f.kind) ?? ""));
+  const pool = byProduct.length > 0 ? byProduct : code.facts.filter((f) => f.kind !== "env.use");
+  const keys = [...new Set(pool.map((f) => f.key))].sort();
+  const shown = keys.slice(0, MAX_LINK_OPTIONS);
+  return makeAction(`${req.id}:link-code`, {
+    kind: "link_code",
+    actor: "agent",
+    blocking: [req.id],
+    template: keys.length > 0 ? "requirement_unlinked" : "requirement_unlinked_no_candidate",
+    params: { requirement: req.id, candidates: keys.length, more: keys.length - shown.length, from: byProduct.length > 0 ? "capability products" : "all code facts" },
+    argv: ["req", "link", req.id, "--code", "<code key>"],
+    ...(shown.length > 0 ? { options: shown } : {}),
+    doneWhen: `requirement ${req.id} links to the code it is about`,
+  });
+}
+
 /**
  * Every question still open on a requirement: unanswered semantics, then start's drafts (the priority, the
  * capabilities) until they are confirmed. Every command that returns a requirement's questions should take them here.
  */
-export async function openQuestions(root: StateRoot, req: Requirement): Promise<Action[]> {
+export async function openQuestions(root: StateRoot, req: Requirement, code?: Pick<CodeSnapshot, "facts">, now = new Date().toISOString()): Promise<Action[]> {
   const out = requirementQuestions(req);
   if ((await prioritySource(root, req)) === "guessed") out.push(priorityAction(req));
   if ((await capabilitiesSource(root, req)) === "guessed") out.push(capabilitiesAction(req, req.input.capabilities));
+  // A caller that has the model passes its snapshot; one that does not (req) scans only while nothing is linked.
+  const link = (req.input.links?.code ?? []).length > 0 ? null : linkCodeAction(req, code ?? (await loadModel(root, { now })).code);
+  if (link) out.push(link);
   return out;
 }
 

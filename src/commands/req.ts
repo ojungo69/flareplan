@@ -18,7 +18,7 @@ export const req: Command = (argv, ctx) =>
     const root = await stateRootFor(flags, ctx);
     const r = answer ? await answerRequirement(root, id!, rest[0]!, flags.value as string) : await linkRequirement(root, id!, flags.code as string, ctx.now);
     // What start drafted stays open until it is confirmed.
-    const questions = await openQuestions(root, r);
+    const questions = await openQuestions(root, r, undefined, ctx.now);
     return {
       parts: {
         results: [{ requirement: r.id, file: cliPath(root, join(root.root, r.file)), digest: r.digest, input: r.input }],

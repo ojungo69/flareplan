@@ -92,7 +92,7 @@ export async function start(root: StateRoot, text: string, now: string): Promise
   const scaffold = proposalFile(key);
   if ((await readInputOrNull(root, scaffold)) === null) await writeScaffold(root, m, req, found, key, now);
 
-  const questions = await openQuestions(root, req);
+  const questions = await openQuestions(root, req, m.code);
   // start stays offline, so the Directory was not read: an empty unclassified list means "not checked" here.
   questions.push(makeAction(`${id}:directory`, { kind: "fetch_source", actor: "agent", template: "start.directory-not-checked", params: { requirement: id }, argv: ["discover", id], doneWhen: "discover has read the Docs directory for unclassified products" }));
   return { requirement: id, requirementFile: req.file, created, questions, discover: result, scaffold };

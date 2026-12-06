@@ -8,6 +8,7 @@ import type { Action } from "../core/schema/actions.ts";
 import { CodeKey, type Severity } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
+import { linkCodeAction } from "./requirements.ts";
 import { type ObligationKind, obligationKey, obligationTemplate } from "../rules/templates.ts";
 
 // flareplan next (spec §13.3): every pending Action in one ranked list, split into what the agent can do now and
@@ -37,6 +38,12 @@ export interface NextOptions {
 function recordActions(m: Model, results: readonly CheckResult[], impacts: readonly ChangeImpact[]): Action[] {
   const asked = new Set(actionsOf(results).flatMap((a) => (a.do.argv[1] === "attest" ? [a.do.argv[2]] : [])));
   const out: Action[] = [];
+  // A rule that already asks to link this requirement (with its own, narrower candidates) is not asked twice.
+  const linking = new Set(actionsOf(results).flatMap((a) => (a.do.argv[1] === "req" && a.do.argv[2] === "link" ? [a.do.argv[3]] : [])));
+  for (const r of m.requirements) {
+    const link = linking.has(r.id) ? null : linkCodeAction(r, m.code);
+    if (link) out.push(link);
+  }
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
     for (const o of d.obligations) {

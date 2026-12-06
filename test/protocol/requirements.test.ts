@@ -3,7 +3,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { answerRequirement, linkRequirement, openQuestions, requirementQuestions } from "../../src/protocol/requirements.ts";
+import { answerRequirement, linkCodeAction, linkRequirement, openQuestions, requirementQuestions } from "../../src/protocol/requirements.ts";
 import { start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
@@ -71,7 +71,7 @@ describe("req answer", () => {
     expect(exit).toBe(4);
     expect(env.results[0]).toMatchObject({ requirement: REQ, input: { semantics: { slot_model: "fixed" } } });
     // The capabilities start guessed are still open too, until the agent confirms them.
-    expect(env.actions.map((a) => a.why.params.field ?? a.why.template)).toEqual(["source_of_truth", "external_writers", "requirement_priority_guessed", "requirement_capabilities_guessed"]);
+    expect(env.actions.map((a) => a.why.params.field ?? a.why.template)).toEqual(["source_of_truth", "external_writers", "requirement_priority_guessed", "requirement_capabilities_guessed", "requirement_unlinked"]);
     expect((await t.run(["req", "answr", REQ, "Q-slot-model", "--value", "fixed"])).env.errors[0]).toMatchObject({ code: "E_VALIDATION", did_you_mean: ["answer"] });
   });
 
@@ -194,5 +194,40 @@ describe("req link", () => {
     const { exit, env } = await t.run(["req", "link", REQ, "--code", "kv.read-then-write:src/booking.ts#claimSlot"]);
     expect(exit).toBe(2);
     expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: expect.stringMatching(/^\/links(\/code)? \(inputs\/requirements\/two-customers-try-book-same\.yaml:\d+:\d+\)$/) });
+  });
+});
+
+describe("link_code action", () => {
+  const linkAction = async (r: Parameters<typeof openQuestions>[1]) => (await openQuestions(t.root, r)).find((a) => a.kind === "link_code");
+
+  it("start offers the KV read-then-write among the candidate keys, until a key is linked", async () => {
+    const r = await start(t.root, EN, T1);
+    const a = r.questions.find((q) => q.kind === "link_code");
+    expect(a).toMatchObject({ actor: "agent", blocking: [REQ], do: { argv: ["flareplan", "req", "link", REQ, "--code", "<code key>"] } });
+    expect(a?.options).toContain(CODE);
+    const linked = await linkRequirement(t.root, REQ, CODE, T1);
+    expect(await linkAction(linked)).toBeUndefined();
+    expect((await openQuestions(t.root, linked)).some((q) => q.kind === "link_code")).toBe(false);
+  });
+
+  it("falls back to every code key but env.use when no product of the capabilities has code", async () => {
+    const req = { id: REQ, digest: "x", file: "x", input: { capabilities: ["scheduled-execution"], semantics: {} } } as never;
+    const a = linkCodeAction(req, { facts: [{ kind: "kv.op", key: "kv.op:b" }, { kind: "env.use", key: "env.use:a" }, { kind: "kv.op", key: "kv.op:a" }] } as never);
+    expect(a?.options).toEqual(["kv.op:a", "kv.op:b"]);
+  });
+
+  it("caps the list and counts the rest", () => {
+    const facts = Array.from({ length: 30 }, (_, i) => ({ kind: "d1.statement", key: `d1.statement:f${String(i).padStart(2, "0")}` }));
+    const req = { id: REQ, digest: "x", file: "x", input: { capabilities: ["single-winner"], semantics: {} } } as never;
+    const a = linkCodeAction(req, { facts } as never);
+    expect(a?.options).toHaveLength(25);
+    expect(a?.why.params).toMatchObject({ more: 5 });
+  });
+
+  it("says so when the snapshot has no candidate, and invents no keys", () => {
+    const req = { id: REQ, digest: "x", file: "x", input: { capabilities: ["single-winner"], semantics: {} } } as never;
+    const a = linkCodeAction(req, { facts: [{ kind: "env.use", key: "env.use:a" }] } as never);
+    expect(a?.why.template).toBe("requirement_unlinked_no_candidate");
+    expect(a?.options).toBeUndefined();
   });
 });

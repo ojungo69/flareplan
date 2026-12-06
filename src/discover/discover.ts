@@ -39,15 +39,21 @@ export function environmentsDiffer(m: Model): boolean {
   return sets.some((s) => !sameSet(s, sets[0]!));
 }
 
+/** The catalog product a code fact belongs to; undefined for facts that name none (env.use, handler, fetch.external). */
+export function factProduct(kind: string): string | undefined {
+  if (kind.startsWith("kv.")) return "kv";
+  if (kind.startsWith("d1.")) return "d1";
+  if (kind.startsWith("queue.")) return "queues";
+  return kind === "do.class" ? "durable-objects" : undefined;
+}
+
 /** Catalog products used in every environment, plus those the code facts show. A staging-only binding is not status quo. */
 export function productsInUse(m: Model): string[] {
   const sets = (m.config?.environments ?? []).map(envProducts);
   const used = new Set<string>(sets.length === 0 ? [] : [...sets[0]!].filter((x) => sets.every((s) => s.has(x))));
   for (const f of m.code.facts) {
-    if (f.kind.startsWith("kv.")) used.add("kv");
-    else if (f.kind.startsWith("d1.")) used.add("d1");
-    else if (f.kind.startsWith("queue.")) used.add("queues");
-    else if (f.kind === "do.class") used.add("durable-objects");
+    const p = factProduct(f.kind);
+    if (p) used.add(p);
   }
   return m.catalog.products.map((p) => p.id).filter((id) => used.has(id));
 }

@@ -187,6 +187,23 @@ describe("nextActions ordering and split (spec §13.3)", () => {
   });
 });
 
+describe("nextActions link_code", () => {
+  const req = (links?: string[]) => ({ id: "REQ-a", input: { capabilities: ["single-winner"], semantics: {}, ...(links ? { links: { code: links } } : {}) } });
+  const code = { facts: [{ kind: "d1.statement", key: "d1.statement:x" }] };
+  const plan = (r: ReturnType<typeof req>, results: CheckResult[] = []) => nextActions(model({ requirements: [r], code } as unknown as Partial<Model>), results).agent.filter((a) => a.kind === "link_code");
+
+  it("asks an unlinked requirement to link code, listing the candidate keys", () => {
+    expect(plan(req())).toMatchObject([{ blocking: ["REQ-a"], options: ["d1.statement:x"] }]);
+  });
+  it("stops once a key is linked", () => {
+    expect(plan(req(["d1.statement:x"]))).toEqual([]);
+  });
+  it("leaves it to a rule that already asks for this requirement", () => {
+    const rule = act("rule-link", { kind: "link_code", argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
+    expect(plan(req(), [res({ status: "unknown", actions: [rule] })]).map((a) => a.id)).toEqual([rule.id]);
+  });
+});
+
 describe("attempts", () => {
   let s: Sandbox;
   beforeEach(async () => {
