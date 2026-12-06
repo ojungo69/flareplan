@@ -142,21 +142,38 @@ describe("sources add", () => {
     expect(((await run(["facts", "search", DAILY])).env.results as SourceFact[]).map((f) => f.id).sort()).toEqual(ids);
   });
 
-  it("case 09 end to end, source fixed: add and sync stay blocked until the skill's new sentence is added, then complete", async () => {
+  it("case 09 end to end, source fixed: add and sync stay blocked after the skill's new sentence, until a person keeps the docs", async () => {
+    const at = (min: number) => `2026-12-06T12:0${min}:00.000Z`;
+    const FIXED = "# Cloudflare\n\n- Workers Free plan: 100,000 requests per day\n";
     pages[SKILL] = "# Cloudflare\n\n- Workers Free plan: 10,000 requests per day\n";
     pages[LIMITS] = doc("raw/pricing-limits--workers-limits.md");
     const old = (await add(SKILL, DAILY, "Workers Free plan: 10,000 requests per day")).env.results[0] as SourceFact;
     const docs = (await add(LIMITS, DAILY, DOCS_QUOTE)).env.results[0] as SourceFact;
-    pages[SKILL] = "# Cloudflare\n\n- Workers Free plan: 100,000 requests per day\n";
-    const synced = await run(["sources", "sync"], "2026-12-06T12:01:00.000Z");
+    pages[SKILL] = FIXED;
+    const synced = await run(["sources", "sync"], at(1));
     expect([synced.exit, synced.env.actions.map((a) => a.blocking)]).toEqual([4, [[docs.id]]]);
-    const fresh = await run(["sources", "add", SKILL, "--key", DAILY, "--quote", "Workers Free plan: 100,000 requests per day", "--claim", "100,000."], "2026-12-06T12:02:00.000Z");
+    // The skill's new sentence agrees with the docs and is current, but FlarePlan never ends the conflict itself.
+    const fresh = await run(["sources", "add", SKILL, "--key", DAILY, "--quote", "Workers Free plan: 100,000 requests per day", "--claim", "100,000."], at(2));
     const fact = fresh.env.results[0] as SourceFact;
-    expect([fresh.exit, fresh.env.state, fresh.env.actions, fresh.env.summary]).toEqual([0, "complete", [], `${fact.id}: current; ${NUMBERS_ONLY}`]);
-    const again = await run(["sources", "sync"], "2026-12-06T12:03:00.000Z");
-    expect([again.exit, again.env.state, again.env.actions]).toEqual([0, "complete", []]);
-    const listed = ((await run(["facts", "search", DAILY])).env.results as SourceFact[]).map((f) => [f.id, f.freshness]);
-    expect(Object.fromEntries(listed)).toEqual({ [old.id]: "stale", [docs.id]: "current", [fact.id]: "current" });
+    expect([fresh.exit, fresh.env.state, fresh.env.summary]).toEqual([4, "blocked_on_human", `${fact.id}: current; ${NUMBERS_ONLY}`]);
+    expect(fresh.env.actions).toEqual([expect.objectContaining({ kind: "resolve_conflict", actor: "user", blocking: [docs.id], do: { argv: RESOLVE }, options: [docs.id] })]);
+    expect((await run(["sources", "sync"], at(3))).exit).toBe(4);
+    // A person keeps the docs at a terminal, which sets the stale skill quote aside.
+    const kept = await atTerminal(() => run(["facts", "resolve", docs.id, "--reason", "The skill now states the docs' number."], at(4)));
+    expect([kept.exit, kept.env.state, kept.env.summary]).toEqual([0, "complete", `${docs.id}: current; set aside ${old.id}`]);
+    // It stays ended: through a failed fetch of the skill page, its return, and a rewording that keeps the number.
+    const steps: [string | undefined, Record<string, string>][] = [
+      [undefined, { [old.id]: "stale", [docs.id]: "current", [fact.id]: "unavailable" }],
+      [FIXED, { [old.id]: "stale", [docs.id]: "current", [fact.id]: "current" }],
+      ["# Cloudflare\n\n- Each day allows up to 100,000 requests on Workers Free.\n", { [old.id]: "stale", [docs.id]: "current", [fact.id]: "stale" }],
+    ];
+    for (const [i, [skill, want]] of steps.entries()) {
+      if (skill === undefined) delete pages[SKILL];
+      else pages[SKILL] = skill;
+      const sync = await run(["sources", "sync"], at(5 + i));
+      expect([sync.exit, sync.env.state, sync.env.actions], `step ${i}`).toEqual([0, "complete", []]);
+      expect(Object.fromEntries((sync.env.results as { id: string; freshness: string }[]).map((r) => [r.id, r.freshness])), `step ${i}`).toEqual(want);
+    }
   });
 
   it("case 09 end to end, source not fixed: only a person at a terminal keeps a side, and add and sync then complete", async () => {

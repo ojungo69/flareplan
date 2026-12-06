@@ -34,6 +34,11 @@ describe("parseDirectory", () => {
     expect(parseDirectory(md)).toEqual([{ slug: "agent-lee", name: "Agent Lee", url: "https://developers.cloudflare.com/agent-lee/" }]);
   });
 
+  it("turns line feeds, tabs and carriage returns in a name into single spaces", () => {
+    const md = "[** Agent\nLee\tX\r\n Y ** x](https://developers.cloudflare.com/agent-lee/)";
+    expect(parseDirectory(md)).toEqual([{ slug: "agent-lee", name: "Agent Lee X Y", url: "https://developers.cloudflare.com/agent-lee/" }]);
+  });
+
   it("returns nothing for a page without entries", () => {
     expect(parseDirectory("# Docs directory\n\nNo folders found")).toEqual([]);
   });

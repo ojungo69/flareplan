@@ -25,7 +25,7 @@ export function parseDirectory(md: string): DirectoryEntry[] {
     // Controls, bidi, zero-width, soft-hyphen and tag characters never belong in a slug or a product name.
     const url = m[2]!.replace(HIDDEN, "").split(/[?#]/)[0]!;
     const slug = url.slice(HOST.length).replace(/^\/+|\/+$/g, "");
-    const name = m[1]!.replace(HIDDEN, "").trim().slice(0, 100);
+    const name = m[1]!.replace(HIDDEN, "").replace(/\s+/g, " ").trim().slice(0, 100);
     if (slug === "" || name === "" || seen.has(slug)) continue;
     seen.add(slug);
     out.push({ slug, name, url: `${HOST}/${slug}/` });

@@ -2190,7 +2190,7 @@
      "fetched_at": "2026-12-06T07:03:45Z",
      "raw_sha256": "82df0c5d9d917d5de856294490371bd631919a40899882d7826d55ffe42c9cf6",
      "contradicts_expectation": false,
-     "notes": "Item 1 of the list after \"When a command needs an account, `cf` selects one in this order:\". FlarePlan passes the target account to cf only through this variable. The recorded page carries no fetch time: fetched_at is the time of commit 8622782, which recorded it (the fetch was no later).",
+     "notes": "Item 1 of the list after \"When a command needs an account, `cf` selects one in this order:\". FlarePlan passes the target account to cf only through this variable. The recorded page carries no fetch time: fetched_at is the time of commit 8622782, which recorded it (the fetch was no later). Sync does not verify the order: the projection drops the list number, so a reordered list leaves this fact current.",
      "verified": true,
      "verify_note": "exact, once in fixtures/docs/raw/cf--get-started.md (grep -F)"
     },
@@ -2204,7 +2204,7 @@
      "fetched_at": "2026-12-06T07:03:45Z",
      "raw_sha256": "82df0c5d9d917d5de856294490371bd631919a40899882d7826d55ffe42c9cf6",
      "contradicts_expectation": false,
-     "notes": "Item 2 of the same list. FlarePlan reads this as loading the project's config module, so it runs cf from an empty private directory (spec §14); the page does not say how cf loads the file. The recorded page carries no fetch time: fetched_at is the time of commit 8622782, which recorded it (the fetch was no later).",
+     "notes": "Item 2 of the same list. FlarePlan reads this as loading the project's config module, so it runs cf from an empty private directory (spec §14); the page does not say how cf loads the file. The recorded page carries no fetch time: fetched_at is the time of commit 8622782, which recorded it (the fetch was no later). Sync does not verify the order: the projection drops the list number, so a reordered list leaves this fact current.",
      "verified": true,
      "verify_note": "exact, once in fixtures/docs/raw/cf--get-started.md (grep -F)"
     },
@@ -2218,7 +2218,7 @@
      "fetched_at": "2026-12-06T07:03:45Z",
      "raw_sha256": "82df0c5d9d917d5de856294490371bd631919a40899882d7826d55ffe42c9cf6",
      "contradicts_expectation": false,
-     "notes": "Item 3 of the same list. The recorded page carries no fetch time: fetched_at is the time of commit 8622782, which recorded it (the fetch was no later).",
+     "notes": "Item 3 of the same list. The recorded page carries no fetch time: fetched_at is the time of commit 8622782, which recorded it (the fetch was no later). Sync does not verify the order: the projection drops the list number, so a reordered list leaves this fact current.",
      "verified": true,
      "verify_note": "exact, once in fixtures/docs/raw/cf--get-started.md (grep -F)"
     },
@@ -2246,7 +2246,7 @@
      "fetched_at": "2026-12-06T07:03:45Z",
      "raw_sha256": "82df0c5d9d917d5de856294490371bd631919a40899882d7826d55ffe42c9cf6",
      "contradicts_expectation": false,
-     "notes": "The order is CLOUDFLARE_API_TOKEN (also from a .env file), --profile, CLOUDFLARE_AUTH_PROFILE, this directory-bound profile, then the default profile; so the directory cf runs in can choose its credentials. The recorded page carries no fetch time: fetched_at is the time of commit 8622782, which recorded it (the fetch was no later).",
+     "notes": "The order is CLOUDFLARE_API_TOKEN (also from a .env file), --profile, CLOUDFLARE_AUTH_PROFILE, this directory-bound profile, then the default profile; so the directory cf runs in can choose its credentials. The recorded page carries no fetch time: fetched_at is the time of commit 8622782, which recorded it (the fetch was no later). Sync does not verify the order: the projection drops the list number, so a reordered list leaves this fact current.",
      "verified": true,
      "verify_note": "exact, once in fixtures/docs/raw/cf--get-started.md (grep -F)"
     },

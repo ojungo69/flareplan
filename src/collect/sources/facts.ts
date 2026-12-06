@@ -62,19 +62,27 @@ const clashes = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 && 
 type Voice = Pick<SourceFact, "id" | "origin" | "quote" | "url" | "freshness" | "set_aside">;
 
 /**
+ * The text that was matched against the page: an added fact holds the projection it was verified as; a seed quote is
+ * the research's Markdown, verified as its projection. Projecting stored text again can change it (`\*all\*`).
+ */
+const verifiedText = (f: Pick<SourceFact, "origin" | "quote">) => (f.origin === "added" ? f.quote : projectQuote(f.quote));
+
+/**
  * The other facts of `fact`'s topic whose quotes disagree with its own. A stale or unavailable peer still disagrees:
- * its last verified quote stands. Two exceptions. A fact a person set aside (`facts resolve`) is no longer a voice.
- * A stale quote whose own page speaks for the topic again, through a fact of that page with numbers verified at its
- * last fetch, was replaced by that page: an update, not a disagreement. `facts` holds the topic's facts.
+ * its last verified quote stands, whatever its page states now. Two exceptions. A fact a person set aside (`facts
+ * resolve`) is no longer a voice. A stale peer from `fact`'s own page was replaced by that page: an update, not a
+ * disagreement. A peer from another page never is, so no new fact ends a conflict between two pages.
  */
 export function disagreeing<T extends Voice>(facts: readonly T[], fact: Omit<Voice, "freshness">): T[] {
   if (fact.set_aside) return [];
-  const topic = topicOf(fact);
-  const mine = numbersOf(fact.quote);
-  const speaksFor = (url: string) =>
-    facts.some((p) => p.url === url && topicOf(p) === topic && !p.set_aside && (p.freshness === "current" || p.freshness === "conflict") && numbersOf(p.quote).size > 0);
+  const mine = numbersOf(verifiedText(fact));
   return facts.filter(
-    (o) => o.id !== fact.id && topicOf(o) === topic && !o.set_aside && !(o.freshness === "stale" && speaksFor(o.url)) && clashes(mine, numbersOf(o.quote)),
+    (o) =>
+      o.id !== fact.id &&
+      topicOf(o) === topicOf(fact) &&
+      !o.set_aside &&
+      !(o.freshness === "stale" && o.url === fact.url) &&
+      clashes(mine, numbersOf(verifiedText(o))),
   );
 }
 
@@ -82,9 +90,10 @@ export function disagreeing<T extends Voice>(facts: readonly T[], fact: Omit<Voi
  * Facts on one topic whose quotes state numbers that neither contains are in conflict (spec §8.3). Both stay recorded
  * with their own fetched_at, and FlarePlan never picks one. A conflict is never resolved automatically: a stale or
  * unavailable fact keeps its own freshness, but its last verified quote still disagrees with the other pages, so
- * neither a quote leaving its page nor a failed fetch turns the other side current. It ends when the outdated page
- * states the matter again (a fact of its new sentence, see disagreeing), or when a person sets one side aside with
- * `facts resolve`; a set-aside fact is stale whatever its page says. Returns the freshness of every fact of the topic.
+ * neither a quote leaving its page, nor a failed fetch, nor a new sentence of that page turns the other side current.
+ * A person ends it with `facts resolve`, which sets the other side aside; a set-aside fact is stale whatever its page
+ * says. Within one page, a quote the page replaced (stale) no longer disagrees with that page's other facts.
+ * Returns the freshness of every fact of the topic.
  */
 export function markConflicts(facts: readonly Voice[], topicKey: string): Map<string, Freshness> {
   const mine = facts.filter((f) => topicOf(f) === topicKey);
@@ -204,21 +213,23 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
       }),
     });
   }
-  // A re-add verifies the quote again; it never rewrites what decisions cite the fact for.
+  // A re-add verifies the quote again; it never rewrites what decisions cite the fact for. The fix re-runs it with the
+  // recorded values: another key would file the same quote again as a new topic, which only a new claim calls for.
   const appliesTo = p.appliesTo ?? "unspecified";
   if (taken && (taken.claim !== p.claim || taken.applies_to !== appliesTo)) {
     const field = taken.claim !== p.claim ? "claim" : "applies_to";
+    const show = `facts show ${id}`;
     throw new FlareplanError("E_VALIDATION", {
       path: field === "claim" ? "/claim" : "/appliesTo",
-      expected: `the ${field} recorded for ${id} (facts show ${id}): a recorded fact keeps it`,
+      expected: `the ${field} recorded for ${id} (${show}): a recorded fact keeps it, and a new claim takes another key`,
       got: `changed_${field}`,
       fix: makeAction(`sources.add:${p.key}:changed`, {
         kind: "retry_with_quote",
         actor: "agent",
         template: "fact_claim_changed",
         params: { key: p.key, fact: id },
-        argv: ["sources", "add", url.href, "--key", "<another key>", "--quote", "<the same quote>", "--claim", "<claim>"],
-        doneWhen: "the fact is recorded under another key",
+        argv: ["sources", "add", url.href, "--key", p.key, "--quote", "<the same quote>", "--claim", `<the claim that ${show} prints>`, "--applies-to", `<the applies_to that ${show} prints>`],
+        doneWhen: `${id} is verified again with its recorded claim and applies_to`,
       }),
     });
   }
@@ -297,8 +308,7 @@ export function refreshFact(fact: SourceFact, page: string | { reason: string },
 
 // refreshFact on a page already split, so that each page is split once however many facts cite it.
 function refreshOn(fact: SourceFact, page: readonly Unit[], suspicious_content: boolean, now: string): SourceFact {
-  // An added fact holds the projected text it was verified as; a seed quote is the research's Markdown.
-  const hit = matchQuote(page, fact.origin === "added" ? fact.quote : projectQuote(fact.quote));
+  const hit = matchQuote(page, verifiedText(fact));
   if (!hit.found) return { ...fact, freshness: "stale", context: "", context_digest: digestText(""), suspicious_content, fetched_at: now };
   const context_digest = digestText(hit.context);
   if (context_digest === fact.context_digest) return { ...fact, freshness: "current", suspicious_content, fetched_at: now };

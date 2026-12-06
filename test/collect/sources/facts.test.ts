@@ -227,11 +227,12 @@ describe("addFact", () => {
     expect(await add({}, undefined, T3)).toMatchObject({ review: "reviewed", needs_review: true });
   });
 
-  it("refuses a re-add that changes the claim or applies_to of a recorded fact, and writes nothing", async () => {
+  it("refuses a re-add that changes the claim or applies_to of a recorded fact, writes nothing, and asks for the recorded ones", async () => {
     const first = await add({ appliesTo: "all plans" });
     for (const [over, got] of [
       [{ claim: "KV is ideal now.", appliesTo: "all plans" }, "changed_claim"],
       [{ appliesTo: "Workers Paid" }, "changed_applies_to"],
+      // A re-add that only leaves out --applies-to: the fix must not file the fact again under a new key.
       [{}, "changed_applies_to"],
     ] as const) {
       let err: unknown;
@@ -240,8 +241,15 @@ describe("addFact", () => {
       } catch (e) {
         err = e;
       }
-      expect((err as FlareplanError).info, got).toMatchObject({ code: "E_VALIDATION", got, fix: { kind: "retry_with_quote", actor: "agent" } });
-      expect(JSON.stringify((err as FlareplanError).infos)).not.toContain("ideal");
+      const { info } = err as FlareplanError;
+      expect(info, got).toMatchObject({ code: "E_VALIDATION", got, fix: { kind: "retry_with_quote", actor: "agent" } });
+      const show = `facts show ${first.id}`;
+      expect(info.fix?.do.argv).toEqual([
+        "flareplan", "sources", "add", KV_URL, "--key", "kv-atomic-guidance", "--quote", "<the same quote>",
+        "--claim", `<the claim that ${show} prints>`, "--applies-to", `<the applies_to that ${show} prints>`,
+      ]);
+      // The recorded and the refused values stay out of the error: it names where to read them.
+      expect(JSON.stringify((err as FlareplanError).infos)).not.toMatch(/ideal|all plans|Workers Paid/);
     }
     expect(await ledger.read("SourceFact", first.id)).toEqual(first);
   });
@@ -298,25 +306,36 @@ describe("conflicts", () => {
   const addFixed = (now: string) =>
     add({ url: SKILL_URL, key: "workers-free-daily-requests", quote: "Workers Free plan: 100,000 requests per day", claim: "100,000 per day." }, FIXED, now);
 
-  it("case 09, source fixed: the page alone does not end the conflict, its new sentence does, and it stays ended", async () => {
+  it("case 09, source fixed: the new sentence is current, the docs stay conflict until a person sets the old quote aside, then stay current", async () => {
+    const at = (min: number) => `2026-12-06T12:0${min}:00.000Z`;
     const { old, now } = await addBoth();
-    // The old quote left its page, but nothing from that page speaks for the topic yet: the conflict stands.
-    expect(await state(FIXED, T2)).toEqual({ [old.id]: ["stale", true], [now.id]: ["conflict", false] });
-    const fresh = await addFixed(T3);
+    // The old quote left its page, but its last verified number still disagrees with the docs.
+    expect(await state(FIXED, at(2))).toEqual({ [old.id]: ["stale", true], [now.id]: ["conflict", false] });
+    // The page's new sentence agrees with the docs, but FlarePlan never ends a conflict itself (spec §8.3).
+    const fresh = await addFixed(at(3));
     expect(fresh.freshness).toBe("current");
-    const byId = new Map((await listFacts(ledger)).map((f) => [f.id, f.freshness]));
-    expect([byId.get(old.id), byId.get(now.id), byId.get(fresh.id)]).toEqual(["stale", "current", "current"]);
-    expect(disagreeing(await listFacts(ledger), now)).toEqual([]);
-    expect(await state(FIXED, "2026-12-06T12:04:00.000Z")).toEqual({ [old.id]: ["stale", false], [now.id]: ["current", false], [fresh.id]: ["current", false] });
+    expect(disagreeing(await listFacts(ledger), now).map((f) => f.id)).toEqual([old.id]);
+    expect(await state(FIXED, at(4))).toEqual({ [old.id]: ["stale", false], [now.id]: ["conflict", false], [fresh.id]: ["current", false] });
+    // A person keeps the docs: the stale quote is set aside.
+    const { kept, setAside } = await resolveConflict(ledger, now.id, "The skill now states the docs' number.", at(5));
+    expect([kept.freshness, setAside.map((f) => f.id)]).toEqual(["current", [old.id]]);
+    // It stays ended: the skill page failing to load, loading again, then rewording its sentence with the same number.
+    expect(await state(fixtureFetcher({ [LIMITS_URL]: LIMITS }), at(6))).toEqual({ [old.id]: ["stale", false], [now.id]: ["current", false], [fresh.id]: ["unavailable", true] });
+    expect(await state(FIXED, at(7))).toEqual({ [old.id]: ["stale", false], [now.id]: ["current", false], [fresh.id]: ["current", true] });
+    const reworded = fixtureFetcher({ [LIMITS_URL]: LIMITS, [SKILL_URL]: "# Cloudflare\n\n## Limits\n\n- Each day allows up to 100,000 requests on Workers Free.\n" });
+    expect(await state(reworded, at(8))).toEqual({ [old.id]: ["stale", false], [now.id]: ["current", false], [fresh.id]: ["stale", true] });
   });
 
-  it("a same-page sentence without a number does not speak for the stale quote: the conflict waits on a person", async () => {
+  it.each([
+    ["without a number", ["The Workers Free plan has a daily request limit."]],
+    ["with the docs' number on another matter", ["Free plan: 10,000 Workers requests each day.", "Paid plan: 100,000 requests per day are included in some promotions."]],
+  ])("a new sentence of the outdated page %s, filed under the topic, leaves the docs in conflict: it waits on a person", async (_what, items) => {
     const { old, now } = await addBoth();
-    const vague = fixtureFetcher({ [LIMITS_URL]: LIMITS, [SKILL_URL]: "# Cloudflare\n\n## Limits\n\n- The Workers Free plan has a daily request limit.\n" });
-    expect(await state(vague, T2)).toEqual({ [old.id]: ["stale", true], [now.id]: ["conflict", false] });
-    const other = await add({ url: SKILL_URL, key: "workers-free-daily-requests", quote: "The Workers Free plan has a daily request limit.", claim: "A limit." }, vague, T3);
+    const page = fixtureFetcher({ [LIMITS_URL]: LIMITS, [SKILL_URL]: `# Cloudflare\n\n## Limits\n\n${items.map((i) => `- ${i}\n`).join("")}` });
+    expect(await state(page, T2)).toEqual({ [old.id]: ["stale", true], [now.id]: ["conflict", false] });
+    const other = await add({ url: SKILL_URL, key: "workers-free-daily-requests", quote: items.at(-1)!, claim: "Another sentence." }, page, T3);
     expect(other.freshness).toBe("current");
-    expect((await listFacts(ledger)).find((f) => f.id === now.id)?.freshness).toBe("conflict");
+    expect(await state(page, "2026-12-06T12:04:00.000Z")).toEqual({ [old.id]: ["stale", false], [now.id]: ["conflict", false], [other.id]: ["current", false] });
   });
 
   it("case 09, source not fixed: a person keeps the docs, the skill fact is set aside, and sync and re-add keep it so", async () => {
@@ -472,13 +491,13 @@ describe("conflicts", () => {
       "SF-x-0001": "current",
       "SF-x-0002": "current",
     });
-    // A stale quote stops disagreeing with other pages once its own page speaks for the topic again: a fact of that page
-    // with numbers, verified at its last fetch (current or conflict). A numberless one says nothing about the matter.
+    // A stale quote of another page still disagrees, whatever that page states now: no new fact of that page, agreeing,
+    // disagreeing, numberless or stale, ends the conflict. Only a person does (facts resolve).
     const skill = "https://raw.githubusercontent.com/cloudflare/skills/x/SKILL.md";
     const docs = "https://developers.cloudflare.com/workers/platform/limits/";
     const old = f("SF-t-0001", "10,000 a day", "stale", skill);
     const ref = f("SF-t-0002", "100,000 a day", "conflict", docs);
-    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "100,000 a day", "current", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "current", "SF-t-0003": "current" });
+    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "100,000 a day", "current", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "conflict", "SF-t-0003": "current" });
     expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "50,000 a day", "conflict", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "conflict", "SF-t-0003": "conflict" });
     expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "a daily limit", "current", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "conflict", "SF-t-0003": "current" });
     expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "100,000 a day", "stale", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "conflict", "SF-t-0003": "stale" });
@@ -486,6 +505,11 @@ describe("conflicts", () => {
     const aside = { ...f("SF-s-0001", "10,000 a day", "current", skill), set_aside: { at: T0, kept: "SF-s-0002", reason: "Docs win." } };
     expect(Object.fromEntries(markConflicts([aside, f("SF-s-0002", "100,000 a day", "conflict", docs)], "s"))).toEqual({ "SF-s-0001": "stale", "SF-s-0002": "current" });
     expect(disagreeing([aside, f("SF-s-0002", "100,000 a day", "current", docs)], aside)).toEqual([]);
+    // Only verified text states numbers. A seed quote is the research's Markdown, verified as its projection, so a list
+    // number the projection drops is none; an added quote was stored as verified, so its "3." is page text.
+    const seed = { id: "SF-r", origin: "seed" as const, quote: "1. The `CLOUDFLARE_ACCOUNT_ID` environment variable.", freshness: "current" as const, url: docs };
+    expect(Object.fromEntries(markConflicts([seed, f("SF-r-0001", "Step 2 sets the account.")], "r"))).toEqual({ "SF-r": "current", "SF-r-0001": "current" });
+    expect(Object.fromEntries(markConflicts([f("SF-q-0001", "3. Retry."), f("SF-q-0002", "Retry 5 times.")], "q"))).toEqual({ "SF-q-0001": "conflict", "SF-q-0002": "conflict" });
   });
 
   it("SourceFact takes an optional set_aside with a time, the kept fact and a reason", async () => {

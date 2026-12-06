@@ -99,8 +99,9 @@ export function pageUnits(md: string): Unit[] {
     };
     // A heading can be quoted too; like a row, it is its own whole context.
     push(s.heading, true);
+    // An empty block yields no unit; skipping its projection saves seconds on a 5 MB page of one-line sections.
     const flush = () => {
-      push(buf.join("\n"), false);
+      if (buf.length > 0) push(buf.join("\n"), false);
       buf = [];
     };
     for (const line of s.text.split("\n")) {

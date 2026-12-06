@@ -111,18 +111,24 @@ describe("adversarial pages", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  // At the 5 MB fetch cap these runs once cost 10 to 25 s each in the matcher and the detector together (about 70 s
-  // for all four): every `[`, `![`, `<!--` or `\[` of the run scanned its whole window again. Now all four take about
-  // 2 s; the budget leaves room for a loaded machine and still fails on the old cost.
-  it("splits and checks a 5 MB page of unclosed openers far below the old cost", { timeout: 120_000 }, () => {
-    const cap = 5 * 1024 * 1024;
-    const started = performance.now();
-    for (const unit of ["[", "![", "<!--", "\\["]) {
-      const page = unit.repeat(Math.floor(cap / unit.length));
-      expect(findQuote(page, "not there").found).toBe(false);
-      expect(isSuspicious(page)).toBe(false);
-    }
-    expect(performance.now() - started).toBeLessThan(35_000);
+  // At the 5 MB fetch cap these runs once cost 14 to 45 s each in the matcher and the detector together: every `[`,
+  // `![`, `<!--` or `\[` of the run scanned its whole window again. They now take under 0.7 s of CPU each, and the 1.3
+  // million one-line sections of the last run (once 16 s) about 4 s, both measured on a loaded machine. Each run has
+  // its own budget, about 3 and 2 times that, so one run slowing down fails even when the others stay fast. The budget
+  // counts this process's CPU time, not the clock: other processes on a loaded machine stretch the clock many times.
+  it.each<[string, number]>([
+    ["[", 2_000],
+    ["![", 2_000],
+    ["<!--", 2_000],
+    ["\\[", 2_000],
+    ["# a\n", 8_000],
+  ])("splits and checks a 5 MB page of %j in under %i ms of CPU", { timeout: 120_000 }, (unit, budget) => {
+    const page = unit.repeat(Math.floor((5 * 1024 * 1024) / unit.length));
+    const before = process.cpuUsage();
+    expect(findQuote(page, "not there").found).toBe(false);
+    expect(isSuspicious(page)).toBe(false);
+    const { user, system } = process.cpuUsage(before);
+    expect((user + system) / 1000).toBeLessThan(budget);
   });
 
   it("drops a comment up to its first closing mark, whatever its length, and keeps text after an unclosed one", () => {

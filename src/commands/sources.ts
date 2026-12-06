@@ -37,8 +37,8 @@ const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : un
 
 /**
  * FlarePlan never picks a side of a conflict (spec §8.3), so each topic in conflict waits on a person, who keeps one
- * of its conflict facts with `facts resolve` at a terminal. Fixing the outdated page also ends it, once a fact of its
- * new sentence is added.
+ * of its conflict facts with `facts resolve` at a terminal. That holds after the outdated page is fixed too: its old
+ * quote, now stale, still disagrees until the person sets it aside.
  */
 function conflictActions(facts: readonly SourceFact[]): Action[] {
   const byTopic = new Map<string, string[]>();
