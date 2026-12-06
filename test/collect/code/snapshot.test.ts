@@ -346,7 +346,10 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     );
     await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
     await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
-    expect(await mitigations()).toEqual([[]]);
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+    // The unknown is in the scope, through the config's unresolved key.
+    expect(s.scope.not_examined).toContainEqual({ item: "cloudflare.config.ts#d1_databases", reason: "other" });
   });
 
   it("reports a default migrations directory it cannot read, and says nothing of a missing one", async () => {
