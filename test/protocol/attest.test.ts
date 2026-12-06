@@ -372,6 +372,45 @@ describe("flareplan attest", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("a level-2 or level-3 obligation runs only when --allow-remote names it, and the run records what was allowed", async () => {
+    await writeUserConfig(s);
+    // No binding is remote here: an integration test can still reach Cloudflare through cf, wrangler or fetch.
+    for (const level of [2, 3] as const) {
+      const { obligation } = await seedDecision(s, { key: `level-${level}`, obligation: { level } });
+      const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+      expect(refused.exit).toBe(2);
+      expect(refused.env.errors).toEqual([
+        expect.objectContaining({ code: "E_REMOTE_BINDING", got: obligation.id, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", obligation.id] } }) }),
+      ]);
+      // FlarePlan wrote that text itself: nothing from the repository to mark as untrusted.
+      expect(refused.env.untrusted).toEqual([]);
+      expect(calls).toHaveLength(0);
+      const allowed = await run(s, ["attest", obligation.id, "--allow-remote", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+      expect(allowed.exit).toBe(0);
+      expect(allowed.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: [obligation.id] } } });
+      expect(allowed.env.summary).toContain(`ran with --allow-remote ${obligation.id}`);
+    }
+    // Level 1 needs no permission, and its run says none was given.
+    const { obligation } = await seedDecision(s, { key: "level-1" });
+    const ran = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+    expect(ran.exit).toBe(0);
+    expect(ran.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: [] } } });
+  });
+
+  it("a level-2 obligation with a remote binding gets one Action naming both", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace('"id": "0000000000000000000000000000000a" }', '"id": "0000000000000000000000000000000a", "remote": true }'));
+    const { obligation } = await seedDecision(s, { obligation: { level: 2 } });
+    const refused = await run(s, ["attest", obligation.id, "--allow-remote", "BOOKINGS"], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(refused.exit).toBe(2);
+    expect(refused.env.errors).toEqual([expect.objectContaining({ got: obligation.id, fix: expect.objectContaining({ do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", `BOOKINGS,${obligation.id}`] } }) })]);
+    expect(calls).toHaveLength(0);
+    const allowed = await run(s, ["attest", obligation.id, "--allow-remote", `BOOKINGS,${obligation.id}`], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+    expect(allowed.exit).toBe(0);
+    expect(allowed.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: ["BOOKINGS", obligation.id] } } });
+  });
+
   it("a service binding may be remote: refused unless --allow-remote names it", async () => {
     await writeUserConfig(s);
     const config = join(s.repo, "wrangler.jsonc");

@@ -77,7 +77,14 @@ export const ObligationRun = z.object({
   output_digest: Digest,
   inputs_digest: Digest,
   negative_control: z.enum(["failed_as_expected", "passed_unexpectedly", "not_run"]),
+  /** The run happened on this machine (attest records only such runs). It says where, not that nothing remote was touched. */
   local: z.boolean(),
+  /**
+   * What the user let the run reach with --allow-remote: binding names and, for a level-2 or level-3 obligation, the
+   * obligation itself. Empty when FlarePlan saw nothing that needs it; a test's own cf or fetch call is not visible to
+   * it. Absent in runs recorded before FlarePlan kept this.
+   */
+  remote_allowed: z.array(z.string()).optional(),
 });
 export type ObligationRun = z.infer<typeof ObligationRun>;
 

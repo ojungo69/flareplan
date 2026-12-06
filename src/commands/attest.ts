@@ -3,7 +3,7 @@ import { type AttestOutcome, attest as attestObligation, followUp, RemoteBinding
 import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding>[,<binding>…]]";
+const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding|OBL-…>[,…]]";
 
 /** flareplan attest OBL: runs the obligation's registered test and records the run (spec §9.5). CLI only, never MCP. */
 export const attest: Command = (argv, ctx) =>
@@ -34,7 +34,7 @@ export const attest: Command = (argv, ctx) =>
         results: [{ obligation: o, decision: { id: out.decision.id, revision: out.decision.revision }, reason: out.reason, control_reason: out.control_reason, test_label: label, ran_here: true, adr }],
         actions: followUp(out.decision, o, out.reason),
         errors: [],
-        summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}`,
+        summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}${run.remote_allowed?.length ? `; ran with --allow-remote ${run.remote_allowed.join(",")}` : ""}`,
         failed: o.status === "failed",
       },
     };

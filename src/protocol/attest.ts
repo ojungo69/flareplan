@@ -264,14 +264,47 @@ const REACH_EXPECTED = {
   remote: "--allow-remote <binding> to let the test reach this real resource",
   remote_unknown: "--allow-remote <binding>: Wrangler can make this binding remote and FlarePlan cannot tell, so the test may reach the real resource",
   unknown_key: "--allow-remote <key>: FlarePlan's copy of Wrangler's schema does not know this key, so it cannot tell whether it declares a binding the test would reach",
+  level: "--allow-remote <OBL-…>: a level-2 or level-3 obligation is an integration test in a real environment, so its test may reach real Cloudflare resources through cf, wrangler or fetch, which no binding shows",
 } as const;
+
+type Reach = { name: string; reach: keyof typeof REACH_EXPECTED; path: string; text: string };
+
+/**
+ * What a run can reach that needs the user's --allow-remote: remote bindings (every binding with `--remote`), keys
+ * FlarePlan does not know, and for a level-2 or level-3 obligation the obligation itself (brief §6.2).
+ */
+function reachOfRun(config: NonNullable<Model["config"]>, argv: readonly string[], obligation: string, level: number): Reach[] {
+  const flag = argv.some((a) => a === "--remote" || a.startsWith("--remote="));
+  return [
+    ...config.environments.flatMap((env) =>
+      env.bindings.flatMap((b) => {
+        const reach = reachOf(b, flag);
+        const name = b.name ?? configKeyOf(b);
+        return reach ? [{ name, reach, path: `${config.file}#${env.name === "default" ? "" : `env.${env.name}.`}${configKeyOf(b)}`, text: `${b.type} ${name} (${env.name}): ${resourceOf(b)}` }] : [];
+      }),
+    ),
+    // A key the vendored Wrangler schema does not know may be a newer Wrangler's binding kind, set remote or not:
+    // FlarePlan cannot tell, so it is refused like a binding that may be remote, and --allow-remote names its key.
+    ...config.unknown_keys.map((k) => ({ name: k.path.slice(k.path.lastIndexOf(".") + 1), reach: "unknown_key" as const, path: `${config.file}#${k.path}`, text: `unknown key ${k.path}` })),
+    ...(level >= 2 ? [{ name: obligation, reach: "level" as const, path: `${obligation}#level`, text: `level ${level} obligation ${obligation}` }] : []),
+  ];
+}
+
+// Binding names come from the repository: only identifier-shaped ones enter an Action or a record. The obligation ID
+// is FlarePlan's own (assertId checked it).
+const reachName = (r: Reach) => (r.reach === "level" || IDENT.test(r.name) ? r.name : "<binding>");
+
+/** The names a run that passed remoteRefusal reaches with the user's permission, as its record keeps them. */
+export function remoteAllowed(m: Model, argv: readonly string[], obligation: string, level: number): string[] {
+  return m.config ? [...new Set(reachOfRun(m.config, argv, obligation, level).map(reachName))] : [];
+}
 
 /**
  * The bindings a run would reach on real resources: every remote one, every one that may be remote, every key
- * FlarePlan does not know, and with `--remote` every binding (spec §9.5). A config FlarePlan cannot read is not
- * "no remote bindings", so it refuses too.
+ * FlarePlan does not know, and with `--remote` every binding (spec §9.5); and a level-2 or level-3 obligation, whose
+ * test may reach them another way. A config FlarePlan cannot read is not "no remote bindings", so it refuses too.
  */
-export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string): RemoteBindingRefusal | null {
+export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string, level = 1): RemoteBindingRefusal | null {
   const config = m.config;
   const expected = "a Wrangler config FlarePlan can read, so the bindings a test can reach are known";
   if (!config) {
@@ -303,46 +336,33 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
     }));
     return new RemoteBindingRefusal(infos, []);
   }
-  const flag = argv.some((a) => a === "--remote" || a.startsWith("--remote="));
-  const touched = [
-    ...config.environments.flatMap((env) =>
-      env.bindings.flatMap((b) => {
-        const reach = reachOf(b, flag);
-        const name = b.name ?? configKeyOf(b);
-        return reach ? [{ name, reach, path: `${env.name === "default" ? "" : `env.${env.name}.`}${configKeyOf(b)}`, text: `${b.type} ${name} (${env.name}): ${resourceOf(b)}` }] : [];
-      }),
-    ),
-    // A key the vendored Wrangler schema does not know may be a newer Wrangler's binding kind, set remote or not:
-    // FlarePlan cannot tell, so it is refused like a binding that may be remote, and --allow-remote names its key.
-    ...config.unknown_keys.map((k) => ({ name: k.path.slice(k.path.lastIndexOf(".") + 1), reach: "unknown_key" as const, path: k.path, text: `unknown key ${k.path}` })),
-  ];
-  if (flag && touched.length === 0) {
+  const touched = reachOfRun(config, argv, obligation, level);
+  if (argv.some((a) => a === "--remote" || a.startsWith("--remote=")) && touched.every((t) => t.reach === "level")) {
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "test.args", expected: "no --remote: the config names no binding it would reach", got: "--remote" }], []);
   }
   const missing = touched.filter((t) => !allow.has(t.name));
   if (missing.length === 0) return null;
-  // Binding names come from the repository: only identifier-shaped ones enter the Action.
-  const safe = (name: string) => (IDENT.test(name) ? name : "<binding>");
   // Every name the run needs, those allowed already included, so following the Action never drops one.
-  const names = [...new Set(touched.map((t) => safe(t.name)))];
-  const unknown = [...new Set(touched.filter((t) => t.reach !== "remote").map((t) => safe(t.name)))];
+  const names = [...new Set(touched.map(reachName))];
+  const unknown = [...new Set(touched.filter((t) => t.reach === "remote_unknown" || t.reach === "unknown_key").map(reachName))];
   const fix = makeAction(`attest:${obligation}:remote`, {
     kind: "ask_user",
     actor: "user",
     blocking: [obligation],
     template: unknown.length === names.length ? "attest_remote_unknown" : "attest_remote_binding",
-    params: { bindings: names.join(","), ...(unknown.length > 0 ? { remote_unknown: unknown.join(",") } : {}) },
+    params: { bindings: names.join(","), ...(unknown.length > 0 ? { remote_unknown: unknown.join(",") } : {}), ...(level >= 2 ? { level } : {}) },
     argv: ["attest", obligation, "--allow-remote", names.join(",")],
     doneWhen: "the user decided whether this test may read and write these real resources",
   });
   const infos = missing.map((t, i): ErrorInfo => ({
     code: "E_REMOTE_BINDING",
-    path: `${config.file}#${t.path}`.slice(0, 300),
+    path: t.path.slice(0, 300),
     expected: REACH_EXPECTED[t.reach],
-    got: safe(t.name),
+    got: reachName(t),
     ...(i === 0 ? { fix } : {}),
   }));
-  const untrusted = missing.map((t): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text: t.text }));
+  // The level entry is FlarePlan's own text; only what the config names is the repository's.
+  const untrusted = missing.filter((t) => t.reach !== "level").map((t): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text: t.text }));
   return new RemoteBindingRefusal(infos, untrusted);
 }
 
@@ -498,8 +518,9 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   checkTestArgs(o.test.args);
   const overlay = o.negative_control?.env ?? {};
   checkControlEnv(overlay);
-  const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id);
+  const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id, o.level);
   if (refusal) throw refusal;
+  const remote = remoteAllowed(m, argv, o.id, o.level);
   await registeredTest(root, d, o);
 
   const env = baseEnv();
@@ -524,6 +545,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     env: digest(env),
     negative_control: o.negative_control,
     code: m.code.digest,
+    remote_allowed: remote,
   });
   const outputDigest = digest({ main: main.outputDigest, control: controlDigest });
   const counted = main.summary?.counted ?? 0;
@@ -536,6 +558,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     inputs_digest: inputsDigest,
     negative_control: control.result,
     local: true,
+    remote_allowed: remote,
   };
   const status = reason === null ? "passed" : "failed";
   const strength = status === "failed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";

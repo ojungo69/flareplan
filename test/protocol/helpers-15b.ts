@@ -56,7 +56,7 @@ export interface SeedOptions {
   args?: string[];
   testText?: string;
   negativeControl?: Obligation["negative_control"];
-  obligation?: Partial<Pick<Obligation, "status" | "strength" | "last_run" | "reviewed_by_human">>;
+  obligation?: Partial<Pick<Obligation, "status" | "strength" | "last_run" | "reviewed_by_human" | "level">>;
   /** Extra code deps, e.g. the digest of the file under test. */
   codeDeps?: Record<string, `sha256:${string}`>;
   decision?: Partial<Pick<Decision, "status" | "review" | "requirements">>;

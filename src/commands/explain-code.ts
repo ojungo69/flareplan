@@ -73,8 +73,8 @@ const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
     ja: { meaning: "この操作は、端末の前にいる人が必要です（decision review、obligation waive、suppress add、trust、アカウントのラベルの確認）。エージェントからは実行できません。", fix: "表示されたコマンドを、ユーザー自身の端末で実行してもらってください。" },
   },
   E_REMOTE_BINDING: {
-    en: { meaning: "attest refused to run a test because it could read or write real Cloudflare resources: a binding has remote: true, or the test arguments contain --remote. The error lists them.", fix: "Set remote to false for the test's environment. If touching the real resource is intended, run attest again with --allow-remote <binding> for each listed binding." },
-    ja: { meaning: "attest がテストの実行を断りました。テストが本物の Cloudflare のリソースを読み書きするおそれがあります（バインディングが remote: true、またはテストの引数に --remote がある）。該当するものはエラーに並べます。", fix: "テスト用の環境では remote を false にしてください。本物のリソースに触れるのが意図どおりなら、並んだバインディングごとに --allow-remote <binding> を付けて attest をもう一度実行してください。" },
+    en: { meaning: "attest refused to run a test because it could read or write real Cloudflare resources: a binding has remote: true, the test arguments contain --remote, or the obligation is level 2 or 3 (an integration test in a real environment, which can reach Cloudflare through cf, wrangler or fetch). The error lists them.", fix: "Set remote to false for the test's environment. If touching the real resource is intended, run attest again with --allow-remote naming each listed binding and, for a level-2 or level-3 obligation, its OBL ID." },
+    ja: { meaning: "attest がテストの実行を断りました。テストが本物の Cloudflare のリソースを読み書きするおそれがあります（バインディングが remote: true、テストの引数に --remote がある、または証明義務がレベル 2 か 3（本物の環境での結合テストで、cf、wrangler、fetch から Cloudflare に届く））。該当するものはエラーに並べます。", fix: "テスト用の環境では remote を false にしてください。本物のリソースに触れるのが意図どおりなら、並んだバインディングと、レベル 2 か 3 の証明義務ではその OBL の ID を --allow-remote に並べて、attest をもう一度実行してください。" },
   },
   E_INTERNAL: {
     en: { meaning: "FlarePlan failed in a way it did not expect (exit code 5). The message is empty on purpose: no third-party text is printed.", fix: "Run doctor, then run the command again. If it repeats, report it with the command and the FlarePlan version." },

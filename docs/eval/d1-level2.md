@@ -115,8 +115,9 @@ stays until a person runs `flareplan decision review DEC-…` in a terminal.
    run record does not say that it touched a real resource. (`last_run.local: true` means the run happened on
    this machine; it does not mean nothing remote was touched, which is the misreading brief §6.2 warns about.)
    The user had approved this test in advance, so nothing ran without consent here, but FlarePlan would not have
-   stopped an agent. Open, to fix before merge: refuse a level-2 or level-3 obligation unless `--allow-remote`
-   names it, and record what was allowed in the run.
+   stopped an agent. Fixed in commit "fix(attest): a level-2 or level-3 obligation runs only when --allow-remote
+   names it": attest now refuses such an obligation unless `--allow-remote` names its OBL ID, and the run records
+   what was allowed in `last_run.remote_allowed`.
 3. **Process:** the plan said to tell the user right before creating the database. The database was created
    without that message; the user was told afterwards. It held one table and one row and was deleted a few
    minutes later.
