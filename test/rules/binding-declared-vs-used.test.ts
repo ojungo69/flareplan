@@ -48,7 +48,10 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     const m = (now?: string) => model({ config: withEnv("staging", { bindings: [], worker_name: "example-worker-production", account_id_hash: account.account.hash }), settings: mappedWithout("staging"), code: codeUsing(["BOOKINGS"]), ...(now ? { now } : {}) });
     expect(run(m(), "staging.BOOKINGS")?.evidence).toContainEqual({ type: "observation", snapshot: account.id, resource: "workers.list" });
     // The worker may have been deployed or deleted since: a month-old listing does not say whether staging runs now.
-    expect(run(m("2027-01-06T12:00:00.000Z"), "staging.BOOKINGS")).toMatchObject({ status: "unknown", actions: [{ why: { template: "env_deployment_unknown" } }] });
+    const stale = run(m("2027-01-06T12:00:00.000Z"), "staging.BOOKINGS");
+    expect(stale).toMatchObject({ status: "unknown", actions: [{ why: { template: "env_deployment_unknown" } }] });
+    // The stale snapshot lists the worker, so "an account snapshot shows the worker" would already hold: it must not settle it.
+    expect(stale?.actions[0]?.done_when).toContain("under 7 days old");
   });
 
   // A spread or a non-literal part of the environment may declare the binding there: never a fail or "not needed".

@@ -204,7 +204,7 @@ export const bindingDeclaredVsUsed: Rule = {
                 evidence,
                 actions: [
                   known
-                    ? ask("env_deployment_unknown", `environments.${env.name}.deployed is set in flareplan.yaml, or an account snapshot shows the worker`, ["deployed", "not-deployed"])
+                    ? ask("env_deployment_unknown", `environments.${env.name}.deployed is set in flareplan.yaml, or a complete workers.list of its account, under 7 days old, shows whether the worker exists`, ["deployed", "not-deployed"])
                     : // Whether it is deployed does not settle this: only a declaration of its own, or a table that knows the key.
                       ask("inheritance_unknown", `${name} is declared in the ${env.name} environment itself, or FlarePlan's inheritance table classifies ${configKeyOf(fromTop).split(".")[0]}`),
                 ],

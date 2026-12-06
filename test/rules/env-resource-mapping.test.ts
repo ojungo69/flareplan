@@ -84,6 +84,9 @@ describe("env.resource-mapping (spec §9.2)", () => {
       ["KV:A@default,B@staging", "fail"],
       ["KV:A@staging,B@default", "fail"],
     ]);
+    // An entry naming more environments than share the resource still lists it, when its binding points there in each.
+    const broad = ProjectSettings.parse({ ...settings, shared_resources: [{ binding: "BOOKINGS", envs: ["default", "staging", "production"], reason: "example" }] });
+    expect(run({ config: sharedKv, settings: broad })).toMatchObject([{ status: "pass" }]);
     // Two subjects, so two Action IDs (actionsOf may still merge them: they ask the same question).
     expect(new Set(run({ config: swapped, settings: settingsUnmapped }).flatMap((r) => r.actions.map((a) => a.id))).size).toBe(2);
   });

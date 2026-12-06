@@ -79,13 +79,12 @@ export const envResourceMapping: Rule = {
         const b = e.bindings.find((x) => resourceKey(x) === key);
         return b ? [{ type: "config" as const, file: config.file, path: (e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) }] : [];
       });
-      // An entry lists this resource when it names one of its bindings, covers every environment that uses it, and its
-      // binding points to this resource in each of its environments that declares one by that name.
+      // An entry lists this resource when it names one of its bindings and covers every environment that uses it, and in
+      // each of those its binding of that name (if any) points to this resource: two resources bound under swapped
+      // names are not one shared binding.
+      const users = config.environments.filter((e) => envs.has(e.name));
       const listed = (m.settings.shared_resources ?? []).some(
-        (s) =>
-          byBinding.has(s.binding) &&
-          names.every((n) => s.envs.includes(n)) &&
-          config.environments.every((e) => !s.envs.includes(e.name) || e.bindings.every((b) => b.name !== s.binding || resourceKey(b) === key)),
+        (s) => byBinding.has(s.binding) && users.every((e) => s.envs.includes(e.name) && e.bindings.every((b) => b.name !== s.binding || resourceKey(b) === key)),
       );
       const base = { subject, provenance: "observed" as const, freshness: "current" as const, severity: "high" as const, evidence, scope };
       const shared = `${kind} resource is used by the environments ${names.join(", ")}`;
