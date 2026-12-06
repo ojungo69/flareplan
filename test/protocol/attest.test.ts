@@ -719,16 +719,46 @@ describe("flareplan attest", () => {
     await expect(readdir(join(root.privateDir, "attest"))).rejects.toThrow();
   });
 
-  it("the runner may not write snapshots, so a run never passes on an expected value it wrote itself", async () => {
+  // Whether vitest writes snapshots, as each version's dist decides it from the env the run gets (isCI: std-env's, CI
+  // set and not empty). Before 4.1 every UPDATE_SNAPSHOT value, "none" included, means "all"; 4.1 reads "none" as none.
+  const SNAPSHOT_RULES = {
+    "3.2.4": (u: string | undefined, ci: boolean) => (ci && !u ? "none" : u ? "all" : "new"),
+    "5.1.2": (u: string | undefined, ci: boolean) => (u === "all" || u === "new" || u === "none" ? u : ci && !u ? "none" : u ? "all" : "new"),
+  };
+
+  it("the runner may not write snapshots, whatever its vitest version, so a run never passes on a value it wrote itself", async () => {
     await writeUserConfig(s);
-    const { obligation } = await seedDecision(s);
-    await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls));
-    expect(calls.map((c) => c.env?.UPDATE_SNAPSHOT)).toEqual(["none", "none"]);
+    const pass = fakeRunner({ main: "vitest-pass" });
+    const fail = fakeRunner({ main: "vitest-fail" });
+    for (const [version, rule] of Object.entries(SNAPSHOT_RULES)) {
+      for (const [i, committed] of [true, false].entries()) {
+        const { decision, obligation } = await seedDecision(s, { key: `snapshot-${version.replaceAll(".", "-")}-${i}`, file: `flareplan-tests/snap-${version}-${i}.test.ts` });
+        const snap = join(s.repo, "flareplan-tests/__snapshots__", `snap-${version}-${i}.test.ts.snap`);
+        await mkdir(dirname(snap), { recursive: true });
+        if (committed) await writeFile(snap, 'exports[`one winner 1`] = `"right"`;\n');
+        const was = committed ? await readFile(snap, "utf8") : null;
+        // The control's implementation gives another value than the committed snapshot; a missing one fails every run.
+        const vitest: ExecFn = async (file, args, opts) => {
+          const mode = rule(opts.env?.UPDATE_SNAPSHOT, Boolean(opts.env?.CI));
+          const mismatch = committed ? opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1" : true;
+          if (!mismatch) return pass(file, args, opts);
+          if (mode === "none" || (committed && mode === "new")) return fail(file, args, opts);
+          await writeFile(snap, 'exports[`one winner 1`] = `"what this run got"`;\n');
+          return pass(file, args, opts);
+        };
+        const { env } = await run(s, ["attest", obligation.id], vitest);
+        const label = `vitest ${version}, ${committed ? "committed" : "missing"} snapshot`;
+        const stored = (await readDecision(s, decision.id)).obligations[0];
+        if (committed) expect(stored, label).toMatchObject({ status: "passed", strength: "strong", last_run: { negative_control: "failed_as_expected" } });
+        else expect(env.results[0], label).toMatchObject({ obligation: { status: "failed" }, reason: "tests_failed" });
+        expect(await readFile(snap, "utf8").catch(() => null), label).toBe(was);
+      }
+    }
   });
 
   it("a negative control may not set credentials or runner settings", async () => {
     await writeUserConfig(s);
-    const envs: Record<string, string>[] = [{ CLOUDFLARE_API_TOKEN: "x" }, { PATH: "/tmp/fake-bin" }, { NODE_OPTIONS: "--require ./fail.js" }, { UPDATE_SNAPSHOT: "new" }];
+    const envs: Record<string, string>[] = [{ CLOUDFLARE_API_TOKEN: "x" }, { PATH: "/tmp/fake-bin" }, { NODE_OPTIONS: "--require ./fail.js" }, { UPDATE_SNAPSHOT: "new" }, { CI: "" }];
     for (const [i, env] of envs.entries()) {
       const { obligation } = await seedDecision(s, { negativeControl: { env, expect: "fail" }, key: `control-${i}` });
       const res = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));

@@ -196,7 +196,7 @@ const FORBIDDEN_ARG = /^(?:-c|-e|--eval)(?:=|$)/;
 // Names the negative control may not set: credentials, and what changes the runner rather than the code under test,
 // since failing the runner itself would fake a "failed as expected".
 const CREDENTIAL_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|AUTH|PRIVATE|^CLOUDFLARE_|^CF_/i;
-const RUNNER_NAME = /^(?:PATH|HOME|NODE_OPTIONS|NODE_PATH|NODE_ENV|TMPDIR|UPDATE_SNAPSHOT|FLAREPLAN_.*|NPM_.*|PNPM_.*|VITEST.*|LD_.*|DYLD_.*)$/i;
+const RUNNER_NAME = /^(?:PATH|HOME|NODE_OPTIONS|NODE_PATH|NODE_ENV|TMPDIR|CI|UPDATE_SNAPSHOT|FLAREPLAN_.*|NPM_.*|PNPM_.*|VITEST.*|LD_.*|DYLD_.*)$/i;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 
@@ -392,9 +392,10 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
 }
 
 function baseEnv(): Record<string, string> {
-  // vitest outside CI writes a missing snapshot and passes the assertion: a pass on a value the run wrote itself.
-  // UPDATE_SNAPSHOT=none makes it fail instead, unless the user's vitest config sets `update`, which wins over it.
-  const env: Record<string, string> = { NO_COLOR: "1", UPDATE_SNAPSHOT: "none" };
+  // vitest outside CI writes a missing snapshot and passes the assertion: a pass on a value the run wrote itself. With
+  // CI set and UPDATE_SNAPSHOT unset, every vitest version writes none, unless the user's vitest config sets `update`,
+  // which wins. Not UPDATE_SNAPSHOT=none: before vitest 4.1 any value of it means "rewrite every snapshot".
+  const env: Record<string, string> = { NO_COLOR: "1", CI: "1" };
   for (const k of PASS_THROUGH) {
     const v = process.env[k];
     if (v !== undefined) env[k] = v;
