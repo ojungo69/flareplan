@@ -798,6 +798,8 @@ function reach(
   const callsTo = new Map<N, Set<N>>();
   // Functions written in place in the consumer that run where they are called (see runsInPlace).
   let rootParts = new Set<N>();
+  // Where each function written in place is written: the position, or the key of the function it is written in.
+  const writtenAt = new Map<string, number | string>();
   const follow = (t: Target, from: number | string) => {
     if (t.fn === root) return;
     const key = keyOf(t);
@@ -826,7 +828,10 @@ function reach(
     const open: N[] = [];
     for (const n of s.nodes) {
       while (open.length > 0 && !within(n, open.at(-1)!)) open.pop();
-      if (s.parts.has(n)) open.push(n);
+      if (s.parts.has(n)) {
+        writtenAt.set(partKey.get(n)!, (open.length > 0 ? partKey.get(open.at(-1)!)! : key) ?? n.start);
+        open.push(n);
+      }
       const inPart = open.length > 0 ? partKey.get(open.at(-1)!)! : null;
       const here = inPart ?? key;
       const bucket = inPart ? followed.get(inPart)! : own;
@@ -866,6 +871,9 @@ function reach(
     }
   };
   visit(root, null, null, known);
+  // JavaScript runs some functions without a call written for them (a getter read, a thenable awaited): one no call
+  // was seen for still counts, where it is written.
+  for (const [k, at] of writtenAt) if (callers.get(k)!.length === 0) callers.get(k)!.push(at);
   // A function runs at every position in the consumer its callers run at, through any chain of calls (recursion too):
   // its effects and unseen code count at each of them.
   const runsAt = new Map<string, Set<number>>([...callers.keys()].map((k) => [k, new Set<number>()]));
@@ -896,12 +904,14 @@ function reach(
    * function that returns it. A test in a same-file function, or in one written in place
    * that runs where it is called, decides only what that function runs, so it is none of the consumer's.
    * shortcut: such a test, and a value handed to a call, count as no decision, so a claim a helper checks itself (and
-   * then throws or returns early) gives no dedup signal; follow those if consumers check their claims that way.
+   * then throws or returns early) gives no dedup signal, a handler written in place in the consumer and called per
+   * message included; follow those if consumers check their claims that way.
    */
   const decisions = (start: N, keep: (member: string | null) => boolean): number[] => {
     const out: number[] = [];
     const met = new Set<N>();
-    const own = (n: N) => within(n, root) && ![...rootParts].some((g) => within(n, g));
+    const parts = [...rootParts];
+    const own = (n: N) => within(n, root) && !parts.some((g) => within(n, g));
     const flow = (v: N, depth: number): void => {
       if (depth > CHAIN_MAX || met.has(v)) return;
       met.add(v);
@@ -929,8 +939,8 @@ function reach(
           for (const id of boundThrough(kept, keep)) {
             const decl = declarationOf(id, ctx);
             if (!decl) continue;
-            for (const n of nodesWithin(ctx, decl.scope)) {
-              if (n.type === "Identifier" && n.name === id.name && n.start >= p.end && !namesOnly(ctx, n) && declarationOf(n, ctx) === decl) flow(n, depth + 1);
+            for (const n of idents.get(id.name) ?? []) {
+              if (within(n, decl.scope) && n.start >= p.end && !namesOnly(ctx, n) && declarationOf(n, ctx) === decl) flow(n, depth + 1);
             }
           }
           return;
@@ -1013,10 +1023,15 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const claims = effects.filter((x) => isClaim(runOf.get(x.node)));
   const firstOther = Math.min(...effects.filter((x) => !claims.includes(x)).map((x) => x.at));
   // A duplicate can turn back only where the claim's result first decides what runs, after the claim (see decisions):
-  // its row with RETURNING, else its `meta.changes`.
+  // its row with RETURNING, else its `meta.changes`. Worked out once per run, however many places it runs at.
+  const decided = new Map<N, number[]>();
   const decidedAt = (x: { node: N; at: number }): number => {
-    const keep = memberName(unwrap(x.node.callee)) === "first" ? () => true : (k: string | null) => k === "meta" || k === "changes";
-    return Math.min(...decisions(x.node, keep).filter((d) => d >= x.at));
+    let all = decided.get(x.node);
+    if (!all) {
+      const keep = memberName(unwrap(x.node.callee)) === "first" ? () => true : (k: string | null) => k === "meta" || k === "changes";
+      decided.set(x.node, (all = decisions(x.node, keep)));
+    }
+    return all.reduce((first, d) => (d >= x.at && d < first ? d : first), Infinity);
   };
   // Code not examined that runs before that point may repeat its own effects on a duplicate: the claim guards less.
   const guarded = (x: { node: N; at: number }) => {
@@ -1066,6 +1081,8 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   // The header's name where a request's header is set: a key of an object sent as its headers, or the name given to
   // set() or append() on a Headers instance. Read from a response or a message, logged, or kept where no request
   // sends it, it says nothing about a request.
+  // shortcut: a header object handed to a helper that makes the request, and `headers[k] = v`, do not count; follow
+  // them if consumers set the key that way.
   const setsHeader = (n: N) => {
     const p = ctx.parent.get(n);
     if (p?.type === "Property") return p.key === n && ctx.parent.get(p)?.type === "ObjectExpression" && goes(ctx.parent.get(p)!, asHeaders);

@@ -1551,9 +1551,17 @@ describe("queue consumer: functions written in place run where they are called",
     expect(notExamined).toEqual([]);
   });
 
-  it("counts nothing for a function written in place that nothing calls, and follows one that calls itself", () => {
-    const unused = consumer(`${WEBHOOK}\nexport default { async queue(batch, env) { const send = async () => { await fetch(WEBHOOK); }; for (const m of batch.messages) m.ack(); } };`);
-    expect(unused.fact).toMatchObject({ side_effects: [], complete: true });
+  // JavaScript runs some functions without a call written for them (a getter read, a thenable awaited, toString()).
+  it.each([
+    ["nothing calls", "const send = async () => { await fetch(WEBHOOK); }; for (const m of batch.messages) m.ack();"],
+    ["a getter read in the loop", "const o = { get x() { return fetch(WEBHOOK); } }; for (const m of batch.messages) { await o.x; m.ack(); }"],
+    ["a thenable's then() awaited in the loop", "const t = { then(done) { fetch(WEBHOOK).then(done); } }; for (const m of batch.messages) { await t; m.ack(); }"],
+  ])("still counts the effects of a function written in place that %s, where it is written", (_, body) => {
+    const { fact } = consumer(`${WEBHOOK}\nexport default { async queue(batch, env) { ${body} } };`);
+    expect(fact).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: false });
+  });
+
+  it("follows a function written in place that calls itself", () => {
     const again = consumer(`${WEBHOOK}\nexport default { async queue(batch, env) { const send = async (n) => { await fetch(WEBHOOK); if (n > 0) await send(n - 1); }; for (const m of batch.messages) { await send(2); m.ack(); } } };`);
     expect(again.fact).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
   });
@@ -1576,6 +1584,7 @@ describe("queue consumer: functions written in place run where they are called",
 describe("queue consumer: a claim guards only effects after its result decides what runs", () => {
   const CLAIM = "INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING";
   const RUN = `env.DB.prepare('${CLAIM}').bind(m.body.id).run()`;
+  const RETURNING = `env.DB.prepare('${CLAIM} RETURNING id').bind(m.body.id).first()`;
   const HELPER = `async function claim(env, id) { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; }`;
   const signals = (top: string, body: string) => {
     const r = scan(`const URL = "https://hooks.example.invalid";\n${top}\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`, { DB: "d1" });
@@ -1592,8 +1601,18 @@ describe("queue consumer: a claim guards only effects after its result decides w
     ["only logged before the fetch", "", `const r = await ${RUN}; console.log(r.meta.changes); await fetch(URL, { method: "POST" });`],
     ["given a default with ?? and tested after the fetch", "", `const r = await ${RUN}; const n = r.meta.changes ?? 0; await fetch(URL, { method: "POST" }); if (n === 0) console.log("dup");`],
     ["turned into a label with ?: and tested after the fetch", "", `const r = await ${RUN}; const label = r.meta.changes ? "new" : "dup"; await fetch(URL, { method: "POST" }); if (label === "dup") console.log("dup");`],
+    ["(a RETURNING row) tested after the fetch", "", `const row = await ${RETURNING}; await fetch(URL, { method: "POST" }); if (!row) console.log("dup");`],
   ])("gives no dedup signal for a claim's result %s", (_, top, body) => {
     expect(signals(top, body)).toEqual([]);
+  });
+
+  // Review Focus 2: a claim in a helper called many times is placed at each call; telling where its result decides
+  // again for each place, through every call, takes minutes.
+  it("tells where a claim helper called many times decides without redoing it for each call", () => {
+    const calls = Array.from({ length: 600 }, (_, i) => `await fetch(URL); const f${i} = await claim(m.body.id + ${i}); if (!f${i}) continue;`).join("\n");
+    const helper = `const claim = async (id) => { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; };`;
+    const r = scan(`const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) { ${helper} for (const m of batch.messages) {\n${calls}\nm.ack(); } } };`, { DB: "d1" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: [], complete: true });
   });
 
   it.each([
@@ -1602,6 +1621,7 @@ describe("queue consumer: a claim guards only effects after its result decides w
     ["handed back by a helper and tested before the fetch", HELPER, `if (!(await claim(env, m.body.id))) continue; await fetch(URL, { method: "POST" });`],
     ["handed back by a helper written in place and tested before the fetch", "", `const claim = async (id) => { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; }; if (!(await claim(m.body.id))) continue; await fetch(URL, { method: "POST" });`],
     ["choosing with && whether the fetch runs", "", `const r = await ${RUN}; r.meta.changes > 0 && (await fetch(URL, { method: "POST" }));`],
+    ["(a RETURNING row) tested before the fetch", "", `const row = await ${RETURNING}; if (!row) continue; await fetch(URL, { method: "POST" });`],
   ])("keeps the dedup signals of a claim's result %s", (_, top, body) => {
     expect(signals(top, body)).toEqual(["dedup_key_before_effect", "on_conflict"]);
   });
