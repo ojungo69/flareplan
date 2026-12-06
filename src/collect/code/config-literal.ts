@@ -69,7 +69,11 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
     }
     if (n.type === "ObjectExpression") {
       const props: N[] = n.properties;
-      const nameOf = (p: N) => (p.type === "Property" ? keyName(p.key, p.computed) : null);
+      // `__proto__` sets the prototype, whose keys the object inherits: like a spread, it can supply any key.
+      const nameOf = (p: N) => {
+        const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
+        return k === "__proto__" ? null : k;
+      };
       const counts = new Map<string, number>();
       for (const p of props) {
         const k = nameOf(p);
