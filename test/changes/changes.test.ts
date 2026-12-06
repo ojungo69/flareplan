@@ -1,9 +1,9 @@
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { computeImpacts } from "../../src/changes/impact.ts";
+import { computeImpacts, notifyingImpacts } from "../../src/changes/impact.ts";
 import { evaluatePredicate, factDigest } from "../../src/changes/predicates.ts";
 import { addSuppression, isSuppressed, readSuppressions } from "../../src/changes/suppress.ts";
 import { change } from "../../src/commands/change.ts";
@@ -132,10 +132,41 @@ describe("computeImpacts", () => {
   it("skips superseded decisions", async () => {
     expect(await computeImpacts(root, model({ decisions: [decision({ status: "superseded" })] }), NOW)).toEqual([]);
   });
-  it("a suppression mutes the notification but the record is still written", async () => {
+  it("the record keeps the predicate's notify intent; suppression is applied when listing", async () => {
     await addSuppression(root, { decision: "DEC-booking-1234", reason: "known churn", until: "2026-12-20" }, model(), NOW);
     const [imp] = await computeImpacts(root, model(), NOW);
-    expect(imp?.notify).toBe(false);
+    expect(imp?.notify).toBe(true);
+    expect((await notifyingImpacts(root, model(), NOW)).open).toEqual([]);
+  });
+  it("a suppression added after the impact exists mutes it", async () => {
+    await computeImpacts(root, model(), NOW);
+    expect((await notifyingImpacts(root, model(), NOW)).open).toHaveLength(1);
+    await addSuppression(root, { decision: "DEC-booking-1234", reason: "known churn", until: "2026-12-20" }, model(), NOW);
+    expect((await notifyingImpacts(root, model(), NOW)).open).toEqual([]);
+  });
+  it("an expired suppression lets the impact resurface", async () => {
+    await computeImpacts(root, model(), NOW);
+    await addSuppression(root, { decision: "DEC-booking-1234", reason: "known churn", until: "2026-12-20" }, model(), NOW);
+    expect((await notifyingImpacts(root, model(), "2026-12-21T00:00:00.000Z")).open).toHaveLength(1);
+  });
+  it("a suppression until the fact changes again ends when it does", async () => {
+    await addSuppression(root, { fact: FACT, reason: "r", untilFactChanges: true }, model(), NOW);
+    await computeImpacts(root, model(), NOW);
+    expect((await notifyingImpacts(root, model(), NOW)).open).toEqual([]);
+    expect((await notifyingImpacts(root, model({}, fact("newer")), NOW)).open).toHaveLength(1);
+  });
+  it("an unreadable suppressions file is reported and does not stop listing", async () => {
+    await computeImpacts(root, model(), NOW);
+    await mkdir(root.root, { recursive: true });
+    await writeFile(join(root.root, "suppressions.json"), "{nope");
+    const r = await notifyingImpacts(root, model(), NOW);
+    expect(r.suppressionsInvalid).toBe(true);
+    expect(r.open).toHaveLength(1);
+  });
+  it("a context-only fact change still fires fact_changed (pinned; spec 8.3 deviation awaits the coordinator)", () => {
+    const dec = decision();
+    const cur = { ...dec.deps, facts: { [FACT]: factDigest({ ...fact("old"), context_digest: d("other") } as SourceFact) } };
+    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, model())).toBe("fired");
   });
 });
 
@@ -222,7 +253,11 @@ describe("commands", () => {
     const res = env.results.at(-1);
     expect(res.directory).toEqual({ status: "ok" });
     expect(res.unclassified_products.length).toBeGreaterThan(0);
-    expect(env.untrusted.map((u: { text: string }) => u.text).sort()).toEqual(res.unclassified_products.map((p: { name: string }) => p.name).sort());
-    for (const p of res.unclassified_products) expect(JSON.stringify(env.actions)).not.toContain(p.name);
+    // results carry slugs only; the third-party names live in untrusted[]
+    expect(env.untrusted).toHaveLength(res.unclassified_products.length);
+    expect(res.unclassified_products.every((p: unknown) => typeof p === "string")).toBe(true);
+    for (const u of env.untrusted) {
+      expect(JSON.stringify(env.actions)).not.toContain(u.text);
+    }
   });
 });

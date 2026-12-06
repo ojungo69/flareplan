@@ -7,7 +7,7 @@ import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, Decision } from "../core/schema/records.ts";
 import { currentDeps, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
-import { isSuppressed, readSuppressions } from "./suppress.ts";
+import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
 interface Planned {
   trigger: Predicate;
@@ -38,6 +38,23 @@ function verifyWith(d: Decision, p: Predicate, id: string, notify: boolean): str
 }
 
 /**
+ * Open impacts that should notify now. Suppressions are evaluated at read time so a suppression added after the
+ * impact existed mutes it, and one that expired or whose fact changed again lets it resurface (spec §12).
+ * An unreadable suppressions file is reported, never treated as "no suppressions" silently.
+ */
+export async function notifyingImpacts(root: StateRoot, m: Model, now: string): Promise<{ open: ChangeImpact[]; suppressionsInvalid: boolean }> {
+  let list: Suppression[] = [];
+  let suppressionsInvalid = false;
+  try {
+    list = await readSuppressions(root);
+  } catch {
+    suppressionsInvalid = true;
+  }
+  const all = await (await openLedger(root)).list("ChangeImpact");
+  return { open: all.filter((i) => i.triage === "open" && i.notify && !isSuppressed(list, i.decision, i.trigger, m, now)), suppressionsInvalid };
+}
+
+/**
  * Compares every decision's recorded dependencies with the current ones and writes a ChangeImpact for each change
  * (spec §7 step 5, §12). A fired reconsider-when predicate notifies; a changed input that no predicate watches is
  * recorded without notifying. Predicates are re-checked on every run, whether or not a status changed. No semantic
@@ -46,7 +63,6 @@ function verifyWith(d: Decision, p: Predicate, id: string, notify: boolean): str
  */
 export async function computeImpacts(root: StateRoot, m: Model, now: string): Promise<ChangeImpact[]> {
   const ledger = await openLedger(root);
-  const suppressions = await readSuppressions(root);
   const written: ChangeImpact[] = [];
   for (const d of m.decisions) {
     if (d.status === "superseded" || d.status === "deprecated") continue;
@@ -92,7 +108,8 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string): Pr
             previous_reason: clip(pl.reasons.join("\n")),
             remaining_concerns: [...others, ...openObligations],
             verify_with: verifyWith(d, pl.trigger, id, pl.notify),
-            notify: pl.notify && !isSuppressed(suppressions, d.id, pl.trigger, m, now),
+            // Suppression is applied when impacts are listed, not here: a record is written once, a suppression can start or end later.
+            notify: pl.notify,
             triage: "open",
           },
           { expectRevision: null, actor: "flareplan", now },

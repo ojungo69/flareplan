@@ -1,9 +1,8 @@
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { openLedger } from "../core/ledger.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
-import { computeImpacts } from "../changes/impact.ts";
+import { computeImpacts, notifyingImpacts } from "../changes/impact.ts";
 import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
 import { unclassifiedProducts } from "../discover/discover.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -34,7 +33,7 @@ export const changes: Command = (argv, ctx) =>
     const root = await stateRootFor(flags, ctx);
     const model = await loadModel(root, { now: ctx.now });
     const created = await computeImpacts(root, model, ctx.now);
-    const open = (await (await openLedger(root)).list("ChangeImpact")).filter((i) => i.triage === "open" && i.notify);
+    const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
     const { state, entries } = await readDirectory(ctx.fetcher);
     const fresh = unclassifiedProducts(entries, model.catalog);
 
@@ -50,6 +49,9 @@ export const changes: Command = (argv, ctx) =>
         doneWhen: "the impact is triaged",
       }),
     );
+    if (suppressionsInvalid) {
+      actions.push(makeAction("suppressions", { kind: "resolve_conflict", actor: "user", template: "changes.suppressions-invalid", argv: ["changes"], doneWhen: "suppressions.json is valid JSON again, or removed" }));
+    }
     if (state.status === "unavailable") {
       actions.push(makeAction("directory", { kind: "fetch_source", actor: "agent", template: "changes.directory-unavailable", params: { reason: state.reason }, argv: ["changes"], doneWhen: "directory.status is ok" }));
     }
@@ -57,7 +59,7 @@ export const changes: Command = (argv, ctx) =>
     const untrusted: Untrusted[] = fresh.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
     return {
       parts: {
-        results: [...open, { directory: state, unclassified_products: fresh }],
+        results: [...open, { directory: state, unclassified_products: fresh.map((p) => p.slug) }],
         actions,
         errors: [],
         untrusted,

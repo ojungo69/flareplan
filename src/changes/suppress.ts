@@ -5,10 +5,9 @@ import { sha256Hex } from "../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import { DecId, Digest as DigestSchema, IsoDateTime, SfId } from "../core/schema/common.ts";
-import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
-import type { SourceFact } from "../core/schema/records.ts";
+import type { ChangeImpact, SourceFact } from "../core/schema/records.ts";
 import { factDigest } from "./predicates.ts";
 
 /** Nothing is permanent (spec §12): every suppression ends within this many days. */
@@ -98,7 +97,7 @@ export async function addSuppression(root: StateRoot, input: SuppressInput, m: M
 }
 
 /** Whether an impact about `decision` with this trigger is silenced now. A suppression only mutes notification; the record is still written. */
-export function isSuppressed(list: readonly Suppression[], decision: string, trigger: Predicate, m: Model, now: string): boolean {
+export function isSuppressed(list: readonly Suppression[], decision: string, trigger: ChangeImpact["trigger"], m: Model, now: string): boolean {
   const today = day(now);
   return list.some((s) => {
     if (today > s.expires_at) return false;
