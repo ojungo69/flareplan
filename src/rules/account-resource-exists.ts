@@ -26,40 +26,42 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
   const wanted: Wanted[] = [];
   const skipped: string[] = [];
   const add = (w: Wanted | null, label: string) => (w ? wanted.push(w) : skipped.push(label));
-  const queue = (queue: string, subject: string, configPath: string): Wanted => ({
-    subject,
-    op: "queues.list",
-    type: "queue",
-    // A queue binding names the queue, but the API also knows it by ID.
-    matches: (r) => r.type === "queue" && (r.id === queue || r.name === queue),
-    configPath,
-  });
+  // An empty ID or name is one the config does not state literally (an entry a spread emptied): nothing to look up.
+  const queue = (queue: string, subject: string, configPath: string): Wanted | null =>
+    queue === ""
+      ? null
+      : {
+          subject,
+          op: "queues.list",
+          type: "queue",
+          // A queue binding names the queue, but the API also knows it by ID.
+          matches: (r) => r.type === "queue" && (r.id === queue || r.name === queue),
+          configPath,
+        };
   env.bindings.forEach((b, i) => {
     const subject = `${env.name}.${b.name ?? `${b.type}#${i}`}`;
     const configPath = configKeyOf(b);
     const label = `${subject} (${b.type})`;
     switch (b.type) {
       case "kv":
-        add(b.id === null ? null : { subject, op: "kv.namespaces.list", type: "kv_namespace", matches: (r) => r.type === "kv_namespace" && r.id === b.id, configPath }, label);
+        add(b.id ? { subject, op: "kv.namespaces.list", type: "kv_namespace", matches: (r) => r.type === "kv_namespace" && r.id === b.id, configPath } : null, label);
         break;
-      case "d1": {
-        const ref = b.database_id ?? b.database_name;
-        add(ref === null ? null : { subject, op: "d1.databases.list", type: "d1_database", matches: (r) => r.type === "d1_database" && (b.database_id !== null ? r.id === b.database_id : r.name === b.database_name), configPath }, label);
+      case "d1":
+        add(b.database_id || b.database_name ? { subject, op: "d1.databases.list", type: "d1_database", matches: (r) => r.type === "d1_database" && (b.database_id ? r.id === b.database_id : r.name === b.database_name), configPath } : null, label);
         break;
-      }
       case "r2": {
-        const known = b.bucket_name !== null && b.jurisdiction !== null;
+        const known = !!b.bucket_name && b.jurisdiction !== null;
         const target = `jurisdiction=${b.jurisdiction}`;
         add(known ? { subject, op: "r2.buckets.list", type: "r2_bucket", matches: (r) => r.type === "r2_bucket" && r.name === b.bucket_name, configPath, target } : null, label);
         break;
       }
       case "queue_producer":
-        wanted.push(queue(b.queue, subject, configPath));
+        add(queue(b.queue, subject, configPath), label);
         break;
       case "durable_object": {
         // Declared in this worker unless script_name says otherwise; a DO class exists only once the worker is deployed.
         const script = b.script_name ?? env.worker_name;
-        if (script === null || deployed !== true) skipped.push(label);
+        if (!script || !b.class_name || deployed !== true) skipped.push(label);
         else wanted.push({ subject, op: "do.namespaces.list", type: "do_namespace", matches: (r) => r.type === "do_namespace" && r.class === b.class_name && r.script === script, configPath });
         break;
       }
@@ -67,7 +69,7 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
         break; // service, var and other bindings name no listed resource.
     }
   });
-  for (const c of env.queue_consumers) wanted.push(queue(c.queue, `${env.name}.queue-consumer:${c.queue}`, "queues.consumers"));
+  for (const c of env.queue_consumers) add(queue(c.queue, `${env.name}.queue-consumer:${c.queue}`, "queues.consumers"), `${env.name}.queue-consumer (queue)`);
   // An inferred worker name is a guess, so its absence proves nothing.
   if (env.worker_name && deployed === true) {
     const name = env.worker_name;

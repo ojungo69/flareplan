@@ -137,6 +137,17 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
     expect(results.find((r) => r.subject === "staging.worker (name inferred)")?.scope.not_examined).toHaveLength(2);
   });
 
+  // A spread can empty a consumer entry (`{ queue: QUEUE_NAME }` in cloudflare.config.ts): its queue name is then "".
+  it("does not look up a queue or Durable Object class the config does not name literally", () => {
+    const config = withEnv("default", (e) => ({
+      bindings: [...e.bindings.filter((b) => b.type !== "queue_producer" && b.type !== "durable_object"), { type: "queue_producer", name: "NOTIFY", queue: "" }, { type: "durable_object", name: "SLOTS", class_name: "", script_name: null }],
+      queue_consumers: [{ queue: "", max_retries: null, dead_letter_queue: null }],
+    }));
+    const results = run({ config });
+    expect(results.filter((r) => r.status === "fail")).toEqual([]);
+    expect(results.filter((r) => r.status === "not_applicable").map((r) => r.subject)).toEqual(["default.NOTIFY (queue_producer)", "default.SLOTS (durable_object)", "default.queue-consumer (queue)"]);
+  });
+
   it("does not look an R2 bucket up in a listing of another jurisdiction", () => {
     const r2 = (jurisdiction: string | null) => ({ type: "r2" as const, name: "FILES", bucket_name: "example-bucket", jurisdiction, remote: false });
     const defaultOnly = withCoverage("r2.buckets.list", { target: "jurisdiction=default" });
