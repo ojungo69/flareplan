@@ -46,7 +46,7 @@ describe("parser child protocol", () => {
   it("a real parser crash (a 200,000-term expression) leaves the other files' facts intact", async () => {
     // oxc 0.161 overflows its native stack on this (exit 139); the plan accepts too_deep as well.
     const hostile = `export const x = ${Array.from({ length: 200_000 }, () => "a").join(" + ")};\n`;
-    const r = await parseSources([file("hostile.ts", hostile), file("ok.ts", "export async function f(env) { return env.KV.get('k'); }\n")], {
+    const r = await parseSources([file("hostile.ts", hostile), file("ok.ts", "export async function f(env: Env) { return env.KV.get('k'); }\n")], {
       ...opts,
       bindings: { KV: "kv" },
     });

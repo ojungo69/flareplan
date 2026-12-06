@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, isEnvRoot, keyName, literalString, memberName, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, isBuildEnv, isEnvRoot, keyName, literalString, memberName, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -165,6 +165,10 @@ function bindingsOffOther(ctx: Ctx, notes: NotExamined): void {
       if (root.type !== "MetaProperty" && !(root.type === "Identifier" && root.name === "process")) notes.push({ item: spot(ctx, n), reason: "other" });
     }
     if (n.type !== "ObjectPattern" || ctx.envPatterns.has(n)) continue;
+    const p = ctx.parent.get(n);
+    const source = p?.type === "VariableDeclarator" && p.id === n ? p.init
+      : p?.type === "AssignmentExpression" && p.left === n ? p.right : null;
+    if (source && isBuildEnv(source, ctx.fnOf.get(n)!)) continue;
     for (const p of n.properties) if (p.type === "Property" && watched(keyName(p.key, p.computed))) notes.push({ item: spot(ctx, p), reason: "other" });
   }
 }

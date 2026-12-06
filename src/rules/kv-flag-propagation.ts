@@ -11,10 +11,14 @@ const USUAL_SECONDS = 60;
  * The cache time in seconds when the code names a var that the config gives as digits; null when unknown. The same
  * code runs in every environment with that environment's value, so the longest one is the one that can break a limit.
  */
-function cacheSeconds(m: Model, varName: string | null): number | null {
-  if (varName === null) return null;
+function cacheSeconds(m: Model, msVar: string | null, ttlVar: string | undefined): number | null {
   const values = (m.config?.environments ?? []).flatMap((env) =>
-    env.bindings.flatMap((b) => (b.type === "var" && b.name === varName && b.kept_value !== null && /^\d+$/.test(b.kept_value) ? [Number(b.kept_value) / 1000] : [])),
+    env.bindings.flatMap((b) => {
+      if (b.type !== "var" || b.kept_value === null || !/^\d+$/.test(b.kept_value)) return [];
+      const value = Number(b.kept_value);
+      if (b.name === ttlVar && value >= 30) return [value];
+      return b.name === msVar ? [value / 1000] : [];
+    }),
   );
   return values.length > 0 ? Math.max(...values) : null;
 }
@@ -28,7 +32,7 @@ export const kvFlagPropagation: Rule = {
   sources: ["SF-kv-eventual-60s"],
   limitations: [
     "The documentation states no maximum propagation time, so this rule never states a worst case; only a measurement can show how long it took.",
-    "The in-code cache time is known only when the code names a var whose config value is digits (milliseconds).",
+    "The cache time is known only when the code names a var whose config value is digits, in milliseconds or in seconds for KV cacheTtl.",
     "A fail needs a requirement linked with links.code to the flag read and a limit shorter than the usual time plus the cache time.",
   ],
   reads: ["requirements", "code", "config", "decisions"],
@@ -42,10 +46,10 @@ export const kvFlagPropagation: Rule = {
         return typeof max === "number" && r.input.links?.code?.includes(f.key) ? [{ id: r.id, max }] : [];
       });
       const tightest = limits.sort((a, b) => a.max - b.max)[0];
-      const cache = cacheSeconds(m, f.cache_ms_var);
+      const cache = cacheSeconds(m, f.cache_ms_var, f.cache_ttl_var);
       // With an unknown cache time only the usual 60 seconds is certain, so a limit above it stays unknown.
       const tooShort = tightest !== undefined && tightest.max < USUAL_SECONDS + (cache ?? 0);
-      const cacheNote = f.cache_ms_var === null ? " The code has no cache time that FlarePlan could find." : cache === null ? " The cache time in the code could not be resolved." : " The code also caches the flag for its own time.";
+      const cacheNote = f.cache_ms_var === null && f.cache_ttl_var === undefined ? " The code has no cache time that FlarePlan could find." : cache === null ? " The cache time in the code could not be resolved." : " The code also caches the flag for its own time.";
       out.push(
         withProof(kvFlagPropagation, m, {
           kind: "propagation-measure",

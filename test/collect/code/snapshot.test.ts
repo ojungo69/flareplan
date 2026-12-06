@@ -157,12 +157,12 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await put(
       "src/booking.ts",
       [
-        "export async function claimSlot(env, slot, user) {",
+        "export async function claimSlot(env: Env, slot, user) {",
         '  if (await env.DB.prepare("SELECT 1 FROM holds WHERE slot = ?").bind(slot).first()) return false;',
         '  await env.DB.prepare("INSERT INTO holds (slot) VALUES (?)").bind(slot).run();',
         "  return true;",
         "}",
-        "export async function remark(env, slot, text) {",
+        "export async function remark(env: Env, slot, text) {",
         '  if (await env.DB.prepare("SELECT 1 FROM holds WHERE slot = ?").bind(slot).first()) return;',
         '  await env.DB.prepare("INSERT INTO holds (note) VALUES (?)").bind(text).run();',
         "}",
@@ -181,7 +181,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     put(
       "src/booking.ts",
       [
-        "export async function claimSlot(env, slot, user, date, time) {",
+        "export async function claimSlot(env: Env, slot, user, date, time) {",
         `  if (await env.${binding}.prepare("${select}").bind(${check}).first()) return false;`,
         `  await env.${binding}.prepare("${insert}").bind(${write}).run();`,
         "  return true;",
@@ -227,6 +227,27 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect((await buildCodeSnapshot(repo, settings, NOW)).unique_constraints).toEqual([]);
   });
 
+  it.each([
+    ["the same bind", "WHERE id = ?", "if (a) return;", ["id"], []],
+    ["a different bind on the same statement", "WHERE id = ?", 'if (await select.bind("B").first()) return;', undefined, ["fail"]],
+    ["an equality inside BETWEEN", "WHERE active BETWEEN 0 AND id = ?", "if (a) return;", undefined, ["fail"]],
+  ] as const)("SCAN-19/20 gives the linked D1 rule only established equalities for %s", async (_, where, gate, columns, statuses) => {
+    await put("migrations/0002_claims.sql", "CREATE TABLE claims (id TEXT UNIQUE, active INTEGER);");
+    await put("src/booking.ts", `export async function claimSlot(env: Env) {
+      const select = env.DB.prepare("SELECT id FROM claims ${where}");
+      const a = await select.bind("A").first();
+      ${gate}
+      await env.DB.prepare("INSERT INTO claims(id,active) VALUES (?,0)").bind("A").run();
+    }`);
+    const code = await buildCodeSnapshot(repo, settings, NOW);
+    const [fact] = ofKind(code.facts, "d1.check-then-act");
+    expect(fact?.same_value_columns).toEqual(columns);
+    const model = heuristicModel("d1-race-linked");
+    model.code = code;
+    model.requirements[0]!.input.links = { code: [fact!.key] };
+    expect(d1CheckThenAct.evaluate(model).map((r) => r.status)).toEqual(statuses);
+  });
+
   it("counts a composite UNIQUE when the SELECT tests every column of it with =", async () => {
     await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (date TEXT, time TEXT, user TEXT, UNIQUE (date, time));\n");
     await claimWith("SELECT 1 FROM bookings WHERE date = ? AND \\\"time\\\" = ?", "INSERT INTO bookings (date, time, user) VALUES (?, ?, ?)", "DB", "date, time", "date, time, user");
@@ -247,7 +268,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await put(
       "src/booking.ts",
       [
-        "export async function rotate(env, oldToken) {",
+        "export async function rotate(env: Env, oldToken) {",
         '  const row = await env.DB.prepare("SELECT user_id FROM refresh_tokens WHERE token = ?").bind(oldToken).first();',
         "  if (!row) return null;",
         '  await env.DB.prepare("DELETE FROM refresh_tokens WHERE token = ?").bind(oldToken).run();',
@@ -271,7 +292,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await put(
       "src/booking.ts",
       [
-        "export async function claimSlot(env, slot, user) {",
+        "export async function claimSlot(env: Env, slot, user) {",
         '  if (await env.DB.prepare("SELECT user FROM bookings WHERE slot = ?").bind(slot).first()) return false;',
         `  await env.DB.prepare("${between}").bind(slot).run();`,
         '  await env.DB.prepare("INSERT INTO bookings (slot, user) VALUES (?, ?)").bind(slot, user).run();',
@@ -418,7 +439,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     put(
       "src/booking.ts",
       [
-        "export async function claimSlot(env, slot, user) {",
+        "export async function claimSlot(env: Env, slot, user) {",
         '  if (await env.DB.prepare("SELECT 1 FROM bookings WHERE slot = ?").bind(slot).first()) return false;',
         `  const r = await env.DB.prepare("${insert}").bind(slot, user).run();`,
         "  return r.meta.changes === 1;",
@@ -428,6 +449,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
   it.each([
     ["no constraint the INSERT can conflict on", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT", []],
     ["a UNIQUE column the INSERT supplies", "id INTEGER PRIMARY KEY, slot TEXT UNIQUE, user TEXT", ["checks_changes", "unique_constraint", "on_conflict"]],
+    ["a UNIQUE column with a non-null DEFAULT (SCAN-37)", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT, singleton INTEGER UNIQUE NOT NULL DEFAULT 1", ["checks_changes", "on_conflict"]],
   ])("a checked INSERT OR IGNORE keeps its mitigations only with %s", async (_, columns, expected) => {
     await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (${columns});\n`);
     await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
@@ -563,7 +585,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await put("src/index.ts", 'import "./broken";\nimport "./deep";\nimport "./予約";\nimport "./big";\nimport "./missing";\nexport default { async fetch() { return new Response("ok"); } };\n');
     await put("src/broken.ts", "export const = ;\n");
     await put("src/deep.ts", `export const x = ${"[".repeat(5000)}${"]".repeat(5000)};\n`);
-    await put("src/予約.ts", "export async function 予約(env) { return env['x y']; }\n");
+    await put("src/予約.ts", "export async function 予約(env: Env) { return env['x y']; }\n");
     await put("src/big.ts", `export const blob = "${"x".repeat(2 * 1024 * 1024)}";\n`);
     const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(s.scope.not_examined).toEqual(

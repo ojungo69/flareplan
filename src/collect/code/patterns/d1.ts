@@ -3,7 +3,7 @@ import {
   type BindingCall,
   bindingCall,
   type Ctx,
-  declaredIn,
+  declarationOf,
   type Draft,
   type Fn,
   isFunction,
@@ -13,14 +13,14 @@ import {
   memberName,
   type N,
   type NotExamined,
-  nodesWithin,
   outerOf,
   spot,
   unitName,
   unitOf,
   unwrap,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, SQL_FACT_MAX, type SqlShape, updatedColumns } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, type SqlShape, updatedColumns } from "../sql.ts";
+import { isGlobalFetch } from "./handlers.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
 // D1 methods that run no SQL of their own here (batch runs prepared statements, seen where they are prepared).
@@ -33,6 +33,7 @@ export interface D1Stmt extends BindingCall {
   shape: SqlShape;
   checksChanges: boolean;
   inBatch: boolean;
+  executionUnseen: boolean;
   /**
    * The calls that run it, in the order they run: `.run()`, `.first()`, `.all()`, `.raw()`, and batch() calls holding
    * it. `at` orders them: the call's position, or for a batch the item's place in the list, since batch() runs its
@@ -41,9 +42,6 @@ export interface D1Stmt extends BindingCall {
    */
   runs: { node: N; at: number; checked: boolean; args: (string | null)[] | null }[];
 }
-
-/** Where a statement runs; one whose runs are not seen (handed to other code) runs where it is prepared. */
-const runsOf = (s: D1Stmt): D1Stmt["runs"] => (s.runs.length > 0 ? s.runs : [{ node: s.call, at: s.call.start, checked: false, args: null }]);
 
 /**
  * The variables an assignment target or a declaration pattern names: `x`, the root of `x.y[z]` (none when `members` is
@@ -65,6 +63,7 @@ interface Variables {
   keyOf(id: N): string | null;
   /** Whether the variable keeps the value it is declared with: never assigned, declared again, or a `var` in a loop. */
   fixed(key: string): boolean;
+  references: Map<string, N[]>;
   /** What a `.bind()` argument holds, the same string wherever it holds the same value; null when not known. */
   valueOf(arg: N): string | null;
 }
@@ -73,49 +72,67 @@ const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "Whil
 
 /** The file's variables, read once: where each name is declared, and which variables are ever set again. */
 function variables(ctx: Ctx): Variables {
-  const program = ctx.nodes[0]!;
-  const declared = new Map<N, Set<string>>();
-  // Declared again in one scope (a `var` over a parameter or another `var`), or a `var` in a loop: set again.
-  const redeclared = new Set<string>();
-  const declare = (scope: N, ids: N[], again = false) => {
-    const names = declared.get(scope) ?? declared.set(scope, new Set()).get(scope)!;
-    for (const id of ids) {
-      if (again || names.has(id.name)) redeclared.add(`${ctx.index.get(scope)}\0${id.name}`);
-      names.add(id.name);
+  const keys = new Map<N, string>();
+  const references = new Map<string, N[]>();
+  for (const n of ctx.nodes) {
+    if (n.type !== "Identifier") continue;
+    const d = declarationOf(n, ctx);
+    if (!d) continue;
+    const k = `${ctx.index.get(d.scope)}\0${n.name}`;
+    keys.set(n, k);
+    (references.get(k) ?? references.set(k, []).get(k)!).push(n);
+  }
+  const keyOf = (id: N) => keys.get(id) ?? null;
+  const memberPath = (expr: N) => {
+    let e = unwrap(expr);
+    const path: string[] = [];
+    while (e.type === "MemberExpression" && !e.computed) {
+      path.unshift(memberName(e)!);
+      e = unwrap(e.object);
     }
+    return { key: e.type === "Identifier" ? keyOf(e) : null, path };
   };
   const targets: N[] = [];
+  const looped = new Set<string>();
+  const escaped: N[] = [];
+  const privateStore = (member: N) => {
+    const owner = unwrap(member.object);
+    const d = owner.type === "Identifier" ? declarationOf(owner, ctx) : null;
+    const key = keyOf(owner);
+    return key !== null && d?.site.type === "VariableDeclarator" && ctx.fnOf.get(d.site)?.node && ctx.fnOf.get(d.site) === ctx.fnOf.get(member) &&
+      d.site.init && unwrap(d.site.init).type === "ObjectExpression" &&
+      references.get(key)?.every((n) => n === owner || n === d.site.id);
+  };
   // `const a = x` and `a = x`: two names for one object, so a member set through either is set for both.
   const aliases: [N, N][] = [];
   for (const n of ctx.nodes) {
     if (n.type === "VariableDeclarator") {
       const decl = ctx.parent.get(n)!;
-      const scope = declaredIn(decl, ctx);
       // Declared once, a `var` in a loop is set on every pass.
-      let looped = false;
-      for (let p = ctx.parent.get(decl); decl.kind === "var" && p && p !== scope; p = ctx.parent.get(p)) looped ||= LOOPS.has(p.type);
-      declare(scope, rootsOf(n.id), looped);
+      for (let p = ctx.parent.get(decl); decl.kind === "var" && p && p !== ctx.fnOf.get(decl)?.node; p = ctx.parent.get(p)) {
+        if (!LOOPS.has(p.type)) continue;
+        for (const id of rootsOf(n.id)) if (keyOf(id) !== null) looped.add(keyOf(id)!);
+        break;
+      }
       if (n.id.type === "Identifier" && n.init && unwrap(n.init).type === "Identifier") aliases.push([n.id, unwrap(n.init)]);
-    } else if (n.type === "CatchClause") declare(n, rootsOf(n.param));
-    else if (/^Import(?:Default|Namespace)?Specifier$/.test(n.type)) declare(program, [n.local]);
-    else if (n.type === "ClassDeclaration" && n.id) declare(declaredIn(n, ctx), [n.id]);
-    else if (n.type === "AssignmentExpression") {
+    } else if (n.type === "AssignmentExpression") {
       targets.push(n.left);
       if (unwrap(n.left).type === "Identifier" && unwrap(n.right).type === "Identifier") aliases.push([unwrap(n.left), unwrap(n.right)]);
+      else if (unwrap(n.left).type === "MemberExpression" && !privateStore(unwrap(n.left))) escaped.push(n.right);
     } else if (n.type === "UpdateExpression") targets.push(n.argument);
+    else if (n.type === "UnaryExpression" && n.operator === "delete") targets.push(n.argument);
     else if ((n.type === "ForInStatement" || n.type === "ForOfStatement") && n.left.type !== "VariableDeclaration") targets.push(n.left);
-    if (isFunction(n)) {
-      declare(n, n.params.flatMap((p: N) => rootsOf(p)));
-      if (n.id) declare(n.type === "FunctionDeclaration" ? declaredIn(n, ctx) : n, [n.id]);
-    }
+    else if (n.type === "CallExpression" || n.type === "NewExpression") {
+      escaped.push(...n.arguments);
+      const callee = unwrap(n.callee);
+      if (callee.type === "MemberExpression") escaped.push(callee.object);
+    } else if (n.type === "ReturnStatement" && n.argument) escaped.push(n.argument);
+    else if (n.type === "Property" && ctx.parent.get(n)?.type === "ObjectExpression") escaped.push(n.value);
+    else if (n.type === "ArrayExpression") escaped.push(...n.elements.filter(Boolean));
   }
-  const keyOf = (id: N): string | null => {
-    for (let p = ctx.parent.get(id); p; p = ctx.parent.get(p)) if (declared.get(p)?.has(id.name)) return `${ctx.index.get(p)}\0${id.name}`;
-    return null;
-  };
   const keysOf = (ids: N[]) => ids.flatMap((id) => keyOf(id) ?? []);
   const bound = new Set(targets.flatMap((t) => rootsOf(t, false)));
-  const rebound = new Set([...keysOf([...bound]), ...redeclared]);
+  const rebound = new Set([...keysOf([...bound]), ...looped]);
   // A member set (`x.y = …`, `x.n++`), through the variable or through another name for its object.
   const membersSet = new Set(keysOf(targets.flatMap((t) => rootsOf(t)).filter((id) => !bound.has(id))));
   const near = new Map<string, string[]>();
@@ -136,24 +153,40 @@ function variables(ctx: Ctx): Variables {
   // A member of a variable is set anywhere in the file when the variable is (`x = …`, `x++`, `for (x of …)`) or the
   // member is: it may hold another value at each read.
   const changing = new Set([...rebound, ...membersSet]);
+  const escapes = new Map<string, string[][]>();
+  for (const expr of escaped) {
+    const n = unwrap(expr);
+    if (n.type === "ConditionalExpression") escaped.push(n.consequent, n.alternate);
+    if (n.type === "LogicalExpression") escaped.push(n.left, n.right);
+    if (n.type === "SequenceExpression" && n.expressions.length) escaped.push(n.expressions.at(-1));
+    const { key, path } = memberPath(n.type === "SpreadElement" || n.type === "AwaitExpression" ? n.argument : n);
+    if (key !== null) (escapes.get(key) ?? escapes.set(key, []).get(key)!).push(path);
+  }
+  const grouped = new Set<string>();
+  for (const key of near.keys()) {
+    if (grouped.has(key)) continue;
+    const group = [key];
+    grouped.add(key);
+    for (const member of group) for (const alias of near.get(member) ?? []) {
+      if (grouped.has(alias)) continue;
+      grouped.add(alias);
+      group.push(alias);
+    }
+    const paths = group.flatMap((member) => escapes.get(member) ?? []);
+    for (const member of group) escapes.set(member, paths);
+  }
   return {
     keyOf,
+    references,
     fixed: (key) => !rebound.has(key),
-    // shortcut: a member is taken as fixed unless the file sets it through its variable or another name for its object
-    // (`const a = x`); a call given the object (`Object.assign(x, …)`, `f(x)`) or an object that keeps it (`o.x = x`) may
-    // set it unseen, which errs toward silence. Count those as setting it if that hides a changed key.
     valueOf(arg) {
       const a = unwrap(arg);
       if (a.type === "Literal" && ["string", "number", "boolean"].includes(typeof a.value)) return `=${JSON.stringify(a.value)}`;
-      let e = a;
-      const path: string[] = [];
-      while (e.type === "MemberExpression" && !e.computed) {
-        path.unshift(memberName(e)!);
-        e = unwrap(e.object);
-      }
-      const key = e.type === "Identifier" ? keyOf(e) : null;
-      // A bare variable holds another value only when it is set again.
-      return key === null || (path.length === 0 ? rebound : changing).has(key) ? null : [key, ...path].join(".");
+      const { key, path } = memberPath(a);
+      if (key === null || (path.length === 0 ? rebound : changing).has(key)) return null;
+      // A call can mutate the object passed to it, including members reached through another name for that object.
+      if (escapes.get(key)?.some((prefix) => prefix.length < path.length && prefix.every((part, i) => part === path[i]))) return null;
+      return JSON.stringify([key, ...path]);
     },
   };
 }
@@ -165,8 +198,27 @@ const LITERALS = new Set(["ObjectExpression", "ArrayExpression", "TemplateLitera
 /** What reading a run's result needs: the file, the nodes of the function unit the statement is in, and its variables. */
 interface Reads {
   ctx: Ctx;
-  unit: N[];
   vars: Variables;
+  calls: Map<N, N[]>;
+  firstEffect: Map<Fn, N>;
+  handlers: Set<N>;
+}
+
+function returned(from: N, r: Reads, hops: number, direct = true): boolean {
+  const unit = r.ctx.fnOf.get(from)!;
+  const fn = unit.node;
+  if (!fn) return false;
+  if ((r.firstEffect.get(unit)?.start ?? Infinity) < from.start) return false;
+  const calls = r.calls.get(fn);
+  if (calls) return direct && hops > 0 && calls.every((call) => decides(call, r, hops - 1));
+  if (r.handlers.has(fn)) return true;
+  // A public function can report the winner as its result, including through an aggregation it returns.
+  for (let n: N | undefined = fn; n; n = r.ctx.parent.get(n)) {
+    if (n.type === "ExportNamedDeclaration" || n.type === "ExportDefaultDeclaration") return true;
+    if (n.type === "ReturnStatement") return hops > 0 && returned(n, r, hops - 1);
+    if (n !== fn && (n.type === "BlockStatement" || isFunction(n))) return false;
+  }
+  return false;
 }
 
 /**
@@ -195,7 +247,7 @@ function decides(n: N, r: Reads, hops: number): boolean {
       continue;
     }
     // Not an arrow's body: a callback's value (`setTimeout(() => log({ ok }))`) need not reach the caller.
-    if (held) return p.type === "ReturnStatement";
+    if (held) return p.type === "ReturnStatement" && returned(p, r, hops, false);
     if (p.type === "LogicalExpression") {
       // Run as a statement, its left side decides whether the right one runs; elsewhere the value passes on.
       if (p.left === cur && p.operator !== "??" && r.ctx.parent.get(p)?.type === "ExpressionStatement") return true;
@@ -203,7 +255,8 @@ function decides(n: N, r: Reads, hops: number): boolean {
     }
     if (p.type === "VariableDeclarator" && p.init === cur) return kept(p.id, [], r, hops);
     if (TESTS.has(p.type)) return p.test === cur;
-    return p.type === "ReturnStatement" || (p.type === "SwitchStatement" && p.discriminant === cur) || (p.type === "ArrowFunctionExpression" && p.body === cur);
+    if (p.type === "ReturnStatement" || (p.type === "ArrowFunctionExpression" && p.body === cur)) return returned(p, r, hops);
+    return p.type === "SwitchStatement" && p.discriminant === cur;
   }
   return false;
 }
@@ -212,7 +265,7 @@ function decides(n: N, r: Reads, hops: number): boolean {
  * Whether reading `path` off the value at `n` decides something (see decides). Each step lists the member names it may
  * take; the value may be kept in a variable or a pattern on the way (see kept).
  */
-function reaches(n: N, path: string[][], r: Reads, hops: number): boolean {
+function reaches(n: N, path: ResultPath, r: Reads, hops: number): boolean {
   if (path.length === 0) return decides(n, r, hops);
   const { cur, parent } = outerOf(n, r.ctx);
   if (parent?.type === "MemberExpression" && parent.object === cur) return path[0]!.includes(memberName(parent) ?? "") && reaches(parent, path.slice(1), r, hops);
@@ -226,14 +279,14 @@ function reaches(n: N, path: string[][], r: Reads, hops: number): boolean {
  * shortcut: a variable set again counts no read, even one made before it is set again; read it by flow if real code
  * checks that way.
  */
-function kept(target: N, path: string[][], r: Reads, hops: number): boolean {
+function kept(target: N, path: ResultPath, r: Reads, hops: number): boolean {
   if (target.type === "AssignmentPattern") return kept(target.left, path, r, hops);
   if (target.type === "ObjectPattern") {
     return path.length > 0 && target.properties.some((p: N) => p.type === "Property" && path[0]!.includes(keyName(p.key, p.computed) ?? "") && kept(p.value, path.slice(1), r, hops));
   }
   const key = target.type === "Identifier" && hops > 0 ? r.vars.keyOf(target) : null;
   if (key === null || !r.vars.fixed(key)) return false;
-  return r.unit.some((n) => n !== target && n.type === "Identifier" && n.name === target.name && r.vars.keyOf(n) === key && reaches(n, path, r, hops - 1));
+  return r.vars.references.get(key)?.some((n) => n !== target && n.start >= target.end && reaches(n, path, r, hops - 1)) ?? false;
 }
 
 /** The `.bind()` arguments nearest `from` on its chain, down to the prepare call; null when the chain has none. */
@@ -260,7 +313,7 @@ function chainRoot(expr: N): N {
  * The variable a prepared (and bound) statement is kept in, `const stmt = env.DB.prepare(…).bind(…)`, and the end of
  * that chain, whose `.bind()` gives the arguments of a run that binds none of its own.
  */
-function storedAs(prepare: N, ctx: Ctx): { id: N; top: N } | null {
+function preparedValue(prepare: N, ctx: Ctx): N {
   let cur = prepare;
   for (;;) {
     const m = ctx.parent.get(cur);
@@ -268,24 +321,26 @@ function storedAs(prepare: N, ctx: Ctx): { id: N; top: N } | null {
     if (m?.type !== "MemberExpression" || m.object !== cur || memberName(m) !== "bind" || call?.type !== "CallExpression") break;
     cur = call;
   }
-  const { cur: top, parent } = outerOf(cur, ctx);
-  return parent?.type === "VariableDeclarator" && parent.init === top && parent.id.type === "Identifier" ? { id: parent.id, top: cur } : null;
+  return cur;
 }
 
 // What tells whether a run changed a row: its `meta.changes`, and the rows a RETURNING gives back. `.first()` gives
 // the row or null; `.all()` gives an array, always truthy, so only its length or first row tells. Without RETURNING,
 // `.first()` on a write yields nothing that tells whether a row changed.
 // shortcut: the rows of `.raw()` never count; add them here if real code checks that way.
+export type ResultPath = readonly (readonly string[])[];
 const CHANGES = [["meta"], ["changes"]];
-const ROWS = new Map<string, string[][]>([
-  ["first", []],
-  ["all", [["results"], ["length", "0"]]],
-]);
+const ROWS = [["results"], ["length", "0"]];
+
+export function resultPaths(method: string | null, returning: boolean): ResultPath[] {
+  if (method === "first") return returning ? [[]] : [];
+  if (method !== "run" && method !== "all") return [];
+  return returning ? [CHANGES, ROWS] : [CHANGES];
+}
 
 /** Whether a statement's result is checked: what tells whether the run changed a row is read where it decides something (spec §8.1). */
 function resultChecked(exec: N, r: Reads, returning: boolean): boolean {
-  const rows = returning ? ROWS.get(memberName(unwrap(exec.callee)) ?? "") : undefined;
-  return reaches(exec, CHANGES, r, 2) || (rows !== undefined && reaches(exec, rows, r, 2));
+  return resultPaths(memberName(unwrap(exec.callee)), returning).some((path) => reaches(exec, path, r, 4));
 }
 
 /** `<D1 binding>.prepare(<literal SQL>)` statements; a non-literal SQL string is a spot not examined. */
@@ -319,39 +374,52 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     }),
   );
   const execs = group(ctx.nodes.filter((n) => n.type === "CallExpression" && EXEC.has(memberName(unwrap(n.callee)) ?? "")));
-  const units = new Map<N | null, N[]>();
+  const directCalls = new Map<N, N[]>();
+  const firstEffect = new Map<Fn, N>();
+  for (const n of ctx.nodes) {
+    if (n.type !== "CallExpression") continue;
+    const fn = ctx.fnOf.get(n)!;
+    const binding = bindingCall(n, ctx);
+    if (!firstEffect.has(fn) && (isGlobalFetch(n, ctx) ||
+      binding?.kind === "kv" && ["put", "delete"].includes(binding.method) ||
+      binding?.kind === "queue_producer" && ["send", "sendBatch"].includes(binding.method) ||
+      binding?.kind === "r2" && ["put", "delete"].includes(binding.method))) firstEffect.set(fn, n);
+    const callee = unwrap(n.callee);
+    const site = callee.type === "Identifier" ? declarationOf(callee, ctx)?.site : null;
+    const target = site?.type === "VariableDeclarator" && site.init ? unwrap(site.init) : site;
+    if (isFunction(target)) (directCalls.get(target) ?? directCalls.set(target, []).get(target)!).push(n);
+  }
+  const reads: Reads = { ctx, vars, calls: directCalls, firstEffect, handlers: new Set([...ctx.handlers.values()].flatMap((h) => h.fn ? [h.fn] : [])) };
   const out: D1Stmt[] = [];
   for (const c of calls) {
     if (!NO_SQL.has(c.method)) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
     if (c.method !== "prepare") continue;
     const sql = literalString(c.call.arguments[0]);
     if (sql === null) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
-    const unitFn = unitOf(c.fn);
-    let held = storedAs(c.call, ctx);
-    const heldKey = held && vars.keyOf(held.id);
+    const prepared = preparedValue(c.call, ctx);
+    const { cur, parent } = outerOf(prepared, ctx);
+    const id = parent?.type === "VariableDeclarator" && parent.init === cur && parent.id.type === "Identifier" ? parent.id as N : null;
+    const heldKey = id && vars.keyOf(id);
     // A variable set again may hold another statement at each read, so none of its runs counts as this one's.
-    // shortcut: such a statement then runs where it is prepared (see runsOf) and its result counts as unchecked; follow
-    // the variable by flow if that misplaces real checks.
-    if (heldKey && !vars.fixed(heldKey)) held = null;
-    const keys: (N | string)[] = held && heldKey ? [c.call, heldKey] : [c.call];
+    const stable = heldKey !== null && vars.fixed(heldKey);
+    const keys: (N | string)[] = stable ? [c.call, heldKey] : [c.call];
     const shape = classifySql(sql ?? "");
-    const unit = () => {
-      if (!units.has(unitFn.node)) units.set(unitFn.node, unitFn.node ? nodesWithin(ctx, unitFn.node) : ctx.nodes);
-      return units.get(unitFn.node)!;
-    };
     // A run binds its own arguments, or runs with those the kept statement was bound with.
     const argsOf = (from: N) => {
-      const list = bindOf(from) ?? (held ? bindOf(held.top) : null) ?? [];
+      const list = bindOf(from) ?? (stable ? bindOf(prepared) : null) ?? [];
       return list.some((a) => a.type === "SpreadElement") ? null : list.map((a) => vars.valueOf(a));
     };
     const runs = [
       ...keys
         .flatMap((k) => execs.get(k) ?? [])
-        .map((e) => ({ node: e, at: e.start, checked: shape.op !== "select" && resultChecked(e, { ctx, unit: unit(), vars }, shape.returning), args: argsOf(unwrap(e.callee).object) })),
+        .map((e) => ({ node: e, at: e.start, checked: shape.op !== "select" && resultChecked(e, reads, shape.returning), args: argsOf(unwrap(e.callee).object) })),
       // A batch's results are not read per statement here, so a batch run is never a checked one.
       ...keys.flatMap((k) => batches.get(k) ?? []).map((item) => ({ node: batchOf.get(item)!, at: item.start, checked: false, args: argsOf(item) })),
     ].sort((a, b) => a.at - b.at);
-    out.push({ ...c, sql, shape, checksChanges: runs.some((r) => r.checked), inBatch: keys.some((k) => batches.has(k)), runs });
+    const unused = parent?.type === "ExpressionStatement" || stable && vars.references.get(heldKey)?.every((ref) => ref === id);
+    const executionUnseen = runs.length === 0 && !unused;
+    if (executionUnseen && sql !== null) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
+    out.push({ ...c, sql, shape, checksChanges: runs.some((r) => r.checked), inBatch: keys.some((k) => batches.has(k)), runs, executionUnseen });
   }
   return out;
 }
@@ -364,11 +432,11 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
   const clears = new Map<Fn, D1Stmt[]>();
   for (const r of stmts) {
     const into = r.sql === null ? null : r.shape.op === "select" ? reads : r.shape.op === "delete" || r.shape.op === "update" ? clears : null;
-    if (!into) continue;
+    if (!into || !r.runs.length) continue;
     const unit = unitOf(r.fn);
     (into.get(unit) ?? into.set(unit, []).get(unit)!).push(r);
   }
-  const firstRun = (s: D1Stmt) => runsOf(s)[0]!.at;
+  const firstRun = (s: D1Stmt) => s.runs[0]!.at;
   for (const s of stmts) {
     if (s.sql === null) continue;
     const fn = unitName(s.fn);
@@ -390,11 +458,11 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       },
     });
     const table = s.shape.table;
-    if ((s.shape.op !== "insert" && s.shape.op !== "update") || table === null) continue;
+    if ((s.shape.op !== "insert" && s.shape.op !== "update") || table === null || !s.runs.length) continue;
     // A SELECT on the same table that runs before the write in the same function: two requests can both pass the
     // check. Each run counts, since a statement prepared once can run before the check and again after it; two run
     // by one batch() run in the order it lists them.
-    const runs = runsOf(s);
+    const runs = s.runs;
     const last = runs.at(-1)!.at;
     let read: D1Stmt | null = null;
     for (const r of reads.get(unitOf(s.fn)) ?? []) {
@@ -411,7 +479,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     // shortcut: every such DELETE counts, even one whose WHERE cannot match the new row (an expiry sweep), which errs
     // toward reporting; a clear by code not followed here (a helper, SQL that is not a literal) is not seen, which errs
     // toward silence. Compare the DELETE's key, and read helpers, if real code needs it.
-    const keyed = [...pinnedValues(read.sql ?? "").keys()];
+    const keyed = [...predicateColumns(read.sql ?? "")];
     const cleared =
       s.shape.op === "insert" &&
       (clears.get(unitOf(s.fn)) ?? []).some(
@@ -419,7 +487,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           t.binding === s.binding &&
           t.shape.table?.toLowerCase() === table.toLowerCase() &&
           (t.shape.op === "delete" || keyed.some((c) => updatedColumns(t.sql ?? "").has(c))) &&
-          runsOf(t).some((x) => x.at > after && x.at < last),
+          t.runs.some((x) => x.at > after && x.at < last),
       );
     // batch() is not a mitigation: it runs fixed statements in order, and an UPDATE that hits no row does not roll it back (spec §9.3).
     // A changes check or RETURNING names a winner only on a conditional write: otherwise every racer gets `changes` 1
@@ -434,7 +502,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       if (conditional && s.shape.returning && checked) mitigations.push("returning");
       if (s.shape.ignoresDuplicate && checked) mitigations.push("on_conflict");
     }
-    const same = s.shape.op === "insert" && !cleared ? sameValues(read, s, after) : [];
+    const same = s.shape.op === "insert" && !cleared ? sameValues(read, s, after, last) : [];
     drafts.push({
       symbol: fn,
       at: s.call.start,
@@ -454,20 +522,21 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
 }
 
 /**
- * The columns the check's first run pins and every run of the INSERT after it sets to that same value (see
+ * The columns every applicable check and INSERT pins to the same value (see
  * Variables.valueOf), sorted. A run whose arguments are not one per parameter tests or writes values not seen.
  */
-function sameValues(check: D1Stmt, write: D1Stmt, after: number): string[] {
+function sameValues(check: D1Stmt, write: D1Stmt, after: number, last: number): string[] {
   const argsOf = (s: D1Stmt, r: D1Stmt["runs"][number]) => (r.args?.length === paramCount(s.sql ?? "") ? r.args : null);
   const valueOf = (token: string, args: (string | null)[] | null) => (token.startsWith("?") ? (args?.[Number(token.slice(1)) - 1] ?? null) : token);
-  const tested = argsOf(check, runsOf(check)[0]!);
-  const writes = runsOf(write).filter((r) => r.at > after).map((r) => argsOf(write, r));
+  const tests = check.runs.filter((r) => r.at < last).map((r) => argsOf(check, r));
+  const writes = write.runs.filter((r) => r.at > after).map((r) => argsOf(write, r));
   const given = insertedValues(write.sql ?? "");
   return [...pinnedValues(check.sql ?? "")]
     .filter(([column, token]) => {
-      const value = valueOf(token, tested);
+      const value = valueOf(token, tests[0] ?? null);
       const set = given.get(column);
-      return value !== null && set !== undefined && writes.length > 0 && writes.every((args) => valueOf(set, args) === value);
+      return tests.length > 0 && value !== null && set !== undefined && tests.every((args) => valueOf(token, args) === value) &&
+        writes.length > 0 && writes.every((args) => valueOf(set, args) === value);
     })
     .map(([column]) => column)
     .sort();

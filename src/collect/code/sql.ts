@@ -32,10 +32,13 @@ const NAME = String.raw`(${IDENT}(?:\s*\.\s*${IDENT})?)`;
  */
 function strip(sql: string): string {
   return sql
-    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === "-" || m[0] === "/" ? " " : m[0] === "'" ? "''" : m))
+    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60[^\x60]*\x60|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === "-" || m[0] === "/" ? " " : m[0] === "'" ? "''" : m))
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/** Keep offsets while hiding quoted names from keyword searches. */
+const maskNames = (s: string) => s.replace(/"(?:[^"]|"")*"|\x60[^\x60]*\x60|\[[^\]]*\]/g, (name) => "_".repeat(name.length));
 
 /** Stripped SQL with each parameter written `?N`, numbered as SQLite does (a bare `?` takes the largest number so far plus one). */
 function numbered(sql: string): { s: string; params: number } {
@@ -69,7 +72,10 @@ function tableAfter(s: string, keyword: string): string | null {
 }
 
 /** The WHERE clause of stripped SQL, without the clauses after it; "" when there is none. */
-const whereOf = (s: string) => /\bWHERE\b(.*?)(?:\bRETURNING\b|\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i.exec(s)?.[1] ?? "";
+function whereOf(s: string): string {
+  const m = /\bWHERE\b(.*?)(?:\bRETURNING\b|\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i.exec(maskNames(s));
+  return m ? s.slice(m.index + 5, m.index + 5 + m[1]!.length) : "";
+}
 
 /** Names a clause mentions, lower case, qualifiers dropped; text in string literals is skipped. */
 const mentioned = (clause: string) =>
@@ -84,6 +90,9 @@ function setColumns(s: string): Set<string> {
 /** The columns an UPDATE sets, lower case. */
 export const updatedColumns = (sql: string): Set<string> => setColumns(strip(sql));
 
+/** Columns potentially tested by a SELECT, even when its predicate supplies no comparable values. */
+export const predicateColumns = (sql: string): Set<string> => mentioned(whereOf(strip(sql)));
+
 /**
  * The value the WHERE pins each column to with `col = ?N` or `col = <number>`, by lower-case name, when its tests are
  * joined by AND only. A column compared with anything else (another column, an expression, a string) is not pinned
@@ -91,9 +100,12 @@ export const updatedColumns = (sql: string): Set<string> => setColumns(strip(sql
  */
 export function pinnedValues(sql: string): Map<string, string> {
   const where = whereOf(numbered(sql).s);
-  if (where === "" || /[()]|\bOR\b/i.test(where)) return new Map();
+  const keywords = maskNames(where);
+  if (where === "" || /[()]|\b(?:OR|BETWEEN|CASE)\b/i.test(keywords)) return new Map();
+  const cuts = [...keywords.matchAll(/\bAND\b/gi)].map((m) => m.index);
+  const tests = cuts.concat(where.length).map((end, i) => where.slice(i === 0 ? 0 : cuts[i - 1]! + 3, end));
   return new Map(
-    where.split(/\bAND\b/i).flatMap((test) => {
+    tests.flatMap((test) => {
       const m = new RegExp(String.raw`^\s*${NAME}\s*==?\s*(${VALUE})\s*$`).exec(test);
       return m?.[1] && m[2] ? [[unquote(m[1]).toLowerCase(), m[2]] as const] : [];
     }),
@@ -121,6 +133,7 @@ export function insertedValues(sql: string): Map<string, string> {
 
 export function classifySql(sql: string): SqlShape {
   const s = strip(sql);
+  const keywords = maskNames(s);
   const first = /^\w+/.exec(s)?.[0]?.toUpperCase();
   const op: SqlOp =
     first === "SELECT" ? "select"
@@ -134,19 +147,19 @@ export function classifySql(sql: string): SqlShape {
     : op === "update" ? tableAfter(s, String.raw`UPDATE(?:\s+OR\s+\w+)?`)
     : null;
   const where = whereOf(s);
-  const testsNull = /\bIS\s+(?:NOT\s+)?NULL\b/i.test(where);
+  const testsNull = /\bIS\s+(?:NOT\s+)?NULL\b/i.test(maskNames(where));
   const conditional =
     // An IS NULL test guards a claim only on a column the UPDATE itself sets, and that case is the column test below.
     (op === "update" && [...setColumns(s)].some((c) => mentioned(where).has(c))) ||
     (op === "delete" && testsNull) ||
-    (op === "insert" && /\bWHERE\s+NOT\s+EXISTS\b/i.test(s));
+    (op === "insert" && /\bWHERE\s+NOT\s+EXISTS\b/i.test(keywords));
   return {
     op,
     table,
     conditional,
-    returning: /\bRETURNING\b/i.test(s),
-    onConflict: /\bON\s+CONFLICT\b/i.test(s) || /^(?:INSERT\s+OR\s+(?:IGNORE|REPLACE)|REPLACE)\b/i.test(s),
-    ignoresDuplicate: /\bON\s+CONFLICT\b.*\bDO\s+NOTHING\b/i.test(s) || /^INSERT\s+OR\s+IGNORE\b/i.test(s),
+    returning: /\bRETURNING\b/i.test(keywords),
+    onConflict: /\bON\s+CONFLICT\b/i.test(keywords) || /^(?:INSERT\s+OR\s+(?:IGNORE|REPLACE)|REPLACE)\b/i.test(s),
+    ignoresDuplicate: /\bON\s+CONFLICT\b.*\bDO\s+NOTHING\b/i.test(keywords) || /^INSERT\s+OR\s+IGNORE\b/i.test(s),
   };
 }
 
@@ -158,7 +171,7 @@ export function insertColumns(sql: string): string[] | "all" | null {
 }
 
 /** The INSERT names its own conflict handling (`INSERT OR …`, an upsert), which overrides a constraint's ON CONFLICT. */
-export const ownsConflict = (sql: string): boolean => /^(?:INSERT\s+OR\s+\w+|REPLACE)\b|\bON\s+CONFLICT\b/i.test(strip(sql));
+export const ownsConflict = (sql: string): boolean => /^(?:INSERT\s+OR\s+\w+|REPLACE)\b|\bON\s+CONFLICT\b/i.test(maskNames(strip(sql)));
 
 /** The leading name of each entry of a column list, lower case: `a, "b c" COLLATE NOCASE DESC` → `a`, `b c`. */
 function columns(list: string): string[] {
@@ -167,7 +180,9 @@ function columns(list: string): string[] {
 
 /** Index of the quote closing the one at `i`, or the end of `s`. */
 function closingQuote(s: string, i: number): number {
-  const end = s.indexOf(s[i] ?? "", i + 1);
+  const open = s[i]!;
+  let end = s.indexOf(open === "[" ? "]" : open, i + 1);
+  if (open !== "[") while (end !== -1 && s[end + 1] === open) end = s.indexOf(open, end + 2);
   return end === -1 ? s.length : end;
 }
 
@@ -176,7 +191,7 @@ function balanced(s: string, open: number): string {
   let depth = 0;
   for (let i = open; i < s.length; i++) {
     const c = s[i];
-    if (c === "'" || c === '"') i = closingQuote(s, i);
+    if (c === "'" || c === '"' || c === "[" || c === "\x60") i = closingQuote(s, i);
     else if (c === "(") depth++;
     else if (c === ")" && --depth === 0) return s.slice(open + 1, i);
   }
@@ -189,7 +204,7 @@ function splitTop(body: string, sep = ","): string[] {
   let start = 0;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
-    if (c === "'" || c === '"') i = closingQuote(body, i);
+    if (c === "'" || c === '"' || c === "[" || c === "\x60") i = closingQuote(body, i);
     else if (c === "(") depth++;
     else if (c === ")") depth--;
     else if (c === sep && depth === 0) {
@@ -208,6 +223,19 @@ function splitTop(body: string, sep = ","): string[] {
  */
 export type Constraint = { table: string; columns: string[]; primaryKey: boolean; ownConflict: boolean };
 
+/** Hide expressions in parentheses so CHECK, generated values, and REFERENCES arguments are not column clauses. */
+const columnClauses = (s: string): string => {
+  const masked = maskNames(s);
+  let out = "";
+  let depth = 0;
+  for (const c of masked) {
+    if (c === "(") depth++;
+    out += depth > 0 ? "_" : c;
+    if (c === ")") depth--;
+  }
+  return out;
+};
+
 // Statements of a migration that change which tables and constraints exist, each anchored at a statement's start.
 const CREATE_TABLE = new RegExp(String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(IF\s+NOT\s+EXISTS\s+)?${NAME}\s*(\()?`, "i");
 const INDEX = new RegExp(String.raw`^CREATE\s+(UNIQUE\s+)?INDEX\s+(IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(`, "i");
@@ -218,21 +246,26 @@ const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX)\s+(?:IF\s+EXISTS\s+)?${
 const RENAME = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+RENAME\s+(?:(?:COLUMN\s+)?${NAME}\s+)?TO\s+${NAME}`, "i");
 
 /** The column and table constraints in the body of a CREATE TABLE. */
-function tableConstraints(table: string, body: string): Constraint[] {
-  const out: Constraint[] = [];
+function tableDefinition(table: string, body: string): { constraints: Constraint[]; defaults: Set<string> } {
+  const constraints: Constraint[] = [];
+  const defaults = new Set<string>();
   for (const raw of splitTop(body)) {
     const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
-    const ownConflict = /\bON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(part);
     const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
-    if (tableLevel) out.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? ""), ownConflict });
+    const ownConflict = /\bON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(columnClauses(part));
+    if (tableLevel) constraints.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? ""), ownConflict });
     else {
       // Read after the column's name, so a column named "unique" declares nothing.
       const column = new RegExp(`^${IDENT}`).exec(part)?.[0] ?? "";
-      const rest = part.slice(column.length);
-      if (column && /\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(rest)) out.push({ table, columns: [unquote(column).toLowerCase()], primaryKey: !/\bUNIQUE\b/i.test(rest), ownConflict });
+      if (!column) continue;
+      const col = unquote(column).toLowerCase();
+      const rest = columnClauses(part.slice(column.length));
+      if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(rest)) constraints.push({ table, columns: [col], primaryKey: !/\bUNIQUE\b/i.test(rest), ownConflict });
+      // An expression default or generated column may supply a non-null value when omitted.
+      if (/\bDEFAULT\s+(?!NULL\b)\S|\bAS\s*_+/i.test(rest)) defaults.add(col);
     }
   }
-  return out;
+  return { constraints, defaults };
 }
 
 /**
@@ -244,8 +277,8 @@ function tableConstraints(table: string, body: string): Constraint[] {
  * not create, or only given an index, or given a unique index on an expression or a partial one): it may have
  * constraints they do not list.
  */
-export function migratedTables(sqlTexts: string[]): Map<string, { whole: boolean; constraints: Constraint[] }> {
-  const tables = new Map<string, { whole: boolean; constraints: (Constraint & { index?: string })[] }>();
+export function migratedTables(sqlTexts: string[]) {
+  const tables = new Map<string, { whole: boolean; constraints: (Constraint & { index?: string })[]; defaults: Set<string> }>();
   // Every index, unique or not, by lower-case name → its table: index names are schema-wide.
   const indexes = new Map<string, string>();
   for (const s of sqlTexts.flatMap((text) => splitTop(strip(text), ";").map((x) => x.trim()))) {
@@ -254,7 +287,7 @@ export function migratedTables(sqlTexts: string[]): Map<string, { whole: boolean
       const table = unquote(m[2] ?? "");
       // IF NOT EXISTS on a table that is already there changes nothing.
       if (m[1] && tables.has(table.toLowerCase())) continue;
-      tables.set(table.toLowerCase(), { whole: true, constraints: m[3] ? tableConstraints(table, balanced(s, m.index + m[0].length - 1)) : [] });
+      tables.set(table.toLowerCase(), { whole: !!m[3], ...tableDefinition(table, m[3] ? balanced(s, m[0].length - 1) : "") });
     } else if ((m = INDEX.exec(s))) {
       const index = unquote(m[3] ?? "").toLowerCase();
       // IF NOT EXISTS on a name an index already has changes nothing.
@@ -262,7 +295,7 @@ export function migratedTables(sqlTexts: string[]): Map<string, { whole: boolean
       const table = unquote(m[4] ?? "");
       indexes.set(index, table.toLowerCase());
       if (!m[1]) continue;
-      const t = tables.get(table.toLowerCase()) ?? { whole: false, constraints: [] };
+      const t = tables.get(table.toLowerCase()) ?? { whole: false, constraints: [], defaults: new Set<string>() };
       const open = m.index + m[0].length - 1;
       const list = balanced(s, open);
       // One on an expression or a partial one (WHERE) makes some duplicates conflict, but on no columns read here.
@@ -286,10 +319,11 @@ export function migratedTables(sqlTexts: string[]): Map<string, { whole: boolean
       if (m[2]) {
         const [a, b] = [unquote(m[2]).toLowerCase(), to.toLowerCase()];
         for (const c of t?.constraints ?? []) c.columns = c.columns.map((col) => (col === a ? b : col));
+        if (t?.defaults.delete(a)) t.defaults.add(b);
         continue;
       }
       tables.delete(from);
-      tables.set(to.toLowerCase(), { whole: t?.whole ?? false, constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })) });
+      tables.set(to.toLowerCase(), { whole: t?.whole ?? false, constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })), defaults: t?.defaults ?? new Set() });
       for (const [index, table] of indexes) if (table === from) indexes.set(index, to.toLowerCase());
     }
   }

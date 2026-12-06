@@ -473,14 +473,14 @@ describe("cloudflare.config.ts through the parser child", () => {
     expect(r.lineOf(["env", "staging", "kv_namespaces", 0, "id"])).toBe(11);
   });
 
-  // `__proto__:` sets the object's prototype, whose keys the object then inherits: like a spread, it can supply any
-  // key not written after it. Assigned as a key, it would vanish from the value, unreported.
-  it("reads a __proto__ key as a part that can set any key, like a spread", () => {
-    for (const key of ["__proto__", '["__proto__"]']) {
-      const r = analyzeConfig({ path: "cloudflare.config.ts", text: `export default {\n  ${key}: { d1_databases: [] },\n  name: "w",\n};\n` });
-      expect(r, key).toMatchObject({ ok: true, value: { name: "w" }, dynamic: [{ path: "", line: 2, kept: ["name"] }] });
-      expect(Object.getPrototypeOf(r.value), key).toBe(Object.prototype);
-    }
+  it("keeps own keys around a prototype setter and reads computed __proto__ as an own key", () => {
+    const proto = analyzeConfig({ path: "cloudflare.config.ts", text: 'export default { name: "w",\n  __proto__: { d1_databases: [] } };' });
+    expect(proto).toMatchObject({ ok: true, value: { name: "w" }, dynamic: [{ path: "", line: 2, kept: ["name"] }] });
+    expect(Object.getPrototypeOf(proto.value)).toBe(Object.prototype);
+    const own = analyzeConfig({ path: "cloudflare.config.ts", text: 'export default { name: "w", ["__proto__"]: { d1_databases: [] } };' });
+    expect(own.dynamic).toEqual([]);
+    expect(Object.hasOwn(own.value as object, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(own.value)).toBe(Object.prototype);
   });
 
   it("an environment whose own name is not a literal has no guessed Worker name", async () => {

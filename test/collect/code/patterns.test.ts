@@ -68,7 +68,7 @@ describe("env.use", () => {
   });
 
   it("does not report a binding read off the env, or a member that names no binding", () => {
-    const r = scan('export async function book(env, slot, row) {\n  console.log(row.name, row.slot);\n  return env.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n', { DB: "d1" });
+    const r = scan('export async function book(env: Env, slot, row) {\n  console.log(row.name, row.slot);\n  return env.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n', { DB: "d1" });
     expect(ofKind(r.facts, "d1.statement")).toHaveLength(1);
     expect(r.notExamined).toEqual([]);
   });
@@ -84,7 +84,7 @@ describe("env.use", () => {
   });
 
   it("reports a binding handed to other code: its calls there are not seen", () => {
-    const r = scan("export async function f(env, slot) {\n  return claim(env.BOOKINGS, slot);\n}\n", { BOOKINGS: "kv" });
+    const r = scan("export async function f(env: Env, slot) {\n  return claim(env.BOOKINGS, slot);\n}\n", { BOOKINGS: "kv" });
     expect(ofKind(r.facts, "kv.op")).toEqual([]);
     expect(r.notExamined).toEqual([{ item: "src/index.ts:2", reason: "other" }]);
   });
@@ -96,7 +96,7 @@ describe("env.use", () => {
     ["spread from an array", "saveAll(...[env.KV]);"],
     ["returned through a conditional", "return c ? env.KV : null;"],
   ])("reports a binding handed to other code %s", (_, body) => {
-    const r = scan(`export async function f(env, c) {\n  ${body}\n}\n`, { KV: "kv", KV2: "kv" });
+    const r = scan(`export async function f(env: Env, c) {\n  ${body}\n}\n`, { KV: "kv", KV2: "kv" });
     expect(r.notExamined).toContainEqual({ item: "src/index.ts:2", reason: "other" });
   });
 
@@ -116,20 +116,20 @@ describe("env.use", () => {
   it("reports the env handed to a same-file function whose parameter is not seen as the env", () => {
     const text = (params: string) => `async function claim(${params}) {\n  return null;\n}\nexport default { async fetch(req, env) { return claim(env, "a"); } };\n`;
     expect(scan(text("e, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
-    expect(scan(text("env, slot")).notExamined).toEqual([]);
+    expect(scan(text("env, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
     expect(scan(text("e: Env, slot")).notExamined).toEqual([]);
     expect(scan(text("{ KV }, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
   });
 
   it("does not report the env handed to same-file or relative code, or to the platform", () => {
     const r = scan(
-      'import { book } from "./booking";\nimport { DurableObject } from "cloudflare:workers";\nfunction local(env) { return env; }\nexport default { async fetch(req, env) { local(env); return book(env, req); } };\nexport class Room extends DurableObject { constructor(ctx, env) { super(ctx, env); } }\n',
+      'import { book } from "./booking";\nimport { DurableObject } from "cloudflare:workers";\nfunction local(env: Env) { return env; }\nexport default { async fetch(req, env) { local(env); return book(env, req); } };\nexport class Room extends DurableObject { constructor(ctx, env) { super(ctx, env); } }\n',
     );
     expect(r.notExamined).toEqual([]);
   });
 
   it("does not report a binding only tested by a conditional", () => {
-    expect(scan("export function f(env) { return env.KV ? 1 : 0; }\n", { KV: "kv" }).notExamined).toEqual([]);
+    expect(scan("export function f(env: Env) { return env.KV ? 1 : 0; }\n", { KV: "kv" }).notExamined).toEqual([]);
   });
 
   // Pins the shortcut in ast.ts envTyped: an untyped env under another name is not followed; its binding reads are reported.
@@ -143,7 +143,7 @@ describe("env.use", () => {
   });
 
   it("reports env[name] with a computed name instead of guessing", () => {
-    const r = scan("export function f(env, name) { return env[name]; }\n");
+    const r = scan("export function f(env: Env, name) { return env[name]; }\n");
     expect(ofKind(r.facts, "env.use")).toEqual([]);
     expect(r.notExamined).toEqual([{ item: "src/index.ts:1", reason: "other" }]);
   });
@@ -166,20 +166,20 @@ describe("KV", () => {
   });
 
   it("does not pair a read and a write of different keys", () => {
-    const { facts } = scan("export async function f(env, a, b) { if (!(await env.KV.get(a))) await env.KV.put(b, '1'); }\n", { KV: "kv" });
+    const { facts } = scan("export async function f(env: Env, a, b) { if (!(await env.KV.get(a))) await env.KV.put(b, '1'); }\n", { KV: "kv" });
     expect(ofKind(facts, "kv.op").map((f) => f.op)).toEqual(["get", "put"]);
     expect(ofKind(facts, "kv.read-then-write")).toEqual([]);
   });
 
   it("tells apart keys whose strings differ only in whitespace, but not a key split over lines", () => {
-    const strings = scan('export async function f(env, id) { if (!(await env.KV.get("user  1"))) await env.KV.put("user 1", "x"); if (!(await env.KV.get(`a  ${id}`))) await env.KV.put(`a ${id}`, "y"); }', { KV: "kv" });
+    const strings = scan('export async function f(env: Env, id) { if (!(await env.KV.get("user  1"))) await env.KV.put("user 1", "x"); if (!(await env.KV.get(`a  ${id}`))) await env.KV.put(`a ${id}`, "y"); }', { KV: "kv" });
     expect(ofKind(strings.facts, "kv.read-then-write")).toEqual([]);
-    const lines = scan('export async function f(env, id) { if (!(await env.KV.get("slot:" +\n    id))) await env.KV.put("slot:" + id, "x"); }', { KV: "kv" });
+    const lines = scan('export async function f(env: Env, id) { if (!(await env.KV.get("slot:" +\n    id))) await env.KV.put("slot:" + id, "x"); }', { KV: "kv" });
     expect(ofKind(lines.facts, "kv.read-then-write").map((f) => f.key_expr)).toEqual(['"slot:" + id']);
   });
 
   it("keeps KV ops only on bindings the config types as KV; an R2 get above does not shift KV keys", () => {
-    const body = "export async function f(env) { await env.FILES.get('a'); await env.UNTYPED.get('b'); return env.KV.get('c'); }\n";
+    const body = "export async function f(env: Env) { await env.FILES.get('a'); await env.UNTYPED.get('b'); return env.KV.get('c'); }\n";
     const r = scan(body, { KV: "kv", FILES: "r2" });
     expect(ofKind(r.facts, "kv.op").map((f) => [f.key, f.binding])).toEqual([["kv.op:src/index.ts#f", "KV"]]);
     expect(r.notExamined).toEqual([{ item: "src/index.ts#UNTYPED", reason: "unknown_binding_kind" }]);
@@ -214,7 +214,7 @@ describe("KV", () => {
 
   // An unrelated TTL elsewhere would add its time to the 60 s floor and could turn the rule into a wrong fail.
   it("does not take a cache time var that another function reads", () => {
-    const { facts } = scan('export async function session(env) { return Number(env.SESSION_TTL); }\nexport async function gate(env) { return env.FEATURE_FLAGS.get("checkout"); }\n', {
+    const { facts } = scan('export async function session(env: Env) { return Number(env.SESSION_TTL); }\nexport async function gate(env: Env) { return env.FEATURE_FLAGS.get("checkout"); }\n', {
       FEATURE_FLAGS: "kv",
       SESSION_TTL: "var",
     });
@@ -222,7 +222,7 @@ describe("KV", () => {
   });
 
   it("treats every read of a namespace named like a flag store as a flag read", () => {
-    const { facts } = scan('export async function f(env) { const enabled = await env.FEATURE_FLAGS.get("new-checkout"); return enabled === "on"; }\n', {
+    const { facts } = scan('export async function f(env: Env) { const enabled = await env.FEATURE_FLAGS.get("new-checkout"); return enabled === "on"; }\n', {
       FEATURE_FLAGS: "kv",
     });
     expect(ofKind(facts, "kv.flag-read").map((f) => [f.binding, f.key_expr, f.cache_ms_var])).toEqual([["FEATURE_FLAGS", '"new-checkout"', null]]);
@@ -426,7 +426,7 @@ describe("queue consumer", () => {
   it("follows same-file helpers, and reports a call into imported code", () => {
     const r = scan(
       `import { notify } from "./notify";
-      async function send(env, m) { await env.OUT.send(m.body); }
+      async function send(env: Env, m) { await env.OUT.send(m.body); }
       export default {
         async queue(batch, env) {
           batch.messages.forEach(async (m) => { await send(env, m); await notify(m); if (m.id) m.ack(); });
@@ -458,7 +458,7 @@ describe("queue consumer", () => {
     };`);
     expect(ofKind(sibling.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: false });
     expect(sibling.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
-    const helper = scan(`const svc = { async handle(m, env) { await env.OUT.send(m.body); }, log: (m) => console.log(m.id) };
+    const helper = scan(`const svc = { async handle(m, env: Env) { await env.OUT.send(m.body); }, log: (m) => console.log(m.id) };
     export default { async queue(batch, env) { for (const m of batch.messages) { await svc.handle(m, env); svc.log(m); } } };`, {
       OUT: "queue_producer",
     });
@@ -475,7 +475,7 @@ describe("queue consumer", () => {
     ["an object holding it: { run: handle }", "for (const m of batch.messages) await svc.run(m, env);"],
     ["a local holding it: map(h)", "const h = handle; await Promise.all(batch.messages.map(h));"],
     ["a local holding a bound copy: forEach(h)", "const h = handle.bind(null); batch.messages.forEach(h);"],
-    ["a function declared in the consumer: forEach(inner)", "function inner(m) { return handle(m, env); } batch.messages.forEach(inner);"],
+    ["a function declared in the consumer then passed to an unexamined iterator", "function inner(m) { return handle(m, env); } runBatch(inner);"],
     ["a top-level alias: map(send)", "await Promise.all(batch.messages.map(send));"],
     ["an alias of an alias: map(again)", "await Promise.all(batch.messages.map(again));"],
     ["a local holding a conditional: forEach(h)", "const h = env.FAST ? handle : ack; batch.messages.forEach(h);"],
@@ -492,6 +492,15 @@ describe("queue consumer", () => {
       export default { async queue(batch, env) { ${body} } };`);
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: false });
     expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+  });
+
+  it("follows a local helper passed to the batch's own forEach", () => {
+    const r = scan(`async function handle(m, env) { await fetch("https://hooks.example.invalid", { body: String(m.id) }); }
+      export default { async queue(batch, env) {
+        function inner(m) { return handle(m, env); }
+        batch.messages.forEach(inner);
+      } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: true });
   });
 
   // Each of these hides what the call does: the consumer is reported, never shown as free of side effects.
@@ -836,7 +845,7 @@ describe("queue consumer", () => {
   // Controls for names told as the env or a binding (test/rules/heuristic.test.ts): given or set from the env, they stay so.
   it("follows a helper whose env parameter is given the env, and binding aliases made from the env", () => {
     const r = scan(
-      "async function send(env, m) { await env.Q.send(m.body); }\nexport default { async queue(batch, e) { const { Q } = e; const q = e.Q; for (const m of batch.messages) { await send(e, m); await Q.send(m.body); await q.send(m.body); m.ack(); } } };",
+      "async function send(env: Env, m) { await env.Q.send(m.body); }\nexport default { async queue(batch, e) { const { Q } = e; const q = e.Q; for (const m of batch.messages) { await send(e, m); await Q.send(m.body); await q.send(m.body); m.ack(); } } };",
       { Q: "queue_producer" },
     );
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, complete: true });
@@ -852,7 +861,7 @@ describe("queue consumer", () => {
 });
 
 describe("D1", () => {
-  const d1 = (body: string) => scan(`export async function reserve(env, slot, user) {\n${body}\n}\n`, { DB: "d1" });
+  const d1 = (body: string) => scan(`export async function reserve(env: Env, slot, user) {\n${body}\n}\n`, { DB: "d1" });
 
   it("a SELECT then an INSERT on the same table is a check-then-act with no mitigation", () => {
     const { facts } = d1(`
@@ -1072,15 +1081,15 @@ describe("D1", () => {
   it("matches a kept statement to its runs in the same function or a callback in it, not to a same-named one elsewhere", () => {
     const { facts } = scan(
       [
-        "export async function f(env, slot) {",
+        "export async function f(env: Env, slot) {",
         '  const stmt = env.DB.prepare("UPDATE slots SET n = 1 WHERE id = ? AND n IS NULL");',
         "  return Promise.all([slot].map(async function run(s) { const r = await stmt.bind(s).run(); return r.meta.changes; }));",
         "}",
-        "export async function g(env, slot) {",
+        "export async function g(env: Env, slot) {",
         '  const stmt = env.DB.prepare("UPDATE slots SET n = 2 WHERE id = ?");',
         "  await env.DB.batch([stmt.bind(slot)]);",
         "}",
-        "export async function h(env, slot) {",
+        "export async function h(env: Env, slot) {",
         '  const stmt = env.DB.prepare("UPDATE slots SET n = 3 WHERE id = ?");',
         "  await stmt.bind(slot).run();",
         "}",
@@ -1113,10 +1122,10 @@ describe("D1", () => {
     const r = scan(
       [
         "export class Repo {",
-        "  constructor(env) { this.db = env.DB.withSession(); }",
-        "  open(env) { return env.DB.withSession(); }",
-        "  load(env, id) { return find(env.DB.withSession(), id); }",
-        '  wipe(env) { return env.DB.exec("DELETE FROM slots"); }',
+        "  constructor(env: Env) { this.db = env.DB.withSession(); }",
+        "  open(env: Env) { return env.DB.withSession(); }",
+        "  load(env: Env, id) { return find(env.DB.withSession(), id); }",
+        '  wipe(env: Env) { return env.DB.exec("DELETE FROM slots"); }',
         "}",
       ].join("\n"),
       { DB: "d1" },
@@ -1131,7 +1140,7 @@ describe("D1", () => {
   });
 
   it("SQL it cannot see (built strings, an ORM) is reported, not dropped silently", () => {
-    const r = scan("export function f(env, t) {\n  drizzle(env.DB);\n  return env.DB.prepare(`SELECT * FROM ${t}`).all();\n}\n", { DB: "d1" });
+    const r = scan("export function f(env: Env, t) {\n  drizzle(env.DB);\n  return env.DB.prepare(`SELECT * FROM ${t}`).all();\n}\n", { DB: "d1" });
     expect(ofKind(r.facts, "d1.statement")).toEqual([]);
     expect(r.notExamined).toEqual([
       { item: "src/index.ts:3", reason: "orm_or_dynamic_sql" },
@@ -1450,6 +1459,7 @@ describe("handlers, classes, imports, keys", () => {
     expect(r.consumer).toMatchObject({ key: "queue.consumer:src/index.ts#queue", side_effects: [], complete: false });
     expect(r.notExamined).toEqual([
       { item: "src/index.ts#default", reason: "other" },
+      { item: "src/index.ts:1", reason: "other" },
       { item: "src/index.ts#queue", reason: "other" },
     ]);
   });
@@ -1464,14 +1474,14 @@ describe("handlers, classes, imports, keys", () => {
   });
 
   it("keeps keys when lines are added above, and numbers repeats in source order", () => {
-    const body = "export async function f(env) { await env.KV.get('a'); await env.KV.get('b'); }\n";
+    const body = "export async function f(env: Env) { await env.KV.get('a'); await env.KV.get('b'); }\n";
     const keys = (text: string) => scan(text, { KV: "kv" }).facts.map((f) => f.key);
     expect(keys(body)).toEqual(["env.use:src/index.ts#KV", "kv.op:src/index.ts#f", "kv.op:src/index.ts#f~2"]);
     expect(keys(`// header\n\nexport const unrelated = 1;\n${body}`)).toEqual(keys(body));
   });
 
   it("gives ASCII keys to non-ASCII names and odd bindings, so the snapshot schema accepts them", () => {
-    const { facts } = scan("export async function 予約(env) { return [env['x y'], await env.KV.get('k')]; }\n", { KV: "kv" }, "src/予約.ts");
+    const { facts } = scan("export async function 予約(env: Env) { return [env['x y'], await env.KV.get('k')]; }\n", { KV: "kv" }, "src/予約.ts");
     expect(facts.map((f) => f.key)).toEqual([
       "env.use:src/予約.ts#KV",
       "env.use:src/予約.ts#x$u0020y",
@@ -1504,9 +1514,9 @@ describe("per-message ack with effects the scanner could not follow", () => {
 describe("kv.flag-read cache time read through a same-file helper", () => {
   const flag = (text: string) => scan(text, { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var", SESSION_TTL: "var" }).facts.find((f) => f.kind === "kv.flag-read");
   it("finds the var a directly called helper reads", () => {
-    const text = `export function cacheMs(env) { return Number.parseInt(env.KILL_SWITCH_CACHE_MS ?? "", 10); }
+    const text = `export function cacheMs(env: Env) { return Number.parseInt(env.KILL_SWITCH_CACHE_MS ?? "", 10); }
       let cached = null;
-      export async function readSwitch(env) {
+      export async function readSwitch(env: Env) {
         const ttl = cacheMs(env);
         if (cached && Date.now() - cached.at < ttl) return cached.value;
         const value = await env.FLAGS.get("control:kill-switch");
@@ -1516,7 +1526,7 @@ describe("kv.flag-read cache time read through a same-file helper", () => {
     expect(flag(text)).toMatchObject({ fn: "readSwitch", cache_ms_var: "KILL_SWITCH_CACHE_MS" });
   });
   it("still ignores a TTL read by a function the flag read never calls", () => {
-    const text = 'export function session(env) { return Number(env.SESSION_TTL); }\nexport async function readSwitch(env) { return env.FLAGS.get("control:kill-switch"); }';
+    const text = 'export function session(env: Env) { return Number(env.SESSION_TTL); }\nexport async function readSwitch(env: Env) { return env.FLAGS.get("control:kill-switch"); }';
     expect(flag(text)).toMatchObject({ fn: "readSwitch", cache_ms_var: null });
   });
   // Hono-style routes are anonymous callbacks that all belong to `<module>`: one route's TTL says nothing about another's.
@@ -1525,9 +1535,9 @@ describe("kv.flag-read cache time read through a same-file helper", () => {
     expect(flag(`${session}\napp.get("/checkout", async (c) => c.json(await c.env.FLAGS.get("checkout")));`)).toMatchObject({ cache_ms_var: null });
     const own = 'app.get("/checkout", async (c) => { const ms = Number(c.env.KILL_SWITCH_CACHE_MS); return c.json(await c.env.FLAGS.get("checkout", { cacheTtl: ms / 1000 })); });';
     expect(flag(`${session}\n${own}`)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
-    // In a named function, a callback of its own still counts, as before.
-    const memo = 'export async function readSwitch(env) { const ttl = await memo(() => Number(env.KILL_SWITCH_CACHE_MS)); return env.FLAGS.get("control:kill-switch", { cacheTtl: ttl / 1000 }); }';
-    expect(flag(memo)).toMatchObject({ fn: "readSwitch", cache_ms_var: "KILL_SWITCH_CACHE_MS" });
+    // An unseen memo helper may return a value unrelated to its callback.
+    const memo = 'export async function readSwitch(env: Env) { const ttl = await memo(() => Number(env.KILL_SWITCH_CACHE_MS)); return env.FLAGS.get("control:kill-switch", { cacheTtl: ttl / 1000 }); }';
+    expect(flag(memo)).toMatchObject({ fn: "readSwitch", cache_ms_var: null });
   });
 });
 
@@ -1542,15 +1552,15 @@ describe("kv.flag-read cache time only from a var that feeds the flag's cache", 
     ["a timeout compared with the clock after the read", 'const start = Date.now(); const v = await env.FLAGS.get("kill-switch"); if (Date.now() - start > Number(env.UPSTREAM_TIMEOUT_MS)) console.log("slow"); return v;'],
     ["a session lifetime", 'const off = await env.FLAGS.get("kill-switch"); if (off) return null; return { expires: Date.now() + Number(env.SESSION_TTL) };'],
   ])("does not take a var the flag read's function reads for %s", (_, body) => {
-    expect(flag(`export async function readSwitch(env) { ${body} }`)).toMatchObject({ cache_ms_var: null });
+    expect(flag(`export async function readSwitch(env: Env) { ${body} }`)).toMatchObject({ cache_ms_var: null });
   });
 
   it.each([
-    ["destructured from the env into the read's options", 'export async function readSwitch(env) { const { FLAGS, KILL_SWITCH_CACHE_MS } = env; return FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 }); }'],
+    ["destructured from the env into the read's options", 'export async function readSwitch(env: Env) { const { FLAGS, KILL_SWITCH_CACHE_MS } = env; return FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 }); }'],
     ["in a handler's env pattern, into the read's options", 'export default { async fetch(req, { FLAGS, KILL_SWITCH_CACHE_MS }) { return new Response(await FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 })); } };'],
     [
       "destructured under another name, compared with the clock",
-      'let cached = null;\nexport async function readSwitch(env) { const { KILL_SWITCH_CACHE_MS: ttl } = env; if (cached && Date.now() - cached.at < Number(ttl)) return cached.v; const v = await env.FLAGS.get("kill-switch"); cached = { at: Date.now(), v }; return v; }',
+      'let cached = null;\nexport async function readSwitch(env: Env) { const { KILL_SWITCH_CACHE_MS: ttl } = env; if (cached && Date.now() - cached.at < Number(ttl)) return cached.v; const v = await env.FLAGS.get("kill-switch"); cached = { at: Date.now(), v }; return v; }',
     ],
   ])("takes a var %s", (_, text) => {
     expect(flag(text)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
@@ -1558,8 +1568,8 @@ describe("kv.flag-read cache time only from a var that feeds the flag's cache", 
 
   it("takes the cache time from a helper that tests whether to return the cached flag", () => {
     const text = `let cached = null;
-      function fresh(env) { return cached !== null && Date.now() - cached.at < Number(env.KILL_SWITCH_CACHE_MS); }
-      export async function readSwitch(env) {
+      function fresh(env: Env) { return cached !== null && Date.now() - cached.at < Number(env.KILL_SWITCH_CACHE_MS); }
+      export async function readSwitch(env: Env) {
         if (fresh(env)) return cached.v;
         const v = await env.FLAGS.get("kill-switch"); cached = { at: Date.now(), v }; return v;
       }`;
@@ -1569,16 +1579,16 @@ describe("kv.flag-read cache time only from a var that feeds the flag's cache", 
   // Review Focus 2: each read comes after a clock comparison that calls a long helper. Working out what each comparison
   // reaches again for every read after it takes seconds per hundred reads.
   it("finds each flag read's cache time without redoing work for every read", () => {
-    const helper = `function cacheMs(env) { let x = Number(env.KILL_SWITCH_CACHE_MS);\n${Array.from({ length: 400 }, (_, i) => `  x = x + ${i};`).join("\n")}\n  return x; }`;
+    const helper = `function cacheMs(env: Env) { let x = Number(env.KILL_SWITCH_CACHE_MS);\n${Array.from({ length: 400 }, (_, i) => `  x = x + ${i};`).join("\n")}\n  return x; }`;
     const body = Array.from({ length: 400 }, (_, i) => `  if (cached && Date.now() - cached.at < cacheMs(env)) return cached.value;\n  const v${i} = await env.FLAGS.get("flag${i}");`).join("\n");
-    const flags = ofKind(scan(`let cached = null;\n${helper}\nexport async function readAll(env) {\n${body}\n  return 1; }`, { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var" }).facts, "kv.flag-read");
+    const flags = ofKind(scan(`let cached = null;\n${helper}\nexport async function readAll(env: Env) {\n${body}\n  return 1; }`, { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var" }).facts, "kv.flag-read");
     expect(flags).toHaveLength(400);
     expect(flags.every((f) => f.cache_ms_var === "KILL_SWITCH_CACHE_MS")).toBe(true);
   });
 
   it("takes the var an in-memory cache's expiry is made from, compared with the clock before the read", () => {
     const text = `let cached = null;
-      export async function readSwitch(env) {
+      export async function readSwitch(env: Env) {
         if (cached && cached.until > Date.now()) return cached.value;
         const value = await env.FLAGS.get("kill-switch");
         cached = { value, until: Date.now() + Number(env.KILL_SWITCH_CACHE_MS) };
@@ -1614,7 +1624,7 @@ describe("a name means its innermost declaration", () => {
   });
 
   it("does not read a block's local as a binding alias of the same name declared around the block", () => {
-    const r = scan('export async function f(env) { const kv = env.KV; await kv.get("a"); { const kv = new Map(); kv.set("a", 1); kv.put("a", 1); } }', { KV: "kv" });
+    const r = scan('export async function f(env: Env) { const kv = env.KV; await kv.get("a"); { const kv = new Map(); kv.set("a", 1); kv.put("a", 1); } }', { KV: "kv" });
     expect(ofKind(r.facts, "kv.op").map((f) => f.op)).toEqual(["get"]);
     expect(ofKind(r.facts, "kv.read-then-write")).toEqual([]);
   });
@@ -1763,7 +1773,7 @@ describe("queue consumers that reach code the scan does not follow", () => {
   ])("is unknown for a consumer that runs %s", (_, top, body) => unknownByBothRules(top, body, { KV: "kv" }));
 
   it("still follows a callback that is given the env, or that does not read a parameter named env", () => {
-    const top = 'async function save(env, m) { await env.KV.put(m.id, "v"); }\nasync function log(m, env) { console.log(m.id); }';
+    const top = 'async function save(env: Env, m) { await env.KV.put(m.id, "v"); }\nasync function log(m, env) { console.log(m.id); }';
     const r = scan(`${top}\nexport default { async queue(batch, env) { batch.messages.forEach(save.bind(null, env)); batch.messages.forEach(log); } };`, { KV: "kv" });
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["kv_write"], complete: false });
   });
@@ -1871,7 +1881,7 @@ describe("queue consumer: functions written in place run where they are called",
   const CLAIM = "INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING";
   it.each([
     ["a handler arrow", `const handle = async (msg) => { const { meta } = await env.DB.prepare('${CLAIM}').bind(msg.id).run(); if (meta.changes === 0) return; await fetch(WEBHOOK, { method: "POST" }); };`, "handle(msg)"],
-    ["a same-file helper", `async function handle(env, msg) { const { meta } = await env.DB.prepare('${CLAIM}').bind(msg.id).run(); if (meta.changes === 0) return; await fetch(WEBHOOK, { method: "POST" }); }`, "handle(env, msg)"],
+    ["a same-file helper", `async function handle(env: Env, msg) { const { meta } = await env.DB.prepare('${CLAIM}').bind(msg.id).run(); if (meta.changes === 0) return; await fetch(WEBHOOK, { method: "POST" }); }`, "handle(env, msg)"],
   ])("recognizes a claim before the effect in %s", (_, helper, call) => {
     const top = call === "handle(msg)" ? "" : helper;
     const body = top ? "" : helper;
@@ -1894,7 +1904,7 @@ describe("queue consumer: functions written in place run where they are called",
 
   it("follows a function written in place in a same-file function the consumer calls", () => {
     const { fact, notExamined } = consumer(
-      `${WEBHOOK}\nasync function processAll(batch, env) { const send = async (m) => { await env.OUT.send(m.body); }; for (const m of batch.messages) { await send(m); m.ack(); } }\nexport default { async queue(batch, env) { await processAll(batch, env); } };`,
+      `${WEBHOOK}\nasync function processAll(batch, env: Env) { const send = async (m) => { await env.OUT.send(m.body); }; for (const m of batch.messages) { await send(m); m.ack(); } }\nexport default { async queue(batch, env) { await processAll(batch, env); } };`,
       { OUT: "queue_producer" },
     );
     expect(fact).toMatchObject({ side_effects: ["queue_send"], complete: true });
@@ -1935,7 +1945,7 @@ describe("queue consumer: a claim guards only effects after its result decides w
   const CLAIM = "INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING";
   const RUN = `env.DB.prepare('${CLAIM}').bind(m.body.id).run()`;
   const RETURNING = `env.DB.prepare('${CLAIM} RETURNING id').bind(m.body.id).first()`;
-  const HELPER = `async function claim(env, id) { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; }`;
+  const HELPER = `async function claim(env: Env, id) { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; }`;
   const signals = (top: string, body: string) => {
     const r = scan(`const URL = "https://hooks.example.invalid";\n${top}\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`, { DB: "d1" });
     const fact = ofKind(r.facts, "queue.consumer")[0]!;
