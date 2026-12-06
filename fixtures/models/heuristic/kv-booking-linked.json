@@ -1,0 +1,39 @@
+{
+  "requirements": [
+    {
+      "key": "no-double-booking",
+      "title": "example no-double-booking",
+      "statement": "example statement",
+      "priority": "must",
+      "capabilities": [
+        "single-winner",
+        "atomic-conditional-write"
+      ],
+      "semantics": {},
+      "links": {
+        "code": [
+          "kv.read-then-write:src/booking.ts#claimSlot"
+        ]
+      }
+    }
+  ],
+  "facts": [
+    {
+      "kind": "kv.read-then-write",
+      "key": "kv.read-then-write:src/booking.ts#claimSlot",
+      "binding": "BOOKINGS",
+      "key_expr": "slot",
+      "fn": "claimSlot",
+      "get_loc": {
+        "file": "src/booking.ts",
+        "line": 8,
+        "column": 2
+      },
+      "put_loc": {
+        "file": "src/booking.ts",
+        "line": 10,
+        "column": 2
+      }
+    }
+  ]
+}

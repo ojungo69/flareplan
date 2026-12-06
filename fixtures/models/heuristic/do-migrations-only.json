@@ -1,0 +1,36 @@
+{
+  "facts": [
+    {
+      "kind": "do.class",
+      "key": "do.class:src/coordinator.ts#SlotCoordinator",
+      "class_name": "SlotCoordinator",
+      "uses_block_concurrency": true,
+      "loc": {
+        "file": "src/coordinator.ts",
+        "line": 3,
+        "column": 2
+      }
+    }
+  ],
+  "env": {
+    "bindings": [
+      {
+        "type": "durable_object",
+        "name": "SLOTS",
+        "class_name": "SlotCoordinator",
+        "script_name": null
+      }
+    ],
+    "do": {
+      "exports": [],
+      "migrations": [
+        {
+          "tag": "v1",
+          "classes": [
+            "SlotCoordinator"
+          ]
+        }
+      ]
+    }
+  }
+}

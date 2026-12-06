@@ -1,0 +1,76 @@
+import { makeAction } from "../core/actions.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { CheckResult } from "../core/schema/records.ts";
+import { ATOMIC_CAPS, codeScope, factRefs, MAX_REFS, withProof } from "./heuristic-support.ts";
+import { result, type Rule } from "./types.ts";
+
+export const kvAtomicRequirement: Rule = {
+  id: "kv.atomic-requirement",
+  version: 1,
+  kind: "heuristic",
+  maturity: "reviewed",
+  products: ["kv"],
+  sources: ["SF-kv-no-atomic", "SF-kv-last-write-wins", "SF-kv-same-key-1ps"],
+  limitations: [
+    "Only requirements linked with links.code are judged; an unlinked requirement gets a link_code action, never a verdict.",
+    "The documentation says KV is not suited to this, so the fail is worded as a poor fit, not as a proven race.",
+    "The finding rests on a documented limit, so a passing test does not turn it into a pass.",
+  ],
+  reads: ["requirements", "code", "decisions"],
+  evaluate(m: Model): CheckResult[] {
+    const rule = kvAtomicRequirement;
+    const rtw = m.code.facts.filter((f) => f.kind === "kv.read-then-write");
+    if (rtw.length === 0) return [];
+    const rtwKeys = new Set(rtw.map((f) => f.key));
+    const known = new Set(m.code.facts.map((f) => f.key));
+    const scope = codeScope(m);
+    const out: CheckResult[] = [];
+    for (const req of m.requirements) {
+      if (!req.input.capabilities.some((c) => ATOMIC_CAPS.has(c))) continue;
+      const links = req.input.links?.code ?? [];
+      const hit = links.filter((k) => rtwKeys.has(k));
+      if (hit.length === 0) {
+        if (links.some((k) => known.has(k))) continue; // linked to other code (for example D1), which this rule does not judge
+        out.push(
+          result(rule, {
+            subject: req.id,
+            status: "unknown",
+            freshness: "current",
+            provenance: "inferred",
+            severity: "high",
+            message: "This requirement needs a single winner, and the code has a KV read-then-write, but the requirement is not linked to any code, so FlarePlan cannot say whether they are related.",
+            evidence: rtw.slice(0, MAX_REFS).map((f) => ({ type: "code" as const, key: f.key })),
+            scope,
+            actions: [
+              makeAction(`${rule.id}:${req.id}`, {
+                kind: "link_code",
+                actor: "agent",
+                template: "requirement_unlinked",
+                argv: ["req", "link", req.id, "--code", "<code-key>"],
+                options: rtw.slice(0, MAX_REFS).map((f) => f.key),
+                doneWhen: `${req.id} links to the code that decides the winner`,
+              }),
+            ],
+          }),
+        );
+        continue;
+      }
+      for (const key of hit) {
+        out.push(
+          withProof(rule, m, {
+            kind: "concurrent-claims",
+            subject: key,
+            forReq: req.id,
+            status: "fail",
+            severity: "high",
+            message: "A requirement that needs a single winner is linked to a KV read-then-write. KV documents no atomic operation and last-write-wins, so it is a poor fit for this requirement.",
+            evidence: [{ type: "code", key }, ...factRefs("SF-kv-no-atomic", "SF-kv-last-write-wins")],
+            scope,
+            canPass: false,
+          }),
+        );
+      }
+    }
+    return out;
+  },
+};

@@ -1,0 +1,35 @@
+{
+  "requirements": [
+    {
+      "key": "no-double-booking",
+      "title": "example no-double-booking",
+      "statement": "example statement",
+      "priority": "must",
+      "capabilities": [
+        "single-winner",
+        "atomic-conditional-write"
+      ],
+      "semantics": {}
+    }
+  ],
+  "facts": [
+    {
+      "kind": "d1.check-then-act",
+      "key": "d1.check-then-act:src/booking.ts#reserve",
+      "binding": "DB",
+      "table": "slots",
+      "fn": "reserve",
+      "select_loc": {
+        "file": "src/booking.ts",
+        "line": 5,
+        "column": 2
+      },
+      "write_loc": {
+        "file": "src/booking.ts",
+        "line": 9,
+        "column": 2
+      },
+      "mitigations": []
+    }
+  ]
+}
