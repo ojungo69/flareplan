@@ -1134,7 +1134,15 @@ describe("per-message ack with effects the scanner could not follow", () => {
 describe("kv.flag-read cache time read through a same-file helper", () => {
   const flag = (text: string) => scan(text, { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var", SESSION_TTL: "var" }).facts.find((f) => f.kind === "kv.flag-read");
   it("finds the var a directly called helper reads", () => {
-    const text = 'export function cacheMs(env) { return Number.parseInt(env.KILL_SWITCH_CACHE_MS ?? "", 10); }\nexport async function readSwitch(env) { const ttl = cacheMs(env); return env.FLAGS.get("control:kill-switch"); }';
+    const text = `export function cacheMs(env) { return Number.parseInt(env.KILL_SWITCH_CACHE_MS ?? "", 10); }
+      let cached = null;
+      export async function readSwitch(env) {
+        const ttl = cacheMs(env);
+        if (cached && Date.now() - cached.at < ttl) return cached.value;
+        const value = await env.FLAGS.get("control:kill-switch");
+        cached = { at: Date.now(), value };
+        return value;
+      }`;
     expect(flag(text)).toMatchObject({ fn: "readSwitch", cache_ms_var: "KILL_SWITCH_CACHE_MS" });
   });
   it("still ignores a TTL read by a function the flag read never calls", () => {
@@ -1148,8 +1156,33 @@ describe("kv.flag-read cache time read through a same-file helper", () => {
     const own = 'app.get("/checkout", async (c) => { const ms = Number(c.env.KILL_SWITCH_CACHE_MS); return c.json(await c.env.FLAGS.get("checkout", { cacheTtl: ms / 1000 })); });';
     expect(flag(`${session}\n${own}`)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
     // In a named function, a callback of its own still counts, as before.
-    const memo = 'export async function readSwitch(env) { const ttl = await memo(() => Number(env.KILL_SWITCH_CACHE_MS)); return env.FLAGS.get("control:kill-switch"); }';
+    const memo = 'export async function readSwitch(env) { const ttl = await memo(() => Number(env.KILL_SWITCH_CACHE_MS)); return env.FLAGS.get("control:kill-switch", { cacheTtl: ttl / 1000 }); }';
     expect(flag(memo)).toMatchObject({ fn: "readSwitch", cache_ms_var: "KILL_SWITCH_CACHE_MS" });
+  });
+});
+
+// Only a var that sets how long the flag is cached counts: one read for anything else would add its time to the 60 s
+// floor and could turn the rule into a wrong fail.
+describe("kv.flag-read cache time only from a var that feeds the flag's cache", () => {
+  const flag = (text: string) =>
+    scan(text, { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var", SESSION_TTL: "var", UPSTREAM_TIMEOUT_MS: "var" }).facts.find((f) => f.kind === "kv.flag-read");
+  it.each([
+    ["a timeout for another request", 'const t = Number(env.UPSTREAM_TIMEOUT_MS); const v = await env.FLAGS.get("kill-switch"); return fetch("https://upstream.example.invalid", { signal: AbortSignal.timeout(t) });'],
+    ["a timeout compared with the clock after the read", 'const start = Date.now(); const v = await env.FLAGS.get("kill-switch"); if (Date.now() - start > Number(env.UPSTREAM_TIMEOUT_MS)) console.log("slow"); return v;'],
+    ["a session lifetime", 'const off = await env.FLAGS.get("kill-switch"); if (off) return null; return { expires: Date.now() + Number(env.SESSION_TTL) };'],
+  ])("does not take a var the flag read's function reads for %s", (_, body) => {
+    expect(flag(`export async function readSwitch(env) { ${body} }`)).toMatchObject({ cache_ms_var: null });
+  });
+
+  it("takes the var an in-memory cache's expiry is made from, compared with the clock before the read", () => {
+    const text = `let cached = null;
+      export async function readSwitch(env) {
+        if (cached && cached.until > Date.now()) return cached.value;
+        const value = await env.FLAGS.get("kill-switch");
+        cached = { value, until: Date.now() + Number(env.KILL_SWITCH_CACHE_MS) };
+        return value;
+      }`;
+    expect(flag(text)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
   });
 });
 
