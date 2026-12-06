@@ -39,6 +39,15 @@ const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated",
 // A current failure outranks any pass: two live obligations for one subject must not hide the failing one.
 const ORDER = ["failed", "passed", "weak", "stale", "open"] as const;
 
+// review records each cited code key with the digest of the file that holds it (protocol/review.ts depsOf), and a
+// plain path may be recorded too. Any of them names the file content the decision was made on.
+function recordedFileDigest(d: Decision, subject: string, codeFile: string): string | undefined {
+  const code = d.deps.code;
+  if (code[subject] !== undefined) return code[subject];
+  if (code[codeFile] !== undefined) return code[codeFile];
+  return Object.entries(code).find(([k]) => k.includes(":") && k.includes("#") && fileOfKey(k) === codeFile)?.[1];
+}
+
 /** The state of the proof obligation for (kind, subject): the most telling one among the selected candidates' obligations. */
 function findProof(m: Model, kind: ObligationKind, subject: string): Proof {
   const key = `OBL-${obligationKey(kind, subject)}-`;
@@ -55,7 +64,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string): Proof {
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
       if (!run || !(failed || passed)) found.push({ s: "open", d, o });
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match.
-      else if (now === undefined || d.deps.code[codeFile] !== now) found.push({ s: "stale", d, o, failed: !!failed });
+      else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now) found.push({ s: "stale", d, o, failed: !!failed });
       else if (failed) found.push({ s: "failed", d, o, run });
       else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
       else found.push({ s: "weak", d, o });

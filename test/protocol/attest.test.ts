@@ -94,10 +94,9 @@ describe("what attest records is what the heuristic rules read as a proof", () =
     }
   });
 
-  // Known seam bug, not in this row: review records a cited code fact's digest under its code key
-  // (protocol/review.ts depsOf), while findProof reads it under the file path (rules/heuristic-support.ts), so the
-  // strong run reads as `fail / inferred / stale`. Flip to `it` once the two agree.
-  it.fails("a strong run on a reviewed decision turns the finding into pass with provenance tested", async () => {
+  // review records a cited code fact under its code key; findProof accepts that key, the file path, or another key in
+  // the same file (rules/heuristic-support.ts recordedFileDigest).
+  it("a strong run on a reviewed decision turns the finding into pass with provenance tested", async () => {
     const s = await sandbox("booking-d1");
     try {
       await reviewThenAttest(s);
