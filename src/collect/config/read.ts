@@ -10,17 +10,34 @@ export interface RawConfigRead {
   value: unknown;
   lineOf(path: Seg[]): number | null;
   errors: { line: number; column: number; code: string }[];
-  dynamic: { path: string; line: number | null }[];
+  /** Non-literal parts, as runConfigParser reports them: `kept` lists the keys after a spread that stay certain. */
+  dynamic: { path: string; line: number | null; kept?: string[] }[];
   /** Set when the file could not be read at all (cf config parser failed): the config is not examined, never guessed. */
   unreadable?: { reason: NotExaminedReason };
 }
 
-/** `kv_namespaces[0].id`, the path form of the cf config parser. */
-export const pathKey = (path: Seg[]): string => path.reduce<string>((s, p) => (typeof p === "number" ? `${s}[${p}]` : s === "" ? p : `${s}.${p}`), "");
+const IDENT = /^[A-Za-z_$][\w$]*$/;
+
+/**
+ * `kv_namespaces[0].id`, `env["eu-west"].name`: the path form of the cf config parser (config-literal.ts), a dot for
+ * an identifier key, a JSON string in brackets for any other, `[n]` for an index.
+ */
+export const pathKey = (path: Seg[]): string =>
+  path.reduce<string>((s, p) => (typeof p === "number" ? `${s}[${p}]` : !IDENT.test(p) ? `${s}[${JSON.stringify(p)}]` : s === "" ? p : `${s}.${p}`), "");
 
 export function parsePathKey(key: string): Seg[] {
   const out: Seg[] = [];
-  for (const m of key.matchAll(/\[(\d+)\]|([^.[\]]+)/g)) out.push(m[1] !== undefined ? Number(m[1]) : (m[2] as string));
+  for (const m of key.matchAll(/\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]|([^.[\]]+)/g)) {
+    if (m[1] !== undefined) out.push(Number(m[1]));
+    else if (m[2] !== undefined) {
+      // The child writes the key with JSON.stringify; a key it did not write that way is kept as written.
+      try {
+        out.push(String(JSON.parse(m[2])));
+      } catch {
+        out.push(m[2]);
+      }
+    } else out.push(m[3] as string);
+  }
   return out;
 }
 
@@ -133,5 +150,8 @@ export async function readConfigTs(text: string, file = "cloudflare.config.ts"):
     return unreadable("parser_crash");
   }
   if (!parsed.ok) return unreadable(parsed.reason === "too_deep" ? "too_deep" : parsed.reason === "no_default_export" ? "unsupported_syntax" : "parser_crash");
-  return { value: parsed.value, lineOf: (path) => parsed.lines[pathKey(path)] ?? null, errors: [], dynamic: parsed.dynamic };
+  const lines = parsed.lines;
+  // Own keys only: a config key named `constructor` must not find Object.prototype's.
+  const lineOf = (path: Seg[]) => (Object.hasOwn(lines, pathKey(path)) ? (lines[pathKey(path)] ?? null) : null);
+  return { value: parsed.value, lineOf, errors: [], dynamic: parsed.dynamic };
 }

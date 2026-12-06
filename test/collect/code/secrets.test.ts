@@ -57,6 +57,16 @@ describe("collectSecretNames", () => {
     expect(JSON.stringify(names)).not.toContain(CANARY);
   });
 
+  // Review Focus 1: another Worker's `interface Env` is that Worker's secrets, not this one's.
+  it("skips the declaration files of a sub-directory that holds its own Worker config", async () => {
+    await put("wrangler.jsonc", "{}");
+    await put("workers/other/wrangler.toml", "");
+    await put("workers/other/worker-configuration.d.ts", "interface Env { OTHER_SECRET: string }\n");
+    await put("types/env.d.ts", "interface Env { MINE: string }\n");
+    const names = await collectSecretNames(repo, new Set(["KV"]));
+    expect(names.map((n) => n.name)).toEqual(["MINE", "SESSION_SECRET", "STRIPE_KEY", "WEBHOOK_SECRET"]);
+  });
+
   it("a whole snapshot never opens them either, and lists the candidates the config does not declare", async () => {
     await put("wrangler.jsonc", '{ "name": "example-worker", "main": "src/index.ts", "kv_namespaces": [{ "binding": "KV", "id": "0000000000000000000000000000a001" }] }');
     await put("src/index.ts", "interface Env { A?: string; KV: KVNamespace }\nexport default { async fetch(r: Request, env: Env) { return new Response(env.A); } };\n");

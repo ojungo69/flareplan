@@ -44,6 +44,20 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     expect(run(m(account, `sha256:${"9".repeat(64)}` as const), "staging.BOOKINGS")?.status).toBe("unknown");
   });
 
+  // A spread or a non-literal part of the environment may declare the binding there: never a fail or "not needed".
+  it.each([
+    ["any key", "*"],
+    ["the binding's own key", "kv_namespaces"],
+  ])("2: is unknown, not fail, when the environment's %s could not be read", (_, key) => {
+    const config = withEnv("staging", { bindings: [], unresolved: [{ key, reason: "dynamic" }] });
+    for (const deployed of [true, false]) {
+      const m = model({ config, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed } } }), code: codeUsing(["BOOKINGS"]) });
+      const r = run(m, "staging.BOOKINGS");
+      expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", why: { template: "config_unresolved" } }] });
+      expect(r?.scope.not_examined).toContainEqual({ item: key, reason: "unsupported_syntax" });
+    }
+  });
+
   it("2: is unknown when the inheritance of the key is not known", () => {
     const inheritance = InheritanceTable.parse({ wrangler_version: "x", schema_sha256: "x", keys: {} });
     const r = run(model({ config: noKv, inheritance, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } }), code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS");
@@ -74,6 +88,22 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
   it("is unknown when the code uses bindings but no config was read", () => {
     expect(bindingDeclaredVsUsed.evaluate(model({ config: null, code: codeUsing(["X"]) }))).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user" }] }]);
     expect(bindingDeclaredVsUsed.evaluate(model({ config: null }))).toEqual([]);
+  });
+
+  // Review Focus 1: several configs and none chosen; the question lists them (capped), never in why or do.
+  it("names the candidate config files in the question when none was chosen", () => {
+    const code = codeUsing(["X"]);
+    const notExamined = (items: string[]) => ({ ...code, scope: { ...code.scope, not_examined: items.map((item) => ({ item, reason: "not_configured" as const })) } });
+    const { config: _named, ...rest } = settings;
+    const unnamed = ProjectSettings.parse(rest);
+    const ask = (code: Model["code"], s = unnamed) => bindingDeclaredVsUsed.evaluate(model({ config: null, settings: s, code }))[0]?.actions[0];
+    const two = ask(notExamined(["apps/a/wrangler.jsonc", "apps/b/wrangler.toml", "src/missing.ts", "wrangler config"]));
+    expect(two).toMatchObject({ kind: "ask_user", options: ["apps/a/wrangler.jsonc", "apps/b/wrangler.toml"] });
+    expect(JSON.stringify([two?.why, two?.do])).not.toContain("apps/");
+    expect(ask(notExamined(Array.from({ length: 30 }, (_, i) => `apps/w${i}/wrangler.jsonc`)))?.options).toHaveLength(20);
+    // No candidate was found, or flareplan.yaml names a file that could not be read: there is nothing to choose from.
+    expect(ask(notExamined(["wrangler config"]))).not.toHaveProperty("options");
+    expect(ask(notExamined(["wrangler.jsonc"]), settings)).not.toHaveProperty("options");
   });
 
 });

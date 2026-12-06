@@ -8,7 +8,7 @@ import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
-import { classifySql, equalityColumns, insertColumns, SQL_FACT_MAX, uniqueConstraints } from "./sql.ts";
+import { classifySql, createdTables, equalityColumns, insertColumns, SQL_FACT_MAX, uniqueConstraints } from "./sql.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -51,18 +51,27 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
   }
   const inDir = new Map<string, Unique[]>();
+  // The tables of each directory listed and read whole: their constraints are all known.
+  const tablesIn = new Map<string, Set<string>>();
   for (const [dir, explicit] of [...explicitDirs].sort(([a], [b]) => byText(a, b))) {
     const found: NotExamined = [];
     const paths = await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES);
     // The default directory may simply not exist; a configured one that is missing is reported.
     notExamined.push(...found.filter((f) => explicit || f.item !== dir));
     const here: ReturnType<typeof uniqueConstraints> = [];
+    const tables = new Set<string>();
+    let whole = found.length === 0 && paths.length > 0;
     for (const path of paths) {
       const text = await readInside(repo, path, WALK_LIMITS.maxFileBytes, notExamined);
-      if (text === null) continue;
+      if (text === null) {
+        whole = false;
+        continue;
+      }
       files.push({ path, digest: digestText(text) });
       here.push(...uniqueConstraints(text));
+      for (const t of createdTables(text)) tables.add(t);
     }
+    if (whole) tablesIn.set(dir, tables);
     inDir.set(dir, here);
     constraints.push(...here);
   }
@@ -72,35 +81,42 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   );
   // shortcut: a binding whose environments use different migrations dirs gets no constraint; intersect them if that hides real ones.
   const byBinding = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (inDir.get([...dirs][0]!) ?? []) : []]));
-  return { files, constraints: [...unique.values()], byBinding };
+  // By binding, the tables whose constraints are all known: created in its one migrations dir, read whole.
+  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? new Set<string>()) : new Set<string>()]));
+  return { files, constraints: [...unique.values()], byBinding, tables };
 }
 
 /**
  * A check-then-act gains `unique_constraint` when a UNIQUE or PRIMARY KEY of its own database covers only columns
  * that the SELECT pinned with `=` and the INSERT supplies: the second INSERT of those values then fails instead of
  * booking twice. An INSERT that overwrites or silently skips on conflict gains nothing, and neither does SQL cut
- * at the fact's length cap, whose end is not seen.
+ * at the fact's length cap, whose end is not seen. An INSERT OR IGNORE / DO NOTHING skips a row only when some UNIQUE
+ * or PRIMARY KEY makes it conflict: when the migrations read whole create the table and give it no constraint that
+ * the INSERT supplies, every racer inserts and sees `changes` 1, so the checks that rest on a conflict go.
  */
-function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Unique[]>): CodeFact[] {
+function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Unique[]>, tables: Map<string, Set<string>>): CodeFact[] {
   const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`;
   const statements = new Map(facts.flatMap((f) => (f.kind === "d1.statement" ? [[at(f.loc), f] as const] : [])));
-  return facts.map((f) => {
-    if (f.kind !== "d1.check-then-act") return f;
-    const read = statements.get(at(f.select_loc));
+  return facts.map((fact) => {
+    if (fact.kind !== "d1.check-then-act") return fact;
+    let f = fact;
+    const check = statements.get(at(f.select_loc));
     const write = statements.get(at(f.write_loc));
-    if (!read || !write || read.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) return f;
+    if (!check || !write || check.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) return f;
     const shape = classifySql(write.sql);
-    if (shape.onConflict && !(shape.ignoresDuplicate && write.checks_changes)) return f;
-    const pinned = equalityColumns(read.sql);
     const supplied = insertColumns(write.sql);
+    const constraints = (byBinding.get(f.binding) ?? []).filter((c) => c.table.toLowerCase() === f.table.toLowerCase());
+    const gives = (c: Unique) => supplied === "all" || (supplied !== null && c.columns.every((col) => supplied.includes(col)));
+    const known = tables.get(f.binding)?.has(f.table.toLowerCase()) ?? false;
+    if (shape.ignoresDuplicate && !shape.conditional && known && supplied !== null && !constraints.some(gives)) {
+      f = { ...f, mitigations: f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict") };
+    }
+    if (shape.onConflict && !(shape.ignoresDuplicate && write.checks_changes)) return f;
+    const pinned = equalityColumns(check.sql);
     if (pinned === null || supplied === null) return f;
-    const covered = (byBinding.get(f.binding) ?? []).some(
-      (c) =>
-        c.table.toLowerCase() === f.table.toLowerCase() &&
-        c.columns.every((col) => pinned.includes(col) && (supplied === "all" || supplied.includes(col))),
-    );
-    if (!covered) return f;
-    return { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || f.mitigations.includes(m)) };
+    if (!constraints.some((c) => gives(c) && c.columns.every((col) => pinned.includes(col)))) return f;
+    const kept = f.mitigations;
+    return { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
   });
 }
 
@@ -141,7 +157,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   }
   const migrations = await readMigrations(repo, config, configDir, notExamined);
   files.push(...migrations.files);
-  facts = withUniqueMitigation(facts, migrations.byBinding);
+  facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`
   // that names a declaration file is read twice; it is listed once.

@@ -6,7 +6,7 @@ import type { Rule } from "./types.ts";
 
 export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
-  version: 1,
+  version: 2,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],
@@ -22,8 +22,9 @@ export const d1CheckThenAct: Rule = {
     const out: CheckResult[] = [];
     for (const f of m.code.facts) {
       if (f.kind !== "d1.check-then-act") continue;
-      // A UNIQUE constraint on the table is a mitigation even when the scanner did not see it in the function.
-      if (f.mitigations.length > 0 || m.code.unique_constraints.some((u) => u.table === f.table)) continue;
+      // A UNIQUE constraint counts only through the fact's own `unique_constraint`: the scanner adds it when the
+      // constraint of the same database covers what the SELECT tested. Any UNIQUE column of the table is not enough.
+      if (f.mitigations.length > 0) continue;
       const req = m.requirements.find((r) => r.input.capabilities.some((c) => ATOMIC_CAPS.has(c)) && r.input.links?.code?.includes(f.key));
       out.push(
         withProof(d1CheckThenAct, m, {

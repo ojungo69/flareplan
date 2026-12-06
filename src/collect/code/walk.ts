@@ -57,8 +57,18 @@ export async function readInside(repo: string, rel: string, maxBytes: number, no
   }
 }
 
-/** Files under `dir` that `accept` takes, skipping dot entries, node_modules and symlinks; at most `max`. */
-export async function listFiles(repo: string, dir: string, accept: (name: string) => boolean, notExamined: NotExamined, max: number): Promise<string[]> {
+/**
+ * Files under `dir` that `accept` takes, skipping dot entries, node_modules and symlinks; at most `max`. A
+ * sub-directory whose entry names `skipDir` takes is left out whole.
+ */
+export async function listFiles(
+  repo: string,
+  dir: string,
+  accept: (name: string) => boolean,
+  notExamined: NotExamined,
+  max: number,
+  skipDir: (names: string[]) => boolean = () => false,
+): Promise<string[]> {
   const out: string[] = [];
   const walk = async (rel: string): Promise<void> => {
     let entries;
@@ -68,6 +78,7 @@ export async function listFiles(repo: string, dir: string, accept: (name: string
       notExamined.push({ item: rel, reason: reasonOf(e) });
       return;
     }
+    if (rel !== dir && skipDir(entries.map((e) => e.name))) return;
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const path = rel === "." ? e.name : posix.join(rel, e.name);
       // Dot entries hold .dev.vars, .env and .git; none of them is ever read (spec §8.1).

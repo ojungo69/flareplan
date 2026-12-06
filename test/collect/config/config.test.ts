@@ -9,10 +9,15 @@ import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts
 import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import { normalizeConfig } from "../../../src/collect/config/normalize.ts";
 import { readConfigTs, readJsonc, readToml, type RawConfigRead } from "../../../src/collect/config/read.ts";
+import { analyzeConfig } from "../../../src/collect/code/config-literal.ts";
 import { runConfigParser, type ParsedConfig } from "../../../src/collect/code/scan.ts";
 import type { ProjectConfig } from "../../../src/core/schema/config.ts";
 
-vi.mock("../../../src/collect/code/scan.ts", () => ({ runConfigParser: vi.fn(), runParser: vi.fn() }));
+vi.mock("../../../src/collect/code/scan.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/collect/code/scan.ts")>()),
+  runConfigParser: vi.fn(),
+  runParser: vi.fn(),
+}));
 
 const fx = (name: string) => readFile(fileURLToPath(new URL(`../../../fixtures/config/${name}`, import.meta.url)), "utf8");
 const table = loadInheritanceTable();
@@ -217,6 +222,25 @@ describe("normalizeConfig", () => {
     expect(env(c, "default").unresolved).toEqual([{ key: "kv_namespaces", reason: expect.any(String) }]);
   });
 
+  it("an environment that is not an object is unresolved with no Worker name; an env that is not a map is reported", () => {
+    const c = norm(readJsonc('{"name":"w","env":{"s":"oops","t":null,"u":{}}}'));
+    for (const name of ["s", "t"]) {
+      expect(env(c, name).worker_name).toBeNull();
+      expect(env(c, name).unresolved).toEqual([{ key: "*", reason: expect.any(String) }]);
+    }
+    expect(env(c, "u")).toMatchObject({ worker_name: "w-u", unresolved: [] });
+    const list = norm(readJsonc('{"name":"w","env":[{"name":"s"}]}'));
+    expect(list.environments.map((e) => e.name)).toEqual(["default"]);
+    expect(env(list, "default").unresolved).toEqual([{ key: "env", reason: expect.any(String) }]);
+  });
+
+  it("looks keys up as own properties only: constructor and toString are unknown keys with no line", async () => {
+    const c = norm(readJsonc('{"constructor":1,"toString":2,"env":{"s":{"hasOwnProperty":3}}}'));
+    expect(c.unknown_keys.map((k) => k.path)).toEqual(["constructor", "toString", "env.s.hasOwnProperty"]);
+    vi.mocked(runConfigParser).mockResolvedValue({ ok: true, value: {}, dynamic: [], lines: {} });
+    expect((await readConfigTs("x")).lineOf(["constructor"])).toBeNull();
+  });
+
   it("does not mutate the read it is given", () => {
     const r = readJsonc('{"kv_namespaces":[{"binding":"A"}]}');
     r.dynamic.push({ path: "kv_namespaces[0].id", line: 1 });
@@ -275,6 +299,97 @@ describe("cloudflare.config.ts through the parser child", () => {
     expect(c.environments.map((e) => e.name)).toEqual(["default", "staging", "production"]);
   });
 
+  // Later properties win in JavaScript: what comes after the last spread is certain; the rest of that object is not.
+  it("a top-level spread keeps the keys written after it and leaves every other top-level key unknown", async () => {
+    vi.mocked(runConfigParser).mockResolvedValue(
+      parsed({
+        value: { name: "w", main: "src/index.ts", kv_namespaces: [{ binding: "A", id: "1" }], d1_databases: [{ binding: "D" }], env: { staging: {} } },
+        dynamic: [{ path: "", line: 3, kept: ["kv_namespaces", "env"] }],
+      }),
+    );
+    const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
+    expect(env(c, "default").bindings).toEqual([{ type: "kv", name: "A", id: "1", remote: false }]);
+    expect(env(c, "default").unresolved).toEqual([{ key: "*", reason: expect.any(String) }]);
+    // `name` and `main` came before the spread: unknown, so no worker name is guessed from them.
+    expect(c.main).toBeNull();
+    expect(env(c, "default").worker_name).toBeNull();
+    expect(env(c, "staging").worker_name).toBeNull();
+    expect(env(c, "staging").unresolved).toContainEqual({ key: "*", reason: expect.any(String) });
+    expect(c.dynamic).toEqual([{ path: "", line: 3 }]);
+  });
+
+  it("a kept top-level name still names the Worker and its environments", async () => {
+    vi.mocked(runConfigParser).mockResolvedValue(parsed({ value: { name: "w", env: { staging: {} } }, dynamic: [{ path: "", line: 2, kept: ["name", "env"] }] }));
+    const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
+    expect(env(c, "default").worker_name).toBe("w");
+    expect(env(c, "staging")).toMatchObject({ worker_name: "w-staging", worker_name_provenance: "inferred" });
+  });
+
+  it("a spread inside one entry or one environment keeps the keys written after it", async () => {
+    vi.mocked(runConfigParser).mockResolvedValue(
+      parsed({
+        value: { name: "w", kv_namespaces: [{ binding: "A", id: "1" }], env: { staging: { name: "s", kv_namespaces: [{ binding: "B", id: "2" }] } } },
+        dynamic: [
+          { path: "kv_namespaces[0]", line: 3, kept: ["binding"] },
+          { path: "env.staging", line: 6, kept: ["kv_namespaces"] },
+        ],
+      }),
+    );
+    const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
+    expect(env(c, "default").bindings).toEqual([{ type: "kv", name: "A", id: null, remote: false }]);
+    expect(env(c, "default").unresolved).toEqual([{ key: "kv_namespaces", reason: expect.any(String) }]);
+    expect(env(c, "staging").bindings).toEqual([{ type: "kv", name: "B", id: "2", remote: false }]);
+    // The spread may set `name`, written before it: the environment's Worker name is not known.
+    expect(env(c, "staging").worker_name).toBeNull();
+    expect(env(c, "staging").unresolved).toContainEqual({ key: "*", reason: expect.any(String) });
+  });
+
+  // The parser child writes a key that is not an identifier as `env["eu-west"]`; normalization must read that path
+  // back, or it clears the wrong object. Runs the child's own reader in-process (no mocked paths).
+  it("reads the parser's paths for environment names that are not identifiers", async () => {
+    vi.mocked(runConfigParser).mockImplementation(async (f) => analyzeConfig(f));
+    const kv = (n: number) => `kv_namespaces: [{ binding: "KV", id: "0000000000000000000000000000a00${n}" }]`;
+    const r = await readConfigTs(
+      [
+        'import { defineConfig } from "cf/config";',
+        "const extra = {};",
+        "const region = process.env.REGION;",
+        "export default defineConfig({",
+        '  name: "w",',
+        `  ${kv(1)},`,
+        "  env: {",
+        `    "eu-west": { ...extra, ${kv(2)} },`,
+        `    "eu.west": { ${kv(3)}, ...extra },`,
+        `    "ap-south": { name: region, ${kv(4)} },`,
+        `    staging: { ${kv(5)} },`,
+        "  },",
+        "});",
+      ].join("\n"),
+    );
+    const c = norm(r, "cloudflare-config-ts");
+    const ids = (name: string) => env(c, name).bindings.map((b) => (b.type === "kv" ? b.id : null));
+    expect(c.environments.map((e) => e.name)).toEqual(["default", "eu-west", "eu.west", "ap-south", "staging"]);
+    // Written after the spread: certain. Written before it: unknown, so not kept.
+    expect(ids("eu-west")).toEqual(["0000000000000000000000000000a002"]);
+    expect(ids("eu.west")).toEqual([]);
+    // A value that is not a literal leaves every key of its object unknown (spec §8.1), and no Worker name is guessed.
+    expect(ids("ap-south")).toEqual([]);
+    expect(env(c, "ap-south").worker_name).toBeNull();
+    for (const name of ["eu-west", "eu.west", "ap-south"]) expect(env(c, name).unresolved, name).toContainEqual({ key: "*", reason: expect.any(String) });
+    expect(ids("staging")).toEqual(["0000000000000000000000000000a005"]);
+    expect(env(c, "staging").unresolved).toEqual([]);
+    expect(ids("default")).toEqual(["0000000000000000000000000000a001"]);
+    expect(r.lineOf(["env", "eu-west", "kv_namespaces", 0, "id"])).toBe(8);
+    expect(r.lineOf(["env", "staging", "kv_namespaces", 0, "id"])).toBe(11);
+  });
+
+  it("an environment whose own name is not a literal has no guessed Worker name", async () => {
+    vi.mocked(runConfigParser).mockResolvedValue(parsed({ value: { name: "w", env: { staging: { kv_namespaces: [] } } }, dynamic: [{ path: "env.staging.name", line: 5 }] }));
+    const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
+    expect(env(c, "staging").worker_name).toBeNull();
+    expect(env(c, "staging").unresolved).toEqual([{ key: "*", reason: expect.any(String) }]);
+  });
+
   it("a spread among the environments makes the environment list unknown", async () => {
     vi.mocked(runConfigParser).mockResolvedValue(parsed({ value: { name: "w", env: { staging: {} } }, dynamic: [{ path: "env", line: 4 }] }));
     const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
@@ -303,11 +418,46 @@ describe("loadProjectConfig", () => {
     expect(l.notExamined).toEqual([{ item: "wrangler.jsonc", reason: "unsupported_syntax" }]);
   });
 
-  it("several configs: none is read, the files are named", async () => {
+  it("several configs: none is read, each file is named", async () => {
     await writeFile(join(repo, "wrangler.jsonc"), "{}");
     await writeFile(join(repo, "wrangler.toml"), "");
     const l = await loadProjectConfig(repo, { project: "p" });
-    expect(l).toMatchObject({ config: null, file: null, notExamined: [{ item: "wrangler.jsonc, wrangler.toml", reason: "not_configured" }] });
+    expect(l).toMatchObject({
+      config: null,
+      file: null,
+      notExamined: [
+        { item: "wrangler.jsonc", reason: "not_configured" },
+        { item: "wrangler.toml", reason: "not_configured" },
+      ],
+    });
+  });
+
+  // A placeholder, not a file name: a question listing the candidates must not offer a file that was never found.
+  it("no config at all is reported without naming a file that does not exist", async () => {
+    expect((await loadProjectConfig(repo, { project: "p" })).notExamined).toEqual([{ item: "wrangler config", reason: "not_configured" }]);
+  });
+
+  it("one config found by a scan that could not finish is named, not chosen", async () => {
+    await mkdir(join(repo, "apps/a"), { recursive: true });
+    await writeFile(join(repo, "apps/a/wrangler.jsonc"), "{}");
+    await mkdir(join(repo, "locked"));
+    await chmod(join(repo, "locked"), 0o000);
+    try {
+      // Skipped when the test runs as a user that can read anything.
+      if (process.getuid?.() !== 0) expect((await loadProjectConfig(repo, { project: "p" })).notExamined).toEqual([{ item: "apps/a/wrangler.jsonc", reason: "not_configured" }]);
+    } finally {
+      await chmod(join(repo, "locked"), 0o755);
+    }
+  });
+
+  it.each([
+    ["wrangler.jsonc", "[".repeat(120_000)],
+    ["wrangler.jsonc", `{"a":${"[".repeat(1001)}${"]".repeat(1001)}}`],
+    ["wrangler.toml", `a = ${"[".repeat(1001)}${"]".repeat(1001)}\n`],
+  ])("a %s nested too deep is not examined, and the run goes on", async (name, text) => {
+    await writeFile(join(repo, name), text);
+    const l = await loadProjectConfig(repo, { project: "p" });
+    expect(l).toMatchObject({ config: null, file: { path: name }, notExamined: [{ item: name, reason: "too_deep" }] });
   });
 
   it("reads a toml config and lists every candidate", async () => {

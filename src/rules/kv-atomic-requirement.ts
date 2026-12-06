@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const kvAtomicRequirement: Rule = {
   id: "kv.atomic-requirement",
-  version: 1,
+  version: 2,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -25,6 +25,8 @@ export const kvAtomicRequirement: Rule = {
     const known = new Set(m.code.facts.map((f) => f.key));
     const scope = codeScope(m);
     const out: CheckResult[] = [];
+    // One result per linked key, so (rule, subject) stays unique however many requirements link it.
+    const linked = new Map<string, string[]>();
     for (const req of m.requirements) {
       if (!req.input.capabilities.some((c) => ATOMIC_CAPS.has(c))) continue;
       const links = req.input.links?.code ?? [];
@@ -55,21 +57,23 @@ export const kvAtomicRequirement: Rule = {
         );
         continue;
       }
-      for (const key of hit) {
-        out.push(
-          withProof(rule, m, {
-            kind: "concurrent-claims",
-            subject: key,
-            forReq: req.id,
-            status: "fail",
-            severity: "high",
-            message: "A requirement that needs a single winner is linked to a KV read-then-write. KV documents no atomic operation and last-write-wins, so it is a poor fit for this requirement.",
-            evidence: [{ type: "code", key }, ...factRefs("SF-kv-no-atomic", "SF-kv-last-write-wins")],
-            scope,
-            canPass: false,
-          }),
-        );
-      }
+      for (const key of hit) linked.set(key, [...(linked.get(key) ?? []), req.id]);
+    }
+    for (const [key, reqs] of linked) {
+      out.push(
+        withProof(rule, m, {
+          kind: "concurrent-claims",
+          subject: key,
+          forReq: reqs[0]!,
+          status: "fail",
+          severity: "high",
+          // Three requirement IDs (at most 64 characters each) keep the message within its 500-character limit.
+          message: `A requirement that needs a single winner is linked to a KV read-then-write. KV documents no atomic operation and last-write-wins, so it is a poor fit for this requirement. Linked from: ${reqs.slice(0, 3).join(", ")}${reqs.length > 3 ? ` and ${reqs.length - 3} more` : ""}.`,
+          evidence: [{ type: "code", key }, ...factRefs("SF-kv-no-atomic", "SF-kv-last-write-wins")],
+          scope,
+          canPass: false,
+        }),
+      );
     }
     return out;
   },

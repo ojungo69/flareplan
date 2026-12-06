@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { analyzeFile } from "../../src/collect/code/analyze.ts";
 import { runChecks } from "../../src/core/engine.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
@@ -59,6 +60,17 @@ describe("kv.atomic-requirement", () => {
     expect(only(kvAtomicRequirement, linked)).toEqual([]);
   });
 
+  it("gives one result per linked code key, citing every requirement that links it", () => {
+    const m = heuristicModel("kv-booking-linked");
+    const req = m.requirements[0]!;
+    const second = { ...req, id: "REQ-no-double-booking-2", input: { ...req.input, key: "no-double-booking-2" } };
+    const rs = only(kvAtomicRequirement, { ...m, requirements: [req, second] });
+    expect(rs).toHaveLength(1);
+    expect(rs[0]).toMatchObject({ subject: RTW, status: "fail" });
+    expect(rs[0]?.message).toContain(req.id);
+    expect(rs[0]?.message).toContain("REQ-no-double-booking-2");
+  });
+
   it("keeps the fail even when a test passes: the finding rests on a documented limit", () => {
     const m = withProof(heuristicModel("kv-booking-linked"), { kind: "concurrent-claims", subject: RTW });
     expect(only(kvAtomicRequirement, m)[0]).toMatchObject({ status: "fail" });
@@ -78,21 +90,92 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     expect(b?.evidence).toContainEqual({ type: "fact", id: "SF-queues-idempotency-key" });
   });
 
-  it("stay silent for a consumer that acks each message and records a dedup key, or has no side effects", () => {
+  it("stay silent for a consumer that acks each message and records a dedup key, or was followed whole and has no side effects", () => {
     const clean = heuristicModel("clean-queue-worker");
     expect(only(queuesBatchRedelivery, clean)).toEqual([]);
     expect(only(queuesIdempotency, clean)).toEqual([]);
     const m = heuristicModel("notify-queue");
-    const quiet = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [] } : f)) } };
+    const quiet = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [], complete: true } : f)) } };
     expect(only(queuesBatchRedelivery, quiet)).toEqual([]);
     expect(only(queuesIdempotency, quiet)).toEqual([]);
   });
 
-  it("silences only the idempotency finding when a dedup signal exists", () => {
+  // An empty list from a consumer the scanner could not follow (or an older record without `complete`) means "not known".
+  // A signal or an ack seen in the part it followed says nothing about the part it did not: `deliver(m.id, m.body)` into
+  // an imported function gives `message_id_check` and no seen effect.
+  it.each([
+    ["complete: false", { complete: false }],
+    ["no complete field (an older record)", {}],
+    ["complete: false and a message id read", { complete: false, dedup_signals: ["message_id_check" as const] }],
+    ["complete: false and an Idempotency-Key header", { complete: false, dedup_signals: ["idempotency_header" as const] }],
+    ["complete: false and a per-message ack", { complete: false, per_message_ack: true }],
+  ])("are unknown with an action, never silent, for a consumer with no side effects seen and %s", (_, over) => {
     const m = heuristicModel("notify-queue");
-    const dedup = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, dedup_signals: ["message_id_check" as const] } : f)) } };
+    const facts = m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [], ...over } : f));
+    const hidden = { ...m, code: { ...m.code, facts } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      const rs = only(rule, hidden);
+      expect(rs, rule.id).toHaveLength(1);
+      expect(rs[0]).toMatchObject({ subject: Q, status: "unknown", provenance: "inferred" });
+      expect(rs[0]?.message).toContain("could not follow");
+      expect(rs[0]?.actions.map((a) => a.kind)).toEqual(["run_obligation"]);
+    }
+  });
+
+  it("is unknown for a consumer that hands the message id to imported code, from the scanner's own fact", () => {
+    const text = 'import { deliver } from "./deliver";\nexport default { async queue(batch) { for (const m of batch.messages) await deliver(m.id, m.body); } };';
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: [], dedup_signals: ["message_id_check"], complete: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    expect(only(queuesIdempotency, hidden)).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  // The scanner's own fact for a handler kept in an object it does not follow from there, fed to both rules.
+  it.each([
+    ["an options object handed to a same-file runner", "function processBatch(batch, opts) { for (const m of batch.messages) opts.onMessage(m); }", "processBatch(batch, { onMessage: handle });"],
+    ["a list of handlers mapped over", "const CHANNELS = [handle];", "for (const m of batch.messages) { await Promise.all(CHANNELS.map((send) => send(m))); m.ack(); }"],
+    ["a local holding a conditional, one side an import", "", "const h = env.FAST ? deliver : handle; batch.messages.forEach(h);"],
+  ])("are both unknown, from the scanner's own fact, for a consumer that reaches %s", (_, top, body) => {
+    const text = `import { deliver } from "./deliver";\nasync function handle(m) { await deliver(m); }\n${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: [], complete: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      const rs = only(rule, hidden);
+      expect(rs, rule.id).toMatchObject([{ subject: Q, status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
+      expect(rs[0]?.message, rule.id).toContain("could not follow");
+    }
+  });
+
+  it("silences only the idempotency finding when a dedup key is written before the effects", () => {
+    const m = heuristicModel("notify-queue");
+    const dedup = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, dedup_signals: ["dedup_key_before_effect" as const, "message_id_check" as const] } : f)) } };
     expect(only(queuesIdempotency, dedup)).toEqual([]);
     expect(only(queuesBatchRedelivery, dedup)).toHaveLength(1);
+  });
+
+  // Spec §8.1: a msg.id check is a weak sign. The scanner sets it on any read of the id (a bind argument, a log line),
+  // so alone it never silences the finding; the message says what was seen.
+  it.each([
+    [
+      "a claim prepared before the loop, bound to the id and run after the fetch",
+      'const claim = env.DB.prepare("INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING");\nfor (const m of batch.messages) { await fetch(URL); const r = await claim.bind(m.id).run(); if (r.meta.changes === 0) continue; m.ack(); }',
+      ["external_fetch", "d1_write"],
+    ],
+    ["the id logged before the fetch", "for (const m of batch.messages) { console.log(m.id); await fetch(URL); m.ack(); }", ["external_fetch"]],
+  ])("keeps queues.idempotency unknown when the only sign is a message id read: %s", (_, body, effects) => {
+    const text = `const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) {\n${body}\n} };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, { DB: "d1" }).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: effects, per_message_ack: true, dedup_signals: ["message_id_check"], complete: true });
+    const m = heuristicModel("notify-queue");
+    const weak = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    const rs = only(queuesIdempotency, weak);
+    expect(rs).toMatchObject([{ subject: Q, status: "unknown", severity: "medium", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
+    expect(rs[0]?.message).toContain("message ID");
+    expect(rs[0]?.message).toContain("weak");
+    expect(only(queuesBatchRedelivery, weak)).toEqual([]);
   });
 });
 
@@ -109,10 +192,14 @@ describe("d1.check-then-act", () => {
     expect(r?.actions.map((a) => a.kind).sort()).toEqual(["link_code", "run_obligation"]);
   });
 
-  it("stays silent with a mitigation or a UNIQUE constraint on the table", () => {
+  it("stays silent with a mitigation, a covering UNIQUE constraint included, but not for any UNIQUE column of the table", () => {
     expect(only(d1CheckThenAct, heuristicModel("clean-d1-booking"))).toEqual([]);
     const m = heuristicModel("d1-race-linked");
-    expect(only(d1CheckThenAct, { ...m, code: { ...m.code, unique_constraints: [{ table: "slots", columns: ["slot"] }] } })).toEqual([]);
+    const covered = m.code.facts.map((f) => (f.kind === "d1.check-then-act" ? { ...f, mitigations: ["unique_constraint" as const] } : f));
+    expect(only(d1CheckThenAct, { ...m, code: { ...m.code, facts: covered } })).toEqual([]);
+    // `email UNIQUE` says nothing about the slot the SELECT tested: only the scanner's per-fact mitigation counts.
+    const unrelated = { ...m, code: { ...m.code, unique_constraints: [{ table: "slots", columns: ["email"] }] } };
+    expect(only(d1CheckThenAct, unrelated)).toEqual([expect.objectContaining({ subject: D1, status: "fail" })]);
   });
 });
 
@@ -142,6 +229,22 @@ describe("kv.flag-propagation", () => {
     const tooShortAnyway = { ...unresolved, requirements: m.requirements };
     expect(only(kvFlagPropagation, tooShortAnyway)[0]).toMatchObject({ status: "fail" });
   });
+
+  // The same code runs in every environment, each with its own var: the longest cache time is the one that can break the limit.
+  it("takes the longest cache time across environments, whatever their order", () => {
+    const m = heuristicModel("flag-short");
+    const top = m.config!.environments[0]!;
+    const cache = (ms: string) => [{ type: "var" as const, name: "KILL_SWITCH_CACHE_MS", kept_value: ms, value_type: "string" as const, length: ms.length }];
+    const envs = [
+      { ...top, bindings: cache("1000") },
+      { ...top, name: "staging", bindings: cache("90000") },
+    ];
+    const limit = m.requirements.map((r) => ({ ...r, input: { ...r.input, semantics: { max_propagation_seconds: 120 } } }));
+    for (const environments of [envs, [...envs].reverse()]) {
+      const two = { ...m, requirements: limit, config: { ...m.config!, environments } };
+      expect(only(kvFlagPropagation, two)[0]).toMatchObject({ status: "fail" });
+    }
+  });
 });
 
 describe("do.class-declaration (draft)", () => {
@@ -153,6 +256,14 @@ describe("do.class-declaration (draft)", () => {
     expect(only(doClassDeclaration, heuristicModel("do-migrations-only"))[0]).toMatchObject({ status: "not_applicable", severity: "info" });
   });
 
+  // exports behind a spread or a non-literal part may declare the class too, which would make it a fail.
+  it.each(["exports", "*"])("is unknown, not info, for migrations only when %s could not be read", (key) => {
+    const m = heuristicModel("do-migrations-only");
+    const env = { ...m.config!.environments[0]!, unresolved: [{ key, reason: "dynamic" }] };
+    const [r] = only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } });
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user" }] });
+  });
+
   it("is unknown, with an action, when nothing declares the class or the class is not in the code", () => {
     const [none] = only(doClassDeclaration, heuristicModel("do-undeclared"));
     expect(none).toMatchObject({ status: "unknown" });
@@ -160,6 +271,18 @@ describe("do.class-declaration (draft)", () => {
     const m = heuristicModel("clean-do");
     const [missing] = only(doClassDeclaration, { ...m, code: { ...m.code, facts: [] } });
     expect(missing).toMatchObject({ status: "unknown" });
+  });
+
+  it("does not crash on an over-long name from the config: the message and subject are cut to their limits", () => {
+    const m = heuristicModel("do-both");
+    const env = m.config!.environments[0]!;
+    const long = "C".repeat(600);
+    const bindings = env.bindings.map((b) => (b.type === "durable_object" ? { ...b, name: "B".repeat(400), class_name: long } : b));
+    const doDecl = { exports: env.do.exports.map((e) => ({ ...e, class_name: long })), migrations: env.do.migrations.map((mg) => ({ ...mg, classes: [long] })) };
+    const [r] = only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [{ ...env, bindings, do: doDecl }] } });
+    expect(r).toMatchObject({ status: "fail" });
+    expect(r!.message.length).toBeLessThanOrEqual(500);
+    expect(r!.subject.length).toBeLessThanOrEqual(300);
   });
 
   it("does not check a binding that points at another Worker's class, and is silent for an exports-only declaration", () => {
@@ -259,8 +382,36 @@ describe("a heuristic rule passes only with a tested proof", () => {
     const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, recorded: `sha256:${"9".repeat(64)}` });
     const [r] = await run(m, [queuesIdempotency]);
     expect(r).toMatchObject({ freshness: "stale" });
+    expect(r?.message).toContain("A test passed on an earlier version of this code.");
     expect(r?.actions[0]?.do.argv[0]).toBe("flareplan");
     expect(r?.actions[0]?.do.argv[1]).toBe("attest");
+  });
+
+  it("says on a pass what the test showed, never the hazard as if present", async () => {
+    const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r?.message).toContain("A registered test showed that");
+    expect(r?.message).not.toContain("may repeat the effects");
+  });
+
+  it("treats a failed run on an older version of the file as stale, asking to run it again", async () => {
+    const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, status: "failed", recorded: `sha256:${"9".repeat(64)}` });
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r).toMatchObject({ status: "unknown", freshness: "stale", provenance: "inferred" });
+    expect(r?.message).toContain("A test failed on an earlier version of this code.");
+    expect(r?.message).not.toContain("passed");
+    expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]);
+  });
+
+  it("lets a failing obligation outrank a passing one for the same code", async () => {
+    const base = heuristicModel("notify-queue");
+    const pass = withProof(base, { kind: "duplicate-delivery", subject: Q });
+    const fail = withProof(base, { kind: "duplicate-delivery", subject: Q, status: "failed" });
+    const [p, f] = [pass.decisions[0]!.obligations[0]!, fail.decisions[0]!.obligations[0]!];
+    for (const obligations of [[p, f], [f, p]]) {
+      const decisions = [{ ...pass.decisions[0]!, obligations }];
+      expect((await run({ ...pass, decisions }, [queuesIdempotency]))[0]).toMatchObject({ status: "fail", provenance: "tested" });
+    }
   });
 
   it("reports a failed run as a tested fail", async () => {

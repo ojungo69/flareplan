@@ -30,38 +30,47 @@ export function configScope(m: Model): Scope {
 
 type Proof =
   | { s: "none" }
-  | { s: "open" | "weak" | "stale"; d: Decision; o: Obligation }
+  | { s: "open" | "weak"; d: Decision; o: Obligation }
+  /** `failed`: how the run on the earlier code ended, so the note does not call a failure a pass. */
+  | { s: "stale"; d: Decision; o: Obligation; failed: boolean }
   | { s: "passed" | "failed"; d: Decision; o: Obligation; run: NonNullable<Obligation["last_run"]> };
 
 const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
-const ORDER = ["passed", "failed", "weak", "stale", "open"] as const;
+// A current failure outranks any pass: two live obligations for one subject must not hide the failing one.
+const ORDER = ["failed", "passed", "weak", "stale", "open"] as const;
 
-/** The state of the proof obligation for (kind, subject): the best one among the selected candidates' obligations. */
+/** The state of the proof obligation for (kind, subject): the most telling one among the selected candidates' obligations. */
 function findProof(m: Model, kind: ObligationKind, subject: string): Proof {
   const key = `OBL-${obligationKey(kind, subject)}-`;
   const file = obligationFile(kind, subject);
   const codeFile = fileOfKey(subject);
+  const now = m.code.files.find((f) => f.path === codeFile)?.digest;
   const found: Proof[] = [];
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
     for (const o of d.obligations) {
       if (o.candidate !== d.selected || !(o.id.startsWith(key) || o.test.file === file)) continue;
       const run = o.last_run;
-      if (o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1) {
-        found.push({ s: "failed", d, o, run });
-      } else if (o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1) {
-        // A pass counts only for the code it ran on: the decision must record this file's digest and it must still match.
-        const now = m.code.files.find((f) => f.path === codeFile)?.digest;
-        if (now === undefined || d.deps.code[codeFile] !== now) found.push({ s: "stale", d, o });
-        else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
-        else found.push({ s: "weak", d, o });
-      } else {
-        found.push({ s: "open", d, o });
-      }
+      const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
+      const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
+      if (!run || !(failed || passed)) found.push({ s: "open", d, o });
+      // A run counts only for the code it ran on: the decision must record this file's digest and it must still match.
+      else if (now === undefined || d.deps.code[codeFile] !== now) found.push({ s: "stale", d, o, failed: !!failed });
+      else if (failed) found.push({ s: "failed", d, o, run });
+      else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
+      else found.push({ s: "weak", d, o });
     }
   }
   return ORDER.map((s) => found.find((p) => p.s === s)).find((p) => p !== undefined) ?? { s: "none" };
 }
+
+/** What a passing obligation of each kind showed, for the pass message (never the hazard the rule looks for). */
+const SHOWN: Record<ObligationKind, string> = {
+  "concurrent-claims": "exactly one of many concurrent claims for the same thing wins",
+  "duplicate-delivery": "a message delivered twice has the effect of one",
+  "batch-partial-failure": "a failing message makes only that message be delivered again",
+  "propagation-measure": "a flag change was seen from another location within the time the test allows",
+};
 
 export interface Finding {
   kind: ObligationKind;
@@ -104,7 +113,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       status: "pass",
       provenance: "tested",
       severity: "info",
-      message: `${f.message} A registered test of this code passed, and its negative control failed as expected.`,
+      message: `A registered test showed that ${SHOWN[f.kind]}, and its negative control failed as expected.`,
       evidence: [...f.evidence, { type: "test", obligation: proof.o.id, run: proof.run.run }],
       actions: [],
     });
@@ -135,7 +144,10 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       : proof.s === "passed"
         ? [] // canPass is false: the finding stands, and the test adds nothing to act on.
         : [attest(proof, proof.s === "open" ? "obligation_not_run" : proof.s === "weak" ? "obligation_weak" : "obligation_stale")];
-  const note = proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing." : proof.s === "stale" ? " A test passed on an earlier version of this code." : "";
+  const note =
+    proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
+    : proof.s === "stale" ? ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`
+    : "";
   const actions = [...(f.actions ?? []), ...proofAction];
   return result(rule, {
     ...base,

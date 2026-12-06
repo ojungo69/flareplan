@@ -77,7 +77,8 @@ describe("code snapshot: config and digests", () => {
     await symlink(join(base, "elsewhere.ts"), join(repo, "src", "linked.ts"));
     const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(s.config).toBeNull();
-    expect(s.scope.not_examined).toContainEqual({ item: "wrangler.jsonc, wrangler.toml", reason: "not_configured" });
+    expect(s.scope.not_examined).toContainEqual({ item: "wrangler.jsonc", reason: "not_configured" });
+    expect(s.scope.not_examined).toContainEqual({ item: "wrangler.toml", reason: "not_configured" });
     expect(s.scope.not_examined).toContainEqual({ item: "src/linked.ts", reason: "outside_root" });
   });
 
@@ -209,6 +210,41 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (date TEXT, time TEXT, user TEXT, UNIQUE (date, time));\n");
     await claimWith("SELECT 1 FROM bookings WHERE date = ? AND \\\"time\\\" = ?", "INSERT INTO bookings (date, time, user) VALUES (?, ?, ?)");
     expect(await mitigations()).toEqual([["unique_constraint"]]);
+  });
+
+  // INSERT OR IGNORE / DO NOTHING skips a duplicate only when a UNIQUE or PRIMARY KEY makes it conflict; without one
+  // every racer inserts, and `changes` is 1 for each of them.
+  const ignoringClaim = (insert: string) =>
+    put(
+      "src/booking.ts",
+      [
+        "export async function claimSlot(env, slot, user) {",
+        '  if (await env.DB.prepare("SELECT 1 FROM bookings WHERE slot = ?").bind(slot).first()) return false;',
+        `  const r = await env.DB.prepare("${insert}").bind(slot, user).run();`,
+        "  return r.meta.changes === 1;",
+        "}",
+      ].join("\n"),
+    );
+  it.each([
+    ["no constraint the INSERT can conflict on", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT", []],
+    ["a UNIQUE column the INSERT supplies", "id INTEGER PRIMARY KEY, slot TEXT UNIQUE, user TEXT", ["checks_changes", "unique_constraint", "on_conflict"]],
+  ])("a checked INSERT OR IGNORE keeps its mitigations only with %s", async (_, columns, expected) => {
+    await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (${columns});\n`);
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([expected]);
+  });
+
+  // Nothing read says which constraints the table has: no claim is dropped on a guess.
+  it("keeps a checked INSERT OR IGNORE's mitigations when no migration of its database was read", async () => {
+    await rm(join(repo, "migrations"), { recursive: true });
+    await ignoringClaim("INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT DO NOTHING");
+    expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
+  });
+
+  it("keeps a checked INSERT OR IGNORE's mitigations when the migrations read do not create its table", async () => {
+    // booking-d1's migrations create `slots` only; `bookings` is made somewhere FlarePlan does not read.
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
   });
 
   it("takes constraints from the binding's own migrations_dir only", async () => {

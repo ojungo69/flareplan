@@ -150,6 +150,11 @@ function splitTop(body: string): string[] {
   return parts;
 }
 
+const CREATE_TABLE = String.raw`\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}`;
+
+/** The tables migration SQL creates, lower case. */
+export const createdTables = (sqlText: string): string[] => [...strip(sqlText).matchAll(new RegExp(CREATE_TABLE, "gi"))].map((m) => unquote(m[1] ?? "").toLowerCase());
+
 /**
  * UNIQUE and PRIMARY KEY constraints (column or table level) and CREATE UNIQUE INDEX, from migration SQL.
  * `primaryKey` marks a PRIMARY KEY that is not also declared UNIQUE.
@@ -157,7 +162,7 @@ function splitTop(body: string): string[] {
 export function uniqueConstraints(sqlText: string): { table: string; columns: string[]; primaryKey: boolean }[] {
   const s = strip(sqlText);
   const out: { table: string; columns: string[]; primaryKey: boolean }[] = [];
-  const createTable = new RegExp(String.raw`\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s*\(`, "gi");
+  const createTable = new RegExp(String.raw`${CREATE_TABLE}\s*\(`, "gi");
   for (const m of s.matchAll(createTable)) {
     const table = unquote(m[1] ?? "");
     for (const raw of splitTop(balanced(s, m.index + m[0].length - 1))) {

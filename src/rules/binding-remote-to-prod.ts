@@ -7,14 +7,15 @@ import { result, type Rule } from "./types.ts";
 
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
-  version: 1,
+  version: 2,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
   sources: ["SF-remote-bindings-flag", "SF-remote-bindings-real-resources"],
   limitations: [
     "Production is only what environments.<name>.production says in flareplan.yaml; names such as production or prod never decide a result.",
-    "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config.",
+    "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config; a remote binding of any other kind is unknown outside production.",
+    "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind are written literally.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -38,6 +39,10 @@ export const bindingRemoteToProd: Rule = {
         const inProd = prodEnvs.has(env.name);
         // The config alone proves sharing, so it fails even when the environment is missing from the mapping.
         const sharesProd = !inProd && key !== null && prodResources.has(key);
+        // "No production resource is the same one" needs this binding's resource and every production one of its kind
+        // read literally: not behind a spread or a non-literal part, and each with an id or name.
+        const top = configKeyOf(b).split(".")[0];
+        const prodUnread = prodInConfig.some((e) => e.unresolved.some((u) => u.key === "*" || u.key === top) || e.bindings.some((x) => x.type === b.type && resourceKey(x) === null));
         if (inProd || sharesProd) {
           out.push(
             result(bindingRemoteToProd, {
@@ -49,6 +54,46 @@ export const bindingRemoteToProd: Rule = {
                 : `${subject} is remote and points to a resource that an environment marked production also uses, so a local run can write to production.`
               ).slice(0, 500),
               actions: [],
+            }),
+          );
+        } else if (b.type !== "kv" && b.type !== "d1" && b.type !== "r2") {
+          // The config's resource of this kind (a Vectorize index, an AI binding) is not read, so nothing was compared.
+          out.push(
+            result(bindingRemoteToProd, {
+              ...base,
+              status: "unknown",
+              severity: "critical",
+              message: `${subject} is remote, and FlarePlan does not compare resources of this kind between environments, so whether a local run uses a production resource is not known.`.slice(0, 500),
+              actions: [
+                makeAction(`binding.remote-to-prod:${subject}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "remote_binding_kind_not_compared",
+                  params: { env: env.name },
+                  argv: ["check"],
+                  doneWhen: `the binding is no longer remote, or a person has checked that its resource is not one an environment marked production uses`,
+                }),
+              ],
+            }),
+          );
+        } else if (key === null || prodUnread) {
+          // A resource on either side is not written literally (a spread or a non-literal id): it may be production's.
+          out.push(
+            result(bindingRemoteToProd, {
+              ...base,
+              status: "unknown",
+              severity: "critical",
+              message: `${subject} is remote, and the config does not name it or a production resource of its kind literally, so whether a local run writes to a production resource is not known.`.slice(0, 500),
+              actions: [
+                makeAction(`binding.remote-to-prod:${subject}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "remote_binding_resource_unknown",
+                  params: { env: env.name },
+                  argv: ["check"],
+                  doneWhen: `the config names the resources of this remote binding and of every production environment literally`,
+                }),
+              ],
             }),
           );
         } else if (mapping?.[env.name]?.production === false && prodKnown) {

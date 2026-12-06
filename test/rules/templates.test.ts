@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { makeId } from "../../src/core/ids.ts";
 import { type ObligationKind, obligationFile, obligationKey, obligationTemplate } from "../../src/rules/templates.ts";
 
 const KINDS: ObligationKind[] = ["concurrent-claims", "duplicate-delivery", "batch-partial-failure", "propagation-measure"];
@@ -34,5 +35,18 @@ describe("obligationTemplate", () => {
     expect(obligationFile("duplicate-delivery", a)).not.toBe(obligationFile("duplicate-delivery", b));
     expect(obligationKey("duplicate-delivery", a)).not.toBe(obligationKey("duplicate-delivery", b));
     expect(obligationKey("duplicate-delivery", a)).toMatch(/^[a-z0-9]+(-[a-z0-9]+){0,6}$/);
+  });
+
+  // A 16-bit tag collides for about 7% of 100 subjects; 32 bits make one proof matching another subject negligible.
+  it("tags a subject with 8 hex digits, within the key and ID limits", () => {
+    const key = obligationKey("batch-partial-failure", SUBJECT);
+    expect(key).toMatch(/^batch-partial-failure-[0-9a-f]{8}$/);
+    expect(makeId("OBL", key, "x").length).toBeLessThanOrEqual(80);
+  });
+
+  // The walker never keys a file whose path holds whitespace (walk.ts), and the subject grammar is the CodeKey one.
+  it("accepts a code key whose path is not ASCII", () => {
+    const subject = "queue.consumer:src/予約.ts#queue";
+    expect(obligationTemplate("duplicate-delivery", { subject }).file).toMatch(/^flareplan-tests\/duplicate-delivery-[a-z0-9-]+\.test\.ts$/);
   });
 });

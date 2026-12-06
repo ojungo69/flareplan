@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 1,
+  version: 2,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -40,6 +40,28 @@ export const doClassDeclaration: Rule = {
               message: `${b.class_name} is declared in both exports and migrations. The two are mutually exclusive.`,
               evidence: [...evidence, ...factRefs("SF-do-exports-migrations-exclusive")],
               actions: [],
+            }),
+          );
+        } else if (inMigrations && env.unresolved.some((u) => u.key === "*" || u.key === "exports")) {
+          // exports behind a spread or a non-literal part may declare the class too, which the two must not both do.
+          out.push(
+            result(rule, {
+              ...base,
+              status: "unknown",
+              provenance: "inferred",
+              severity: "medium",
+              message: `${b.class_name} is declared in migrations, and exports could not be read literally, so whether it is declared in both is not known.`,
+              evidence,
+              actions: [
+                makeAction(`${rule.id}:${subject}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "do_exports_unresolved",
+                  params: { binding: b.name, env: env.name },
+                  argv: ["check"],
+                  doneWhen: `exports in the config is written literally, so the declarations of ${b.class_name} can be compared`,
+                }),
+              ],
             }),
           );
         } else if (inMigrations) {

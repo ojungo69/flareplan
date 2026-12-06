@@ -28,7 +28,7 @@
       ],
       "per_message_ack": true,
       "dedup_signals": [
-        "message_id_check"
+        "dedup_key_before_effect"
       ],
       "loc": {
         "file": "src/index.ts",

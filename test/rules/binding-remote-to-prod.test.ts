@@ -60,6 +60,33 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     expect(run(model({ settings: partial, config: withEnv("staging", { bindings: [kv("00000000000000000000000000000003", true)] }) }))).toMatchObject([{ status: "fail", severity: "critical" }]);
   });
 
+  // The id is not a literal: the binding may point at production's resource, so it cannot pass.
+  it("is unknown, never pass, for a remote binding whose resource is not written literally", () => {
+    const [r] = run(model({ config: withEnv("staging", { bindings: [{ type: "kv", name: "BOOKINGS", id: null, remote: true }] }) }));
+    expect(r).toMatchObject({ subject: "staging.BOOKINGS", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user" }] });
+  });
+
+  // A pass says no production resource is the same one: that needs every production resource of the kind read.
+  it.each([
+    ["a production environment whose own keys could not all be read", { unresolved: [{ key: "*", reason: "dynamic" }] }],
+    ["a production environment whose KV list could not be read", { unresolved: [{ key: "kv_namespaces", reason: "dynamic" }] }],
+    ["a production KV binding whose id is not a literal", { bindings: [{ type: "kv" as const, name: "BOOKINGS", id: null, remote: false }] }],
+  ])("is unknown, never pass, with %s", (_, patch) => {
+    const prod = withEnv("production", patch);
+    const both = ProjectConfig.parse({ ...prod, environments: prod.environments.map((e) => (e.name === "staging" ? { ...e, bindings: [kv("00000000000000000000000000000002", true)] } : e)) });
+    expect(run(model({ config: both }))).toMatchObject([{ subject: "staging.BOOKINGS", status: "unknown", actions: [{ kind: "ask_user" }] }]);
+  });
+
+  // Only KV, D1 and R2 resources are read and compared: a pass for another kind would claim a comparison nothing made.
+  it("is unknown, never pass, for a remote binding of a kind whose resources are not compared (Vectorize)", () => {
+    const vec = (remote: boolean) => ({ type: "other" as const, name: "VEC", config_key: "vectorize", remote });
+    const prod = withEnv("production", { bindings: [vec(false)] });
+    const both = ProjectConfig.parse({ ...prod, environments: prod.environments.map((e) => (e.name === "staging" ? { ...e, bindings: [vec(true)] } : e)) });
+    const rs = run(model({ config: both }));
+    expect(rs).toMatchObject([{ subject: "staging.VEC", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user", why: { template: "remote_binding_kind_not_compared" } }] }]);
+    expect(rs[0]?.message).not.toContain("no environment marked production uses the same resource");
+  });
+
   it("gives two unnamed bindings of one type different subjects", () => {
     const b = (key: string) => ({ type: "other" as const, name: null, config_key: key, remote: true });
     const subjects = run(model({ config: withEnv("staging", { bindings: [b("a"), b("b")] }) })).map((r) => r.subject);

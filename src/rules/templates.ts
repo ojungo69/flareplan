@@ -12,9 +12,9 @@ export interface TemplateParams {
 
 const SUBJECT_RE = /^[a-z0-9.-]+:[^#\s]+#[A-Za-z0-9_$<>~.-]+$/;
 
-/** Short stable ID of a subject, so two subjects whose slugs collide still get different files and keys. */
+/** Short stable ID of a subject (32 bits), so two subjects whose slugs collide still get different files and keys. */
 function tag(subject: string): string {
-  return sha256Hex(subject).slice(0, 4);
+  return sha256Hex(subject).slice(0, 8);
 }
 
 /** The obligation key the template suggests. An obligation whose ID starts with OBL-<key>- is recognized as this proof. */
