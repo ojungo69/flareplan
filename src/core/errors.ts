@@ -1,3 +1,6 @@
+// Type-only import: schema/actions.ts imports ERROR_CODES from here at runtime, so no runtime cycle.
+import type { ErrorInfo } from "./schema/actions.ts";
+
 export const ERROR_CODES = [
   "E_BAD_ID",
   "E_BAD_KEY",
@@ -20,14 +23,6 @@ export const ERROR_CODES = [
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
-export interface ErrorInfo {
-  code: ErrorCode;
-  path?: string;
-  expected?: string;
-  got?: string;
-  allowed?: string[];
-  did_you_mean?: string[];
-}
 
 export class FlareplanError extends Error {
   readonly code: ErrorCode;
@@ -53,4 +48,27 @@ export function exitCodeFor(code: ErrorCode): number {
   if (code === "E_INTERNAL") return EXIT.internal;
   if (code === "E_REVISION_CONFLICT" || code === "E_LOCKED") return EXIT.conflict;
   return EXIT.usage;
+}
+
+/** Up to `max` candidates within a small edit distance of `got`, closest first. */
+export function didYouMean(got: string, candidates: readonly string[], max = 3): string[] {
+  const limit = Math.max(2, Math.floor(got.length / 3));
+  return candidates
+    .map((c) => [c, editDistance(got.toLowerCase(), c.toLowerCase())] as const)
+    .filter(([, d]) => d <= limit)
+    .sort((a, b) => a[1] - b[1])
+    .slice(0, max)
+    .map(([c]) => c);
+}
+
+function editDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length]!;
 }

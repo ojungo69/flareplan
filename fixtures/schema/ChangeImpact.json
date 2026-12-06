@@ -1,0 +1,24 @@
+{
+  "kind": "ChangeImpact",
+  "schema_version": 1,
+  "id": "IMP-kv-no-atomic-8c3f",
+  "parent_revision": null,
+  "updated_at": "2026-12-06T05:40:00Z",
+  "updated_by": "flareplan",
+  "decision": "DEC-booking-write-path-3f9a",
+  "trigger": {
+    "fact_changed": "SF-kv-no-atomic"
+  },
+  "before": "sha256:0000000000000000000000000000000000000000000000000000000000000061",
+  "after": "sha256:0000000000000000000000000000000000000000000000000000000000000065",
+  "previous_reason": "単一の勝者を保証できない。",
+  "remaining_concerns": [
+    "同じキーへの書き込みは 1 秒に 1 回まで"
+  ],
+  "verify_with": [
+    "flareplan attest OBL-single-winner-5d2e"
+  ],
+  "notify": true,
+  "triage": "open",
+  "revision": "sha256:d84460143279ce641463bbf92fc1d5e8e1d6688e7255b72355b8e033ad98b311"
+}

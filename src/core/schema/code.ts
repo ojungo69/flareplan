@@ -1,0 +1,101 @@
+import * as z from "zod";
+import { CodeKey, Digest, IsoDateTime, Loc, RelPath, Scope, SnapId } from "./common.ts";
+import { ProjectConfig } from "./config.ts";
+
+export const SideEffect = z.enum(["external_fetch", "d1_write", "kv_write", "queue_send", "r2_write", "do_call"]);
+export type SideEffect = z.infer<typeof SideEffect>;
+export const DedupSignal = z.enum(["dedup_key_before_effect", "on_conflict", "idempotency_header", "message_id_check"]);
+export type DedupSignal = z.infer<typeof DedupSignal>;
+export const D1Mitigation = z.enum(["conditional_where", "checks_changes", "returning", "unique_constraint", "on_conflict"]);
+export type D1Mitigation = z.infer<typeof D1Mitigation>;
+
+/** Facts the static scanner extracts. `key` is stable across line moves (spec §6.4). */
+export const CodeFact = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("env.use"), key: CodeKey, binding: z.string(), fn: z.string(), loc: Loc }),
+  z.object({
+    kind: z.literal("kv.op"),
+    key: CodeKey,
+    binding: z.string(),
+    op: z.enum(["get", "put", "delete", "list", "getWithMetadata"]),
+    key_expr: z.string().max(200),
+    fn: z.string(),
+    loc: Loc,
+  }),
+  z.object({
+    kind: z.literal("kv.read-then-write"),
+    key: CodeKey,
+    binding: z.string(),
+    key_expr: z.string(),
+    fn: z.string(),
+    get_loc: Loc,
+    put_loc: Loc,
+  }),
+  z.object({
+    kind: z.literal("kv.flag-read"),
+    key: CodeKey,
+    binding: z.string(),
+    key_expr: z.string(),
+    fn: z.string(),
+    cache_ms_var: z.string().nullable(),
+    loc: Loc,
+  }),
+  z.object({
+    kind: z.literal("queue.consumer"),
+    key: CodeKey,
+    fn: z.string(),
+    side_effects: z.array(SideEffect),
+    per_message_ack: z.boolean(),
+    dedup_signals: z.array(DedupSignal),
+    loc: Loc,
+  }),
+  z.object({ kind: z.literal("queue.produce"), key: CodeKey, binding: z.string(), fn: z.string(), loc: Loc }),
+  z.object({
+    kind: z.literal("d1.statement"),
+    key: CodeKey,
+    binding: z.string(),
+    sql: z.string().max(500),
+    op: z.enum(["select", "insert", "update", "delete", "other"]),
+    table: z.string().nullable(),
+    conditional: z.boolean(),
+    checks_changes: z.boolean(),
+    returning: z.boolean(),
+    in_batch: z.boolean(),
+    fn: z.string(),
+    loc: Loc,
+  }),
+  z.object({
+    kind: z.literal("d1.check-then-act"),
+    key: CodeKey,
+    binding: z.string(),
+    table: z.string(),
+    fn: z.string(),
+    select_loc: Loc,
+    write_loc: Loc,
+    mitigations: z.array(D1Mitigation),
+  }),
+  z.object({ kind: z.literal("do.class"), key: CodeKey, class_name: z.string(), uses_block_concurrency: z.boolean(), loc: Loc }),
+  z.object({
+    kind: z.literal("handler"),
+    key: CodeKey,
+    handler: z.enum(["fetch", "scheduled", "queue", "email", "tail"]),
+    loc: Loc,
+  }),
+  z.object({ kind: z.literal("fetch.external"), key: CodeKey, fn: z.string(), loc: Loc }),
+]);
+export type CodeFact = z.infer<typeof CodeFact>;
+
+export const CodeSnapshot = z.object({
+  kind: z.literal("CodeSnapshot"),
+  id: SnapId,
+  taken_at: IsoDateTime,
+  /** For reference only: results are keyed by file content digests, so uncommitted edits count. */
+  git_head: z.string().nullable(),
+  files: z.array(z.object({ path: RelPath, digest: Digest })),
+  config: ProjectConfig.nullable(),
+  facts: z.array(CodeFact),
+  secret_names: z.array(z.object({ name: z.string(), source: RelPath })),
+  unique_constraints: z.array(z.object({ table: z.string(), columns: z.array(z.string()) })),
+  scope: Scope,
+  digest: Digest,
+});
+export type CodeSnapshot = z.infer<typeof CodeSnapshot>;

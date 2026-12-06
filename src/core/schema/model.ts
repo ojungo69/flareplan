@@ -1,0 +1,68 @@
+import * as z from "zod";
+import type { AccountSnapshot } from "./account.ts";
+import type { CodeSnapshot } from "./code.ts";
+import { Key, SfId } from "./common.ts";
+import type { InheritanceTable, ProjectConfig } from "./config.ts";
+import { CandidateKind, type ProjectSettings } from "./inputs.ts";
+import type { Decision, Requirement, SourceFact } from "./records.ts";
+
+export const DiscoverResult = z.object({
+  capabilities: z.array(z.string()),
+  candidates: z.array(
+    z.object({
+      key: Key,
+      kind: CandidateKind,
+      products: z.array(z.string()),
+      satisfies: z.array(z.string()),
+      missing: z.array(z.string()),
+      unverified: z.array(z.string()),
+      facts: z.array(z.object({ capability: z.string(), fact_ids: z.array(SfId) })),
+    }),
+  ),
+  unclassified_products: z.array(z.object({ slug: z.string(), name: z.string() })),
+});
+export type DiscoverResult = z.infer<typeof DiscoverResult>;
+
+/** Capability claims are conditional and always cite facts (spec §10). */
+export const CapabilityClaim = z.object({
+  product: z.string(),
+  capability: z.string(),
+  condition: z.string().nullable(),
+  fact_ids: z.array(SfId),
+});
+export type CapabilityClaim = z.infer<typeof CapabilityClaim>;
+
+export const Product = z.object({
+  id: z.string(),
+  name: z.string(),
+  docs_url: z.string(),
+  llms_url: z.string().nullable(),
+  rss_url: z.string().nullable(),
+  status: z.object({
+    value: z.enum(["beta", "private-beta", "generally-available", "unknown"]),
+    fact_ids: z.array(SfId),
+  }),
+  capabilities: z.array(CapabilityClaim),
+  checked_at: z.iso.date(),
+});
+export type Product = z.infer<typeof Product>;
+
+export const Catalog = z.object({
+  products: z.array(Product),
+  capabilities: z.array(z.object({ id: z.string(), label_en: z.string(), label_ja: z.string() })),
+});
+export type Catalog = z.infer<typeof Catalog>;
+
+/** Everything a rule may read. Not a zod schema: `facts` is a Map. */
+export interface Model {
+  settings: ProjectSettings;
+  config: ProjectConfig | null;
+  code: CodeSnapshot;
+  account: AccountSnapshot | null;
+  requirements: Requirement[];
+  decisions: Decision[];
+  facts: Map<string, SourceFact>;
+  catalog: Catalog;
+  inheritance: InheritanceTable;
+  now: string;
+}

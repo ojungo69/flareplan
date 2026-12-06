@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "runners": {
+    "vitest": [
+      "pnpm",
+      "exec",
+      "vitest",
+      "run"
+    ],
+    "node-test": [
+      "node",
+      "--test"
+    ]
+  },
+  "trusted": [
+    {
+      "repo": "/home/example/booking-app",
+      "settings_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000091"
+    }
+  ]
+}

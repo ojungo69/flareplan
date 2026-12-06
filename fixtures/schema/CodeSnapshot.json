@@ -1,0 +1,206 @@
+{
+  "kind": "CodeSnapshot",
+  "id": "SNAP-code-3e7c",
+  "taken_at": "2026-12-06T05:40:00Z",
+  "git_head": "0123456789abcdef0123456789abcdef01234567",
+  "files": [
+    {
+      "path": "src/index.ts",
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000021"
+    },
+    {
+      "path": "src/booking.ts",
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000022"
+    },
+    {
+      "path": "wrangler.jsonc",
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000011"
+    }
+  ],
+  "config": null,
+  "facts": [
+    {
+      "kind": "env.use",
+      "key": "env.use:src/index.ts#fetch",
+      "binding": "AUTH_CACHE",
+      "fn": "fetch",
+      "loc": {
+        "file": "src/index.ts",
+        "line": 12,
+        "column": 20
+      }
+    },
+    {
+      "kind": "kv.op",
+      "key": "kv.op:src/booking.ts#claimSlot",
+      "binding": "SLOTS_KV",
+      "op": "get",
+      "key_expr": "`slot:${slotId}`",
+      "fn": "claimSlot",
+      "loc": {
+        "file": "src/booking.ts",
+        "line": 8,
+        "column": 2
+      }
+    },
+    {
+      "kind": "kv.read-then-write",
+      "key": "kv.read-then-write:src/booking.ts#claimSlot",
+      "binding": "SLOTS_KV",
+      "key_expr": "`slot:${slotId}`",
+      "fn": "claimSlot",
+      "get_loc": {
+        "file": "src/booking.ts",
+        "line": 8,
+        "column": 2
+      },
+      "put_loc": {
+        "file": "src/booking.ts",
+        "line": 11,
+        "column": 2
+      }
+    },
+    {
+      "kind": "kv.flag-read",
+      "key": "kv.flag-read:src/flags.ts#isKilled",
+      "binding": "FLAGS",
+      "key_expr": "\"kill-switch\"",
+      "fn": "isKilled",
+      "cache_ms_var": "KILL_SWITCH_CACHE_MS",
+      "loc": {
+        "file": "src/flags.ts",
+        "line": 5,
+        "column": 2
+      }
+    },
+    {
+      "kind": "queue.consumer",
+      "key": "queue.consumer:src/index.ts#queue",
+      "fn": "queue",
+      "side_effects": [
+        "external_fetch",
+        "d1_write"
+      ],
+      "per_message_ack": false,
+      "dedup_signals": [],
+      "loc": {
+        "file": "src/index.ts",
+        "line": 30,
+        "column": 2
+      }
+    },
+    {
+      "kind": "queue.produce",
+      "key": "queue.produce:src/booking.ts#claimSlot",
+      "binding": "NOTIFY",
+      "fn": "claimSlot",
+      "loc": {
+        "file": "src/booking.ts",
+        "line": 14,
+        "column": 2
+      }
+    },
+    {
+      "kind": "d1.statement",
+      "key": "d1.statement:src/booking.ts#reserve",
+      "binding": "DB",
+      "sql": "UPDATE slots SET holder = ? WHERE id = ? AND holder IS NULL",
+      "op": "update",
+      "table": "slots",
+      "conditional": true,
+      "checks_changes": true,
+      "returning": false,
+      "in_batch": false,
+      "fn": "reserve",
+      "loc": {
+        "file": "src/booking.ts",
+        "line": 22,
+        "column": 2
+      }
+    },
+    {
+      "kind": "d1.check-then-act",
+      "key": "d1.check-then-act:src/booking.ts#reserveNaive",
+      "binding": "DB",
+      "table": "slots",
+      "fn": "reserveNaive",
+      "select_loc": {
+        "file": "src/booking.ts",
+        "line": 30,
+        "column": 2
+      },
+      "write_loc": {
+        "file": "src/booking.ts",
+        "line": 33,
+        "column": 2
+      },
+      "mitigations": []
+    },
+    {
+      "kind": "do.class",
+      "key": "do.class:src/coordinator.ts#SlotCoordinator",
+      "class_name": "SlotCoordinator",
+      "uses_block_concurrency": false,
+      "loc": {
+        "file": "src/coordinator.ts",
+        "line": 3,
+        "column": 0
+      }
+    },
+    {
+      "kind": "handler",
+      "key": "handler:src/index.ts#scheduled",
+      "handler": "scheduled",
+      "loc": {
+        "file": "src/index.ts",
+        "line": 40,
+        "column": 2
+      }
+    },
+    {
+      "kind": "fetch.external",
+      "key": "fetch.external:src/notify.ts#sendNotification",
+      "fn": "sendNotification",
+      "loc": {
+        "file": "src/notify.ts",
+        "line": 7,
+        "column": 2
+      }
+    }
+  ],
+  "secret_names": [
+    {
+      "name": "STRIPE_KEY",
+      "source": ".dev.vars.example"
+    }
+  ],
+  "unique_constraints": [
+    {
+      "table": "slots",
+      "columns": [
+        "id"
+      ]
+    }
+  ],
+  "scope": {
+    "examined": [
+      "src/index.ts",
+      "src/booking.ts",
+      "src/flags.ts",
+      "src/coordinator.ts",
+      "src/notify.ts",
+      "wrangler.jsonc"
+    ],
+    "not_examined": [
+      {
+        "item": "src/generated/bundle.js",
+        "reason": "too_large"
+      },
+      {
+        "item": "src/plugins.ts: import(name)",
+        "reason": "dynamic_import"
+      }
+    ]
+  },
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000031"
+}

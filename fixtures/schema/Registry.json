@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "repo": "/home/example/booking-app",
+      "project": "booking-app",
+      "account_label": "main"
+    }
+  ],
+  "accounts": [
+    {
+      "label": "main",
+      "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000012"
+    }
+  ]
+}

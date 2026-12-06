@@ -1,0 +1,42 @@
+{
+  "wrangler_version": "4.171.0",
+  "schema_sha256": "c5124054309c268896e9f008892d4cbbdc18438c617dcd9d82420b924598d976",
+  "keys": {
+    "kv_namespaces": {
+      "status": "not_inherited",
+      "sources": [
+        "config-schema.json#/definitions/RawEnvironment/properties/kv_namespaces",
+        "SF-env-non-inheritable-def"
+      ]
+    },
+    "durable_objects": {
+      "status": "not_inherited",
+      "sources": [
+        "SF-env-non-inheritable-def"
+      ]
+    },
+    "exports": {
+      "status": "inherited",
+      "sources": [
+        "SF-do-exports-env-inherit"
+      ]
+    },
+    "migrations": {
+      "status": "unknown",
+      "sources": []
+    },
+    "compatibility_date": {
+      "status": "inherited",
+      "sources": [
+        "config-schema.json#/definitions/RawEnvironment/properties/compatibility_date"
+      ]
+    },
+    "keep_vars": {
+      "status": "top_level_only",
+      "sources": [
+        "config-schema.json#/definitions/RawConfig/properties/keep_vars",
+        "SF-env-top-level-only"
+      ]
+    }
+  }
+}

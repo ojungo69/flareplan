@@ -1,0 +1,33 @@
+{
+  "id": "ACT-slot-model-3c1e",
+  "kind": "ask_user",
+  "actor": "user",
+  "blocking": [
+    "DEC-booking-write-path-3f9a"
+  ],
+  "why": {
+    "template": "requirement_semantics_missing",
+    "params": {
+      "field": "slot_model",
+      "attempts_left": 3,
+      "blocks_decision": true
+    }
+  },
+  "do": {
+    "argv": [
+      "flareplan",
+      "req",
+      "answer",
+      "REQ-no-double-booking",
+      "Q-slot-model",
+      "--value",
+      "<fixed|arbitrary-overlap>"
+    ]
+  },
+  "options": [
+    "fixed",
+    "arbitrary-overlap"
+  ],
+  "done_when": "requirement REQ-no-double-booking has semantics.slot_model",
+  "attempts": 0
+}

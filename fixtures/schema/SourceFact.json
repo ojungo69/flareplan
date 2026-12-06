@@ -1,0 +1,23 @@
+{
+  "kind": "SourceFact",
+  "schema_version": 1,
+  "id": "SF-kv-no-atomic",
+  "parent_revision": null,
+  "updated_at": "2026-12-06T05:40:00Z",
+  "updated_by": "flareplan",
+  "url": "https://developers.cloudflare.com/kv/concepts/how-kv-works/",
+  "section": "Consistency",
+  "quote": "KV is not ideal for applications where you need support for atomic operations or where values must be read and written in a single transaction.",
+  "context": "KV is not ideal for applications where you need support for atomic operations or where values must be read and written in a single transaction.",
+  "claim": "KV is not suited to atomic operations or single-transaction read-modify-write; Durable Objects are recommended for stronger consistency.",
+  "applies_to": "all plans",
+  "fetched_at": "2026-12-06T05:33:56Z",
+  "context_digest": "sha256:62a227fb641931781c0d8e15a624c65b4c69f9bb4208f197b6eef43fe51c3ba8",
+  "quote_digest": "sha256:62a227fb641931781c0d8e15a624c65b4c69f9bb4208f197b6eef43fe51c3ba8",
+  "freshness": "current",
+  "needs_review": false,
+  "suspicious_content": false,
+  "review": "reviewed",
+  "origin": "seed",
+  "revision": "sha256:5060101ad61fde7ecb1801d23df73c0a15e928f0aac4cd0e59f63824e580a3b9"
+}

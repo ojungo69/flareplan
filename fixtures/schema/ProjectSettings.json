@@ -1,0 +1,35 @@
+{
+  "project": "booking-app",
+  "config": "wrangler.jsonc",
+  "environments": {
+    "default": {
+      "account": "main",
+      "deployed": true
+    },
+    "staging": {
+      "account": "main",
+      "deployed": true
+    },
+    "production": {
+      "account": "main",
+      "deployed": true,
+      "production": true,
+      "worker": "booking-app-production"
+    }
+  },
+  "accounts": {
+    "main": {
+      "cf_profile": "default"
+    }
+  },
+  "shared_resources": [
+    {
+      "binding": "AUTH_CACHE",
+      "envs": [
+        "staging",
+        "production"
+      ],
+      "reason": "認証キャッシュは環境の間で共有してよい"
+    }
+  ]
+}
