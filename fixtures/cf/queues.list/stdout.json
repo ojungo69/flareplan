@@ -1,0 +1,378 @@
+[
+ {
+  "queue_id": "0000000000000000000000000000002c",
+  "queue_name": "example-queue-name-10",
+  "settings": {
+   "delivery_delay": 0,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 1,
+  "producers": [
+   {
+    "script": "example-script-1",
+    "type": "worker"
+   }
+  ],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-1",
+    "dead_letter_queue": "example-dead-letter-queue-1",
+    "settings": {
+     "batch_size": 5,
+     "max_retries": 5,
+     "max_wait_time_ms": 30000,
+     "retry_delay": 300
+    },
+    "consumer_id": "0000000000000000000000000000002d",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "0000000000000000000000000000004b",
+  "queue_name": "example-queue-name-12",
+  "settings": {
+   "delivery_delay": 0,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 0,
+  "producers": [],
+  "consumers_total_count": 0,
+  "consumers": []
+ },
+ {
+  "queue_id": "0000000000000000000000000000001b",
+  "queue_name": "example-queue-name-9",
+  "settings": {
+   "delivery_delay": 0,
+   "delivery_paused": false,
+   "message_retention_period": 86400
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 2,
+  "producers": [
+   {
+    "script": "example-script-2",
+    "type": "worker"
+   },
+   {
+    "script": "example-script-3",
+    "type": "worker"
+   }
+  ],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-3",
+    "settings": {
+     "batch_size": 1,
+     "max_retries": 3,
+     "max_wait_time_ms": 30000,
+     "max_concurrency": 1,
+     "retry_delay": 0
+    },
+    "consumer_id": "0000000000000000000000000000001c",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "00000000000000000000000000000032",
+  "queue_name": "example-queue-name-11",
+  "settings": {
+   "delivery_delay": 0,
+   "message_retention_period": 86400
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 2,
+  "producers": [
+   {
+    "script": "example-script-4",
+    "type": "worker"
+   },
+   {
+    "script": "example-script-5",
+    "type": "worker"
+   }
+  ],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-4",
+    "dead_letter_queue": "example-dead-letter-queue-2",
+    "settings": {
+     "batch_size": 1,
+     "max_retries": 3,
+     "max_wait_time_ms": 30000,
+     "max_concurrency": 1,
+     "retry_delay": 0
+    },
+    "consumer_id": "00000000000000000000000000000033",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "0000000000000000000000000000004c",
+  "queue_name": "example-queue-name-13",
+  "settings": {
+   "delivery_delay": 0,
+   "message_retention_period": 86400
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 0,
+  "producers": [],
+  "consumers_total_count": 0,
+  "consumers": []
+ },
+ {
+  "queue_id": "00000000000000000000000000000006",
+  "queue_name": "example-queue-name-1",
+  "settings": {
+   "delivery_delay": 0,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 1,
+  "producers": [
+   {
+    "script": "example-script-6",
+    "type": "worker"
+   }
+  ],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-6",
+    "dead_letter_queue": "example-dead-letter-queue-3",
+    "settings": {
+     "batch_size": 10,
+     "max_retries": 5,
+     "max_wait_time_ms": 5000,
+     "retry_delay": 0
+    },
+    "consumer_id": "00000000000000000000000000000007",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "00000000000000000000000000000008",
+  "queue_name": "example-queue-name-2",
+  "settings": {
+   "delivery_delay": 0,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 0,
+  "producers": [],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-6",
+    "settings": {
+     "batch_size": 100,
+     "max_retries": 3,
+     "max_wait_time_ms": 60000,
+     "max_concurrency": 1,
+     "retry_delay": 0
+    },
+    "consumer_id": "00000000000000000000000000000009",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "0000000000000000000000000000000a",
+  "queue_name": "example-queue-name-3",
+  "settings": {
+   "delivery_delay": 0,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 1,
+  "producers": [
+   {
+    "script": "example-script-6",
+    "type": "worker"
+   }
+  ],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-6",
+    "dead_letter_queue": "example-dead-letter-queue-4",
+    "settings": {
+     "batch_size": 10,
+     "max_retries": 5,
+     "max_wait_time_ms": 5000,
+     "max_concurrency": 1,
+     "retry_delay": 0
+    },
+    "consumer_id": "0000000000000000000000000000000b",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "0000000000000000000000000000000c",
+  "queue_name": "example-queue-name-4",
+  "settings": {
+   "delivery_delay": 0,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 0,
+  "producers": [],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-6",
+    "settings": {
+     "batch_size": 100,
+     "max_retries": 3,
+     "max_wait_time_ms": 60000,
+     "max_concurrency": 1,
+     "retry_delay": 0
+    },
+    "consumer_id": "0000000000000000000000000000000d",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "00000000000000000000000000000010",
+  "queue_name": "example-queue-name-5",
+  "settings": {
+   "delivery_delay": 0,
+   "delivery_paused": false,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 1,
+  "producers": [
+   {
+    "script": "example-script-7",
+    "type": "worker"
+   }
+  ],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-7",
+    "dead_letter_queue": "example-dead-letter-queue-5",
+    "settings": {
+     "batch_size": 10,
+     "max_retries": 5,
+     "max_wait_time_ms": 5000,
+     "retry_delay": 0
+    },
+    "consumer_id": "00000000000000000000000000000011",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "00000000000000000000000000000012",
+  "queue_name": "example-queue-name-6",
+  "settings": {
+   "delivery_delay": 0,
+   "delivery_paused": false,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 0,
+  "producers": [],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-7",
+    "settings": {
+     "batch_size": 100,
+     "max_retries": 3,
+     "max_wait_time_ms": 60000,
+     "max_concurrency": 1,
+     "retry_delay": 0
+    },
+    "consumer_id": "00000000000000000000000000000013",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "00000000000000000000000000000014",
+  "queue_name": "example-queue-name-7",
+  "settings": {
+   "delivery_delay": 0,
+   "delivery_paused": false,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 1,
+  "producers": [
+   {
+    "script": "example-script-7",
+    "type": "worker"
+   }
+  ],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-7",
+    "dead_letter_queue": "example-dead-letter-queue-6",
+    "settings": {
+     "batch_size": 10,
+     "max_retries": 5,
+     "max_wait_time_ms": 5000,
+     "max_concurrency": 1,
+     "retry_delay": 0
+    },
+    "consumer_id": "00000000000000000000000000000015",
+    "type": "worker"
+   }
+  ]
+ },
+ {
+  "queue_id": "00000000000000000000000000000016",
+  "queue_name": "example-queue-name-8",
+  "settings": {
+   "delivery_delay": 0,
+   "delivery_paused": false,
+   "message_retention_period": 345600
+  },
+  "created_on": "2026-01-01T00:00:00Z",
+  "modified_on": "2026-01-01T00:00:00Z",
+  "producers_total_count": 0,
+  "producers": [],
+  "consumers_total_count": 1,
+  "consumers": [
+   {
+    "script": "example-script-7",
+    "settings": {
+     "batch_size": 100,
+     "max_retries": 3,
+     "max_wait_time_ms": 60000,
+     "max_concurrency": 1,
+     "retry_delay": 0
+    },
+    "consumer_id": "00000000000000000000000000000017",
+    "type": "worker"
+   }
+  ]
+ }
+]
