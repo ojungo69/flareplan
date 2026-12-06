@@ -1,5 +1,5 @@
 import * as z from "zod";
-import { CodeKey, Digest, IsoDateTime, Loc, RelPath, Scope, SnapId } from "./common.ts";
+import { ScannedCodeKey, Digest, IsoDateTime, Loc, RelPath, Scope, SnapId } from "./common.ts";
 import { ProjectConfig } from "./config.ts";
 
 export const SideEffect = z.enum(["external_fetch", "d1_write", "kv_write", "queue_send", "r2_write", "do_call"]);
@@ -11,10 +11,10 @@ export type D1Mitigation = z.infer<typeof D1Mitigation>;
 
 /** Facts the static scanner extracts. `key` is stable across line moves (spec §6.4). */
 export const CodeFact = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("env.use"), key: CodeKey, binding: z.string(), fn: z.string(), loc: Loc }),
+  z.object({ kind: z.literal("env.use"), key: ScannedCodeKey, binding: z.string(), fn: z.string(), loc: Loc }),
   z.object({
     kind: z.literal("kv.op"),
-    key: CodeKey,
+    key: ScannedCodeKey,
     binding: z.string(),
     op: z.enum(["get", "put", "delete", "list", "getWithMetadata"]),
     key_expr: z.string().max(200),
@@ -23,7 +23,7 @@ export const CodeFact = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("kv.read-then-write"),
-    key: CodeKey,
+    key: ScannedCodeKey,
     binding: z.string(),
     key_expr: z.string(),
     fn: z.string(),
@@ -32,7 +32,7 @@ export const CodeFact = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("kv.flag-read"),
-    key: CodeKey,
+    key: ScannedCodeKey,
     binding: z.string(),
     key_expr: z.string(),
     fn: z.string(),
@@ -42,7 +42,7 @@ export const CodeFact = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("queue.consumer"),
-    key: CodeKey,
+    key: ScannedCodeKey,
     fn: z.string(),
     side_effects: z.array(SideEffect),
     per_message_ack: z.boolean(),
@@ -55,10 +55,10 @@ export const CodeFact = z.discriminatedUnion("kind", [
     complete: z.boolean().optional(),
     loc: Loc,
   }),
-  z.object({ kind: z.literal("queue.produce"), key: CodeKey, binding: z.string(), fn: z.string(), loc: Loc }),
+  z.object({ kind: z.literal("queue.produce"), key: ScannedCodeKey, binding: z.string(), fn: z.string(), loc: Loc }),
   z.object({
     kind: z.literal("d1.statement"),
-    key: CodeKey,
+    key: ScannedCodeKey,
     binding: z.string(),
     sql: z.string().max(500),
     op: z.enum(["select", "insert", "update", "delete", "other"]),
@@ -72,7 +72,7 @@ export const CodeFact = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("d1.check-then-act"),
-    key: CodeKey,
+    key: ScannedCodeKey,
     binding: z.string(),
     table: z.string(),
     fn: z.string(),
@@ -86,14 +86,14 @@ export const CodeFact = z.discriminatedUnion("kind", [
      */
     same_value_columns: z.array(z.string()).optional(),
   }),
-  z.object({ kind: z.literal("do.class"), key: CodeKey, class_name: z.string(), uses_block_concurrency: z.boolean(), loc: Loc }),
+  z.object({ kind: z.literal("do.class"), key: ScannedCodeKey, class_name: z.string(), uses_block_concurrency: z.boolean(), loc: Loc }),
   z.object({
     kind: z.literal("handler"),
-    key: CodeKey,
+    key: ScannedCodeKey,
     handler: z.enum(["fetch", "scheduled", "queue", "email", "tail"]),
     loc: Loc,
   }),
-  z.object({ kind: z.literal("fetch.external"), key: CodeKey, fn: z.string(), loc: Loc }),
+  z.object({ kind: z.literal("fetch.external"), key: ScannedCodeKey, fn: z.string(), loc: Loc }),
 ]);
 export type CodeFact = z.infer<typeof CodeFact>;
 

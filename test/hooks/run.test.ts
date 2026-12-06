@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
@@ -13,6 +14,13 @@ import { briefCli, CANARY, FIXTURE_SECRETS, plantCanaries } from "./helpers.ts";
 
 // The SessionStart hook loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
+
+it("can import the hook when argv[1] does not exist", () => {
+  const url = new URL("../../src/hooks/run.ts", import.meta.url);
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `const { hook } = await import(${JSON.stringify(url.href)}); console.log(typeof hook);`, "not-an-entry-point"], { encoding: "utf8" });
+  expect(child.status).toBe(0);
+  expect(child.stdout.trim()).toBe("function");
+});
 
 const LAUNCHER = fileURLToPath(new URL("../../plugin/scripts/flareplan-hook", import.meta.url));
 const HOOKS_JSON = fileURLToPath(new URL("../../plugin/hooks/hooks.json", import.meta.url));

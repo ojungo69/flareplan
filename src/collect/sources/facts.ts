@@ -3,7 +3,7 @@ import * as z from "zod";
 import { makeAction } from "../../core/actions.ts";
 import { canonicalize, type Digest, digestText } from "../../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../../core/errors.ts";
-import { ID_SUFFIX_LEN, makeId } from "../../core/ids.ts";
+import { ID_SUFFIX_LEN, LEGACY_ID_SUFFIX_LEN, legacyId, makeId } from "../../core/ids.ts";
 import type { Fetcher } from "../../core/io.ts";
 import type { Ledger, RecordContent } from "../../core/ledger.ts";
 import { type Freshness, Key } from "../../core/schema/common.ts";
@@ -57,7 +57,7 @@ function freshnessEpisode(before: SourceFact | undefined, freshness: Freshness):
   return recoveries > 0 || (freshness === "unavailable" && regressed) ? { regressed, recoveries } : undefined;
 }
 
-const ADDED_SUFFIX = new RegExp(`-(?:[0-9a-f]{4}|[0-9a-f]{${ID_SUFFIX_LEN}})$`);
+const ADDED_SUFFIX = new RegExp(`-(?:[0-9a-f]{${ID_SUFFIX_LEN}}|[0-9a-f]{${LEGACY_ID_SUFFIX_LEN}})$`);
 
 /** The matter a fact is about: an added fact's key (minus its legacy or current suffix), or a seed fact's ID minus "SF-". */
 export function topicOf(f: Pick<SourceFact, "id" | "origin">): string {
@@ -210,10 +210,14 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
   const hit = matchQuote(pageUnits(body), quote, true);
   if (!hit.found) throw new QuoteNotFoundError(url.href, p.key, hit.nearest);
   const { facts, rev } = await factState(ledger);
-  const id = makeId("SF", p.key, `${url.href}\0${quote}`);
-  const taken = facts.find((x) => x.id === id);
-  // A 4-hex suffix can collide: never write over another verified fact, a seed without a ledger copy included.
-  if (taken && (taken.url !== url.href || taken.quote !== quote)) {
+  const freshId = makeId("SF", p.key, `${url.href}\0${quote}`);
+  const sameFact = (x: SourceFact) => x.url === url.href && x.quote === quote;
+  const oldId = legacyId(freshId);
+  const legacy = facts.find((x) => x.id === oldId && sameFact(x));
+  const taken = legacy ?? facts.find((x) => x.id === freshId);
+  const id = taken?.id ?? freshId;
+  // A suffix can collide: never write over another verified fact, a seed without a ledger copy included.
+  if (taken && !sameFact(taken)) {
     throw new FlareplanError("E_VALIDATION", {
       path: "/key",
       expected: `a key whose fact ID is free (${id} holds another URL or quote)`,

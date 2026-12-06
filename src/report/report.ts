@@ -1,7 +1,7 @@
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
-import { testLabel } from "../protocol/attest.ts";
+import { runLocation, testLabel } from "../protocol/attest.ts";
 import { citedRefs, code, decisionSubjects, md } from "./madr.ts";
 
 export type ReportLang = "en" | "ja";
@@ -97,9 +97,9 @@ export function buildReport(
         d.id,
         {
           facts: factsOf(d),
-          code: Object.keys(d.deps.code),
+          code: [...new Set([...Object.keys(d.deps.code), ...citedRefs(d).code])],
           subjects: [...decisionSubjects(d, model.requirements ?? [])],
-          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, label: testLabel(o), candidate: o.candidate, last_run: o.last_run ? { at: o.last_run.at, where: localRuns === undefined ? "unknown" : localRuns.has(o.last_run.run) ? "here" : "elsewhere, not run here" } : null, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
+          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, label: testLabel(o), candidate: o.candidate, last_run: o.last_run ? { at: o.last_run.at, where: runLocation(localRuns, o.last_run.run) } : null, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
         },
       ]),
     ),

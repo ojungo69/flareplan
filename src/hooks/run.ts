@@ -58,10 +58,12 @@ async function findRepo(cwd: string): Promise<string | null> {
 }
 
 /** SessionStart: next's brief form. The hook never counts attempts (only `next` does), so it names none as stuck. */
-async function sessionBrief(root: StateRoot, now: string, repoArg: string): Promise<string | null> {
+async function sessionBrief(root: StateRoot, now: string, repoArg: string, signal: AbortSignal): Promise<string | null> {
   const { briefText, countsOf, planNext } = await import("../commands/next.ts");
   const { templatesFor } = await import("../protocol/next.ts");
-  const { m, results, plan, waived } = await planNext(root, now);
+  const { parserCancellation } = await import("../collect/code/scan.ts");
+  signal.throwIfAborted();
+  const { m, results, plan, waived } = await parserCancellation.run(signal, () => planNext(root, now));
   const agent = plan.agent;
   const user = plan.waiting_on_user;
   if (agent.length + user.length === 0) return null;
@@ -91,7 +93,7 @@ async function editNotice(root: StateRoot, toolInput: unknown, cwd: string, repo
   return `FlarePlan: the file just edited is a recorded input of ${named}. flareplan check --json${repoArg} re-checks the decisions whose inputs changed; run it before finishing.`;
 }
 
-async function respond(stdin: Readable, now: string): Promise<string> {
+async function respond(stdin: Readable, now: string, signal: AbortSignal): Promise<string> {
   const raw = await readCapped(stdin, MAX_STDIN_BYTES);
   if (raw === null) return "";
   const input: unknown = JSON.parse(raw);
@@ -110,7 +112,7 @@ async function respond(stdin: Readable, now: string): Promise<string> {
   // value is only ".." segments (repo is an ancestor of the real cwd): fixed words, never text from the repository.
   const up = relative(await realpath(cwd), repo);
   const repoArg = up === "" ? "" : ` --repo ${up.split(sep).join("/")}`;
-  const text = event === "SessionStart" ? await sessionBrief(root, now, repoArg) : await editNotice(root, input.tool_input, cwd, repoArg);
+  const text = event === "SessionStart" ? await sessionBrief(root, now, repoArg, signal) : await editNotice(root, input.tool_input, cwd, repoArg);
   if (text === null) return "";
   const { redactOutput } = await import("../core/redact.ts");
   return `${JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: redactOutput(text, { accountIds: [] }) } })}\n`;
@@ -119,22 +121,32 @@ async function respond(stdin: Readable, now: string): Promise<string> {
 /** What to print: "" or one JSON object. Never throws, and settles within `deadlineMs`, stdin that never closes included. */
 export async function hook(stdin: Readable, opts: { now: string; deadlineMs: number }): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
   const deadline = new Promise<string>((done) => {
-    timer = setTimeout(() => done(""), Math.max(0, opts.deadlineMs));
+    timer = setTimeout(() => {
+      controller.abort();
+      stdin.destroy();
+      done("");
+    }, Math.max(0, opts.deadlineMs));
   });
   try {
-    return await Promise.race([respond(stdin, opts.now).catch(() => ""), deadline]);
+    return await Promise.race([respond(stdin, opts.now, controller.signal).catch(() => ""), deadline]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-// Runs only as the entry point, so tests can import hook().
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isEntryPoint(): boolean {
+  try {
+    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) {
   const out = await hook(process.stdin, { now: new Date().toISOString(), deadlineMs: DEADLINE_MS - performance.now() });
-  // Exit at once: a scanner child still running past the deadline, or stdin left open, must not hold the hook.
-  // shortcut: that child is not killed (scan.ts owns it; it holds none of the hook's stdio) and runs until its parse
-  // ends; kill it here if orphaned parsers ever pile up.
+  // The deadline has already signaled any active parser before this process exits.
   if (out === "") process.exit(0);
   else process.stdout.write(out, () => process.exit(0));
 }

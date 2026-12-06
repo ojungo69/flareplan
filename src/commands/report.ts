@@ -28,7 +28,7 @@ export const report: Command = (argv, ctx) =>
     // Same order as check: a hand-edited or unreadable ledger is listed, and a broken one stops the model load.
     const problems = await ledgerProblems(root);
     const found = problems.map((p) => problemResult(p.problem, p.path));
-    const broken = problems.some((p) => p.problem === "bad_schema" || p.problem === "unreadable");
+    const broken = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable");
     const model = broken ? null : await loadModel(root, { now: ctx.now });
     // The settings file is separate from the ledger and usually still readable; if not, the name stays unknown.
     const settings = model?.settings ?? (await loadSettings(root).catch(() => null));

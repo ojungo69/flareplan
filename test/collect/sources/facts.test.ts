@@ -213,6 +213,18 @@ describe("addFact", () => {
     expect(second).toMatchObject({ parent_revision: first.revision, fetched_at: T1 });
   });
 
+  it("reverifies a matching four-character fact ID in place", async () => {
+    const first = await add();
+    const { kind: _k, schema_version: _s, revision: _r, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = first;
+    // Use a second key so the new-format record cannot mask the legacy lookup.
+    const key = "legacy-kv";
+    const legacyId = makeId("SF", key, `${first.url}\0${first.quote}`).slice(0, -4);
+    const old = await ledger.write("SourceFact", { ...content, id: legacyId }, { expectRevision: null, actor: "agent", now: T0 });
+    const next = await add({ key }, undefined, T1);
+    expect(next).toMatchObject({ id: old.id, parent_revision: old.revision, fetched_at: T1 });
+    expect(await ledger.read("SourceFact", makeId("SF", key, `${first.url}\0${first.quote}`))).toBeNull();
+  });
+
   it("a re-add keeps the review marks: a needs_review stays set, and a changed sentence sets it", async () => {
     const CHANGED = fixtureFetcher({ [KV_URL]: doc("kv-how.changed.md") });
     // The sentence around the quote changed since the add: a re-add records the new one and marks it.

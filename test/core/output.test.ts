@@ -105,6 +105,17 @@ describe("printEnvelope", () => {
     expect(JSON.parse(out).summary).toBe("account <account>: Bearer <redacted>");
   });
 
+  it("redacts escaped separators in keys and preserves entries whose redacted keys collide", () => {
+    const first = "abc.def.ghi";
+    const second = "jkl.mno.pqr";
+    const { envelope } = buildEnvelope("check", parts({ results: [{
+      nested: { [`Bearer\n${first}`]: 1, [`Bearer\t${second}`]: 2, "Bearer <redacted> [2]": 3 },
+    }] }));
+    const out = printEnvelope(envelope, "json");
+    expect(out.includes(first) || out.includes(second)).toBe(false);
+    expect(Object.values(JSON.parse(out).results[0].nested).sort()).toEqual([1, 2, 3]);
+  });
+
   it("prints text with the state, the actions and the errors", () => {
     const { envelope } = buildEnvelope("check", parts({ actions: [action("agent")], errors: [{ code: "E_VALIDATION", path: "/title", got: "missing" }] }));
     const out = printEnvelope(envelope, "text");

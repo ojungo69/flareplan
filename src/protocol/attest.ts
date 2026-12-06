@@ -15,7 +15,7 @@ import { loadUserConfig } from "../core/registry.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import type { Binding } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
-import type { Decision, Obligation, ObligationRun } from "../core/schema/records.ts";
+import { type Decision, type Obligation, ObligationRun } from "../core/schema/records.ts";
 import { configKeyOf, configUnreadableAction } from "../rules/binding-declared-vs-used.ts";
 import { depsDigest } from "../rules/heuristic-support.ts";
 
@@ -476,18 +476,29 @@ export async function localRuns(root: StateRoot, runs: readonly Digest[]): Promi
     try {
       text = await readFileCapped(await safePath(root.privateDir, runRel(run)), 64 * 1024);
     } catch (e) {
-      if (!(e instanceof FlareplanError)) throw e;
+      if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") continue;
+      out.set(run, "not recorded here");
       continue;
     }
     let reason: unknown;
     try {
-      reason = (JSON.parse(text) as { reason?: unknown }).reason;
+      const record = JSON.parse(text) as { run?: unknown; reason?: unknown } | null;
+      const parsed = ObligationRun.safeParse(record?.run);
+      reason = parsed.success && parsed.data.run === run && parsed.data.local ? record?.reason : undefined;
     } catch {
       reason = undefined;
     }
     out.set(run, reason === null || RUN_REASONS.includes(reason as RunReason) ? (reason as RunReason | null) : "not recorded here");
   }
   return out;
+}
+
+/** Only a recognized private record establishes that a run happened here. */
+export function runLocation(runs: ReadonlyMap<string, unknown> | undefined, run: string): "here" | "elsewhere, not run here" | "unknown" {
+  if (runs === undefined) return "unknown";
+  if (!runs.has(run)) return "elsewhere, not run here";
+  const reason = runs.get(run);
+  return reason === null || RUN_REASONS.includes(reason as RunReason) ? "here" : "unknown";
 }
 
 const runnerParam = (runner: string) => (/^[A-Za-z0-9_.-]{1,60}$/.test(runner) ? runner : "<runner>");

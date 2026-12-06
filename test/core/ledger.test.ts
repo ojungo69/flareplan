@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -106,7 +106,7 @@ describe("ledger write and read", () => {
     const written = await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
     const file = join(root.ledger, "facts", `${written.id}.json`);
     await writeFile(file, JSON.stringify({ ...written, id: "SF-edited-id" }));
-    expect(await ledger.list("SourceFact")).toEqual([]);
+    await expect(ledger.list("SourceFact")).rejects.toMatchObject({ info: { got: "bad_id" } });
     await expect(ledger.read("SourceFact", written.id)).rejects.toMatchObject({ info: { got: "bad_id" } });
     await expect(ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW })).rejects.toMatchObject({ info: { got: "bad_id" } });
     expect(JSON.parse(await readFile(file, "utf8")).id).toBe("SF-edited-id");
@@ -241,6 +241,39 @@ describe("events", () => {
 });
 
 describe("verify", () => {
+  it("waits for the writer between publishing a record and appending its event", async () => {
+    const ledger = await openLedger(root);
+    const written = await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    const log = join(root.ledger, "events.jsonl");
+    const events = await readFile(log, "utf8");
+    const release = await acquireLock(join(root.ledger, ".lock"), 100, "ledger/.lock");
+    await writeFile(log, "");
+    try {
+      const verifying = ledger.verify();
+      const early = await Promise.race([verifying, new Promise((done) => setTimeout(() => done("waiting"), 100))]);
+      expect(early).toBe("waiting");
+      await writeFile(log, events);
+      await release();
+      expect(await verifying).toEqual([]);
+    } finally {
+      await release();
+    }
+    expect(await ledger.read("SourceFact", written.id)).toEqual(written);
+  });
+
+  it("verifies a matching event beyond 64 MiB of JSONL", async () => {
+    const ledger = await openLedger(root);
+    await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    const path = join(root.ledger, "events.jsonl");
+    const event = await readFile(path, "utf8");
+    const old = JSON.stringify({ ...JSON.parse(event), id: "SF-older", to: digest("old revision") }) + "\n";
+    const batch = old.repeat(Math.ceil((1024 * 1024) / Buffer.byteLength(old)));
+    await writeFile(path, "");
+    for (let i = 0; i < 64; i++) await appendFile(path, batch);
+    await appendFile(path, event);
+    expect(await ledger.verify()).toEqual([]);
+  });
+
   it("reports a record whose event was never appended as missing_event", async () => {
     const ledger = await openLedger(root);
     await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });

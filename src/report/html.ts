@@ -26,10 +26,10 @@ type Esc = (s: string) => string;
 type Label = (s: string, n?: number) => string;
 
 /** A link only when the URL passes the docs fetcher's gates (https, allowed host, default port, no userinfo) and has no query; else text. */
-function link(raw: string, esc: Esc): string {
+function link(raw: string, esc: Esc, clean: Esc): string {
   try {
     const u = checkUrl(raw);
-    if (u.search !== "") return esc(raw);
+    if (u.search !== "" || clean(u.href) !== u.href || clean(raw) !== raw) return esc(raw);
     return `<a href="${esc(u.href)}" rel="noopener noreferrer">${esc(raw)}</a>`;
   } catch {
     return esc(raw);
@@ -63,7 +63,7 @@ function graph(title: string, cols: { label: string; items: string[] }[], esc: E
 
 /** `redact` is the output redaction of the command (account IDs, tokens); it runs inside esc(), before escaping. */
 export function renderReportHtml(doc: ReportDocument, redact: (s: string) => string = (s) => s): string {
-  const { esc, label } = makeEsc(redact);
+  const { esc, label, clean } = makeEsc(redact);
   const t = LABELS[doc.lang];
   const x = EXTRA[doc.lang];
   const resultsTable = (rs: readonly CheckResult[]) =>
@@ -102,7 +102,7 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
       parts.push(`<h4>${esc(x.facts)}</h4><ul>${dd.facts.map((id) => {
         const f = factById.get(id);
         const marks = f ? [f.needs_review ? x.needsReview : "", f.suspicious_content ? x.suspicious : "", edited(`ledger/facts/${id}.json`) ? x.edited : ""].filter((m) => m !== "").map((m) => ` <strong>[${esc(m)}]</strong>`).join("") : "";
-        return f ? `<li>${esc(id)} (${esc(f.freshness)})${marks} ${esc(x.source)}: ${link(f.url, esc)}, ${esc(f.section)}<blockquote>${esc(f.quote)}</blockquote></li>` : `<li>${esc(id)}: ${esc(x.missing)}</li>`;
+        return f ? `<li>${esc(id)} (${esc(f.freshness)})${marks} ${esc(x.source)}: ${link(f.url, esc, clean)}, ${esc(f.section)}<blockquote>${esc(f.quote)}</blockquote></li>` : `<li>${esc(id)}: ${esc(x.missing)}</li>`;
       }).join("")}</ul>`);
     }
     if (dd && dd.code.length > 0) parts.push(`<h4>${esc(x.code)}</h4><ul>${dd.code.map((k) => `<li>${esc(k)}</li>`).join("")}</ul>`);

@@ -101,9 +101,29 @@ function textLines(env: Envelope, redact: Redact): string[] {
   ];
 }
 
-/** Redact string values before JSON escapes characters that can be part of a secret or its separator. */
+/** Redact keys and values before JSON escapes characters that can be part of a secret or its separator. */
 export function stringifyRedactedJson(value: object, redact: Redact): string {
-  return JSON.stringify(value, (_, field: unknown) => typeof field === "string" ? redact(field) : field, 2);
+  return JSON.stringify(value, (_, field: unknown) => {
+    if (typeof field === "string") return redact(field);
+    if (field === null || typeof field !== "object" || Array.isArray(field)) return field;
+
+    const entries = Object.entries(field).map(([key, v]) => ({ key, clean: redact(key), v }));
+    if (entries.every(({ key, clean }) => key === clean)) return field;
+    const reserved = new Set(entries.map(({ clean }) => clean));
+    const out: Record<string, unknown> = Object.create(null);
+    const nextSuffix = new Map<string, number>();
+    for (const { clean, v } of entries) {
+      let name = clean;
+      if (Object.hasOwn(out, name)) {
+        let n = nextSuffix.get(clean) ?? 2;
+        do name = `${clean} [${n++}]`;
+        while (reserved.has(name) || Object.hasOwn(out, name));
+        nextSuffix.set(clean, n);
+      }
+      out[name] = v;
+    }
+    return out;
+  }, 2);
 }
 
 /** Renders for stdout; everything passes through redactOutput. */

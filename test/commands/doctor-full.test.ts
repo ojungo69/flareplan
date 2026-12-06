@@ -1,7 +1,7 @@
 import { chmod, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { problemResult, walk, type Walk } from "../../src/commands/doctor.ts";
+import { problemResult, walk, walkHome, type Walk } from "../../src/commands/doctor.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot } from "../../src/core/paths.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
@@ -149,6 +149,20 @@ describe("doctor", { timeout: 30_000 }, () => {
     await writeFile(join(root.privateDir, "checks/some.rule/aa.json"), "[]", { mode: 0o644 });
     const r = await sb.run(["doctor", "--json"]);
     expect(checks(r.env?.results).map((c) => c.subject)).toContain(`<home>/${root.privateDir.slice(join(sb.base, "home").length + 1)}/checks/some.rule/aa.json`);
+  });
+
+  it("checks snapshots after another project's bulk cache exceeds its walk budget", async () => {
+    const other = join(sb.base, "home/state/0000000000000000");
+    const cache = join(other, "checks");
+    const snapshot = join(other, "snapshots/legacy.json");
+    await mkdir(cache, { recursive: true, mode: 0o700 });
+    await mkdir(join(other, "snapshots"), { mode: 0o700 });
+    await writeFile(snapshot, "{}", { mode: 0o644 });
+    for (let i = 0; i < 13; i++) await writeFile(join(cache, `${i}.json`), "", { mode: 0o600 });
+    const root = await resolveStateRoot({ repo: sb.repo });
+    const found = await walkHome(root, { entries: 12, depth: 8 });
+    expect(found.problems).toContainEqual({ path: "state/0000000000000000/checks", problem: "too_many_entries" });
+    expect(found.problems).toContainEqual({ path: "state/0000000000000000/snapshots/legacy.json", problem: "permissions" });
   });
 
   it("flags an in-repo state root that is a link into the private home", async () => {

@@ -167,6 +167,31 @@ describe("review of a scaffolded proposal", () => {
     expect(again.env.results[0]).toEqual(rebased.env.results[0]);
   });
 
+  it("reuses a four-character decision ID on review and keeps its obligation ID on rebase", async () => {
+    await mkdir(join(t.repo, "test"), { recursive: true });
+    await writeFile(join(t.repo, "test/legacy.test.mjs"), "export {};\n");
+    await withObligation("test/legacy.test.mjs");
+    const proposal = ProposalInput.parse(JSON.parse(await readFile(join(t.repo, FILE), "utf8")));
+    const modern = (await t.run(["review", FILE])).env;
+    const current = decisionOf(modern);
+    const ledger = await openLedger(t.root);
+    const d = (await ledger.read("Decision", current.id))!;
+    const { kind: _k, schema_version: _s, revision: _r, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
+    const id = d.id.slice(0, -4);
+    const c = proposal.candidates.find((x) => x.obligations?.length)!;
+    const obligation = makeId("OBL", c.obligations![0]!.key, `${id}\0${c.key}`).slice(0, -4);
+    await rm(join(t.root.ledger, "decisions", `${d.id}.json`));
+    const old = await ledger.write("Decision", { ...content, id, obligations: d.obligations.map((o) => ({ ...o, id: obligation })) }, { expectRevision: null, actor: "agent", now: T1 });
+    const again = await t.run(["review", FILE], T2);
+    expect(again.env.errors).toEqual([]);
+    expect(decisionOf(again.env)).toMatchObject({ id, revision: old.revision });
+    await appendFile(join(t.repo, "src/booking.ts"), "\n// edited before rebase\n");
+    const rebased = await t.run(["review", FILE, "--rebase"], T2);
+    expect(rebased.env.errors).toEqual([]);
+    expect((await ledger.read("Decision", id))?.obligations.map((o) => o.id)).toEqual([obligation]);
+    expect(await decisions()).toEqual([`${id}.json`]);
+  });
+
   it("names a recorded input that changed since the review, offers --rebase, and writes nothing until then", async () => {
     const recorded = decisionOf((await t.run(["review", FILE])).env);
     const req = join(t.root.root, "inputs/requirements/no-double-booking.yaml");

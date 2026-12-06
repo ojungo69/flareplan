@@ -1,7 +1,12 @@
+import { cp, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BRIEF_ACTIONS, briefText } from "../../src/commands/next.ts";
 import { makeAction } from "../../src/core/actions.ts";
 import { briefCli, CANARY, FIXTURE_SECRETS, plantCanaries } from "../hooks/helpers.ts";
+import { COMMANDS } from "../../src/commands/index.ts";
+import { planNext } from "../../src/commands/next.ts";
+import { noExec, NOW } from "./helpers-15b.ts";
 import { run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
@@ -38,6 +43,31 @@ describe("flareplan next --brief", () => {
     // The obligation's action names the decision it blocks.
     expect(actionLines.some((l) => l.endsWith(`blocks ${decision.id}`))).toBe(true);
     expect(lines.length).toBeLessThanOrEqual(BRIEF_ACTIONS + 2);
+  });
+
+  it("points to the same alternate state directory with a shell-quoted argument", async () => {
+    const stateDir = "../home/alternate space's";
+    await cp(join(s.repo, ".flareplan"), join(s.repo, stateDir), { recursive: true });
+    let out = "";
+    await COMMANDS.next!(["--brief", "--state-dir", stateDir], {
+      cwd: s.repo, now: NOW, exec: noExec, fetcher: async () => { throw new Error("offline"); }, stdout: (t) => { out += t; },
+    });
+    expect(out).toContain("flareplan next --json --state-dir='../home/alternate space'\\''s'");
+  });
+
+  it("records attempt traces only for the agent actions printed in brief text", async () => {
+    await writeUserConfig(s);
+    await seedDecision(s);
+    await seedDecision(s, { key: "booking-read-path" });
+    await seedDecision(s, { key: "booking-index" });
+    await seedDecision(s, { key: "booking-index-recovery" });
+    const root = await s.root();
+    const { plan } = await planNext(root, NOW);
+    const ordered = [...plan.agent, ...plan.waiting_on_user];
+    expect(plan.agent.length).toBeGreaterThan(BRIEF_ACTIONS);
+    await briefCli(s.repo);
+    const traces = JSON.parse(await readFile(join(root.privateDir, "next/attempts.json"), "utf8"));
+    expect(Object.keys(traces)).toEqual(ordered.slice(0, BRIEF_ACTIONS).filter((a) => a.actor !== "user").map((a) => a.id));
   });
 
   it("never repeats text from the repository: config names, code keys, requirement text", async () => {

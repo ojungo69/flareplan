@@ -77,6 +77,14 @@ describe("renderReportHtml", () => {
     }
   });
 
+  it("shows a URL whose destination is redacted as text", () => {
+    const marker = "test-account-marker";
+    const url = `https://developers.cloudflare.com/kv/${marker}/`;
+    const out = renderReportHtml(hostileDoc(url), (s) => s.replaceAll(marker, "<account>"));
+    expect(out).toContain("/kv/&lt;account&gt;/");
+    expect(out).not.toContain("<a ");
+  });
+
   it("draws the dependency graph as inline svg with escaped labels", () => {
     expect(html).toContain("<svg");
     expect(html).not.toMatch(/<svg[^>]*\shref/);
@@ -202,6 +210,26 @@ describe("renderReportHtml", () => {
       const gone = renderReportHtml(buildReport({ ...model(dec()), facts: new Map() } as never, [], "en", true, true));
       expect(gone).toContain("SF-claimed: not found");
     });
+    it("lists code cited only by claims and judgments alongside the dependency snapshot", () => {
+      const old = "kv.read:src/previous.ts#previous";
+      const claimed = "kv.read:src/claim.ts#claim";
+      const judged = "kv.read:src/judgment.ts#judge";
+      const d = dec({
+        deps: { facts: {}, code: { [old]: "sha256:x" } },
+        candidates: [{ key: "keep", title: "K", claims: [claim({ code: claimed }), claim({ code: old })] }],
+        judgments: [ev({ code: judged })],
+      });
+      const report = buildReport(model(d), [], "en", true, true);
+      expect(report.detail?.by_decision["DEC-a"]?.code).toEqual([old, claimed, judged]);
+      const html = renderReportHtml(report);
+      for (const key of [claimed, judged]) expect(html).toContain(key);
+    });
+
+    it("shows an unrecognized local run record as unknown", () => {
+      const report = buildReport(model(dec()), [], "en", true, true, new Map([["sha256:r1", "not recorded here"]]));
+      expect(report.detail?.by_decision["DEC-a"]?.proof[0]?.last_run?.where).toBe("unknown");
+    });
+
     it("puts a finding about the decision record or a cited fact record in that decision's section, with a mark", () => {
       const out = renderReportHtml(buildReport(model(dec()), [fail("ledger/decisions/DEC-a.json"), fail("ledger/facts/SF-judged.json"), fail("ledger/decisions/DEC-b.json"), fail("ledger/decisions/DEC-a.json.bak")], "en", true, true));
       const [sec, rest] = out.split("</section>");
