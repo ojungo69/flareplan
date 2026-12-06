@@ -6,16 +6,21 @@ import type { CheckResult } from "../core/schema/records.ts";
 import { configKeyOf } from "./binding-declared-vs-used.ts";
 import { result, type Rule } from "./types.ts";
 
-/**
- * Identity of the KV, D1 or R2 resource each binding of the config points to, by the IDs and names the config writes;
- * null for every other binding, and when the config does not tell. An ID is one resource on any account; a name (an R2
- * bucket within its jurisdiction, a D1 database without an ID) is one only within an account. A D1 database written by
- * name only is the one an environment on the same account gives that name an ID for (Wrangler finds a database by its
- * name when the ID is left out), else that name on its account; null when two IDs carry the name, when an ID without a
- * name may be it, and when another environment names it too and may or may not be on the same account. `unsure` gives
- * that last case a key, by name alone: the resource those environments may share.
- */
-export function resourceKeys(config: ProjectConfig, settings: ProjectSettings): { key: (b: Binding, env: EnvConfig) => string | null; unsure: (b: Binding, env: EnvConfig) => string | null } {
+type Resource =
+  | { kind: "kv"; id: string }
+  | { kind: "d1"; id: string | null; name: string | null }
+  | { kind: "r2"; name: string; jurisdiction: string };
+
+type ResourceRelation = "same" | "different" | "account_unknown" | "database_unknown";
+
+function resourceNameKey(resource: Resource): string | null {
+  if (resource.kind === "r2") return `r2:${JSON.stringify([resource.jurisdiction, resource.name])}`;
+  if (resource.kind === "d1" && resource.name !== null) return `d1:${JSON.stringify(resource.name)}`;
+  return null;
+}
+
+/** Literal resource references, with account knowledge applied only to names on the accounts being compared. */
+export function resourceIdentities(config: ProjectConfig, settings: ProjectSettings) {
   const label = (e: EnvConfig) => settings.environments?.[e.name]?.account;
   // An environment's account: the account_id the config writes for it (hashed), else the one account_id written for the
   // environments of its flareplan.yaml label, else that label; null when not known. Equal ones are one account and two
@@ -27,55 +32,62 @@ export function resourceKeys(config: ProjectConfig, settings: ProjectSettings): 
       return [e.name, e.account_id_hash ?? (l === undefined || ids.size > 1 ? null : ([...ids][0] ?? `label:${l}`))];
     }),
   );
-  const same = (a: EnvConfig, b: EnvConfig): boolean | null => {
-    const [x, y] = [accounts.get(a.name) ?? null, accounts.get(b.name) ?? null];
-    return a.name === b.name || (x !== null && x === y) ? true : x?.startsWith("sha256:") && y?.startsWith("sha256:") ? false : null;
+  const accountKey = (env: EnvConfig) => accounts.get(env.name) ?? `env:${env.name}`;
+  const sameAccount = (a: EnvConfig, b: EnvConfig): boolean | null => {
+    const [x, y] = [accountKey(a), accountKey(b)];
+    return x === y ? true : x.startsWith("sha256:") && y.startsWith("sha256:") ? false : null;
   };
-  // A name on this environment's account; null when an environment that names it too may or may not be on that account.
-  const onAccount = (env: EnvConfig, near: { env: EnvConfig }[], kind: string, name: string) =>
-    near.some((x) => same(env, x.env) === null) ? null : `${kind}:${accounts.get(env.name) ?? `env:${env.name}`}:${name}`;
-  const all = config.environments.flatMap((env) => env.bindings.map((b) => ({ env, b })));
-  const d1 = all.flatMap(({ env, b }) => (b.type === "d1" ? [{ env, b }] : []));
-  const r2 = all.flatMap(({ env, b }) => (b.type === "r2" ? [{ env, b }] : []));
-  const unsure = (b: Binding, env: EnvConfig): string | null => {
-    if (b.type === "r2") {
-      if (!b.bucket_name || !b.jurisdiction) return null;
-      const near = r2.some((x) => x.b !== b && x.b.bucket_name === b.bucket_name && x.b.jurisdiction === b.jurisdiction && same(env, x.env) === null);
-      return near ? `r2:${b.jurisdiction}:${b.bucket_name}` : null;
+  const nameOnAccount = (name: string, env: EnvConfig) => JSON.stringify([accountKey(env), name]);
+  const databaseIds = new Map<string, Set<string>>();
+  for (const env of config.environments) {
+    for (const b of env.bindings) {
+      if (b.type !== "d1" || !b.database_id || !b.database_name) continue;
+      const key = nameOnAccount(b.database_name, env);
+      databaseIds.set(key, (databaseIds.get(key) ?? new Set()).add(b.database_id));
     }
-    if (b.type !== "d1" || b.database_id === "" || !b.database_name) return null;
-    // Two IDs are two databases on any account: one side is written by name only.
-    const near = d1.some((x) => x.b !== b && x.b.database_name === b.database_name && x.b.database_id !== "" && (!b.database_id || !x.b.database_id) && same(env, x.env) === null);
-    return near ? `d1:name:${b.database_name}` : null;
-  };
-  const key = (b: Binding, env: EnvConfig): string | null => {
+  }
+  const resolve = (b: Binding, env: EnvConfig): Resource | null => {
     switch (b.type) {
       case "kv":
-        return b.id ? `kv:${b.id}` : null;
+        return b.id ? { kind: "kv", id: b.id } : null;
       case "d1": {
-        if (b.database_id) return `d1:${b.database_id}`;
+        if (b.database_id) return { kind: "d1", id: b.database_id, name: b.database_name || null };
         if (b.database_id === "" || !b.database_name) return null;
-        // What may be this database: the same name, or an ID without a name, on an account that may be this one.
-        const near = d1.filter((x) => x.b !== b && same(env, x.env) !== false && (x.b.database_name === b.database_name || (x.b.database_id && !x.b.database_name)));
-        const ids = [...new Set(near.flatMap((x) => (same(env, x.env) && x.b.database_name === b.database_name && x.b.database_id ? [x.b.database_id] : [])))];
-        if (ids.length > 0) return ids.length === 1 ? `d1:${ids[0]}` : null;
-        return near.some((x) => !x.b.database_name) ? null : onAccount(env, near, "d1:name", b.database_name);
+        // Wrangler looks up an omitted ID by name. A unique ID for it in the same account class can still
+        // establish equality with bindings that only give that ID.
+        const ids = databaseIds.get(nameOnAccount(b.database_name, env));
+        return { kind: "d1", id: ids?.size === 1 ? [...ids][0]! : null, name: b.database_name };
       }
-      case "r2": {
-        if (!b.bucket_name || !b.jurisdiction) return null;
-        const near = r2.filter((x) => x.b !== b && x.b.bucket_name === b.bucket_name && x.b.jurisdiction === b.jurisdiction);
-        return onAccount(env, near, "r2", `${b.jurisdiction}:${b.bucket_name}`);
-      }
+      case "r2":
+        return b.bucket_name && b.jurisdiction ? { kind: "r2", name: b.bucket_name, jurisdiction: b.jurisdiction } : null;
       default:
         return null;
     }
   };
-  return { key, unsure };
+  const key = (resource: Resource, env: EnvConfig): string => {
+    if ("id" in resource && resource.id !== null) return `${resource.kind}:id:${resource.id}`;
+    return `${resourceNameKey(resource)}:${JSON.stringify(accountKey(env))}`;
+  };
+  const compare = (a: Resource, aEnv: EnvConfig, b: Resource, bEnv: EnvConfig): ResourceRelation => {
+    if (a.kind !== b.kind) return "different";
+    if (key(a, aEnv) === key(b, bEnv)) return "same";
+    const account = sameAccount(aEnv, bEnv);
+    if (account === false) return "different";
+    if (a.kind === "r2" && b.kind === "r2") {
+      return a.name === b.name && a.jurisdiction === b.jurisdiction ? "account_unknown" : "different";
+    }
+    if (a.kind === "d1" && b.kind === "d1" && (!a.id || !b.id)) {
+      if (a.name === null || b.name === null) return "database_unknown";
+      if (a.name === b.name) return account === null ? "account_unknown" : "database_unknown";
+    }
+    return "different";
+  };
+  return { resolve, key, compare };
 }
 
 export const envResourceMapping: Rule = {
   id: "env.resource-mapping",
-  version: 4,
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -90,22 +102,30 @@ export const envResourceMapping: Rule = {
   evaluate(m: Model): CheckResult[] {
     const config = m.config;
     if (!config || config.environments.length < 2) return [];
-    const { key: resourceKey, unsure } = resourceKeys(config, m.settings);
-    // A resource's key, or with "?" before it a name that environments on accounts not known to be one or two give alike.
-    const keyOf = (b: Binding, e: EnvConfig, maybe: boolean): string | null => {
-      if (!maybe) return resourceKey(b, e);
-      const name = unsure(b, e);
-      return name === null ? null : `?${name}`;
+    const { resolve, key: resourceKey, compare } = resourceIdentities(config, m.settings);
+    const bindings = config.environments.flatMap((env) => env.bindings.flatMap((binding) => {
+      const resource = resolve(binding, env);
+      return resource && binding.name !== null ? [{ env, binding, name: binding.name, resource }] : [];
+    }));
+    type BoundResource = (typeof bindings)[number];
+    // Resource key -> environment -> binding names and their config entries.
+    const groups = new Map<string, Map<EnvConfig, Map<string, Binding>>>();
+    const add = (key: string, { env, name, binding }: BoundResource) => {
+      const envs = groups.get(key) ?? new Map<EnvConfig, Map<string, Binding>>();
+      const entries = envs.get(env) ?? new Map<string, Binding>();
+      envs.set(env, entries.set(name, binding));
+      groups.set(key, envs);
     };
-    // resource -> env name -> binding names
-    const groups = new Map<string, Map<string, Set<string>>>();
-    for (const env of config.environments) {
-      for (const b of env.bindings) {
-        for (const key of [keyOf(b, env, false), keyOf(b, env, true)]) {
-          if (!key || b.name === null) continue;
-          const envs = groups.get(key) ?? new Map<string, Set<string>>();
-          envs.set(env.name, (envs.get(env.name) ?? new Set()).add(b.name));
-          groups.set(key, envs);
+    for (const b of bindings) add(resourceKey(b.resource, b.env), b);
+    // A possible match belongs to its own pair. Other pairs may establish either sharing or distinct resources.
+    for (const [name, refs] of Map.groupBy(bindings, (b) => resourceNameKey(b.resource))) {
+      if (name === null) continue;
+      for (const [i, a] of refs.entries()) {
+        for (const b of refs.slice(i + 1)) {
+          if (a.env === b.env || compare(a.resource, a.env, b.resource, b.env) !== "account_unknown") continue;
+          const key = `?${name}:${JSON.stringify([a.env.name, b.env.name])}`;
+          add(key, a);
+          add(key, b);
         }
       }
     }
@@ -115,17 +135,17 @@ export const envResourceMapping: Rule = {
     for (const [key, envs] of groups) {
       if (envs.size < 2) continue;
       const maybe = key.startsWith("?");
-      const names = [...envs.keys()];
+      const names = [...envs.keys()].map((env) => env.name);
       // binding name -> the environments that bind this resource under it
       const byBinding = new Map<string, string[]>();
-      for (const [env, bs] of envs) for (const b of bs) byBinding.set(b, [...(byBinding.get(b) ?? []), env]);
+      for (const [env, bs] of envs) for (const b of bs.keys()) byBinding.set(b, [...(byBinding.get(b) ?? []), env.name]);
       const kind = key.slice(maybe ? 1 : 0, key.indexOf(":")).toUpperCase();
       // One subject per resource, never per set of names: two resources bound under swapped names get two.
       const subject = `${kind}${maybe ? "?" : ""}:${[...byBinding.keys()].sort().map((b) => `${b}@${byBinding.get(b)!.join("+")}`).join(",")}`.slice(0, 300);
       // One config entry per environment that uses the resource: the top level's own key, a named one's under env.<name>.
-      const evidence = config.environments.flatMap((e) => {
-        const b = e.bindings.find((x) => keyOf(x, e, maybe) === key);
-        return b ? [{ type: "config" as const, file: config.file, path: (e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) }] : [];
+      const evidence = [...envs].map(([e, bs]) => {
+        const b = bs.values().next().value!;
+        return { type: "config" as const, file: config.file, path: (e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) };
       });
       if (maybe) {
         // Not a fail: on two accounts, these are two resources. Whatever flareplan.yaml lists, it is not known what is shared.
@@ -138,7 +158,7 @@ export const envResourceMapping: Rule = {
             evidence,
             scope,
             status: "unknown",
-            message: `${kind} resource may be used by the environments ${names.join(", ")}: they give it the same name, and whether they are on one account is not known, so it may be one resource or two.`.slice(0, 500),
+              message: `The environments ${names.join(", ")} use the same name for a ${kind} resource. Whether that name refers to one resource or two depends on whether they use the same account, which is unknown.`.slice(0, 500),
             actions: [
               makeAction(`env.resource-mapping:${subject}`, {
                 kind: "ask_user",
@@ -146,7 +166,8 @@ export const envResourceMapping: Rule = {
                 template: "env_resource_account_unknown",
                 params: { resources: kind },
                 argv: ["check"],
-                doneWhen: `account_id in the config, or one account label in flareplan.yaml, says whether the environments ${names.join(", ")} are on one account${kind === "D1" ? ", or the config gives each of these databases its database_id" : ""}`,
+                doneWhen: "for each pair reported with this account question, the config gives both environments a literal account_id or one account label in flareplan.yaml establishes that they share an account" +
+                  (kind === "D1" ? ", or the config gives both database bindings in the pair a literal database_id" : ""),
               }),
             ],
           }),
@@ -156,9 +177,12 @@ export const envResourceMapping: Rule = {
       // An entry lists this resource when it names one of its bindings and covers every environment that uses it, and in
       // each of those its binding of that name (if any) points to this resource: two resources bound under swapped
       // names are not one shared binding.
-      const users = config.environments.filter((e) => envs.has(e.name));
       const listed = (m.settings.shared_resources ?? []).some(
-        (s) => byBinding.has(s.binding) && users.every((e) => s.envs.includes(e.name) && e.bindings.every((b) => b.name !== s.binding || resourceKey(b, e) === key)),
+        (s) => byBinding.has(s.binding) && [...envs.keys()].every((e) => s.envs.includes(e.name) && e.bindings.every((b) => {
+          if (b.name !== s.binding) return true;
+          const resource = resolve(b, e);
+          return resource !== null && resourceKey(resource, e) === key;
+        })),
       );
       const base = { subject, provenance: "observed" as const, freshness: "current" as const, severity: "high" as const, evidence, scope };
       const shared = `${kind} resource is used by the environments ${names.join(", ")}`;

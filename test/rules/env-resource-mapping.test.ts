@@ -92,6 +92,43 @@ describe("env.resource-mapping (spec §9.2)", () => {
       expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, null]) })).toMatchObject([{ status: "fail" }]);
     });
 
+    it.each([
+      { kind: "R2", binding: r2("default") },
+      { kind: "D1", binding: d1("app", null) },
+    ])("keeps definite $kind sharing alongside unresolved pairs", ({ kind, binding }) => {
+      const three = pair([binding], [binding]);
+      const config = ProjectConfig.parse({
+        ...three,
+        environments: three.environments.map((e) => ({ ...e, bindings: [binding], account_id_hash: null })),
+      });
+      const { default: top, ...sameLabel } = settings.environments!;
+      for (const environments of [sameLabel, { ...sameLabel, default: { ...top, account: "other" } }]) {
+        const results = run({ config, settings: ProjectSettings.parse({ ...settings, environments }) });
+        expect(results).toHaveLength(3);
+        expect(results).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            status: "fail",
+            subject: `${kind}:${binding.name}@staging+production`,
+            evidence: [expect.objectContaining({ path: expect.stringMatching(/^env\.staging\./) }), expect.objectContaining({ path: expect.stringMatching(/^env\.production\./) })],
+          }),
+          ...["staging", "production"].map((env) => expect.objectContaining({
+            status: "unknown",
+            subject: `${kind}?:${binding.name}@default+${env}`,
+            actions: [expect.objectContaining({ why: expect.objectContaining({ template: "env_resource_account_unknown" }) })],
+          })),
+        ]));
+      }
+    });
+
+    it("keeps D1 names on one account comparable when a third environment supplies an ID without a name", () => {
+      const three = pair([d1(null, U1)], [d1("app", null)]);
+      const config = ProjectConfig.parse({
+        ...three,
+        environments: three.environments.map((e) => e.name === "production" ? { ...e, bindings: [d1("app", null)] } : e),
+      });
+      expect(run({ config })).toMatchObject([{ status: "fail", subject: "D1:DB@staging+production" }]);
+    });
+
     it("asks, never fails, when a name may be one resource or two because an environment's account is not known", () => {
       const asked = (results: ReturnType<typeof run>) => {
         expect(results).toMatchObject([{ status: "unknown", severity: "high", actions: [{ kind: "ask_user", actor: "user", why: { template: "env_resource_account_unknown" } }] }]);

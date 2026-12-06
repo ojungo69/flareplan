@@ -57,7 +57,10 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
 
   it("is unknown when the production environment is mapped but absent from the config", () => {
     const m = model({ config: ProjectConfig.parse({ ...config, environments: config.environments.filter((e) => e.name !== "production") }), settings });
-    expect(run(withRemote(m, "staging", "00000000000000000000000000000002"))).toMatchObject([{ status: "unknown" }]);
+    expect(run(withRemote(m, "staging", "00000000000000000000000000000002"))).toMatchObject([{
+      status: "unknown",
+      actions: [{ done_when: expect.stringContaining("every environment marked production is present in the config") }],
+    }]);
   });
 
   it("is unknown when this environment's production flag is unset, even if another is production", () => {
@@ -104,6 +107,39 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     const p = withEnv("production", { bindings: [prod] });
     return ProjectConfig.parse({ ...p, environments: p.environments.map((e) => (e.name === "staging" ? { ...e, bindings: [staging] } : e)) });
   };
+
+  const withTopBinding = (c: ProjectConfig, binding: Binding) => ProjectConfig.parse({
+    ...c,
+    environments: c.environments.map((e) => ({ ...e, account_id_hash: null, ...(e.name === "default" ? { bindings: [binding] } : {}) })),
+  });
+  const { default: top, ...onlyNamed } = settings.environments!;
+  const withUnmappedTop = ProjectSettings.parse({ ...settings, environments: onlyNamed });
+  const withOtherTop = ProjectSettings.parse({ ...settings, environments: { ...onlyNamed, default: { ...top, account: "other" } } });
+
+  const namedBucket = (bucket_name: string, remote: boolean): Binding => ({ type: "r2", name: "FILES", bucket_name, jurisdiction: "default", remote });
+  const namedDatabase = (database_name: string, remote: boolean): Binding => ({ type: "d1", name: "DB", database_id: null, database_name, migrations_dir: null, remote });
+
+  it.each([["R2", namedBucket], ["D1", namedDatabase]] as const)("fails for a remote %s resource shared with production despite a third environment on an unknown account", (_, named) => {
+    const prod = named("production-resource", false);
+    const config = withTopBinding(remoteBesideProd(named("production-resource", true), prod), prod);
+    for (const settings of [withUnmappedTop, withOtherTop]) {
+      expect(run(model({ config, settings }))).toMatchObject([{ status: "fail", severity: "critical", actions: [] }]);
+    }
+  });
+
+  it.each([["R2", namedBucket], ["D1", namedDatabase]] as const)("passes different %s names even if a third environment may use the production resource", (_, named) => {
+    const prod = named("production-resource", false);
+    const config = withTopBinding(remoteBesideProd(named("staging-resource", true), prod), prod);
+    expect(run(model({ config, settings: withUnmappedTop }))).toMatchObject([{ status: "pass", actions: [] }]);
+  });
+
+  it("fails for a same-account D1 pair written by name even with a nameless ID elsewhere in the config", () => {
+    const prod = namedDatabase("app", false);
+    const config = withTopBinding(remoteBesideProd(namedDatabase("app", true), prod), {
+      type: "d1", name: "OTHER_DB", database_id: "00000000-0000-0000-0000-0000000000a1", database_name: null, migrations_dir: null, remote: false,
+    });
+    expect(run(model({ config }))).toMatchObject([{ status: "fail", severity: "critical" }]);
+  });
 
   it("fails a remote D1 binding written by name only when production gives that name an ID", () => {
     const d1 = (database_id: string | null, remote: boolean) => ({ type: "d1" as const, name: "DB", database_id, database_name: "app", migrations_dir: null, remote });

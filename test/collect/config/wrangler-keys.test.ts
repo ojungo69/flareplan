@@ -28,8 +28,20 @@ describe("wrangler inheritance table", () => {
     expect(k.compatibility_date?.status).toBe("inherited");
     expect(k.env?.status).toBe("top_level_only");
     expect(k.site?.status).toBe("top_level_only");
-    // 41 keys carry the schema note (spec §8.1); durable_objects is the one the docs add.
-    expect(Object.values(k).filter((v) => v.status === "not_inherited")).toHaveLength(42);
+  });
+
+  it("uses Wrangler's validation for binding keys whose schema descriptions omit inheritance", () => {
+    // workers-utils/src/config/validation.ts at wrangler@4.171.0: assets uses inheritable,
+    // version_metadata and k2 use notInheritable.
+    expect(generated.keys.assets?.status).toBe("inherited");
+    expect(generated.keys.version_metadata?.status).toBe("not_inherited");
+    expect(generated.keys.k2?.status).toBe("not_inherited");
+  });
+
+  it("does not infer inheritance for a schema key with no inheritance evidence", () => {
+    const properties = { future_key: { description: "A future config value." } };
+    const table = buildTable({ definitions: { RawConfig: { properties }, RawEnvironment: { properties } } }, "schema-hash", generated.wrangler_version);
+    expect(table.keys.future_key?.status).toBe("unknown");
   });
 
   it("doc overlays carry both origins and cite seed facts that exist", () => {

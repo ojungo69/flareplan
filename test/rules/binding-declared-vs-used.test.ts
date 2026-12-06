@@ -30,6 +30,17 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     expect(run(model({ config: c, code: codeUsing(["ASSETS"]) }), "staging.ASSETS")).toMatchObject({ status: "pass" });
   });
 
+  it.each([
+    ["version_metadata", "{ binding: 'METADATA' }", "METADATA"],
+    ["k2", "[{ binding: 'STREAM', stream: 'events' }]", "STREAM"],
+  ])("2: a deployed environment must redeclare %s", (key, value, name) => {
+    const config = fromConfigTs(`export default { name: "example-worker", ${key}: ${value}, env: { staging: {} } };`);
+    const deployed = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } });
+    const m = model({ config, settings: deployed, inheritance: loadInheritanceTable(), code: codeUsing([name]) });
+    expect(run(m, `default.${name}`)).toMatchObject({ status: "pass" });
+    expect(run(m, `staging.${name}`)).toMatchObject({ status: "fail", severity: "high" });
+  });
+
   it("1: does not pass an inherited binding that the environment overrides, or may override with a spread", () => {
     const deployed = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true, production: false } } });
     const m = (text: string) => model({ config: fromConfigTs(text), settings: deployed, inheritance: loadInheritanceTable(), code: codeUsing(["ASSETS"]) });
@@ -54,7 +65,7 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
   });
 
   it("2: learns deployment from a complete workers.list when the mapping is silent", () => {
-    const m = (a: typeof account, hash: `sha256:${string}` | null = account.account.hash) => model({ config: withEnv("staging", { bindings: [], worker_name: "example-worker-production", account_id_hash: hash }), settings: mappedWithout("staging"), account: a, code: codeUsing(["BOOKINGS"]) });
+    const m = (a: typeof account, hash: `sha256:${string}` | null = account.account.hash) => model({ config: withEnv("staging", { bindings: [], worker_name: "example-worker-production", worker_name_provenance: "documented", account_id_hash: hash }), settings: mappedWithout("staging"), account: a, code: codeUsing(["BOOKINGS"]) });
     expect(run(m(account), "staging.BOOKINGS")?.status).toBe("fail");
     expect(run(m(withoutResources((r) => r.type === "worker" && r.name === "example-worker-production")), "staging.BOOKINGS")?.status).toBe("not_applicable");
     // A cut-off worker listing proves nothing either way.
@@ -62,6 +73,15 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     // The listing belongs to an account the environment is not known to use: it must not decide deployment.
     expect(run(m(account, null), "staging.BOOKINGS")?.status).toBe("unknown");
     expect(run(m(account, `sha256:${"9".repeat(64)}` as const), "staging.BOOKINGS")?.status).toBe("unknown");
+  });
+
+  it("2: asks whether an unmapped environment is deployed when its inferred name is absent from a fresh complete listing", () => {
+    const config = withEnv("staging", { bindings: [], account_id_hash: account.account.hash });
+    const m = model({ config, settings: mappedWithout("staging"), code: codeUsing(["BOOKINGS"]) });
+    expect(run(m, "staging.BOOKINGS")).toMatchObject({
+      status: "unknown",
+      actions: [{ why: { template: "env_deployment_unknown" }, options: ["deployed", "not-deployed"] }],
+    });
   });
 
   it("2: cites the workers.list it learned deployment from, and does not learn it from a snapshot older than 7 days", () => {
