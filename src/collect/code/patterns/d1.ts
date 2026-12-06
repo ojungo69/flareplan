@@ -194,7 +194,8 @@ function decides(n: N, r: Reads, hops: number): boolean {
       held = true;
       continue;
     }
-    if (held) return p.type === "ReturnStatement" || (p.type === "ArrowFunctionExpression" && p.body === cur);
+    // Not an arrow's body: a callback's value (`setTimeout(() => log({ ok }))`) need not reach the caller.
+    if (held) return p.type === "ReturnStatement";
     if (p.type === "LogicalExpression") {
       // Run as a statement, its left side decides whether the right one runs; elsewhere the value passes on.
       if (p.left === cur && p.operator !== "??" && r.ctx.parent.get(p)?.type === "ExpressionStatement") return true;

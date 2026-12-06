@@ -1069,6 +1069,7 @@ describe("D1", () => {
       expect(claim(`const r = await ${insert}.run(); const ok = r.meta.changes > 0; return Response.json({ ok });`)).toEqual([won]);
       expect(claim(`const r = await ${returning}.first(); return Response.json(r);`)).toEqual([row]);
       expect(claim(`const r = await ${insert}.run(); await log({ ok: r.meta.changes > 0 }); return true;`)).toEqual([[]]);
+      expect(claim(`const r = await ${insert}.run(); setTimeout(() => console.log("won", r.meta.changes > 0)); return true;`)).toEqual([[]]);
     });
 
     it("credits a RETURNING row only where the row, or a member of it, decides something", () => {
