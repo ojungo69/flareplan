@@ -1531,3 +1531,37 @@ describe("queue consumer: functions written in place run where they are called",
     expect(notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
   });
 });
+
+// A claim guards the effects after the point where its result first decides what runs: the test of an `if`, `?:`, a
+// loop, `&&` or `||`. A result kept in a local, or handed back by a helper, decides where that local or that value is
+// tested; a same-named value elsewhere is another variable.
+describe("queue consumer: a claim guards only effects after its result decides what runs", () => {
+  const CLAIM = "INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING";
+  const RUN = `env.DB.prepare('${CLAIM}').bind(m.body.id).run()`;
+  const HELPER = `async function claim(env, id) { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; }`;
+  const signals = (top: string, body: string) => {
+    const r = scan(`const URL = "https://hooks.example.invalid";\n${top}\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`, { DB: "d1" });
+    const fact = ofKind(r.facts, "queue.consumer")[0]!;
+    expect(fact).toMatchObject({ side_effects: ["external_fetch", "d1_write"], complete: true });
+    return fact.dedup_signals;
+  };
+
+  it.each([
+    ["kept in a local tested after the fetch", "", `const r = await ${RUN}; const fresh = r.meta.changes > 0; await fetch(URL, { method: "POST" }); if (!fresh) console.log("dup");`],
+    ["destructured, kept in a local tested after the fetch", "", `const { meta } = await ${RUN}; const dup = meta.changes === 0; await fetch(URL, { method: "POST" }); if (dup) console.log("dup");`],
+    ["handed back by a helper and tested after the fetch", HELPER, `const fresh = await claim(env, m.body.id); await fetch(URL, { method: "POST" }); if (!fresh) console.log("dup");`],
+    ["tested after the fetch, a callback's parameter of the same name read before it", "", `const r = await ${RUN}; [1].forEach((r) => console.log(r)); await fetch(URL, { method: "POST" }); if (r.meta.changes === 0) console.log("dup");`],
+    ["only logged before the fetch", "", `const r = await ${RUN}; console.log(r.meta.changes); await fetch(URL, { method: "POST" });`],
+  ])("gives no dedup signal for a claim's result %s", (_, top, body) => {
+    expect(signals(top, body)).toEqual([]);
+  });
+
+  it.each([
+    ["tested at once", "", `if ((await ${RUN}).meta.changes === 0) continue; await fetch(URL, { method: "POST" });`],
+    ["kept in a local tested before the fetch", "", `const r = await ${RUN}; const fresh = r.meta.changes > 0; if (!fresh) continue; await fetch(URL, { method: "POST" });`],
+    ["handed back by a helper and tested before the fetch", HELPER, `if (!(await claim(env, m.body.id))) continue; await fetch(URL, { method: "POST" });`],
+    ["handed back by a helper written in place and tested before the fetch", "", `const claim = async (id) => { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; }; if (!(await claim(m.body.id))) continue; await fetch(URL, { method: "POST" });`],
+  ])("keeps the dedup signals of a claim's result %s", (_, top, body) => {
+    expect(signals(top, body)).toEqual(["dedup_key_before_effect", "on_conflict"]);
+  });
+});

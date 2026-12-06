@@ -146,6 +146,12 @@ const declOf = (ref: N, fn: Fn): Name | null | undefined => lookup(fn, (f) => na
 /** Whether a declaration in the file binds the name `ref` reads, so it is not a global there. */
 export const declared = (ref: N, fn: Fn): boolean => declOf(ref, fn) !== undefined;
 
+/**
+ * The declaration `ref` means, and where it is visible: two references read the same variable only when this is the
+ * same object. Undefined for a global; null when two declarations in one scope leave it not known (see nameAt).
+ */
+export const declarationOf = (ref: N, ctx: Ctx): { scope: N } | null | undefined => declOf(ref, ctx.fnOf.get(ref)!);
+
 /** Whether `expr` is the Worker env: `env`, a handler's env parameter, `this.env`, `c.env`. */
 export function isEnvRoot(expr: N, fn: Fn): boolean {
   const e = unwrap(expr);

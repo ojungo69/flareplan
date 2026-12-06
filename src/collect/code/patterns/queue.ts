@@ -4,6 +4,7 @@ import {
   bindingOf,
   boundNames,
   type Ctx,
+  declarationOf,
   declaredIn,
   type Draft,
   isEnvRoot,
@@ -14,7 +15,6 @@ import {
   type N,
   type NotExamined,
   nodesWithin,
-  outerOf,
   topLevel,
   unitName,
   unwrap,
@@ -197,6 +197,18 @@ function argumentOf(ctx: Ctx, x: N): N | null {
   return null;
 }
 
+/** The names a pattern binds through the members `keep` allows: `r`, `{ meta }`, `{ meta: { changes: c } }`. */
+function boundThrough(p: N, keep: (member: string | null) => boolean): N[] {
+  if (p.type === "Identifier") return [p];
+  if (p.type === "AssignmentPattern") return boundThrough(p.left, keep);
+  if (p.type === "ArrayPattern") return p.elements.flatMap((e: N | null) => (e && e.type !== "RestElement" ? boundThrough(e, keep) : []));
+  if (p.type !== "ObjectPattern") return [];
+  return p.properties.flatMap((q: N) => (q.type === "Property" && keep(keyName(q.key, q.computed)) ? boundThrough(q.value, keep) : []));
+}
+
+// Statements and expressions whose test decides what runs next (`?:`, `&&`, `||` and `??` are told apart in decisions).
+const TESTS = new Set(["IfStatement", "WhileStatement", "DoWhileStatement", "ForStatement", "SwitchCase"]);
+
 /**
  * Whether a function written in place runs where it stands: handed to a call (`forEach((m) => …)`, also inside an
  * object or array literal), called at once, or returned (also inside a literal) to run where the call that makes it
@@ -268,7 +280,12 @@ function returned(ctx: Ctx, fn: N): N[] {
  * the calls counted as effects that run on something else here. `known` holds names whose values come from examined
  * code: the batch, the execution context, parameters given such values.
  */
-function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<string>): { scope: { node: N; at: number }[]; unseen: number[]; hidden: Set<N> } {
+function reach(
+  ctx: Ctx,
+  root: N,
+  effectOf: Map<N, SideEffect>,
+  known: Set<string>,
+): { scope: { node: N; at: number }[]; unseen: number[]; hidden: Set<N>; decisions: (start: N, keep: (member: string | null) => boolean) => number[] } {
   const out: { node: N; at: number }[] = [];
   const hidden = new Set<N>();
   const writes = writesOf(ctx);
@@ -775,6 +792,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
    */
   const followed = new Map<string, { nodes: N[]; unseen: boolean }>();
   const callers = new Map<string, (number | string)[]>();
+  // The calls that run each same-file function, or one written in place, directly: what it returns comes back there.
+  const callsTo = new Map<N, Set<N>>();
+  // Functions written in place in the consumer that run where they are called (see runsInPlace).
+  let rootParts = new Set<N>();
   const follow = (t: Target, from: number | string) => {
     if (t.fn === root) return;
     const key = keyOf(t);
@@ -791,6 +812,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
    */
   const visit = (f: N, key: string | null, own: { nodes: N[]; unseen: boolean } | null, names: Set<string>) => {
     const s = scopeOf(f, names);
+    if (f === root) rootParts = s.parts;
     const partKey = new Map<N, string>();
     for (const g of s.parts) {
       const k = `${key ?? "~"}>${ctx.index.get(g)}`;
@@ -821,7 +843,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       // A same-file function first followed from this call shows itself what it does with what the call gives it.
       const shows = target !== null && target !== "seen" && !target.part && target.fn !== root && !followed.has(keyOf(target));
       if (target === null) notSeen(n);
-      else if (target !== "seen") run(target);
+      else if (target !== "seen") {
+        (callsTo.get(target.fn) ?? callsTo.set(target.fn, new Set()).get(target.fn)!).add(n);
+        run(target);
+      }
       // An effect counted on a name that holds something else here (see targetOf) is that value's call, not the effect.
       if (target === null && effectOf.has(n)) hidden.add(n);
       // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; so does each one an
@@ -861,7 +886,56 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (own.unseen) unseen.push(at);
     }
   }
-  return { scope: out, unseen, hidden };
+  /**
+   * Where a value first decides what runs next, as positions in the consumer: the end of the test of an `if`, a loop,
+   * a `switch` or `?:`, or of the left side of `&&`, `||` or `??`. The value is followed through the members `keep`
+   * allows, operators, awaits, the locals it is kept in (each reference resolved to its declaration, after the write)
+   * and the direct calls of a function that returns it. A test in a same-file function, or in one written in place
+   * that runs where it is called, decides only what that function runs, so it is none of the consumer's.
+   * shortcut: such a test, and a value handed to a call, count as no decision, so a claim a helper checks itself (and
+   * then throws or returns early) gives no dedup signal; follow those if consumers check their claims that way.
+   */
+  const decisions = (start: N, keep: (member: string | null) => boolean): number[] => {
+    const out: number[] = [];
+    const met = new Set<N>();
+    const own = (n: N) => within(n, root) && ![...rootParts].some((g) => within(n, g));
+    const flow = (v: N, depth: number): void => {
+      if (depth > CHAIN_MAX || met.has(v)) return;
+      met.add(v);
+      let cur = v;
+      for (let p = ctx.parent.get(cur); p; cur = p, p = ctx.parent.get(p)) {
+        if (p.type === "AwaitExpression" || unwrap(p) !== p || p.type === "UnaryExpression" || p.type === "BinaryExpression") continue;
+        if (p.type === "MemberExpression" && p.object === cur) {
+          if (keep(memberName(p))) continue;
+          return;
+        }
+        if ((p.type === "LogicalExpression" && p.right === cur) || (p.type === "ConditionalExpression" && p.test !== cur)) continue;
+        if (p.type === "LogicalExpression" || p.type === "ConditionalExpression" || (TESTS.has(p.type) && p.test === cur) || (p.type === "SwitchStatement" && p.discriminant === cur)) {
+          if (own(cur)) out.push(cur.end);
+          return;
+        }
+        const kept = p.type === "VariableDeclarator" && p.init === cur ? p.id : p.type === "AssignmentExpression" && p.operator === "=" && p.right === cur ? p.left : null;
+        if (kept) {
+          for (const id of boundThrough(kept, keep)) {
+            const decl = declarationOf(id, ctx);
+            if (!decl) continue;
+            for (const n of nodesWithin(ctx, decl.scope)) {
+              if (n.type === "Identifier" && n.name === id.name && n.start >= p.end && !namesOnly(ctx, n) && declarationOf(n, ctx) === decl) flow(n, depth + 1);
+            }
+          }
+          return;
+        }
+        if (p.type === "ReturnStatement" || (p.type === "ArrowFunctionExpression" && p.body === cur)) {
+          const fn = p.type === "ReturnStatement" ? ctx.fnOf.get(p)!.node : p;
+          for (const c of (fn && callsTo.get(fn)) ?? []) flow(c, depth + 1);
+        }
+        return;
+      }
+    };
+    flow(start, 0);
+    return out;
+  };
+  return { scope: out, unseen, hidden, decisions };
 }
 
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */
@@ -909,7 +983,9 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   }
   // The batch and the execution context come from the runtime; the env parameter is recognised on its own.
   const known = consumer ? new Set([consumer.params[0], consumer.params[2]].flatMap(boundNames)) : new Set<string>();
-  const { scope, unseen, hidden } = consumer ? reach(ctx, consumer, effectOf, known) : { scope: [], unseen: [handler.at.start], hidden: new Set<N>() };
+  const { scope, unseen, hidden, decisions } = consumer
+    ? reach(ctx, consumer, effectOf, known)
+    : { scope: [], unseen: [handler.at.start], hidden: new Set<N>(), decisions: () => [] };
   const partial = unseen.length > 0;
   // Reported, and marked on the fact: what was not followed may hold effects, so an empty list is not "none".
   if (partial) notes.push({ item: `${ctx.path}#${fn}`.slice(0, 300), reason: "other" });
@@ -926,18 +1002,16 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const isClaim = (r: { s: D1Stmt; checked: boolean } | undefined) => !!r && r.checked && r.s.shape.op === "insert" && (!r.s.shape.onConflict || r.s.shape.ignoresDuplicate);
   const claims = effects.filter((x) => isClaim(runOf.get(x.node)));
   const firstOther = Math.min(...effects.filter((x) => !claims.includes(x)).map((x) => x.at));
-  // A duplicate can turn back only where the claim's result is read: `.changes` off the run itself, else the first
-  // read of the name it is stored under. A claim in a same-file function is read where that function runs.
-  const readAt = (x: { node: N; at: number }): number => {
-    const { cur, parent } = outerOf(x.node, ctx);
-    if (x.at !== x.node.start || parent?.type !== "VariableDeclarator" || parent.init !== cur) return x.at;
-    const names = new Set(boundNames(parent.id));
-    return Math.min(...own.filter((n) => n.type === "Identifier" && names.has(n.name) && n.start > parent.end && !namesOnly(ctx, n)).map((n) => n.start));
+  // A duplicate can turn back only where the claim's result first decides what runs, after the claim (see decisions):
+  // its row with RETURNING, else its `meta.changes`.
+  const decidedAt = (x: { node: N; at: number }): number => {
+    const keep = memberName(unwrap(x.node.callee)) === "first" ? () => true : (k: string | null) => k === "meta" || k === "changes";
+    return Math.min(...decisions(x.node, keep).filter((d) => d >= x.at));
   };
-  // Code not examined that runs before the claim is read may repeat its own effects on a duplicate: the claim guards less.
+  // Code not examined that runs before that point may repeat its own effects on a duplicate: the claim guards less.
   const guarded = (x: { node: N; at: number }) => {
-    const read = readAt(x);
-    return read < firstOther && unseen.every((u) => read < u);
+    const at = decidedAt(x);
+    return at < firstOther && unseen.every((u) => at < u);
   };
   const signals = new Set<DedupSignal>();
   if (firstOther < Infinity && claims.some(guarded)) signals.add("dedup_key_before_effect");
