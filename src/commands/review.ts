@@ -3,7 +3,7 @@ import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
-import type { CheckResult, Decision } from "../core/schema/records.ts";
+import type { Decision } from "../core/schema/records.ts";
 import { applyJudgments, buildPacket } from "../protocol/packet.ts";
 import { reviewProposal } from "../protocol/review.ts";
 import type { MadrLang } from "../report/madr.ts";
@@ -20,10 +20,8 @@ function langOf(flags: Flags): MadrLang {
   return lang;
 }
 
-const summary = (d: Decision) => {
-  const { id, revision, inputs_digest, status, review } = d;
-  return { decision: { id, revision, inputs_digest, status, review } };
-};
+// Exactly these fields: callers compare this first result across runs.
+const decisionResult = ({ id, revision, inputs_digest, status, review: state }: Decision) => ({ decision: { id, revision, inputs_digest, status, review: state } });
 
 /** flareplan review: record and check a proposal, hand out review packets, or take the agent's judgments (spec §9.4, §13.1). */
 export const review: Command = (argv, ctx) =>
@@ -59,17 +57,16 @@ export const review: Command = (argv, ctx) =>
       };
     }
 
-    const out = judgments
+    const { decision, results, actions, adr } = judgments
       ? await applyJudgments(root, resolve(ctx.cwd, flags.judgments as string), ctx.now, lang)
       : await reviewProposal(root, resolve(ctx.cwd, positionals[0]!), { now: ctx.now, rebase: flags.rebase === true, lang });
-    const { decision, results, actions, adr } = out;
     // The agent's inference and FlarePlan's checks stay apart (spec §9.4 step 4).
     const judged = judgments
       ? [{ judgments: decision.judgments.map((j) => ({ about: j.about, verdict: j.verdict, effective_verdict: j.accepted ? j.verdict : "insufficient", accepted: j.accepted, reason: j.reason, by: "agent", provenance: "inferred" })) }]
       : [];
     return {
       parts: {
-        results: [summary(decision), ...judged, { adr }, ...(results as CheckResult[])],
+        results: [decisionResult(decision), ...judged, { adr }, ...results],
         actions,
         errors: [],
         summary: summaryOf(results, actions, `${decision.id}: `),

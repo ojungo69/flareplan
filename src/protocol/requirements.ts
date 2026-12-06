@@ -80,7 +80,11 @@ async function knownRequirementIds(root: StateRoot): Promise<string[]> {
   return names.filter((n) => n.endsWith(".yaml") && KEY_RE.test(n.slice(0, -5))).map((n) => `REQ-${n.slice(0, -5)}`);
 }
 
-/** Edits a requirement file through the YAML document, so comments and layout survive; the result is validated before it is written. */
+/**
+ * Edits a requirement file through the YAML document, so comments and layout survive; the result is validated before
+ * it is written. shortcut: no lock around read-edit-write of an input file, so two agents answering at the same moment
+ * can lose one answer; take a lock like the ledger's if parallel agents edit one requirement.
+ */
 async function editRequirement(root: StateRoot, reqId: string, edit: (doc: ReturnType<typeof parseDocument>) => void): Promise<Requirement> {
   assertId(reqId, "REQ");
   const key = reqId.slice("REQ-".length);
