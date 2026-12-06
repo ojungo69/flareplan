@@ -113,6 +113,25 @@ describe("start", () => {
     );
   });
 
+  it.each([
+    "Only one user can claim a coupon code",
+    "Two customers must never both book the same slot; only one booking may win",
+  ])("puts the KV pattern first even when no capability was guessed for %s", async (statement) => {
+    const r = await start(t.root, statement, T1);
+    const key = "kv.read-then-write:src/booking.ts#claimSlot";
+    expect(r.discover.capabilities).toEqual([]);
+    expect(r.questions).toContainEqual(expect.objectContaining({ kind: "fill_requirement", why: expect.objectContaining({ template: "requirement_capabilities_missing" }) }));
+    const link = r.questions.find((q) => q.kind === "link_code");
+    expect(link?.options).toEqual([key, "handler:src/index.ts#fetch"]);
+    expect(link?.why.params).toMatchObject({ judged: 0, candidates: 2 });
+
+    await t.run(["req", "link", r.requirement, "--code", key]);
+    await t.run(["req", "answer", r.requirement, "Q-capabilities", "--value", "single-winner"]);
+    expect((await t.run(["check"])).env.results).toContainEqual(expect.objectContaining({
+      rule: "kv.atomic-requirement", subject: key, status: "fail", message: expect.stringContaining(r.requirement),
+    }));
+  });
+
   it("hands discover a list that is still guessed, so discover says so too (spec §10)", async () => {
     const r = await start(t.root, EN, T1);
     const { env } = await t.run(["discover", r.requirement]);

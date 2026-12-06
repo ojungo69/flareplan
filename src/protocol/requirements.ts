@@ -104,10 +104,11 @@ function priorityAction(req: Requirement): Action {
 }
 
 const MAX_LINK_OPTIONS = 25;
+const LINK_READ_KINDS: ReadonlySet<string> = new Set(["kv.read-then-write", "d1.check-then-act", "kv.flag-read"]);
 /**
  * The fact kinds a rule compares with THIS requirement through links.code, by the rules' own predicates
  * (kv-atomic-requirement and d1-check-then-act: an ATOMIC_CAPS capability; kv-flag-propagation: a numeric limit):
- * listed first, so the cap never cuts them. Linking any other key makes no rule compare code with the requirement.
+ * listed first, before patterns that may matter once the capabilities or semantics change.
  */
 function judgedKinds(req: Requirement): ReadonlySet<string> {
   const kinds: string[] = [];
@@ -123,9 +124,10 @@ const placeOf = (key: string) => key.slice(key.indexOf(":") + 1).replace(/~\d+$/
 /**
  * Asks the agent to link a requirement to the code it is about, so the rules that compare code with a requirement
  * run. null once a linked key is in the snapshot. Candidates: facts of a product the capabilities point to (as claims
- * or as documented gaps: KV's tie to single-winner is a gap), else every fact but env.use; the judged kinds first
- * (params.judged counts them; a raw key of a place that has a judged fact is left out), then sorted, capped, the rest
- * counted. A scan that did not examine everything (or failed: code null) never says "none found" and never says a
+ * or as documented gaps: KV's tie to single-winner is a gap), else every fact but env.use. The judged kinds
+ * (counted in params.judged) lead, followed by other patterns that rules read, then raw keys. A pattern hides raw
+ * keys at the same place even before the requirement names its capabilities. Each tier is sorted before capping.
+ * A scan that did not examine everything (or failed: code null) never says "none found" and never says a
  * linked key is gone: only a complete scan does. Nothing in a complete snapshot: says so and lists no key.
  */
 export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts" | "scope" | "config"> | null): Action | null {
@@ -146,12 +148,13 @@ export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts
   );
   const byProduct = code.facts.filter((f) => products.has(factProduct(f.kind) ?? ""));
   const pool = byProduct.length > 0 ? byProduct : code.facts.filter((f) => f.kind !== "env.use");
-  const JUDGED_KINDS = judgedKinds(req);
-  const rank = (f: { kind: string }) => (JUDGED_KINDS.has(f.kind) ? 0 : 1);
-  const judgedPlaces = new Set(pool.filter((f) => JUDGED_KINDS.has(f.kind)).map((f) => placeOf(f.key)));
-  const candidates = pool.filter((f) => JUDGED_KINDS.has(f.kind) || !judgedPlaces.has(placeOf(f.key)));
-  const keys = [...new Map([...candidates].sort((a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((f) => [f.key, f])).keys()];
-  const judged = new Set(candidates.filter((f) => JUDGED_KINDS.has(f.kind)).map((f) => f.key)).size;
+  const judgedForReq = judgedKinds(req);
+  const rank = (f: { kind: string }) => (judgedForReq.has(f.kind) ? 0 : LINK_READ_KINDS.has(f.kind) ? 1 : 2);
+  const patternPlaces = new Set(pool.filter((f) => rank(f) < 2).map((f) => placeOf(f.key)));
+  const candidates = pool.filter((f) => rank(f) < 2 || !patternPlaces.has(placeOf(f.key)));
+  candidates.sort((a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const keys = [...new Set(candidates.map((f) => f.key))];
+  const judged = new Set(candidates.filter((f) => judgedForReq.has(f.kind)).map((f) => f.key)).size;
   const shown = keys.slice(0, MAX_LINK_OPTIONS);
   const template = stale ? "requirement_link_stale" : missing ? "requirement_link_unverified" : keys.length > 0 ? "requirement_unlinked" : partial ? "requirement_unlinked_partial_scan" : "requirement_unlinked_no_candidate";
   return makeAction(`${req.id}:link-code`, {
