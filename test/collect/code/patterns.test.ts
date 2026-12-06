@@ -1,0 +1,752 @@
+// The Worker patterns run in-process here (the child only wraps analyzeFile in stdin/stdout).
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import * as z from "zod";
+import { analyzeFile } from "../../../src/collect/code/analyze.ts";
+import type { BindingKinds } from "../../../src/collect/code/scan.ts";
+import { CodeFact } from "../../../src/core/schema/code.ts";
+
+const fixture = (p: string) => readFileSync(new URL(`../../../fixtures/workers/${p}`, import.meta.url), "utf8");
+const scan = (text: string, kinds: BindingKinds = {}, path = "src/index.ts") => {
+  const r = analyzeFile({ path, text, lang: "ts" }, kinds);
+  expect(r.ok).toBe(true);
+  // Every fact must survive the snapshot schema, or the whole snapshot would be thrown away.
+  z.array(CodeFact).parse(r.facts);
+  return r;
+};
+const ofKind = <K extends CodeFact["kind"]>(facts: CodeFact[], kind: K) => facts.filter((f): f is Extract<CodeFact, { kind: K }> => f.kind === kind);
+
+describe("env.use", () => {
+  it("finds env.X, destructuring, a handler's env under any name, this.env and c.env; one fact per binding and file", () => {
+    const { facts } = scan(`
+      export default {
+        async fetch(req, bindings) {
+          const { AUTH, DB: db } = env;
+          await bindings.KV.get("a");
+          return env.KV.get("b");
+        },
+      };
+      export class Room extends DurableObject {
+        run() { return this.env.ROOMS; }
+      }
+      app.get("/", (c) => c.env.HONO);
+      const build = process.env.NODE_ENV + import.meta.env.MODE;
+    `);
+    const uses = ofKind(facts, "env.use");
+    expect(uses.map((f) => [f.key, f.fn])).toEqual([
+      ["env.use:src/index.ts#AUTH", "fetch"],
+      ["env.use:src/index.ts#DB", "fetch"],
+      ["env.use:src/index.ts#HONO", "<module>"],
+      ["env.use:src/index.ts#KV", "fetch"],
+      ["env.use:src/index.ts#ROOMS", "Room.run"],
+    ]);
+    expect(uses.find((f) => f.binding === "KV")?.loc).toEqual({ file: "src/index.ts", line: 5, column: 25 });
+  });
+
+  it("treats a parameter typed Env or *Env as the env, whatever its name", () => {
+    const { facts } = scan("export async function claim(bindings: BookingEnv, slot: string) { return bindings.BOOKINGS.get(slot); }\nexport function f({ KV }: Env) { return KV.list(); }\n", {
+      BOOKINGS: "kv",
+      KV: "kv",
+    });
+    expect(facts.map((f) => f.key)).toEqual(["env.use:src/index.ts#BOOKINGS", "env.use:src/index.ts#KV", "kv.op:src/index.ts#claim", "kv.op:src/index.ts#f"]);
+  });
+
+  it("reports a binding handed to other code: its calls there are not seen", () => {
+    const r = scan("export async function f(env, slot) {\n  return claim(env.BOOKINGS, slot);\n}\n", { BOOKINGS: "kv" });
+    expect(ofKind(r.facts, "kv.op")).toEqual([]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:2", reason: "other" }]);
+  });
+
+  it.each([
+    ["through a conditional", "save(c ? env.KV : env.KV2);"],
+    ["through a logical fallback", "save(env.KV ?? env.KV2);"],
+    ["in an array", "saveAll([env.KV]);"],
+    ["spread from an array", "saveAll(...[env.KV]);"],
+    ["returned through a conditional", "return c ? env.KV : null;"],
+  ])("reports a binding handed to other code %s", (_, body) => {
+    const r = scan(`export async function f(env, c) {\n  ${body}\n}\n`, { KV: "kv", KV2: "kv" });
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts:2", reason: "other" });
+  });
+
+  it("does not report a binding only tested by a conditional", () => {
+    expect(scan("export function f(env) { return env.KV ? 1 : 0; }\n", { KV: "kv" }).notExamined).toEqual([]);
+  });
+
+  // Pins the shortcut in ast.ts envTyped: an untyped env under another name is not followed.
+  it("does not see the env in an untyped parameter under another name (known limit)", () => {
+    const r = scan("export async function claim(e, slot) {\n  const v = await e.KV.get(slot);\n  if (!v) await e.KV.put(slot, '1');\n}\n", { KV: "kv" });
+    expect(r.facts).toEqual([]);
+    expect(r.notExamined).toEqual([]);
+  });
+
+  it("reports env[name] with a computed name instead of guessing", () => {
+    const r = scan("export function f(env, name) { return env[name]; }\n");
+    expect(ofKind(r.facts, "env.use")).toEqual([]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:1", reason: "other" }]);
+  });
+});
+
+describe("KV", () => {
+  it("finds kv.read-then-write in claimSlot of booking-kv", () => {
+    const { facts } = scan(fixture("booking-kv/src/booking.ts"), { BOOKINGS: "kv" }, "src/booking.ts");
+    expect(ofKind(facts, "kv.read-then-write")).toEqual([
+      {
+        kind: "kv.read-then-write",
+        key: "kv.read-then-write:src/booking.ts#claimSlot",
+        binding: "BOOKINGS",
+        key_expr: "key",
+        fn: "claimSlot",
+        get_loc: { file: "src/booking.ts", line: 8, column: 23 },
+        put_loc: { file: "src/booking.ts", line: 10, column: 8 },
+      },
+    ]);
+  });
+
+  it("does not pair a read and a write of different keys", () => {
+    const { facts } = scan("export async function f(env, a, b) { if (!(await env.KV.get(a))) await env.KV.put(b, '1'); }\n", { KV: "kv" });
+    expect(ofKind(facts, "kv.op").map((f) => f.op)).toEqual(["get", "put"]);
+    expect(ofKind(facts, "kv.read-then-write")).toEqual([]);
+  });
+
+  it("keeps KV ops only on bindings the config types as KV; an R2 get above does not shift KV keys", () => {
+    const body = "export async function f(env) { await env.FILES.get('a'); await env.UNTYPED.get('b'); return env.KV.get('c'); }\n";
+    const r = scan(body, { KV: "kv", FILES: "r2" });
+    expect(ofKind(r.facts, "kv.op").map((f) => [f.key, f.binding])).toEqual([["kv.op:src/index.ts#f", "KV"]]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts#UNTYPED", reason: "unknown_binding_kind" }]);
+  });
+
+  it("finds a kill switch read with the cache time var the function reads", () => {
+    const { facts } = scan(
+      [
+        "export default {",
+        "  async fetch(request, env) {",
+        "    const cacheMs = Number(env.KILL_SWITCH_CACHE_MS);",
+        '    const killed = await env.CONFIG.get("checkout", { cacheTtl: cacheMs / 1000 });',
+        '    const theme = await env.CONFIG.get("theme");',
+        "    return new Response(killed ?? theme);",
+        "  },",
+        "};",
+      ].join("\n"),
+      { CONFIG: "kv", KILL_SWITCH_CACHE_MS: "var" },
+    );
+    expect(ofKind(facts, "kv.flag-read")).toEqual([
+      {
+        kind: "kv.flag-read",
+        key: "kv.flag-read:src/index.ts#fetch",
+        binding: "CONFIG",
+        key_expr: '"checkout"',
+        fn: "fetch",
+        cache_ms_var: "KILL_SWITCH_CACHE_MS",
+        loc: { file: "src/index.ts", line: 4, column: 25 },
+      },
+    ]);
+  });
+
+  it("treats every read of a namespace named like a flag store as a flag read", () => {
+    const { facts } = scan('export async function f(env) { const enabled = await env.FEATURE_FLAGS.get("new-checkout"); return enabled === "on"; }\n', {
+      FEATURE_FLAGS: "kv",
+    });
+    expect(ofKind(facts, "kv.flag-read").map((f) => [f.binding, f.key_expr, f.cache_ms_var])).toEqual([["FEATURE_FLAGS", '"new-checkout"', null]]);
+  });
+});
+
+describe("queue consumer", () => {
+  it("notify-queue: fetch in the message loop, no per-message ack, no dedup signal", () => {
+    const { facts } = scan(fixture("notify-queue/src/index.ts"), { NOTIFY_QUEUE: "queue_producer", WEBHOOK_URL: "var", API_TOKEN: "var" });
+    expect(ofKind(facts, "queue.consumer")).toEqual([
+      {
+        kind: "queue.consumer",
+        key: "queue.consumer:src/index.ts#queue",
+        fn: "queue",
+        side_effects: ["external_fetch"],
+        per_message_ack: false,
+        dedup_signals: [],
+        complete: true,
+        loc: { file: "src/index.ts", line: 20, column: 8 },
+      },
+    ]);
+    expect(ofKind(facts, "queue.produce").map((f) => f.key)).toEqual(["queue.produce:src/index.ts#fetch"]);
+  });
+
+  it("tells a consumer it could not follow apart from one with no side effects", () => {
+    const none = scan("export default { async queue(batch) { for (const m of batch.messages) { console.log(m.id); m.ack(); } } };");
+    expect(ofKind(none.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: true });
+    expect(none.notExamined).toEqual([]);
+    const hidden = scan('import { deliver } from "./deliver";\nexport default { async queue(batch, env) { for (const m of batch.messages) { await deliver(m, env); m.ack(); } } };');
+    expect(ofKind(hidden.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: false });
+    expect(hidden.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
+  });
+
+  it.each([
+    ["an imported handler", 'import { handleQueue } from "./consumer";\nexport default { async fetch() { return new Response(); }, queue: handleQueue };'],
+    ["a member of another object", 'import { worker } from "./worker";\nexport default { queue: worker.queue };'],
+  ])("still gives %s a consumer fact, marked incomplete", (_, text) => {
+    const r = scan(text);
+    expect(ofKind(r.facts, "queue.consumer")).toEqual([
+      {
+        kind: "queue.consumer",
+        key: "queue.consumer:src/index.ts#queue",
+        fn: "queue",
+        side_effects: [],
+        per_message_ack: false,
+        dedup_signals: [],
+        complete: false,
+        loc: expect.objectContaining({ file: "src/index.ts", line: 2 }),
+      },
+    ]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
+  });
+
+  it("the snapshot schema still accepts a consumer fact without `complete` (older records)", () => {
+    const old = { kind: "queue.consumer", key: "queue.consumer:src/index.ts#queue", fn: "queue", side_effects: [], per_message_ack: false, dedup_signals: [] };
+    expect(CodeFact.parse({ ...old, loc: { file: "src/index.ts", line: 1, column: 0 } })).not.toHaveProperty("complete");
+  });
+
+  it("a dedup row written with ON CONFLICT DO NOTHING before fetch is a dedup signal; acks are seen", () => {
+    const { facts } = scan(
+      `export default {
+        async queue(batch, env) {
+          for (const msg of batch.messages) {
+            const { meta } = await env.DB.prepare("INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING").bind(msg.body.id).run();
+            if (meta.changes === 0) { msg.ack(); continue; }
+            await fetch("https://hooks.example.invalid", { method: "POST", headers: { "Idempotency-Key": msg.body.id } });
+            msg.ack();
+          }
+        },
+      };`,
+      { DB: "d1" },
+    );
+    expect(ofKind(facts, "queue.consumer")[0]).toMatchObject({
+      side_effects: ["external_fetch", "d1_write"],
+      per_message_ack: true,
+      dedup_signals: ["dedup_key_before_effect", "on_conflict", "idempotency_header"],
+      complete: true,
+    });
+  });
+
+  // Each of these still repeats the fetch when a message comes twice: none is a sign of deduplication.
+  it.each([
+    ["an unchecked ON CONFLICT DO NOTHING before the fetch", "await env.DB.prepare('INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING').bind(m.body.id).run(); await fetch(URL);"],
+    ["an unchecked INSERT OR IGNORE before the fetch", "await env.DB.prepare('INSERT OR IGNORE INTO sent (id) VALUES (?)').bind(m.body.id).run(); await fetch(URL);"],
+    ["an upsert after the fetch", "await fetch(URL); await env.DB.prepare('INSERT INTO sent (id) VALUES (?) ON CONFLICT(id) DO UPDATE SET at = 1').bind(m.body.id).run();"],
+    ["a checked DO NOTHING after the fetch", "await fetch(URL); const r = await env.DB.prepare('INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING').bind(m.body.id).run(); if (r.meta.changes === 0) return;"],
+    ["a checked upsert before the fetch", "const r = await env.DB.prepare('INSERT OR REPLACE INTO sent (id) VALUES (?)').bind(m.body.id).run(); if (r.meta.changes === 0) continue; await fetch(URL);"],
+  ])("gives no dedup signal for %s", (_, body) => {
+    const r = scan(`const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} } } };`, { DB: "d1" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: [], complete: true });
+  });
+
+  // What the unfollowed call does is not seen, so the insert may guard nothing: no signal on a partial consumer.
+  it.each([
+    ["an unchecked INSERT OR IGNORE", "await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run();"],
+    ["a checked INSERT OR IGNORE", "const r = await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run(); if (r.meta.changes === 0) continue;"],
+  ])("gives no dedup signal for %s followed by imported code", (_, body) => {
+    const r = scan(`import { notify } from "./notify";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} await notify(m); } } };`, { DB: "d1" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], dedup_signals: [], complete: false });
+  });
+
+  it("counts ON CONFLICT DO NOTHING when such inserts are all the consumer does", () => {
+    const r = scan("export default { async queue(batch, env) { for (const m of batch.messages) await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run(); } };", {
+      DB: "d1",
+    });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], dedup_signals: ["on_conflict"] });
+  });
+
+  it("an ack in a loop of its own, after the effects, is not a per-message ack", () => {
+    const r = scan(`export default {
+      async queue(batch, env) {
+        for (const m of batch.messages) await fetch("https://hooks.example.invalid", { body: String(m.id) });
+        batch.messages.forEach((m) => m.ack());
+      },
+    };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: false, complete: true });
+  });
+
+  // SQL that is not a literal SELECT may write; it counts as a write, as exec() does.
+  it.each([
+    ["SQL kept in a const", "const sql = 'INSERT INTO sent (id) VALUES (?)'; await env.DB.prepare(sql).bind(m.id).run();", true],
+    ["a template with a substitution", "await env.DB.prepare(`INSERT INTO ${TABLE} (id) VALUES (?)`).bind(m.id).run();", true],
+    ["a CTE write", "await env.DB.prepare('WITH v AS (SELECT ? AS id) INSERT INTO sent (id) SELECT id FROM v').bind(m.id).run();", false],
+  ])("counts D1 SQL it cannot classify (%s) as a write in a consumer", (_, body, reported) => {
+    const r = scan(`const TABLE = "sent";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`, { DB: "d1" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], per_message_ack: true, complete: true });
+    expect(r.notExamined).toEqual(reported ? [{ item: "src/index.ts:2", reason: "orm_or_dynamic_sql" }] : []);
+  });
+
+  it("a literal SELECT in a consumer is a read, not a side effect", () => {
+    const r = scan("export default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.prepare('SELECT 1 FROM sent WHERE id = ?').bind(m.id).first(); m.ack(); } } };", {
+      DB: "d1",
+    });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: true });
+  });
+
+  it("follows same-file helpers, and reports a call into imported code", () => {
+    const r = scan(
+      `import { notify } from "./notify";
+      async function send(env, m) { await env.OUT.send(m.body); }
+      export default {
+        async queue(batch, env) {
+          batch.messages.forEach(async (m) => { await send(env, m); await notify(m); if (m.id) m.ack(); });
+        },
+      };`,
+      { OUT: "queue_producer" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, dedup_signals: ["message_id_check"], complete: false });
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+  });
+
+  it("follows this.method() in a class-based entrypoint; a member call on an import counts as not followed", () => {
+    const r = scan(
+      `import * as mail from "./mail";
+      export default class extends WorkerEntrypoint {
+        async queue(batch) { for (const m of batch.messages) { await this.deliver(m); await mail.log(m); } }
+        async deliver(m) { await this.env.FILES.put(m.id, m.body); }
+      }`,
+      { FILES: "r2" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ key: "queue.consumer:src/index.ts#queue", side_effects: ["r2_write"], per_message_ack: false, complete: false });
+    expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
+  });
+
+  it("follows this.method() to a sibling of an object-literal export, and a method of a same-file object", () => {
+    const sibling = scan(`export default {
+      async queue(batch, env) { for (const m of batch.messages) { await this.process(m, env); m.ack(); } },
+      async process(m, env) { await fetch("https://hooks.example.invalid", { method: "POST", body: JSON.stringify(m.body) }); },
+    };`);
+    expect(ofKind(sibling.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+    expect(sibling.notExamined).toEqual([]);
+    const helper = scan(`const svc = { async handle(m, env) { await env.OUT.send(m.body); }, log: (m) => console.log(m.id) };
+    export default { async queue(batch, env) { for (const m of batch.messages) { await svc.handle(m, env); svc.log(m); } } };`, {
+      OUT: "queue_producer",
+    });
+    expect(ofKind(helper.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], complete: true });
+    expect(helper.notExamined).toEqual([]);
+  });
+
+  it.each([
+    ["handle.call(this, m, env)", "for (const m of batch.messages) await handle.call(this, m, env);"],
+    ["handle.apply(this, [m, env])", "for (const m of batch.messages) await handle.apply(this, [m, env]);"],
+    ["a callback: map(handle)", "await Promise.all(batch.messages.map(handle));"],
+    ["a bound callback: forEach(handle.bind(null))", "batch.messages.forEach(handle.bind(null));"],
+    ["an object holding it: { handle }", "for (const m of batch.messages) await svc.handle(m, env);"],
+    ["an object holding it: { run: handle }", "for (const m of batch.messages) await svc.run(m, env);"],
+  ])("follows a same-file function reached through %s", (_, body) => {
+    const r = scan(`async function handle(m, env) { await fetch("https://hooks.example.invalid", { body: String(m.id) }); }
+      const svc = { handle, run: handle };
+      export default { async queue(batch, env) { ${body} } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: true });
+    expect(r.notExamined).toEqual([]);
+  });
+
+  // Each of these hides what the call does: the consumer is reported, never shown as free of side effects.
+  it.each([
+    ["an imported class and a call on its instance", `import { Notifier } from "./notifier";
+      export default { async queue(batch, env) { const n = new Notifier(env); for (const m of batch.messages) await n.send(m.body); } };`],
+    ["this.method() that is not there", "export default { async queue(batch, env) { for (const m of batch.messages) await this.deliver(m, env); } };"],
+    ["env handed to a helper under another name", `async function save(m, e) { await e.OUT.send(m.body); }
+      export default { async queue(batch, env) { for (const m of batch.messages) await save(m, env); } };`],
+    ["a service binding, whose effects are not modelled", "export default { async queue(batch, env) { for (const m of batch.messages) await env.AUTH.fetch(m.body.url); } };"],
+    ["a client made by an unknown function", "export default { async queue(batch, env) { const client = makeClient(); for (const m of batch.messages) await client.post(m.body); } };"],
+    ["a field of the class", `export default class extends WorkerEntrypoint {
+      async queue(batch) { for (const m of batch.messages) await this.mailer.send(m.body); }
+    }`],
+    ["a module loaded with import()", 'export default { async queue(batch, env) { const mod = await import("./mailer"); for (const m of batch.messages) await mod.send(m.body); } };'],
+    ["an imported template tag", `import { sql } from "./db";
+      export default { async queue(batch, env) { for (const m of batch.messages) await sql\`INSERT INTO sent VALUES (\${m.id})\`; } };`],
+    ["env bound to a helper under another name", `async function save(e, m) { await e.OUT.send(m.body); }
+      export default { async queue(batch, env) { batch.messages.forEach(save.bind(null, env)); } };`],
+  ])("reports a consumer that reaches %s", (_, text) => {
+    const r = scan(text, { OUT: "queue_producer", AUTH: "service" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: false });
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+  });
+
+  it("does not report what it can see: globals, the batch and its messages, a response, and locals built from them", () => {
+    const r = scan(
+      `export default {
+        async queue(batch, env, ctx) {
+          const seen = [];
+          for (const m of batch.messages) {
+            try {
+              const res = await fetch(env.WEBHOOK_URL, { method: "POST", body: JSON.stringify(m.body) });
+              const data = await res.json();
+              for (const item of data.items) seen.push(item.id.trim());
+              const { tags } = m.body;
+              tags.map((t) => t.toLowerCase()).forEach((t) => console.log(t));
+              const top = tags.filter((t) => t).map((t) => t.trim()).sort().slice(0, 3).concat([]).reverse().join(",").trim().toLowerCase();
+              console.log(String.raw\`\${top}\`);
+              await new Promise((resolve) => { setTimeout(resolve, 10); resolve(); });
+              m.ack();
+            } catch (e) {
+              console.error(e.message.slice(0, 50));
+              m.retry({ delaySeconds: 10 });
+            }
+          }
+          ctx.waitUntil(Promise.resolve(seen.length));
+          if (seen.length === 0) batch.retryAll();
+          const url = new URL(env.WEBHOOK_URL);
+          url.searchParams.set("n", String(seen.length));
+        },
+      };`,
+      { WEBHOOK_URL: "var" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+    expect(r.notExamined).toEqual([]);
+  });
+
+  it("counts exec() in a consumer as a D1 write, and reports its SQL as not examined", () => {
+    const r = scan('export default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.exec("INSERT INTO log VALUES (1)"); m.ack(); } } };', {
+      DB: "d1",
+    });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], per_message_ack: true, complete: true });
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:1", reason: "orm_or_dynamic_sql" }]);
+  });
+});
+
+describe("D1", () => {
+  const d1 = (body: string) => scan(`export async function reserve(env, slot, user) {\n${body}\n}\n`, { DB: "d1" });
+
+  it("a SELECT then an INSERT on the same table is a check-then-act with no mitigation", () => {
+    const { facts } = d1(`
+      const taken = await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
+      if (taken) return false;
+      await env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();
+      return true;`);
+    expect(ofKind(facts, "d1.check-then-act")).toEqual([
+      {
+        kind: "d1.check-then-act",
+        key: "d1.check-then-act:src/index.ts#reserve",
+        binding: "DB",
+        table: "slots",
+        fn: "reserve",
+        select_loc: { file: "src/index.ts", line: 3, column: 26 },
+        write_loc: { file: "src/index.ts", line: 5, column: 12 },
+        mitigations: [],
+      },
+    ]);
+  });
+
+  it("a conditional UPDATE whose meta.changes is checked carries both mitigations", () => {
+    const { facts } = d1(`
+      const row = await env.DB.prepare("SELECT booked_by FROM slots WHERE id = ?").bind(slot).first();
+      if (row?.booked_by) return false;
+      const result = await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE id = ? AND booked_by IS NULL").bind(user, slot).run();
+      return result.meta.changes === 1;`);
+    expect(ofKind(facts, "d1.check-then-act")[0]?.mitigations).toEqual(["conditional_where", "checks_changes"]);
+  });
+
+  it("batch() is not a mitigation", () => {
+    const { facts } = d1(`
+      const row = await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
+      if (row) return false;
+      const insert = env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)");
+      await env.DB.batch([insert.bind(slot, user), env.DB.prepare("UPDATE stats SET n = n + 1")]);
+      return true;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.table, s.in_batch])).toEqual([
+      ["select", "slots", false],
+      ["insert", "slots", true],
+      ["update", "stats", true],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  it("booking-d1 claimSlot is one conditional UPDATE … RETURNING and no check-then-act", () => {
+    const { facts } = scan(fixture("booking-d1/src/booking.ts"), { DB: "d1" }, "src/booking.ts");
+    expect(ofKind(facts, "d1.statement")).toEqual([
+      {
+        kind: "d1.statement",
+        key: "d1.statement:src/booking.ts#claimSlot",
+        binding: "DB",
+        sql: "UPDATE slots SET booked_by = ? WHERE id = ? AND booked_by IS NULL RETURNING id",
+        op: "update",
+        table: "slots",
+        conditional: true,
+        checks_changes: true,
+        returning: true,
+        in_batch: false,
+        fn: "claimSlot",
+        loc: { file: "src/booking.ts", line: 7, column: 20 },
+      },
+    ]);
+    expect(ofKind(facts, "d1.check-then-act")).toEqual([]);
+  });
+
+  it(".first() counts as a check only on a statement with RETURNING", () => {
+    const { facts } = d1(`
+      const row = await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
+      if (row) return false;
+      const done = await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE id = ?").bind(user, slot).first();
+      return done !== null;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.checks_changes])).toEqual([
+      ["select", false],
+      ["update", false],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  // The last writer silently replaces the first winner: the race itself, not a mitigation (spec §9.3).
+  it.each([
+    "INSERT OR REPLACE INTO slots (id, booked_by) VALUES (?, ?) RETURNING id",
+    "REPLACE INTO slots (id, booked_by) VALUES (?, ?) RETURNING id",
+    "INSERT INTO slots (id, booked_by) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET booked_by = excluded.booked_by RETURNING id",
+  ])("an INSERT that overwrites (%s) has no mitigation, whatever the code checks", (write) => {
+    const { facts } = d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;
+      const won = await env.DB.prepare("${write}").bind(slot, user).first();
+      return won !== null;`);
+    expect(ofKind(facts, "d1.statement")[1]?.checks_changes).toBe(true);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  it("INSERT OR IGNORE / DO NOTHING is on_conflict only when the code checks whether it won", () => {
+    const claim = (write: string, check: string) =>
+      ofKind(
+        d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;
+      const r = await env.DB.prepare("${write}").bind(slot, user).run();
+      return ${check};`).facts,
+        "d1.check-then-act",
+      ).map((f) => f.mitigations);
+    expect(claim("INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?)", "true")).toEqual([[]]);
+    expect(claim("INSERT INTO slots (id, booked_by) VALUES (?, ?) ON CONFLICT DO NOTHING", "true")).toEqual([[]]);
+    expect(claim("INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?)", "r.meta.changes === 1")).toEqual([["checks_changes", "on_conflict"]]);
+  });
+
+  // Without a condition, `changes` is 1 and RETURNING gives the row to every racer.
+  it("a write that tests nothing beyond its key is no mitigation, even with RETURNING or a changes check", () => {
+    const { facts } = d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;
+      const a = await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE id = ? RETURNING id").bind(user, slot).first();
+      const c = await env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();
+      return a !== null && c.meta.changes === 1;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.conditional, s.checks_changes])).toEqual([
+      ["select", false, false],
+      ["update", false, true],
+      ["insert", false, true],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[], []]);
+  });
+
+  // `WHERE date = ? AND time = ?` names one row by a composite key; it tests nothing about the row's state.
+  it("an UPDATE is conditional on IS [NOT] NULL or a test of a column it sets, not on a bare AND", () => {
+    const { facts } = d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE date = ? AND time = ?").bind(slot, slot).first()) return false;
+      const r = await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE date = ? AND time = ?").bind(user, slot, slot).run();
+      await env.DB.prepare("UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0").bind(slot).run();
+      await env.DB.prepare("UPDATE slots SET booked_by = NULL WHERE id = ? AND booked_by IS NOT NULL").bind(slot).run();
+      await env.DB.prepare("DELETE FROM holds WHERE slot = ? AND user = ?").bind(slot, user).run();
+      return r.meta.changes === 1;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.table, s.conditional])).toEqual([
+      ["select", "slots", false],
+      ["update", "slots", false],
+      ["update", "stock", true],
+      ["update", "slots", true],
+      ["delete", "holds", false],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[], ["conditional_where"]]);
+  });
+
+  it("matches a kept statement to its runs in the same function or a callback in it, not to a same-named one elsewhere", () => {
+    const { facts } = scan(
+      [
+        "export async function f(env, slot) {",
+        '  const stmt = env.DB.prepare("UPDATE slots SET n = 1 WHERE id = ? AND n IS NULL");',
+        "  return Promise.all([slot].map(async function run(s) { const r = await stmt.bind(s).run(); return r.meta.changes; }));",
+        "}",
+        "export async function g(env, slot) {",
+        '  const stmt = env.DB.prepare("UPDATE slots SET n = 2 WHERE id = ?");',
+        "  await env.DB.batch([stmt.bind(slot)]);",
+        "}",
+        "export async function h(env, slot) {",
+        '  const stmt = env.DB.prepare("UPDATE slots SET n = 3 WHERE id = ?");',
+        "  await stmt.bind(slot).run();",
+        "}",
+      ].join("\n"),
+      { DB: "d1" },
+    );
+    expect(ofKind(facts, "d1.statement").map((s) => [s.fn, s.checks_changes, s.in_batch])).toEqual([
+      ["f", true, false],
+      ["g", false, true],
+      ["h", false, false],
+    ]);
+  });
+
+  it("reads a D1 session handle, stored or inline, like the binding itself", () => {
+    const r = d1(`
+      const db = env.DB.withSession("first-primary");
+      const row = await db.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
+      if (row) return false;
+      await env.DB.withSession().prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();
+      return true;`);
+    expect(ofKind(r.facts, "d1.statement").map((s) => [s.binding, s.op, s.table])).toEqual([
+      ["DB", "select", "slots"],
+      ["DB", "insert", "slots"],
+    ]);
+    expect(ofKind(r.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+    expect(r.notExamined).toEqual([]);
+  });
+
+  it("reports a session handle that leaves the function, and SQL run through exec()", () => {
+    const r = scan(
+      [
+        "export class Repo {",
+        "  constructor(env) { this.db = env.DB.withSession(); }",
+        "  open(env) { return env.DB.withSession(); }",
+        "  load(env, id) { return find(env.DB.withSession(), id); }",
+        '  wipe(env) { return env.DB.exec("DELETE FROM slots"); }',
+        "}",
+      ].join("\n"),
+      { DB: "d1" },
+    );
+    expect(ofKind(r.facts, "d1.statement")).toEqual([]);
+    expect(r.notExamined).toEqual([
+      { item: "src/index.ts:5", reason: "orm_or_dynamic_sql" },
+      { item: "src/index.ts:2", reason: "orm_or_dynamic_sql" },
+      { item: "src/index.ts:3", reason: "orm_or_dynamic_sql" },
+      { item: "src/index.ts:4", reason: "orm_or_dynamic_sql" },
+    ]);
+  });
+
+  it("SQL it cannot see (built strings, an ORM) is reported, not dropped silently", () => {
+    const r = scan("export function f(env, t) {\n  drizzle(env.DB);\n  return env.DB.prepare(`SELECT * FROM ${t}`).all();\n}\n", { DB: "d1" });
+    expect(ofKind(r.facts, "d1.statement")).toEqual([]);
+    expect(r.notExamined).toEqual([
+      { item: "src/index.ts:3", reason: "orm_or_dynamic_sql" },
+      { item: "src/index.ts:2", reason: "orm_or_dynamic_sql" },
+    ]);
+  });
+});
+
+describe("handlers, classes, imports, keys", () => {
+  it("finds handlers through a top-level object, Durable Object classes and imports to follow", () => {
+    const r = scan(`
+      import type { Env } from "./types";
+      import { helper } from "./helper.js";
+      export { Room } from "./room";
+      const worker = {
+        async fetch() { const m = await import("./lazy"); const n = await import(name); return fetch(m.url); },
+        async scheduled() {},
+      } satisfies ExportedHandler;
+      export default worker;
+      export class Counter extends DurableObject {
+        constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => {}); }
+      }
+    `);
+    expect(r.facts.filter((f) => f.kind === "handler" || f.kind === "do.class" || f.kind === "fetch.external").map((f) => f.key)).toEqual([
+      "do.class:src/index.ts#Counter",
+      "fetch.external:src/index.ts#fetch",
+      "handler:src/index.ts#fetch",
+      "handler:src/index.ts#scheduled",
+    ]);
+    expect(ofKind(r.facts, "do.class")[0]?.uses_block_concurrency).toBe(true);
+    expect(r.imports).toEqual(["./helper.js", "./room", "./lazy"]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:6", reason: "dynamic_import" }]);
+  });
+
+  const consumer = (text: string, kinds: BindingKinds = {}) => {
+    const r = scan(text, kinds);
+    return { handlers: ofKind(r.facts, "handler").map((f) => f.handler), consumer: ofKind(r.facts, "queue.consumer")[0], notExamined: r.notExamined };
+  };
+  const QUEUE = "async queue(batch, env) { for (const m of batch.messages) { await env.OUT.send(m.body); m.ack(); } }";
+
+  it("finds the handlers of a default export wrapped by Sentry.withSentry(options, handler)", () => {
+    const r = consumer(
+      `import * as Sentry from "@sentry/cloudflare";
+      export default Sentry.withSentry(
+        (env) => ({ dsn: env.SENTRY_DSN, tracesSampleRate: 1.0 }),
+        { async fetch(request, env) { return new Response("ok"); }, ${QUEUE} } satisfies ExportedHandler<Env>,
+      );`,
+      { OUT: "queue_producer" },
+    );
+    expect(r).toEqual({
+      handlers: ["fetch", "queue"],
+      consumer: expect.objectContaining({ key: "queue.consumer:src/index.ts#queue", side_effects: ["queue_send"], per_message_ack: true, complete: true }),
+      notExamined: [],
+    });
+  });
+
+  it("finds the handlers of instrument(handler, config) through top-level names, and of export { worker as default }", () => {
+    const instrumented = consumer(
+      `import { instrument } from "@microlabs/otel-cf-workers";
+      const handler = { ${QUEUE} } satisfies ExportedHandler<Env>;
+      const config = (env, trigger) => ({ exporter: { url: "https://otel.example.invalid" }, service: { name: "example-worker" } });
+      export default instrument(handler, config);`,
+      { OUT: "queue_producer" },
+    );
+    expect(instrumented).toMatchObject({ handlers: ["queue"], consumer: { side_effects: ["queue_send"], complete: true }, notExamined: [] });
+    // A tracing config's `fetch: { … }` is data, not a second fetch handler.
+    const literalConfig = consumer(`const worker = { async fetch() { return new Response(); } };
+      export default instrument(worker, { service: { name: "example-worker" }, fetch: { includeTraceContext: false } });`);
+    expect(literalConfig).toMatchObject({ handlers: ["fetch"], notExamined: [] });
+    const named = consumer(`const worker = { ${QUEUE} };\nexport { worker as default };`, { OUT: "queue_producer" });
+    expect(named).toMatchObject({ handlers: ["queue"], consumer: { side_effects: ["queue_send"], complete: true }, notExamined: [] });
+  });
+
+  it("finds a handler held in a class field of a default-exported class", () => {
+    const r = consumer(
+      `export default class extends WorkerEntrypoint {
+        queue = async (batch) => { for (const m of batch.messages) { await this.env.OUT.send(m.body); m.ack(); } };
+        static fetch = () => new Response();
+      }`,
+      { OUT: "queue_producer" },
+    );
+    expect(r).toMatchObject({ handlers: ["queue"], consumer: { key: "queue.consumer:src/index.ts#queue", side_effects: ["queue_send"], complete: true }, notExamined: [] });
+  });
+
+  // Each of these may hold a queue handler the file does not show: never silently "no consumer".
+  it.each([
+    ["a wrapper around an imported handler", 'import { handler } from "./handler";\nexport default withTracing(handler);'],
+    ["an app object made by new", 'import { Hono } from "hono";\nconst app = new Hono();\nexport default app;'],
+    ["a member of another object", 'import { workers } from "./workers";\nexport default workers.main;'],
+    ["a named import passed on", 'import { worker } from "./worker";\nexport default worker;'],
+    ["a named re-export", 'export { worker as default } from "./worker";'],
+    ["a spread into the handler object", 'import { base } from "./base";\nexport default { ...base, async fetch() { return new Response(); } };'],
+    ["a wrapper given an imported handler and an options object", 'import { handler } from "./handler";\nexport default instrument(handler, { service: { name: "example-worker" } });'],
+    ["an app made by new with options", 'import { Hono } from "hono";\nexport default new Hono({ strict: false });'],
+  ])("reports a default export whose handlers it cannot see: %s", (_, text) => {
+    const r = consumer(text, { OUT: "queue_producer" });
+    expect(r.consumer).toBeUndefined();
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts#default", reason: "other" });
+  });
+
+  it("keeps a queue handler two wrapper arguments both offer as a consumer it could not follow", () => {
+    const r = consumer(`export default merge({ ${QUEUE} }, { async queue(batch) {} });`, { OUT: "queue_producer" });
+    expect(r.handlers).toEqual(["queue"]);
+    expect(r.consumer).toMatchObject({ key: "queue.consumer:src/index.ts#queue", side_effects: [], complete: false });
+    expect(r.notExamined).toEqual([
+      { item: "src/index.ts#default", reason: "other" },
+      { item: "src/index.ts#queue", reason: "other" },
+    ]);
+  });
+
+  it.each([
+    ["a default-exported helper function", "export default function slugify(s) { return s.toLowerCase(); }"],
+    ["a default-exported literal", 'export default "example";'],
+    ["the default export of a relative module, passed on", 'import worker from "./worker";\nexport default worker;'],
+    ["a default re-export of a relative module", 'export { default } from "./worker";'],
+  ])("does not report %s, which holds no handlers of this file", (_, text) => {
+    expect(consumer(text).notExamined).toEqual([]);
+  });
+
+  it("keeps keys when lines are added above, and numbers repeats in source order", () => {
+    const body = "export async function f(env) { await env.KV.get('a'); await env.KV.get('b'); }\n";
+    const keys = (text: string) => scan(text, { KV: "kv" }).facts.map((f) => f.key);
+    expect(keys(body)).toEqual(["env.use:src/index.ts#KV", "kv.op:src/index.ts#f", "kv.op:src/index.ts#f~2"]);
+    expect(keys(`// header\n\nexport const unrelated = 1;\n${body}`)).toEqual(keys(body));
+  });
+
+  it("gives ASCII keys to non-ASCII names and odd bindings, so the snapshot schema accepts them", () => {
+    const { facts } = scan("export async function 予約(env) { return [env['x y'], await env.KV.get('k')]; }\n", { KV: "kv" }, "src/予約.ts");
+    expect(facts.map((f) => f.key)).toEqual([
+      "env.use:src/予約.ts#KV",
+      "env.use:src/予約.ts#x$u0020y",
+      "kv.op:src/予約.ts#$u4e88$u7d04",
+    ]);
+    expect(ofKind(facts, "kv.op")[0]?.fn).toBe("予約");
+  });
+
+  it("collects string-typed Env members as secret candidates", () => {
+    const r = scan("interface Env { A?: string; B: 'x' | 'y'; C; KV: KVNamespace; D: number }\ndeclare namespace Cloudflare { interface Env { E: string } }\n");
+    expect(r.envMembers).toEqual(["A", "B", "C", "E"]);
+  });
+});

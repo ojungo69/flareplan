@@ -1,0 +1,93 @@
+// Config mode of the parser child: the literal parts of cloudflare.config.ts, read without running it (spec §8.1).
+import { parseSync } from "oxc-parser";
+import { keyName, lineIndex, lineStartsOf, type N, unwrap } from "./ast.ts";
+import type { ParsedConfig } from "./scan.ts";
+
+const OMIT = Symbol("non-literal");
+type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
+
+/** `a.b`, `a[0]`, `vars["MY-KEY"]`: dot for identifier keys, a JSON string in brackets for others. */
+const child = (path: string, key: string) =>
+  /^[A-Za-z_$][\w$]*$/.test(key) ? (path === "" ? key : `${path}.${key}`) : `${path}[${JSON.stringify(key)}]`;
+
+function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
+  const decl = program.body.find((s: N) => s.type === "ExportDefaultDeclaration")?.declaration;
+  const top = decl ? unwrap(decl) : null;
+  const call = top?.type === "CallExpression" ? top : null;
+  const callArg = call?.arguments[0] ? unwrap(call.arguments[0]) : null;
+  const root = top?.type === "ObjectExpression" ? top : callArg?.type === "ObjectExpression" ? callArg : null;
+  if (!root) return { ok: false, reason: "no_default_export", value: null, dynamic: [], lines: {} };
+
+  const dynamic: ParsedConfig["dynamic"] = [];
+  // Only `defineConfig(<object>)` passes the object through as written (spec §8.1). Any other call, or more
+  // arguments, can change every key: the literal parts stay in `value`, and the root is listed as unknown.
+  const callee = call ? unwrap(call.callee) : null;
+  if (call && !(callee?.type === "Identifier" && callee.name === "defineConfig" && call.arguments.length === 1)) {
+    dynamic.push({ path: "", line: lineOf(call.start) });
+  }
+  const lines: ParsedConfig["lines"] = {};
+  const unknown = (path: string, n: N): typeof OMIT => {
+    dynamic.push({ path, line: lineOf(n.start) });
+    return OMIT;
+  };
+  const literal = (node: N, path: string): Value | typeof OMIT => {
+    const v = valueOf(unwrap(node), path);
+    if (v !== OMIT && path !== "") lines[path] = lineOf(unwrap(node).start);
+    return v;
+  };
+  const valueOf = (n: N, path: string): Value | typeof OMIT => {
+    if (n.type === "Literal") {
+      const v: unknown = n.value;
+      return n.regex || typeof v === "bigint" ? unknown(path, n) : (v as Value);
+    }
+    if (n.type === "TemplateLiteral" && n.expressions.length === 0) return n.quasis[0]?.value.cooked ?? unknown(path, n);
+    if (n.type === "UnaryExpression" && n.operator === "-" && unwrap(n.argument).type === "Literal" && typeof unwrap(n.argument).value === "number") {
+      return -unwrap(n.argument).value;
+    }
+    if (n.type === "ArrayExpression") {
+      // After a spread, no element's index is known.
+      if (n.elements.some((e: N | null) => e?.type === "SpreadElement")) return unknown(path, n);
+      return n.elements.map((e: N | null, i: number) => {
+        const v = e ? literal(e, `${path}[${i}]`) : unknown(`${path}[${i}]`, n);
+        // Kept as null so later elements keep their index; the dynamic entry says it is not a value.
+        return v === OMIT ? null : v;
+      });
+    }
+    if (n.type === "ObjectExpression") {
+      const counts = new Map<string, number>();
+      for (const p of n.properties) {
+        const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
+        if (k !== null) counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+      const obj: { [key: string]: Value } = {};
+      for (const p of n.properties) {
+        const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
+        // A spread or computed key can set any key of this object: the object's own path is reported.
+        if (k === null) unknown(path, p);
+        // A duplicated key, a getter, setter or method: that key is reported and left out.
+        else if (counts.get(k)! > 1 || p.kind !== "init" || p.method) unknown(child(path, k), p);
+        else {
+          const v = literal(p.value, child(path, k));
+          if (v !== OMIT) obj[k] = v;
+        }
+      }
+      return obj;
+    }
+    return unknown(path, n);
+  };
+  const value = literal(root, "");
+  return { ok: true, value: value === OMIT ? {} : value, dynamic, lines };
+}
+
+export function analyzeConfig(file: { path: string; text: string }): ParsedConfig {
+  const failed = (reason?: ParsedConfig["reason"]): ParsedConfig => ({ ok: false, ...(reason ? { reason } : {}), value: null, dynamic: [], lines: {} });
+  try {
+    const parsed = parseSync(file.path, file.text, { lang: "ts", sourceType: "module", preserveParens: false });
+    // Parser messages quote the source, so only the fact that it failed leaves this process.
+    if (parsed.errors.some((e) => String(e.severity) === "Error")) return failed();
+    const starts = lineStartsOf(file.text);
+    return read(parsed.program as unknown as N, (offset) => lineIndex(starts, offset) + 1);
+  } catch (e) {
+    return failed(e instanceof RangeError ? "too_deep" : "parser_crash");
+  }
+}

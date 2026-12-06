@@ -1,0 +1,180 @@
+import { lstat, readdir } from "node:fs/promises";
+import { posix } from "node:path";
+import { FlareplanError } from "../../core/errors.ts";
+import { readFileCapped, safePath } from "../../core/paths.ts";
+import type { Scope } from "../../core/schema/common.ts";
+import { type BindingKinds, type ParsedFile, parseSources, type SourceFile } from "./scan.ts";
+
+type NotExamined = Scope["not_examined"];
+
+export const WALK_LIMITS = { maxFiles: 5000, maxFileBytes: 1024 * 1024, maxDepth: 50 } as const;
+export const PARSE_TIMEOUT_MS = 20_000;
+
+const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const DECLARATION = /\.d\.[cm]?ts$/;
+const CODE_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const JS_TO_TS: Record<string, string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+// A code key cannot hold whitespace or '#', and must fit 300 characters with its kind and symbol.
+const KEYABLE = (p: string) => !/[\s#]/.test(p) && p.length <= 200;
+
+function langOf(path: string): SourceFile["lang"] {
+  if (DECLARATION.test(path)) return "dts";
+  if (/\.[jt]sx$/.test(path)) return "tsx";
+  return /\.[cm]?ts$/.test(path) ? "ts" : "js";
+}
+
+/** Why a read failed, as a scope reason. Only FlareplanError and errno errors are expected here. */
+function reasonOf(e: unknown): NotExamined[number]["reason"] {
+  if (e instanceof FlareplanError) {
+    if (e.code === "E_VALIDATION") return "too_large";
+    if (e.code === "E_NOT_FOUND") return "not_configured";
+    return "outside_root";
+  }
+  const code = (e as NodeJS.ErrnoException | null)?.code;
+  if (code === "ENOENT") return "not_configured";
+  if (typeof code === "string") return "other";
+  throw e;
+}
+
+// Files that hold real values (`.dev.vars`, `.dev.vars.staging`, `.env.local`, …): only the two example files are
+// read, by exact name (spec §8.1). Matched in lower case, since macOS volumes open `.DEV.VARS` as `.dev.vars`.
+const SECRET_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
+const EXAMPLE_FILES = new Set([".dev.vars.example", ".env.example"]);
+
+/** A file under the repo, never through a symlink (spec §8.1); null and a scope entry when it cannot be read. */
+export async function readInside(repo: string, rel: string, maxBytes: number, notExamined: NotExamined): Promise<string | null> {
+  // The single read path, so a config `main` or an import cannot point it at a secrets file.
+  const name = posix.basename(posix.normalize(rel));
+  if (SECRET_FILE.test(name.toLowerCase()) && !EXAMPLE_FILES.has(name)) {
+    notExamined.push({ item: rel.slice(0, 300), reason: "other" });
+    return null;
+  }
+  try {
+    return await readFileCapped(await safePath(repo, rel), maxBytes);
+  } catch (e) {
+    notExamined.push({ item: rel, reason: reasonOf(e) });
+    return null;
+  }
+}
+
+/** Files under `dir` that `accept` takes, skipping dot entries, node_modules and symlinks; at most `max`. */
+export async function listFiles(repo: string, dir: string, accept: (name: string) => boolean, notExamined: NotExamined, max: number): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (rel: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(await safePath(repo, rel), { withFileTypes: true });
+    } catch (e) {
+      notExamined.push({ item: rel, reason: reasonOf(e) });
+      return;
+    }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const path = rel === "." ? e.name : posix.join(rel, e.name);
+      // Dot entries hold .dev.vars, .env and .git; none of them is ever read (spec §8.1).
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      // shortcut: every symlink counts as outside the repo, even one that points inside; resolve them if that hides code.
+      if (e.isSymbolicLink()) notExamined.push({ item: path, reason: "outside_root" });
+      else if (e.isDirectory()) await walk(path);
+      else if (e.isFile() && accept(e.name)) {
+        if (out.length >= max) notExamined.push({ item: path, reason: "too_large" });
+        else if (!KEYABLE(path)) notExamined.push({ item: path.slice(0, 300), reason: "other" });
+        else out.push(path);
+      }
+    }
+  };
+  await walk(dir);
+  return out;
+}
+
+async function isFile(repo: string, rel: string): Promise<boolean | "symlink"> {
+  try {
+    return (await lstat(await safePath(repo, rel))).isFile();
+  } catch (e) {
+    if (e instanceof FlareplanError) return "symlink";
+    return false;
+  }
+}
+
+/**
+ * The repo path a relative import points at: the file itself, `.js` written for a `.ts` source, or an extension
+ * or `/index` added. Package imports are not followed; null for those and for data modules (json, wasm, …).
+ */
+async function resolveImport(repo: string, from: string, spec: string, notExamined: NotExamined): Promise<string | null> {
+  if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
+    // `#x`, `~/x`, `@/x` and `/x` are never npm packages: path aliases (tsconfig paths, package imports) not followed.
+    // shortcut: a workspace package (`@acme/db`) looks like any npm package and is skipped without a note.
+    if (/^(?:#|~\/|@\/|\/)/.test(spec)) notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+    return null;
+  }
+  const base = posix.normalize(posix.join(posix.dirname(from), spec));
+  if (base.startsWith("../")) {
+    notExamined.push({ item: base.slice(0, 300), reason: "outside_root" });
+    return null;
+  }
+  const ext = posix.extname(base);
+  const isCode = CODE_EXT.includes(ext);
+  // A data module (json, wasm, text) that exists: nothing to parse.
+  if (!isCode && ext !== "" && (await isFile(repo, base)) === true) return null;
+  const candidates = isCode
+    ? [base, ...(JS_TO_TS[ext] ?? []).map((e) => base.slice(0, -ext.length) + e)]
+    : [...CODE_EXT.map((e) => base + e), ...CODE_EXT.map((e) => `${base}/index${e}`), `${base}.d.ts`];
+  for (const c of candidates) {
+    const found = await isFile(repo, c);
+    if (found === "symlink") {
+      notExamined.push({ item: c.slice(0, 300), reason: "outside_root" });
+      return null;
+    }
+    // A declaration file holds types only: nothing of it runs.
+    if (found) return DECLARATION.test(c) ? null : c;
+  }
+  notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+  return null;
+}
+
+/**
+ * The Worker's sources, read and parsed: relative imports followed from `entry` (the config's `main`) up to
+ * `maxDepth` levels, one parser child per level. Without an entry, every source file under the repo is read.
+ */
+export async function walkSources(
+  repo: string,
+  entry: string | null,
+  limits: { maxFiles: number; maxFileBytes: number; maxDepth: number },
+  bindings: BindingKinds = {},
+): Promise<{ files: { path: string; text: string }[]; parsed: ParsedFile[]; notExamined: NotExamined }> {
+  const notExamined: NotExamined = [];
+  const files: SourceFile[] = [];
+  const parsed: ParsedFile[] = [];
+  const seen = new Set<string>();
+  const isSource = (n: string) => SOURCE.test(n) && !DECLARATION.test(n);
+  let frontier = entry === null ? await listFiles(repo, ".", isSource, notExamined, limits.maxFiles) : [posix.normalize(entry)];
+  for (let depth = 0; frontier.length > 0; depth++) {
+    if (depth > limits.maxDepth) {
+      for (const p of frontier) notExamined.push({ item: p, reason: "too_deep" });
+      break;
+    }
+    const batch: SourceFile[] = [];
+    for (const path of frontier) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      if (files.length + batch.length >= limits.maxFiles) notExamined.push({ item: path, reason: "too_large" });
+      else if (!KEYABLE(path)) notExamined.push({ item: path.slice(0, 300), reason: "other" });
+      else {
+        const text = await readInside(repo, path, limits.maxFileBytes, notExamined);
+        if (text !== null) batch.push({ path, text, lang: langOf(path) });
+      }
+    }
+    const results = await parseSources(batch, { timeoutMs: PARSE_TIMEOUT_MS, bindings });
+    const next: string[] = [];
+    for (const [i, r] of results.entries()) {
+      files.push(batch[i]!);
+      parsed.push(r);
+      if (entry === null) continue;
+      for (const spec of r.imports) {
+        const target = await resolveImport(repo, r.path, spec, notExamined);
+        if (target !== null && !seen.has(target)) next.push(target);
+      }
+    }
+    frontier = next;
+  }
+  return { files, parsed, notExamined };
+}
