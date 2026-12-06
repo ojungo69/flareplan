@@ -90,4 +90,20 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     expect(bindingDeclaredVsUsed.evaluate(model({ config: null }))).toEqual([]);
   });
 
+  // Review Focus 1: several configs and none chosen; the question lists them (capped), never in why or do.
+  it("names the candidate config files in the question when none was chosen", () => {
+    const code = codeUsing(["X"]);
+    const notExamined = (items: string[]) => ({ ...code, scope: { ...code.scope, not_examined: items.map((item) => ({ item, reason: "not_configured" as const })) } });
+    const { config: _named, ...rest } = settings;
+    const unnamed = ProjectSettings.parse(rest);
+    const ask = (code: Model["code"], s = unnamed) => bindingDeclaredVsUsed.evaluate(model({ config: null, settings: s, code }))[0]?.actions[0];
+    const two = ask(notExamined(["apps/a/wrangler.jsonc", "apps/b/wrangler.toml", "src/missing.ts", "wrangler config"]));
+    expect(two).toMatchObject({ kind: "ask_user", options: ["apps/a/wrangler.jsonc", "apps/b/wrangler.toml"] });
+    expect(JSON.stringify([two?.why, two?.do])).not.toContain("apps/");
+    expect(ask(notExamined(Array.from({ length: 30 }, (_, i) => `apps/w${i}/wrangler.jsonc`)))?.options).toHaveLength(20);
+    // No candidate was found, or flareplan.yaml names a file that could not be read: there is nothing to choose from.
+    expect(ask(notExamined(["wrangler config"]))).not.toHaveProperty("options");
+    expect(ask(notExamined(["wrangler.jsonc"]), settings)).not.toHaveProperty("options");
+  });
+
 });

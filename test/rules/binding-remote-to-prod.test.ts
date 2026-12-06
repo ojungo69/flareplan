@@ -77,6 +77,16 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     expect(run(model({ config: both }))).toMatchObject([{ subject: "staging.BOOKINGS", status: "unknown", actions: [{ kind: "ask_user" }] }]);
   });
 
+  // Only KV, D1 and R2 resources are read and compared: a pass for another kind would claim a comparison nothing made.
+  it("is unknown, never pass, for a remote binding of a kind whose resources are not compared (Vectorize)", () => {
+    const vec = (remote: boolean) => ({ type: "other" as const, name: "VEC", config_key: "vectorize", remote });
+    const prod = withEnv("production", { bindings: [vec(false)] });
+    const both = ProjectConfig.parse({ ...prod, environments: prod.environments.map((e) => (e.name === "staging" ? { ...e, bindings: [vec(true)] } : e)) });
+    const rs = run(model({ config: both }));
+    expect(rs).toMatchObject([{ subject: "staging.VEC", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user", why: { template: "remote_binding_kind_not_compared" } }] }]);
+    expect(rs[0]?.message).not.toContain("no environment marked production uses the same resource");
+  });
+
   it("gives two unnamed bindings of one type different subjects", () => {
     const b = (key: string) => ({ type: "other" as const, name: null, config_key: key, remote: true });
     const subjects = run(model({ config: withEnv("staging", { bindings: [b("a"), b("b")] }) })).map((r) => r.subject);

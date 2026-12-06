@@ -33,9 +33,10 @@ export interface D1Stmt extends BindingCall {
   inBatch: boolean;
   /** The calls that run it, in source order: `.run()`, `.first()`, `.all()`, `.raw()`, and batch() calls holding it. */
   runs: { node: N; checked: boolean }[];
-  /** Where it first runs, else where it is prepared: a statement prepared once and bound per use runs later. */
-  at: number;
 }
+
+/** Where a statement runs; one whose runs are not seen (handed to other code) runs where it is prepared. */
+const runsOf = (s: D1Stmt): { node: N; checked: boolean }[] => (s.runs.length > 0 ? s.runs : [{ node: s.call, checked: false }]);
 
 /** The start of a call chain: `env.DB.prepare(…).bind(…).run()` → the prepare call; `stmt.bind(…)` → `stmt`. */
 function chainRoot(expr: N): N {
@@ -147,22 +148,24 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
       // A batch's results are not read per statement here, so a batch run is never a checked one.
       ...keys.flatMap((k) => batches.get(k) ?? []).map((item) => ({ node: batchOf.get(item)!, checked: false })),
     ].sort((a, b) => a.node.start - b.node.start);
-    out.push({ ...c, sql, shape, checksChanges: runs.some((r) => r.checked), inBatch: keys.some((k) => batches.has(k)), runs, at: runs[0]?.node.start ?? c.call.start });
+    out.push({ ...c, sql, shape, checksChanges: runs.some((r) => r.checked), inBatch: keys.some((k) => batches.has(k)), runs });
   }
   return out;
 }
 
 export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
   const drafts: Draft[] = [];
-  // Statements so far, by function, in the order they run: a check-then-act pairs a write with a SELECT that runs
-  // before it in the same one.
-  const byUnit = new Map<Fn, D1Stmt[]>();
-  for (const s of [...stmts].sort((a, b) => a.at - b.at)) {
+  // The literal SELECTs of each function: a check-then-act pairs a write with one that runs before it there.
+  const reads = new Map<Fn, D1Stmt[]>();
+  for (const r of stmts) {
+    if (r.sql === null || r.shape.op !== "select") continue;
+    const unit = unitOf(r.fn);
+    if (!reads.has(unit)) reads.set(unit, []);
+    reads.get(unit)!.push(r);
+  }
+  const firstRun = (s: D1Stmt) => runsOf(s)[0]!.node.start;
+  for (const s of stmts) {
     if (s.sql === null) continue;
-    const unit = unitOf(s.fn);
-    const sofar = byUnit.get(unit) ?? [];
-    byUnit.set(unit, sofar);
-    sofar.push(s);
     const fn = unitName(s.fn);
     drafts.push({
       symbol: fn,
@@ -183,9 +186,19 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     });
     const table = s.shape.table;
     if ((s.shape.op !== "insert" && s.shape.op !== "update") || table === null) continue;
-    // A SELECT on the same table earlier in the same function: two requests can both pass the check.
-    const read = sofar.findLast((r) => r.shape.op === "select" && r.binding === s.binding && r.shape.table?.toLowerCase() === table.toLowerCase());
+    // A SELECT on the same table that runs before the write in the same function: two requests can both pass the
+    // check. Each run counts, since a statement prepared once can run before the check and again after it.
+    const runs = runsOf(s);
+    const last = runs.at(-1)!.node.start;
+    let read: D1Stmt | null = null;
+    for (const r of reads.get(unitOf(s.fn)) ?? []) {
+      const before = r.binding === s.binding && r.shape.table?.toLowerCase() === table.toLowerCase() && firstRun(r) < last;
+      if (before && (read === null || firstRun(r) > firstRun(read))) read = r;
+    }
     if (!read) continue;
+    // The runs after the check are the ones that race: a changes check names a winner only if each of them makes one.
+    const after = firstRun(read);
+    const checked = runs.every((x) => x.node.start < after || x.checked);
     // batch() is not a mitigation: it runs fixed statements in order, and an UPDATE that hits no row does not roll it back (spec §9.3).
     // A changes check or RETURNING names a winner only on a conditional write: otherwise every racer gets `changes` 1
     // and a row back. An INSERT that overwrites (OR REPLACE, DO UPDATE) lets the last writer replace the first winner.
@@ -194,9 +207,9 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     const mitigations: D1Mitigation[] = [];
     if (!overwrites) {
       if (s.shape.conditional) mitigations.push("conditional_where");
-      if (conditional && s.checksChanges) mitigations.push("checks_changes");
+      if (conditional && checked) mitigations.push("checks_changes");
       if (conditional && s.shape.returning) mitigations.push("returning");
-      if (s.shape.ignoresDuplicate && s.checksChanges) mitigations.push("on_conflict");
+      if (s.shape.ignoresDuplicate && checked) mitigations.push("on_conflict");
     }
     drafts.push({
       symbol: fn,

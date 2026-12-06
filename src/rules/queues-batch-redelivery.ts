@@ -12,7 +12,7 @@ export const queuesBatchRedelivery: Rule = {
   sources: ["SF-queues-batch-retry-whole", "SF-queues-at-least-once"],
   limitations: [
     "A consumer is flagged when it has side effects and no per-message ack(); the scanner does not prove the effects sit in a message loop.",
-    "A consumer the scanner could not follow whole, with no side effects seen, is unknown: its effects are not known.",
+    "A consumer the scanner could not follow whole, with no side effects seen, is unknown whatever acks it shows: its effects are not known.",
     "Static analysis alone never gives pass: only a passing batch-failure test does.",
   ],
   reads: ["code", "decisions"],
@@ -20,9 +20,10 @@ export const queuesBatchRedelivery: Rule = {
     const scope = codeScope(m);
     return m.code.facts.flatMap((f) => {
       if (f.kind !== "queue.consumer") return [];
-      // An empty list is "none" only from a consumer followed whole (pinned for wave 2).
+      // An empty list is "none" only from a consumer followed whole (pinned for wave 2); an ack in the part that was
+      // followed says nothing about the effects of the part that was not.
       const hidden = f.side_effects.length === 0 && f.complete !== true;
-      if ((f.side_effects.length === 0 && !hidden) || f.per_message_ack) return [];
+      if (!hidden && (f.side_effects.length === 0 || f.per_message_ack)) return [];
       return [
         withProof(queuesBatchRedelivery, m, {
           kind: "batch-partial-failure",

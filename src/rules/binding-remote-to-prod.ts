@@ -14,7 +14,7 @@ export const bindingRemoteToProd: Rule = {
   sources: ["SF-remote-bindings-flag", "SF-remote-bindings-real-resources"],
   limitations: [
     "Production is only what environments.<name>.production says in flareplan.yaml; names such as production or prod never decide a result.",
-    "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config.",
+    "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config; a remote binding of any other kind is unknown outside production.",
     "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind are written literally.",
   ],
   reads: ["config", "settings"],
@@ -56,7 +56,27 @@ export const bindingRemoteToProd: Rule = {
               actions: [],
             }),
           );
-        } else if ((b.type === "kv" || b.type === "d1" || b.type === "r2") && (key === null || prodUnread)) {
+        } else if (b.type !== "kv" && b.type !== "d1" && b.type !== "r2") {
+          // The config's resource of this kind (a Vectorize index, an AI binding) is not read, so nothing was compared.
+          out.push(
+            result(bindingRemoteToProd, {
+              ...base,
+              status: "unknown",
+              severity: "critical",
+              message: `${subject} is remote, and FlarePlan does not compare resources of this kind between environments, so whether a local run uses a production resource is not known.`.slice(0, 500),
+              actions: [
+                makeAction(`binding.remote-to-prod:${subject}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "remote_binding_kind_not_compared",
+                  params: { env: env.name },
+                  argv: ["check"],
+                  doneWhen: `the binding is no longer remote, or a person has checked that its resource is not one an environment marked production uses`,
+                }),
+              ],
+            }),
+          );
+        } else if (key === null || prodUnread) {
           // A resource on either side is not written literally (a spread or a non-literal id): it may be production's.
           out.push(
             result(bindingRemoteToProd, {

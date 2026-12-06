@@ -12,7 +12,7 @@ export const queuesIdempotency: Rule = {
   sources: ["SF-queues-at-least-once", "SF-queues-idempotency-key"],
   limitations: [
     "Any dedup signal the scanner found silences the finding; the signal itself is not proof that duplicates are handled.",
-    "A consumer the scanner could not follow whole, with no side effects seen, is unknown: its effects are not known.",
+    "A consumer the scanner could not follow whole, with no side effects seen, is unknown whatever signals it shows: its effects are not known.",
     "Static analysis alone never gives pass: only a passing duplicate-delivery test does.",
   ],
   reads: ["code", "decisions"],
@@ -20,9 +20,10 @@ export const queuesIdempotency: Rule = {
     const scope = codeScope(m);
     return m.code.facts.flatMap((f) => {
       if (f.kind !== "queue.consumer") return [];
-      // An empty list is "none" only from a consumer followed whole (pinned for wave 2).
+      // An empty list is "none" only from a consumer followed whole (pinned for wave 2). A signal in the part that was
+      // followed (`deliver(m.id)` into an import reads the id) says nothing about the effects of the part that was not.
       const hidden = f.side_effects.length === 0 && f.complete !== true;
-      if ((f.side_effects.length === 0 && !hidden) || f.dedup_signals.length > 0) return [];
+      if (!hidden && (f.side_effects.length === 0 || f.dedup_signals.length > 0)) return [];
       return [
         withProof(queuesIdempotency, m, {
           kind: "duplicate-delivery",

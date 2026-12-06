@@ -143,6 +143,9 @@ function clearContainer(root: Obj, path: (string | number)[], kept: string[] | u
 /**
  * Turns a raw config read into a ProjectConfig. Named environments get the top level's inherited keys only, as the
  * table says; a key whose inheritance is unknown is listed in that environment's `unresolved`, never guessed.
+ * shortcut: a cloudflare.config.ts is read only for literal Wrangler-shaped keys. The cf shape (`worker: { … }` with
+ * `bindings.kv(…)` calls) is not mapped: its keys land in unknown_keys and dynamic, so no binding is read from it.
+ * Map it once dogfooding (Tasks 17 and 19) confirms the cf config contract.
  */
 export function normalizeConfig(read: RawConfigRead, file: string, format: ProjectConfig["format"], table: InheritanceTable, fileDigest: Digest): ProjectConfig {
   // Work on a copy: dynamic parts are cleared below and the caller's read must stay intact.

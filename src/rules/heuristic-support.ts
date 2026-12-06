@@ -30,7 +30,9 @@ export function configScope(m: Model): Scope {
 
 type Proof =
   | { s: "none" }
-  | { s: "open" | "weak" | "stale"; d: Decision; o: Obligation }
+  | { s: "open" | "weak"; d: Decision; o: Obligation }
+  /** `failed`: how the run on the earlier code ended, so the note does not call a failure a pass. */
+  | { s: "stale"; d: Decision; o: Obligation; failed: boolean }
   | { s: "passed" | "failed"; d: Decision; o: Obligation; run: NonNullable<Obligation["last_run"]> };
 
 const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
@@ -53,7 +55,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string): Proof {
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
       if (!run || !(failed || passed)) found.push({ s: "open", d, o });
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match.
-      else if (now === undefined || d.deps.code[codeFile] !== now) found.push({ s: "stale", d, o });
+      else if (now === undefined || d.deps.code[codeFile] !== now) found.push({ s: "stale", d, o, failed: !!failed });
       else if (failed) found.push({ s: "failed", d, o, run });
       else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
       else found.push({ s: "weak", d, o });
@@ -142,7 +144,10 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       : proof.s === "passed"
         ? [] // canPass is false: the finding stands, and the test adds nothing to act on.
         : [attest(proof, proof.s === "open" ? "obligation_not_run" : proof.s === "weak" ? "obligation_weak" : "obligation_stale")];
-  const note = proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing." : proof.s === "stale" ? " A test passed on an earlier version of this code." : "";
+  const note =
+    proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
+    : proof.s === "stale" ? ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`
+    : "";
   const actions = [...(f.actions ?? []), ...proofAction];
   return result(rule, {
     ...base,

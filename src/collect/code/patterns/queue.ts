@@ -87,21 +87,38 @@ function boundNames(p: N | null | undefined): string[] {
 }
 
 // Globals whose calls stay inside the Worker (`fetch` leaves it, and is counted as an effect where it is called).
+// `globalThis` is left out: `globalThis.x(m)` would count as seen, though any code may have set `x`.
 const GLOBALS = new Set([
-  ...["Array", "ArrayBuffer", "AbortController", "Blob", "BigInt", "Boolean", "DataView", "Date", "Error", "FormData", "Headers", "Intl"],
-  ...["JSON", "Map", "Math", "Number", "Object", "Promise", "RangeError", "Reflect", "RegExp", "Request", "Response", "Set", "String"],
+  ...["Array", "ArrayBuffer", "AbortController", "Blob", "BigInt", "Boolean", "DataView", "Date", "Error", "FormData", "Headers", "Infinity", "Intl"],
+  ...["JSON", "Map", "Math", "NaN", "Number", "Object", "Promise", "RangeError", "Reflect", "RegExp", "Request", "Response", "Set", "String"],
   ...["Symbol", "TextDecoder", "TextEncoder", "TypeError", "URL", "URLSearchParams", "Uint8Array", "WeakMap", "WeakSet", "atob", "btoa"],
   ...["clearTimeout", "console", "crypto", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", "fetch", "isFinite"],
-  ...["isNaN", "parseFloat", "parseInt", "queueMicrotask", "scheduler", "setTimeout", "structuredClone"],
+  ...["isNaN", "parseFloat", "parseInt", "queueMicrotask", "scheduler", "setTimeout", "structuredClone", "undefined"],
 ]);
+// Global functions that only convert their arguments: a function handed to one is never run.
+const CONVERSIONS = new Set([
+  ...["String", "Number", "Boolean", "BigInt", "isNaN", "isFinite", "parseInt", "parseFloat"],
+  ...["encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "atob", "btoa"],
+]);
+// Methods of a D1 prepared statement: each takes data.
+const STATEMENT_METHODS = new Set(["bind", "run", "first", "all", "raw"]);
 // Binding kinds whose calls are all modelled: an effect counted by effectsByCall, or a read.
 const MODELLED = new Set(["kv", "d1", "r2", "queue_producer", "durable_object", "var"]);
 const CALLS = new Set(["CallExpression", "NewExpression", "TaggedTemplateExpression"]);
-// Values with no methods of the program's own making. Anything else not handled by name (`this`, `import(…)`,
-// `import.meta`, a class, a sequence) is not known, so a call on it makes the consumer partial.
-const PLAIN_VALUES = new Set(["Literal", "TemplateLiteral", "BinaryExpression", "UnaryExpression", "UpdateExpression", "FunctionExpression", "ArrowFunctionExpression"]);
+// Values with no methods of the program's own making (a function declared or written in place is examined where it
+// stands). Anything else not handled by name (`this`, `import(…)`, `import.meta`, a class, a sequence) is not known,
+// so a call on it makes the consumer partial.
+const PLAIN_VALUES = new Set(["Literal", "TemplateLiteral", "BinaryExpression", "UnaryExpression", "UpdateExpression", "FunctionExpression", "ArrowFunctionExpression", "FunctionDeclaration"]);
 // Links of a value followed (members, calls, initialisers) before it counts as unknown; also bounds the recursion.
 const CHAIN_MAX = 100;
+
+type Target = { fn: N; given: Set<string> };
+
+/** The values a function returns: its expression body, or the argument of each `return` of its own. */
+function returned(ctx: Ctx, fn: N): N[] {
+  if (fn.body?.type !== "BlockStatement") return fn.body ? [fn.body] : [];
+  return nodesWithin(ctx, fn.body).flatMap((n) => (n.type === "ReturnStatement" && n.argument && ctx.fnOf.get(n)?.node === fn ? [n.argument] : []));
+}
 
 /**
  * The consumer's nodes plus those of the same-file functions and methods it calls, each with the position in the
@@ -116,7 +133,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
   const methods = siblingMethods(ctx, root);
   const program = ctx.nodes[0]!;
   const unseen: number[] = [];
-  const visit = (f: N, at: number | null, names: Set<string>) => {
+  // Whether all a same-file function returns is known, by function and the names given known values (returnsPlain).
+  const returns = new Map<string, boolean>();
+  /** What function `f` holds and knows: its nodes and locals, and what can be told about the values in it. */
+  const scopeOf = (f: N, names: Set<string>) => {
     const nodes = nodesWithin(ctx, f);
     // What each local was set from; a for-of variable is an element of what it iterates.
     const locals = new Map<string, N | null>();
@@ -152,7 +172,17 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         return top ? top.type !== "ClassDeclaration" && isKnown(top, depth + 1) : GLOBALS.has(e.name);
       }
       if (e.type === "MemberExpression") return isKnown(e.object, depth + 1);
-      if (CALLS.has(e.type)) return targetOf(e, depth + 1) !== null;
+      if (CALLS.has(e.type)) {
+        // A call gives what its function returns: a same-file function's result is read in that function.
+        const t = targetOf(e, depth + 1);
+        if (t === null) return false;
+        if (t !== "seen") return returnsPlain(t, depth + 1);
+        // A function declared or written in place here is among these nodes: its result is read in this scope.
+        const callee = e.type === "CallExpression" ? unwrap(e.callee) : null;
+        const local = callee?.type === "Identifier" ? locals.get(callee.name) : callee;
+        const inner = local ? unwrap(local) : null;
+        return !isFunction(inner) || returned(ctx, inner).every((v) => givesPlain(v, depth + 1));
+      }
       if (e.type === "LogicalExpression") return isKnown(e.left, depth + 1) && isKnown(e.right, depth + 1);
       if (e.type === "ConditionalExpression") return isKnown(e.consequent, depth + 1) && isKnown(e.alternate, depth + 1);
       const spread = (x: N) => (x.type === "SpreadElement" ? x.argument : x);
@@ -170,6 +200,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (b) return ctx.kinds.get(b.name) === "var";
       return !isEnvRoot(e, fn) && isKnown(e, depth);
     };
+    /**
+     * A returned value its caller may use under any name, running nothing unseen. A same-file function is not:
+     * returned, it is run by the caller without being followed (`map(makeHandler())` with `return handle`).
+     */
+    const givesPlain = (e: N, depth = 0): boolean => plain(e, depth) && fnRef(e) === null;
     /** The same-file function an expression names: a top-level function, `this.method`, `object.method`. */
     const fnRef = (expr: N): N | null => {
       const e = unwrap(expr);
@@ -197,7 +232,6 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       }
       return out;
     };
-    type Target = { fn: N; given: Set<string> };
     /** A same-file function the call runs, "seen" when the call hides nothing, null when its target is not seen. */
     const targetOf = (n: N, depth = 0): Target | "seen" | null => {
       if (effectOf.has(n)) return "seen";
@@ -229,41 +263,101 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (b) return MODELLED.has(b.kind ?? "") ? "seen" : null;
       return isKnown(callee.object, depth) ? "seen" : null;
     };
-    /** A same-file function handed over to run later: `handle`, `this.handle`, `handle.bind(this, env)`. */
-    const callbackOf = (arg: N): Target | null => {
+    /** A same-file function handed over to run later: `handle`, `this.handle`, `handle.bind(this, env)`, or a local holding one. */
+    const callbackOf = (arg: N, depth = 0): Target | null => {
       const a = unwrap(arg);
+      if (a.type === "Identifier" && locals.has(a.name)) {
+        const from = locals.get(a.name);
+        return from && depth < CHAIN_MAX ? callbackOf(from, depth + 1) : null;
+      }
       const bind = a.type === "CallExpression" && memberName(unwrap(a.callee)) === "bind" ? a : null;
       const fn = fnRef(bind ? unwrap(bind.callee).object : a);
       return fn && { fn, given: givenFor(fn, bind ? bind.arguments.slice(1) : [], 0, true) };
     };
     /**
-     * A value from code not examined (an import, a member of one, an undeclared name), alone or in an array literal:
-     * it may be a function the call it is given to runs. A whole binding is an object, never such a function.
+     * A value from code not examined (an import, a member of one, an undeclared name, what a call returns that is
+     * not known), alone or in an array literal: it may be a function the call it is given to runs. A whole binding
+     * is an object, never such a function.
      */
     const opaque = (arg: N): boolean => {
-      const a = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
+      let a = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
+      while (a.type === "AwaitExpression") a = unwrap(a.argument);
       if (a.type === "ArrayExpression") return a.elements.some((e: N | null) => !!e && opaque(e));
+      if (CALLS.has(a.type)) return !isKnown(a);
       return (a.type === "Identifier" || a.type === "MemberExpression") && !bindingOf(a, ctx.fnOf.get(a)!) && !isKnown(a);
     };
-    const follow = (t: Target, at: number) => {
-      if (seen.has(t.fn)) return;
-      seen.add(t.fn);
-      visit(t.fn, at, t.given);
+    /** A D1 prepared statement: `prepare(…)` on a D1 binding, `.bind(…)` on a statement, or a local holding one. */
+    const isStatement = (expr: N, depth = 0): boolean => {
+      const e = unwrap(expr);
+      if (depth > CHAIN_MAX) return false;
+      if (e.type === "Identifier") {
+        const from = locals.get(e.name);
+        return !!from && isStatement(from, depth + 1);
+      }
+      if (e.type !== "CallExpression") return false;
+      const b = bindingCall(e, ctx);
+      if (b) return b.kind === "d1" && b.method === "prepare";
+      return memberName(unwrap(e.callee)) === "bind" && isStatement(unwrap(e.callee).object, depth + 1);
     };
-    for (const n of nodes) {
+    const isGlobal = (name: string) => GLOBALS.has(name) && !names.has(name) && !locals.has(name) && !ctx.imported.has(name) && !topLevel(program, name);
+    /**
+     * A call that takes only data, so a value from code not examined handed to it runs nothing: a resource binding's
+     * own method (not batch(), which runs statements that may come from such code; not a var's, a string whose
+     * replace() runs a function), a D1 statement's, console's, a global conversion, and a global constructor other
+     * than Promise (whose executor runs).
+     */
+    const takesData = (n: N): boolean => {
+      const callee = unwrap(n.callee);
+      if (callee.type === "Identifier") return (n.type === "NewExpression" ? callee.name !== "Promise" : CONVERSIONS.has(callee.name)) && isGlobal(callee.name);
+      const method = memberName(callee);
+      if (n.type !== "CallExpression" || method === null) return false;
+      const obj = unwrap(callee.object);
+      if (obj.type === "Identifier" && obj.name === "console") return isGlobal("console");
+      const b = bindingCall(n, ctx);
+      if (b) return b.kind !== "var" && MODELLED.has(b.kind ?? "") && method !== "batch";
+      return STATEMENT_METHODS.has(method) && isStatement(obj);
+    };
+    return { nodes, givesPlain, targetOf, callbackOf, opaque, takesData };
+  };
+  /**
+   * Whether every value a same-file function returns can be used under any name, read in the function's own scope
+   * (its locals, and the parameters given known values), so `pick(env)` returning an import is not known.
+   */
+  const returnsPlain = (t: Target, depth: number): boolean => {
+    const key = `${ctx.index.get(t.fn)}\0${[...t.given].sort().join("\0")}`;
+    const done = returns.get(key);
+    if (done !== undefined) return done;
+    // A recursive call meets this entry while it is worked out: it counts as not known, which is safe.
+    returns.set(key, false);
+    const s = scopeOf(t.fn, new Set(t.given));
+    const ok = returned(ctx, t.fn).every((v) => s.givesPlain(v, depth));
+    returns.set(key, ok);
+    return ok;
+  };
+  const follow = (t: Target, at: number) => {
+    if (seen.has(t.fn)) return;
+    seen.add(t.fn);
+    visit(t.fn, at, t.given);
+  };
+  const visit = (f: N, at: number | null, names: Set<string>) => {
+    const s = scopeOf(f, names);
+    for (const n of s.nodes) {
       out.push({ node: n, at: at ?? n.start });
       if (!CALLS.has(n.type)) continue;
-      const target = targetOf(n);
+      const target = s.targetOf(n);
+      // A same-file function first followed from this call shows itself what it does with what the call gives it.
+      const shows = target !== null && target !== "seen" && !seen.has(target.fn);
       if (target === null) unseen.push(at ?? n.start);
       else if (target !== "seen") follow(target, at ?? n.start);
       // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; so may either side
       // of `c ? a : b` or `a ?? b`.
       for (const arg of n.type === "TaggedTemplateExpression" ? [] : n.arguments.flatMap(sides)) {
-        const cb = callbackOf(arg);
+        const cb = s.callbackOf(arg);
         if (cb) follow(cb, at ?? n.start);
         // Any other function from code not examined runs unseen: `map(deliver)`, `then(mail.send)`,
-        // `setTimeout(deliver, 0, m)`. Calls whose effect is counted (fetch, a binding's write) take data, not callbacks.
-        else if (!effectOf.has(n) && opaque(arg)) unseen.push(at ?? n.start);
+        // `setTimeout(deliver, 0, m)`. Calls whose effect is counted (fetch, a binding's write) and calls that take
+        // only data (a statement's bind(), console.log) run nothing they are given.
+        else if (!shows && !effectOf.has(n) && s.opaque(arg) && !s.takesData(n)) unseen.push(at ?? n.start);
       }
     }
   };

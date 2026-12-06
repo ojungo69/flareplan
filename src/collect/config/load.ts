@@ -40,9 +40,10 @@ export async function loadProjectConfig(repo: string, settings: ProjectSettings)
   const { chosen, candidates } = await detectConfig(repo, settings.config);
   if (chosen === null) {
     // Several configs, or one from a scan that could not finish, and no `config:` in flareplan.yaml: never pick one
-    // silently. Each candidate is named, so the question to the user can list them.
+    // silently. Each candidate is named, so the question to the user can list them; with none found, the item names
+    // no file, so it is never offered as one.
     if (settings.config !== undefined) notExamined.push({ item: item(settings.config), reason: "unsupported_syntax" });
-    else if (candidates.length === 0) notExamined.push({ item: "wrangler.jsonc", reason: "not_configured" });
+    else if (candidates.length === 0) notExamined.push({ item: "wrangler config", reason: "not_configured" });
     else for (const c of candidates) notExamined.push({ item: item(c), reason: "not_configured" });
     return { config: null, file: null, notExamined };
   }

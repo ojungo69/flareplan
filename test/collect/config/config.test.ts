@@ -392,6 +392,11 @@ describe("loadProjectConfig", () => {
     });
   });
 
+  // A placeholder, not a file name: a question listing the candidates must not offer a file that was never found.
+  it("no config at all is reported without naming a file that does not exist", async () => {
+    expect((await loadProjectConfig(repo, { project: "p" })).notExamined).toEqual([{ item: "wrangler config", reason: "not_configured" }]);
+  });
+
   it("one config found by a scan that could not finish is named, not chosen", async () => {
     await mkdir(join(repo, "apps/a"), { recursive: true });
     await writeFile(join(repo, "apps/a/wrangler.jsonc"), "{}");

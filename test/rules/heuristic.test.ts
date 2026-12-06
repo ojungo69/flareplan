@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { analyzeFile } from "../../src/collect/code/analyze.ts";
 import { runChecks } from "../../src/core/engine.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
@@ -100,9 +101,14 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
   });
 
   // An empty list from a consumer the scanner could not follow (or an older record without `complete`) means "not known".
+  // A signal or an ack seen in the part it followed says nothing about the part it did not: `deliver(m.id, m.body)` into
+  // an imported function gives `message_id_check` and no seen effect.
   it.each([
     ["complete: false", { complete: false }],
     ["no complete field (an older record)", {}],
+    ["complete: false and a message id read", { complete: false, dedup_signals: ["message_id_check" as const] }],
+    ["complete: false and an Idempotency-Key header", { complete: false, dedup_signals: ["idempotency_header" as const] }],
+    ["complete: false and a per-message ack", { complete: false, per_message_ack: true }],
   ])("are unknown with an action, never silent, for a consumer with no side effects seen and %s", (_, over) => {
     const m = heuristicModel("notify-queue");
     const facts = m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [], ...over } : f));
@@ -114,6 +120,15 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
       expect(rs[0]?.message).toContain("could not follow");
       expect(rs[0]?.actions.map((a) => a.kind)).toEqual(["run_obligation"]);
     }
+  });
+
+  it("is unknown for a consumer that hands the message id to imported code, from the scanner's own fact", () => {
+    const text = 'import { deliver } from "./deliver";\nexport default { async queue(batch) { for (const m of batch.messages) await deliver(m.id, m.body); } };';
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: [], dedup_signals: ["message_id_check"], complete: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    expect(only(queuesIdempotency, hidden)).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
   });
 
   it("silences only the idempotency finding when a dedup signal exists", () => {
@@ -327,6 +342,7 @@ describe("a heuristic rule passes only with a tested proof", () => {
     const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, recorded: `sha256:${"9".repeat(64)}` });
     const [r] = await run(m, [queuesIdempotency]);
     expect(r).toMatchObject({ freshness: "stale" });
+    expect(r?.message).toContain("A test passed on an earlier version of this code.");
     expect(r?.actions[0]?.do.argv[0]).toBe("flareplan");
     expect(r?.actions[0]?.do.argv[1]).toBe("attest");
   });
@@ -342,6 +358,8 @@ describe("a heuristic rule passes only with a tested proof", () => {
     const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, status: "failed", recorded: `sha256:${"9".repeat(64)}` });
     const [r] = await run(m, [queuesIdempotency]);
     expect(r).toMatchObject({ status: "unknown", freshness: "stale", provenance: "inferred" });
+    expect(r?.message).toContain("A test failed on an earlier version of this code.");
+    expect(r?.message).not.toContain("passed");
     expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]);
   });
 

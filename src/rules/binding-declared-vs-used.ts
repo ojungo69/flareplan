@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+import { CONFIG_NAMES } from "../collect/config/detect.ts";
 import { makeAction } from "../core/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { AccountSnapshot } from "../core/schema/account.ts";
@@ -32,15 +34,33 @@ export function accountProblem(m: Model, env: EnvConfig, account: AccountSnapsho
   return null;
 }
 
-/** Shared by every rule that needs the config: one salt, so actionsOf shows the question once. */
-export const configUnreadableAction = () =>
-  makeAction("binding.declared-vs-used:config", {
+const MAX_OPTIONS = 20;
+
+/**
+ * The config files found but not chosen (several, or one from a scan that could not finish), as the code snapshot
+ * reports them. None when flareplan.yaml names the config: then the question is about that file, not a choice.
+ */
+function configCandidates(m: Model): string[] {
+  if (m.settings.config !== undefined) return [];
+  const names = m.code.scope.not_examined.filter((n) => n.reason === "not_configured" && CONFIG_NAMES.includes(posix.basename(n.item))).map((n) => n.item);
+  return [...new Set(names)].slice(0, MAX_OPTIONS);
+}
+
+/**
+ * Shared by every rule that needs the config: one salt, so actionsOf shows the question once. Given the model, it
+ * offers the candidate files as options (Review Focus 1); a caller without it gives the same question without them.
+ */
+export const configUnreadableAction = (m?: Model) => {
+  const options = m ? configCandidates(m) : [];
+  return makeAction("binding.declared-vs-used:config", {
     kind: "ask_user",
     actor: "user",
     template: "config_unreadable",
     argv: ["check"],
     doneWhen: "flareplan.yaml names one readable Wrangler config file",
+    ...(options.length > 0 ? { options } : {}),
   });
+};
 
 /** Whether an environment is deployed: the project's mapping first, then a complete workers.list of the environment's own account. null means "not known". */
 export function envDeployed(m: Model, env: EnvConfig): boolean | null {
@@ -85,7 +105,7 @@ export const bindingDeclaredVsUsed: Rule = {
           message: "The code uses bindings, but no Wrangler config could be read, so they cannot be compared with declarations.",
           evidence: uses.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key })),
           scope,
-          actions: [configUnreadableAction()],
+          actions: [configUnreadableAction(m)],
         }),
       ];
     }
