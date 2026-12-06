@@ -64,11 +64,33 @@ describe("kv.atomic-requirement", () => {
     const m = heuristicModel("kv-booking-unlinked");
     const other = { ...m, code: { ...m.code, facts: [...m.code.facts, { kind: "handler" as const, key: "handler:src/index.ts#fetch", handler: "fetch" as const, loc: { file: "src/index.ts", line: 1, column: 0 } }] } };
     const stale = { ...other, requirements: other.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code: ["handler:src/index.ts#fetch", "kv.read-then-write:src/booking.ts#renamedAway"] } } })) };
-    expect(only(kvAtomicRequirement, stale)).toMatchObject([{ status: "unknown", actions: [{ kind: "link_code", options: [RTW] }] }]);
+    expect(only(kvAtomicRequirement, stale)).toMatchObject([
+      { status: "unknown", actions: [{ kind: "link_code", options: [RTW], done_when: expect.stringContaining("remove the obsolete keys from links.code in inputs/requirements/no-double-booking.yaml") }] },
+    ]);
     // A link into a file the scan skipped is not known to be gone.
     // The requirement is not judged, but it is not silent either: the link may be the read-then-write itself.
     const skipped = { ...stale, code: { ...stale.code, scope: { ...stale.code.scope, not_examined: [{ item: "src/booking.ts", reason: "unsupported_syntax" as const }] } } };
     expect(only(kvAtomicRequirement, skipped)).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user", done_when: expect.stringContaining("src/booking.ts") }] }]);
+  });
+
+  it("clears the KV result when the requirement is relinked to D1 after migration, with unrelated KV still present", () => {
+    const m = heuristicModel("kv-booking-unlinked");
+    const [kv] = m.code.facts;
+    if (kv?.kind !== "kv.read-then-write") throw new Error("expected the booking fixture's KV pattern");
+    const loc = { file: "src/cache.ts", line: 1, column: 0 };
+    const unrelated = { ...kv, key: "kv.read-then-write:src/cache.ts#bump", fn: "bump", get_loc: loc, put_loc: loc };
+    const d1 = "d1.statement:src/booking.ts#claimSlot";
+    const withLinks = (code: string[]): Model => ({
+      ...m,
+      code: { ...m.code, facts: [unrelated, {
+        kind: "d1.statement", key: d1, binding: "DB", sql: "UPDATE slots SET owner = ? WHERE id = ? AND owner IS NULL",
+        op: "update", table: "slots", conditional: true, checks_changes: true, returning: false, in_batch: false,
+        fn: "claimSlot", loc: { ...loc, file: "src/booking.ts" },
+      }] },
+      requirements: m.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code } } })),
+    });
+    expect.soft(only(kvAtomicRequirement, withLinks([RTW]))).toMatchObject([{ status: "unknown", actions: [{ kind: "link_code", options: expect.arrayContaining([d1]) }] }]);
+    expect(only(kvAtomicRequirement, withLinks([RTW, d1]))).toEqual([]);
   });
 
   it("a dangling link does not outlive the link the action asks for", () => {

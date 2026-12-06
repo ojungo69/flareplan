@@ -59,9 +59,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    single-winner, else all code facts but `env.use`; `params.more` counts the keys cut off). The keys the rules
    compare with this requirement come first (`kv.read-then-write` and `d1.check-then-act` for a requirement with
    `single-winner` or `atomic-conditional-write`; `kv.flag-read` for one with a `max_propagation_seconds` limit;
-   `params.judged` counts them): linking any other key (`kv.op`, `d1.statement`, `handler`, ...) makes no rule
-   compare the code with the requirement, so pick a judged key when there is one for the code the requirement is
-   about. A rule that asks for the same link may show its own narrower list in `check`; `next` shows the full one.
+   `params.judged` counts them). The other keys of these three kinds come next, even when the requirement has
+   no capabilities yet. Each pattern takes the place of raw keys such as `kv.op` at the same location. Link the
+   pattern when it describes the code the requirement is about. A rule may show a narrower list in `check`.
    `params.scan: "partial"` or the template `requirement_unlinked_partial_scan` or
    `requirement_unlinked_scan_failed` means the scan did not examine everything: look with
    `flareplan inspect --json`, do not conclude that no code exists. Even `params.scan: "complete"` and the plain
@@ -70,7 +70,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    `requirement_link_stale` means a complete scan has no such key: link the key that replaced it (the file may be
    gone). `requirement_link_unverified` means the linked key is not in the snapshot but the scan did not
    examine everything: it does not say the key is gone; fix what `inspect` reports, then check again. The Action goes away once
-   a linked key is in the snapshot. `flareplan inspect --json` lists every key.
+   a linked key is in the snapshot. If `check` returns `requirement_link_needs_repair`, inspect the file of the
+   old link. Link the current KV pattern if it decides the winner. If the old link is obsolete, remove it from
+   `links.code` in the requirement YAML. `flareplan inspect --json` lists every key in the snapshot.
 3. See the candidates, always including keeping the current setup: `flareplan discover REQ-<key> --json`.
    Each candidate lists the capabilities it meets, misses or leaves unverified, with fact IDs. There is no score.
 4. Scaffold a proposal: `flareplan proposal new REQ-<key> --key <decision-key> --json`, then fill every TODO.

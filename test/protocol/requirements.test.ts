@@ -348,12 +348,25 @@ describe("link_code action", () => {
     ];
     const single = linkCodeAction(REQ_OF(["single-winner", "atomic-conditional-write"]), snap(facts));
     // The flag read is listed (it is code of the product) but is not counted as judged, and does not lead.
-    expect(single?.options?.[0]).toBe("kv.read-then-write:src/booking.ts#claimSlot");
+    expect(single?.options).toEqual(["kv.read-then-write:src/booking.ts#claimSlot", "kv.flag-read:src/booking.ts#bookingOpen"]);
     expect(single?.why.params).toMatchObject({ judged: 1 });
     const flagReq = { id: REQ, digest: "x", file: "x", input: { capabilities: ["key-value"], semantics: { max_propagation_seconds: 30 } } } as never;
     const f = linkCodeAction(flagReq, snap(facts));
     expect(f?.options?.[0]).toBe("kv.flag-read:src/booking.ts#bookingOpen");
     expect(f?.why.params).toMatchObject({ judged: 1 });
+  });
+
+  it("keeps a D1 pattern ahead of raw keys even without atomic capabilities", () => {
+    const facts = [
+      ...kvFacts(30),
+      { kind: "d1.statement", key: "d1.statement:src/booking.ts#claimSlot~2" },
+      { kind: "d1.check-then-act", key: "d1.check-then-act:src/booking.ts#claimSlot" },
+      { kind: "handler", key: "handler:src/index.ts#fetch" },
+    ];
+    const a = linkCodeAction(REQ_OF([]), snap(facts));
+    expect(a?.options?.slice(0, 2)).toEqual(["d1.check-then-act:src/booking.ts#claimSlot", "handler:src/index.ts#fetch"]);
+    expect(a?.options).toHaveLength(25);
+    expect(a?.why.params).toMatchObject({ judged: 0, candidates: 32, more: 7 });
   });
 
   it("lists the link-judged kinds first with their count, and leaves out a raw key of a place that has one", () => {
