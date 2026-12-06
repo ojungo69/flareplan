@@ -15,13 +15,14 @@ export function accountDigest(s: Omit<AccountSnapshot, "id" | "digest">): Digest
 }
 
 const reaches = (i: Identity, accountId: string) => i.authenticated && i.accounts.some((a) => a.id === accountId);
-const sameAccounts = (a: Identity, b: Identity) =>
-  a.accounts.length === b.accounts.length && a.accounts.every((x) => b.accounts.some((y) => y.id === x.id));
+const sameIdentity = (a: Identity, b: Identity) =>
+  a.principal === b.principal && a.accounts.length === b.accounts.length && a.accounts.every((x) => b.accounts.some((y) => y.id === x.id));
 
 /**
  * Lists `ops` for the target account (spec §8.2). The sign-in is checked before and after listing; if the
- * target is out of reach before (`target_unreachable`) or the accounts differ after (`identity_changed`),
- * nothing listed can be attributed to the target, so every operation is skipped and no resource kept.
+ * target is out of reach before (`target_unreachable`), or the signed-in principal or its accounts differ after
+ * (`identity_changed`), nothing listed can be attributed to the target, so every operation is skipped and no
+ * resource kept.
  */
 export async function takeAccountSnapshot(t: Transport, target: AccountTarget, ops: OpName[], now: string): Promise<AccountSnapshot> {
   const cfVersion = await t.version();
@@ -37,7 +38,7 @@ export async function takeAccountSnapshot(t: Transport, target: AccountTarget, o
       resources.push(...items);
     }
     const after = await t.whoami();
-    consistent = reaches(after, target.accountId) && sameAccounts(before, after);
+    consistent = reaches(after, target.accountId) && sameIdentity(before, after);
   }
   if (!consistent) {
     const reason = reachable ? "identity_changed" : "target_unreachable";

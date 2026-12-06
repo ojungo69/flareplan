@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fixtureTransport } from "../../../src/collect/account/fixture.ts";
 import { takeAccountSnapshot } from "../../../src/collect/account/inventory.ts";
-import { loadLatestAccountSnapshot, saveAccountSnapshot } from "../../../src/collect/account/store.ts";
+import { clearAccountSnapshot, loadLatestAccountSnapshot, saveAccountSnapshot } from "../../../src/collect/account/store.ts";
 import type { Identity, Transport } from "../../../src/collect/account/transport.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 import { resolveStateRoot, type StateRoot } from "../../../src/core/paths.ts";
@@ -65,6 +65,17 @@ describe("takeAccountSnapshot", () => {
     expect(snap.resources).toEqual([]);
   });
 
+  it("another sign-in that reaches the same accounts during listing also skips every operation (spec §8.2)", async () => {
+    const { t } = scripted([
+      { authenticated: true, accounts: [{ id: A }], principal: digestText("user@example.invalid") },
+      { authenticated: true, accounts: [{ id: A }], principal: digestText("other@example.invalid") },
+    ]);
+    const snap = await takeAccountSnapshot(t, target, OpName.options, NOW);
+    expect(snap.identity_consistent).toBe(false);
+    expect(snap.operations.every((o) => o.status === "skipped" && o.reason === "identity_changed")).toBe(true);
+    expect(snap.resources).toEqual([]);
+  });
+
   it("a target that is no longer reachable lists nothing, and says so rather than claiming a change", async () => {
     const { t, pages } = scripted([{ authenticated: true, accounts: [{ id: "0000000000000000000000000000a002" }] }]);
     const snap = await takeAccountSnapshot(t, target, OpName.options, NOW);
@@ -108,6 +119,13 @@ describe("account snapshot store", () => {
     await saveAccountSnapshot(root, { ...first, taken_at: "2026-12-06T13:00:00.000Z" });
     expect(await loadLatestAccountSnapshot(root)).toMatchObject({ taken_at: "2026-12-06T13:00:00.000Z" });
     expect((await stat(file())).mode & 0o777).toBe(0o600);
+  });
+
+  it("clears the latest snapshot, and clearing when there is none is not an error", async () => {
+    await clearAccountSnapshot(root);
+    await saveAccountSnapshot(root, await snapshot());
+    await clearAccountSnapshot(root);
+    expect(await loadLatestAccountSnapshot(root)).toBeNull();
   });
 
   it("refuses to save a snapshot whose digest does not match, so whatever saves also loads", async () => {

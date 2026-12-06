@@ -1,4 +1,6 @@
 import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
+import { digestText } from "../../core/canonical.ts";
 import { FlareplanError } from "../../core/errors.ts";
 import type { ExecFn } from "../../core/io.ts";
 import type { OpName } from "../../core/schema/account.ts";
@@ -9,8 +11,8 @@ export interface CfOptions {
   cfPath?: string;
   /** `--profile <name>` on every call, from flareplan.yaml `accounts.<label>.cf_profile`. */
   profile?: string | null;
-  /** An empty private directory: cf loads cloudflare.config.ts and .env from its working directory (spec §14). */
-  cwd?: string;
+  /** Required: an empty private directory. cf loads cloudflare.config.ts and .env from its working directory (spec §14). */
+  cwd: string;
   timeoutMs?: number;
 }
 
@@ -91,17 +93,22 @@ function identityOf(run: Run | null): Identity {
   if (!Array.isArray(v.accounts)) return unconfirmed("unexpected_output");
   const ids = v.accounts.map((a) => (isObj(a) && typeof a.id === "string" && ACCOUNT_ID.test(a.id) ? a.id : null));
   if (ids.includes(null)) return unconfirmed("unexpected_output");
-  return { authenticated: true, accounts: [...new Set(ids as string[])].map((id) => ({ id })) };
+  // The email only tells principals apart, so only its digest is kept, and only in memory.
+  const principal = typeof v.email === "string" ? digestText(v.email) : null;
+  return { authenticated: true, accounts: [...new Set(ids as string[])].map((id) => ({ id })), principal };
 }
 
 /**
- * cf through `exec`, without a shell. Arguments come only from ALLOWLIST; the account goes in the environment.
- * A string second argument is the cf path (the plan's `cfTransport(exec, cfPath?)`). Each call is limited to
- * `timeoutMs`, or to the `timeoutMs` paginate passes in a page's params.
+ * cf through `exec`, without a shell, in the caller's empty private directory. Arguments come only from
+ * ALLOWLIST; the account goes in the environment. Each call is limited to `timeoutMs`, or to the `timeoutMs`
+ * paginate passes in a page's params. Unlike the plan's `cfTransport(exec, cfPath?)`, the directory is required:
+ * without one cf would run wherever the caller runs, typically the repository.
  */
-export function cfTransport(exec: ExecFn, options: CfOptions | string = {}): Transport {
-  const opts = typeof options === "string" ? { cfPath: options } : options;
-  const { cfPath = "cf", profile = null, cwd, timeoutMs = 30_000 } = opts;
+export function cfTransport(exec: ExecFn, options: CfOptions): Transport {
+  const { cfPath = "cf", profile = null, cwd, timeoutMs = 30_000 }: Partial<CfOptions> = { ...options };
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) {
+    throw new FlareplanError("E_NOT_ALLOWED", { path: "cwd", expected: "an absolute, empty private directory for cf (spec §14)" });
+  }
   if (profile !== null && !PROFILE.test(profile)) {
     throw new FlareplanError("E_VALIDATION", { path: "flareplan.yaml", expected: `a cf_profile matching ${PROFILE.source}`, got: profile });
   }
@@ -112,7 +119,7 @@ export function cfTransport(exec: ExecFn, options: CfOptions | string = {}): Tra
     const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? homedir(), NO_COLOR: "1", DO_NOT_TRACK: "1", CF_SEND_TELEMETRY: "0" };
     if (accountId !== undefined) env.CLOUDFLARE_ACCOUNT_ID = accountId;
     try {
-      return await exec(cfPath, args, { timeoutMs: callTimeoutMs, env, ...(cwd === undefined ? {} : { cwd }) });
+      return await exec(cfPath, args, { timeoutMs: callTimeoutMs, env, cwd });
     } catch {
       return null; // cf missing or not runnable; its error text is not kept
     }
@@ -121,7 +128,8 @@ export function cfTransport(exec: ExecFn, options: CfOptions | string = {}): Tra
     kind: "cf",
     async version() {
       const r = await run(["--version"]);
-      return r?.code === 0 ? (/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/.exec(r.stdout)?.[0] ?? null) : null;
+      // Bounded: the version goes into Action params.
+      return r?.code === 0 ? (/\b\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.]{1,32})?/.exec(r.stdout)?.[0] ?? null) : null;
     },
     async whoami() {
       return identityOf(await run(["auth", "whoami", ...profileArgs]));

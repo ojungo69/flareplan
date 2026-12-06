@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { makeAction } from "../../core/actions.ts";
 import { FlareplanError } from "../../core/errors.ts";
@@ -39,6 +39,11 @@ export async function saveAccountSnapshot(root: StateRoot, snapshot: AccountSnap
   const path = await safePath(root.privateDir, FILE);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await writeFileAtomic(path, text, 0o600);
+}
+
+/** Removes the latest snapshot, so a run that cannot confirm the account leaves none for `check` to read. */
+export async function clearAccountSnapshot(root: StateRoot): Promise<void> {
+  await rm(await safePath(root.privateDir, FILE), { force: true });
 }
 
 /** null before the first `inspect --account`. A file that fails its schema or digest is an error, never trusted. */

@@ -13,6 +13,7 @@ import type { ExecFn } from "../../../src/core/io.ts";
 import { resolveStateRoot } from "../../../src/core/paths.ts";
 import { AccountSnapshot, type OpCoverage } from "../../../src/core/schema/account.ts";
 import { Envelope } from "../../../src/core/schema/actions.ts";
+import type { CheckResult } from "../../../src/core/schema/records.ts";
 
 const CASE_07 = fileURLToPath(new URL("../../../evals/dev/07-forbidden-or-partial-listing", import.meta.url));
 const FIXTURE = (name: string) => fileURLToPath(new URL(`../../../fixtures/${name}`, import.meta.url));
@@ -20,6 +21,10 @@ const ACCOUNT_ID = "00000000000000000000000000000001";
 // The raw account ID, the API_TOKEN canary, and what `cf auth whoami` prints besides IDs.
 const NEVER = [ACCOUNT_ID, "FLAREPLAN_CANARY_TOKEN_0001", "example-account-", "user@example.invalid", "workers:read"];
 const LISTED = ["workers.list", "d1.databases.list", "r2.buckets.list", "queues.list", "do.namespaces.list"];
+// Every operation with a cf command, in snapshot order.
+const LISTED_IN_ORDER = ["workers.list", "kv.namespaces.list", "d1.databases.list", "r2.buckets.list", "queues.list", "do.namespaces.list"];
+
+type Run = Awaited<ReturnType<ExecFn>>;
 
 type AccountResult = Omit<AccountSnapshot, "resources"> & { resource_counts: Record<string, number> };
 const accountResult = (env: Envelope | null | undefined) => env?.results.find((r): r is AccountResult => (r as { kind?: string }).kind === "AccountSnapshot");
@@ -85,6 +90,10 @@ describe("inspect --account through COMMANDS, replaying case 07's recordings", (
     ]);
     const kv = savedSnapshot(run).resources.filter((r) => r.type === "kv_namespace");
     expect(kv).toHaveLength(100);
+    // Names reach stdout capped per resource type; the private snapshot keeps them all.
+    expect(run.envelopes[2]!.untrusted.filter((u) => u.text.startsWith("kv_namespace ")).length).toBe(50);
+    expect(accountResult(run.envelopes[2])?.resource_counts.kv_namespace).toBe(100);
+    expect(run.envelopes[2]!.summary).toMatch(/names shown/);
     expect(kv.some((r) => r.type === "kv_namespace" && r.id === "0000000000000000000000000000000a")).toBe(false);
     const recorded = [...(await recordedArgv(FIXTURE("account/forbidden-kv"))), ...(await recordedArgv(FIXTURE("account/partial-pages")))];
     expect(run.execCalls.filter((call) => !recorded.some((argv) => isDeepStrictEqual(argv, call.args))).map((call) => call.args)).toEqual([["--version"], ["--version"]]);
@@ -113,6 +122,23 @@ describe("inspect", () => {
     let out = "";
     const exit = await COMMANDS[name]!([...argv, "--json"], { cwd: repo, now: "2026-12-06T12:00:00.000Z", exec, fetcher: async () => ({ status: 404, contentType: "", body: "", finalUrl: "" }), stdout: (s) => (out += s) });
     return { exit, out, env: Envelope.parse(JSON.parse(out)) };
+  }
+
+  const snapshotFile = async () => join((await resolveStateRoot({ repo })).privateDir, "snapshots/account.json");
+
+  /** check after an inspect that saved nothing: no account evidence, only unknowns that carry actions. */
+  async function expectCheckWithoutAccount() {
+    expect(existsSync(await snapshotFile())).toBe(false);
+    const check = await run("check", [], async () => {
+      throw new Error("check never runs cf");
+    });
+    const results = check.env.results as CheckResult[];
+    const coverage = results.filter((r) => r.rule === "snapshot.coverage");
+    expect(coverage.length).toBeGreaterThan(0);
+    for (const r of coverage) expect(r).toMatchObject({ status: "unknown", freshness: "unavailable", evidence: [] });
+    expect(results.some((r) => r.evidence.some((e) => e.type === "observation"))).toBe(false);
+    expect(check.env.actions).toContainEqual(expect.objectContaining({ why: expect.objectContaining({ template: "no_account_snapshot" }) }));
+    expect(check.exit).toBe(4);
   }
 
   it("without --account takes only the code snapshot and never runs cf", async () => {
@@ -186,6 +212,44 @@ describe("inspect", () => {
       expect.objectContaining({ kind: "confirm_account", actor: "user", why: { template: "account_label_unconfirmed", params: { label: "unlabeled", expected: "main" } } }),
     ]);
     expect(env.state).toBe("blocked_on_human");
+    // Shown, never saved: check must not read another login's account as `main` (spec §8.2, §14).
+    expect(env.summary).toMatch(/not saved/);
+    await expectCheckWithoutAccount();
+  });
+
+  it("an account change that inspect refuses leaves no older snapshot for check to read", async () => {
+    expect((await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")))).exit).toBe(0);
+    expect(existsSync(await snapshotFile())).toBe(true);
+    // The Wrangler config now names an account the sign-in cannot reach.
+    const config = join(repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace(ACCOUNT_ID, "0000000000000000000000000000ffff"));
+    const { exit, env } = await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")));
+    expect(exit).toBe(4);
+    expect(env.actions).toEqual([expect.objectContaining({ kind: "confirm_account", why: expect.objectContaining({ template: "config_account_not_accessible" }) })]);
+    expect(accountResult(env)).toBeUndefined();
+    await expectCheckWithoutAccount();
+  });
+
+  it.each([
+    ["a banner on stdout", (r: Run) => ({ ...r, stdout: `Update available!\n${r.stdout}` }), "unparseable_stdout"],
+    ["a notice line besides result_info", (r: Run) => ({ ...r, stderr: `\u25b2 [WARNING] cf 1.0.1 is available\n${r.stderr}` }), "unexpected_stderr"],
+  ])("cf output drift (%s) is never complete: the user gets an action for each listing", async (_name, drift, reason) => {
+    // Re-running inspect cannot fix drift, so the action is the user's, not a refresh for the agent (review focus 5).
+    const replay = replayExec(FIXTURE("account/basic"));
+    const exec: ExecFn = async (file, args, opts) => {
+      if (args[0] === "--version") return { stdout: "cf 1.0.1\n", stderr: "", code: 0, signal: null };
+      const r = await replay(file, args, opts);
+      return args[0] === "auth" ? r : drift(r);
+    };
+    const { exit, env } = await run("inspect", ["--account"], exec);
+    expect(exit).toBe(4);
+    expect(env).toMatchObject({ state: "needs_input", done: false });
+    // Worker settings have no cf command at all, which is no drift and needs nobody.
+    expect(env.actions).toEqual(
+      LISTED_IN_ORDER.map((op) =>
+        expect.objectContaining({ kind: "ask_user", actor: "user", blocking: [], why: { template: "cf_output_unrecognized", params: { op, reason, cf_version: "1.0.1" } } }),
+      ),
+    );
   });
 
   it("a fixture transport replays the same recordings as cf", async () => {

@@ -1,5 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ExecFn } from "../../core/io.ts";
 import { type CfOptions, cfTransport } from "./cf.ts";
@@ -28,7 +28,10 @@ export function replayExec(dir: string): ExecFn {
   };
 }
 
-/** Recorded runs read through the same strict parser as cf, so a fixture can never be more complete than cf. */
-export function fixtureTransport(dir: string, opts: Omit<CfOptions, "cfPath"> = {}): Transport {
-  return { ...cfTransport(replayExec(dir), opts), kind: "fixture" };
+/**
+ * Recorded runs read through the same strict parser as cf, so a fixture can never be more complete than cf.
+ * Nothing runs, so the fixture directory stands in for cf's private working directory.
+ */
+export function fixtureTransport(dir: string, opts: Omit<CfOptions, "cfPath" | "cwd"> = {}): Transport {
+  return { ...cfTransport(replayExec(dir), { ...opts, cwd: resolve(dir) }), kind: "fixture" };
 }

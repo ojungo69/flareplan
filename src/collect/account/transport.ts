@@ -9,6 +9,8 @@ import type { OpName } from "../../core/schema/account.ts";
 export interface Identity {
   authenticated: boolean;
   accounts: { id: string }[];
+  /** digestText of the signed-in email (null for a sign-in without one), compared before and after listing (spec §8.2). */
+  principal?: string | null;
   reason?: "not_signed_in" | "cf_failed" | "unexpected_output";
 }
 

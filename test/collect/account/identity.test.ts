@@ -47,7 +47,7 @@ const REMEDIES = ["wrangler-account-id", "single-account-cf-profile"];
 describe("resolveAccountTarget", () => {
   it("two accounts and no mapping: asks the user with a count only, never IDs or names", async () => {
     const identity = await fixtureTransport(fileURLToPath(new URL("../../../fixtures/account/two-accounts", import.meta.url))).whoami();
-    expect(identity).toEqual(two);
+    expect(identity).toMatchObject(two);
     const a = action(resolveAccountTarget(bare, configWith(null), identity, noRegistry));
     expect(a).toMatchObject({ kind: "ask_user", actor: "user", why: { params: { count: 2 } }, options: REMEDIES });
   });
@@ -66,6 +66,9 @@ describe("resolveAccountTarget", () => {
     ]);
     const a = action(resolveAccountTarget(bare, null, two, reg));
     expect(a).toMatchObject({ kind: "ask_user", why: { params: { count: 2, labels: "main" } }, options: ["main", ...REMEDIES] });
+    // Naming an offered label works because registry.json already maps it; done_when says so.
+    expect(a.done_when).toMatch(/offered labels/);
+    expect(action(resolveAccountTarget(bare, null, two, noRegistry)).done_when).not.toMatch(/offered labels/);
   });
 
   it("the config's account_id wins over the only-account rule and labels the target from the settings", () => {
@@ -118,6 +121,34 @@ describe("resolveAccountTarget", () => {
     const reserved: ProjectSettings = { ...mapped, environments: { default: { account: "unlabeled", deployed: true } } };
     expect(action(resolveAccountTarget(reserved, null, one, noRegistry))).toMatchObject({ kind: "confirm_account", why: { template: "account_label_reserved" } });
     expect(action(resolveAccountTarget(reserved, configWith(A), one, noRegistry))).toMatchObject({ why: { template: "account_label_reserved" } });
+  });
+
+  it("refuses an account label that is not a key, without echoing it into the action", () => {
+    for (const bad of ["Main", "main account", "main\u202e", "x".repeat(61)]) {
+      const settings: ProjectSettings = { ...mapped, environments: { default: { account: bad, deployed: true } } };
+      for (const a of [resolveAccountTarget(settings, configWith(A), one, noRegistry), unconfirmedLabelAction(settings, "unlabeled")]) {
+        expect(action(a)).toMatchObject({ kind: "confirm_account", why: { template: "account_label_invalid", params: {} } });
+        expect(JSON.stringify(a)).not.toContain(bad);
+      }
+    }
+    // A registry label that is not a key is neither offered nor given to a snapshot.
+    const reg = registry([{ label: "Bad Label\u202e", hash: digestText(A) }]);
+    expect(action(resolveAccountTarget(bare, null, two, reg))).toMatchObject({ why: { params: { count: 2 } }, options: REMEDIES });
+    expect(resolveAccountTarget(bare, null, one, reg)).toEqual({ label: "unlabeled", accountId: A, profile: null });
+  });
+
+  it("without a cf_profile, says that cf runs outside the repository and ignores a profile bound to it", () => {
+    // The user's own `cf auth whoami` in the repository may use a `cf auth activate` binding that FlarePlan's cf cannot see.
+    const noProfile: ProjectSettings = { ...mapped, accounts: {} };
+    const signedOut: Identity = { authenticated: false, accounts: [], reason: "not_signed_in" };
+    const hint = /cf auth activate.*cf_profile/;
+    expect(action(resolveAccountTarget(noProfile, configWith(A), signedOut, noRegistry)).done_when).toMatch(hint);
+    expect(action(resolveAccountTarget(noProfile, configWith("0000000000000000000000000000ffff"), one, noRegistry)).done_when).toMatch(hint);
+    expect(action(resolveAccountTarget(bare, null, two, noRegistry)).done_when).toMatch(hint);
+    expect(action(unconfirmedLabelAction(noProfile, "unlabeled")).done_when).toMatch(hint);
+    // A named profile is passed with --profile, so the hint would only mislead.
+    expect(action(resolveAccountTarget(mapped, configWith(A), signedOut, noRegistry)).done_when).not.toMatch(/cf auth activate/);
+    expect(action(unconfirmedLabelAction(mapped, "unlabeled")).done_when).not.toMatch(/cf auth activate/);
   });
 
   it("an unconfirmed sign-in is a user action; FlarePlan never runs an auth command itself", () => {

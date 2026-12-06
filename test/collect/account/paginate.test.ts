@@ -109,7 +109,7 @@ describe("paginate strict completeness", () => {
     ["an empty result_info", "result_info: {}", { status: "partial", reason: "total_unknown", pages_fetched: 1 }],
   ])("an R2 listing with %s is not complete", async (_name, stderr, expected) => {
     const stdout = JSON.stringify({ buckets: Array.from({ length: 100 }, (_, i) => ({ name: `example-bucket-${i}` })) });
-    const t = cfTransport(async () => ({ stdout, stderr, code: 0, signal: null }));
+    const t = cfTransport(async () => ({ stdout, stderr, code: 0, signal: null }), { cwd: "/private/cf" });
     expect((await paginate(t, "r2.buckets.list", P)).coverage).toMatchObject(expected);
   });
 
@@ -121,7 +121,10 @@ describe("paginate strict completeness", () => {
 
   it("passes the plan's per-call timeout to the transport", async () => {
     const timeouts: number[] = [];
-    const t = cfTransport(async (_f, _a, opts) => (timeouts.push(opts.timeoutMs), { stdout: "[]", stderr: 'result_info: {"page":1,"per_page":100,"total_pages":1}', code: 0, signal: null }));
+    const t = cfTransport(
+      async (_f, _a, opts) => (timeouts.push(opts.timeoutMs), { stdout: "[]", stderr: 'result_info: {"page":1,"per_page":100,"total_pages":1}', code: 0, signal: null }),
+      { cwd: "/private/cf" },
+    );
     await paginate(t, "kv.namespaces.list", P, { maxPages: 100, perCallTimeoutMs: 5_000 });
     await paginate(t, "kv.namespaces.list", P);
     expect(timeouts).toEqual([5_000, 30_000]);
