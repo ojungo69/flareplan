@@ -126,29 +126,45 @@ export async function writeFileAtomic(path: string, data: string, mode = 0o644):
   }
 }
 
-/**
- * Creates `path` with `data` only if nothing is there, as one step: a complete temp file is hard-linked into place,
- * so a reader sees no file or all of it. False when the path exists (a link included; it is never followed).
- * shortcut: needs hard links (a filesystem without them fails loudly), and a crash between link and unlink leaves the
- * file with a second name, which oneName reads refuse until the temp file is removed; add a fallback if either shows up.
- */
-export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
-  const fh = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+/** Writes a file that must not exist yet, never through a link (EEXIST when something is there). */
+async function writeNew(path: string, data: string, mode: number): Promise<void> {
+  const fh = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try {
     await fh.writeFile(data, "utf8");
     await fh.sync();
   } finally {
     await fh.close();
   }
+}
+
+/** What link() gives on a volume without hard links (exFAT, some network mounts). */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV"]);
+
+/**
+ * Creates `path` with `data` only if nothing is there, as one step: a complete temp file is hard-linked into place,
+ * so a reader sees no file or all of it. False when the path exists (a link included; it is never followed).
+ * shortcut: on a volume without hard links the file is written in place, so a reader can see it half written; and a
+ * crash between link and unlink leaves it with a second name, which every read refuses until the `.<name>.*.tmp`
+ * beside it is removed. Use an exclusive rename instead once Node offers one.
+ */
+export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+  await writeNew(tmp, data, mode);
   try {
     await link(tmp, path);
     return true;
   } catch (e) {
     if (errno(e) === "EEXIST") return false;
-    throw e;
+    if (!NO_HARD_LINKS.has(errno(e) ?? "")) throw e;
   } finally {
     await unlink(tmp).catch(() => {});
+  }
+  try {
+    await writeNew(path, data, mode);
+    return true;
+  } catch (e) {
+    if (errno(e) === "EEXIST") return false;
+    throw e;
   }
 }
 
