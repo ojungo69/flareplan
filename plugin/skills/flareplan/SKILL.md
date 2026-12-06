@@ -38,7 +38,8 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
 1. `flareplan init --json`, once. It creates `.flareplan/` and is safe to run again.
 2. Record each business rule the review is about as a requirement: `flareplan start "<the rule, in the user's
    words>" --json`. Answer its questions from what the user or the task already said, with `req answer`. Leave the
-   rest open, and report them as unverified. Then link the code the rule is about with `req link` (step 2 below).
+   rest open, and report them as unverified. Then link the code the rule is about with `req link` (step 2 below):
+   while a requirement has no linked code, its `link_code` Action lists the candidate code keys in `options`.
    The rules that compare code with a requirement run only once the requirement exists.
 3. `flareplan check --json`. Report each `fail` and each `unknown` with its reason. A rule that returns nothing for
    a requirement is not the same as a `pass`.
@@ -51,8 +52,25 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    `flareplan start "<requirement>" --json`. It drafts `inputs/requirements/<key>.yaml`, guesses capabilities
    (marked as guesses) and returns questions as Actions. Ask the user each `ask_user` question, then record the
    answer: `flareplan req answer REQ-<key> Q-<id> --value <v> --json`.
-2. Link the code the requirement is about: `flareplan req link REQ-<key> --code <code key> --json`. Code keys look
-   like `kv.read-then-write:src/booking.ts#claimSlot`; `flareplan inspect --json` lists them.
+2. Link the code the requirement is about: `flareplan req link REQ-<key> --code '<code key>' --json`. Pass the key
+   as one single-quoted argument. Code keys look like `kv.read-then-write:src/booking.ts#claimSlot`. The `link_code`
+   Action that `start`, `req` and `next` return lists the candidate keys in its `options` (the code of the products
+   the requirement's capabilities point to, including products that document a gap for them such as KV for
+   single-winner, else all code facts but `env.use`; `params.more` counts the keys cut off). The keys the rules
+   compare with this requirement come first (`kv.read-then-write` and `d1.check-then-act` for a requirement with
+   `single-winner` or `atomic-conditional-write`; `kv.flag-read` for one with a `max_propagation_seconds` limit;
+   `params.judged` counts them): linking any other key (`kv.op`, `d1.statement`, `handler`, ...) makes no rule
+   compare the code with the requirement, so pick a judged key when there is one for the code the requirement is
+   about. A rule that asks for the same link may show its own narrower list in `check`; `next` shows the full one.
+   `params.scan: "partial"` or the template `requirement_unlinked_partial_scan` or
+   `requirement_unlinked_scan_failed` means the scan did not examine everything: look with
+   `flareplan inspect --json`, do not conclude that no code exists. Even `params.scan: "complete"` and the plain
+   "no candidate" template only mean that no file the scanner followed was left unexamined: imports of packages
+   (including workspace packages) are not followed, so code that lives only in a package is not listed.
+   `requirement_link_stale` means a complete scan has no such key: link the key that replaced it (the file may be
+   gone). `requirement_link_unverified` means the linked key is not in the snapshot but the scan did not
+   examine everything: it does not say the key is gone; fix what `inspect` reports, then check again. The Action goes away once
+   a linked key is in the snapshot. `flareplan inspect --json` lists every key.
 3. See the candidates, always including keeping the current setup: `flareplan discover REQ-<key> --json`.
    Each candidate lists the capabilities it meets, misses or leaves unverified, with fact IDs. There is no score.
 4. Scaffold a proposal: `flareplan proposal new REQ-<key> --key <decision-key> --json`, then fill every TODO.

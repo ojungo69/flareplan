@@ -45,10 +45,20 @@ export type RelPath = z.infer<typeof RelPath>;
 export const Loc = z.object({ file: RelPath, line: z.int().min(1), column: z.int().min(0) });
 export type Loc = z.infer<typeof Loc>;
 
-/** `<kind>:<path>#<symbol>[~n]`, e.g. kv.read-then-write:src/booking.ts#claimSlot (spec §6.4). */
+/**
+ * Control (Cc), format (Cf: bidi, zero-width, soft hyphen, Unicode tag characters), unassigned (Cn), line/paragraph
+ * separator and default-ignorable characters (variation selectors, Hangul fillers, U+034F: invisible, yet Mn or Lo)
+ * (spec §13.2): never in output text or a code key. A class body for a RegExp with the `u` flag.
+ */
+export const UNSAFE_CHARS = "\\p{Cc}\\p{Cf}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}";
+
+/**
+ * `<kind>:<path>#<symbol>[~n]`, e.g. kv.read-then-write:src/booking.ts#claimSlot (spec §6.4). The path holds no quote
+ * or backtick, so a key pasted into the shell in single quotes cannot break out of them.
+ */
 export const CodeKey = z
   .string()
-  .regex(/^[a-z0-9.-]+:[^#\s]+#[A-Za-z0-9_$<>~.-]+$/)
+  .regex(new RegExp(`^[a-z0-9.-]+:[^#\\s'\`${UNSAFE_CHARS}]+#[A-Za-z0-9_$<>~.-]+$`, "u"))
   .max(300);
 export type CodeKey = z.infer<typeof CodeKey>;
 

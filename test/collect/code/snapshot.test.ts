@@ -94,6 +94,15 @@ describe("code snapshot: config and digests", () => {
     const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(s.scope.not_examined).toContainEqual({ item: item.slice(0, 300), reason: "outside_root" });
   });
+
+  it("shows an invisible character of a file name as an escape in the scope, never raw", async () => {
+    await writeFile(join(repo, "wrangler.jsonc"), '{ "name": "example-worker" }');
+    await put("src/index.ts", "export default {};\n");
+    await put("src/pay\u{E0041}\uFE0F.ts", "export {};\n");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.scope.not_examined).toContainEqual({ item: "src/pay\\u{E0041}\\u{FE0F}.ts", reason: "other" });
+    expect(JSON.stringify(s.scope)).not.toMatch(/[\u{E0000}-\u{E007F}\uFE0F]/u);
+  });
 });
 
 describe("code snapshot: facts from the fixtures", () => {

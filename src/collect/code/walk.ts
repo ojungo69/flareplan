@@ -2,20 +2,23 @@ import { lstat, readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { FlareplanError } from "../../core/errors.ts";
 import { readFileCapped, safePath } from "../../core/paths.ts";
-import type { Scope } from "../../core/schema/common.ts";
+import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import { type BindingKinds, type ParsedFile, parseSources, type SourceFile } from "./scan.ts";
 
 type NotExamined = Scope["not_examined"];
 
 export const WALK_LIMITS = { maxFiles: 5000, maxFileBytes: 1024 * 1024, maxDepth: 50 } as const;
+/** Source text held at once (characters): a repository of many files near the per-file cap must not exhaust the heap. */
+const MAX_TOTAL_CHARS = 64 * 1024 * 1024;
 export const PARSE_TIMEOUT_MS = 20_000;
 
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DECLARATION = /\.d\.[cm]?ts$/;
 const CODE_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 const JS_TO_TS: Record<string, string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
-// A code key cannot hold whitespace or '#', and must fit 300 characters with its kind and symbol.
-const KEYABLE = (p: string) => !/[\s#]/.test(p) && p.length <= 200;
+// A code key cannot hold whitespace, '#', a quote, a backtick or an invisible or control character (UNSAFE_CHARS), and must fit 300 characters with its kind and symbol.
+const UNKEYABLE = new RegExp(`[\\s#'\`${UNSAFE_CHARS}]`, "u");
+const KEYABLE = (p: string) => !UNKEYABLE.test(p) && p.length <= 200;
 
 function langOf(path: string): SourceFile["lang"] {
   if (DECLARATION.test(path)) return "dts";
@@ -70,6 +73,7 @@ export async function listFiles(
   skipDir: (names: string[]) => boolean = () => false,
 ): Promise<string[]> {
   const out: string[] = [];
+  let capped = false;
   const walk = async (rel: string): Promise<void> => {
     let entries;
     try {
@@ -80,6 +84,7 @@ export async function listFiles(
     }
     if (rel !== dir && skipDir(entries.map((e) => e.name))) return;
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (capped) return;
       const path = rel === "." ? e.name : posix.join(rel, e.name);
       // Dot entries hold .dev.vars, .env and .git; none of them is ever read (spec §8.1).
       if (e.name.startsWith(".") || e.name === "node_modules") continue;
@@ -87,8 +92,12 @@ export async function listFiles(
       if (e.isSymbolicLink()) notExamined.push({ item: path, reason: "outside_root" });
       else if (e.isDirectory()) await walk(path);
       else if (e.isFile() && accept(e.name)) {
-        if (out.length >= max) notExamined.push({ item: path, reason: "too_large" });
-        else if (!KEYABLE(path)) notExamined.push({ item: path.slice(0, 300), reason: "other" });
+        if (out.length >= max) {
+          // One entry for the rest: the walk stops here, so a huge tree cannot grow the scope without bound.
+          notExamined.push({ item: `${path} and later files: file cap ${max} reached`, reason: "too_large" });
+          capped = true;
+          return;
+        } else if (!KEYABLE(path)) notExamined.push({ item: path.slice(0, 300), reason: "other" });
         else out.push(path);
       }
     }
@@ -149,13 +158,14 @@ async function resolveImport(repo: string, from: string, spec: string, notExamin
 export async function walkSources(
   repo: string,
   entry: string | null,
-  limits: { maxFiles: number; maxFileBytes: number; maxDepth: number },
+  limits: { maxFiles: number; maxFileBytes: number; maxDepth: number; maxTotalChars?: number },
   bindings: BindingKinds = {},
 ): Promise<{ files: { path: string; text: string }[]; parsed: ParsedFile[]; notExamined: NotExamined }> {
   const notExamined: NotExamined = [];
   const files: SourceFile[] = [];
   const parsed: ParsedFile[] = [];
   const seen = new Set<string>();
+  let chars = 0;
   const isSource = (n: string) => SOURCE.test(n) && !DECLARATION.test(n);
   let frontier = entry === null ? await listFiles(repo, ".", isSource, notExamined, limits.maxFiles) : [posix.normalize(entry)];
   for (let depth = 0; frontier.length > 0; depth++) {
@@ -171,7 +181,11 @@ export async function walkSources(
       else if (!KEYABLE(path)) notExamined.push({ item: path.slice(0, 300), reason: "other" });
       else {
         const text = await readInside(repo, path, limits.maxFileBytes, notExamined);
-        if (text !== null) batch.push({ path, text, lang: langOf(path) });
+        if (text !== null && chars + text.length > (limits.maxTotalChars ?? MAX_TOTAL_CHARS)) notExamined.push({ item: path, reason: "too_large" });
+        else if (text !== null) {
+          chars += text.length;
+          batch.push({ path, text, lang: langOf(path) });
+        }
       }
     }
     const results = await parseSources(batch, { timeoutMs: PARSE_TIMEOUT_MS, bindings });

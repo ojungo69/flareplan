@@ -1,21 +1,24 @@
-import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { dirname } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { parseDocument } from "yaml";
 import * as z from "zod";
 import { makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
-import { loadModel } from "../core/engine.ts";
+import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
+import { loadModel, loadSettings } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId, KEY_RE, makeId } from "../core/ids.ts";
+import { acquireLock } from "../core/lock.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
+import type { CodeSnapshot } from "../core/schema/code.ts";
 import { RequirementInput } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
 import type { Requirement } from "../core/schema/records.ts";
 import { loadCatalog } from "../discover/catalog.ts";
+import { ATOMIC_CAPS } from "../rules/heuristic-support.ts";
+import { factProduct } from "../discover/discover.ts";
 
 const MAX_INPUT_BYTES = 256 * 1024;
 type Semantics = RequirementInput["semantics"];
@@ -25,7 +28,10 @@ const CAPABILITIES = "Q-capabilities";
 const PRIORITY = "Q-priority";
 const PRIORITIES = ["must", "should", "could"];
 type Drafted = "capabilities" | "priority";
-const guessFile = (key: string, field: Drafted) => `requirements/${key}.${field}.guess.json`;
+// Beside the requirement, in the shared state root: every checkout of it sees what is still a guess. loadRequirements reads only *.yaml.
+const guessFile = (key: string, field: Drafted) => `inputs/requirements/${key}.${field}.guess.json`;
+// Where earlier versions of start kept a draft (per machine); still read, so such a draft is not shown as confirmed.
+const legacyGuessFile = (key: string, field: Drafted) => `requirements/${key}.${field}.guess.json`;
 
 interface Question {
   key: string;
@@ -97,33 +103,106 @@ function priorityAction(req: Requirement): Action {
   });
 }
 
+const MAX_LINK_OPTIONS = 25;
+/**
+ * The fact kinds a rule compares with THIS requirement through links.code, by the rules' own predicates
+ * (kv-atomic-requirement and d1-check-then-act: an ATOMIC_CAPS capability; kv-flag-propagation: a numeric limit):
+ * listed first, so the cap never cuts them. Linking any other key makes no rule compare code with the requirement.
+ */
+function judgedKinds(req: Requirement): ReadonlySet<string> {
+  const kinds: string[] = [];
+  if (req.input.capabilities.some((c) => ATOMIC_CAPS.has(c))) kinds.push("kv.read-then-write", "d1.check-then-act");
+  // kv-flag-propagation judges a numeric limit; an unanswered Q-max-propagation-seconds is one that may become it.
+  const max = req.input.semantics.max_propagation_seconds;
+  if (typeof max === "number" || (max === undefined && QUESTIONS.find((q) => q.key === "max-propagation-seconds")!.capabilities.some((c) => req.input.capabilities.includes(c)))) kinds.push("kv.flag-read");
+  return new Set(kinds);
+}
+/** `path#symbol` of a code key, without its `~n` suffix: the same place under another kind. */
+const placeOf = (key: string) => key.slice(key.indexOf(":") + 1).replace(/~\d+$/, "");
+
+/**
+ * Asks the agent to link a requirement to the code it is about, so the rules that compare code with a requirement
+ * run. null once a linked key is in the snapshot. Candidates: facts of a product the capabilities point to (as claims
+ * or as documented gaps: KV's tie to single-winner is a gap), else every fact but env.use; the judged kinds first
+ * (params.judged counts them; a raw key of a place that has a judged fact is left out), then sorted, capped, the rest
+ * counted. A scan that did not examine everything (or failed: code null) never says "none found" and never says a
+ * linked key is gone: only a complete scan does. Nothing in a complete snapshot: says so and lists no key.
+ */
+export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts" | "scope" | "config"> | null): Action | null {
+  const linked = req.input.links?.code ?? [];
+  const known = code ? new Set(code.facts.map((f) => f.key)) : new Set<string>();
+  // A linked key that no longer exists (renamed, moved, fixed away) judges nothing; only a snapshot can tell.
+  const missing = linked.length > 0 && code !== null && !linked.some((k) => known.has(k));
+  if (linked.length > 0 && !missing) return null;
+  const partial = code !== null && (code.config === null || code.scope.not_examined.length > 0);
+  // Gone only when nothing was left unexamined: a note anywhere (a call into a helper, a renamed binding, the caller's file) can hide the key.
+  const stale = missing && !partial;
+  const base = { kind: "link_code" as const, actor: "agent" as const, blocking: [req.id], argv: ["req", "link", req.id, "--code", "<code key>"], doneWhen: `requirement ${req.id} links to the code it is about` };
+  if (!code) return makeAction(`${req.id}:link-code`, { ...base, template: "requirement_unlinked_scan_failed", params: { requirement: req.id } });
+  const products = new Set(
+    loadCatalog()
+      .products.filter((p) => [...p.capabilities, ...(p.gaps ?? [])].some((c) => req.input.capabilities.includes(c.capability)))
+      .map((p) => p.id),
+  );
+  const byProduct = code.facts.filter((f) => products.has(factProduct(f.kind) ?? ""));
+  const pool = byProduct.length > 0 ? byProduct : code.facts.filter((f) => f.kind !== "env.use");
+  const JUDGED_KINDS = judgedKinds(req);
+  const rank = (f: { kind: string }) => (JUDGED_KINDS.has(f.kind) ? 0 : 1);
+  const judgedPlaces = new Set(pool.filter((f) => JUDGED_KINDS.has(f.kind)).map((f) => placeOf(f.key)));
+  const candidates = pool.filter((f) => JUDGED_KINDS.has(f.kind) || !judgedPlaces.has(placeOf(f.key)));
+  const keys = [...new Map([...candidates].sort((a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((f) => [f.key, f])).keys()];
+  const judged = new Set(candidates.filter((f) => JUDGED_KINDS.has(f.kind)).map((f) => f.key)).size;
+  const shown = keys.slice(0, MAX_LINK_OPTIONS);
+  const template = stale ? "requirement_link_stale" : missing ? "requirement_link_unverified" : keys.length > 0 ? "requirement_unlinked" : partial ? "requirement_unlinked_partial_scan" : "requirement_unlinked_no_candidate";
+  return makeAction(`${req.id}:link-code`, {
+    ...base,
+    template,
+    params: { requirement: req.id, candidates: keys.length, judged, more: keys.length - shown.length, from: byProduct.length > 0 ? "capability products" : "all code facts", scan: partial ? "partial" : "complete" },
+    ...(shown.length > 0 ? { options: shown } : {}),
+  });
+}
+
 /**
  * Every question still open on a requirement: unanswered semantics, then start's drafts (the priority, the
  * capabilities) until they are confirmed. Every command that returns a requirement's questions should take them here.
  */
-export async function openQuestions(root: StateRoot, req: Requirement): Promise<Action[]> {
+export async function openQuestions(root: StateRoot, req: Requirement, code?: Pick<CodeSnapshot, "facts" | "scope" | "config">, now = new Date().toISOString()): Promise<Action[]> {
   const out = requirementQuestions(req);
   if ((await prioritySource(root, req)) === "guessed") out.push(priorityAction(req));
   if ((await capabilitiesSource(root, req)) === "guessed") out.push(capabilitiesAction(req, req.input.capabilities));
+  // A caller that has the model passes its snapshot; one that does not (req) scans only while nothing is linked, and
+  // only the code: an unrelated bad file must not turn a recorded answer into an error.
+  if ((req.input.links?.code ?? []).length > 0 && !code) return out;
+  const link = linkCodeAction(req, code ?? (await scanCode(root, now)));
+  if (link) out.push(link);
   return out;
 }
 
-/** start's drafts, kept in privateDir and never in the requirement file the agent edits. */
+async function scanCode(root: StateRoot, now: string): Promise<CodeSnapshot | null> {
+  try {
+    return await buildCodeSnapshot(root.repo, await loadSettings(root), now);
+  } catch {
+    return null;
+  }
+}
+
+/** start's drafts, kept beside the requirement and never in the file the agent edits. */
 export async function writeGuess(root: StateRoot, key: string, field: Drafted, value: unknown): Promise<void> {
-  const path = await safePath(root.privateDir, guessFile(key, field));
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFileAtomic(path, `${JSON.stringify(value)}\n`, 0o600);
+  await writeInput(root, guessFile(key, field), `${JSON.stringify(value)}\n`);
 }
 
 /** The draft of one field: undefined when there is none (never drafted, or confirmed), null when it cannot be read. */
 async function readGuess(root: StateRoot, key: string, field: Drafted): Promise<unknown> {
-  let text: string;
-  try {
-    text = await readFileCapped(await safePath(root.privateDir, guessFile(key, field)), 64 * 1024);
-  } catch (e) {
-    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return undefined;
-    throw e;
+  let text: string | undefined;
+  for (const [base, rel] of [[root.root, guessFile(key, field)], [root.privateDir, legacyGuessFile(key, field)]] as const) {
+    try {
+      text = await readFileCapped(await safePath(base, rel), 64 * 1024);
+      break;
+    } catch (e) {
+      if (!(e instanceof FlareplanError && e.code === "E_NOT_FOUND")) throw e;
+    }
   }
+  if (text === undefined) return undefined;
   try {
     return JSON.parse(text);
   } catch {
@@ -134,8 +213,8 @@ async function readGuess(root: StateRoot, key: string, field: Drafted): Promise<
 /**
  * "guessed" while the requirement lists no capabilities (discover then guesses from the text) or still exactly the ones
  * start guessed; "declared" once the agent edits the list or keeps it with req answer Q-capabilities. Every command
- * that reports capabilities_source should take it from here. shortcut: the guess lives in privateDir, so on another
- * machine a drafted list reads as declared; keep the guess beside the requirement if teams share unconfirmed drafts.
+ * that reports capabilities_source should take it from here. The guess is kept beside the requirement, so every
+ * checkout of the shared state root sees the same drafts.
  */
 export async function capabilitiesSource(root: StateRoot, req: Requirement): Promise<"declared" | "guessed"> {
   if (req.input.capabilities.length === 0) return "guessed";
@@ -199,57 +278,20 @@ async function knownRequirementIds(root: StateRoot): Promise<string[]> {
 
 const EDIT_LOCK = "requirements/.edit.lock";
 const LOCK_WAIT_MS = 5000;
-const LOCK_STALE_MS = 60_000;
-
-/** Like the ledger's lock: stale once its process is gone, or once it is older than any edit takes. */
-async function isStale(path: string, held: string): Promise<boolean> {
-  let info: { pid?: unknown; at?: unknown } = {};
-  try {
-    info = JSON.parse(held) ?? {};
-  } catch {
-    // Created but not yet written, or garbled: it ages by its file time.
-  }
-  const at = typeof info.at === "number" ? info.at : ((await lstat(path).catch(() => null))?.mtimeMs ?? Date.now());
-  if (Date.now() - at > LOCK_STALE_MS) return true;
-  if (!("pid" in info)) return false;
-  if (typeof info.pid !== "number" || !Number.isInteger(info.pid) || info.pid <= 0) return true;
-  try {
-    process.kill(info.pid, 0);
-    return false;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code !== "EPERM";
-  }
-}
 
 /**
- * One requirement edit at a time per repository (Review Focus 3): parallel req answer and req link calls wait for each
- * other, so each reads what the one before wrote and no answer is lost. shortcut: unlike the ledger's lock (private to
- * src/core/ledger.ts), taking over a stale lock is not serialized, so two waiters that find the same stale lock can
- * both go ahead; reuse the ledger's lock once core exports it.
+ * One requirement edit at a time per repository (Review Focus 3): parallel req answer, req link and start calls wait
+ * for each other, so each reads what the one before wrote and no answer is lost. The lock is core's, which serializes
+ * the takeover of a stale one.
  */
-async function withEditLock<T>(root: StateRoot, edit: () => Promise<T>): Promise<T> {
+export async function withEditLock<T>(root: StateRoot, edit: () => Promise<T>): Promise<T> {
   const path = await safePath(root.privateDir, EDIT_LOCK);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const mine = JSON.stringify({ pid: process.pid, at: Date.now(), nonce: randomUUID() });
-  const held = () => readFileCapped(path, 4096).catch(() => null);
-  for (const deadline = Date.now() + LOCK_WAIT_MS; ; ) {
-    try {
-      // wx: created only when absent, and never through a link.
-      await writeFile(path, mine, { flag: "wx", mode: 0o600 });
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    }
-    const other = await held();
-    if (other !== null && (await isStale(path, other))) await rm(path, { force: true });
-    else if (Date.now() >= deadline) throw new FlareplanError("E_LOCKED", { path: EDIT_LOCK, expected: "the requirement edit lock to be released", got: "held" });
-    else await sleep(20);
-  }
+  const release = await acquireLock(path, LOCK_WAIT_MS, EDIT_LOCK);
   try {
     return await edit();
   } finally {
-    // Only our own: once stale, another writer may have taken it over.
-    if ((await held()) === mine) await rm(path, { force: true });
+    await release();
   }
 }
 
@@ -270,18 +312,21 @@ async function editRequirement(root: StateRoot, reqId: string, path: readonly [s
     }
     // Syntax and shape errors with positions, never the parser's own text.
     const read = readYaml(text, rel);
-    const value = valueOf(parseInput(RequirementInput, read.value, rel, read.positions));
+    const before = parseInput(RequirementInput, read.value, rel, read.positions);
+    const value = valueOf(before);
+    // Nothing to write: the file stays as the agent wrote it (no re-layout, no new mtime).
+    if (value === undefined) return { id: makeId("REQ", before.key), digest: digest(before), input: before, file: rel };
     const doc = parseDocument(text, { uniqueKeys: true });
-    if (value !== undefined) {
-      try {
-        doc.setIn(path, value);
-      } catch {
-        // Valid as data, but the mapping on the way is an alias (`semantics: *a`), which an edit cannot write into.
-        const pos = read.positions([path[0]]);
-        throw new FlareplanError("E_VALIDATION", { path: `/${path[0]}${pos ? ` (${rel}:${pos.line}:${pos.col})` : ""}`, expected: "the mapping written out, not an alias", got: "alias" });
-      }
+    try {
+      doc.setIn(path, value);
+    } catch {
+      // Valid as data, but the mapping on the way is an alias (`semantics: *a`), which an edit cannot write into.
+      const pos = read.positions([path[0]]);
+      throw new FlareplanError("E_VALIDATION", { path: `/${path[0]}${pos ? ` (${rel}:${pos.line}:${pos.col})` : ""}`, expected: "the mapping written out, not an alias", got: "alias" });
     }
     const out = doc.toString({ lineWidth: 0 });
+    // Every read caps the file: one that is too big would fail every later command.
+    if (Buffer.byteLength(out) > MAX_INPUT_BYTES) throw new FlareplanError("E_VALIDATION", { path: rel, expected: `a requirement file of at most ${MAX_INPUT_BYTES} bytes`, got: "too_large" });
     const after = readYaml(out, rel);
     const input = parseInput(RequirementInput, after.value, rel, after.positions);
     await writeInput(root, rel, out);
@@ -299,7 +344,8 @@ export async function answerRequirement(root: StateRoot, req: string, question: 
     const answer = field === "capabilities" ? parseCapabilities(value) : parsePriority(value);
     const r = await editRequirement(root, req, [field], () => answer);
     // After the write, so a failed write leaves the draft unconfirmed.
-    await rm(await safePath(root.privateDir, guessFile(r.input.key, field)), { force: true });
+    await rm(await safePath(root.root, guessFile(r.input.key, field)), { force: true });
+    await rm(await safePath(root.privateDir, legacyGuessFile(r.input.key, field)), { force: true });
     return r;
   }
   const ids = [...QUESTIONS.map((q) => `Q-${q.key}`), PRIORITY, CAPABILITIES];

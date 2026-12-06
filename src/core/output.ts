@@ -1,5 +1,6 @@
 import { EXIT, exitCodeFor } from "./errors.ts";
 import { redactOutput } from "./redact.ts";
+import { UNSAFE_CHARS } from "./schema/common.ts";
 import type { Action, Envelope, EnvelopeState, ErrorInfo, Untrusted } from "./schema/actions.ts";
 
 export const VERSION = "0.1.0";
@@ -14,8 +15,8 @@ export interface EnvelopeParts {
   failed?: boolean;
 }
 
-// C0/C1 controls, bidi embeddings/overrides/isolates and zero-width characters (spec §13.2).
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/g;
+// Controls, bidi, zero-width, tag and unassigned characters, astral ones included (spec §13.2).
+const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 
 function clip(s: string, max: number): string {
   if (s.length <= max) return s;
@@ -73,13 +74,17 @@ export function buildEnvelope(
   return { envelope, exitCode };
 }
 
+/** Text mode echoes input (YAML values, paths in errors): every field goes through clean(), as untrusted[] does. */
 function textLines(env: Envelope): string[] {
+  const next = (a: Action) => `next (${a.actor}): ${clean(a.do.argv.join(" "), 500)}`;
   return [
-    `${env.command}: ${env.state} - ${env.summary}`,
-    ...env.actions.map((a) => `next (${a.actor}): ${a.do.argv.join(" ")}`),
-    ...env.errors.map(
-      (e) => `error ${e.code}${e.path ? ` at ${e.path}` : ""}${e.expected ? `: expected ${e.expected}` : ""}${e.got !== undefined ? `, got ${e.got}` : ""}`,
-    ),
+    `${clean(env.command, 100)}: ${env.state} - ${clean(env.summary, 300)}`,
+    ...env.actions.map(next),
+    ...env.errors.flatMap((e) => [
+      `error ${e.code}${e.path ? ` at ${clean(e.path, 300)}` : ""}${e.expected ? `: expected ${clean(e.expected, 300)}` : ""}${e.got !== undefined ? `, got ${clean(String(e.got), 300)}` : ""}`,
+      // The fix decides the state, so it is shown like any other next step.
+      ...(e.fix ? [next(e.fix)] : []),
+    ]),
     ...env.untrusted.map((u) => `untrusted [${u.source}] ${u.text}`),
   ];
 }

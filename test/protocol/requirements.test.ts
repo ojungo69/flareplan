@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { answerRequirement, linkRequirement, openQuestions, requirementQuestions } from "../../src/protocol/requirements.ts";
+import { answerRequirement, linkCodeAction, linkRequirement, openQuestions, requirementQuestions } from "../../src/protocol/requirements.ts";
 import { start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
@@ -71,7 +71,7 @@ describe("req answer", () => {
     expect(exit).toBe(4);
     expect(env.results[0]).toMatchObject({ requirement: REQ, input: { semantics: { slot_model: "fixed" } } });
     // The capabilities start guessed are still open too, until the agent confirms them.
-    expect(env.actions.map((a) => a.why.params.field ?? a.why.template)).toEqual(["source_of_truth", "external_writers", "requirement_priority_guessed", "requirement_capabilities_guessed"]);
+    expect(env.actions.map((a) => a.why.params.field ?? a.why.template)).toEqual(["source_of_truth", "external_writers", "requirement_priority_guessed", "requirement_capabilities_guessed", "requirement_unlinked"]);
     expect((await t.run(["req", "answr", REQ, "Q-slot-model", "--value", "fixed"])).env.errors[0]).toMatchObject({ code: "E_VALIDATION", did_you_mean: ["answer"] });
   });
 
@@ -102,8 +102,8 @@ describe("parallel edits (Review Focus 3)", () => {
   });
 
   it.each([
-    ["older than 60 s", () => ({ pid: process.pid, at: Date.now() - 120_000 })],
-    ["whose process is gone", () => ({ pid: spawnSync(process.execPath, ["-e", ""]).pid, at: Date.now() })],
+    ["older than 60 s", () => ({ pid: process.pid, at: new Date(Date.now() - 120_000).toISOString() })],
+    ["whose process is gone", () => ({ pid: spawnSync(process.execPath, ["-e", ""]).pid, at: new Date().toISOString() })],
   ])("take over a lock %s", async (_label, holder) => {
     const lock = join(t.root.privateDir, "requirements/.edit.lock");
     await mkdir(dirname(lock), { recursive: true });
@@ -113,7 +113,57 @@ describe("parallel edits (Review Focus 3)", () => {
   });
 });
 
+describe("stale edit lock taken over by parallel edits", () => {
+  it("lets exactly one waiter take over, so no answer is lost", async () => {
+    const lock = join(t.root.privateDir, "requirements/.edit.lock");
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const qs = [["Q-slot-model", "fixed"], ["Q-source-of-truth", "d1"], ["Q-external-writers", "none"], ["Q-max-propagation-seconds", "30"]] as const;
+    const orig = await readFile(file(), "utf8");
+    for (let trial = 0; trial < 12; trial++) {
+      await mkdir(dirname(lock), { recursive: true });
+      await writeFile(lock, JSON.stringify({ pid: dead, at: new Date().toISOString() }));
+      await writeFile(file(), orig);
+      await Promise.all(qs.map(([q, v]) => answerRequirement(t.root, REQ, q, v)));
+      expect(Object.keys(parseYaml(await readFile(file(), "utf8")).semantics).sort()).toEqual(["external_writers", "max_propagation_seconds", "slot_model", "source_of_truth"]);
+    }
+  });
+});
+
+describe("editRequirement", () => {
+  it("leaves the file untouched (bytes and mtime) when a link is already there", async () => {
+    const text = (await readFile(file(), "utf8")).replace("semantics: {}", `semantics: {}\nlinks:\n  code: [${CODE}]`);
+    await writeFile(file(), text);
+    const old = new Date("2020-01-01T00:00:00Z");
+    await utimes(file(), old, old);
+    await linkRequirement(t.root, REQ, CODE, T1);
+    expect(await readFile(file(), "utf8")).toBe(text);
+    expect((await stat(file())).mtimeMs).toBe(old.getTime());
+  });
+
+  it("refuses an answer that would make the file bigger than every read allows", async () => {
+    const before = await readFile(file(), "utf8");
+    const e = await rejects(answerRequirement(t.root, REQ, "Q-external-writers", Array.from({ length: 150_000 }, () => "a").join(",")));
+    expect(e.info).toMatchObject({ code: "E_VALIDATION", got: "too_large" });
+    expect(await readFile(file(), "utf8")).toBe(before);
+  });
+});
+
 describe("req answer Q-priority", () => {
+  it("still reads a draft an earlier start kept in the private dir, and ends it on answer", async () => {
+    const moved = async (field: string, from: string, to: string) => {
+      const name = `two-customers-try-book-same.${field}.guess.json`;
+      await mkdir(join(to, ".."), { recursive: true });
+      await rename(join(from, name), join(to, name));
+    };
+    for (const f of ["priority", "capabilities"]) await moved(f, join(t.root.root, "inputs/requirements"), join(t.root.privateDir, "requirements"));
+    const r = await answerRequirement(t.root, REQ, "Q-slot-model", "fixed");
+    const templates = (await openQuestions(t.root, r)).map((q) => q.why.template);
+    expect(templates).toContain("requirement_priority_guessed");
+    expect(templates).toContain("requirement_capabilities_guessed");
+    const kept = await answerRequirement(t.root, REQ, "Q-priority", "must");
+    expect((await openQuestions(t.root, kept)).map((q) => q.why.template)).not.toContain("requirement_priority_guessed");
+  });
+
   it("records the priority the user gives and stops asking", async () => {
     const r = await answerRequirement(t.root, REQ, "Q-priority", "should");
     expect(parseYaml(await readFile(file(), "utf8")).priority).toBe("should");
@@ -194,5 +244,149 @@ describe("req link", () => {
     const { exit, env } = await t.run(["req", "link", REQ, "--code", "kv.read-then-write:src/booking.ts#claimSlot"]);
     expect(exit).toBe(2);
     expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: expect.stringMatching(/^\/links(\/code)? \(inputs\/requirements\/two-customers-try-book-same\.yaml:\d+:\d+\)$/) });
+  });
+});
+
+describe("link_code action", () => {
+  const linkAction = async (r: Parameters<typeof openQuestions>[1]) => (await openQuestions(t.root, r)).find((a) => a.kind === "link_code");
+  const REQ_OF = (capabilities: string[], code?: string[]) => ({ id: REQ, digest: "x", file: "x", input: { capabilities, semantics: {}, ...(code ? { links: { code } } : {}) } }) as never;
+  const snap = (facts: { kind: string; key: string }[], notExamined: unknown[] = []) => ({ facts, scope: { not_examined: notExamined }, config: {} }) as never;
+  const kvFacts = (n: number) => Array.from({ length: n }, (_, i) => ({ kind: "kv.op", key: `kv.op:src/a${String(i).padStart(2, "0")}.ts#f` }));
+
+  it("start offers the KV read-then-write among the candidate keys of the capability products, until a key is linked", async () => {
+    const r = await start(t.root, EN, T1);
+    const a = r.questions.find((q) => q.kind === "link_code");
+    expect(a).toMatchObject({ actor: "agent", blocking: [REQ], do: { argv: ["flareplan", "req", "link", REQ, "--code", "<code key>"] } });
+    expect(a?.options).toContain(CODE);
+    expect(a?.why.params).toMatchObject({ from: "capability products", scan: "complete" });
+    const linked = await linkRequirement(t.root, REQ, CODE, T1);
+    expect(await linkAction(linked)).toBeUndefined();
+    expect((await openQuestions(t.root, linked)).some((q) => q.kind === "link_code")).toBe(false);
+  });
+
+  it("falls back to every code key but env.use when no product of the capabilities has code", () => {
+    const a = linkCodeAction(REQ_OF(["scheduled-execution"]), snap([{ kind: "kv.op", key: "kv.op:b" }, { kind: "env.use", key: "env.use:a" }, { kind: "kv.op", key: "kv.op:a" }]));
+    expect(a?.options).toEqual(["kv.op:a", "kv.op:b"]);
+    expect(a?.why.params).toMatchObject({ from: "all code facts" });
+  });
+
+  it("maps a capability KV documents as a gap to KV code, next to the D1 code", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap([{ kind: "d1.statement", key: "d1.statement:src/audit.ts#log" }, { kind: "kv.read-then-write", key: "kv.read-then-write:src/b.ts#claim" }, { kind: "handler", key: "handler:src/index.ts#fetch" }]));
+    expect(a?.options).toEqual(["kv.read-then-write:src/b.ts#claim", "d1.statement:src/audit.ts#log"]);
+    expect(a?.why.params).toMatchObject({ from: "capability products" });
+  });
+
+  it("lists the facts the requirement rules judge first, so the cap never cuts them", () => {
+    const facts = [...kvFacts(30), { kind: "kv.read-then-write", key: "kv.read-then-write:src/zzz.ts#claim" }];
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap(facts));
+    expect(a?.options).toHaveLength(25);
+    expect(a?.options?.[0]).toBe("kv.read-then-write:src/zzz.ts#claim");
+    expect(a?.why.params).toMatchObject({ candidates: 31, more: 6 });
+  });
+
+  it("caps the list and counts the rest", () => {
+    const facts = Array.from({ length: 30 }, (_, i) => ({ kind: "d1.statement", key: `d1.statement:f${String(i).padStart(2, "0")}` }));
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap(facts));
+    expect(a?.options).toHaveLength(25);
+    expect(a?.why.params).toMatchObject({ more: 5 });
+  });
+
+  it("says so when the snapshot has no candidate, and invents no keys", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap([{ kind: "env.use", key: "env.use:a" }]));
+    expect(a?.why.template).toBe("requirement_unlinked_no_candidate");
+    expect(a?.options).toBeUndefined();
+  });
+
+  it("does not call a partial scan empty: no candidate becomes a request to inspect", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap([], [{ item: "src/missing.ts", reason: "not_configured" }]));
+    expect(a?.why.template).toBe("requirement_unlinked_partial_scan");
+    expect(a?.why.params).toMatchObject({ scan: "partial" });
+    expect(a?.options).toBeUndefined();
+    const b = linkCodeAction(REQ_OF(["single-winner"]), { facts: [], scope: { not_examined: [] }, config: null } as never);
+    expect(b?.why.template).toBe("requirement_unlinked_partial_scan");
+  });
+
+  it("marks a short list from a partial scan as partial", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap([{ kind: "handler", key: "handler:src/index.ts#fetch" }], [{ item: "src/booking.ts", reason: "other" }]));
+    expect(a?.options).toEqual(["handler:src/index.ts#fetch"]);
+    expect(a?.why.params).toMatchObject({ scan: "partial" });
+  });
+
+  it("asks again when no linked key is in the snapshot any more, and not while one still is", () => {
+    const facts = [{ kind: "d1.statement", key: "d1.statement:x" }];
+    const stale = linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f"]), snap(facts));
+    expect(stale?.why.template).toBe("requirement_link_stale");
+    expect(stale?.options).toEqual(["d1.statement:x"]);
+    expect(linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f", "d1.statement:x"]), snap(facts))).toBeNull();
+  });
+
+  it.each([
+    ["a whole file not examined", [{ item: "src/booking.ts", reason: "unsupported_syntax" }], ["src/booking.ts"]],
+    ["a call the scan could not follow, in an examined file", [{ item: "src/booking.ts:14", reason: "other" }], ["src/booking.ts"]],
+    ["a binding of unknown kind, in an examined file", [{ item: "src/booking.ts#BOOKINGS", reason: "unknown_binding_kind" }], ["src/booking.ts"]],
+    ["a note in the caller of the file", [{ item: "src/index.ts:19", reason: "other" }], ["src/booking.ts", "src/index.ts"]],
+  ])("never calls a linked key gone on a partial scan: %s", (_label, notExamined, examined) => {
+    const linked = ["kv.read-then-write:src/booking.ts#claimSlot"];
+    const facts = [{ kind: "handler", key: "handler:src/index.ts#fetch" }];
+    const a = linkCodeAction(REQ_OF(["single-winner"], linked), { facts, scope: { examined, not_examined: notExamined }, config: {} } as never);
+    expect(a?.why.template).toBe("requirement_link_unverified");
+    expect(a?.why.params).toMatchObject({ scan: "partial" });
+  });
+
+  it("calls a linked key gone only on a complete scan", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/booking.ts#claimSlot"]), snap([{ kind: "handler", key: "handler:src/index.ts#fetch" }]));
+    expect(a?.why.template).toBe("requirement_link_stale");
+  });
+
+  it("lists, as judged, only the kinds a rule compares with this requirement", () => {
+    const facts = [
+      { kind: "kv.flag-read", key: "kv.flag-read:src/booking.ts#bookingOpen" },
+      { kind: "kv.op", key: "kv.op:src/booking.ts#bookingOpen" },
+      { kind: "kv.read-then-write", key: "kv.read-then-write:src/booking.ts#claimSlot" },
+    ];
+    const single = linkCodeAction(REQ_OF(["single-winner", "atomic-conditional-write"]), snap(facts));
+    // The flag read is listed (it is code of the product) but is not counted as judged, and does not lead.
+    expect(single?.options?.[0]).toBe("kv.read-then-write:src/booking.ts#claimSlot");
+    expect(single?.why.params).toMatchObject({ judged: 1 });
+    const flagReq = { id: REQ, digest: "x", file: "x", input: { capabilities: ["key-value"], semantics: { max_propagation_seconds: 30 } } } as never;
+    const f = linkCodeAction(flagReq, snap(facts));
+    expect(f?.options?.[0]).toBe("kv.flag-read:src/booking.ts#bookingOpen");
+    expect(f?.why.params).toMatchObject({ judged: 1 });
+  });
+
+  it("lists the link-judged kinds first with their count, and leaves out a raw key of a place that has one", () => {
+    const facts = [
+      { kind: "kv.op", key: "kv.op:src/booking.ts#claimSlot" },
+      { kind: "kv.op", key: "kv.op:src/booking.ts#claimSlot~2" },
+      { kind: "kv.read-then-write", key: "kv.read-then-write:src/booking.ts#claimSlot" },
+      { kind: "kv.op", key: "kv.op:src/other.ts#read" },
+      { kind: "queue.consumer", key: "queue.consumer:src/q.ts#consume" },
+    ];
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap(facts));
+    expect(a?.options).toEqual(["kv.read-then-write:src/booking.ts#claimSlot", "kv.op:src/other.ts#read"]);
+    expect(a?.why.params).toMatchObject({ judged: 1, candidates: 2 });
+  });
+
+  it("without a snapshot (the scan failed) still asks, lists nothing and says why", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), null);
+    expect(a?.why.template).toBe("requirement_unlinked_scan_failed");
+    expect(a?.options).toBeUndefined();
+  });
+
+  it("start on a project whose main file is missing reports a partial scan, not an absence", async () => {
+    const cfg = join(t.repo, "wrangler.jsonc");
+    await writeFile(cfg, (await readFile(cfg, "utf8")).replace("src/index.ts", "src/missing.ts"));
+    const r = await start(t.root, EN, T1);
+    const a = r.questions.find((q) => q.kind === "link_code");
+    expect(a?.why.params).toMatchObject({ scan: "partial" });
+    expect(a?.why.template).not.toBe("requirement_unlinked_no_candidate");
+  });
+
+  it("req answer still succeeds, with its questions, while another requirement file is invalid", async () => {
+    await writeFile(join(t.root.root, "inputs/requirements/other.yaml"), "key: other\ntext: x\npriority: must\ncapabilities: [single-winer]\n");
+    const { exit, env } = await t.run(["req", "answer", REQ, "Q-slot-model", "--value", "fixed"]);
+    expect(exit).toBe(4);
+    expect(env.results).toHaveLength(1);
+    expect(env.actions.some((a) => a.kind === "link_code")).toBe(true);
   });
 });

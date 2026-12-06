@@ -13,7 +13,7 @@ import type { BindingKinds, ParsedFile, SourceFile } from "./scan.ts";
 const TYPED_METHODS = new Set([...KV_METHODS, "prepare", "batch", "exec", "send", "sendBatch"]);
 // Binding kinds whose calls become facts; handing one to other code hides those calls.
 const WATCHED = new Set(["kv", "d1", "queue_producer", "r2", "durable_object"]);
-// Mirrors CodeKey in core/schema/common.ts; the child stays free of zod to start fast.
+// The shape of CodeKey in core/schema/common.ts, without its path class: the walker already keeps unsafe paths out (KEYABLE). The child stays free of zod to start fast.
 const CODE_KEY = /^[a-z0-9.-]+:[^#\s]+#[A-Za-z0-9_$<>~.-]+$/;
 const KEY_MAX = 300;
 const SYMBOL_MAX = 60;
