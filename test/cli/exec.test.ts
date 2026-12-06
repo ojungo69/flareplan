@@ -48,6 +48,21 @@ describe("realExec", () => {
     expect(r.signal).toBe("SIGKILL");
   });
 
+  it("settles at the timeout even when a grandchild keeps the pipes open, and kills the whole group", async () => {
+    const s = await script(
+      "import { spawn } from 'node:child_process';" +
+        "const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });" +
+        "process.stdout.write(String(g.pid)); setInterval(() => {}, 1000);",
+    );
+    const started = Date.now();
+    const r = await realExec(process.execPath, [s], { timeoutMs: 300, env: {} });
+    expect(Date.now() - started).toBeLessThan(800);
+    expect(r.signal).toBe("SIGKILL");
+    const grandchild = Number(r.stdout);
+    await new Promise((res) => setTimeout(res, 100));
+    expect(() => process.kill(grandchild, 0)).toThrow();
+  });
+
   it("rejects when the output passes the cap, and when the program cannot start", async () => {
     const s = await script("const b = Buffer.alloc(1024 * 1024, 97); for (let i = 0; i < 12; i++) process.stdout.write(b);");
     await expect(realExec(process.execPath, [s], { timeoutMs: 10_000, env: {} })).rejects.toThrow("output_too_large");

@@ -3,6 +3,7 @@ import { FlareplanError } from "../core/errors.ts";
 import { buildReport, renderReportMarkdown } from "../report/report.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { type Command, langOf, runCommand, stateRootFor } from "./context.ts";
+import { ledgerProblems, problemResult } from "./doctor.ts";
 
 const FORMATS = ["md", "json"];
 
@@ -20,8 +21,12 @@ export const report: Command = (argv, ctx) =>
     }
     const lang = langOf(flags);
     const root = await stateRootFor(flags, ctx);
-    const model = await loadModel(root, { now: ctx.now });
-    const doc = buildReport(model, await runChecks(model, ALL_RULES, fileCheckCache(root)), lang);
+    // Same order as check: a hand-edited or unreadable ledger is listed, and a broken one stops the model load.
+    const problems = await ledgerProblems(root);
+    const found = problems.map((p) => problemResult(p.problem, p.path));
+    const broken = problems.some((p) => p.problem === "bad_schema" || p.problem === "unreadable");
+    const model = broken ? null : await loadModel(root, { now: ctx.now });
+    const doc = buildReport(model ?? { settings: { project: "unknown" }, decisions: [], now: ctx.now }, [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])], lang);
     const markdown = format === "md" ? renderReportMarkdown(doc) : null;
     return {
       parts: { results: [{ report: { format, lang, content: markdown ?? doc } }], actions: [], errors: [], summary: `report (${format}, ${lang}): ${doc.decisions.length} decisions, ${doc.results.length} check results` },

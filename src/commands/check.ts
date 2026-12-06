@@ -69,7 +69,7 @@ function fullReview(m: Model): { overview: object; results: CheckResult[]; untru
       message: "This source fact is flagged for review: its page or quote changed, or it was not reviewed yet.",
       evidence: [{ type: "fact", id: f.id }],
       scope: { examined: [f.id], not_examined: [] },
-      actions: [makeAction(`needs-review:${f.id}`, { kind: "fetch_source", actor: "agent", template: "fact_needs_review", argv: ["facts", "show", f.id], doneWhen: `fact ${f.id} no longer needs review` })],
+      actions: [makeAction(`needs-review:${f.id}`, { kind: "fetch_source", actor: "agent", template: "fact_needs_review", argv: ["sources", "sync"], doneWhen: `fact ${f.id} no longer needs review` })],
     });
   }
   const overview = {
@@ -109,7 +109,8 @@ export const check: Command = (argv, ctx) =>
         errors: [],
         untrusted: full?.untrusted ?? [],
         summary: `${stopped}${summaryOf(all, actions)}${note}`,
-        failed: hasCountedFail(all, flags.strict === true),
+        // A tampered or unreadable ledger fails the gate whatever --strict says: it is not a rule with a maturity.
+        failed: hasCountedFail(all, flags.strict === true) || found.length > 0,
       },
       render: renderSummary,
     };

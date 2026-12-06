@@ -12,29 +12,42 @@ const MAX_BUFFER = 8 * 1024 * 1024;
  */
 export const realExec: ExecFn = (file, args, opts) =>
   new Promise((resolve, reject) => {
-    const child = spawn(file, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], env: opts.env ?? {}, cwd: opts.cwd, windowsHide: true });
+    // detached: the child leads its own process group, so a timeout can kill grandchildren that inherited the pipes.
+    const child = spawn(file, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], env: opts.env ?? {}, cwd: opts.cwd, windowsHide: true, detached: true });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let size = 0;
     let settled = false;
+    const killGroup = () => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
     const finish = (f: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       f();
     };
-    const timer = setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs);
+    const result = (code: number | null, signal: NodeJS.Signals | null) => ({ stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), code, signal });
+    // The timer settles the call itself: waiting for "close" would wait for every holder of the pipes.
+    const timer = setTimeout(() => {
+      killGroup();
+      finish(() => resolve(result(null, "SIGKILL")));
+    }, opts.timeoutMs);
     const collect = (into: Buffer[]) => (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BUFFER) {
-        child.kill("SIGKILL");
+        killGroup();
         finish(() => reject(new Error("output_too_large")));
       } else into.push(chunk);
     };
     child.stdout.on("data", collect(out));
     child.stderr.on("data", collect(err));
     child.on("error", () => finish(() => reject(new Error("spawn_failed"))));
-    child.on("close", (code, signal) =>
-      finish(() => resolve({ stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), code, signal })),
-    );
+    child.on("close", (code, signal) => finish(() => resolve(result(code, signal))));
   });

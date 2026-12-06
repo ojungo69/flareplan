@@ -1,4 +1,5 @@
-import { lstat, readdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
@@ -9,10 +10,11 @@ import type { CheckResult } from "../core/schema/records.ts";
 import { hasCountedFail } from "../rules/index.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
 
-export type Problem = "symlink" | "special_file" | "unreadable" | "permissions" | "state_root_outside" | "too_many_entries" | LedgerProblem["problem"];
+export type Problem = "symlink" | "special_file" | "unreadable" | "permissions" | "state_root_outside" | "too_many_entries" | "depth_limit" | LedgerProblem["problem"];
 
 const MAX_ENTRIES = 20_000;
 const MAX_DEPTH = 8;
+const FS_ERRORS: ReadonlySet<string> = new Set(["EACCES", "EPERM", "ENOTDIR", "ELOOP"]);
 
 const MESSAGES: Record<Problem, string> = {
   symlink: "A symbolic link inside the state root. FlarePlan never follows it; remove it or replace it with a regular file.",
@@ -20,7 +22,8 @@ const MESSAGES: Record<Problem, string> = {
   unreadable: "FlarePlan could not read this entry, so its content is unchecked.",
   permissions: "Group or other users can access this private FlarePlan path. Run chmod go-rwx on it.",
   state_root_outside: "The state root resolves outside the repository and the FlarePlan home. Fix the symlink or --state-dir.",
-  too_many_entries: "The state root holds more entries than doctor scans, so the rest is unchecked.",
+  too_many_entries: "The state root holds more entries than doctor scans, so the rest is unchecked. Remove old files, or inspect the rest by hand.",
+  depth_limit: "A directory nests deeper than doctor scans, so what is below it is unchecked. Flatten it or inspect it by hand.",
   out_of_band_edit: "This ledger file was edited outside FlarePlan: its content no longer matches its revision. Restore it from git, or re-run review to write it again.",
   bad_schema: "This ledger file is not a valid FlarePlan record. Restore it from git.",
   bad_id: "This ledger file name is not a valid record ID, or does not match its content. Remove or rename it.",
@@ -32,6 +35,7 @@ const SEVERITY: Record<Problem, CheckResult["severity"]> = {
   permissions: "medium",
   state_root_outside: "high",
   too_many_entries: "low",
+  depth_limit: "low",
   out_of_band_edit: "high",
   bad_schema: "high",
   bad_id: "medium",
@@ -58,7 +62,8 @@ export function problemResult(problem: Problem, path: string): CheckResult {
     rule_version: 1,
     rule_kind: "deterministic",
     subject,
-    status: "fail",
+    // A scan limit means "not examined", never a failure and never a pass.
+    status: problem === "too_many_entries" || problem === "depth_limit" ? "unknown" : "fail",
     freshness: "current",
     provenance: "observed",
     severity: SEVERITY[problem],
@@ -77,6 +82,8 @@ export async function ledgerProblems(root: StateRoot): Promise<{ problem: Proble
     return (await (await openLedger(root)).verify()).map((p) => ({ problem: p.problem, path: p.file }));
   } catch (e) {
     if (e instanceof FlareplanError && e.code === "E_SYMLINK") return [{ problem: "unreadable", path: "ledger" }];
+    // An unreadable ledger directory (EACCES from readdir) is a finding too, not an internal error.
+    if (FS_ERRORS.has((e as NodeJS.ErrnoException).code ?? "")) return [{ problem: "unreadable", path: "ledger" }];
     throw e;
   }
 }
@@ -84,6 +91,16 @@ export async function ledgerProblems(root: StateRoot): Promise<{ problem: Proble
 interface Walk {
   problems: { problem: Problem; path: string }[];
   entries: number;
+}
+
+/** Opens and closes at once: O_NOFOLLOW so a link swapped in after lstat is not followed, O_NONBLOCK so a pipe cannot hang. */
+async function canRead(path: string): Promise<boolean> {
+  try {
+    await (await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).close();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** lstat every entry; a symlink or special file is reported and never followed. `private` also checks the mode bits. */
@@ -109,10 +126,14 @@ async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivat
       acc.problems.push({ problem: "unreadable", path });
       continue;
     }
+    if (st.isFile() && !(await canRead(full))) acc.problems.push({ problem: "unreadable", path });
     if (st.isSymbolicLink()) acc.problems.push({ problem: "symlink", path });
     else if (!st.isDirectory() && !st.isFile()) acc.problems.push({ problem: "special_file", path });
     else if (isPrivate && (st.mode & 0o077) !== 0) acc.problems.push({ problem: "permissions", path });
-    if (st.isDirectory() && depth < MAX_DEPTH && full !== skip) await walk(full, path, depth + 1, acc, isPrivate, skip);
+    if (st.isDirectory() && full !== skip) {
+      if (depth < MAX_DEPTH) await walk(full, path, depth + 1, acc, isPrivate, skip);
+      else acc.problems.push({ problem: "depth_limit", path });
+    }
   }
 }
 

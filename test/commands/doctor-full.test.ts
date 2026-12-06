@@ -51,6 +51,35 @@ describe("doctor", () => {
     expect((await sb.run(["check", "--json"])).env?.summary).toContain("ledger unreadable");
   });
 
+  it.skipIf(process.getuid?.() === 0)("lists a file it cannot read, and a ledger directory it cannot read, instead of passing or crashing", async () => {
+    await sb.run(["review", PROPOSAL, "--json"]);
+    const yaml = join(sb.repo, ".flareplan/flareplan.yaml");
+    const input = join(sb.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    await chmod(yaml, 0o000);
+    await chmod(input, 0o000);
+    try {
+      const r = await sb.run(["doctor", "--json"]);
+      expect(r.exit).not.toBe(0);
+      const found = checks(r.env?.results).filter((c) => c.rule === "doctor.state-root" && c.message.includes("could not read"));
+      expect(found.map((c) => c.subject).sort()).toEqual(["flareplan.yaml", "inputs/requirements/no-double-booking.yaml"]);
+    } finally {
+      await chmod(yaml, 0o644);
+      await chmod(input, 0o644);
+    }
+    const dir = join(sb.repo, ".flareplan/ledger/decisions");
+    await chmod(dir, 0o000);
+    try {
+      const d = await sb.run(["doctor", "--json"]);
+      expect(d.exit).not.toBe(5);
+      expect(checks(d.env?.results).map((c) => c.subject)).toContain("ledger");
+      const c = await sb.run(["check", "--strict", "--allow-needs", "--json"]);
+      expect(c.exit).toBe(1);
+      expect(c.env?.summary).toContain("ledger unreadable");
+    } finally {
+      await chmod(dir, 0o755);
+    }
+  });
+
   it("flags a state root that is a symlink to another directory", async () => {
     await rename(join(sb.repo, ".flareplan"), join(sb.base, "moved"));
     await symlink(join(sb.base, "moved"), join(sb.repo, ".flareplan"));
@@ -80,6 +109,18 @@ describe("doctor", () => {
 });
 
 describe("ledger edited outside FlarePlan", () => {
+  it("check --strict --allow-needs still exits 1 for a tampered or a corrupted decision", async () => {
+    await sb.run(["review", PROPOSAL, "--json"]);
+    const dir = join(sb.repo, ".flareplan/ledger/decisions");
+    const [file] = (await readdir(dir)).filter((n) => n.endsWith(".json"));
+    const path = join(dir, file!);
+    const original = await readFile(path, "utf8");
+    await writeFile(path, original.replace('"status": "proposed"', '"status": "accepted"'));
+    expect((await sb.run(["check", "--strict", "--allow-needs", "--json"])).exit).toBe(1);
+    await writeFile(path, "{ not json");
+    expect((await sb.run(["check", "--strict", "--allow-needs", "--json"])).exit).toBe(1);
+  });
+
   it("doctor and check report ledger.out_of_band_edit with a fix action", async () => {
     await sb.run(["review", PROPOSAL, "--json"]);
     const dir = join(sb.repo, ".flareplan/ledger/decisions");

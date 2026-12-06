@@ -27,7 +27,8 @@ export interface ReportDocument {
   results: CheckResult[];
 }
 
-export function buildReport(model: Model, results: readonly CheckResult[], lang: ReportLang): ReportDocument {
+/** `model` may be a stub when the ledger could not be loaded: then only the check results are reported. */
+export function buildReport(model: Pick<Model, "decisions" | "now"> & { settings: { project: string } }, results: readonly CheckResult[], lang: ReportLang): ReportDocument {
   return {
     schema_version: 1,
     generated_at: model.now,

@@ -53,8 +53,8 @@ const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
     ja: { meaning: "入力が引用した根拠（SF-...）が、同梱の事実にも台帳にもありません。", fix: "facts search で探すか、sources add でページを加えて、新しい事実を引用してください。" },
   },
   E_FETCH_DENIED: {
-    en: { meaning: "FlarePlan refused to fetch a URL: only https pages on the allowed Cloudflare documentation hosts are fetched.", fix: "Use a page on developers.cloudflare.com or blog.cloudflare.com." },
-    ja: { meaning: "FlarePlan が URL の取得を断りました。取得するのは、許可した Cloudflare の文書のホストにある https のページだけです。", fix: "developers.cloudflare.com か blog.cloudflare.com のページを使ってください。" },
+    en: { meaning: "FlarePlan refused to fetch a URL: only https pages on the allowed Cloudflare documentation hosts are fetched.", fix: "Use a page on developers.cloudflare.com, blog.cloudflare.com or raw.githubusercontent.com/cloudflare/." },
+    ja: { meaning: "FlarePlan が URL の取得を断りました。取得するのは、許可した Cloudflare の文書のホストにある https のページだけです。", fix: "developers.cloudflare.com、blog.cloudflare.com、または raw.githubusercontent.com/cloudflare/ のページを使ってください。" },
   },
   E_FETCH_FAILED: {
     en: { meaning: "A page could not be fetched (network error, timeout, an error status or too large). The reason is a code, never the server's text.", fix: "Check the network and the URL, then run the command again." },
@@ -73,8 +73,8 @@ const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
     ja: { meaning: "この操作は、端末の前にいる人が必要です（decision review、obligation waive、suppress add、trust、アカウントのラベルの確認）。エージェントからは実行できません。", fix: "表示されたコマンドを、ユーザー自身の端末で実行してもらってください。" },
   },
   E_REMOTE_BINDING: {
-    en: { meaning: "A binding in a non-production environment points at a production resource (remote binding), so a test or review could change production data.", fix: "Give the environment its own resource, or list it in shared_resources in flareplan.yaml with a reason." },
-    ja: { meaning: "本番ではない環境のバインディングが、本番のリソースを指しています（リモートのバインディング）。テストやレビューで本番のデータを変えるおそれがあります。", fix: "環境ごとに専用のリソースを作るか、flareplan.yaml の shared_resources に理由を付けて書いてください。" },
+    en: { meaning: "attest refused to run a test because it could read or write real Cloudflare resources: a binding has remote: true, or the test arguments contain --remote. The error lists them.", fix: "Set remote to false for the test's environment. If touching the real resource is intended, run attest again with --allow-remote <binding> for each listed binding." },
+    ja: { meaning: "attest がテストの実行を断りました。テストが本物の Cloudflare のリソースを読み書きするおそれがあります（バインディングが remote: true、またはテストの引数に --remote がある）。該当するものはエラーに並べます。", fix: "テスト用の環境では remote を false にしてください。本物のリソースに触れるのが意図どおりなら、並んだバインディングごとに --allow-remote <binding> を付けて attest をもう一度実行してください。" },
   },
   E_INTERNAL: {
     en: { meaning: "FlarePlan failed in a way it did not expect (exit code 5). The message is empty on purpose: no third-party text is printed.", fix: "Run doctor, then run the command again. If it repeats, report it with the command and the FlarePlan version." },

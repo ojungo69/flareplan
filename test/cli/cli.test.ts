@@ -1,6 +1,7 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { main } from "../../src/cli.ts";
 import { COMMANDS } from "../../src/commands/index.ts";
 import { digest } from "../../src/core/canonical.ts";
 import { VERSION } from "../../src/core/output.ts";
@@ -44,6 +45,11 @@ describe("dispatch", () => {
     const r = await sb.run([name, "--json"]);
     expect(r.env?.command).toBe(name);
     expect([0, 1, 2, 3, 4, 5]).toContain(r.exit);
+    // Exit 5 is allowed only for commands that are still stubs: row 16's own commands must never crash.
+    if (["init", "doctor", "report", "explain-code", "check"].includes(name)) {
+      expect(r.exit).not.toBe(5);
+      expect(r.env?.errors.map((e) => e.code)).not.toContain("E_INTERNAL");
+    }
     expect(JSON.parse(r.out)).toEqual(r.env);
   });
 
@@ -88,6 +94,19 @@ describe("check", () => {
     expect(changed.exit).toBe(all.exit);
     expect(changed.env!.actions).toEqual(all.env!.actions);
     expect(changed.env!.summary).toContain(`showing 0 changed of ${all.env!.results.length}`);
+  });
+
+  it("--changed lists the recomputed results after a source edit, and its actions still match a full check", async () => {
+    await sb.run(["review", PROPOSAL, "--json"]);
+    await sb.run(["check", "--json"], "2026-12-06T10:01:00.000Z");
+    const src = join(sb.repo, "src/booking.ts");
+    await writeFile(src, `${await readFile(src, "utf8")}\n// edited\n`);
+    const changed = await sb.run(["check", "--changed", "--json"], "2026-12-06T10:02:00.000Z");
+    const full = await sb.run(["check", "--json"], "2026-12-06T10:03:00.000Z");
+    const listed = changed.env!.results as { reused: boolean }[];
+    expect(listed.length).toBeGreaterThan(0);
+    expect(listed.every((r) => r.reused === false)).toBe(true);
+    expect(changed.env!.actions).toEqual(full.env!.actions);
   });
 });
 
@@ -137,6 +156,26 @@ describe("init", () => {
     const r = await sb.run(["init", "--state-dir", dir, "--project", "booking-app", "--json"]);
     expect(r.exit).toBe(0);
     expect(await readFile(join(dir, "flareplan.yaml"), "utf8")).toContain("project: booking-app");
+    // Inside the private home the modes follow spec section 6.1, so doctor is clean right after init.
+    expect((await stat(dir)).mode & 0o077).toBe(0);
+    expect((await stat(join(dir, "flareplan.yaml"))).mode & 0o077).toBe(0);
+    const d = await sb.run(["doctor", "--state-dir", dir, "--json"]);
+    expect(d.env?.results).toEqual([]);
+    expect(d.exit).toBe(0);
+  });
+
+  it("parallel inits in different repos sharing one home keep every registry entry", async () => {
+    const repos = await Promise.all(
+      Array.from({ length: 6 }, async (_, i) => {
+        const repo = join(sb.base, `par-${i}`);
+        await mkdir(repo);
+        return repo;
+      }),
+    );
+    const results = await Promise.all(repos.map((cwd) => main(["init", "--json"], { cwd, now: NOW, exec: async () => { throw new Error("offline"); }, fetcher: async () => { throw new Error("offline"); }, stdout: () => {} })));
+    expect(results).toEqual([0, 0, 0, 0, 0, 0]);
+    const registry = JSON.parse(await readFile(join(sb.base, "home/registry.json"), "utf8"));
+    expect(registry.projects.map((p: { repo: string }) => p.repo).sort()).toEqual([...repos].sort());
   });
 });
 

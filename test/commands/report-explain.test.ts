@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXPLANATIONS } from "../../src/commands/explain-code.ts";
@@ -61,6 +61,20 @@ describe("report", () => {
     expect(html.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "html", allowed: ["md", "json"] });
   });
 
+  it("lists a hand-edited ledger record as a result, and names an unreadable one instead of failing", async () => {
+    const dir = join(sb.repo, ".flareplan/ledger/decisions");
+    const [file] = (await readdir(dir)).filter((n) => n.endsWith(".json"));
+    const path = join(dir, file!);
+    const original = await readFile(path, "utf8");
+    await writeFile(path, original.replace('"status": "proposed"', '"status": "accepted"'));
+    const edited = reportOf(await sb.run(["report", "--format", "json", "--json"])).content as { results: { rule: string }[] };
+    expect(edited.results.map((r) => r.rule)).toContain("ledger.out_of_band_edit");
+    await writeFile(path, "{ not json");
+    const broken = await sb.run(["report", "--format", "json", "--json"]);
+    expect(broken.exit).toBe(0);
+    expect((reportOf(broken).content as { results: { rule: string }[] }).results.map((r) => r.rule)).toContain("ledger.bad_schema");
+  });
+
   it("writes nothing", async () => {
     const list = async () => (await readdir(join(sb.repo, ".flareplan"), { recursive: true })).sort();
     const before = await list();
@@ -86,6 +100,15 @@ describe("explain-code", () => {
     const r = await sb.run(["explain-code", code, "--json"]);
     expect(r.exit).toBe(0);
     expect(r.env?.results).toEqual([{ code, exit_code: exitCodeFor(code), en: EXPLANATIONS[code].en, ja: EXPLANATIONS[code].ja }]);
+  });
+
+  it("E_REMOTE_BINDING points at --allow-remote, not at shared_resources; E_FETCH_DENIED lists the GitHub host", () => {
+    for (const lang of ["en", "ja"] as const) {
+      const t = EXPLANATIONS.E_REMOTE_BINDING[lang];
+      expect(t.fix).toContain("--allow-remote");
+      expect(`${t.meaning}${t.fix}`).not.toContain("shared_resources");
+      expect(EXPLANATIONS.E_FETCH_DENIED[lang].fix).toContain("raw.githubusercontent.com/cloudflare/");
+    }
   });
 
   it("--lang ja renders the Japanese text; an unknown code gets did_you_mean", async () => {
