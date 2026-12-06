@@ -10,7 +10,7 @@ import { type Freshness, Key } from "../../core/schema/common.ts";
 import { parseInput } from "../../core/schema/parse.ts";
 import { type Decision, SourceFact } from "../../core/schema/records.ts";
 import { fetchPage } from "./fetcher.ts";
-import { findQuote, HIDDEN, type Nearest } from "./markdown.ts";
+import { matchQuote, type Nearest, pageUnits, projectQuote } from "./markdown.ts";
 import { isSuspicious } from "./suspicious.ts";
 
 // Fact intake and freshness (spec §8.3). A fact enters only after FlarePlan fetched its page from an allowed host and
@@ -174,9 +174,10 @@ export class QuoteNotFoundError extends FlareplanError {
 export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: string): Promise<SourceFact> {
   const p = parseInput(AddInput, input, "argv");
   const { url, body } = await fetchPage(f, p.url);
-  // Invisible characters match nothing a reader sees (findQuote drops them), so the record does not keep them either.
-  const quote = p.quote.replace(HIDDEN, "");
-  const hit = findQuote(body, quote);
+  // Only the text matched against the page is kept. The projection drops Markdown and HTML (comments, <sup>, link
+  // targets and titles, tag attributes) and invisible characters: none of that was verified, so none is stored.
+  const quote = projectQuote(p.quote);
+  const hit = matchQuote(pageUnits(body), quote, true);
   if (!hit.found) throw new QuoteNotFoundError(url.href, p.key, hit.nearest);
   const { facts, rev } = await factState(ledger);
   const id = makeId("SF", p.key, `${url.href}\0${quote}`);
@@ -232,7 +233,8 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
 export function refreshFact(fact: SourceFact, page: string | { reason: string }, now: string, suspicious?: boolean): SourceFact {
   if (typeof page !== "string") return { ...fact, freshness: "unavailable" };
   const suspicious_content = suspicious ?? isSuspicious(page);
-  const hit = findQuote(page, fact.quote);
+  // An added fact holds the projected text it was verified as; a seed quote is the research's Markdown.
+  const hit = matchQuote(pageUnits(page), fact.origin === "added" ? fact.quote : projectQuote(fact.quote));
   if (!hit.found) return { ...fact, freshness: "stale", context: "", context_digest: digestText(""), suspicious_content, fetched_at: now };
   const context_digest = digestText(hit.context);
   if (context_digest === fact.context_digest) return { ...fact, freshness: "current", suspicious_content, fetched_at: now };

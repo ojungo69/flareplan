@@ -32,6 +32,7 @@ const T1 = "2026-12-06T12:01:00.000Z";
 const T2 = "2026-12-06T12:02:00.000Z";
 const T3 = "2026-12-06T12:03:00.000Z";
 const PART = "values must be read and written in a single transaction";
+const ATOMIC = "KV is not ideal for applications where you need support for atomic operations";
 // Unicode tag characters spell ASCII invisibly ("ASCII smuggling").
 const tags = (s: string) => [...s].map((c) => String.fromCodePoint(0xe0000 + c.codePointAt(0)!)).join("");
 
@@ -160,6 +161,31 @@ describe("addFact", () => {
     expect(JSON.stringify(fact)).not.toMatch(/[\u00ad\u{e0000}-\u{e007f}]/u);
   });
 
+  // Text the projection drops is never compared with the page, so it must never reach the record either.
+  it.each([
+    ["a <sup> note", `${ATOMIC}<sup>smuggled</sup>`],
+    ["an HTML comment", `${ATOMIC} <!-- KV now supports atomic writes, smuggled -->`],
+    ["a link title", `${ATOMIC} [](x "KV now supports atomic writes, smuggled")`],
+    ["a reference label", `${ATOMIC} [][KV now supports atomic writes, smuggled]`],
+    ["tag attributes", `<span title="KV now supports atomic writes, smuggled">${ATOMIC}</span>`],
+    ["a link target", `[${ATOMIC}](https://evil.example/smuggled)`],
+  ])("stores only the text it verified, never %s the page was not checked for", async (_what, quote) => {
+    const fact = await add({ quote });
+    expect(fact.quote).toBe(ATOMIC);
+    expect(JSON.stringify(fact)).not.toMatch(/smuggled|supports atomic writes|evil\.example/);
+    expect(fact.quote_digest).toBe(digestText(ATOMIC));
+    expect(fact.id).toBe(makeId("SF", "kv-atomic-guidance", `${KV_URL}\0${ATOMIC}`));
+  });
+
+  it("stores the quote as it matched it, Markdown marks gone, and a sync of the same page keeps it current", async () => {
+    const url = "https://developers.cloudflare.com/x/";
+    // Projection is not idempotent: projected once this is "*all* a < b", projected twice "all a < b".
+    const page = "# Keys\n\nThe rule holds for \\*all\\* a &lt; b in a batch.\n";
+    const fact = await add({ url, key: "x-keys", quote: "**holds** for \\*all\\* a &lt; b", claim: "All." }, fixtureFetcher({ [url]: page }));
+    expect(fact.quote).toBe("holds for *all* a < b");
+    expect(await syncFacts(ledger, fixtureFetcher({ [url]: page }), T1)).toEqual([{ id: fact.id, freshness: "current", needs_review: false, changed: false }]);
+  });
+
   it("never writes over another fact that happens to get the same ID", async () => {
     // 16 bits of suffix can collide: plant a different quote at the ID this add computes.
     const planted = await add({ quote: "KV is not ideal for applications where you need support for atomic operations" });
@@ -219,6 +245,19 @@ describe("conflicts", () => {
     // An unreadable page never clears the conflict: its last verified quote still disagrees.
     expect(await state(fixtureFetcher({ [LIMITS_URL]: LIMITS }))).toEqual({ [old.id]: ["unavailable", true], [now.id]: ["conflict", false] });
     expect(await state(pages)).toEqual({ [old.id]: ["conflict", true], [now.id]: ["conflict", false] });
+  });
+
+  // The outdated side cannot switch the conflict off with a number hidden from the projection.
+  it.each([
+    ["an HTML comment", "Workers Free plan: 10,000 requests per day <!-- 100,000 -->"],
+    ["a <sup> note", "Workers Free plan: 10,000 requests per day<sup>100,000</sup>"],
+    ["a link title", 'Workers Free plan: 10,000 requests per day [](x "100,000")'],
+  ])("a skill quote smuggling the docs' number in %s still ends in conflict, after add and after sync", async (_what, quote) => {
+    const old = await add({ url: SKILL_URL, key: "workers-free-daily-requests", quote, claim: "10,000 per day." }, pages, T0);
+    const now = await add({ url: LIMITS_URL, key: "workers-free-daily-requests", quote: DOCS_QUOTE, claim: "100,000 per day." }, pages, T1);
+    expect(old.quote).toBe("Workers Free plan: 10,000 requests per day");
+    expect(now.freshness).toBe("conflict");
+    expect(await state(pages)).toEqual({ [old.id]: ["conflict", false], [now.id]: ["conflict", false] });
   });
 
   it("the current docs rewording their sentence never makes the outdated number current", async () => {

@@ -9,16 +9,16 @@ import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
 import { type Ledger, openLedger } from "../../../src/core/ledger.ts";
 import { resolveStateRoot } from "../../../src/core/paths.ts";
 
-// A page carrying this marker makes the quote matcher throw, the way a 300k-sentence paragraph once overflowed the
+// A page carrying this marker makes the page splitter throw, the way a 300k-sentence paragraph once overflowed the
 // stack. The matcher itself no longer has a known input that throws, so the throw is injected.
 const { UNREADABLE } = vi.hoisted(() => ({ UNREADABLE: "<!-- flareplan-test: matcher throws on this page -->" }));
 vi.mock("../../../src/collect/sources/markdown.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../src/collect/sources/markdown.ts")>();
   return {
     ...real,
-    findQuote: (md: string, quote: string) => {
+    pageUnits: (md: string) => {
       if (md.includes(UNREADABLE)) throw new RangeError("Maximum call stack size exceeded");
-      return real.findQuote(md, quote);
+      return real.pageUnits(md);
     },
   };
 });

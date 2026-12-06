@@ -67,14 +67,14 @@ export function splitSections(md: string): Section[] {
 }
 
 // One paragraph, list item or table row, projected and whitespace-normalized. Quotes never span two units.
-interface Unit {
+export interface Unit {
   heading: string;
   text: string;
   row: boolean;
 }
 
-
-function units(md: string): Unit[] {
+/** The units quotes are matched in: split a page once, then match each of its facts with matchQuote. */
+export function pageUnits(md: string): Unit[] {
   const out: Unit[] = [];
   for (const s of splitSections(md)) {
     let buf: string[] = [];
@@ -141,7 +141,7 @@ function sentencesOf(u: Unit): string[] {
 
 /** Every sentence (or table row) of a page with its section heading, in page order. */
 export function pageSentences(md: string): { heading: string; text: string }[] {
-  return units(md).flatMap((u) => sentencesOf(u).map((text) => ({ heading: u.heading, text })));
+  return pageUnits(md).flatMap((u) => sentencesOf(u).map((text) => ({ heading: u.heading, text })));
 }
 
 export interface Nearest {
@@ -172,13 +172,20 @@ function similarity(a: Set<string>, b: Set<string>): number {
  * sentences: page text, which callers must treat as untrusted.
  */
 export function findQuote(md: string, quote: string): QuoteMatch {
-  const q = projectQuote(quote);
-  const all = units(md);
+  return matchQuote(pageUnits(md), projectQuote(quote), true);
+}
+
+/**
+ * findQuote for a quote already projected, such as the text `sources add` stores: projecting it again can change it
+ * (`\*all\*` → `*all*` → `all`). The nearest sentences read the whole page, so they are computed only on request.
+ */
+export function matchQuote(all: readonly Unit[], q: string, withNearest = false): QuoteMatch {
   if (q === "") return { found: false, section: null, context: null, nearest: [] };
   for (const u of all) {
     const at = u.text.indexOf(q);
     if (at >= 0) return { found: true, section: clip(u.heading, SECTION_MAX), context: contextOf(u, at, at + q.length), nearest: [] };
   }
+  if (!withNearest) return { found: false, section: null, context: null, nearest: [] };
   const target = trigrams(q);
   const nearest = all
     .flatMap((u) => sentencesOf(u).map((snippet) => ({ heading: u.heading, snippet })))
