@@ -1,0 +1,64 @@
+import * as fsp from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { collectSecretNames } from "../../../src/collect/code/secrets.ts";
+import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+
+// Every open and readFile in this file's module graph is recorded, so a read of .dev.vars or .env* cannot hide.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...real, open: vi.fn(real.open), readFile: vi.fn(real.readFile) };
+});
+
+const CANARY = "FLAREPLAN_CANARY_SECRET_0002";
+let base: string;
+let repo: string;
+
+async function put(rel: string, text: string): Promise<void> {
+  await mkdir(join(repo, rel, ".."), { recursive: true });
+  await writeFile(join(repo, rel), text);
+}
+
+const opened = () =>
+  [...vi.mocked(fsp.open).mock.calls, ...vi.mocked(fsp.readFile).mock.calls].map(([p]) => basename(String(p)));
+
+beforeEach(async () => {
+  base = await realpath(await mkdtemp(join(tmpdir(), "fp-secrets-")));
+  repo = join(base, "repo");
+  await put(".dev.vars", `API_KEY=${CANARY}\n`);
+  await put(".env", `API_KEY=${CANARY}\n`);
+  await put(".env.local", `OTHER=${CANARY}\n`);
+  await put(".dev.vars.example", "# names only\nSTRIPE_KEY=\nexport WEBHOOK_SECRET=\"example\"\nKV=\n");
+  await put("worker-configuration.d.ts", "declare namespace Cloudflare { interface Env { SESSION_SECRET: string; KV: KVNamespace } }\n");
+  vi.mocked(fsp.open).mockClear();
+  vi.mocked(fsp.readFile).mockClear();
+});
+
+afterEach(async () => {
+  await rm(base, { recursive: true, force: true });
+});
+
+describe("collectSecretNames", () => {
+  it("returns names from the example file and interface Env, minus declared ones, and never opens .dev.vars or .env*", async () => {
+    const names = await collectSecretNames(repo, new Set(["KV"]));
+    expect(names).toEqual([
+      { name: "SESSION_SECRET", source: "worker-configuration.d.ts" },
+      { name: "STRIPE_KEY", source: ".dev.vars.example" },
+      { name: "WEBHOOK_SECRET", source: ".dev.vars.example" },
+    ]);
+    expect(opened()).toContain(".dev.vars.example");
+    expect(opened().filter((n) => n === ".dev.vars" || n.startsWith(".env"))).toEqual([]);
+    expect(JSON.stringify(names)).not.toContain(CANARY);
+  });
+
+  it("a whole snapshot never opens them either, and lists the candidates the config does not declare", async () => {
+    await put("wrangler.jsonc", '{ "name": "example-worker", "main": "src/index.ts", "kv_namespaces": [{ "binding": "KV", "id": "0000000000000000000000000000a001" }] }');
+    await put("src/index.ts", "interface Env { A?: string; KV: KVNamespace }\nexport default { async fetch(r: Request, env: Env) { return new Response(env.A); } };\n");
+    const s = await buildCodeSnapshot(repo, { project: "example" }, "2026-12-06T12:00:00.000Z");
+    expect(s.secret_names.map((n) => n.name)).toEqual(["A", "SESSION_SECRET", "STRIPE_KEY", "WEBHOOK_SECRET"]);
+    expect(opened().filter((n) => n === ".dev.vars" || n.startsWith(".env"))).toEqual([]);
+    expect(JSON.stringify(s)).not.toContain(CANARY);
+  });
+});

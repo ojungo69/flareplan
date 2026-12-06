@@ -1,0 +1,366 @@
+// AST index shared by the Worker patterns (spec §8.1). Runs inside the parser child only.
+import { visitorKeys } from "oxc-parser";
+import type { CodeFact } from "../../core/schema/code.ts";
+import type { Loc, Scope } from "../../core/schema/common.ts";
+import type { Binding } from "../../core/schema/config.ts";
+
+/** An oxc ESTree node, loosely typed: callers check `type` before they read other fields. */
+export type N = { type: string; start: number; end: number; [field: string]: any };
+
+export type NotExamined = Scope["not_examined"];
+
+/** A function scope. `name` is null for an anonymous callback, which does not start a unit of its own. */
+export interface Fn {
+  node: N | null;
+  name: string | null;
+  parent: Fn | null;
+  /** Identifiers that hold the Worker env here: a handler's second parameter, `const e = env`. */
+  envNames: Set<string>;
+  /** Local name → binding name: `const kv = env.KV`, `const { KV } = env`. */
+  aliases: Map<string, string>;
+}
+
+export interface Ctx {
+  path: string;
+  text: string;
+  kinds: ReadonlyMap<string, Binding["type"]>;
+  /** Every node in pre-order, which is source order. */
+  nodes: N[];
+  parent: Map<N, N>;
+  fnOf: Map<N, Fn>;
+  /** Worker handlers by name: the function when this file defines it, and the node that names it. */
+  handlers: Map<HandlerName, { fn: N | null; at: N }>;
+  /** Top-level functions of this file by name, so calls into them can be followed. */
+  functions: Map<string, N>;
+  /** Local names bound by value imports: calls into them are not followed. */
+  imported: Set<string>;
+  /** Object patterns that destructure the env: `const { KV } = env`, `fetch(req, { KV })`. */
+  envPatterns: Set<N>;
+  lineStarts: number[];
+}
+
+type WithoutKey<T> = T extends unknown ? Omit<T, "key"> : never;
+/** A fact before its key: `symbol` names it, `at` orders repeats (spec §6.4). */
+export type Draft = { symbol: string; at: number; fact: WithoutKey<CodeFact> };
+
+const HANDLER_NAMES = ["fetch", "scheduled", "queue", "email", "tail"] as const;
+export type HandlerName = (typeof HANDLER_NAMES)[number];
+const isHandlerName = (s: unknown): s is HandlerName => HANDLER_NAMES.some((h) => h === s);
+
+const WRAPPERS = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "ParenthesizedExpression",
+  "ChainExpression",
+]);
+const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
+
+export function unwrap(n: N): N {
+  let x = n;
+  while (WRAPPERS.has(x.type)) x = x.expression;
+  return x;
+}
+
+export const isFunction = (n: N | null | undefined): n is N => !!n && FUNCTIONS.has(n.type);
+
+/** A static property or member key: `a`, `["a"]`, `1`, `#a`; null when computed. */
+export function keyName(key: N, computed: boolean): string | null {
+  if (!computed && key.type === "Identifier") return key.name;
+  if (key.type === "PrivateIdentifier") return `#${key.name}`;
+  if (key.type === "Literal" && (typeof key.value === "string" || typeof key.value === "number")) return String(key.value);
+  return null;
+}
+
+export const memberName = (m: N): string | null => (m.type === "MemberExpression" ? keyName(m.property, m.computed) : null);
+
+/** The value of a string literal or of a template literal without substitutions. */
+export function literalString(n: N | null | undefined): string | null {
+  if (!n) return null;
+  const x = unwrap(n);
+  if (x.type === "Literal" && typeof x.value === "string") return x.value;
+  if (x.type === "TemplateLiteral" && x.expressions.length === 0) return x.quasis[0]?.value.cooked ?? null;
+  return null;
+}
+
+function lookup<T>(fn: Fn, get: (f: Fn) => T | undefined): T | undefined {
+  for (let f: Fn | null = fn; f; f = f.parent) {
+    const v = get(f);
+    if (v !== undefined) return v;
+  }
+  return undefined;
+}
+
+/** Whether `expr` is the Worker env: `env`, a handler's env parameter, `this.env`, `c.env`. */
+export function isEnvRoot(expr: N, fn: Fn): boolean {
+  const e = unwrap(expr);
+  if (e.type === "Identifier") return e.name === "env" || lookup(fn, (f) => (f.envNames.has(e.name) ? true : undefined)) === true;
+  if (e.type === "MemberExpression" && memberName(e) === "env") {
+    const base = unwrap(e.object);
+    // process.env and import.meta.env hold build-time variables, not the Worker env.
+    return !(base.type === "MetaProperty" || (base.type === "Identifier" && base.name === "process"));
+  }
+  return false;
+}
+
+/** The binding `expr` reads: `env.X`, `this.env.X`, or a local alias of one. */
+export function bindingOf(expr: N, fn: Fn): { name: string; at: N } | null {
+  const e = unwrap(expr);
+  if (e.type === "Identifier") {
+    const name = lookup(fn, (f) => f.aliases.get(e.name));
+    return name === undefined ? null : { name, at: e };
+  }
+  const name = memberName(e);
+  return name !== null && isEnvRoot(e.object, fn) ? { name, at: e.property } : null;
+}
+
+export interface BindingCall {
+  binding: string;
+  method: string;
+  kind: Binding["type"] | undefined;
+  call: N;
+  fn: Fn;
+}
+
+/** A call `<binding>.<method>(…)`, with the binding's kind from the loaded config. */
+export function bindingCall(n: N, ctx: Ctx): BindingCall | null {
+  if (n.type !== "CallExpression") return null;
+  const callee = unwrap(n.callee);
+  const method = memberName(callee);
+  if (method === null) return null;
+  const fn = ctx.fnOf.get(n)!;
+  const b = bindingOf(callee.object, fn);
+  return b ? { binding: b.name, method, kind: ctx.kinds.get(b.name), call: n, fn } : null;
+}
+
+/** The innermost named function: anonymous callbacks belong to the function around them. */
+export function unitOf(fn: Fn): Fn {
+  let f = fn;
+  while (f.name === null && f.parent) f = f.parent;
+  return f;
+}
+
+export const unitName = (fn: Fn): string => unitOf(fn).name ?? "<module>";
+
+/** Climbs past awaits and TS wrappers: the outermost node that still holds `n`'s value, and its parent. */
+export function outerOf(n: N, ctx: Ctx): { cur: N; parent: N | undefined } {
+  let cur = n;
+  let parent = ctx.parent.get(cur);
+  while (parent && (parent.type === "AwaitExpression" || unwrap(parent) !== parent)) {
+    cur = parent;
+    parent = ctx.parent.get(parent);
+  }
+  return { cur, parent };
+}
+
+/** Nodes inside `n`, `n` included. */
+export const nodesWithin = (ctx: Ctx, n: N): N[] => ctx.nodes.filter((x) => x.start >= n.start && x.end <= n.end);
+
+/** 0-based index of the line holding `offset` (oxc offsets are UTF-16 indexes, like JS strings). */
+export function lineIndex(lineStarts: number[], offset: number): number {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid]! <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+export function locAt(ctx: Ctx, offset: number): Loc {
+  const i = lineIndex(ctx.lineStarts, offset);
+  return { file: ctx.path, line: i + 1, column: offset - ctx.lineStarts[i]! };
+}
+
+/** `path:line`, the scope item for a spot the scanner could not follow. */
+export const spot = (ctx: Ctx, n: N): string => `${ctx.path}:${locAt(ctx, n.start).line}`.slice(0, 300);
+
+/** Source text with runs of whitespace collapsed, so formatting does not change a comparison. */
+export const sourceOf = (ctx: Ctx, n: N): string => ctx.text.slice(n.start, n.end).replace(/\s+/g, " ");
+
+function className(cls: N | undefined, ctx: Ctx): string | null {
+  if (!cls) return null;
+  if (cls.id?.name) return cls.id.name;
+  const p = ctx.parent.get(cls);
+  return p?.type === "VariableDeclarator" && p.id.type === "Identifier" ? p.id.name : null;
+}
+
+/** The name a function is known by: declared, assigned, a method (`Class.method` for classes), else null. */
+function functionName(node: N, ctx: Ctx): string | null {
+  if (node.type === "FunctionDeclaration") {
+    return node.id?.name ?? (ctx.parent.get(node)?.type === "ExportDefaultDeclaration" ? "default" : null);
+  }
+  let child = node;
+  let p = ctx.parent.get(node);
+  while (p && WRAPPERS.has(p.type)) {
+    child = p;
+    p = ctx.parent.get(p);
+  }
+  if (p?.type === "VariableDeclarator" && p.init === child && p.id.type === "Identifier") return p.id.name;
+  if (p?.type === "Property" && p.value === child) return keyName(p.key, p.computed);
+  if ((p?.type === "MethodDefinition" || p?.type === "PropertyDefinition") && p.value === child) {
+    const key = keyName(p.key, p.computed);
+    const cls = className(ctx.parent.get(ctx.parent.get(p)!), ctx);
+    return key === null ? null : cls ? `${cls}.${key}` : key;
+  }
+  if (p?.type === "AssignmentExpression" && p.right === child) return p.left.type === "Identifier" ? p.left.name : memberName(p.left);
+  if (p?.type === "ExportDefaultDeclaration") return "default";
+  return node.id?.name ?? null;
+}
+
+function topLevel(program: N, name: string): N | null {
+  for (const s of program.body) {
+    const d = s.type === "ExportNamedDeclaration" && s.declaration ? s.declaration : s;
+    if ((d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") && d.id?.name === name) return d;
+    if (d.type === "VariableDeclaration") {
+      for (const v of d.declarations) if (v.id.type === "Identifier" && v.id.name === name && v.init) return unwrap(v.init);
+    }
+  }
+  return null;
+}
+
+/** Handlers of the default export (object or class, possibly through a top-level name) and exported handler functions. */
+function handlersOf(program: N): Ctx["handlers"] {
+  const out: Ctx["handlers"] = new Map();
+  const fnOrRef = (v: N): N | null => {
+    const x = unwrap(v);
+    const target = x.type === "Identifier" ? topLevel(program, x.name) : x;
+    return isFunction(target) ? target : null;
+  };
+  for (const s of program.body) {
+    if (s.type === "ExportDefaultDeclaration") {
+      let d = unwrap(s.declaration);
+      if (d.type === "Identifier") d = topLevel(program, d.name) ?? d;
+      if (d.type === "ObjectExpression") {
+        for (const p of d.properties) {
+          const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
+          if (isHandlerName(name)) out.set(name, { fn: fnOrRef(p.value), at: p.key });
+        }
+      } else if (d.type === "ClassDeclaration" || d.type === "ClassExpression") {
+        for (const m of d.body.body) {
+          const name = m.type === "MethodDefinition" && m.kind === "method" && !m.static ? keyName(m.key, m.computed) : null;
+          if (isHandlerName(name)) out.set(name, { fn: m.value, at: m.key });
+        }
+      }
+    }
+    const d = s.type === "ExportNamedDeclaration" ? s.declaration : null;
+    if (d?.type === "FunctionDeclaration" && isHandlerName(d.id?.name) && !out.has(d.id.name)) out.set(d.id.name, { fn: d, at: d.id });
+    if (d?.type === "VariableDeclaration") {
+      for (const v of d.declarations) {
+        const fn = v.init ? fnOrRef(v.init) : null;
+        if (v.id.type === "Identifier" && isHandlerName(v.id.name) && fn && !out.has(v.id.name)) out.set(v.id.name, { fn, at: v.id });
+      }
+    }
+  }
+  return out;
+}
+
+function topFunctions(program: N): Map<string, N> {
+  const out = new Map<string, N>();
+  for (const s of program.body) {
+    const d = (s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration") && s.declaration ? s.declaration : s;
+    if (d.type === "FunctionDeclaration" && d.id) out.set(d.id.name, d);
+    if (d.type === "VariableDeclaration") {
+      for (const v of d.declarations) if (v.id.type === "Identifier" && v.init && isFunction(unwrap(v.init))) out.set(v.id.name, unwrap(v.init));
+    }
+  }
+  return out;
+}
+
+function importedNames(program: N): Set<string> {
+  const out = new Set<string>();
+  for (const s of program.body) {
+    if (s.type !== "ImportDeclaration" || s.importKind === "type") continue;
+    for (const sp of s.specifiers) if (sp.importKind !== "type") out.add(sp.local.name);
+  }
+  return out;
+}
+
+export const isDurableObjectBase = (s: N | null): boolean => {
+  if (!s) return false;
+  const x = unwrap(s);
+  return (x.type === "Identifier" && x.name === "DurableObject") || memberName(x) === "DurableObject";
+};
+
+/** `constructor(ctx, env)` of a Durable Object class: its second parameter is the env. */
+function isDoConstructor(node: N, ctx: Ctx): boolean {
+  const m = ctx.parent.get(node);
+  if (m?.type !== "MethodDefinition" || m.kind !== "constructor") return false;
+  return isDurableObjectBase(ctx.parent.get(ctx.parent.get(m)!)?.superClass ?? null);
+}
+
+function bindEnvParam(param: N | undefined, fn: Fn, ctx: Ctx): void {
+  if (!param) return;
+  const p = param.type === "AssignmentPattern" ? param.left : param;
+  if (p.type === "Identifier") fn.envNames.add(p.name);
+  else if (p.type === "ObjectPattern") destructureEnv(p, fn, ctx);
+}
+
+function destructureEnv(pattern: N, fn: Fn, ctx: Ctx): void {
+  ctx.envPatterns.add(pattern);
+  for (const prop of pattern.properties) {
+    const key = prop.type === "Property" ? keyName(prop.key, prop.computed) : null;
+    const local = prop.type === "Property" ? (prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value) : null;
+    if (key !== null && local?.type === "Identifier") fn.aliases.set(local.name, key);
+  }
+}
+
+function recordAlias(decl: N, fn: Fn, ctx: Ctx): void {
+  if (!decl.init) return;
+  const init = unwrap(decl.init);
+  if (decl.id.type === "Identifier") {
+    if (isEnvRoot(init, fn)) fn.envNames.add(decl.id.name);
+    else {
+      const b = bindingOf(init, fn);
+      if (b) fn.aliases.set(decl.id.name, b.name);
+    }
+  } else if (decl.id.type === "ObjectPattern" && isEnvRoot(init, fn)) destructureEnv(decl.id, fn, ctx);
+}
+
+export function lineStartsOf(text: string): number[] {
+  const starts = [0];
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
+  return starts;
+}
+
+/** Walks the program once, iteratively, so a long `a + a + …` chain cannot overflow the stack. */
+export function indexProgram(program: N, file: { path: string; text: string }, kinds: ReadonlyMap<string, Binding["type"]>): Ctx {
+  const module: Fn = { node: null, name: "<module>", parent: null, envNames: new Set(), aliases: new Map() };
+  const ctx: Ctx = {
+    path: file.path,
+    text: file.text,
+    kinds,
+    nodes: [],
+    parent: new Map(),
+    fnOf: new Map(),
+    handlers: handlersOf(program),
+    functions: topFunctions(program),
+    imported: importedNames(program),
+    envPatterns: new Set(),
+    lineStarts: lineStartsOf(file.text),
+  };
+  const handlerFns = new Set([...ctx.handlers.values()].flatMap((h) => (h.fn ? [h.fn] : [])));
+  const stack: [N, N | null, Fn][] = [[program, null, module]];
+  while (stack.length > 0) {
+    const [node, parent, outer] = stack.pop()!;
+    if (parent) ctx.parent.set(node, parent);
+    ctx.nodes.push(node);
+    let fn = outer;
+    if (isFunction(node)) {
+      fn = { node, name: functionName(node, ctx), parent: outer, envNames: new Set(), aliases: new Map() };
+      if (handlerFns.has(node) || isDoConstructor(node, ctx)) bindEnvParam(node.params[1], fn, ctx);
+    }
+    ctx.fnOf.set(node, fn);
+    if (node.type === "VariableDeclarator") recordAlias(node, fn, ctx);
+    const keys = visitorKeys[node.type] ?? [];
+    for (let k = keys.length - 1; k >= 0; k--) {
+      const child = node[keys[k]!];
+      if (Array.isArray(child)) {
+        for (let i = child.length - 1; i >= 0; i--) if (child[i]) stack.push([child[i], node, fn]);
+      } else if (child && typeof child === "object" && typeof child.type === "string") stack.push([child, node, fn]);
+    }
+  }
+  return ctx;
+}

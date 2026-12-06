@@ -1,0 +1,68 @@
+import { type BindingCall, bindingCall, type Ctx, type Draft, locAt, type N, outerOf, sourceOf, unitName, unitOf } from "../ast.ts";
+import type { EnvUse } from "./env-use.ts";
+
+export const KV_METHODS = new Set(["get", "put", "delete", "list", "getWithMetadata"]);
+// Plan Task 8: a KV read is a flag when its key or the name it is stored under says so.
+const FLAG = /kill|flag|feature|control|switch/i;
+const CACHE_VAR = /_MS$|TTL/;
+
+export interface KvOp extends BindingCall {
+  op: "get" | "put" | "delete" | "list" | "getWithMetadata";
+  /** The key expression's source text, whitespace collapsed; "" without an argument. */
+  keyText: string;
+}
+
+/** KV calls on bindings the config types as KV; an R2 or DO `get` never counts. */
+export function kvOps(ctx: Ctx): KvOp[] {
+  const out: KvOp[] = [];
+  for (const n of ctx.nodes) {
+    const c = bindingCall(n, ctx);
+    if (c?.kind !== "kv" || !KV_METHODS.has(c.method)) continue;
+    const arg: N | undefined = c.call.arguments[0];
+    out.push({ ...c, op: c.method as KvOp["op"], keyText: arg ? sourceOf(ctx, arg) : "" });
+  }
+  return out;
+}
+
+/** The name a call's result is stored under: `const killed = await env.FLAGS.get(…)`. */
+function receiver(call: N, ctx: Ctx): string | null {
+  const { cur, parent: p } = outerOf(call, ctx);
+  if (p?.type === "VariableDeclarator" && p.init === cur && p.id.type === "Identifier") return p.id.name;
+  if (p?.type === "AssignmentExpression" && p.right === cur && p.left.type === "Identifier") return p.left.name;
+  return null;
+}
+
+const isRead = (o: KvOp) => o.op === "get" || o.op === "getWithMetadata";
+
+export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
+  const drafts: Draft[] = [];
+  for (const [i, o] of ops.entries()) {
+    const unit = unitOf(o.fn);
+    const fn = unitName(o.fn);
+    const loc = locAt(ctx, o.call.start);
+    drafts.push({ symbol: fn, at: o.call.start, fact: { kind: "kv.op", binding: o.binding, op: o.op, key_expr: o.keyText.slice(0, 200), fn, loc } });
+    if (o.op === "put" && o.keyText !== "") {
+      // The same key read earlier in the same function on the same namespace: two requests can both pass the read.
+      const read = ops
+        .slice(0, i)
+        .reverse()
+        .find((g) => isRead(g) && g.binding === o.binding && g.keyText === o.keyText && unitOf(g.fn) === unit);
+      if (read) {
+        drafts.push({
+          symbol: fn,
+          at: o.call.start,
+          fact: { kind: "kv.read-then-write", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, get_loc: locAt(ctx, read.call.start), put_loc: loc },
+        });
+      }
+    }
+    if (isRead(o) && (FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
+      const cache = uses.find((u) => unitOf(u.fn) === unit && CACHE_VAR.test(u.binding)) ?? uses.find((u) => CACHE_VAR.test(u.binding));
+      drafts.push({
+        symbol: fn,
+        at: o.call.start,
+        fact: { kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, cache_ms_var: cache?.binding ?? null, loc },
+      });
+    }
+  }
+  return drafts;
+}

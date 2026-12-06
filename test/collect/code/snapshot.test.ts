@@ -1,31 +1,44 @@
-// Covers the Task 6 stub; Task 8 replaces both the stub and this file.
-import { cp, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
 import { digestText } from "../../../src/core/canonical.ts";
+import type { CodeFact } from "../../../src/core/schema/code.ts";
 
-const FIXTURE = fileURLToPath(new URL("../../../fixtures/workers/booking-kv", import.meta.url));
+const workers = (name: string) => fileURLToPath(new URL(`../../../fixtures/workers/${name}`, import.meta.url));
+const NOW = "2026-12-06T12:00:00.000Z";
 const settings = { project: "booking-app" };
 
 let base: string;
 let repo: string;
 
+async function useFixture(name: string): Promise<void> {
+  await cp(workers(name), repo, { recursive: true });
+}
+
+async function put(rel: string, text: string): Promise<void> {
+  await mkdir(join(repo, rel, ".."), { recursive: true });
+  await writeFile(join(repo, rel), text);
+}
+
+const ofKind = <K extends CodeFact["kind"]>(facts: CodeFact[], kind: K) => facts.filter((f): f is Extract<CodeFact, { kind: K }> => f.kind === kind);
+
 beforeEach(async () => {
   base = await realpath(await mkdtemp(join(tmpdir(), "fp-snap-")));
   repo = join(base, "repo");
-  await cp(FIXTURE, repo, { recursive: true });
 });
 
 afterEach(async () => {
   await rm(base, { recursive: true, force: true });
 });
 
-describe("code snapshot stub", () => {
+describe("code snapshot: config and digests", () => {
+  beforeEach(() => useFixture("booking-kv"));
+
   it("normalizes the default environment without keeping secrets or the raw account ID", async () => {
-    const s = await buildCodeSnapshot(repo, settings, "2026-12-06T12:00:00.000Z");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
     const env = s.config?.environments[0];
     expect(env?.account_id_hash).toBe(digestText("00000000000000000000000000000001"));
     expect(env?.bindings).toContainEqual({ type: "kv", name: "BOOKINGS", id: "0000000000000000000000000000000a", remote: false });
@@ -37,33 +50,126 @@ describe("code snapshot stub", () => {
 
   it("keeps a digit-only var value whose name does not look secret", async () => {
     await writeFile(join(repo, "wrangler.jsonc"), '{ "name": "x", "main": "src/index.ts", "vars": { "KILL_SWITCH_CACHE_MS": "30000", "SESSION_TTL_TOKEN": "123" } }');
-    const vars = (await buildCodeSnapshot(repo, settings, "2026-12-06T12:00:00.000Z")).config?.environments[0]?.bindings;
+    const vars = (await buildCodeSnapshot(repo, settings, NOW)).config?.environments[0]?.bindings;
     expect(vars).toContainEqual(expect.objectContaining({ name: "KILL_SWITCH_CACHE_MS", kept_value: "30000" }));
     expect(vars).toContainEqual(expect.objectContaining({ name: "SESSION_TTL_TOKEN", kept_value: null }));
   });
 
-  it("finds env.X uses with spec §6.4 keys and positions", async () => {
-    const s = await buildCodeSnapshot(repo, settings, "2026-12-06T12:00:00.000Z");
-    const bookings = s.facts.flatMap((f) => (f.kind === "env.use" && f.binding === "BOOKINGS" ? [f] : []));
-    expect(bookings.map((f) => f.key)).toEqual(["env.use:src/booking.ts#BOOKINGS", "env.use:src/booking.ts#BOOKINGS~2"]);
-    expect(bookings[0]?.loc).toEqual({ file: "src/booking.ts", line: 8, column: 27 });
-  });
-
   it("digests content only: the clock does not change it, an edit does", async () => {
-    const a = await buildCodeSnapshot(repo, settings, "2026-12-06T12:00:00.000Z");
+    const a = await buildCodeSnapshot(repo, settings, NOW);
     const b = await buildCodeSnapshot(repo, settings, "2027-01-01T00:00:00.000Z");
     expect(b.digest).toBe(a.digest);
     expect(b.id).toBe(a.id);
-    await writeFile(join(repo, "src/booking.ts"), "// rewritten\n");
-    expect((await buildCodeSnapshot(repo, settings, "2026-12-06T12:00:00.000Z")).digest).not.toBe(a.digest);
+    await appendFile(join(repo, "src/booking.ts"), "\n// a comment only\n");
+    expect((await buildCodeSnapshot(repo, settings, NOW)).digest).not.toBe(a.digest);
   });
 
   it("never picks one of several configs silently, and never follows a symlink", async () => {
     await writeFile(join(repo, "wrangler.toml"), 'name = "x"\n');
     await symlink(join(base, "elsewhere.ts"), join(repo, "src", "linked.ts"));
-    const s = await buildCodeSnapshot(repo, settings, "2026-12-06T12:00:00.000Z");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(s.config).toBeNull();
     expect(s.scope.not_examined).toContainEqual({ item: "wrangler.jsonc, wrangler.toml", reason: "not_configured" });
     expect(s.scope.not_examined).toContainEqual({ item: "src/linked.ts", reason: "outside_root" });
+  });
+});
+
+describe("code snapshot: facts from the fixtures", () => {
+  it("booking-kv: follows main's imports and keys env.use once per file and binding (spec §6.4)", async () => {
+    await useFixture("booking-kv");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.files.map((f) => f.path)).toEqual(["src/booking.ts", "src/index.ts", "wrangler.jsonc"]);
+    expect(ofKind(s.facts, "env.use").map((f) => [f.key, f.fn, f.loc])).toEqual([
+      ["env.use:src/booking.ts#BOOKINGS", "claimSlot", { file: "src/booking.ts", line: 8, column: 27 }],
+      ["env.use:src/index.ts#API_TOKEN", "fetch", { file: "src/index.ts", line: 10, column: 51 }],
+    ]);
+    expect(ofKind(s.facts, "kv.read-then-write").map((f) => f.key)).toEqual(["kv.read-then-write:src/booking.ts#claimSlot"]);
+    // Both Env members are declared in the config (a KV namespace and a var), so neither is a secret candidate.
+    expect(s.secret_names).toEqual([]);
+    expect(s.scope.not_examined).toEqual([]);
+  });
+
+  it("booking-kv: keys stay the same when lines are added above", async () => {
+    await useFixture("booking-kv");
+    const keys = async () => (await buildCodeSnapshot(repo, settings, NOW)).facts.map((f) => f.key);
+    const before = await keys();
+    const text = await readFile(join(repo, "src/booking.ts"), "utf8");
+    await writeFile(join(repo, "src/booking.ts"), `// moved down\n\nexport const LIMIT = 3;\n\n${text}`);
+    expect(await keys()).toEqual(before);
+  });
+
+  it("notify-queue: the consumer fetches per message without acking or deduplicating", async () => {
+    await useFixture("notify-queue");
+    const s = await buildCodeSnapshot(repo, { project: "notify-app" }, NOW);
+    expect(ofKind(s.facts, "queue.consumer")).toEqual([
+      expect.objectContaining({ key: "queue.consumer:src/index.ts#queue", side_effects: ["external_fetch"], per_message_ack: false, dedup_signals: [] }),
+    ]);
+    expect(ofKind(s.facts, "queue.produce").map((f) => f.binding)).toEqual(["NOTIFY_QUEUE"]);
+  });
+
+  it("booking-d1: reads UNIQUE/PRIMARY KEY constraints from migrations_dir and records the migration's digest", async () => {
+    await useFixture("booking-d1");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.unique_constraints).toEqual([{ table: "slots", columns: ["id"] }]);
+    expect(s.files.map((f) => f.path)).toContain("migrations/0001_slots.sql");
+    expect(ofKind(s.facts, "d1.statement").map((f) => [f.key, f.op, f.conditional, f.returning])).toEqual([["d1.statement:src/booking.ts#claimSlot", "update", true, true]]);
+    expect(ofKind(s.facts, "d1.check-then-act")).toEqual([]);
+  });
+});
+
+describe("code snapshot: constraints, secrets, and what it cannot see", () => {
+  beforeEach(() => useFixture("booking-d1"));
+
+  it("a check-then-act whose INSERT covers a UNIQUE column gains unique_constraint; one that skips it does not", async () => {
+    await put("migrations/0002_holds.sql", "CREATE TABLE holds (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, note TEXT, -- one hold per slot\n  UNIQUE (slot));\n");
+    await put(
+      "src/booking.ts",
+      [
+        "export async function claimSlot(env, slot, user) {",
+        '  if (await env.DB.prepare("SELECT 1 FROM holds WHERE slot = ?").bind(slot).first()) return false;',
+        '  await env.DB.prepare("INSERT INTO holds (slot) VALUES (?)").bind(slot).run();',
+        "  return true;",
+        "}",
+        "export async function remark(env, slot, text) {",
+        '  if (await env.DB.prepare("SELECT 1 FROM holds WHERE slot = ?").bind(slot).first()) return;',
+        '  await env.DB.prepare("INSERT INTO holds (note) VALUES (?)").bind(text).run();',
+        "}",
+      ].join("\n"),
+    );
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.unique_constraints).toEqual([
+      { table: "slots", columns: ["id"] },
+      { table: "holds", columns: ["id"] },
+      { table: "holds", columns: ["slot"] },
+    ]);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => [f.fn, f.mitigations])).toEqual([
+      ["claimSlot", ["unique_constraint"]],
+      ["remark", []],
+    ]);
+  });
+
+  it("interface Env { A?: string; KV: KVNamespace } with the config declaring KV gives the secret name A only", async () => {
+    await put("wrangler.jsonc", '{ "name": "example-worker", "main": "src/index.ts", "kv_namespaces": [{ "binding": "KV", "id": "0000000000000000000000000000a001" }] }');
+    await put("src/index.ts", "export interface Env { A?: string; KV: KVNamespace }\nexport default { async fetch() { return new Response(); } };\n");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.secret_names).toEqual([{ name: "A", source: "src/index.ts" }]);
+  });
+
+  it("oversized and deeply nested files are skipped with reasons, and the snapshot stays valid", async () => {
+    await put("src/index.ts", 'import "./broken";\nimport "./deep";\nimport "./予約";\nimport "./big";\nimport "./missing";\nexport default { async fetch() { return new Response("ok"); } };\n');
+    await put("src/broken.ts", "export const = ;\n");
+    await put("src/deep.ts", `export const x = ${"[".repeat(5000)}${"]".repeat(5000)};\n`);
+    await put("src/予約.ts", "export async function 予約(env) { return env['x y']; }\n");
+    await put("src/big.ts", `export const blob = "${"x".repeat(2 * 1024 * 1024)}";\n`);
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.scope.not_examined).toEqual(
+      expect.arrayContaining([
+        { item: "src/big.ts", reason: "too_large" },
+        { item: "src/broken.ts", reason: "unsupported_syntax" },
+        { item: "src/deep.ts", reason: "too_deep" },
+        { item: "src/index.ts: ./missing", reason: "other" },
+      ]),
+    );
+    expect(ofKind(s.facts, "env.use").map((f) => f.key)).toContain("env.use:src/予約.ts#x$u0020y");
   });
 });

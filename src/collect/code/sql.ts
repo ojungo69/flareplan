@@ -1,0 +1,138 @@
+// SQL facts read from literal text only: D1 `prepare()` strings and migration files (spec §8.1).
+// Shared by the parser child and the snapshot, so it must stay free of Node and zod imports.
+
+export type SqlOp = "select" | "insert" | "update" | "delete" | "other";
+
+export interface SqlShape {
+  op: SqlOp;
+  table: string | null;
+  /** UPDATE/DELETE whose WHERE holds more than the key (AND, IS NULL), or INSERT … WHERE NOT EXISTS. */
+  conditional: boolean;
+  returning: boolean;
+  /** ON CONFLICT, INSERT OR IGNORE/REPLACE or REPLACE: a duplicate does not raise. */
+  onConflict: boolean;
+  /** ON CONFLICT … DO NOTHING or INSERT OR IGNORE: a duplicate is skipped, so the statement can claim a key. */
+  ignoresDuplicate: boolean;
+}
+
+const IDENT = String.raw`(?:"[^"]+"|\x60[^\x60]+\x60|\[[^\]]+\]|[A-Za-z_][\w$]*)`;
+const NAME = String.raw`(${IDENT}(?:\s*\.\s*${IDENT})?)`;
+
+/** Comments out, whitespace collapsed. A `--` inside a string literal is cut too; that only loses detail. */
+function strip(sql: string): string {
+  return sql
+    .replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** `main."slots"` → `slots`. */
+function unquote(name: string): string {
+  const last = name.split(/\s*\.\s*(?=["`[A-Za-z_])/).pop() ?? name;
+  return last.replace(/^["`[]|["`\]]$/g, "");
+}
+
+function tableAfter(s: string, keyword: string): string | null {
+  const m = new RegExp(String.raw`\b${keyword}\s+${NAME}`, "i").exec(s);
+  return m?.[1] ? unquote(m[1]) : null;
+}
+
+export function classifySql(sql: string): SqlShape {
+  const s = strip(sql);
+  const first = /^\w+/.exec(s)?.[0]?.toUpperCase();
+  const op: SqlOp =
+    first === "SELECT" ? "select"
+    : first === "INSERT" || first === "REPLACE" ? "insert"
+    : first === "UPDATE" ? "update"
+    : first === "DELETE" ? "delete"
+    : "other";
+  const table =
+    op === "select" || op === "delete" ? tableAfter(s, "FROM")
+    : op === "insert" ? tableAfter(s, "INTO")
+    : op === "update" ? tableAfter(s, String.raw`UPDATE(?:\s+OR\s+\w+)?`)
+    : null;
+  const where = /\bWHERE\b(.*?)(?:\bRETURNING\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i.exec(s)?.[1] ?? "";
+  const conditional =
+    ((op === "update" || op === "delete") && /\bAND\b|\bIS\s+(?:NOT\s+)?NULL\b/i.test(where)) ||
+    (op === "insert" && /\bWHERE\s+NOT\s+EXISTS\b/i.test(s));
+  return {
+    op,
+    table,
+    conditional,
+    returning: /\bRETURNING\b/i.test(s),
+    onConflict: /\bON\s+CONFLICT\b/i.test(s) || /^(?:INSERT\s+OR\s+(?:IGNORE|REPLACE)|REPLACE)\b/i.test(s),
+    ignoresDuplicate: /\bON\s+CONFLICT\b.*\bDO\s+NOTHING\b/i.test(s) || /^INSERT\s+OR\s+IGNORE\b/i.test(s),
+  };
+}
+
+/** The column list of an INSERT, lower case; "all" when it has none (every column is given); null for other statements. */
+export function insertColumns(sql: string): string[] | "all" | null {
+  const m = new RegExp(String.raw`^(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+${NAME}\s*(\(([^)]*)\))?`, "i").exec(strip(sql));
+  if (!m) return null;
+  return m[3] === undefined ? "all" : columns(m[3]);
+}
+
+function columns(list: string): string[] {
+  return list
+    .split(",")
+    .map((c) => unquote(c.trim().split(/\s+/)[0] ?? "").toLowerCase())
+    .filter((c) => c !== "");
+}
+
+/** Index of the quote closing the one at `i`, or the end of `s`. */
+function closingQuote(s: string, i: number): number {
+  const end = s.indexOf(s[i] ?? "", i + 1);
+  return end === -1 ? s.length : end;
+}
+
+/** The text between the bracket at `open` and its match; quoted text is skipped. */
+function balanced(s: string, open: number): string {
+  let depth = 0;
+  for (let i = open; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'" || c === '"') i = closingQuote(s, i);
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return s.slice(open + 1, i);
+  }
+  return s.slice(open + 1);
+}
+
+function splitTop(body: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "'" || c === '"') i = closingQuote(body, i);
+    else if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (c === "," && depth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(body.slice(start));
+  return parts;
+}
+
+/** UNIQUE and PRIMARY KEY constraints (column or table level) and CREATE UNIQUE INDEX, from migration SQL. */
+export function uniqueConstraints(sqlText: string): { table: string; columns: string[] }[] {
+  const s = strip(sqlText);
+  const out: { table: string; columns: string[] }[] = [];
+  const createTable = new RegExp(String.raw`\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s*\(`, "gi");
+  for (const m of s.matchAll(createTable)) {
+    const table = unquote(m[1] ?? "");
+    for (const raw of splitTop(balanced(s, m.index + m[0].length - 1))) {
+      const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
+      const tableLevel = /^(?:UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
+      if (tableLevel) out.push({ table, columns: columns(tableLevel[1] ?? "") });
+      else if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(part)) {
+        const column = new RegExp(`^${IDENT}`).exec(part)?.[0];
+        if (column) out.push({ table, columns: [unquote(column).toLowerCase()] });
+      }
+    }
+  }
+  const uniqueIndex = new RegExp(String.raw`\bCREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(([^)]*)\)`, "gi");
+  for (const m of s.matchAll(uniqueIndex)) out.push({ table: unquote(m[2] ?? ""), columns: columns(m[3] ?? "") });
+  return out;
+}

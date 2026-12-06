@@ -1,0 +1,289 @@
+// The Worker patterns run in-process here (the child only wraps analyzeFile in stdin/stdout).
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import * as z from "zod";
+import { analyzeFile } from "../../../src/collect/code/analyze.ts";
+import type { BindingKinds } from "../../../src/collect/code/scan.ts";
+import { CodeFact } from "../../../src/core/schema/code.ts";
+
+const fixture = (p: string) => readFileSync(new URL(`../../../fixtures/workers/${p}`, import.meta.url), "utf8");
+const scan = (text: string, kinds: BindingKinds = {}, path = "src/index.ts") => {
+  const r = analyzeFile({ path, text, lang: "ts" }, kinds);
+  expect(r.ok).toBe(true);
+  // Every fact must survive the snapshot schema, or the whole snapshot would be thrown away.
+  z.array(CodeFact).parse(r.facts);
+  return r;
+};
+const ofKind = <K extends CodeFact["kind"]>(facts: CodeFact[], kind: K) => facts.filter((f): f is Extract<CodeFact, { kind: K }> => f.kind === kind);
+
+describe("env.use", () => {
+  it("finds env.X, destructuring, a handler's env under any name, this.env and c.env; one fact per binding and file", () => {
+    const { facts } = scan(`
+      export default {
+        async fetch(req, bindings) {
+          const { AUTH, DB: db } = env;
+          await bindings.KV.get("a");
+          return env.KV.get("b");
+        },
+      };
+      export class Room extends DurableObject {
+        run() { return this.env.ROOMS; }
+      }
+      app.get("/", (c) => c.env.HONO);
+      const build = process.env.NODE_ENV + import.meta.env.MODE;
+    `);
+    const uses = ofKind(facts, "env.use");
+    expect(uses.map((f) => [f.key, f.fn])).toEqual([
+      ["env.use:src/index.ts#AUTH", "fetch"],
+      ["env.use:src/index.ts#DB", "fetch"],
+      ["env.use:src/index.ts#HONO", "<module>"],
+      ["env.use:src/index.ts#KV", "fetch"],
+      ["env.use:src/index.ts#ROOMS", "Room.run"],
+    ]);
+    expect(uses.find((f) => f.binding === "KV")?.loc).toEqual({ file: "src/index.ts", line: 5, column: 25 });
+  });
+
+  it("reports env[name] with a computed name instead of guessing", () => {
+    const r = scan("export function f(env, name) { return env[name]; }\n");
+    expect(ofKind(r.facts, "env.use")).toEqual([]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:1", reason: "other" }]);
+  });
+});
+
+describe("KV", () => {
+  it("finds kv.read-then-write in claimSlot of booking-kv", () => {
+    const { facts } = scan(fixture("booking-kv/src/booking.ts"), { BOOKINGS: "kv" }, "src/booking.ts");
+    expect(ofKind(facts, "kv.read-then-write")).toEqual([
+      {
+        kind: "kv.read-then-write",
+        key: "kv.read-then-write:src/booking.ts#claimSlot",
+        binding: "BOOKINGS",
+        key_expr: "key",
+        fn: "claimSlot",
+        get_loc: { file: "src/booking.ts", line: 8, column: 23 },
+        put_loc: { file: "src/booking.ts", line: 10, column: 8 },
+      },
+    ]);
+  });
+
+  it("does not pair a read and a write of different keys", () => {
+    const { facts } = scan("export async function f(env, a, b) { if (!(await env.KV.get(a))) await env.KV.put(b, '1'); }\n", { KV: "kv" });
+    expect(ofKind(facts, "kv.op").map((f) => f.op)).toEqual(["get", "put"]);
+    expect(ofKind(facts, "kv.read-then-write")).toEqual([]);
+  });
+
+  it("keeps KV ops only on bindings the config types as KV; an R2 get above does not shift KV keys", () => {
+    const body = "export async function f(env) { await env.FILES.get('a'); await env.UNTYPED.get('b'); return env.KV.get('c'); }\n";
+    const r = scan(body, { KV: "kv", FILES: "r2" });
+    expect(ofKind(r.facts, "kv.op").map((f) => [f.key, f.binding])).toEqual([["kv.op:src/index.ts#f", "KV"]]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts#UNTYPED", reason: "unknown_binding_kind" }]);
+  });
+
+  it("finds a kill switch read with the cache time var the function reads", () => {
+    const { facts } = scan(
+      [
+        "export default {",
+        "  async fetch(request, env) {",
+        "    const cacheMs = Number(env.KILL_SWITCH_CACHE_MS);",
+        '    const killed = await env.FLAGS.get("checkout", { cacheTtl: cacheMs / 1000 });',
+        '    const theme = await env.FLAGS.get("theme");',
+        "    return new Response(killed ?? theme);",
+        "  },",
+        "};",
+      ].join("\n"),
+      { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var" },
+    );
+    expect(ofKind(facts, "kv.flag-read")).toEqual([
+      {
+        kind: "kv.flag-read",
+        key: "kv.flag-read:src/index.ts#fetch",
+        binding: "FLAGS",
+        key_expr: '"checkout"',
+        fn: "fetch",
+        cache_ms_var: "KILL_SWITCH_CACHE_MS",
+        loc: { file: "src/index.ts", line: 4, column: 25 },
+      },
+    ]);
+  });
+});
+
+describe("queue consumer", () => {
+  it("notify-queue: fetch in the message loop, no per-message ack, no dedup signal", () => {
+    const { facts } = scan(fixture("notify-queue/src/index.ts"), { NOTIFY_QUEUE: "queue_producer", WEBHOOK_URL: "var", API_TOKEN: "var" });
+    expect(ofKind(facts, "queue.consumer")).toEqual([
+      {
+        kind: "queue.consumer",
+        key: "queue.consumer:src/index.ts#queue",
+        fn: "queue",
+        side_effects: ["external_fetch"],
+        per_message_ack: false,
+        dedup_signals: [],
+        loc: { file: "src/index.ts", line: 20, column: 8 },
+      },
+    ]);
+    expect(ofKind(facts, "queue.produce").map((f) => f.key)).toEqual(["queue.produce:src/index.ts#fetch"]);
+  });
+
+  it("a dedup row written with ON CONFLICT DO NOTHING before fetch is a dedup signal; acks are seen", () => {
+    const { facts } = scan(
+      `export default {
+        async queue(batch, env) {
+          for (const msg of batch.messages) {
+            const { meta } = await env.DB.prepare("INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING").bind(msg.body.id).run();
+            if (meta.changes === 0) { msg.ack(); continue; }
+            await fetch("https://hooks.example.invalid", { method: "POST", headers: { "Idempotency-Key": msg.body.id } });
+            msg.ack();
+          }
+        },
+      };`,
+      { DB: "d1" },
+    );
+    expect(ofKind(facts, "queue.consumer")[0]).toMatchObject({
+      side_effects: ["external_fetch", "d1_write"],
+      per_message_ack: true,
+      dedup_signals: ["dedup_key_before_effect", "on_conflict", "idempotency_header"],
+    });
+  });
+
+  it("follows same-file helpers, and reports a call into imported code", () => {
+    const r = scan(
+      `import { notify } from "./notify";
+      async function send(env, m) { await env.OUT.send(m.body); }
+      export default {
+        async queue(batch, env) {
+          batch.messages.forEach(async (m) => { await send(env, m); await notify(m); if (m.id) m.ack(); });
+        },
+      };`,
+      { OUT: "queue_producer" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, dedup_signals: ["message_id_check"] });
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+  });
+});
+
+describe("D1", () => {
+  const d1 = (body: string) => scan(`export async function reserve(env, slot, user) {\n${body}\n}\n`, { DB: "d1" });
+
+  it("a SELECT then an INSERT on the same table is a check-then-act with no mitigation", () => {
+    const { facts } = d1(`
+      const taken = await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
+      if (taken) return false;
+      await env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();
+      return true;`);
+    expect(ofKind(facts, "d1.check-then-act")).toEqual([
+      {
+        kind: "d1.check-then-act",
+        key: "d1.check-then-act:src/index.ts#reserve",
+        binding: "DB",
+        table: "slots",
+        fn: "reserve",
+        select_loc: { file: "src/index.ts", line: 3, column: 26 },
+        write_loc: { file: "src/index.ts", line: 5, column: 12 },
+        mitigations: [],
+      },
+    ]);
+  });
+
+  it("a conditional UPDATE whose meta.changes is checked carries both mitigations", () => {
+    const { facts } = d1(`
+      const row = await env.DB.prepare("SELECT booked_by FROM slots WHERE id = ?").bind(slot).first();
+      if (row?.booked_by) return false;
+      const result = await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE id = ? AND booked_by IS NULL").bind(user, slot).run();
+      return result.meta.changes === 1;`);
+    expect(ofKind(facts, "d1.check-then-act")[0]?.mitigations).toEqual(["conditional_where", "checks_changes"]);
+  });
+
+  it("batch() is not a mitigation", () => {
+    const { facts } = d1(`
+      const row = await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
+      if (row) return false;
+      const insert = env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)");
+      await env.DB.batch([insert.bind(slot, user), env.DB.prepare("UPDATE stats SET n = n + 1")]);
+      return true;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.table, s.in_batch])).toEqual([
+      ["select", "slots", false],
+      ["insert", "slots", true],
+      ["update", "stats", true],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  it("booking-d1 claimSlot is one conditional UPDATE … RETURNING and no check-then-act", () => {
+    const { facts } = scan(fixture("booking-d1/src/booking.ts"), { DB: "d1" }, "src/booking.ts");
+    expect(ofKind(facts, "d1.statement")).toEqual([
+      {
+        kind: "d1.statement",
+        key: "d1.statement:src/booking.ts#claimSlot",
+        binding: "DB",
+        sql: "UPDATE slots SET booked_by = ? WHERE id = ? AND booked_by IS NULL RETURNING id",
+        op: "update",
+        table: "slots",
+        conditional: true,
+        checks_changes: true,
+        returning: true,
+        in_batch: false,
+        fn: "claimSlot",
+        loc: { file: "src/booking.ts", line: 7, column: 20 },
+      },
+    ]);
+    expect(ofKind(facts, "d1.check-then-act")).toEqual([]);
+  });
+
+  it("SQL it cannot see (built strings, an ORM) is reported, not dropped silently", () => {
+    const r = scan("export function f(env, t) {\n  drizzle(env.DB);\n  return env.DB.prepare(`SELECT * FROM ${t}`).all();\n}\n", { DB: "d1" });
+    expect(ofKind(r.facts, "d1.statement")).toEqual([]);
+    expect(r.notExamined).toEqual([
+      { item: "src/index.ts:3", reason: "orm_or_dynamic_sql" },
+      { item: "src/index.ts:2", reason: "orm_or_dynamic_sql" },
+    ]);
+  });
+});
+
+describe("handlers, classes, imports, keys", () => {
+  it("finds handlers through a top-level object, Durable Object classes and imports to follow", () => {
+    const r = scan(`
+      import type { Env } from "./types";
+      import { helper } from "./helper.js";
+      export { Room } from "./room";
+      const worker = {
+        async fetch() { const m = await import("./lazy"); const n = await import(name); return fetch(m.url); },
+        async scheduled() {},
+      } satisfies ExportedHandler;
+      export default worker;
+      export class Counter extends DurableObject {
+        constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => {}); }
+      }
+    `);
+    expect(r.facts.filter((f) => f.kind === "handler" || f.kind === "do.class" || f.kind === "fetch.external").map((f) => f.key)).toEqual([
+      "do.class:src/index.ts#Counter",
+      "fetch.external:src/index.ts#fetch",
+      "handler:src/index.ts#fetch",
+      "handler:src/index.ts#scheduled",
+    ]);
+    expect(ofKind(r.facts, "do.class")[0]?.uses_block_concurrency).toBe(true);
+    expect(r.imports).toEqual(["./helper.js", "./room", "./lazy"]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:6", reason: "dynamic_import" }]);
+  });
+
+  it("keeps keys when lines are added above, and numbers repeats in source order", () => {
+    const body = "export async function f(env) { await env.KV.get('a'); await env.KV.get('b'); }\n";
+    const keys = (text: string) => scan(text, { KV: "kv" }).facts.map((f) => f.key);
+    expect(keys(body)).toEqual(["env.use:src/index.ts#KV", "kv.op:src/index.ts#f", "kv.op:src/index.ts#f~2"]);
+    expect(keys(`// header\n\nexport const unrelated = 1;\n${body}`)).toEqual(keys(body));
+  });
+
+  it("gives ASCII keys to non-ASCII names and odd bindings, so the snapshot schema accepts them", () => {
+    const { facts } = scan("export async function 予約(env) { return [env['x y'], await env.KV.get('k')]; }\n", { KV: "kv" }, "src/予約.ts");
+    expect(facts.map((f) => f.key)).toEqual([
+      "env.use:src/予約.ts#KV",
+      "env.use:src/予約.ts#x$u0020y",
+      "kv.op:src/予約.ts#$u4e88$u7d04",
+    ]);
+    expect(ofKind(facts, "kv.op")[0]?.fn).toBe("予約");
+  });
+
+  it("collects string-typed Env members as secret candidates", () => {
+    const r = scan("interface Env { A?: string; B: 'x' | 'y'; C; KV: KVNamespace; D: number }\ndeclare namespace Cloudflare { interface Env { E: string } }\n");
+    expect(r.envMembers).toEqual(["A", "B", "C", "E"]);
+  });
+});
