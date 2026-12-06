@@ -1,5 +1,6 @@
 import { makeAction } from "../core/actions.ts";
-import { loadModel } from "../core/engine.ts";
+import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
+import { ALL_RULES } from "../rules/index.ts";
 import { FlareplanError } from "../core/errors.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { computeImpacts, notifyingImpacts } from "../changes/impact.ts";
@@ -32,7 +33,7 @@ export const changes: Command = (argv, ctx) =>
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ").slice(0, 80) });
     const root = await stateRootFor(flags, ctx);
     const model = await loadModel(root, { now: ctx.now });
-    const created = await computeImpacts(root, model, ctx.now);
+    const created = await computeImpacts(root, model, ctx.now, await runChecks(model, ALL_RULES, fileCheckCache(root)));
     const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
     const { state, entries } = await readDirectory(ctx.fetcher);
     const fresh = unclassifiedProducts(entries, model.catalog);
@@ -59,11 +60,11 @@ export const changes: Command = (argv, ctx) =>
     const untrusted: Untrusted[] = fresh.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
     return {
       parts: {
-        results: [...open, { directory: state, unclassified_products: fresh.map((p) => p.slug) }],
+        results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug) }],
         actions,
         errors: [],
         untrusted,
-        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}`,
+        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}. Note: the Directory diff is against the catalog, not a stored snapshot; suppressions.json is an unsigned file.`,
       },
     };
   });

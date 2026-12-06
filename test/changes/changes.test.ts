@@ -11,10 +11,11 @@ import { changes } from "../../src/commands/changes.ts";
 import type { CommandContext } from "../../src/commands/context.ts";
 import { suppress } from "../../src/commands/suppress.ts";
 import { digestText } from "../../src/core/canonical.ts";
+import { loadModel } from "../../src/core/engine.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import type { Model } from "../../src/core/schema/model.ts";
-import type { Decision, DecisionDeps, SourceFact } from "../../src/core/schema/records.ts";
+import type { CheckResult, Decision, DecisionDeps, SourceFact } from "../../src/core/schema/records.ts";
 
 const NOW = "2026-12-06T12:00:00.000Z";
 const d = (s: string) => digestText(s);
@@ -97,6 +98,23 @@ afterEach(async () => {
 });
 
 describe("computeImpacts", () => {
+  const result = (status: string, subject = "DEC-booking-1234", inputs = d("in1")) =>
+    ({ rule: "decision.demo", rule_version: 1, rule_kind: "deterministic", subject, status, inputs_digest: inputs }) as unknown as CheckResult;
+  it("a rule status change notifies even when no predicate watches it; an unchanged status stays quiet", async () => {
+    const m = model({}, fact("old")); // the fact is unchanged, so no predicate fires
+    expect(await computeImpacts(root, m, NOW, [result("pass")])).toHaveLength(0); // first run is the baseline
+    expect(await computeImpacts(root, m, NOW, [result("pass", "DEC-booking-1234", d("in2"))])).toHaveLength(0);
+    const [imp] = await computeImpacts(root, m, NOW, [result("fail", "DEC-booking-1234", d("in3"))]);
+    expect(imp).toMatchObject({ trigger: { rule_status_changed: { rule: "decision.demo", from: "pass", to: "fail" } }, notify: true, triage: "open" });
+    expect(imp!.previous_reason).toContain("D1 is atomic");
+    expect(await computeImpacts(root, m, NOW, [result("fail", "DEC-booking-1234", d("in3"))])).toHaveLength(0);
+    expect((await notifyingImpacts(root, m, NOW)).open.map((i) => i.id)).toEqual([imp!.id]);
+  });
+  it("a product_status impact records the catalog evidence digest, so a later flip is a new impact", async () => {
+    const dec = decision({ not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [{ product_status: { product: "kv", is: "beta" } }] }] } as Partial<Decision>);
+    const [imp] = await computeImpacts(root, model({ decisions: [dec] }), NOW);
+    expect(imp!.after).not.toBeNull();
+  });
   it("writes an impact with the previous reason when a watched fact changed, once", async () => {
     const [imp] = await computeImpacts(root, model(), NOW);
     expect(imp).toMatchObject({ decision: "DEC-booking-1234", trigger: { fact_changed: FACT }, previous_reason: "単一の勝者を保証できない。", notify: true, triage: "open" });
@@ -222,6 +240,24 @@ describe("commands", () => {
     expect(exit).not.toBe(0);
     expect(JSON.parse(out()).errors[0].code).toBe("E_NEEDS_TTY");
   });
+  it("suppress add on a terminal stores a record from the flags", async () => {
+    const real = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    try {
+      const factId = [...(await loadModel(root, { now: NOW })).facts.keys()][0]!;
+      const { c, out } = ctx();
+      const exit = await suppress(["add", "--fact", factId, "--reason", "known", "--until-fact-changes", "--repo", join(base, "repo"), "--json"], c);
+      expect(exit).toBe(0);
+      const stored = await readSuppressions(root);
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ fact: factId, reason: "known" });
+      expect(stored[0]!.until_fact_changes?.fact).toBe(factId);
+      expect(JSON.parse(out()).results[0].id).toBe(stored[0]!.id);
+    } finally {
+      if (real) Object.defineProperty(process.stdin, "isTTY", real);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
+  });
   it("change triage updates an impact, rejects a bad verdict and an unknown ID", async () => {
     const [imp] = await computeImpacts(root, model(), NOW);
     const run = async (args: string[]) => {
@@ -241,8 +277,9 @@ describe("commands", () => {
     const { c, out } = ctx();
     const exit = await changes(["--repo", join(base, "repo"), "--json"], c);
     const env = JSON.parse(out());
-    expect([0, 4]).toContain(exit);
-    expect(env.results.at(-1).directory).toEqual({ status: "unavailable", reason: "http_status" });
+    // 4 covers both an open triage and an unreachable Directory; the fetch_source Action tells them apart.
+    expect(exit).toBe(4);
+    expect(env.results.at(-1).directory).toEqual({ status: "unavailable", reason: "http_status", basis: "catalog" });
     expect(env.actions.some((a: { kind: string }) => a.kind === "fetch_source")).toBe(true);
   });
   it("changes lists new Directory products with names only in untrusted[]", async () => {
@@ -251,7 +288,7 @@ describe("commands", () => {
     await changes(["--repo", join(base, "repo"), "--json"], c);
     const env = JSON.parse(out());
     const res = env.results.at(-1);
-    expect(res.directory).toEqual({ status: "ok" });
+    expect(res.directory).toEqual({ status: "ok", basis: "catalog" });
     expect(res.unclassified_products.length).toBeGreaterThan(0);
     // results carry slugs only; the third-party names live in untrusted[]
     expect(env.untrusted).toHaveLength(res.unclassified_products.length);
