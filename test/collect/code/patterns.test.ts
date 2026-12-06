@@ -803,6 +803,17 @@ describe("queue consumer", () => {
     expect(ofKind(encoder.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, complete: true });
   });
 
+  // A function kept in a local only to be handed back runs where the call that makes it runs, like one written in the
+  // `return` (the shortcut in runsInPlace).
+  it.each([
+    ["a client whose method a factory keeps in a local", 'function createClient(u) { const post = (b) => fetch(u, { method: "POST", body: b }); return { post }; }', 'const webhook = createClient("https://hooks.example.invalid"); for (const m of batch.messages) await webhook.post(m.body);'],
+    ["a handler a factory keeps in a local", 'function send(m) { return fetch("https://hooks.example.invalid", { body: String(m.body) }); }\nfunction makeHandler(env) { const handle = (m) => send(m); return handle; }', "await Promise.all(batch.messages.map(makeHandler(env)));"],
+  ])("follows %s and hands back", (_, top, body) => {
+    const r = scan(`${top}\nexport default { async queue(batch, env) { ${body} } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: true });
+    expect(r.notExamined).toEqual([]);
+  });
+
   // Controls for names told as the env or a binding (test/rules/heuristic.test.ts): given or set from the env, they stay so.
   it("follows a helper whose env parameter is given the env, and binding aliases made from the env", () => {
     const r = scan(

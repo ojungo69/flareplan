@@ -222,8 +222,13 @@ function runsInPlace(ctx: Ctx, g: N): boolean {
   let c = g;
   let p = ctx.parent.get(c);
   while (p && unwrap(p) !== p) [c, p] = [p, ctx.parent.get(p)];
-  if ((p?.type === "CallExpression" || p?.type === "NewExpression") && p.callee === c) return true;
-  for (; p; c = p, p = ctx.parent.get(p)) {
+  return ((p?.type === "CallExpression" || p?.type === "NewExpression") && p.callee === c) || returnedValue(ctx, g);
+}
+
+/** Whether a value is returned from the function around it, alone or in an object or array literal. */
+function returnedValue(ctx: Ctx, x: N): boolean {
+  let c = x;
+  for (let p = ctx.parent.get(c); p; c = p, p = ctx.parent.get(p)) {
     if (p.type === "ReturnStatement") return true;
     if (p.type === "ArrowFunctionExpression") return p.body === c;
     if (unwrap(p) === p && !["ObjectExpression", "ArrayExpression", "SpreadElement"].includes(p.type) && !(p.type === "Property" && p.value === c)) return false;
@@ -302,6 +307,21 @@ function reach(
   // Every identifier by name, so the references a top-level value has outside a scope are found without a walk each.
   const idents = new Map<string, N[]>();
   for (const n of ctx.nodes) if (n.type === "Identifier") (idents.get(n.name) ?? idents.set(n.name, []).get(n.name)!).push(n);
+  /**
+   * A function kept in a local only to be handed back (`const post = …; return { post }`): every reference to the name
+   * is returned, alone or in a literal, so it counts where the call that makes it runs, as one written in the `return`
+   * does (see runsInPlace).
+   */
+  const handedBack = (g: N): boolean => {
+    let c = g;
+    let p = ctx.parent.get(c);
+    while (p && unwrap(p) !== p) [c, p] = [p, ctx.parent.get(p)];
+    const id = p?.type === "VariableDeclarator" && p.init === c ? p.id : g.type === "FunctionDeclaration" ? g.id : null;
+    const decl = id?.type === "Identifier" ? declarationOf(id, ctx) : null;
+    if (!decl) return false;
+    const refs = (idents.get(id.name) ?? []).filter((r) => r !== id && within(r, decl.scope) && !namesOnly(ctx, r) && declarationOf(r, ctx) === decl);
+    return refs.length > 0 && refs.every((r) => returnedValue(ctx, r));
+  };
   // Whether a reference may change a top-level value (see changes): the same seen from any scope it is outside.
   const changing = new Map<N, boolean>();
   const unseen: number[] = [];
@@ -338,7 +358,9 @@ function reach(
       }
     }
     // Functions written in place here that run where they are called, not where they stand (see runsInPlace).
-    const parts = new Set(nodes.filter((n) => n !== f && isFunction(n) && !runsInPlace(ctx, n)));
+    // shortcut: their parameters are never known (a same-file function's get what each call gives), so a call on one
+    // (`m.ack()` in `const handle = (m) => …`) is not seen; give them what their calls pass if consumers keep handlers so.
+    const parts = new Set(nodes.filter((n) => n !== f && isFunction(n) && !runsInPlace(ctx, n) && !handedBack(n)));
     /** The binding in here a reference sees, or null when its name is bound outside `f`. */
     const resolved = new Map<N, Bound | null>();
     const resolve = (ref: N): Bound | null => {
@@ -906,6 +928,8 @@ function reach(
    * shortcut: such a test, and a value handed to a call, count as no decision, so a claim a helper checks itself (and
    * then throws or returns early) gives no dedup signal, a handler written in place in the consumer and called per
    * message included; follow those if consumers check their claims that way.
+   * shortcut: a test counts whatever it skips, so `if (r.meta.changes === 0) console.log("dup")` before the effect still
+   * gives the signal; check that a branch skips the effects if consumers only log duplicates.
    */
   const decisions = (start: N, keep: (member: string | null) => boolean): number[] => {
     const out: number[] = [];
