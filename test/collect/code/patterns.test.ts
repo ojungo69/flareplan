@@ -632,6 +632,23 @@ describe("queue consumer", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: true });
   });
 
+  // Each helper calls the next one twice: placing every call's nodes again at each call would take 2^26 steps.
+  it("places the effects of helpers that call each other many times without exponential work", () => {
+    const helpers = Array.from({ length: 26 }, (_, i) =>
+      i === 25 ? 'async function h25(m) { await fetch("https://hooks.example.invalid", { body: String(m.id) }); }' : `async function h${i}(m) { await h${i + 1}(m); await h${i + 1}(m); }`,
+    ).join("\n");
+    const r = scan(`${helpers}\nexport default { async queue(batch, env) { for (const m of batch.messages) { await h0(m); m.ack(); } } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+  });
+
+  it("places a function's effects at each call of a function that calls it, through mutual recursion", () => {
+    const r = scan(`const URL = "https://hooks.example.invalid";
+      async function a(m) { await fetch(URL); await b(m); }
+      async function b(m) { if (m.body.again) await a(m); }
+      export default { async queue(batch, env) { await a(batch.messages[0]); for (const m of batch.messages) { await b(m); m.ack(); } } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+  });
+
   it("keeps a consumer whole when what its same-file functions return is known", () => {
     const r = scan(`const URL = "https://hooks.example.invalid";
       async function post(m) { const res = await fetch(URL, { body: String(m.body) }); return res; }

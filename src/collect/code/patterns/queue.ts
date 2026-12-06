@@ -713,66 +713,79 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
     return ok;
   };
   /**
-   * What following a same-file function added, by function and the names given known values (keyOf): the nodes it
-   * reached, its own and those of the functions it followed in turn, and whether it ran code not seen. A later call
-   * with the same key adds them again at its own position, so an effect or unseen code counts where each call runs
-   * it; a call that gives other names known values is followed again. "open" while it is followed: a recursive call
-   * adds nothing more.
+   * Each same-file function followed, by function and the names its call gives known values (keyOf): visited once, it
+   * keeps its own nodes and whether it runs code not seen; `callers` keeps where it is called from, a position in the
+   * consumer or the key of a function that calls it. A call that gives other names known values is followed again.
    */
-  const followed = new Map<string, { nodes: N[]; unseen: boolean } | "open">();
-  // Keys met while open: a function followed meanwhile missed that one's nodes.
-  const cut = new Set<string>();
-  const follow = (t: Target, at: number) => {
+  const followed = new Map<string, { nodes: N[]; unseen: boolean }>();
+  const callers = new Map<string, (number | string)[]>();
+  const follow = (t: Target, from: number | string) => {
     if (t.fn === root) return;
     const key = keyOf(t);
-    const done = followed.get(key);
-    if (done === "open") return void cut.add(key);
-    if (done) {
-      for (const node of done.nodes) out.push({ node, at });
-      if (done.unseen) unseen.push(at);
-      return;
-    }
-    followed.set(key, "open");
-    const [o, u] = [out.length, unseen.length];
-    visit(t.fn, at, t.given);
-    cut.delete(key);
-    // Mutual recursion: what this visit reached lacks a function still open, so it is followed again at its next call.
-    if ([...cut].some((k) => followed.get(k) === "open")) followed.delete(key);
-    else followed.set(key, { nodes: out.slice(o).map((x) => x.node), unseen: unseen.length > u });
+    callers.set(key, [...(callers.get(key) ?? []), from]);
+    if (followed.has(key)) return;
+    const own = { nodes: [], unseen: false };
+    followed.set(key, own);
+    visit(t.fn, key, own, t.given);
   };
-  const visit = (f: N, at: number | null, names: Set<string>) => {
+  /** `key` and `own` are null for the consumer itself, whose nodes run where they stand. */
+  const visit = (f: N, key: string | null, own: { nodes: N[]; unseen: boolean } | null, names: Set<string>) => {
     const s = scopeOf(f, names);
+    const notSeen = (n: N) => (own ? (own.unseen = true) : unseen.push(n.start));
     for (const n of s.nodes) {
-      out.push({ node: n, at: at ?? n.start });
+      if (own) own.nodes.push(n);
+      else out.push({ node: n, at: n.start });
       // Code written into an object (`o.onDone = deliver`, Object.defineProperty(o, …)) runs wherever the object goes,
       // perhaps as the caller's object under another name, which this scan does not tie to the write: partial here.
-      for (const w of memberWrites.get(n) ?? []) if (w.value === null || !s.stored(w.value)) unseen.push(at ?? n.start);
+      for (const w of memberWrites.get(n) ?? []) if (w.value === null || !s.stored(w.value)) notSeen(n);
       // A thrown value may be caught and called anywhere, where a caught error counts as known: one that may hold code
       // is not seen.
-      if (n.type === "ThrowStatement" && !s.stored(n.argument)) unseen.push(at ?? n.start);
+      if (n.type === "ThrowStatement" && !s.stored(n.argument)) notSeen(n);
       if (!CALLS.has(n.type)) continue;
       const target = s.targetOf(n);
       // A same-file function first followed from this call shows itself what it does with what the call gives it.
       const shows = target !== null && target !== "seen" && target.fn !== root && !followed.has(keyOf(target));
-      if (target === null) unseen.push(at ?? n.start);
-      else if (target !== "seen") follow(target, at ?? n.start);
+      if (target === null) notSeen(n);
+      else if (target !== "seen") follow(target, key ?? n.start);
       // An effect counted on a name that holds something else here (see targetOf) is that value's call, not the effect.
       if (target === null && effectOf.has(n)) hidden.add(n);
       // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; so does each one an
       // argument may be (`c ? a : b`, `a ?? b`, a local or top-level alias of either).
       for (const leaf of n.type === "TaggedTemplateExpression" ? [] : n.arguments.flatMap((a: N) => s.leavesOf(a))) {
         const cbs = s.callbacksOf(leaf);
-        for (const cb of cbs ?? []) follow(cb, at ?? n.start);
+        for (const cb of cbs ?? []) follow(cb, key ?? n.start);
         // Any other function from code not examined runs unseen: `map(deliver)`, `then(mail.send)`,
         // `setTimeout(deliver, 0, m)`, and so does a same-file one that would take what the call passes for the env.
         // Calls whose effect is counted (fetch, a binding's write) and calls that take only data (a statement's bind(),
         // console.log) run nothing they are given.
         const runsUnseen = cbs === null || (cbs.length === 0 && !shows && s.opaque(leaf));
-        if (runsUnseen && !effectOf.has(n) && !s.takesData(n)) unseen.push(at ?? n.start);
+        if (runsUnseen && !effectOf.has(n) && !s.takesData(n)) notSeen(n);
       }
     }
   };
-  visit(root, null, known);
+  visit(root, null, null, known);
+  // A function runs at every position in the consumer its callers run at, through any chain of calls (recursion too):
+  // its effects and unseen code count at each of them.
+  const runsAt = new Map<string, Set<number>>([...callers.keys()].map((k) => [k, new Set<number>()]));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [key, froms] of callers) {
+      const at = runsAt.get(key)!;
+      for (const from of froms) {
+        for (const p of typeof from === "number" ? [from] : [...runsAt.get(from)!]) {
+          if (at.has(p)) continue;
+          at.add(p);
+          grew = true;
+        }
+      }
+    }
+  }
+  for (const [key, own] of followed) {
+    for (const at of runsAt.get(key)!) {
+      for (const node of own.nodes) out.push({ node, at });
+      if (own.unseen) unseen.push(at);
+    }
+  }
   return { scope: out, unseen, hidden };
 }
 
