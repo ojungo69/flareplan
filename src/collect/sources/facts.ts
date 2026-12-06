@@ -54,6 +54,15 @@ export function topicOf(f: Pick<SourceFact, "id" | "origin">): string {
 // The numbers a quote states; "100,000" and "100000" are one number.
 const numbersOf = (quote: string) => new Set((quote.match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((n) => n.replaceAll(",", "")));
 const within = (a: Set<string>, b: Set<string>) => [...a].every((n) => b.has(n));
+const clashes = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 && !within(a, b) && !within(b, a);
+
+type Voice = Pick<SourceFact, "id" | "origin" | "quote">;
+
+/** The other facts of `fact`'s topic whose quotes disagree with its own, whatever their freshness. */
+export function disagreeing<T extends Voice>(facts: readonly T[], fact: Voice): T[] {
+  const mine = numbersOf(fact.quote);
+  return facts.filter((o) => o.id !== fact.id && topicOf(o) === topicOf(fact) && clashes(mine, numbersOf(o.quote)));
+}
 
 /**
  * Facts on one topic whose quotes state numbers that neither contains are in conflict (spec §8.3). Both stay recorded
@@ -62,13 +71,12 @@ const within = (a: Set<string>, b: Set<string>) => [...a].every((n) => b.has(n))
  * its page nor a failed fetch turns the other side current. Returns the freshness of every fact of the topic; only
  * current and conflict facts change.
  */
-export function markConflicts(facts: readonly Pick<SourceFact, "id" | "origin" | "quote" | "freshness">[], topicKey: string): Map<string, Freshness> {
-  const mine = facts.filter((f) => topicOf(f) === topicKey).map((f) => ({ f, n: numbersOf(f.quote) }));
+export function markConflicts(facts: readonly (Voice & Pick<SourceFact, "freshness">)[], topicKey: string): Map<string, Freshness> {
+  const mine = facts.filter((f) => topicOf(f) === topicKey);
   return new Map(
-    mine.map(({ f, n }) => {
+    mine.map((f) => {
       if (f.freshness === "stale" || f.freshness === "unavailable") return [f.id, f.freshness];
-      const clash = mine.some((o) => o.f !== f && n.size > 0 && o.n.size > 0 && !within(n, o.n) && !within(o.n, n));
-      return [f.id, clash ? "conflict" : "current"];
+      return [f.id, disagreeing(mine, f).length > 0 ? "conflict" : "current"];
     }),
   );
 }

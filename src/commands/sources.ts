@@ -1,4 +1,4 @@
-import { type AddInput, addFact, listFacts, QuoteNotFoundError, syncFacts, topicOf } from "../collect/sources/facts.ts";
+import { type AddInput, addFact, disagreeing, listFacts, QuoteNotFoundError, syncFacts } from "../collect/sources/facts.ts";
 import { fetchPage } from "../collect/sources/fetcher.ts";
 import { pageSentences, splitSections } from "../collect/sources/markdown.ts";
 import { isSuspicious } from "../collect/sources/suspicious.ts";
@@ -65,8 +65,9 @@ export const sources: Command = (argv, ctx) =>
     const input = { url: args[0], key: str(flags.key), quote: str(flags.quote), claim: str(flags.claim), appliesTo: str(flags["applies-to"]) } as AddInput;
     try {
       const fact = await addFact(ledger, ctx.fetcher, input, ctx.now);
-      const peers = (await listFacts(ledger)).filter((f) => f.id !== fact.id && f.freshness === "conflict" && topicOf(f) === topicOf(fact));
-      const conflict = peers.length > 0 ? `, in conflict with ${peers.map((p) => p.id).join(", ")}` : "";
+      // A peer whose quote has left its page (stale) or could not be read still disagrees, so it is named too.
+      const peers = disagreeing(await listFacts(ledger), fact);
+      const conflict = peers.length > 0 ? `, in conflict with ${peers.map((p) => `${p.id} (${p.freshness})`).join(", ")}` : "";
       return {
         parts: {
           results: [fact, ...peers],

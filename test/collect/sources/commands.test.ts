@@ -79,6 +79,21 @@ describe("sources add", () => {
     expect(env.results).toEqual([expect.objectContaining({ kind: "SourceFact", origin: "added", freshness: "current", section: "Consistency" })]);
   });
 
+  it("names each peer the new fact disagrees with, also one whose quote has already left its page", async () => {
+    const skill = "https://raw.githubusercontent.com/cloudflare/skills/000000000000000000000000000000000000a001/skills/cloudflare/SKILL.md";
+    const limits = "https://developers.cloudflare.com/workers/platform/limits/";
+    pages[skill] = "# Cloudflare\n\n- Workers Free plan: 10,000 requests per day\n";
+    pages[limits] = doc("raw/pricing-limits--workers-limits.md");
+    const old = (await add(skill, "workers-free-daily-requests", "Workers Free plan: 10,000 requests per day")).env.results[0] as SourceFact;
+    pages[skill] = "# Cloudflare\n\nNo limits here.\n";
+    expect((await run(["sources", "sync"])).env.results).toEqual([expect.objectContaining({ id: old.id, freshness: "stale" })]);
+    const { env } = await add(limits, "workers-free-daily-requests", "Accounts on the Workers Free plan have a daily request limit of 100,000 requests");
+    const fact = env.results[0] as SourceFact;
+    expect(fact.freshness).toBe("conflict");
+    expect(env.results).toEqual([fact, expect.objectContaining({ id: old.id, freshness: "stale" })]);
+    expect(env.summary).toBe(`${fact.id}: conflict, in conflict with ${old.id} (stale)`);
+  });
+
   it("refuses a quote that is not on the page: nearest sentences only in untrusted[], a retry action that holds none", async () => {
     const { exit, env } = await add(KV_URL, "kv-cas", "KV supports atomic compare-and-set writes.");
     expect(exit).toBe(2);
