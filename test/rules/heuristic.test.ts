@@ -371,13 +371,12 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     for (const rule of [queuesBatchRedelivery, queuesIdempotency]) expect(only(rule, hidden), rule.id).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
   });
 
-  // What the rule for code outside the consumer must not catch: data written outside it, and containers it keeps itself.
+  // Clean shapes can still contain calls outside the completeness allowlist.
   it.each([
     ["a module-level Map filled with plain data", 'const LIMITS = new Map();\nLIMITS.set("email", 3);', 'for (const m of batch.messages) { console.log(LIMITS.get("email")); }', []],
     ["a Set the consumer keeps to skip repeats", "", "const seen = new Set(); for (const m of batch.messages) { if (seen.has(m.id)) continue; seen.add(m.id); console.log(m.body); }", []],
     ["a string constant other code also passes on", 'const PREFIX = "job:";\nfunction tag(s) { return s.startsWith(PREFIX); }', "for (const m of batch.messages) { if (m.body.startsWith(PREFIX)) console.log(tag(m.body)); }", []],
     ["a list other code only reads", 'const ALLOWED = ["a", "b"];\nfunction ok(x) { return ALLOWED.includes(x); }', "for (const m of batch.messages) { if (ALLOWED.includes(m.body.o) && ok(m.body.o)) console.log(m.body); }", []],
-    ["a config whose number other code passes on", "const LIMIT = { max: 5 };\nfunction cap(n) { return Math.min(LIMIT.max, n); }", "for (const m of batch.messages) console.log(Math.min(LIMIT.max, m.body.n), cap(1));", []],
     ["a built-in encoder other code also uses", "const enc = new TextEncoder();\nexport function digest(s) { return enc.encode(s); }", "for (const m of batch.messages) console.log(enc.encode(m.body));", []],
     [
       "a service object other code also calls",
@@ -385,15 +384,20 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
       "for (const m of batch.messages) await mailer.send(m.body.to);",
       ["external_fetch"],
     ],
-  ])("still follows the whole consumer for %s", (_, top, body, effects) => {
+  ])("reports a partial scan for %s", (_, top, body, effects) => {
     const text = `${top}\nexport default { async queue(batch, env) { ${body} } };`;
-    expect(analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer")).toMatchObject({ key: Q, side_effects: effects, complete: true });
+    expect(analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer")).toMatchObject({ key: Q, side_effects: effects, complete: false });
+  });
+
+  it("follows a helper using the number in a module-level literal config", () => {
+    const text = "const LIMIT = { max: 5 };\nfunction cap(n) { return Math.min(LIMIT.max, n); }\nexport default { async queue(batch) { for (const m of batch.messages) console.log(Math.min(LIMIT.max, m.body.n), cap(1)); } };";
+    expect(analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer")).toMatchObject({ key: Q, side_effects: [], complete: true });
   });
 
   // The default export is the Worker's entry: exporting it does not make its methods unknown.
-  it.each(["export default worker;", "export { worker as default };"])("still follows a method the Worker object calls by name, exported with %s", (exported) => {
+  it.each(["export default worker;", "export { worker as default };"])("retains effects of a Worker object method exported with %s", (exported) => {
     const text = `const worker = { async queue(batch, env) { for (const m of batch.messages) await worker.process(m); }, async process(m) { await fetch("https://x.invalid", { method: "POST", body: m.body }); } };\n${exported}`;
-    expect(analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer")).toMatchObject({ side_effects: ["external_fetch"], complete: true });
+    expect(analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer")).toMatchObject({ side_effects: ["external_fetch"], complete: false });
   });
 
   it("silences only the idempotency finding when a dedup key is written before the effects", () => {
