@@ -1,17 +1,41 @@
 import { makeAction } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { redactOutput } from "../core/redact.ts";
 import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
+import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { UsageInput } from "../core/schema/inputs.ts";
-import { estimateAccountCost, missingUsageMetrics, type Scenario, totalOf } from "../cost/estimate.ts";
+import { type CostEstimate, estimateAccountCost, missingUsageMetrics, type Scenario, totalOf } from "../cost/estimate.ts";
 import { loadPrices } from "../cost/prices.ts";
 import { DEFAULT_USAGE_REL, projectsOfAccount, readUsage, UNREGISTERED_USAGE_FILE } from "../cost/usage.ts";
-import { type Command, runCommand, stateRootFor } from "./context.ts";
+import { type Command, type Known, runCommand, stateRootFor } from "./context.ts";
 
 const SCENARIOS: Scenario[] = ["low", "mid", "high"];
+const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+const SHELL_ESCAPED = new RegExp(`[\\\\'${UNSAFE_CHARS}]`, "gu");
+
+function shellArg(arg: string): string {
+  if (/^[a-zA-Z0-9_./=-]+$/.test(arg)) return arg;
+  if (arg.replace(UNSAFE, "") === arg) return `'${arg.replaceAll("'", "'\\''")}'`;
+  // ANSI-C quoting keeps unusual filenames copyable in zsh and bash without sending controls to the terminal.
+  const escaped = arg.replace(SHELL_ESCAPED, (c) => {
+    if (c === "'" || c === "\\") return `\\${c}`;
+    const cp = c.codePointAt(0)!;
+    return cp <= 0xffff ? `\\u${cp.toString(16).padStart(4, "0")}` : `\\U${cp.toString(16).padStart(8, "0")}`;
+  });
+  return `$'${escaped}'`;
+}
+
+function retryText(argv: readonly string[], known: Known): string {
+  const hidden = argv.some((arg) => {
+    const cleaned = arg.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
+    return redactOutput(arg, known) !== arg || redactOutput(cleaned, known) !== cleaned;
+  });
+  return hidden ? "rerun the original cost command with the same scope flags" : argv.map(shellArg).join(" ");
+}
 
 /** flareplan cost [--account]: a price-list estimate from usage.yaml; never an invoice (spec §11, §17). */
 export const cost: Command = (argv, ctx) =>
-  runCommand(ctx, "cost", argv, { account: "boolean" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "cost", argv, { account: "boolean" }, async ({ flags, positionals, known }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ") });
     const root = await stateRootFor(flags, ctx);
     const account = flags.account === true;
@@ -69,6 +93,8 @@ export const cost: Command = (argv, ctx) =>
       const omitted = supplied.map(({ index, usage }) => ({ project_index: index, metrics: missingUsageMetrics(usage, scenario) }))
         .filter(({ metrics }) => metrics.length > 0);
       const unregisteredOmissions = unregistered === null ? [] : missingUsageMetrics(unregistered, scenario);
+      const omissions = new Set([...omitted.flatMap(({ metrics }) => metrics), ...unregisteredOmissions]);
+      const partialMetrics = est.base.flatMap(({ metric }) => omissions.has(metric) ? [metric] : []);
       for (const { project_index, metrics } of omitted) {
         actions.push(makeAction(`cost.usage-metrics:${project_index}:${scenario}`, {
           kind: "ask_user", actor: "user", template: "cost.usage_metrics_missing", argv: retry,
@@ -106,6 +132,7 @@ export const cost: Command = (argv, ctx) =>
           (!account || (unregistered !== null && unregisteredOmissions.length === 0)),
         limits_exceeded: est.limits_exceeded,
         uncomputed: est.uncomputed,
+        partial_metrics: partialMetrics,
         notes,
         price_table_as_of: prices.as_of,
       };
@@ -117,24 +144,33 @@ export const cost: Command = (argv, ctx) =>
         actions,
         errors: [],
         untrusted,
-        summary: `${account ? "account" : "project"}, ${plan}, ${usages.length} of ${members.length} usage files; mid: ${mid?.limits_exceeded.length ?? 0} limits exceeded, ${mid?.uncomputed.length ?? 0} metrics not computed`,
+        summary: `${account ? "account" : "project"}, ${plan}, ${usages.length} of ${members.length} usage files; mid: ${mid?.limits_exceeded.length ?? 0} limits exceeded, ${mid?.uncomputed.length ?? 0} metrics not computed, ${mid?.partial_metrics.length ?? 0} metric(s) with partial usage`,
       },
-      render: renderCost,
+      render: (env) => renderCost(env, known),
     };
   });
 
-function renderCost(env: Envelope): string {
+type CostResult = Pick<CostEstimate, "base" | "limits_exceeded" | "uncomputed" | "notes"> & {
+  scenario: Scenario;
+  total_usd: number;
+  total_complete: boolean;
+  partial_metrics: CostEstimate["uncomputed"];
+};
+
+function renderCost(env: Envelope, known: Known): string {
   const out = [`${env.command}: ${env.state} - ${env.summary}`];
-  for (const r of env.results as { scenario: string; base: { metric: string; usage: number; included: number; billable: number; price: number | null; scope_basis: string }[]; total_usd: number; limits_exceeded: { metric: string; period: string }[]; uncomputed: string[]; notes: string[] }[]) {
-    out.push(`[${r.scenario}] total (listed metrics only): $${r.total_usd.toFixed(2)}`);
+  const results = env.results as CostResult[];
+  for (const r of results) {
+    out.push(`[${r.scenario}] total (listed metrics only${r.total_complete ? "" : ", incomplete"}): $${r.total_usd.toFixed(2)}`);
     for (const l of r.base) out.push(`  ${l.metric}: usage ${l.usage}, included ${l.included}, billable ${l.billable}, ${l.price === null ? "no price" : `$${l.price.toFixed(2)}`} (scope ${l.scope_basis})`);
     for (const e of r.limits_exceeded) out.push(`  over the ${e.period} limit: ${e.metric}`);
     if (r.uncomputed.length > 0) out.push(`  not computed: ${r.uncomputed.join(", ")}`);
+    if (r.partial_metrics.length > 0) out.push(`  partial usage: ${r.partial_metrics.join(", ")}`);
   }
-  const notes = new Set((env.results as { notes: string[] }[]).flatMap((r) => r.notes));
+  const notes = new Set(results.flatMap((r) => r.notes));
   for (const n of notes) out.push(`note: ${n}`);
   for (const a of env.actions) {
-    out.push(`next (${a.actor}): ${a.do.argv.join(" ")}`);
+    out.push(`next (${a.actor}): ${retryText(a.do.argv, known)}`);
     out.push(...(a.options ?? []));
   }
   for (const u of env.untrusted) out.push(`untrusted [${u.source}] ${u.text}`);

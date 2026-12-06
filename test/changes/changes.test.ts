@@ -14,13 +14,15 @@ import { change } from "../../src/commands/change.ts";
 import { changes } from "../../src/commands/changes.ts";
 import type { CommandContext } from "../../src/commands/context.ts";
 import { suppress } from "../../src/commands/suppress.ts";
-import { digestText } from "../../src/core/canonical.ts";
+import { canonicalize, digest, digestText, sha256Hex } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
+import { legacyId, makeId } from "../../src/core/ids.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import * as paths from "../../src/core/paths.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult, Decision, DecisionDeps, SourceFact } from "../../src/core/schema/records.ts";
+import type { Scope } from "../../src/core/schema/common.ts";
 
 const NOW = "2026-12-06T12:00:00.000Z";
 const d = (s: string) => digestText(s);
@@ -51,7 +53,7 @@ const model = (over: Partial<Model> = {}, f = stale("new")): Model =>
     catalog: { products: [{ id: "kv", status: { value: "beta", fact_ids: [] } }, { id: "mystery", status: { value: "unknown", fact_ids: [] } }], capabilities: [] },
     requirements: [],
     facts: new Map([[FACT, f]]),
-    code: { files: [], facts: [] },
+    code: { files: [], facts: [], scope: { examined: [], not_examined: [] } },
     account: null,
     decisions: [decision()],
     ...over,
@@ -74,6 +76,10 @@ describe("evaluatePredicate", () => {
     expect(evaluatePredicate({ code_changed: "src/**" }, prev, same, m)).toBe("not_fired");
     expect(evaluatePredicate({ code_changed: "src/b.ts" }, prev, deps({ code: { "src/a.ts": d("1"), "kv.read:src/b.ts#f": d("9") } }), m)).toBe("fired");
     expect(evaluatePredicate({ code_changed: "lib/**" }, prev, same, m)).toBe("not_evaluated");
+  });
+  it("an incomplete scan cannot establish that a legacy code watch is unchanged", () => {
+    const partial = model({ code: { ...m.code, scope: { examined: ["src/a.ts"], not_examined: [{ item: "src/sub", reason: "other" }] } } });
+    expect(evaluatePredicate({ code_changed: "src/**" }, prev, prev, partial)).toBe("not_evaluated");
   });
   it("after, product_status", () => {
     expect(evaluatePredicate({ after: "2026-12-05" }, prev, prev, m)).toBe("fired");
@@ -223,6 +229,62 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
     ({ rule: "d1.check-then-act", rule_version: 1, rule_kind: "heuristic", subject, status, inputs_digest: d(status) }) as unknown as CheckResult;
   const CODE = "kv.read:src/b.ts#f";
   const noWatch = { not_selected: [] } as Partial<Decision>;
+  it("keeps a triaged subjectless status impact for the same subject and still reports a second subject", async () => {
+    const dec = decision({ ...noWatch, deps: deps(), requirements: ["REQ-x"] });
+    const m = model({ decisions: [dec] });
+    const trigger = { rule_status_changed: { rule: "d1.check-then-act", from: "pass", to: "fail" } } as const;
+    const subjectlessSalt = `${dec.id}\0${canonicalize(trigger)}\0${dec.id}\0null\0${d("fail")}`;
+    const id = legacyId(makeId("IMP", sha256Hex(subjectlessSalt).slice(0, 12), subjectlessSalt));
+    await (await openLedger(root)).write("ChangeImpact", {
+      id, decision: dec.id, trigger, before: null, after: d("fail"), previous_reason: "r", remaining_concerns: [],
+      verify_with: [], triage: "dismissed", notify: true,
+    }, { expectRevision: null, actor: "human", now: NOW });
+    await computeImpacts(root, m, NOW, [result("pass", dec.id), result("pass", "REQ-x")]);
+    const impacts = await computeImpacts(root, m, NOW, [result("fail", dec.id), result("fail", "REQ-x")]);
+    expect(impacts.map((i) => i.trigger)).toEqual([{ rule_status_changed: { ...trigger.rule_status_changed, subject: "REQ-x" } }]);
+  });
+
+  it.each([true, false])("reports a watched edit once across partial and complete scans (partial first: %s)", async (partialFirst) => {
+    const watch = { code_changed: "src/**/*.ts" };
+    const oldFiles = { "src/a.ts": d("old"), "src/b.ts": d("same") };
+    const dec = decision({
+      deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: digest(oldFiles) } }),
+      not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
+    });
+    const watchedFile = { path: "src/a.ts", digest: d("edited") };
+    const scan = (partial: boolean, added = false) => {
+      const files = [watchedFile];
+      const not_examined: Scope["not_examined"] = [];
+      if (partial) not_examined.push({ item: "src/b.ts", reason: "parser_crash" });
+      else files.push({ path: "src/b.ts", digest: d("same") });
+      if (added) files.push({ path: "src/new.ts", digest: d("new") });
+      return model({ decisions: [dec], code: { ...model().code, files, scope: { examined: files.map((f) => f.path), not_examined } } });
+    };
+    expect(await computeImpacts(root, scan(partialFirst), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
+    expect(await computeImpacts(root, scan(!partialFirst), NOW)).toEqual([]);
+    expect(await computeImpacts(root, scan(false, true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
+  });
+
+  it("keeps a pre-upgrade code impact written during a partial scan when only coverage recovers", async () => {
+    const watch = { code_changed: "src/**/*.ts" };
+    const oldFiles = { "src/a.ts": d("old") };
+    const newFiles = { "src/a.ts": d("edited") };
+    const baseline = digest(oldFiles);
+    const dec = decision({
+      deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: baseline } }),
+      not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
+    });
+    const before = digest({ scan: baseline, dependencies: oldFiles });
+    const after = digest({ scan: null, dependencies: newFiles });
+    const salt = `${dec.id}\0${canonicalize(watch)}\0${before}\0${after}`;
+    await (await openLedger(root)).write("ChangeImpact", {
+      id: makeId("IMP", sha256Hex(salt).slice(0, 12), salt), decision: dec.id, trigger: watch, before, after,
+      previous_reason: "r", remaining_concerns: [], verify_with: [], triage: "dismissed", notify: true,
+    }, { expectRevision: null, actor: "human", now: NOW });
+    const m = model({ decisions: [dec], code: { ...model().code, files: [{ path: "src/a.ts", digest: newFiles["src/a.ts"] }] } });
+    expect(await computeImpacts(root, m, NOW)).toEqual([]);
+  });
+
   it("a status change of a result about the decision's code key or requirement notifies, once per subject", async () => {
     const dec = decision({ ...noWatch, deps: deps({ code: { [CODE]: d("c") } }), requirements: ["REQ-x"] } as Partial<Decision>);
     const m = model({ decisions: [dec], code: { files: [{ path: "src/b.ts", digest: d("c") }], facts: [{ key: CODE }] } } as unknown as Partial<Model>, fact("old"));
@@ -308,6 +370,16 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
 describe("suppressions: stored file", () => {
   const m = model();
   const input = { decision: "DEC-booking-1234", reason: "r", until: "2026-12-20" };
+  it("requires confirmation again after an observed deletion, even if the original bytes return", async () => {
+    await addSuppression(root, input, m, NOW);
+    const bodyPath = join(root.root, "suppressions.json");
+    const original = await readFile(bodyPath);
+    await rm(bodyPath);
+    expect(await readSuppressions(root)).toEqual([]);
+    await writeFile(bodyPath, original);
+    await expect(readSuppressions(root)).rejects.toMatchObject({ code: "E_VALIDATION", infos: [expect.objectContaining({ got: "unsealed" })] });
+  });
+
   it.each(["before the body", "after the body"])("recovers a suppression write interrupted %s", async (phase) => {
     const first = await addSuppression(root, input, m, NOW);
     const second = { ...input, reason: "second" };
@@ -416,6 +488,27 @@ function ctx(over: Partial<CommandContext> = {}): { c: CommandContext; out: () =
 }
 
 describe("commands", () => {
+  it.each(["text", "json"])("redacts a credential before splitting the migration preview (%s)", async (format) => {
+    const prefix = "cfut_";
+    const suffix = "Xy".repeat(20);
+    const entry = { id: "sup-0123456789ab", fact: FACT, reason: "", created_at: NOW, expires_at: "2026-12-20" };
+    // Split inside the fixture token with the original 140-character projection.
+    const padding = 130 - (JSON.stringify(entry).indexOf('"reason":"') + '"reason":"'.length);
+    entry.reason = `${"x".repeat(padding - 1)} ${prefix}${suffix}`;
+    await mkdir(root.root, { recursive: true });
+    await writeFile(join(root.root, "suppressions.json"), JSON.stringify({ suppressions: [entry] }));
+    const tty = vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+    try {
+      const { c, out } = ctx();
+      expect(await suppress(format === "json" ? ["migrate", "--json"] : ["migrate"], c)).toBe(4);
+      expect(out().includes(prefix)).toBe(false);
+      expect(out().includes(suffix.slice(-20))).toBe(false);
+      expect(out()).toContain("<redacted>");
+    } finally {
+      tty.mockRestore();
+    }
+  });
+
   it("continues looking for local impacts while an unreadable registry blocks account evidence", async () => {
     const snapshot = {
       kind: "AccountSnapshot" as const, taken_at: NOW, transport: "fixture" as const, cf_version: null, profile: null,

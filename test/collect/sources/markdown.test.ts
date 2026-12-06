@@ -191,6 +191,12 @@ describe("pageSentences", () => {
 });
 
 describe("page structure a reader sees", () => {
+  it("does not verify a hidden quote on the line of a rejected backtick fence", () => {
+    const page = "```bad` <!-- hidden quota\n99 -->\n# Limits\nVisible quota: 10";
+    expect(findQuote(page, "hidden quota 99").found).toBe(false);
+    expect(findQuote(page, "Visible quota: 10")).toMatchObject({ found: true, section: "Limits" });
+  });
+
   it("a comment that spans paragraphs is gone from every quote candidate", () => {
     const units = pageUnits("# T\n\n<!--\nlimit is 5\n\nmore\n-->\n\nvisible text\n").map((u) => u.text);
     expect(units).toContain("visible text");

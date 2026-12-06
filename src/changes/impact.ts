@@ -12,10 +12,14 @@ import { codeWatchDigest, matchesCodeGlob } from "../protocol/code-watch.ts";
 import { currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
-interface Planned {
-  trigger: ChangeImpact["trigger"];
+interface ImpactDigests {
   before: Digest | null;
   after: Digest | null;
+}
+
+interface Planned extends ImpactDigests {
+  trigger: ChangeImpact["trigger"];
+  previous?: ImpactDigests[];
   reasons: string[];
   notify: boolean;
 }
@@ -23,18 +27,40 @@ interface Planned {
 const clip = (s: string, n = 600) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** The recorded and current digest of what a predicate watches, for ChangeImpact.before/after. */
-function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], m: Model, exactPath = false): { before: Digest | null; after: Digest | null } {
+function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], m: Model, exactPath = false): ImpactDigests & Pick<Planned, "previous"> {
   if ("fact_changed" in p) return { before: prev.facts[p.fact_changed] ?? null, after: cur.facts[p.fact_changed] ?? null };
   if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
   if ("code_changed" in p) {
-    const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([k]) => (exactPath ? pathOfCodeDep(k) === p.code_changed : matchesCodeGlob(pathOfCodeDep(k), p.code_changed))).sort());
+    const matches = (path: string) => exactPath ? path === p.code_changed : matchesCodeGlob(path, p.code_changed);
+    const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([key]) => matches(pathOfCodeDep(key))));
+    const before = pick(prev);
+    const after = pick(cur);
     if (!exactPath && prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
-      return {
-        before: digest({ scan: prev.code_globs[p.code_changed] ?? null, dependencies: pick(prev) }),
-        after: digest({ scan: codeWatchDigest(m, p.code_changed), dependencies: pick(cur) }),
-      };
+      const baseline = prev.code_globs[p.code_changed] ?? null;
+      const scan = codeWatchDigest(m, p.code_changed);
+      const combined = { before: digest({ scan: baseline, dependencies: before }), after: digest({ scan, dependencies: after }) };
+      const edits = new Set<string>();
+      const editedPaths = new Set<string>();
+      for (const [key, value] of Object.entries(after)) {
+        const old = before[key];
+        if (old === undefined || old === value) continue;
+        const path = pathOfCodeDep(key);
+        edits.add(canonicalize([path, old, value]));
+        editedPaths.add(path);
+      }
+      if (baseline !== null && scan !== null) {
+        // Restore the old content digests in the matching set. A remaining difference is independent evidence
+        // of a membership change, and a missing dependency on an unchanged path is independent evidence too.
+        const restored = Object.fromEntries(m.code.files.filter((f) => matches(f.path)).map((f) => [f.path, before[f.path] ?? f.digest]));
+        if (digest(restored) !== baseline || Object.keys(before).some((key) => !Object.hasOwn(after, key) && !editedPaths.has(pathOfCodeDep(key)))) return combined;
+      }
+      const previous = [combined];
+      // Older notices could include the same dependencies with no full-scan digest yet.
+      if (scan !== null) previous.push({ before: combined.before, after: digest({ scan: null, dependencies: after }) });
+      // Unchanged or unobserved files cannot affect the identity of an edit we already observed.
+      return { before: combined.before, after: digest([...edits].sort()), previous };
     }
-    return { before: digest(pick(prev)), after: digest(pick(cur)) };
+    return { before: digest(before), after: digest(after) };
   }
   if ("product_status" in p) {
     // The catalog status and the facts behind it: a later flip back to the same value with new evidence is a new impact.
@@ -44,6 +70,15 @@ function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], 
     return { before: null, after: digest({ status: product.status.value, evidence }) };
   }
   return { before: null, after: null };
+}
+
+function sameTrigger(stored: ChangeImpact["trigger"], current: ChangeImpact["trigger"]): boolean {
+  if ("rule_status_changed" in stored && stored.rule_status_changed.subject === undefined && "rule_status_changed" in current) {
+    const { subject: _, ...transition } = current.rule_status_changed;
+    // A subjectless record found under this subject's salted ID still identifies the same transition.
+    return canonicalize(stored) === canonicalize({ rule_status_changed: transition });
+  }
+  return canonicalize(stored) === canonicalize(current);
 }
 
 const STATUS_FILE = "rule-status.json";
@@ -159,15 +194,21 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
       if (!covered) silent({ code_changed: path });
     }
 
-    for (const [key, pl] of planned) {
+    impacts: for (const [key, pl] of planned) {
       // A silent record never shares an ID with the notifying one for the same change, or the notice would be skipped.
       const occurrence = pl.notify && "fact_changed" in pl.trigger ? m.facts.get(pl.trigger.fact_changed)?.freshness_episode?.recoveries : undefined;
-      const salt = `${d.id}\0${key}\0${pl.before}\0${pl.after}${pl.notify ? "" : "\0silent"}${occurrence ? `\0${occurrence}` : ""}`;
-      const id = makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
+      const idFor = ({ before, after }: ImpactDigests) => {
+        const salt = `${d.id}\0${key}\0${before}\0${after}${pl.notify ? "" : "\0silent"}${occurrence ? `\0${occurrence}` : ""}`;
+        return makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
+      };
+      const id = idFor(pl);
       if (await ledger.read("ChangeImpact", id)) continue;
       const old = await ledger.read("ChangeImpact", legacyId(id));
       if (old?.decision === d.id && old.before === pl.before && old.after === pl.after &&
-          old.notify === pl.notify && canonicalize(old.trigger) === canonicalize(pl.trigger)) continue;
+          old.notify === pl.notify && sameTrigger(old.trigger, pl.trigger)) continue;
+      for (const previous of pl.previous ?? []) {
+        if (await ledger.read("ChangeImpact", idFor(previous))) continue impacts;
+      }
       const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
       const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);
       written.push(

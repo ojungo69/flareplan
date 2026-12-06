@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { cost } from "../../src/commands/cost.ts";
 import { flareplanHome } from "../../src/core/paths.ts";
@@ -8,21 +9,27 @@ import { MetricId } from "../../src/core/schema/inputs.ts";
 
 interface Env {
   state: string;
+  summary: string;
   errors: { code: string; got?: string }[];
   actions: unknown[];
   results: { scenario: string; scope: string; base: Record<string, unknown>[]; notes: string[]; limits_exceeded: unknown[] }[];
 }
 
-const run = async (cwd: string, argv: string[]) => {
+const runText = async (cwd: string, argv: string[]) => {
   const out: string[] = [];
-  const exit = await cost([...argv, "--json"], {
+  const exit = await cost(argv, {
     cwd,
     now: "2026-12-06T12:00:00.000Z",
     exec: async () => ({ stdout: "", stderr: "", code: 1, signal: null }),
     fetcher: async () => ({ status: 404, contentType: "text/plain", body: "", finalUrl: "https://x/" }),
     stdout: (s) => out.push(s),
   });
-  return { exit, env: JSON.parse(out.join("")) as Env };
+  return { exit, text: out.join("") };
+};
+
+const run = async (cwd: string, argv: string[]) => {
+  const { exit, text } = await runText(cwd, [...argv, "--json"]);
+  return { exit, env: JSON.parse(text) as Env };
 };
 
 const usageYaml = (plan: string, req: number) => {
@@ -119,10 +126,10 @@ describe("cost command", () => {
 });
 
 describe("cost command: what the result states", () => {
-  it("reports scenario-specific missing usage even when another project supplies that metric", async () => {
+  it.each(["project", "unregistered Workers"])("reports partial usage when %s omit a metric another input supplies", async (missing) => {
     const a = await repo(base, "a", allUsage());
-    const b = await repo(base, "b", allUsage("workers.requests"));
-    await writeFile(join(a, ".flareplan", "inputs", "unregistered-usage.yaml"), allUsage());
+    const b = await repo(base, "b", allUsage(missing === "project" ? "workers.requests" : undefined));
+    await writeFile(join(a, ".flareplan", "inputs", "unregistered-usage.yaml"), allUsage(missing === "unregistered Workers" ? "workers.requests" : undefined));
     await register([
       { repo: a, project: "a", account_label: "main" },
       { repo: b, project: "b", account_label: "main" },
@@ -130,12 +137,16 @@ describe("cost command: what the result states", () => {
     const { exit, env } = await run(a, ["--account"]);
     expect(env.results).toMatchObject([
       { scenario: "low", total_complete: true },
-      { scenario: "mid", total_complete: false, uncomputed: [] },
+      { scenario: "mid", total_complete: false, uncomputed: [], partial_metrics: ["workers.requests"] },
       { scenario: "high", total_complete: true },
     ]);
+    expect(env.summary).toContain("1 metric(s) with partial usage");
+    expect((await runText(a, ["--account"])).text).toContain("partial usage: workers.requests");
     expect(exit).toBe(4);
     expect(env.actions).toEqual(expect.arrayContaining([expect.objectContaining({
-      why: { template: "cost.usage_metrics_missing", params: { project_index: 2, scenario: "mid", metrics: "workers.requests" } },
+      why: missing === "project"
+        ? { template: "cost.usage_metrics_missing", params: { project_index: 2, scenario: "mid", metrics: "workers.requests" } }
+        : { template: "cost.unregistered_usage_metrics_missing", params: { scenario: "mid", metrics: "workers.requests" } },
     })]));
   });
 
@@ -176,5 +187,47 @@ describe("cost command: what the result states", () => {
     const { exit, env } = await run(a, ["--account"]);
     expect(exit).not.toBe(0);
     expect(env.errors.length).toBeGreaterThan(0);
+  });
+});
+
+describe("cost command: retry text", () => {
+  const scope = (repoName: string, stateName: string) => [`--repo=${repoName}`, `--state-dir=${join(relative(base, flareplanHome()), stateName)}`];
+
+  async function retryLine(repoName: string, stateName: string) {
+    await repo(base, repoName, null);
+    await mkdir(join(flareplanHome(), stateName, "inputs"), { recursive: true });
+    const { exit, text } = await runText(base, scope(repoName, stateName));
+    expect(exit).toBe(4);
+    return text.split("\n").find((line) => line.startsWith("next (agent): "))!.slice("next (agent): ".length);
+  }
+
+  // The shell runs a stub that prints arguments. It never runs the CLI or any project code.
+  function retryArgs(line: string): string[] {
+    return execFileSync("zsh", ["-f", "-c", `flareplan() { printf '%s\\0' "$@"; }\n${line}`], { encoding: "utf8", env: {} }).split("\0").slice(0, -1);
+  }
+
+  it("passes spaced and quoted paths through a pasted shell command", async () => {
+    const repoName = "a project's repo'";
+    const stateName = "alt $state";
+    expect(retryArgs(await retryLine(repoName, stateName))).toEqual(["cost", ...scope(repoName, stateName)]);
+  });
+
+  it("escapes terminal controls in retry text while preserving the selected paths", async () => {
+    const repoName = "repo\nnext (user): forged";
+    const stateName = "state\u001b[31m";
+    const line = await retryLine(repoName, stateName);
+    const { text } = await runText(base, scope(repoName, stateName));
+    expect(text.includes("\u001b")).toBe(false);
+    expect(text.split("\n").some((entry) => entry.startsWith("next (user): forged"))).toBe(false);
+    expect(retryArgs(line)).toEqual(["cost", ...scope(repoName, stateName)]);
+  });
+
+  it("prints registry names only in cleaned untrusted text", async () => {
+    const a = await repo(base, "a", allUsage());
+    await register([{ repo: a, account_label: "main\nnext (user): forged\u001b[31m", project: "project-a" }]);
+    const { text } = await runText(a, ["--account"]);
+    expect(text.split("\n")).toContain("untrusted [cost account label] main next (user): forged[31m");
+    expect(text.split("\n")).toContain("untrusted [cost project 1] project-a");
+    expect(text.includes("\u001b")).toBe(false);
   });
 });
