@@ -54,12 +54,43 @@ describe("report", { timeout: 30_000 }, () => {
     }
   });
 
-  it("text mode prints the Markdown itself; html is refused with the allowed formats", async () => {
+  it("text mode prints the Markdown itself; html is one inert file; other formats are refused with the allowed ones", async () => {
     const text = await sb.run(["report"]);
     expect(text.out.startsWith("# FlarePlan report: booking-app")).toBe(true);
-    const html = await sb.run(["report", "--format", "html", "--json"]);
-    expect(html.exit).toBe(2);
-    expect(html.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "html", allowed: ["md", "json"] });
+    const html = await sb.run(["report", "--format", "html"]);
+    expect(html.exit).toBe(0);
+    expect(html.out.startsWith("<!doctype html>")).toBe(true);
+    expect(html.out).toContain("Content-Security-Policy");
+    expect(html.out.toLowerCase()).not.toContain("<script");
+    expect(html.out).toContain("<svg");
+    expect(html.out).toContain("Cited facts");
+    const bad = await sb.run(["report", "--format", "pdf", "--json"]);
+    expect(bad.exit).toBe(2);
+    expect(bad.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "pdf", allowed: ["md", "json", "html"] });
+  });
+
+  it("html: a result about the decision's requirement or code sits in its section", async () => {
+    const html = (await sb.run(["report", "--format", "html"])).out;
+    const section = html.slice(html.indexOf("<section>"), html.indexOf("</section>"));
+    expect(section).toContain("kv.atomic-requirement");
+    expect(section).toContain("kv.read-then-write:src/booking.ts#claimSlot");
+  });
+
+  it("html: redaction markers come out as text, not as tags", async () => {
+    const req = join(sb.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    await writeFile(req, (await readFile(req, "utf8")).replace(/^title: .*$/m, "title: double booking Bearer abc123def456"));
+    const html = (await sb.run(["report", "--format", "html"])).out;
+    expect(html).toContain("Bearer &lt;redacted&gt;");
+    expect(html).not.toContain("<redacted>");
+  });
+
+  it("html with --json lists the cited quotes and headings in untrusted[]", async () => {
+    const r = await sb.run(["report", "--format", "html", "--json"]);
+    const content = reportOf(r).content as string;
+    expect(r.env?.untrusted.length).toBeGreaterThan(0);
+    const texts = r.env!.untrusted.map((u) => u.text);
+    expect(texts.some((t) => content.includes(t.slice(0, 40)))).toBe(true);
+    expect(r.env!.untrusted.every((u) => u.provenance === "documented" && u.source.startsWith("SF-"))).toBe(true);
   });
 
   it("lists a hand-edited ledger record as a result, and names an unreadable one instead of failing", async () => {

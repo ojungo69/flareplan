@@ -102,7 +102,7 @@ describe("renderMadr", () => {
     expect(headings(body)[0]).toBe("# \\# Title");
     expect(body).not.toContain("<script>");
     // Escaped brackets: Markdown renders them as text, not as a link.
-    expect(body).toContain("\\[x\\](https://evil.example/)");
+    expect(body).toContain("\\[x\\](https\\://evil.example/)");
   });
 
   it.each(["~~~ see the old design", "```js", "___"])("keeps record text %j from opening a code block or a rule", (context) => {
@@ -119,5 +119,30 @@ describe("renderMadr", () => {
     expect(headings(body).filter((x) => MADR.includes(x))).toEqual(MADR);
     expect(body).toContain("選んだ案");
     expect(body).toContain(d.title);
+  });
+});
+
+describe("renderMadr: tamper findings and fact links", () => {
+  const res = (subject: string) => CheckResult.parse({ ...json("schema/CheckResult.json"), rule: "ledger.out_of_band_edit", subject, status: "fail", actions: [] });
+
+  it("puts a finding about the decision's own record, or a fact it cites, under Confirmation; other records stay out", () => {
+    const d = decision();
+    const body = split(renderMadr(d, model(d), "en", [res(`ledger/decisions/${d.id}.json`), res(`ledger/facts/${fact.id}.json`), res("ledger/decisions/DEC-other.json"), res(`ledger/decisions/${d.id}.json.bak`)])).body;
+    const confirmation = body.slice(body.indexOf("### Confirmation"), body.indexOf("## Pros and Cons"));
+    expect(confirmation).toContain(`ledger/decisions/${d.id}.json`);
+    expect(confirmation).toContain(`ledger/facts/${fact.id}.json`);
+    expect(confirmation).not.toContain("DEC-other");
+    expect(confirmation).not.toContain(".json.bak");
+  });
+
+  it("links an allowed https fact URL whole, and shows any other URL as code, never as an escaped half-URL", () => {
+    const d = decision();
+    const ok = split(renderMadr(d, model(d), "en", [])).body;
+    expect(ok).toContain(`(<${fact.url}>)`);
+    expect(ok).not.toContain("\\://");
+    const bad = { ...model(d), facts: new Map([[fact.id, { ...fact, url: "https://evil.example/x" }]]) } as unknown as Model;
+    const out = split(renderMadr(d, bad, "en", [])).body;
+    expect(out).toContain("(`https://evil.example/x`)");
+    expect(out).not.toContain("<https://evil.example");
   });
 });
