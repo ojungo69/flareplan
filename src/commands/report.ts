@@ -1,5 +1,6 @@
 import { fileCheckCache, loadModel, loadSettings, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { stringifyRedactedJson } from "../core/output.ts";
 import { redactOutput } from "../core/redact.ts";
 import { localRuns } from "../protocol/attest.ts";
 import { renderReportHtml } from "../report/html.ts";
@@ -40,6 +41,6 @@ export const report: Command = (argv, ctx) =>
     const markdown = format === "md" ? renderReportMarkdown(doc, redact) : format === "html" ? renderReportHtml(doc, redact) : null;
     return {
       parts: { results: [{ report: { format, lang, content: markdown ?? doc } }], actions: [], errors: [], untrusted, summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results` },
-      render: () => markdown ?? JSON.stringify(doc, null, 2),
+      render: () => markdown ?? stringifyRedactedJson(doc, redact),
     };
   });

@@ -1,6 +1,8 @@
 import { ID_RE } from "./ids.ts";
+import { UNSAFE_CHARS } from "./schema/common.ts";
 
-const BEARER = /\bbearer\s+[A-Za-z0-9._~+/=-]+/gi;
+// Hidden separators must count before a renderer strips them or turns them into spaces.
+const BEARER = new RegExp(`\\bbearer[\\s${UNSAFE_CHARS}]+[A-Za-z0-9._~+/=-]+`, "giu");
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
 const SK = /\bsk-[A-Za-z0-9_-]{20,}/g;
 // Cloudflare's prefixed tokens and keys: cfut_/cfat_/cfk_ + 40 alphanumerics, then (tokens) an 8-hex checksum.

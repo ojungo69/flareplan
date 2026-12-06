@@ -101,7 +101,7 @@ export async function runCommand(
   try {
     const args = parseFlags(argv, own);
     const out = await body({ ...args, known });
-    built = buildEnvelope(command, out.parts, { allowNeeds: args.flags["allow-needs"] === true });
+    built = buildEnvelope(command, out.parts, { allowNeeds: args.flags["allow-needs"] === true, known });
     render = out.render;
   } catch (e) {
     const errors: ErrorInfo[] = e instanceof FlareplanError ? [...e.infos] : [{ code: "E_INTERNAL" }];

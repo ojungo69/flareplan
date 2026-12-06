@@ -17,6 +17,9 @@ export interface EnvelopeParts {
 
 // Controls, bidi, zero-width, tag and unassigned characters, astral ones included (spec §13.2).
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+type Known = Parameters<typeof redactOutput>[1];
+type Redact = (s: string) => string;
+const NO_KNOWN_SECRETS: Known = { accountIds: [] };
 
 function clip(s: string, max: number): string {
   if (s.length <= max) return s;
@@ -25,7 +28,11 @@ function clip(s: string, max: number): string {
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
-const clean = (s: string, max: number) => clip(s.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, ""), max);
+function clean(s: string, max: number, redact: Redact): string {
+  // Redact what is present in the original and anything that becomes contiguous after removing hidden characters.
+  const stripped = redact(s).replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
+  return clip(redact(stripped), max);
+}
 
 /**
  * State: an internal error → failed; else a user action that blocks something → blocked_on_human; else any
@@ -36,7 +43,7 @@ const clean = (s: string, max: number) => clip(s.replace(/[\t\n\r]+/g, " ").repl
 export function buildEnvelope(
   command: string,
   parts: EnvelopeParts,
-  opts: { allowNeeds?: boolean } = {},
+  opts: { allowNeeds?: boolean; known?: Known } = {},
 ): { envelope: Envelope; exitCode: number } {
   const internal = parts.errors.some((e) => e.code === "E_INTERNAL");
   const pending = [...parts.actions, ...parts.errors.flatMap((e) => (e.fix ? [e.fix] : []))];
@@ -58,6 +65,7 @@ export function buildEnvelope(
         : parts.failed
           ? EXIT.fail
           : EXIT.complete;
+  const redact = (s: string) => redactOutput(s, opts.known ?? NO_KNOWN_SECRETS);
   const envelope: Envelope = {
     flareplan: VERSION,
     schema_version: 1,
@@ -65,23 +73,27 @@ export function buildEnvelope(
     ok: !internal,
     state,
     done: state === "complete",
-    summary: clip(parts.summary, 300),
+    summary: clean(parts.summary, 300, redact),
     results: parts.results,
     actions: parts.actions,
     errors: parts.errors,
-    untrusted: (parts.untrusted ?? []).map((u) => ({ source: clean(u.source, 200), provenance: u.provenance, text: clean(u.text, 300) })),
+    untrusted: (parts.untrusted ?? []).map((u) => ({ source: clean(u.source, 200, redact), provenance: u.provenance, text: clean(u.text, 300, redact) })),
   };
   return { envelope, exitCode };
 }
 
-/** Text mode echoes input (YAML values, paths in errors): every field goes through clean(), as untrusted[] does. */
-function textLines(env: Envelope): string[] {
-  const next = (a: Action) => `next (${a.actor}): ${clean(a.do.argv.join(" "), 500)}`;
+/** Text mode echoes input (YAML values, paths in errors): redact each field before shortening it. */
+function textLines(env: Envelope, redact: Redact): string[] {
+  const short = (s: string, max: number) => clean(s, max, redact);
+  const next = (a: Action) => {
+    const step = a.do.argv.length === 1 && a.options ? a.options.join(" ") : a.do.argv.join(" ");
+    return `next (${a.actor}): ${short(step, 500)}`;
+  };
   return [
-    `${clean(env.command, 100)}: ${env.state} - ${clean(env.summary, 300)}`,
+    `${short(env.command, 100)}: ${env.state} - ${short(env.summary, 300)}`,
     ...env.actions.map(next),
     ...env.errors.flatMap((e) => [
-      `error ${e.code}${e.path ? ` at ${clean(e.path, 300)}` : ""}${e.expected ? `: expected ${clean(e.expected, 300)}` : ""}${e.got !== undefined ? `, got ${clean(String(e.got), 300)}` : ""}`,
+      `error ${e.code}${e.path ? ` at ${short(e.path, 300)}` : ""}${e.expected ? `: expected ${short(e.expected, 300)}` : ""}${e.got !== undefined ? `, got ${short(String(e.got), 300)}` : ""}`,
       // The fix decides the state, so it is shown like any other next step.
       ...(e.fix ? [next(e.fix)] : []),
     ]),
@@ -89,12 +101,18 @@ function textLines(env: Envelope): string[] {
   ];
 }
 
+/** Redact string values before JSON escapes characters that can be part of a secret or its separator. */
+export function stringifyRedactedJson(value: object, redact: Redact): string {
+  return JSON.stringify(value, (_, field: unknown) => typeof field === "string" ? redact(field) : field, 2);
+}
+
 /** Renders for stdout; everything passes through redactOutput. */
 export function printEnvelope(
   env: Envelope,
   format: "json" | "text",
-  known: { accountIds: string[]; canaries?: string[] } = { accountIds: [] },
+  known: Known = NO_KNOWN_SECRETS,
 ): string {
-  const text = format === "json" ? JSON.stringify(env, null, 2) : textLines(env).join("\n");
-  return redactOutput(`${text}\n`, known);
+  const redact = (s: string) => redactOutput(s, known);
+  const text = format === "json" ? stringifyRedactedJson(env, redact) : textLines(env, redact).join("\n");
+  return redact(`${text}\n`);
 }

@@ -65,6 +65,33 @@ describe("buildEnvelope sanitizing", () => {
     const { envelope } = buildEnvelope("x", parts({ summary: `${"a".repeat(299)}\u{1F600}` }));
     expect(envelope.summary).toBe("a".repeat(299));
   });
+
+  it("redacts untrusted text, source and summary before their length limits", () => {
+    const token = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+    const canary = "example-private-value";
+    const p = parts({
+      summary: `${"a".repeat(287)} ${canary}`,
+      untrusted: [
+        { source: `${"a".repeat(169)} ${token}`, provenance: "documented", text: `Bearer\u200b${token}` },
+        { source: `${"a".repeat(187)} ${canary}`, provenance: "observed", text: `${"a".repeat(270)} ${token.slice(0, 12)}\u200b${token.slice(12)}` },
+      ],
+    });
+    const known = { accountIds: [], canaries: [canary] };
+    const { envelope } = buildEnvelope("check", p, { known });
+    const out = printEnvelope(envelope, "json", known);
+    expect.soft(out.includes(token.slice(0, 12))).toBe(false);
+    expect.soft(out.includes(canary.slice(0, 12))).toBe(false);
+    expect(Envelope.parse(JSON.parse(out)).untrusted.map((u) => u.text)).toEqual([
+      "Bearer <redacted>", `${"a".repeat(270)} <redacted>`,
+    ]);
+  });
+
+  it("redacts a token split by a hidden character before clipping the summary", () => {
+    const token = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+    const summary = `${"a".repeat(269)} ${token.slice(0, 15)}\u200b${token.slice(15)}`;
+    const { envelope } = buildEnvelope("check", parts({ summary }));
+    expect(envelope.summary).toBe(`${"a".repeat(269)} <redacted>`);
+  });
 });
 
 describe("printEnvelope", () => {
@@ -101,5 +128,14 @@ describe("printEnvelope text mode", () => {
     const fix = { ...action("agent"), do: { argv: ["flareplan", "review", "<proposal.json>"] } };
     const { envelope } = buildEnvelope("attest", parts({ errors: [{ code: "E_REVISION_CONFLICT", fix }] }));
     expect(printEnvelope(envelope, "text")).toContain("next (agent): flareplan review <proposal.json>");
+  });
+
+  it("redacts error details and action arguments before shortening text lines", () => {
+    const token = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+    const { envelope } = buildEnvelope("x", parts({
+      errors: [{ code: "E_VALIDATION", got: `${"a".repeat(269)} ${token}` }],
+      actions: [{ ...action("agent"), do: { argv: ["flareplan", "next", "a".repeat(454), token] } }],
+    }));
+    expect(printEnvelope(envelope, "text").includes(token.slice(0, 12))).toBe(false);
   });
 });

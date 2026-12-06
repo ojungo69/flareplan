@@ -177,13 +177,12 @@ describe("renderReportHtml", () => {
       expect(out).toContain("<svg");
       expect(out).not.toContain(TOKEN.slice(0, 12));
     });
-    it("redacts a Bearer token hidden behind U+200B, U+0001 or U+0085 without writing a raw tag", () => {
-      for (const sep of ["\u200b", "\u0001", "\u0085"]) {
-        const out = redact(renderReportHtml({ ...hostileDoc("https://developers.cloudflare.com/kv/"), decisions: [{ ...hostileDoc("https://developers.cloudflare.com/kv/").decisions[0]!, context: `auth: Bearer${sep}abc123def456 end` }] }, redact));
-        expect(out).not.toContain("abc123def456");
-        expect(out).not.toContain("<redacted>");
-        expect(out).toContain("Bearer &lt;redacted&gt; end");
-      }
+    it.each(["\u200b", "\u0001", "\u0085", "\u00ad", "\u180e", "\ufff9", "\u{e0041}"])("redacts a Bearer token separated by %j without writing a raw tag", (sep) => {
+      const base = hostileDoc("https://developers.cloudflare.com/kv/");
+      const out = redact(renderReportHtml({ ...base, decisions: [{ ...base.decisions[0]!, context: `auth: Bearer${sep}abc123def456 end` }] }, redact));
+      expect(out).not.toContain("abc123def456");
+      expect(out).not.toContain("<redacted>");
+      expect(out).toContain("Bearer &lt;redacted&gt; end");
     });
   });
 

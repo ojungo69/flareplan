@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, unlink } from "node:fs/promises";
+import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { isAbsolute, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { makeAction } from "./actions.ts";
 import { FlareplanError } from "./errors.ts";
-import { readFileCapped } from "./paths.ts";
+import { flareplanHome, readFileCapped } from "./paths.ts";
 
 // One writer at a time for the ledger and for files under $FLAREPLAN_HOME (registry.json).
 const LOCK_STALE_MS = 60_000;
@@ -48,8 +50,12 @@ async function createExclusive(path: string, content: string): Promise<boolean> 
   return true;
 }
 
+function validPid(pid: unknown): pid is number {
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0;
+}
+
 function pidAlive(pid: unknown): boolean {
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  if (!validPid(pid)) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -58,14 +64,51 @@ function pidAlive(pid: unknown): boolean {
   }
 }
 
-async function lockIsStale(path: string, raw: string): Promise<boolean> {
-  const info = parseJsonObject(raw) ?? {};
+function lockTime(info: Record<string, unknown> | null): number {
+  return typeof info?.at === "string" ? Date.parse(info.at) : Number.NaN;
+}
+
+async function lockIsStale(path: string, info: Record<string, unknown> | null): Promise<boolean> {
   // A live owner keeps its lock however old it is: a suspended writer (SIGSTOP, sleep) must not lose it mid-write.
-  if ("pid" in info) return !pidAlive(info.pid);
-  const at = typeof info.at === "string" ? Date.parse(info.at) : Number.NaN;
+  if (info && "pid" in info) return !pidAlive(info.pid);
+  const at = lockTime(info);
   // A lock with no readable timestamp (e.g. a crash right after create) ages by its mtime.
   const since = Number.isNaN(at) ? await lstat(path).then((s) => s.mtimeMs, () => Date.now()) : at;
   return Date.now() - since > LOCK_STALE_MS;
+}
+
+async function lockedError(lockPath: string, label: string, info: Record<string, unknown> | null): Promise<FlareplanError> {
+  // Home locks may live in a repository's private subdirectory. The ledger always uses its state-root label.
+  const home = flareplanHome();
+  const homeRel = (dir: string) => {
+    const rel = relative(dir, lockPath);
+    return rel !== "" && !isAbsolute(rel) && !rel.split(sep).includes("..") ? rel : null;
+  };
+  const underHome = label === "ledger/.lock" ? null : homeRel(home) ?? homeRel(await realpath(home).catch(() => home));
+  const path = underHome ?? label;
+  const scope = underHome === null ? "state root" : "FLAREPLAN_HOME";
+  const place = `${path} relative to the ${scope}`;
+  const pid = validPid(info?.pid) ? info.pid : "unknown";
+  const at = lockTime(info);
+  const since = Number.isNaN(at) ? "unknown" : new Date(at).toISOString();
+  const recovery = pid === "unknown"
+    ? `Wait at least 60 seconds and retry. If ${place} persists and you confirm that no FlarePlan process is using that lock, delete it and retry.`
+    : `If no FlarePlan process with PID ${pid} is running and ${place} still contains the same lock, delete that file and retry. Otherwise, wait for the lock to be released and retry.`;
+  return new FlareplanError("E_LOCKED", {
+    path,
+    expected: "the lock to be released",
+    got: `recorded PID ${pid}, since ${since}`,
+    fix: makeAction(`lock:${path}`, {
+      kind: "resolve_conflict",
+      actor: "user",
+      blocking: [path],
+      template: "lock_held",
+      params: { path, scope, pid, since },
+      argv: [], // Manual recovery. There is no FlarePlan command that deletes a live-PID lock.
+      options: [recovery],
+      doneWhen: `the original command can acquire the lock at ${place}`,
+    }),
+  });
 }
 
 // Takeovers are serialized by a guard file, so two waiters cannot both delete the same stale lock
@@ -89,21 +132,22 @@ async function takeOver(lockPath: string, staleRaw: string): Promise<boolean> {
   }
 }
 
-/** O_EXCL lock with guarded takeover of a stale lock (dead pid, or no readable pid and older than 60 s). `label` names it in E_LOCKED. */
+/** O_EXCL lock with guarded takeover (dead PID, or no PID and older than 60 s). `label` is the relative fallback for E_LOCKED. */
 export async function acquireLock(lockPath: string, waitMs: number, label: string): Promise<() => Promise<void>> {
   const mine = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), nonce: randomUUID() });
   const deadline = Date.now() + waitMs;
   for (;;) {
     if (await createExclusive(lockPath, mine)) {
       return async () => {
-        // Only remove our own lock: after 60 s another writer may have taken it over.
+        // Only remove our own lock.
         if ((await readOrNull(lockPath)) === mine) await unlink(lockPath).catch(() => {});
       };
     }
     const held = await readOrNull(lockPath);
-    if (held !== null && (await lockIsStale(lockPath, held)) && (await takeOver(lockPath, held))) continue;
+    const info = held === null ? null : parseJsonObject(held);
+    if (held !== null && (await lockIsStale(lockPath, info)) && (await takeOver(lockPath, held))) continue;
     if (Date.now() >= deadline) {
-      throw new FlareplanError("E_LOCKED", { path: label, expected: `${label} to be released`, got: held ?? "unknown" });
+      throw await lockedError(lockPath, label, info);
     }
     await sleep(20);
   }

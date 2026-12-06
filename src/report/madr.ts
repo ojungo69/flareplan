@@ -67,7 +67,7 @@ const LABELS = {
   },
 } as const;
 
-/** The one escaper for record text: no raw HTML or links, no line structure, no table-cell break, no block marker. */
+/** Escapes HTML, Markdown link delimiters, bare web URLs and structural punctuation. GFM may still autolink email addresses. */
 export function md(s: string): string {
   const flat = s
     .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
@@ -78,7 +78,6 @@ export function md(s: string): string {
     .replaceAll("|", "\\|")
     .replaceAll("[", "\\[")
     .replaceAll("]", "\\]")
-    .replaceAll("@", "\\@") // GFM autolinks an email and mailto:/xmpp: forms
     .replaceAll("://", "\\://") // GFM autolinks a bare URL
     .replaceAll("www.", "www\\.")
     .trim();

@@ -89,7 +89,7 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } = {}): Promise<Ledger> {
   const lockWaitMs = opts.lockWaitMs ?? 5000;
 
-  async function readRecord<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null> {
+  async function readRecord<K extends LedgerKind>(kind: K, id: string, opts: { skipMismatchedId?: boolean } = {}): Promise<RecordOf<K> | null> {
     const rel = recordRel(kind, id);
     let text: string;
     try {
@@ -104,7 +104,13 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     const r = KINDS[kind].schema.safeParse(body);
     // Name the file, not a pointer: the fix is `flareplan doctor`, not editing one field.
     if (!r.success) throw new FlareplanError("E_VALIDATION", { path: rel, expected: `a valid ${kind} record`, got: "bad_schema" });
-    return r.data as RecordOf<K>;
+    const record = r.data as RecordOf<K>;
+    if (record.id !== id) {
+      // Listing can omit the mismatched file because verify() reports it. A targeted read or write must fail.
+      if (opts.skipMismatchedId) return null;
+      throw new FlareplanError("E_VALIDATION", { path: rel, expected: "a record ID matching the file name", got: "bad_id" });
+    }
+    return record;
   }
 
   async function listIds(kind: LedgerKind): Promise<{ dirRel: string; names: string[] }> {
@@ -143,7 +149,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       const ids = names.filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)).filter((id) => isIdOf(id, KINDS[kind].prefix));
       const out: RecordOf<K>[] = [];
       for (const id of ids) {
-        const rec = await readRecord(kind, id);
+        const rec = await readRecord(kind, id, { skipMismatchedId: true });
         if (rec) out.push(rec);
       }
       return out;

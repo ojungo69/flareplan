@@ -50,9 +50,9 @@ describe("obligation counts", () => {
   });
 });
 
-describe("md() and email links", () => {
-  it.each(["contact a@evil.example", "mailto:a@evil.example", "xmpp:a@evil.example"])("escapes @ in %j so GFM makes no email autolink", (s) => {
-    expect(md(s)).not.toMatch(/(^|[^\\])@/);
+describe("md() and email addresses", () => {
+  it.each(["contact a@evil.example", "mailto:a@evil.example", "xmpp:a@evil.example"])("preserves %j as Markdown prose", (s) => {
+    expect(md(s)).toBe(s);
   });
 });
 
@@ -60,12 +60,15 @@ const result = (over: Record<string, unknown> = {}) =>
   ({ rule: "r", rule_version: 1, rule_kind: "deterministic", subject: "s", status: "fail", freshness: "current", provenance: "observed", severity: "high", message: "m", evidence: [], scope: "project", actions: [], inputs_digest: "sha256:aa", reused: false, ...over }) as unknown as ReportDocument["results"][number];
 
 describe("report.md redacts before it escapes", () => {
-  it("redacts a Bearer token that md() would otherwise split (www.), and one hidden behind a zero-width or control character", () => {
-    for (const title of ["auth Bearer abcwww.def123ghi", "auth Bearer\u200bdef123ghi456", "auth Bearer\u0001def123ghi456", "auth Bearer\u0085def123ghi456"]) {
-      const out = renderReportMarkdown(base({ title }), redact);
-      expect(out, JSON.stringify(title)).not.toContain("def123ghi");
-      expect(out).toContain("&lt;redacted&gt;");
-    }
+  it("redacts a Bearer token that md() would otherwise split (www.)", () => {
+    const out = renderReportMarkdown(base({ title: "auth Bearer abcwww.def123ghi" }), redact);
+    expect(out).not.toContain("def123ghi");
+    expect(out).toContain("&lt;redacted&gt;");
+  });
+  it.each(["\u200b", "\u0001", "\u0085", "\u00ad", "\u180e", "\ufff9", "\u{e0041}"])("redacts a Bearer token separated by %j", (sep) => {
+    const out = renderReportMarkdown(base({ title: `auth Bearer${sep}def123ghi456` }), redact);
+    expect(out).not.toContain("def123ghi456");
+    expect(out).toContain("Bearer &lt;redacted&gt;");
   });
   it("redacts a token in a quoted context across lines", () => {
     expect(renderReportMarkdown(base({ context: `Bearer\n${TOKEN}` }), redact)).not.toContain(TOKEN.slice(0, 12));
