@@ -320,7 +320,7 @@ function reachOfRun(config: NonNullable<Model["config"]>, argv: readonly string[
 const reachName = (r: Reach) => (r.reach === "level" || IDENT.test(r.name) ? r.name : "<binding>");
 
 /** The names a run that passed remoteRefusal reaches with the user's permission, as its record keeps them. */
-export function remoteAllowed(m: Model, argv: readonly string[], obligation: string, level: number): string[] {
+function remoteAllowed(m: Model, argv: readonly string[], obligation: string, level: number): string[] {
   return m.config ? [...new Set(reachOfRun(m.config, argv, obligation, level).map(reachName))] : [];
 }
 

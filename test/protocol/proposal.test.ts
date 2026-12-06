@@ -1,11 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { discover } from "../../src/discover/discover.ts";
 import { newProposal, validateProposal, writeScaffold } from "../../src/protocol/proposal.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
+
+// Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
 
