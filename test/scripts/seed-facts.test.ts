@@ -14,7 +14,7 @@ describe("seed facts", () => {
   const facts = buildSeedFacts(research, pages);
 
   it("keeps exactly the verified research facts, as valid SourceFact records sorted by id", () => {
-    expect(facts).toHaveLength(258);
+    expect(facts).toHaveLength(research.topics.flatMap((t) => t.facts).filter((f) => f.verified).length);
     for (const f of facts) expect(SourceFact.safeParse(f).success).toBe(true);
     const ids = facts.map((f) => f.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -53,8 +53,9 @@ describe("seed facts", () => {
   const pageOf = new Map(research.topics.flatMap((t) => t.facts).flatMap((f) => (f.verified && f.raw_sha256 && pages.has(f.raw_sha256) ? [[seedId(f.id), pages.get(f.raw_sha256)!] as const] : [])));
   const now = "2026-12-07T00:00:00.000Z";
 
-  it("a first sync against the recorded page changes none of the 184 facts that have one", () => {
-    expect(pageOf.size).toBe(184);
+  it("a first sync against the recorded page changes none of the facts that have one", () => {
+    // A floor, not an exact count: adding verified facts must not break this, losing the page mapping must.
+    expect(pageOf.size).toBeGreaterThanOrEqual(185);
     for (const f of facts) {
       const page = pageOf.get(f.id);
       if (page !== undefined) expect(refreshFact(f, page, now), f.id).toEqual({ ...f, fetched_at: now });
