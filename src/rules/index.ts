@@ -1,10 +1,9 @@
 import type { CheckResult } from "../core/schema/records.ts";
-import { bindingDeclaredVsUsed } from "./binding-declared-vs-used.ts";
-import { evidenceIntegrity } from "./evidence-integrity.ts";
-import { snapshotCoverage } from "./snapshot-coverage.ts";
+import { DETERMINISTIC_RULES } from "./deterministic.ts";
+import { HEURISTIC_RULES } from "./heuristic.ts";
 import type { Rule } from "./types.ts";
 
-export const ALL_RULES: readonly Rule[] = [bindingDeclaredVsUsed, snapshotCoverage, evidenceIntegrity];
+export const ALL_RULES: readonly Rule[] = [...DETERMINISTIC_RULES, ...HEURISTIC_RULES];
 
 const MATURITY = new Map(ALL_RULES.map((r) => [r.id, r.maturity]));
 

@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import * as z from "zod";
+import { loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
+import { loadInheritanceTable } from "../collect/config/inheritance.ts";
+import { loadCatalog } from "../discover/catalog.ts";
 import type { ModelPart, Rule } from "../rules/types.ts";
 import { type Digest, digest, merkle } from "./canonical.ts";
 import { didYouMean, FlareplanError } from "./errors.ts";
@@ -11,9 +14,8 @@ import { openLedger } from "./ledger.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
 import type { ErrorInfo } from "./schema/actions.ts";
 import type { AccountSnapshot } from "./schema/account.ts";
-import { InheritanceTable } from "./schema/config.ts";
 import { ProjectSettings, RequirementInput } from "./schema/inputs.ts";
-import { Catalog, type Model } from "./schema/model.ts";
+import type { Catalog, Model } from "./schema/model.ts";
 import { parseInput, type PositionOf, readYaml } from "./schema/parse.ts";
 import { CheckResult, type Requirement, SourceFact } from "./schema/records.ts";
 
@@ -90,24 +92,14 @@ export function fileCheckCache(root: StateRoot): CheckCache {
   };
 }
 
-// Packaged catalog files, read once: they ship with the tool and do not change while it runs.
-let catalogCache: Catalog | undefined;
+// The packaged seed facts, read once: they ship with the tool and do not change while it runs.
 let seedCache: SourceFact[] | undefined;
 const catalogFile = (name: string) => readFileSync(new URL(`../../catalog/${name}`, import.meta.url), "utf8");
-
-function loadCatalog(): Catalog {
-  // shortcut: no products until Task 13 adds catalog/products.json and its own loader.
-  catalogCache ??= Catalog.parse({ products: [], capabilities: JSON.parse(catalogFile("capabilities.json")) });
-  return catalogCache;
-}
 
 function seedFacts(): SourceFact[] {
   seedCache ??= z.array(SourceFact).parse(JSON.parse(catalogFile("facts.seed.json")));
   return seedCache;
 }
-
-// shortcut: an empty table makes every key's inheritance unknown; Task 7 replaces it with loadInheritanceTable().
-const NO_INHERITANCE = InheritanceTable.parse({ wrangler_version: "none", schema_sha256: "none", keys: {} });
 
 function errno(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException | null)?.code;
@@ -169,5 +161,7 @@ export async function loadModel(root: StateRoot, opts: { now: string; account?: 
   const facts = new Map(seedFacts().map((f) => [f.id, f]));
   // A ledger copy of a seed fact (synced or re-reviewed) supersedes the packaged one.
   for (const f of ledgerFacts) facts.set(f.id, f);
-  return { settings, config: code.config, code, account: opts.account ?? null, requirements, decisions, facts, catalog, inheritance: NO_INHERITANCE, now: opts.now };
+  // An explicit account (tests, callers that just took one) wins; otherwise the last saved snapshot, if any.
+  const account = opts.account !== undefined ? opts.account : await loadLatestAccountSnapshot(root);
+  return { settings, config: code.config, code, account, requirements, decisions, facts, catalog, inheritance: loadInheritanceTable(), now: opts.now };
 }

@@ -1,0 +1,4 @@
+import { notYet } from "./stub.ts";
+
+// Owner: plan Task 16. Replace this stub with the real command (spec §13.1); keep the export name.
+export const init = notYet("init", "plan Task 16");
