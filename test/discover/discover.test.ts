@@ -87,6 +87,18 @@ describe("discover", () => {
     expect(by(r, "minimal-change").products).toEqual(["d1"]);
   });
 
+  it("does not count set-aside evidence even if its recorded freshness is current", () => {
+    const facts = new Map(seed);
+    for (const id of ["SF-d1-conditional-update", "SF-kv-no-atomic"]) {
+      facts.set(id, { ...facts.get(id)!, freshness: "current", set_aside: {
+        at: "2026-12-06T12:00:00.000Z", kept: "SF-kv-last-write-wins", reason: "superseded",
+      } });
+    }
+    const found = (binding: Binding) => by(discover(req(), model({ config: configWith([binding]), facts })), "status-quo");
+    expect(found(d1).unverified).toContain("single-winner");
+    expect(found(kv).unverified).toContain("single-winner");
+  });
+
   it("does not call a capability missing when the configuration could not be read", () => {
     const r = discover(req(), model({ config: null }));
     const sq = by(r, "status-quo");

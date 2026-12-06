@@ -22,6 +22,7 @@ import type { Model } from "../core/schema/model.ts";
 import { type Decision, type Obligation, ObligationRun } from "../core/schema/records.ts";
 import { configKeyOf, configUnreadableAction } from "../rules/binding-declared-vs-used.ts";
 import { depsDigest } from "../rules/heuristic-support.ts";
+import { obligationFile, obligationKey } from "../rules/templates.ts";
 
 // flareplan attest (spec §9.5): runs one registered test, never a command string. CLI only: the MCP server must
 // never expose it, so it cannot route around the agent's own Bash permissions.
@@ -58,6 +59,7 @@ export interface AttestOutcome {
   reason: RunReason | null;
   /** Why the negative control proves nothing; null when it failed as expected. */
   control_reason: RunReason | "passed" | "no_negative_control" | "main_run_failed" | "main_run_inconclusive" | null;
+  propagation_bound_unverified?: true;
 }
 
 /** E_REMOTE_BINDING with the resources the run would reach; their names are untrusted text (spec §13.2). */
@@ -134,8 +136,8 @@ function nodeSummary(lines: readonly string[], file: string): Summary | null {
 export type SummaryFormat = "vitest" | "node";
 
 /**
- * Reads the runner's summary from stdout: its own format only, and the last block of it, since a test can print a
- * fake one in either format before or after the runner's own. Fails closed.
+ * Reads the last summary in the configured runner's format. This assumes the runner and the test emitting
+ * the output are trusted.
  */
 export function readSummary(stdout: string, file: string, format: SummaryFormat): Summary | null {
   const lines = stdout.replace(ANSI, "").split(/\r?\n/);
@@ -163,13 +165,14 @@ interface RunOutcome {
   summary: Summary | null;
   /** Node runs the literal file given. Vitest's file identity comes from the JSON reporter. */
   fileReason: FileReason | null;
-  passedTitles?: string[];
+  /** A bound is supported only for a report with a single test, which passed. */
+  passedTestTitle?: string;
   outputDigest: Digest;
 }
 
 async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string, string>, root: StateRoot, file: string, runner: string, node: boolean): Promise<RunOutcome> {
   if (node) return executeRun(exec, argv, env, root.repo, file, runner);
-  // Each run gets a fresh private destination. Human-readable stdout and stderr may contain test logs.
+  // Each run gets a fresh destination, separate from test logs. The runner and its tests share access to it.
   const dir = await mkdtemp(await safePath(root.privateDir, ".attest-report-"));
   try {
     return await executeRun(exec, argv, env, root.repo, file, runner, join(dir, "report.json"));
@@ -190,16 +193,17 @@ async function executeRun(exec: ExecFn, argv: readonly string[], env: Record<str
   const killed = r.code === null;
   let summary: Summary | null = null;
   let fileReason: FileReason | null = null;
-  let passedTitles: string[] | undefined;
+  let passedTestTitle: string | undefined;
   if (!killed && reportFile === undefined) summary = readSummary(r.stdout, file, "node");
   else if (!killed && reportFile !== undefined) {
     const report = await readVitestReport(reportFile);
     if (report) {
       const files = report.testResults;
       const assertions = files.flatMap((entry) => entry.assertionResults);
-      passedTitles = assertions.filter((a) => a.status === "passed").map((a) => a.title);
+      const passed = assertions.filter((a) => a.status === "passed");
+      if (assertions.length === 1) passedTestTitle = passed[0]?.title;
       const failed = assertions.filter((a) => a.status === "failed").length;
-      summary = { counted: passedTitles.length + failed, failed, files: files.length };
+      summary = { counted: passed.length + failed, failed, files: files.length };
       if (files.length !== 1) fileReason = "test_files_mismatch";
       else if (!isAbsolute(files[0]!.name)) fileReason = "test_file_unidentified";
       else if (resolve(files[0]!.name) !== resolve(cwd, file)) fileReason = "test_files_mismatch";
@@ -215,7 +219,7 @@ async function executeRun(exec: ExecFn, argv: readonly string[], env: Record<str
     killed,
     summary,
     fileReason,
-    passedTitles,
+    passedTestTitle,
     // Only a hash of the redacted output is kept, never the output itself.
     outputDigest: digestText(redactOutput(`${r.stdout}\n${r.stderr}`, { accountIds: [] })),
   };
@@ -501,7 +505,8 @@ async function codeFingerprints(root: StateRoot, m: Model, testFile: string): Pr
 
 /** Parse in a child, as with the static code scan. Only the bounds of a recognized passing test are eligible. */
 async function propagationBound(text: string, run: RunOutcome): Promise<number | null> {
-  if (run.passedTitles?.length !== 1 || !text.includes("MAX_SECONDS")) return null;
+  const title = run.passedTestTitle;
+  if (title === undefined || !text.includes("MAX_SECONDS")) return null;
   const worker = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./propagation-bound-worker.ts" : "./propagation-bound-worker.js", import.meta.url));
   return new Promise((done) => {
     const child = spawn(process.execPath, [worker], { env: {}, timeout: 5_000, stdio: ["pipe", "pipe", "ignore"] });
@@ -511,7 +516,7 @@ async function propagationBound(text: string, run: RunOutcome): Promise<number |
     child.on("error", () => done(null));
     child.stdin.on("error", () => done(null));
     child.on("close", (code) => done(code === 0 && /^\d/.test(out) && Number.isFinite(Number(out)) ? Number(out) : null));
-    child.stdin.end(JSON.stringify({ text, title: run.passedTitles![0] }));
+    child.stdin.end(JSON.stringify({ text, title }));
   });
 }
 
@@ -557,7 +562,7 @@ export function runLocation(runs: ReadonlyMap<string, unknown> | undefined, run:
 const runnerParam = (runner: string) => (/^[A-Za-z0-9_.-]{1,60}$/.test(runner) ? runner : "<runner>");
 
 /** What to do after a run that gave no verdict on the code; running it again as it is helps only after a timeout. */
-export function followUp({ decision: d, obligation: o, reason: mainReason, control_reason: controlReason }: AttestOutcome): Action[] {
+export function followUp({ decision: d, obligation: o, reason: mainReason, control_reason: controlReason, propagation_bound_unverified }: AttestOutcome): Action[] {
   const reason = mainReason ?? (unidentifiedFile(controlReason) || controlReason === "test_files_mismatch" ? controlReason : null);
   if (reason === "killed") {
     return [makeAction(`attest:${o.id}:killed`, { kind: "run_obligation", actor: "agent", blocking: [d.id], template: "attest_killed", argv: ["attest", o.id], doneWhen: `${o.id} has a run that finished within 300 s` })];
@@ -599,6 +604,14 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
         doneWhen: `${o.id} runs only the registered file. Adjust the test path in review or the Vitest runner configuration in config.json so that it selects that file alone.`,
       }),
     ];
+  }
+  if (propagation_bound_unverified) {
+    return [makeAction(`attest:${o.id}:propagation-bound`, {
+      kind: "resolve_conflict", actor: "agent", blocking: [d.id], template: "attest_propagation_bound_unverified",
+      params: { existing: d.id, expect_revision: d.revision },
+      argv: ["review", "<proposal.json>"],
+      doneWhen: "The decision registers a permitted Vitest runner for the single test from the propagation-measure template, with its terminal numeric guard intact. Attest records the required upper limit and a failing negative control.",
+    })];
   }
   return [];
 }
@@ -722,7 +735,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     negative_control: control.result,
     local: true,
     ...(codeDigest ? { code_digest: codeDigest } : {}),
-    ...(bound !== null ? { max_seconds: bound, bound_checked: true as const } : {}),
+    ...(bound !== null ? { max_seconds: bound, bound_checked: true as const, bound_check: "native_comparison" as const } : {}),
     remote_allowed: remote,
   };
   const strength = status !== "passed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";
@@ -740,5 +753,8 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     { ...content, obligations: d.obligations.map((x) => (x.id === o.id ? obligation : x)) },
     { expectRevision: revision, actor: "flareplan", now: opts.now },
   );
-  return { decision, obligation, reason, control_reason: control.reason };
+  const needsBound = reason === null && bound === null && m.requirements.some(({ input }) =>
+    typeof input.semantics.max_propagation_seconds === "number" && input.links?.code?.some((key) =>
+      o.id.startsWith(`OBL-${obligationKey("propagation-measure", key)}-`) || o.test.file === obligationFile("propagation-measure", key)));
+  return { decision, obligation, reason, control_reason: control.reason, ...(needsBound ? { propagation_bound_unverified: true } : {}) };
 }

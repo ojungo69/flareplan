@@ -2,7 +2,7 @@ import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { localRuns } from "../protocol/attest.ts";
-import { allowedCodeGlob } from "../protocol/code-watch.ts";
+import { allowedCodeGlob, entrypointLimitsWatch } from "../protocol/code-watch.ts";
 import { depFiles, explainDecision } from "../protocol/explain.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
@@ -24,13 +24,15 @@ export const explain: Command = (argv, ctx) =>
     const unknownGlobs = new Set(ex.reconsider_when.flatMap(({ status, predicate }) => status === "not_evaluated" && "code_changed" in predicate ? [predicate.code_changed] : []));
     const actions = [...unknownGlobs].map((glob) => {
       const allowed = allowedCodeGlob(glob);
+      const entrypoint = allowed && entrypointLimitsWatch(m, glob);
       const partial = allowed && m.code.scope.not_examined.length > 0;
       return makeAction(`${d.id}:watch:${glob}`, {
         kind: "resolve_conflict", actor: "agent", blocking: [d.id],
-        template: partial ? "code_watch_partial_scan" : allowed ? "code_watch_baseline_missing" : "code_watch_glob_invalid",
+        template: entrypoint ? "code_watch_entrypoint_scan" : partial ? "code_watch_partial_scan" : allowed ? "code_watch_baseline_missing" : "code_watch_glob_invalid",
         params: { decision: d.id },
-        argv: partial ? ["inspect"] : ["review", "<proposal.json>", "--rebase"],
-        doneWhen: partial ? "Inspect reports a complete scan of the watched code. Re-run explain to check the watch."
+        argv: partial && !entrypoint ? ["inspect"] : ["review", "<proposal.json>", "--rebase"],
+        doneWhen: entrypoint ? "Use inspect to identify the files the Worker scan covers. Replace the glob with exact scanned paths and review to record their baselines. If additions outside that scan matter, record who will compare the matching files and when as a manual reconsideration condition."
+          : partial ? "Inspect reports a complete scan of the watched code. Re-run explain to check the watch."
           : allowed ? "Review records a baseline for the watch against the current complete scan."
           : "The proposal replaces the invalid code_changed glob and review records the updated watch.",
       });

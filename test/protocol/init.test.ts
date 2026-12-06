@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import { initProject } from "../../src/protocol/init.ts";
@@ -21,6 +21,7 @@ beforeEach(async () => {
   root = await resolveStateRoot({ repo: join(base, "repo") });
 });
 afterEach(async () => {
+  vi.mocked(unlink).mockReset();
   process.env.FLAREPLAN_HOME = saved;
   await rm(base, { recursive: true, force: true });
 });
@@ -43,20 +44,32 @@ describe("initProject", () => {
     expect(await readFile(join(root.root, "flareplan.yaml"), "utf8")).toContain(`project: ${won[0]!.project}\n`);
   });
 
-  it("a parallel init waits until the settings file is fully published", async () => {
+  it.skipIf(process.platform === "win32")("initializes shared and private input directories with their respective modes", async () => {
+    const sharedMode = 0o777 & ~process.umask();
+    await initProject(root, {});
+    expect((await stat(root.inputs)).mode & 0o777).toBe(sharedMode);
+
+    const privateRoot = await resolveStateRoot({ repo: root.repo, stateDir: join(root.home, "private") });
+    await initProject(privateRoot, {});
+    expect((await stat(privateRoot.inputs)).mode & 0o777).toBe(0o700 & ~process.umask());
+  });
+
+  it.each(["/", "\\"])("a parallel init waits until the settings file is fully published with %s paths", async (separator) => {
     const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     const published = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     // Hold the writer after link() and before removing the temporary name.
     vi.mocked(unlink).mockImplementation(async (file) => {
-      if (String(file).includes("/.flareplan.yaml.") && String(file).endsWith(".tmp")) {
+      const pathname = String(file).replaceAll(/[\\/]/g, separator);
+      const filename = win32.basename(pathname);
+      if (filename.startsWith(".flareplan.yaml.") && filename.endsWith(".tmp")) {
         published.resolve();
         await release.promise;
       }
       return fs.unlink(file);
     });
     const first = initProject(root, { project: "alpha" });
-    await published.promise;
+    expect(await Promise.race([first.then(() => "finished"), published.promise.then(() => "publishing")])).toBe("publishing");
     const second = initProject(root, { project: "alpha" });
     const results = Promise.allSettled([first, second]);
     try {
@@ -68,6 +81,5 @@ describe("initProject", () => {
       { status: "fulfilled", value: { created: true, project: "alpha" } },
       { status: "fulfilled", value: { created: false, project: "alpha" } },
     ]);
-    vi.mocked(unlink).mockReset();
   });
 });

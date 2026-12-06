@@ -1,5 +1,5 @@
 import { mkdir, readdir, rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, sep } from "node:path";
 import { parseDocument } from "yaml";
 import * as z from "zod";
 import { makeAction } from "../core/actions.ts";
@@ -289,7 +289,8 @@ const LOCK_WAIT_MS = 5000;
  */
 export async function withEditLock<T>(root: StateRoot, edit: () => Promise<T>): Promise<T> {
   const path = await safePath(root.root, EDIT_LOCK);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const privateState = root.root.startsWith(root.home + sep);
+  await mkdir(dirname(path), { recursive: true, ...(privateState ? { mode: 0o700 } : {}) });
   const release = await acquireLock(path, LOCK_WAIT_MS, EDIT_LOCK);
   try {
     return await edit();

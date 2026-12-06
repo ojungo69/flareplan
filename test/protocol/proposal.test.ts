@@ -1,10 +1,10 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { link, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { discover } from "../../src/discover/discover.ts";
-import { newProposal, validateProposal, writeScaffold } from "../../src/protocol/proposal.ts";
+import { newProposal, readBase, validateProposal, writeBase, writeScaffold } from "../../src/protocol/proposal.ts";
 import { withEditLock } from "../../src/protocol/requirements.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
@@ -13,13 +13,22 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
 
+vi.mock(import("node:fs/promises"), async (original) => {
+  const fs = await original();
+  return { ...fs, link: vi.fn(fs.link), rename: vi.fn(fs.rename) };
+});
+
 let t: TempRepo;
 let m: Model;
 beforeEach(async () => {
   t = await tempRepo();
   m = await loadModel(t.root, { now: T1 });
 });
-afterEach(() => t.done());
+afterEach(() => {
+  vi.mocked(link).mockReset();
+  vi.mocked(rename).mockReset();
+  return t.done();
+});
 
 const fixture = async () => JSON.parse(await readFile(join(t.repo, PROPOSAL), "utf8"));
 
@@ -50,6 +59,43 @@ describe("proposal new", () => {
     await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
     expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-path", T1))).info).toMatchObject({ code: "E_VALIDATION", got: "booking-path" });
     expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-write-path", T1))).code).toBe("E_VALIDATION");
+  });
+
+  it("preserves the base when an external editor wins exclusive creation", async () => {
+    const key = "booking-path";
+    const target = join(t.root.root, "inputs/proposals", `${key}.json`);
+    const base = { version: 1 as const, requirement: "REQ-no-double-booking", created_at: "2026-12-05T10:00:00.000Z", facts: {}, code: {} };
+    await writeBase(t.root, key, base);
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(link).mockImplementationOnce(async (temp, dest) => {
+      await fs.writeFile(target, "external draft\n", { flag: "wx" });
+      return fs.link(temp, dest);
+    });
+
+    await expect(newProposal(t.root, "REQ-no-double-booking", key, T1)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    expect(await readFile(target, "utf8")).toBe("external draft\n");
+    expect(await readBase(t.root, key)).toEqual(base);
+  });
+
+  it("refuses an older base if publication was interrupted after creating the scaffold", async () => {
+    const key = "booking-path";
+    const base = { version: 1 as const, requirement: "REQ-no-double-booking", created_at: "2026-12-05T10:00:00.000Z", facts: {}, code: {} };
+    await writeBase(t.root, key, base);
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const target = join(t.root.privateDir, "proposals", `${key}.base.json`);
+    const scaffold = join(t.root.root, "inputs/proposals", `${key}.json`);
+    vi.mocked(rename).mockImplementation(async (temp, dest) => {
+      if (dest === target && await fs.stat(scaffold).then(() => true, () => false)) throw new Error("base publication interrupted");
+      return fs.rename(temp, dest);
+    });
+    await expect(newProposal(t.root, "REQ-no-double-booking", key, T1)).rejects.toMatchObject({ code: "E_REVISION_CONFLICT" });
+    expect(JSON.parse(await readFile(scaffold, "utf8")).requirements).toEqual([base.requirement]);
+    await expect(readBase(t.root, key)).rejects.toMatchObject({
+      code: "E_REVISION_CONFLICT", info: { fix: { do: { argv: ["flareplan", "review", "<proposal.json>", "--rebase"] } } },
+    });
+    vi.mocked(rename).mockReset();
+    await writeBase(t.root, key, { ...base, created_at: T1 });
+    await expect(readBase(t.root, key)).resolves.toMatchObject({ created_at: T1 });
   });
 
   it("publishes no scaffold until its base can be saved, then allows retry", async () => {

@@ -90,9 +90,12 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
 7. Prove the risky parts. `flareplan next --for REQ-<key> --json` returns test templates (proof obligations).
    Write the test, then `flareplan attest OBL-<id> --json`. A pass counts only when the test also fails against
    the negative control. Vitest must write its built-in JSON report to the destination requested by `attest`.
-   For a numeric propagation requirement, use the provided `propagation-measure` template with the bound assertion
-   at the end of its single test. Keep polling in a helper that returns measured `seconds`; the test can await it
-   before the assertion. Never weaken a test or its control to get a pass.
+   Run attest only with a runner and tests you trust. The test process can write to the report destination.
+   For a numeric propagation requirement, register the `propagation-measure` template with a Vitest runner.
+   Keep the native numeric comparison and throw at the end of its single test. The test can await a polling helper
+   declared in the same file to obtain measured `seconds`. For older matcher-based runs, update the test, register
+   it again through `review`, and repeat `attest` and human review. A passing Node run leaves this bound unverified.
+   Never weaken a test or its control to get a pass.
 8. After any code edit: `flareplan check --json` re-runs only what changed. After Cloudflare doc changes:
    `flareplan sources sync --json`, then `flareplan changes --json`, and triage each impact with
    `flareplan change triage IMP-<id> --verdict <still-valid|needs-redecision|dismissed> --json`.

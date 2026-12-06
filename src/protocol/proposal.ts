@@ -1,6 +1,7 @@
-import { mkdir } from "node:fs/promises";
+import { lstat, mkdir, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import * as z from "zod";
+import { makeAction } from "../core/actions.ts";
 import { type Digest, digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -19,6 +20,7 @@ import { readInputOrNull, withEditLock } from "./requirements.ts";
 
 export const proposalFile = (key: string) => `inputs/proposals/${key}.json`;
 const baseFile = (key: string) => `proposals/${key}.base.json`;
+const pendingBase = (path: string) => `${path}.pending`;
 
 const TODO = (hint: string) => `TODO: ${hint}`;
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
@@ -42,8 +44,24 @@ export const ProposalBase = z.strictObject({
 });
 export type ProposalBase = z.infer<typeof ProposalBase>;
 
+function unpublishedBase(key: string): FlareplanError {
+  return new FlareplanError("E_REVISION_CONFLICT", {
+    path: proposalFile(key), expected: "a published proposal base", got: "base_publication_incomplete",
+    fix: makeAction(`proposal:${key}:base-incomplete`, {
+      kind: "resolve_conflict", actor: "agent", template: "proposal_base_incomplete",
+      argv: ["review", "<proposal.json>", "--rebase"], doneWhen: "the completed proposal is reviewed against the current evidence and has a published base",
+    }),
+  });
+}
+
 export async function readBase(root: StateRoot, key: string): Promise<ProposalBase | null> {
   const path = await safePath(root.privateDir, baseFile(key));
+  // An interrupted publication may have left an older base at this key.
+  const pending = await lstat(pendingBase(path)).then(() => true, (e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return false;
+    throw e;
+  });
+  if (pending) throw unpublishedBase(key);
   let text: string;
   try {
     text = await readFileCapped(path, 1024 * 1024);
@@ -64,9 +82,12 @@ export async function readBase(root: StateRoot, key: string): Promise<ProposalBa
 }
 
 export async function writeBase(root: StateRoot, key: string, base: ProposalBase): Promise<void> {
-  const path = await safePath(root.privateDir, baseFile(key));
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFileAtomic(path, `${JSON.stringify(base, null, 2)}\n`, 0o600);
+  await withEditLock(root, async () => {
+    const path = await safePath(root.privateDir, baseFile(key));
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFileAtomic(path, `${JSON.stringify(base, null, 2)}\n`, 0o600);
+    await rm(pendingBase(path), { force: true });
+  });
 }
 
 /** Whether the code scan skipped this file, or a directory above it: its digest is then unknown, never absent. */
@@ -145,9 +166,20 @@ export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requir
   const base = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, m);
   const path = await safePath(root.root, rel);
   await mkdir(dirname(path), { recursive: true });
-  // Publish the base first. If interrupted before the input exists, the next attempt can replace the unused base.
-  await writeBase(root, key, { version: 1, requirement: req.id, created_at: now, ...base });
-  if (!(await createFileExclusive(path, `${JSON.stringify(scaffold, null, 2)}\n`))) throw taken();
+  // Prepare the base before publishing the scaffold. The previous base is untouched until exclusive creation wins.
+  const basePath = await safePath(root.privateDir, baseFile(key));
+  const pending = pendingBase(basePath);
+  await mkdir(dirname(basePath), { recursive: true, mode: 0o700 });
+  await writeFileAtomic(pending, `${JSON.stringify({ version: 1, requirement: req.id, created_at: now, ...base }, null, 2)}\n`, 0o600);
+  let published = false;
+  try {
+    published = await createFileExclusive(path, `${JSON.stringify(scaffold, null, 2)}\n`);
+    if (!published) throw taken();
+  } finally {
+    if (!published) await rm(pending, { force: true });
+  }
+  // A failed rename leaves the pending marker so a retry through review --rebase cannot use the previous base.
+  await rename(pending, basePath).catch(() => { throw unpublishedBase(key); });
   return rel;
 }
 
