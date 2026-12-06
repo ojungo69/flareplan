@@ -256,6 +256,16 @@ describe("the launcher plugin/scripts/flareplan-hook", () => {
     expect(context(r.stdout.trim(), "PostToolUse")).toContain(decision.id);
   });
 
+  it("gives the brief at a trusted session start, scanner children and all, well within the timeout", async () => {
+    const { decision } = await trusted(s);
+    const r = await launch(start(s.repo));
+    expect(r).toMatchObject({ code: 0, stderr: "" });
+    const brief = context(r.stdout.trim(), "SessionStart");
+    expect(brief).toMatch(/^FlarePlan next: /);
+    expect(brief).toContain(decision.id);
+    expect(r.ms).toBeLessThan(DEADLINE_MS);
+  });
+
   it("gives up at its own deadline when stdin never closes, before Claude Code's timeout", { timeout: 30_000 }, async () => {
     const r = await launch(null);
     expect(r).toMatchObject({ code: 0, stdout: "", stderr: "" });

@@ -20,7 +20,11 @@ import { templatesFor } from "../protocol/next.ts";
 
 /** Stdin carries Write's whole content and the tool's response, so the cap is in megabytes. */
 export const MAX_STDIN_BYTES = 8 * 1024 * 1024;
-/** Counted from process start; plugin/hooks/hooks.json gives each hook 10 s. */
+/**
+ * Counted from process start; plugin/hooks/hooks.json gives each hook 10 s.
+ * shortcut: a timer, so long synchronous work (rules over a huge repository) can run past it, and Claude Code's
+ * timeout then cancels the hook, output and all; run planNext in a child process if that shows up.
+ */
 export const DEADLINE_MS = 8000;
 const MAX_PATH = 4096;
 
@@ -117,6 +121,8 @@ export async function hook(stdin: Readable, opts: { now: string; deadlineMs: num
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const out = await hook(process.stdin, { now: new Date().toISOString(), deadlineMs: DEADLINE_MS - performance.now() });
   // Exit at once: a scanner child still running past the deadline, or stdin left open, must not hold the hook.
+  // shortcut: that child is not killed (scan.ts owns it; it holds none of the hook's stdio) and runs until its parse
+  // ends; kill it here if orphaned parsers ever pile up.
   if (out === "") process.exit(0);
   else process.stdout.write(out, () => process.exit(0));
 }
