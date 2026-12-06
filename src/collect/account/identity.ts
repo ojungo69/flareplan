@@ -222,7 +222,8 @@ export function resolveAccountTarget(settings: ProjectSettings, config: ProjectC
 /**
  * Records that `label` is the single account its cf_profile reaches (spec §6.6: labels in flareplan.yaml, hashes in
  * registry.json); returns the new registry, or the Action that stops it. Only `inspect --account --confirm-label`
- * calls this, after requireTty: a person, not an agent, vouches for the account. An account that the Wrangler
+ * calls this, after requireTty: the terminal check deters an agent from vouching for the account, but does not prove
+ * that a person ran it (a pseudo-terminal passes). An account that the Wrangler
  * config's account_id for one of the label's environments contradicts is never recorded, nor any while the config
  * states an account FlarePlan cannot compare: nothing would show the two are the same.
  */

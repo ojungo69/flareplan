@@ -22,4 +22,12 @@ describe("requireTty", () => {
     expect(skill).not.toMatch(/refuse to run from an agent's shell\./);
     expect(skill).toMatch(/pseudo-terminal/);
   });
+
+  it("names every operation that calls it, facts resolve included", () => {
+    const { en, ja } = EXPLANATIONS.E_NEEDS_TTY;
+    for (const op of ["decision review", "obligation waive", "suppress add", "trust", "facts resolve"]) {
+      expect(en.meaning).toContain(op);
+      expect(ja.meaning).toContain(op);
+    }
+  });
 });
