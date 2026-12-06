@@ -131,11 +131,50 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     expect(only(queuesIdempotency, hidden)).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
   });
 
-  it("silences only the idempotency finding when a dedup signal exists", () => {
+  // The scanner's own fact for a handler kept in an object it does not follow from there, fed to both rules.
+  it.each([
+    ["an options object handed to a same-file runner", "function processBatch(batch, opts) { for (const m of batch.messages) opts.onMessage(m); }", "processBatch(batch, { onMessage: handle });"],
+    ["a list of handlers mapped over", "const CHANNELS = [handle];", "for (const m of batch.messages) { await Promise.all(CHANNELS.map((send) => send(m))); m.ack(); }"],
+  ])("are both unknown, from the scanner's own fact, for a consumer that reaches %s", (_, top, body) => {
+    const text = `import { deliver } from "./deliver";\nasync function handle(m) { await deliver(m); }\n${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: [], complete: false });
     const m = heuristicModel("notify-queue");
-    const dedup = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, dedup_signals: ["message_id_check" as const] } : f)) } };
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      const rs = only(rule, hidden);
+      expect(rs, rule.id).toMatchObject([{ subject: Q, status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
+      expect(rs[0]?.message, rule.id).toContain("could not follow");
+    }
+  });
+
+  it("silences only the idempotency finding when a dedup key is written before the effects", () => {
+    const m = heuristicModel("notify-queue");
+    const dedup = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, dedup_signals: ["dedup_key_before_effect" as const, "message_id_check" as const] } : f)) } };
     expect(only(queuesIdempotency, dedup)).toEqual([]);
     expect(only(queuesBatchRedelivery, dedup)).toHaveLength(1);
+  });
+
+  // Spec §8.1: a msg.id check is a weak sign. The scanner sets it on any read of the id (a bind argument, a log line),
+  // so alone it never silences the finding; the message says what was seen.
+  it.each([
+    [
+      "a claim prepared before the loop, bound to the id and run after the fetch",
+      'const claim = env.DB.prepare("INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING");\nfor (const m of batch.messages) { await fetch(URL); const r = await claim.bind(m.id).run(); if (r.meta.changes === 0) continue; m.ack(); }',
+      ["external_fetch", "d1_write"],
+    ],
+    ["the id logged before the fetch", "for (const m of batch.messages) { console.log(m.id); await fetch(URL); m.ack(); }", ["external_fetch"]],
+  ])("keeps queues.idempotency unknown when the only sign is a message id read: %s", (_, body, effects) => {
+    const text = `const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) {\n${body}\n} };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, { DB: "d1" }).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: effects, per_message_ack: true, dedup_signals: ["message_id_check"], complete: true });
+    const m = heuristicModel("notify-queue");
+    const weak = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    const rs = only(queuesIdempotency, weak);
+    expect(rs).toMatchObject([{ subject: Q, status: "unknown", severity: "medium", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
+    expect(rs[0]?.message).toContain("message ID");
+    expect(rs[0]?.message).toContain("weak");
+    expect(only(queuesBatchRedelivery, weak)).toEqual([]);
   });
 });
 

@@ -9,6 +9,7 @@ import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts
 import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import { normalizeConfig } from "../../../src/collect/config/normalize.ts";
 import { readConfigTs, readJsonc, readToml, type RawConfigRead } from "../../../src/collect/config/read.ts";
+import { analyzeConfig } from "../../../src/collect/code/config-literal.ts";
 import { runConfigParser, type ParsedConfig } from "../../../src/collect/code/scan.ts";
 import type { ProjectConfig } from "../../../src/core/schema/config.ts";
 
@@ -341,6 +342,45 @@ describe("cloudflare.config.ts through the parser child", () => {
     // The spread may set `name`, written before it: the environment's Worker name is not known.
     expect(env(c, "staging").worker_name).toBeNull();
     expect(env(c, "staging").unresolved).toContainEqual({ key: "*", reason: expect.any(String) });
+  });
+
+  // The parser child writes a key that is not an identifier as `env["eu-west"]`; normalization must read that path
+  // back, or it clears the wrong object. Runs the child's own reader in-process (no mocked paths).
+  it("reads the parser's paths for environment names that are not identifiers", async () => {
+    vi.mocked(runConfigParser).mockImplementation(async (f) => analyzeConfig(f));
+    const kv = (n: number) => `kv_namespaces: [{ binding: "KV", id: "0000000000000000000000000000a00${n}" }]`;
+    const r = await readConfigTs(
+      [
+        'import { defineConfig } from "cf/config";',
+        "const extra = {};",
+        "const region = process.env.REGION;",
+        "export default defineConfig({",
+        '  name: "w",',
+        `  ${kv(1)},`,
+        "  env: {",
+        `    "eu-west": { ...extra, ${kv(2)} },`,
+        `    "eu.west": { ${kv(3)}, ...extra },`,
+        `    "ap-south": { name: region, ${kv(4)} },`,
+        `    staging: { ${kv(5)} },`,
+        "  },",
+        "});",
+      ].join("\n"),
+    );
+    const c = norm(r, "cloudflare-config-ts");
+    const ids = (name: string) => env(c, name).bindings.map((b) => (b.type === "kv" ? b.id : null));
+    expect(c.environments.map((e) => e.name)).toEqual(["default", "eu-west", "eu.west", "ap-south", "staging"]);
+    // Written after the spread: certain. Written before it: unknown, so not kept.
+    expect(ids("eu-west")).toEqual(["0000000000000000000000000000a002"]);
+    expect(ids("eu.west")).toEqual([]);
+    // A value that is not a literal leaves every key of its object unknown (spec §8.1), and no Worker name is guessed.
+    expect(ids("ap-south")).toEqual([]);
+    expect(env(c, "ap-south").worker_name).toBeNull();
+    for (const name of ["eu-west", "eu.west", "ap-south"]) expect(env(c, name).unresolved, name).toContainEqual({ key: "*", reason: expect.any(String) });
+    expect(ids("staging")).toEqual(["0000000000000000000000000000a005"]);
+    expect(env(c, "staging").unresolved).toEqual([]);
+    expect(ids("default")).toEqual(["0000000000000000000000000000a001"]);
+    expect(r.lineOf(["env", "eu-west", "kv_namespaces", 0, "id"])).toBe(8);
+    expect(r.lineOf(["env", "staging", "kv_namespaces", 0, "id"])).toBe(11);
   });
 
   it("an environment whose own name is not a literal has no guessed Worker name", async () => {

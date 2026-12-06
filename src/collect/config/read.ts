@@ -16,12 +16,28 @@ export interface RawConfigRead {
   unreadable?: { reason: NotExaminedReason };
 }
 
-/** `kv_namespaces[0].id`, the path form of the cf config parser. */
-export const pathKey = (path: Seg[]): string => path.reduce<string>((s, p) => (typeof p === "number" ? `${s}[${p}]` : s === "" ? p : `${s}.${p}`), "");
+const IDENT = /^[A-Za-z_$][\w$]*$/;
+
+/**
+ * `kv_namespaces[0].id`, `env["eu-west"].name`: the path form of the cf config parser (config-literal.ts), a dot for
+ * an identifier key, a JSON string in brackets for any other, `[n]` for an index.
+ */
+export const pathKey = (path: Seg[]): string =>
+  path.reduce<string>((s, p) => (typeof p === "number" ? `${s}[${p}]` : !IDENT.test(p) ? `${s}[${JSON.stringify(p)}]` : s === "" ? p : `${s}.${p}`), "");
 
 export function parsePathKey(key: string): Seg[] {
   const out: Seg[] = [];
-  for (const m of key.matchAll(/\[(\d+)\]|([^.[\]]+)/g)) out.push(m[1] !== undefined ? Number(m[1]) : (m[2] as string));
+  for (const m of key.matchAll(/\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]|([^.[\]]+)/g)) {
+    if (m[1] !== undefined) out.push(Number(m[1]));
+    else if (m[2] !== undefined) {
+      // The child writes the key with JSON.stringify; a key it did not write that way is kept as written.
+      try {
+        out.push(String(JSON.parse(m[2])));
+      } catch {
+        out.push(m[2]);
+      }
+    } else out.push(m[3] as string);
+  }
   return out;
 }
 
