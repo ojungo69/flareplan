@@ -3,7 +3,6 @@ title: A queue consumer that ignores duplicate delivery
 domain: review
 answerable: true
 owner: Task 12
-red: true
 repo: ../../../fixtures/workers/notify-queue
 steps:
   - run: [check]

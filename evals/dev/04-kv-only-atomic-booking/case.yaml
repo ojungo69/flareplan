@@ -3,7 +3,6 @@ title: Atomic booking confirmation with KV alone
 domain: review
 answerable: true
 owner: Task 12 + Task 13
-red: true
 repo: ../../../fixtures/workers/booking-kv
 overlay: overlay
 steps:

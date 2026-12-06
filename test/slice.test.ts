@@ -187,14 +187,24 @@ describe("vertical slice on booking-kv", () => {
     expect((await run(["review", ".dev.vars", "--json"], "2026-12-06T10:00:00.000Z")).env?.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED" });
   });
 
-  it("prints a Markdown summary without --json, and --allow-needs turns the needs exit into 0", async () => {
+  it("prints a Markdown summary without --json; --allow-needs keeps a counted fail and clears needs alone", async () => {
     await run(["review", PROPOSAL, "--json"], "2026-12-06T10:00:00.000Z");
     const text = await run(["check"], "2026-12-06T10:01:00.000Z");
+    // Needs outrank a fail in the exit code (precedence in src/core/output.ts).
     expect(text.exit).toBe(4);
     expect(text.out).toContain("| Rule | Subject | Status | Freshness | Provenance | Severity | Reused | Message |");
     expect(text.out).toMatch(/^\| snapshot\.coverage \| kv\.namespaces\.list \| unknown \|/m);
+    expect(text.out).toMatch(/^\| kv\.atomic-requirement \| kv\.read-then-write:src\/booking\.ts#claimSlot \| fail \|/m);
     expect(text.out).toContain("flareplan inspect --account");
-    expect((await run(["check", "--allow-needs", "--json"], "2026-12-06T10:02:00.000Z")).exit).toBe(0);
+    // booking-kv is the KV-only booking of case 04: its fail is real, so --allow-needs exits 1, not 0.
+    expect((await run(["check", "--allow-needs", "--json"], "2026-12-06T10:02:00.000Z")).exit).toBe(1);
+    // Without the requirement's code link nothing fails and only needs remain; --allow-needs turns those into 0.
+    const req = join(repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    await writeFile(req, (await readFile(req, "utf8")).replace(/^links:\n {2}code: \[.*\]$/m, "links:\n  code: []"));
+    const needsOnly = await run(["check", "--json"], "2026-12-06T10:03:00.000Z");
+    expect(checks(needsOnly.env).filter((r) => r.status === "fail")).toEqual([]);
+    expect(needsOnly.exit).toBe(4);
+    expect((await run(["check", "--allow-needs", "--json"], "2026-12-06T10:04:00.000Z")).exit).toBe(0);
   });
 
   it("never prints or writes the planted canaries", async () => {
