@@ -282,6 +282,20 @@ describe("review of a scaffolded proposal", () => {
     await writeFile(join(t.repo, "src/booking.ts"), `${original}\n// changed while it was not examined\n`);
     expect((await t.run(["review", FILE])).env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: "src/booking.ts", got: "content_changed" });
   });
+
+  it("keeps the recorded digest of a cited file the scan skipped, so the decision still depends on it", async () => {
+    await t.run(["review", FILE]);
+    const recorded = (await loadModel(t.root, { now: T1 })).decisions[0]!.deps.code[CODE];
+    expect(recorded).toMatch(/^sha256:/);
+    const original = await readFile(join(t.repo, "src/booking.ts"), "utf8");
+    await mkdir(join(t.repo, "lib"));
+    await writeFile(join(t.repo, "lib/booking.ts"), original);
+    await rm(join(t.repo, "src/booking.ts"));
+    await symlink("../lib/booking.ts", join(t.repo, "src/booking.ts"));
+    await t.run(["review", FILE, "--rebase"], T2);
+    // Dropped, a later change to the file would write no ChangeImpact; only a re-review would see it.
+    expect((await loadModel(t.root, { now: T2 })).decisions[0]!.deps.code[CODE]).toBe(recorded);
+  });
 });
 
 describe("what a reconsider-when watches is a dependency too", () => {

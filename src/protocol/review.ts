@@ -90,9 +90,10 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
  * Records only the inputs the proposal actually cites or watches (spec §6.7): the account snapshot only when a claim
  * cites an observation, so a later `inspect --account` does not change a decision that never read the account; and
  * each fact and requirement a reconsider-when watches, since without a baseline it could never fire. Unknown
- * references are left to evidence.integrity.
+ * references are left to evidence.integrity. A cited file the scan skipped keeps its digest from `keep` (the record's
+ * deps), as currentBase does, so the decision still depends on it and a later change to it is still seen.
  */
-function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): DecisionDeps {
+function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: DecisionDeps): DecisionDeps {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   const codeKeys = new Set(m.code.facts.map((f) => f.key));
   const requirements: Record<string, Digest> = {};
@@ -112,8 +113,8 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): Decision
     if ("fact" in ev) {
       const f = m.facts.get(ev.fact);
       if (f) facts[ev.fact] = factDigest(f);
-    } else if ("code" in ev && codeKeys.has(ev.code)) {
-      const d = files.get(codeFile(ev.code));
+    } else if ("code" in ev) {
+      const d = codeKeys.has(ev.code) ? files.get(codeFile(ev.code)) : notExamined(m, codeFile(ev.code)) ? keep?.code[ev.code] : undefined;
       if (d) code[ev.code] = d;
     }
   }
@@ -250,10 +251,10 @@ export async function reviewProposal(
   const proposalDigest = digest(p);
   const id = existing ?? makeId("DEC", p.decision.key, proposalDigest);
   const obligations = await obligationsOf(root, p, id);
-  const deps = depsOf(p, model, obligations);
-  const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   const ledger = await openLedger(root);
   const current = await ledger.read("Decision", id);
+  const deps = depsOf(p, model, obligations, current?.deps);
+  const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   // An update keeps its decision's key: the key names the decision's one ADR, so another decision's key would take
   // over that one's ADR, and a new key would leave the old ADR behind at an older revision.
   if (existing && current && p.decision.key !== current.key) {
