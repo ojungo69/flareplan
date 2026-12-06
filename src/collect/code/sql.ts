@@ -132,7 +132,7 @@ function balanced(s: string, open: number): string {
   return s.slice(open + 1);
 }
 
-function splitTop(body: string): string[] {
+function splitTop(body: string, sep = ","): string[] {
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
@@ -141,7 +141,7 @@ function splitTop(body: string): string[] {
     if (c === "'" || c === '"') i = closingQuote(body, i);
     else if (c === "(") depth++;
     else if (c === ")") depth--;
-    else if (c === "," && depth === 0) {
+    else if (c === sep && depth === 0) {
       parts.push(body.slice(start, i));
       start = i + 1;
     }
@@ -150,32 +150,70 @@ function splitTop(body: string): string[] {
   return parts;
 }
 
-const CREATE_TABLE = String.raw`\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}`;
+/** A UNIQUE or PRIMARY KEY constraint; `primaryKey` marks a PRIMARY KEY that is not also declared UNIQUE. */
+export type Constraint = { table: string; columns: string[]; primaryKey: boolean };
 
-/** The tables migration SQL creates, lower case. */
-export const createdTables = (sqlText: string): string[] => [...strip(sqlText).matchAll(new RegExp(CREATE_TABLE, "gi"))].map((m) => unquote(m[1] ?? "").toLowerCase());
+// Statements of a migration that change which tables and constraints exist, each anchored at a statement's start.
+const CREATE_TABLE = new RegExp(String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(IF\s+NOT\s+EXISTS\s+)?${NAME}\s*(\()?`, "i");
+const UNIQUE_INDEX = new RegExp(String.raw`^CREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(([^)]*)\)`, "i");
+const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX)\s+(?:IF\s+EXISTS\s+)?${NAME}`, "i");
+// `RENAME TO t` renames the table; `RENAME [COLUMN] a TO b` a column.
+const RENAME = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+RENAME\s+(?:(?:COLUMN\s+)?${NAME}\s+)?TO\s+${NAME}`, "i");
 
-/**
- * UNIQUE and PRIMARY KEY constraints (column or table level) and CREATE UNIQUE INDEX, from migration SQL.
- * `primaryKey` marks a PRIMARY KEY that is not also declared UNIQUE.
- */
-export function uniqueConstraints(sqlText: string): { table: string; columns: string[]; primaryKey: boolean }[] {
-  const s = strip(sqlText);
-  const out: { table: string; columns: string[]; primaryKey: boolean }[] = [];
-  const createTable = new RegExp(String.raw`${CREATE_TABLE}\s*\(`, "gi");
-  for (const m of s.matchAll(createTable)) {
-    const table = unquote(m[1] ?? "");
-    for (const raw of splitTop(balanced(s, m.index + m[0].length - 1))) {
-      const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
-      const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
-      if (tableLevel) out.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? "") });
-      else if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(part)) {
-        const column = new RegExp(`^${IDENT}`).exec(part)?.[0];
-        if (column) out.push({ table, columns: [unquote(column).toLowerCase()], primaryKey: !/\bUNIQUE\b/i.test(part) });
-      }
+/** The column and table constraints in the body of a CREATE TABLE. */
+function tableConstraints(table: string, body: string): Constraint[] {
+  const out: Constraint[] = [];
+  for (const raw of splitTop(body)) {
+    const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
+    const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
+    if (tableLevel) out.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? "") });
+    else if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(part)) {
+      const column = new RegExp(`^${IDENT}`).exec(part)?.[0];
+      if (column) out.push({ table, columns: [unquote(column).toLowerCase()], primaryKey: !/\bUNIQUE\b/i.test(part) });
     }
   }
-  const uniqueIndex = new RegExp(String.raw`\bCREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(([^)]*)\)`, "gi");
-  for (const m of s.matchAll(uniqueIndex)) out.push({ table: unquote(m[2] ?? ""), columns: columns(m[3] ?? ""), primaryKey: false });
   return out;
+}
+
+/**
+ * The tables one database's migrations leave, by lower-case name, with their UNIQUE and PRIMARY KEY constraints
+ * (column or table level, CREATE UNIQUE INDEX). The statements are replayed in the order the files run, following
+ * DROP TABLE, DROP INDEX and ALTER TABLE … RENAME, so the table rebuild drizzle-kit and Prisma write (CREATE TABLE
+ * __new_t …; DROP TABLE t; ALTER TABLE __new_t RENAME TO t) leaves the new table's constraints on t, even when an
+ * earlier file created t. `whole` is false for a table whose history they do not show (renamed from a table they do
+ * not create, or only given an index): it may have constraints they do not list.
+ */
+export function migratedTables(sqlTexts: string[]): Map<string, { whole: boolean; constraints: Constraint[] }> {
+  const tables = new Map<string, { whole: boolean; constraints: (Constraint & { index?: string })[] }>();
+  for (const s of sqlTexts.flatMap((text) => splitTop(strip(text), ";").map((x) => x.trim()))) {
+    let m: RegExpExecArray | null;
+    if ((m = CREATE_TABLE.exec(s))) {
+      const table = unquote(m[2] ?? "");
+      // IF NOT EXISTS on a table that is already there changes nothing.
+      if (m[1] && tables.has(table.toLowerCase())) continue;
+      tables.set(table.toLowerCase(), { whole: true, constraints: m[3] ? tableConstraints(table, balanced(s, m.index + m[0].length - 1)) : [] });
+    } else if ((m = UNIQUE_INDEX.exec(s))) {
+      const table = unquote(m[2] ?? "");
+      const t = tables.get(table.toLowerCase()) ?? { whole: false, constraints: [] };
+      t.constraints.push({ table, columns: columns(m[3] ?? ""), primaryKey: false, index: unquote(m[1] ?? "").toLowerCase() });
+      tables.set(table.toLowerCase(), t);
+    } else if ((m = DROP.exec(s))) {
+      // A table's indexes go with it.
+      const name = unquote(m[2] ?? "").toLowerCase();
+      if (/^TABLE$/i.test(m[1] ?? "")) tables.delete(name);
+      else for (const t of tables.values()) t.constraints = t.constraints.filter((c) => c.index !== name);
+    } else if ((m = RENAME.exec(s))) {
+      const from = unquote(m[1] ?? "").toLowerCase();
+      const to = unquote(m[3] ?? "");
+      const t = tables.get(from);
+      if (m[2]) {
+        const [a, b] = [unquote(m[2]).toLowerCase(), to.toLowerCase()];
+        for (const c of t?.constraints ?? []) c.columns = c.columns.map((col) => (col === a ? b : col));
+        continue;
+      }
+      tables.delete(from);
+      tables.set(to.toLowerCase(), { whole: t?.whole ?? false, constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })) });
+    }
+  }
+  return tables;
 }

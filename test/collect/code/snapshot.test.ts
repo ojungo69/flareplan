@@ -8,6 +8,8 @@ import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectConfig } from "../../../src/core/schema/config.ts";
+import { d1CheckThenAct } from "../../../src/rules/d1-check-then-act.ts";
+import { heuristicModel } from "../../rules/heuristic-model.ts";
 
 // The real loader, wrapped so one test can add an environment the Task 7 stub does not read yet.
 vi.mock("../../../src/collect/config/load.ts", async (importOriginal) => {
@@ -232,6 +234,55 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (${columns});\n`);
     await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([expected]);
+  });
+
+  // drizzle-kit and Prisma change a SQLite table by rebuilding it, so the constraints of the new table end up under the
+  // old name; a later migration may move it across files. Fed to the rule, the claim the UNIQUE guards stays silent.
+  it.each([
+    [
+      "a UNIQUE in the new table's CREATE",
+      "CREATE TABLE __new_bookings (id INTEGER PRIMARY KEY, slot TEXT NOT NULL UNIQUE, user TEXT);\nINSERT INTO __new_bookings SELECT id, slot, user FROM bookings;\nDROP TABLE bookings;\nALTER TABLE __new_bookings RENAME TO bookings;\n",
+    ],
+    [
+      "a unique index made after the rename, as drizzle-kit writes it",
+      [
+        "PRAGMA foreign_keys=OFF;--> statement-breakpoint",
+        "CREATE TABLE `__new_bookings` (\n\t`id` integer PRIMARY KEY NOT NULL,\n\t`slot` text NOT NULL,\n\t`user` text\n);\n--> statement-breakpoint",
+        'INSERT INTO `__new_bookings`("id", "slot", "user") SELECT "id", "slot", "user" FROM `bookings`;--> statement-breakpoint',
+        "DROP TABLE `bookings`;--> statement-breakpoint",
+        "ALTER TABLE `__new_bookings` RENAME TO `bookings`;--> statement-breakpoint",
+        "PRAGMA foreign_keys=ON;--> statement-breakpoint",
+        "CREATE UNIQUE INDEX `bookings_slot_unique` ON `bookings` (`slot`);",
+      ].join("\n"),
+    ],
+  ])("follows a table rebuild that adds %s", async (_, rebuild) => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT, user TEXT);\n");
+    await put("migrations/0003_rebuild.sql", rebuild);
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.unique_constraints).toEqual([{ table: "bookings", columns: ["slot"] }]);
+    const [fact] = ofKind(s.facts, "d1.check-then-act");
+    expect(fact?.mitigations).toEqual(["checks_changes", "unique_constraint", "on_conflict"]);
+    const m = heuristicModel("d1-race-linked");
+    const linked = { ...m, code: s, requirements: m.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code: [fact!.key] } } })) };
+    expect(d1CheckThenAct.evaluate(linked)).toEqual([]);
+  });
+
+  // The dangerous direction: a constraint the migrations dropped must not still guard a claim.
+  it("drops a table's constraints, unique indexes included, when a rebuild drops the table", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT, user TEXT);\nCREATE UNIQUE INDEX bookings_slot ON bookings (slot);\n");
+    await put("migrations/0003_rebuild.sql", "CREATE TABLE new_bookings (id INTEGER PRIMARY KEY, slot TEXT, user TEXT);\nINSERT INTO new_bookings SELECT * FROM bookings;\nDROP TABLE bookings;\nALTER TABLE new_bookings RENAME TO bookings;\n");
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.unique_constraints).toEqual([]);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  // Its constraints before the rename are not in the migrations read: no claim is dropped on a guess.
+  it("keeps a checked INSERT OR IGNORE's mitigations for a table renamed from one the migrations do not create", async () => {
+    await put("migrations/0002_rename.sql", "ALTER TABLE legacy_bookings RENAME TO bookings;\n");
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
   });
 
   // Nothing read says which constraints the table has: no claim is dropped on a guess.
