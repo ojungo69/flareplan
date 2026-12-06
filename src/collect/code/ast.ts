@@ -379,8 +379,9 @@ function bindEnvParam(param: N | undefined, fn: Fn, ctx: Ctx): void {
 /**
  * A parameter typed `Env`, `BookingEnv`, …: it holds the Worker env whatever its name (`claim(bindings: Env)`).
  * shortcut: an untyped parameter under another name (`claim(e, slot)` called as `claim(env, slot)`) is not seen as
- * the env, so its binding calls give no facts and no scope entry; bind the parameters of called same-file functions
- * if JavaScript Workers lose facts this way.
+ * the env, so its binding calls give no facts; a same-file call that passes the env is reported as not examined
+ * (analyze.ts envHandedOff), a call from another file is not. Bind the parameters of called functions if JavaScript
+ * Workers lose facts this way.
  */
 function envTyped(param: N): boolean {
   const p = param.type === "AssignmentPattern" ? param.left : param;

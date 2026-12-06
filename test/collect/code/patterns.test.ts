@@ -80,9 +80,18 @@ describe("env.use", () => {
     expect(r.notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
   });
 
+  // The callee's binding calls on `e` are not seen (ast.ts envTyped shortcut), so the hand-off is reported instead.
+  it("reports the env handed to a same-file function whose parameter is not seen as the env", () => {
+    const text = (params: string) => `async function claim(${params}) {\n  return null;\n}\nexport default { async fetch(req, env) { return claim(env, "a"); } };\n`;
+    expect(scan(text("e, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
+    expect(scan(text("env, slot")).notExamined).toEqual([]);
+    expect(scan(text("e: Env, slot")).notExamined).toEqual([]);
+    expect(scan(text("{ KV }, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
+  });
+
   it("does not report the env handed to same-file or relative code, or to the platform", () => {
     const r = scan(
-      'import { book } from "./booking";\nimport { DurableObject } from "cloudflare:workers";\nfunction local(e) { return e; }\nexport default { async fetch(req, env) { local(env); return book(env, req); } };\nexport class Room extends DurableObject { constructor(ctx, env) { super(ctx, env); } }\n',
+      'import { book } from "./booking";\nimport { DurableObject } from "cloudflare:workers";\nfunction local(env) { return env; }\nexport default { async fetch(req, env) { local(env); return book(env, req); } };\nexport class Room extends DurableObject { constructor(ctx, env) { super(ctx, env); } }\n',
     );
     expect(r.notExamined).toEqual([]);
   });
