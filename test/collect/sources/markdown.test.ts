@@ -111,7 +111,7 @@ describe("adversarial pages", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  // At the 5 MB fetch cap the wave-1 code (aa6b28d) spent 11 to 19 s of CPU on each opener run in the matcher and the
+  // At the 5 MB fetch cap the wave-1 code spent 11 to 19 s of CPU on each opener run in the matcher and the
   // detector together: every `[`, `![`, `<!--` or `\[` of the run scanned its whole window again. They now take under
   // 0.7 s each. The 1.3 million one-line sections of the last run took 5.4 s there and about 3.3 s now (up to 4 s inside
   // the full suite), so its budget catches only a slowdown of about 2 times or more. Each run has its own budget, so one

@@ -1,6 +1,8 @@
 # False positives on official Cloudflare templates (spec §15.2)
 
-Measured on 2026-12-07 with FlarePlan at commit `20ee5b3` (`scripts/clean-corpus.sh`).
+Measured on 2026-12-07 with `scripts/clean-corpus.sh`, first after the commit "fix(code): an ack in the loop that
+calls unfollowed code counts as per-message", then again after the IF-B2 follow-up was merged ("merge: IF-B2
+follow-up"), which made the code scanner stricter. Both runs gave the same counts.
 
 ## Method
 
@@ -44,9 +46,11 @@ The 29 unknown results, by rule (each carries an Action):
 
 The first runs on this corpus showed three wrong unknowns, now fixed (each with a test):
 
-- An `assets` block without a binding name was read as an unreadable entry (`6c4e978`).
-- `queues.batch-redelivery` fired on a consumer that acks inside its message loop (`6c4e978`).
-- An ack in a loop that calls helpers the scanner could not follow was not counted as per-message (`20ee5b3`).
+- An `assets` block without a binding name was read as an unreadable entry (commit "fix: two false unknowns found on
+  the official templates").
+- `queues.batch-redelivery` fired on a consumer that acks inside its message loop (same commit).
+- An ack in a loop that calls helpers the scanner could not follow was not counted as per-message (commit
+  "fix(code): an ack in the loop that calls unfollowed code counts as per-message").
 
 ## Limits
 
