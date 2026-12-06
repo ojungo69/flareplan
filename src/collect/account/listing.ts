@@ -7,7 +7,7 @@ import { ALLOWLIST } from "./allowlist.ts";
 // once, a sign-in that changed during the run. Every other reason comes back on every run: cf output FlarePlan does
 // not read (drift), or FlarePlan's own page limit. snapshot.coverage and account.resource-exists give these Actions
 // and cache their results by rule version, so a change here (or to ALLOWLIST's permissions) needs both versions bumped.
-const TRANSIENT = new Set(["timeout", "count_mismatch", "cursor_repeat", "cf_not_run", "identity_changed", "target_unreachable"]);
+const TRANSIENT = new Set(["timeout", "count_mismatch", "cursor_repeat", "listing_changed", "cf_not_run", "identity_changed", "target_unreachable"]);
 
 const ARGV = ["inspect", "--account"];
 

@@ -22,6 +22,8 @@ export async function paginate(
   const started = Date.now();
   const items: Resource[] = [];
   const seenCursors = new Set<string>();
+  const seen = new Set<string>();
+  let firstTotals: (number | undefined)[] | undefined;
   let fetched = 0;
   let total: number | null = null;
   let totalCount: number | undefined;
@@ -53,13 +55,22 @@ export async function paginate(
     // A page is counted only when cf echoes its number: if cf ignored --page, every answer would be page 1 again. That
     // drift comes back on every run, unlike a repeated R2 cursor, so it has its own reason.
     if (page !== undefined && r.info.page !== page) return done("partial", r.info.page === undefined ? "page_unconfirmed" : "page_mismatch");
+    // A listing that changed between pages may skip or repeat an item (page numbers are offsets) while the last page's
+    // totals still agree with the count: its totals moving from the first page's, or an item coming back, says so.
+    // The changed page is dropped, like a repeated one. (A cursor that comes back is cursor_repeat, below.)
+    const totals = [r.info.total_pages, r.info.total_count];
+    firstTotals ??= totals;
+    if (totals.some((n, i) => n !== undefined && firstTotals![i] !== undefined && n !== firstTotals![i])) return done("partial", "listing_changed");
+    const mapped = r.items.map((x) => spec.mapItem(x));
+    const ids = mapped.flatMap((x) => (x ? [`${x.type}/${"id" in x ? x.id : "name" in x ? x.name : x.worker}`] : []));
+    if (page !== undefined && ids.some((id, i) => seen.has(id) || ids.indexOf(id) !== i)) return done("partial", "listing_changed");
     fetched++;
     raw += r.items.length;
-    for (const x of r.items) {
-      const resource = spec.mapItem(x);
+    for (const resource of mapped) {
       if (resource) items.push(resource);
       else unmapped++;
     }
+    for (const id of ids) seen.add(id);
     totalCount = r.info.total_count ?? totalCount;
     if (spec.pagination === "page") {
       const { per_page, total_pages, total_count } = r.info;
