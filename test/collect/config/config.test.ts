@@ -299,7 +299,7 @@ describe("normalizeConfig", () => {
     const c = norm(readJsonc('{"assets":{"binding":"A","directory":"d"},"send_email":[{"name":"M"}],"ratelimits":[{"name":"R"}],"workflows":[{"name":"w","binding":"W","class_name":"X"}],"unsafe":{"bindings":[{"name":"U","type":"x","secret":"CANARY"}]},"wasm_modules":{"WM":"./a.wasm"},"env":{"s":{}}}'));
     const names = (n: string) => env(c, n).bindings.map((b) => `${b.type === "other" ? b.config_key : b.type}:${b.name}`).sort();
     expect(names("default")).toEqual(["assets:A", "ratelimits:R", "send_email:M", "unsafe:U", "wasm_modules:WM", "workflows:W"]);
-    // The schema notes no non-inheritance for assets, so it is inherited; wasm_modules is top-level-only and applies to every environment.
+    // Wrangler's validator inherits assets; wasm_modules is top-level-only and applies to every environment.
     expect(names("s")).toEqual(["assets:A", "wasm_modules:WM"]);
     expect(JSON.stringify(c)).not.toContain("CANARY");
   });

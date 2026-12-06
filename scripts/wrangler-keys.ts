@@ -11,9 +11,7 @@ interface Schema {
 
 const ref = (def: string, key: string) => `wrangler-schema#${def}.${key}`;
 
-// Doc facts that override or back the schema. durable_objects: the docs say it is not inherited but the schema
-// description carries no note (a known disagreement), so both origins are listed. migrations: nothing in the
-// schema or the docs says whether named environments inherit it, so it stays unknown.
+// Doc facts that override or back the schema. Keep the existing conservative treatment of legacy migrations.
 const OVERLAY: Record<string, { status?: InheritanceStatus; fact: string | null }> = {
   durable_objects: { status: "not_inherited", fact: "SF-env-non-inheritable-def" },
   exports: { status: "inherited", fact: "SF-do-exports-env-inherit" },
@@ -22,17 +20,32 @@ const OVERLAY: Record<string, { status?: InheritanceStatus; fact: string | null 
   secrets: { fact: "SF-env-secrets-non-inheritable" },
 };
 
+// RawEnvironment describes which keys are allowed in env, not which inherit. Use the pinned validator for
+// positive inheritance claims the schema's descriptions cannot establish, including helper-normalized keys.
+const VALIDATION_VERSION = "4.171.0";
+const VALIDATION_SOURCE = `https://github.com/cloudflare/workers-sdk/blob/wrangler@${VALIDATION_VERSION}/packages/workers-utils/src/config/validation.ts`;
+const INHERITED = new Set([
+  "access", "account_id", "assets", "base_dir", "build", "cache", "compatibility_date", "compatibility_flags", "compliance_region",
+  "find_additional_modules", "first_party_worker", "jsx_factory", "jsx_fragment", "keep_names", "limits", "logfwdr", "logpush",
+  "main", "minify", "name", "no_bundle", "observability", "placement", "preserve_file_names", "preview_urls", "previews",
+  "python_modules", "route", "routes", "rules", "triggers", "tsconfig", "upload_source_maps", "workers_dev",
+]);
+const NOT_INHERITED = new Set(["k2", "version_metadata"]);
+
 export function buildTable(schema: Schema, schemaSha256: string, wranglerVersion: string): InheritanceTable {
   const top = schema.definitions.RawConfig.properties;
   const env = schema.definitions.RawEnvironment.properties;
   const keys: InheritanceTable["keys"] = {};
   for (const key of [...new Set([...Object.keys(top), ...Object.keys(env)])].sort()) {
     const inEnv = env[key];
-    const status: InheritanceStatus = !inEnv ? "top_level_only" : /not (automatically )?inherited/i.test(inEnv.description ?? "") ? "not_inherited" : "inherited";
     const o = OVERLAY[key];
+    const validation = wranglerVersion === VALIDATION_VERSION && inEnv
+      ? NOT_INHERITED.has(key) ? "not_inherited" : INHERITED.has(key) ? "inherited" : null
+      : null;
+    const status: InheritanceStatus = !inEnv ? "top_level_only" : /not (automatically )?inherited/i.test(inEnv.description ?? "") ? "not_inherited" : "unknown";
     keys[key] = {
-      status: o?.status ?? status,
-      sources: [ref(inEnv ? "RawEnvironment" : "RawConfig", key), ...(o?.fact ? [o.fact] : [])],
+      status: o?.status ?? validation ?? status,
+      sources: [ref(inEnv ? "RawEnvironment" : "RawConfig", key), ...(o?.fact ? [o.fact] : []), ...(validation ? [VALIDATION_SOURCE] : [])],
     };
   }
   return InheritanceTable.parse({ wrangler_version: wranglerVersion, schema_sha256: schemaSha256, keys });

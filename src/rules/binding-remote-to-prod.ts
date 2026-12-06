@@ -3,7 +3,7 @@ import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { configKeyOf } from "./binding-declared-vs-used.ts";
-import { resourceKeys } from "./env-resource-mapping.ts";
+import { resourceIdentities } from "./env-resource-mapping.ts";
 import { result, type Rule } from "./types.ts";
 
 const askUser = (subject: string, template: string, params: Record<string, string>, doneWhen: string) =>
@@ -11,7 +11,7 @@ const askUser = (subject: string, template: string, params: Record<string, strin
 
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
-  version: 5,
+  version: 6,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -19,7 +19,7 @@ export const bindingRemoteToProd: Rule = {
   limitations: [
     "Production is only what environments.<name>.production says in flareplan.yaml; names such as production or prod never decide a result.",
     "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config (an R2 bucket within its jurisdiction); a remote binding of any other kind is unknown outside production.",
-    "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind are written literally, and a name (an R2 bucket, a D1 database without an ID) is on an account known to be the same as or other than that of each environment that names it too.",
+    "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind can be compared and are distinct. A bucket name within its jurisdiction or a D1 name without an ID can match only within one account.",
     "A service binding's remote flag is not read: only a services entry that is not written literally is asked about.",
   ],
   reads: ["config", "settings"],
@@ -29,8 +29,11 @@ export const bindingRemoteToProd: Rule = {
     const mapping = m.settings.environments;
     const prodEnvs = new Set(Object.entries(mapping ?? {}).filter(([, e]) => e.production === true).map(([name]) => name));
     const prodInConfig = config.environments.filter((e) => prodEnvs.has(e.name));
-    const resourceKey = resourceKeys(config, m.settings).key;
-    const prodResources = new Set(prodInConfig.flatMap((e) => e.bindings.map((b) => resourceKey(b, e))));
+    const { resolve, compare } = resourceIdentities(config, m.settings);
+    const prodBindings = Map.groupBy(
+      prodInConfig.flatMap((env) => env.bindings.map((binding) => ({ env, type: binding.type, resource: resolve(binding, env) }))),
+      (b) => b.type,
+    );
     // Passing needs both sides: some production is named and its resources are readable, and this environment is said not to be production.
     const prodKnown = prodEnvs.size > 0 && prodInConfig.length === prodEnvs.size;
     const scope = { examined: [config.file, "flareplan.yaml"], not_examined: [] };
@@ -57,14 +60,19 @@ export const bindingRemoteToProd: Rule = {
           );
           return;
         }
-        const key = resourceKey(b, env);
+        const resource = resolve(b, env);
         const inProd = prodEnvs.has(env.name);
+        const candidates = prodBindings.get(b.type) ?? [];
+        const comparisons = !inProd && resource
+          ? candidates.flatMap((p) => p.resource ? [compare(resource, env, p.resource, p.env)] : [])
+          : [];
         // The config alone proves sharing, so it fails even when the environment is missing from the mapping.
-        const sharesProd = !inProd && key !== null && prodResources.has(key);
-        // "No production resource is the same one" needs this binding's resource and every production one of its kind
-        // read literally: not behind a spread or a non-literal part, and each with an id or name.
+        const sharesProd = comparisons.includes("same");
+        // A non-literal value may hide a production resource of this kind.
         const top = configKeyOf(b).split(".")[0];
-        const prodUnread = prodInConfig.some((e) => e.unresolved.some((u) => u.key === "*" || u.key === top) || e.bindings.some((x) => x.type === b.type && resourceKey(x, e) === null));
+        const prodUnread = candidates.some((p) => p.resource === null) || prodInConfig.some((e) => e.unresolved.some((u) => u.key === "*" || u.key === top));
+        const accountUnknown = comparisons.includes("account_unknown");
+        const databaseUnknown = comparisons.includes("database_unknown");
         if (inProd || sharesProd) {
           out.push(
             result(bindingRemoteToProd, {
@@ -98,27 +106,32 @@ export const bindingRemoteToProd: Rule = {
               ],
             }),
           );
-        } else if (key === null || prodUnread) {
-          // A resource on either side is not written literally (a spread or a non-literal id), or is a name on an account
-          // that may or may not be another environment's: it may be production's. This result asks about the binding's
-          // own entry, so the loop below does not ask about its key again.
-          if (key === null) unread.add(configKeyOf(b));
+        } else if (!resource || prodUnread || accountUnknown || databaseUnknown) {
+          const reasons: string[] = [];
+          const required: string[] = [];
+          if (!resource || prodUnread) {
+            reasons.push("At least one resource reference could not be read literally.");
+            required.push("the remote binding and production bindings of its kind are written literally with their resource references");
+            if (!resource) unread.add(configKeyOf(b));
+          }
+          if (accountUnknown) {
+            reasons.push("A production resource has the same name and it is unclear whether both environments use one account.");
+            required.push(
+              "each matching pair with unresolved accounts has literal account_id values or a shared account label that establishes one account" +
+                (b.type === "d1" ? ", or both bindings of the pair have literal database_id values" : ""),
+            );
+          }
+          if (databaseUnknown) {
+            reasons.push("A D1 name could not be matched to a database ID.");
+            required.push("the D1 bindings in unresolved comparisons have literal database_id values");
+          }
           out.push(
             result(bindingRemoteToProd, {
               ...base,
               status: "unknown",
               severity: "critical",
-              message: `${subject} is remote, and the config does not name it or a production resource of its kind literally, or names it as another environment does without saying whether the two are on one account, so whether a local run writes to a production resource is not known.`.slice(0, 500),
-              actions: [
-                makeAction(`binding.remote-to-prod:${subject}`, {
-                  kind: "ask_user",
-                  actor: "user",
-                  template: "remote_binding_resource_unknown",
-                  params: { env: env.name },
-                  argv: ["check"],
-                  doneWhen: `the config names the resources of this remote binding and of every production environment literally; where two environments name one R2 bucket, or one D1 database without database_id, account_id in the config or one account label in flareplan.yaml says whether they are on one account`,
-                }),
-              ],
+              message: `Whether a local run using ${subject} can write to production is unknown. ${reasons.join(" ")}`.slice(0, 500),
+              actions: [askUser(subject, "remote_binding_resource_unknown", { env: env.name }, required.join(". "))],
             }),
           );
         } else if (mapping?.[env.name]?.production === false && prodKnown) {
@@ -129,7 +142,7 @@ export const bindingRemoteToProd: Rule = {
               ...base,
               status: "unknown",
               severity: "critical",
-              message: `${subject} is remote, so local runs use the real resource, but flareplan.yaml does not establish which environment is production and that ${env.name} is not.`.slice(0, 500),
+              message: `${subject} is remote. The comparison needs at least one environment marked production, with every marked environment present in the config. This binding's environment also needs a production flag.`.slice(0, 500),
               actions: [
                 makeAction(`binding.remote-to-prod:${subject}`, {
                   kind: "confirm_account",
@@ -137,7 +150,7 @@ export const bindingRemoteToProd: Rule = {
                   template: "remote_binding_production_unknown",
                   params: { env: env.name },
                   argv: ["check"],
-                  doneWhen: `flareplan.yaml sets production for environments.${env.name} and marks one mapped environment production: true`,
+                  doneWhen: "flareplan.yaml sets production for this environment and marks at least one environment production: true, and every environment marked production is present in the config",
                 }),
               ],
             }),

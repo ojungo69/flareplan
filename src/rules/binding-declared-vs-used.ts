@@ -65,7 +65,8 @@ export const configUnreadableAction = (m?: Model) => {
 
 /**
  * Whether an environment is deployed: the project's mapping first, then a complete workers.list of the environment's
- * own account, under 7 days old. null means "not known".
+ * own account, under 7 days old. An inferred name can be found, but a deployment under a different name can be
+ * missed. null means "not known".
  */
 export function envDeployed(m: Model, env: EnvConfig): boolean | null {
   const mapped = m.settings.environments?.[env.name]?.deployed;
@@ -74,14 +75,15 @@ export function envDeployed(m: Model, env: EnvConfig): boolean | null {
   if (!env.worker_name || list?.status !== "complete") return null;
   // A listing of some other account says nothing about this environment, and an old one nothing about now.
   if (accountProblem(m, env, m.account!) !== null || snapshotStale(m.account!, m.now)) return null;
-  return m.account!.resources.some((r) => r.type === "worker" && r.name === env.worker_name);
+  if (m.account!.resources.some((r) => r.type === "worker" && r.name === env.worker_name)) return true;
+  return env.worker_name_provenance === "inferred" ? null : false;
 }
 
 const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 5,
+  version: 6,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -205,7 +207,14 @@ export const bindingDeclaredVsUsed: Rule = {
                 evidence,
                 actions: [
                   known
-                    ? ask("env_deployment_unknown", `environments.${env.name}.deployed is set in flareplan.yaml, or a complete workers.list of its account, under 7 days old, shows whether the worker exists`, ["deployed", "not-deployed"])
+                    ? ask(
+                        "env_deployment_unknown",
+                        `environments.${env.name}.deployed is set in flareplan.yaml` +
+                          (env.worker_name
+                            ? `, or a complete workers.list of its account, under 7 days old, ${env.worker_name_provenance === "inferred" ? "contains the inferred Worker name" : "shows whether the named Worker exists"}`
+                            : ""),
+                        ["deployed", "not-deployed"],
+                      )
                     : // Whether it is deployed does not settle this: only a declaration of its own, or a table that knows the key.
                       ask("inheritance_unknown", `${name} is declared in the ${env.name} environment itself, or FlarePlan's inheritance table classifies ${configKeyOf(fromTop).split(".")[0]}`),
                 ],
