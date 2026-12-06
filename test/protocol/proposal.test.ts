@@ -1,10 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
 import type { Model } from "../../src/core/schema/model.ts";
-import { newProposal, validateProposal } from "../../src/protocol/proposal.ts";
+import { discover } from "../../src/discover/discover.ts";
+import { newProposal, validateProposal, writeScaffold } from "../../src/protocol/proposal.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
+
+// Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
 
@@ -45,6 +49,14 @@ describe("proposal new", () => {
     await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
     expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-path", T1))).info).toMatchObject({ code: "E_VALIDATION", got: "booking-path" });
     expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-write-path", T1))).code).toBe("E_VALIDATION");
+  });
+
+  it("two scaffolds racing for one key: one is written with its base, the other is refused", async () => {
+    const r = m.requirements[0]!;
+    const found = discover(r, m);
+    const results = await Promise.allSettled([writeScaffold(t.root, m, r, found, "booking-path", T1), writeScaffold(t.root, m, r, found, "booking-path", T1)]);
+    expect(results.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect(results.flatMap((x) => (x.status === "rejected" ? [x.reason] : []))).toEqual([expect.objectContaining({ code: "E_VALIDATION", info: expect.objectContaining({ got: "booking-path" }) })]);
   });
 
   it("reports an unknown requirement and a bad key", async () => {
@@ -103,6 +115,30 @@ describe("validateProposal", () => {
       ["E_VALIDATION", "/not_selected/0/candidate"],
       ["E_VALIDATION", "/not_selected/1/reconsider_when/0/requirement_changed"],
     ]);
+  });
+
+  it("rejects a second obligation key in one candidate and a second disposition of one candidate", async () => {
+    const p = await fixture();
+    const obligation = { key: "one-winner", level: 1, statement: "Only one of two parallel bookings wins.", test: { runner: "vitest", file: "test/x.test.ts" } };
+    // Both would get one OBL ID, and attest could then run only the first.
+    p.candidates[1].obligations = [obligation, { ...obligation, statement: "Another test." }];
+    // The same key in another candidate is another obligation: its ID includes the candidate.
+    p.candidates[2].obligations = [obligation];
+    // The ADR would show the first disposition while both reconsider-when lists are evaluated.
+    p.not_selected.push({ ...p.not_selected[0], state: "deferred" });
+    expect(validateProposal(p, m).map((e) => [e.code, e.path, e.got])).toEqual([
+      ["E_VALIDATION", "/candidates/1/obligations/1/key", "one-winner"],
+      ["E_VALIDATION", "/not_selected/2/candidate", "status-quo"],
+    ]);
+  });
+
+  it("rejects a code_changed glob whose matching can take time without bound, and keeps the usual ones", async () => {
+    const p = await fixture();
+    const globs = ["src/{a,b}.ts", "src/{1..99999999}.ts", "*a*a*a*a*b", "src/+(a).ts", "src/**/*.ts", "**/handlers/**/*.test.ts", "src/*/x?[ab]*.ts"];
+    p.not_selected[0].reconsider_when = globs.map((code_changed) => ({ code_changed }));
+    expect(validateProposal(p, m).map((e) => [e.code, e.path, e.got])).toEqual(
+      globs.slice(0, 4).map((g, j) => ["E_VALIDATION", `/not_selected/0/reconsider_when/${j}/code_changed`, g]),
+    );
   });
 
   it("is the proposal validate command", async () => {

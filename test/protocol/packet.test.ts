@@ -1,12 +1,15 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import type { Decision } from "../../src/core/schema/records.ts";
 import { applyJudgments, buildPacket, findPacket } from "../../src/protocol/packet.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
+
+// Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
 const REQ = "REQ-no-double-booking";

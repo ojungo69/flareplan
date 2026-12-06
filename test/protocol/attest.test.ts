@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
@@ -122,7 +122,7 @@ describe("declaredMaxSeconds", () => {
 });
 
 describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
-  const read = async (name: string, file = "test/x.test.ts") => readSummary(await runnerOutput(name), file);
+  const read = async (name: string, file = "test/x.test.ts") => readSummary(await runnerOutput(name), file, name.startsWith("node") ? "node" : "vitest");
 
   it("counts the tests vitest ran, never skipped or todo ones", async () => {
     expect(await read("vitest-pass")).toEqual({ counted: 2, failed: 0, files: 1 });
@@ -135,7 +135,18 @@ describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
   it("reads the last summary, so a test that prints a fake one earlier is not believed", async () => {
     const out = await runnerOutput("vitest-log");
     expect(out).toContain("Tests  99 passed (99)");
-    expect(readSummary(out, "test/log.test.ts")).toEqual({ counted: 1, failed: 0, files: 1 });
+    expect(readSummary(out, "test/log.test.ts", "vitest")).toEqual({ counted: 1, failed: 0, files: 1 });
+  });
+
+  it("reads only the configured runner's format, so a node test printing a vitest summary is not believed", async () => {
+    const out = await runnerOutput("node-fake-vitest");
+    expect(out).toContain("Tests  5 passed (5)");
+    expect(readSummary(out, "test/fake.test.mjs", "node")).toEqual({ counted: 0, failed: 0, files: null });
+  });
+
+  it("reads only vitest's format for vitest, so a node block a test's child prints after vitest's summary is not believed", async () => {
+    const late = `${await runnerOutput("vitest-pass")}\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\n`;
+    expect(readSummary(late, "test/x.test.ts", "vitest")).toEqual({ counted: 2, failed: 0, files: 1 });
   });
 
   it("does not count the test node makes up for a file that registers none", async () => {
@@ -148,16 +159,18 @@ describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
   });
 
   it("fails closed on output it does not recognize", () => {
-    expect(readSummary("", "t.ts")).toBeNull();
-    expect(readSummary("all good, 3 tests passed\n", "t.ts")).toBeNull();
-    // A Tests line without the Test Files line above it is not vitest's summary.
-    expect(readSummary("      Tests  3 passed (3)\n", "t.ts")).toBeNull();
-    expect(readSummary("ℹ tests 3\nℹ pass 3\n", "t.ts")).toBeNull();
+    for (const format of ["vitest", "node"] as const) {
+      expect(readSummary("", "t.ts", format)).toBeNull();
+      expect(readSummary("all good, 3 tests passed\n", "t.ts", format)).toBeNull();
+      // A Tests line without the Test Files line above it is not vitest's summary.
+      expect(readSummary("      Tests  3 passed (3)\n", "t.ts", format)).toBeNull();
+      expect(readSummary("ℹ tests 3\nℹ pass 3\n", "t.ts", format)).toBeNull();
+    }
   });
 
   it("ignores colour codes", () => {
     const colored = "\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m (1)\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m2 passed\u001b[39m\u001b[22m (2)\n";
-    expect(readSummary(colored, "t.ts")).toEqual({ counted: 2, failed: 0, files: 1 });
+    expect(readSummary(colored, "t.ts", "vitest")).toEqual({ counted: 2, failed: 0, files: 1 });
   });
 });
 
@@ -330,6 +343,38 @@ describe("flareplan attest", () => {
     ]);
   });
 
+  it("a vitest run whose one file is not the registered one is a mismatch: vitest matches its argument as a substring", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const f = obligation.test.file;
+    // A copy under test/ contains the registered path, so vitest runs it alone and reports "Test Files  1 passed (1)".
+    const copy = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail", ran: `test/${f}` }, calls));
+    expect(copy.env.results[0]).toMatchObject({ obligation: { status: "failed", strength: "none" }, reason: "test_files_mismatch" });
+    expect(calls).toHaveLength(1);
+    const out = (stdout: string): ExecFn => async () => ({ stdout: `${stdout}\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n`, stderr: "", code: 0, signal: null });
+    // A line the test prints naming the registered file does not hide the line of the file that ran.
+    expect((await run(s, ["attest", obligation.id], out(` ✓ ${f} (2 tests) 1ms\n ✓ test/${f} (2 tests) 2ms`))).env.results[0]).toMatchObject({ reason: "test_files_mismatch" });
+    // No line names a file (the dot reporter in the runner's argv): which file ran cannot be read.
+    expect((await run(s, ["attest", obligation.id], out(""))).env.results[0]).toMatchObject({ reason: "summary_unreadable" });
+    // The registered file under a project name, or named test by test by the verbose reporter, is the registered run.
+    for (const lines of [` ✓ |unit| ${f} (2 tests) 2ms`, ` ✓ ${f} > one winner 1ms\n ✓ ${f}:3 > two 0ms`]) {
+      expect((await run(s, ["attest", obligation.id], out(lines))).env.results[0]).toMatchObject({ obligation: { status: "passed" }, reason: null });
+    }
+  });
+
+  it("reads the summary of the runner configured, never a block of the other format printed after it", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const runner = fakeRunner({ main: "vitest-pass", control: "vitest-fail" });
+    // A vitest test's detached child can print node's summary format after vitest's own.
+    const late: ExecFn = async (file, args, opts) => {
+      const r = await runner(file, args, opts);
+      return { ...r, stdout: `${r.stdout}\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\n` };
+    };
+    const { env } = await run(s, ["attest", obligation.id], late);
+    expect(env.results[0]).toMatchObject({ obligation: { status: "passed", strength: "strong", last_run: { tests_counted: 2, negative_control: "failed_as_expected" } } });
+  });
+
   it("rejects echo-style args, eval flags and pipes, and runs nothing", async () => {
     await writeUserConfig(s);
     const cases = [["-e", "console.log('ok')"], ["--eval=process.exit(0)"], ["|", "echo", "ok"], ["x.test.ts|echo ok"]];
@@ -379,6 +424,45 @@ describe("flareplan attest", () => {
     const allowed = await run(s, ["attest", obligation.id, "--allow-remote", "BOOKINGS"], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls));
     expect(allowed.exit).toBe(0);
     expect(calls).toHaveLength(2);
+  });
+
+  it("a level-2 or level-3 obligation runs only when --allow-remote names it, and the run records what was allowed", async () => {
+    await writeUserConfig(s);
+    // No binding is remote here: an integration test can still reach Cloudflare through cf, wrangler or fetch.
+    for (const level of [2, 3] as const) {
+      const { obligation } = await seedDecision(s, { key: `level-${level}`, obligation: { level } });
+      const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+      expect(refused.exit).toBe(2);
+      expect(refused.env.errors).toEqual([
+        expect.objectContaining({ code: "E_REMOTE_BINDING", got: obligation.id, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", obligation.id] } }) }),
+      ]);
+      // FlarePlan wrote that text itself: nothing from the repository to mark as untrusted.
+      expect(refused.env.untrusted).toEqual([]);
+      expect(calls).toHaveLength(0);
+      const allowed = await run(s, ["attest", obligation.id, "--allow-remote", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+      expect(allowed.exit).toBe(0);
+      expect(allowed.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: [obligation.id] } } });
+      expect(allowed.env.summary).toContain(`ran with --allow-remote ${obligation.id}`);
+    }
+    // Level 1 needs no permission, and its run says none was given.
+    const { obligation } = await seedDecision(s, { key: "level-1" });
+    const ran = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+    expect(ran.exit).toBe(0);
+    expect(ran.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: [] } } });
+  });
+
+  it("a level-2 obligation with a remote binding gets one Action naming both", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace('"id": "0000000000000000000000000000000a" }', '"id": "0000000000000000000000000000000a", "remote": true }'));
+    const { obligation } = await seedDecision(s, { obligation: { level: 2 } });
+    const refused = await run(s, ["attest", obligation.id, "--allow-remote", "BOOKINGS"], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(refused.exit).toBe(2);
+    expect(refused.env.errors).toEqual([expect.objectContaining({ got: obligation.id, fix: expect.objectContaining({ do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", `BOOKINGS,${obligation.id}`] } }) })]);
+    expect(calls).toHaveLength(0);
+    const allowed = await run(s, ["attest", obligation.id, "--allow-remote", `BOOKINGS,${obligation.id}`], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+    expect(allowed.exit).toBe(0);
+    expect(allowed.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: ["BOOKINGS", obligation.id] } } });
   });
 
   it("a service binding may be remote: refused unless --allow-remote names it", async () => {
@@ -525,9 +609,9 @@ describe("flareplan attest", () => {
       expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "test.args" });
     }
     expect(calls).toHaveLength(0);
-    const { obligation } = await seedDecision(s, { args: ["--reporter=dot", "--no-file-parallelism"], key: "args-ok" });
+    const { obligation } = await seedDecision(s, { args: ["--reporter=tree", "--no-file-parallelism"], key: "args-ok" });
     expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
-    expect(calls[0]!.args.slice(-2)).toEqual(["--reporter=dot", "--no-file-parallelism"]);
+    expect(calls[0]!.args.slice(-2)).toEqual(["--reporter=tree", "--no-file-parallelism"]);
   });
 
   it("only options that leave the registered run as it is may follow the file", async () => {
@@ -551,6 +635,8 @@ describe("flareplan attest", () => {
       // A built-in reporter whose output carries no summary FlarePlan reads, or that writes files.
       "--reporter=json",
       "--reporter=blob",
+      // Prints no file path, so whether the registered file ran cannot be read.
+      "--reporter=dot",
       // Retries or filters change what a pass means.
       "--retry=3",
       "--testNamePattern=winner",
@@ -644,9 +730,74 @@ describe("flareplan attest", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("names why the registered test cannot be read: a second name is refused as a hard link", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    await link(join(s.repo, obligation.test.file), join(s.repo, "second-name.ts"));
+    const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: obligation.test.file, got: "hard_link" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a test file rewritten while it ran (an inline snapshot, an edit) records nothing for the registered digest", async () => {
+    await writeUserConfig(s);
+    const root = await s.root();
+    for (const during of ["main", "control"] as const) {
+      const { decision, obligation } = await seedDecision(s, { key: `rewritten-${during}` });
+      const runner = fakeRunner({ main: "vitest-pass", control: "vitest-fail" });
+      // vitest outside CI fills an empty toMatchInlineSnapshot() into the test file itself.
+      const rewriting: ExecFn = async (file, args, opts) => {
+        if ((opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1") === (during === "control")) await writeFile(join(s.repo, obligation.test.file), 'it("x", () => expect(1).toMatchInlineSnapshot(`1`));\n');
+        return runner(file, args, opts);
+      };
+      const { env } = await run(s, ["attest", obligation.id], rewriting);
+      expect(env.errors[0], during).toMatchObject({ code: "E_REVISION_CONFLICT", path: obligation.test.file, expected: obligation.test.file_digest });
+      expect((await readDecision(s, decision.id)).obligations[0], during).toMatchObject({ status: "open", last_run: null });
+    }
+    await expect(readdir(join(root.privateDir, "attest"))).rejects.toThrow();
+  });
+
+  // Whether vitest writes snapshots, as each version's dist decides it from the env the run gets (isCI: std-env's, CI
+  // set and not empty). Before 4.1 every UPDATE_SNAPSHOT value, "none" included, means "all"; 4.1 reads "none" as none.
+  const SNAPSHOT_RULES = {
+    "3.2.4": (u: string | undefined, ci: boolean) => (ci && !u ? "none" : u ? "all" : "new"),
+    "5.1.2": (u: string | undefined, ci: boolean) => (u === "all" || u === "new" || u === "none" ? u : ci && !u ? "none" : u ? "all" : "new"),
+  };
+
+  it("the runner may not write snapshots, whatever its vitest version, so a run never passes on a value it wrote itself", async () => {
+    await writeUserConfig(s);
+    const pass = fakeRunner({ main: "vitest-pass" });
+    const fail = fakeRunner({ main: "vitest-fail" });
+    for (const [version, rule] of Object.entries(SNAPSHOT_RULES)) {
+      for (const [i, committed] of [true, false].entries()) {
+        const { decision, obligation } = await seedDecision(s, { key: `snapshot-${version.replaceAll(".", "-")}-${i}`, file: `flareplan-tests/snap-${version}-${i}.test.ts` });
+        const snap = join(s.repo, "flareplan-tests/__snapshots__", `snap-${version}-${i}.test.ts.snap`);
+        await mkdir(dirname(snap), { recursive: true });
+        if (committed) await writeFile(snap, 'exports[`one winner 1`] = `"right"`;\n');
+        const was = committed ? await readFile(snap, "utf8") : null;
+        // The control's implementation gives another value than the committed snapshot; a missing one fails every run.
+        const vitest: ExecFn = async (file, args, opts) => {
+          const mode = rule(opts.env?.UPDATE_SNAPSHOT, Boolean(opts.env?.CI));
+          const mismatch = committed ? opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1" : true;
+          if (!mismatch) return pass(file, args, opts);
+          if (mode === "none" || (committed && mode === "new")) return fail(file, args, opts);
+          await writeFile(snap, 'exports[`one winner 1`] = `"what this run got"`;\n');
+          return pass(file, args, opts);
+        };
+        const { env } = await run(s, ["attest", obligation.id], vitest);
+        const label = `vitest ${version}, ${committed ? "committed" : "missing"} snapshot`;
+        const stored = (await readDecision(s, decision.id)).obligations[0];
+        if (committed) expect(stored, label).toMatchObject({ status: "passed", strength: "strong", last_run: { negative_control: "failed_as_expected" } });
+        else expect(env.results[0], label).toMatchObject({ obligation: { status: "failed" }, reason: "tests_failed" });
+        expect(await readFile(snap, "utf8").catch(() => null), label).toBe(was);
+      }
+    }
+  });
+
   it("a negative control may not set credentials or runner settings", async () => {
     await writeUserConfig(s);
-    const envs: Record<string, string>[] = [{ CLOUDFLARE_API_TOKEN: "x" }, { PATH: "/tmp/fake-bin" }, { NODE_OPTIONS: "--require ./fail.js" }];
+    const envs: Record<string, string>[] = [{ CLOUDFLARE_API_TOKEN: "x" }, { PATH: "/tmp/fake-bin" }, { NODE_OPTIONS: "--require ./fail.js" }, { UPDATE_SNAPSHOT: "new" }, { CI: "" }];
     for (const [i, env] of envs.entries()) {
       const { obligation } = await seedDecision(s, { negativeControl: { env, expect: "fail" }, key: `control-${i}` });
       const res = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
@@ -665,6 +816,21 @@ describe("flareplan attest", () => {
       expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "test.file", got: "secrets_file" });
       // Refused before the file is opened, so not even its digest is printed.
       expect(raw).not.toContain("sha256:");
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses a recorded test path with glob characters: node --test reads it as a glob and runs another file", async () => {
+    await writeUserConfig(s);
+    // `node --test 'flareplan-tests/x[1].test.mjs'` runs flareplan-tests/x1.test.mjs beside it, never the registered file.
+    await mkdir(join(s.repo, "flareplan-tests"), { recursive: true });
+    await writeFile(join(s.repo, "flareplan-tests/x1.test.mjs"), 'import { test } from "node:test";\ntest("another test", () => {});\n');
+    const failing = 'import { test } from "node:test";\nimport assert from "node:assert";\ntest("registered", () => assert.strictEqual(1, 2));\n';
+    for (const [i, file] of ["flareplan-tests/x[1].test.mjs", "flareplan-tests/x?.test.mjs", "flareplan-tests/x*.test.mjs", "flareplan-tests/x{1,2}.test.mjs", "flareplan-tests/@(x1).test.mjs", "flareplan-tests/x\\1.test.mjs"].entries()) {
+      const { obligation } = await seedDecision(s, { runner: "node-test", file, testText: failing, key: `glob-${i}` });
+      const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "node-pass", control: "node-fail" }, calls));
+      expect(exit, file).toBe(2);
+      expect(env.errors[0], file).toMatchObject({ code: "E_NOT_ALLOWED", path: "test.file" });
     }
     expect(calls).toHaveLength(0);
   });

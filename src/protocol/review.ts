@@ -1,11 +1,12 @@
 import { mkdir, readdir, realpath } from "node:fs/promises";
-import { basename, relative, sep } from "node:path";
+import { basename, join, matchesGlob, relative, sep } from "node:path";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { KEY_RE, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
+import { acquireLock } from "../core/lock.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action, ErrorInfo } from "../core/schema/actions.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -13,7 +14,8 @@ import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/schema/records.ts";
 import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
-import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, readBase, validateProposal, writeBase } from "./proposal.ts";
+import { isSecretsFile } from "./attest.ts";
+import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBase } from "./proposal.ts";
 
 const MAX_PROPOSAL_BYTES = 1024 * 1024;
 const MAX_TEST_BYTES = 1024 * 1024;
@@ -23,14 +25,11 @@ const inside = (path: string, dir: string) => path === dir || path.startsWith(di
 /** How output names a file for the next command: relative to the repo (the CLI's default cwd) when inside it, else absolute. */
 export const cliPath = (root: StateRoot, path: string) => (inside(path, root.repo) ? relative(root.repo, path) : path);
 
-// .dev.vars and .env* hold secret values: never opened (spec §8.1). Lower case, since macOS opens .DEV.VARS as .dev.vars.
-const isSecretsFile = (path: string) => /^\.(?:dev\.vars|env)(?:\.|$)/.test(basename(path).toLowerCase());
-
 /**
  * Reads agent-written JSON (a proposal, judgments) only from inside the repo or the state root, and never a secrets
  * file, by its own name or through a link (spec §8.1). `arg` names the file for a follow-up command (cliPath).
  */
-export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string }> {
+export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string; path: string }> {
   const secrets = () => new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected, got: "secrets_file" });
   if (isSecretsFile(file)) throw secrets();
   let real: string;
@@ -46,7 +45,7 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
   const arg = cliPath(root, real);
   try {
-    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES)), rel, arg };
+    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES)), rel, arg, path: real };
   } catch (e) {
     if (e instanceof FlareplanError) throw e;
     throw new FlareplanError("E_VALIDATION", { path: rel, expected: "JSON", got: "invalid_json" });
@@ -62,7 +61,8 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
       // An obligation names a test the agent has already written (spec §5 step 4); its digest is recorded.
       const missing = (e: unknown): never => {
         if (!(e instanceof FlareplanError)) throw e;
-        throw new FlareplanError(e.code, { path: at, expected: "an existing test file inside the repository", got: o.test.file });
+        // The reason stays (hard_link, symlink, too_large): a second name, not a missing file, may be the problem.
+        throw new FlareplanError(e.code, { path: at, expected: "an existing test file inside the repository", got: e.info.got ?? o.test.file });
       };
       // Refused before anything is opened: by the name given, then by the name the filesystem resolves (safePath
       // already refuses symlinks).
@@ -90,9 +90,10 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
 /**
  * Records only the inputs the proposal actually cites (spec §6.7): the account snapshot only when a claim cites an
  * observation, so a later `inspect --account` does not change a decision that never read the account. Unknown
- * references are left to evidence.integrity.
+ * references are left to evidence.integrity. A cited file the scan skipped keeps its digest from `keep` (the record's
+ * deps), as currentBase does, so the decision still depends on it and a later change to it is still seen.
  */
-function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): DecisionDeps {
+function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: DecisionDeps): DecisionDeps {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   const codeKeys = new Set(m.code.facts.map((f) => f.key));
   const requirements: Record<string, Digest> = {};
@@ -107,14 +108,44 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): Decision
     if ("fact" in ev) {
       const f = m.facts.get(ev.fact);
       if (f) facts[ev.fact] = factDigest(f);
-    } else if ("code" in ev && codeKeys.has(ev.code)) {
-      const d = files.get(codeFile(ev.code));
+    } else if ("code" in ev) {
+      const d = codeKeys.has(ev.code) ? files.get(codeFile(ev.code)) : notExamined(m, codeFile(ev.code)) ? keep?.code[ev.code] : undefined;
       if (d) code[ev.code] = d;
     }
   }
   for (const o of obligations) code[o.test.file] = o.test.file_digest;
   const snapshot = evidence.some((ev) => "observation" in ev) ? (m.account?.id ?? null) : null;
   return { requirements, facts, code, snapshot, rules: Object.fromEntries(ALL_RULES.map((r) => [r.id, r.version])) };
+}
+
+/**
+ * The cited deps plus a baseline for each input a reconsider-when watches, without which it could never fire (spec
+ * §7.1): the fact, the requirement, and each scanned file a code_changed glob matches, under its path as
+ * changes/predicates.ts reads it. A watched file the scan does not have stays without one, so it reads not evaluated.
+ */
+function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps): DecisionDeps {
+  const deps = { ...cited, requirements: { ...cited.requirements }, facts: { ...cited.facts }, code: { ...cited.code } };
+  for (const w of p.not_selected.flatMap((n) => n.reconsider_when)) {
+    if ("requirement_changed" in w) {
+      const r = m.requirements.find((x) => x.id === w.requirement_changed);
+      if (r) deps.requirements[r.id] = r.digest;
+    } else if ("fact_changed" in w) {
+      const f = m.facts.get(w.fact_changed);
+      if (f) deps.facts[f.id] = factDigest(f);
+    } else if ("code_changed" in w) {
+      for (const f of m.code.files) if (!Object.hasOwn(deps.code, f.path) && matchesGlob(f.path, w.code_changed)) deps.code[f.path] = f.digest;
+    }
+  }
+  return deps;
+}
+
+/**
+ * `now` as a record made by `was`'s FlarePlan would hold it: an older one did not keep what only a reconsider-when
+ * watches, so a watched input `was` lacks is left out, as a newer rule set is. Cited inputs are always compared.
+ */
+function asRecorded(was: DecisionDeps, now: DecisionDeps, cited: DecisionDeps): DecisionDeps {
+  const keep = (part: "requirements" | "facts" | "code") => Object.fromEntries(Object.entries(now[part]).filter(([k]) => Object.hasOwn(cited[part], k) || Object.hasOwn(was[part], k)));
+  return { ...now, requirements: keep("requirements"), facts: keep("facts"), code: keep("code"), rules: was.rules };
 }
 
 /** Decision.inputs_digest: a Merkle hash over the proposal and every recorded dependency (spec §6.3). */
@@ -180,9 +211,17 @@ export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: Mad
   const name = (await readdir(dir)).sort().find((n) => own.test(n)) ?? `${d.updated_at.slice(0, 10).replaceAll("-", "")}-${d.key}.md`;
   const rel = `adr/${name}`;
   const path = await safePath(root.root, rel);
-  const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
-  const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
-  if (old !== text) await writeFileAtomic(path, text);
+  // Under the ledger's lock and only while `d` is the ledger's revision: a slower command that read an older one must
+  // not overwrite the ADR a newer command already wrote.
+  const release = await acquireLock(await safePath(root.root, "ledger/.lock"), 5000, "ledger/.lock");
+  try {
+    if ((await (await openLedger(root)).read("Decision", d.id))?.revision !== d.revision) return rel;
+    const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
+    const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
+    if (old !== text) await writeFileAtomic(path, text);
+  } finally {
+    await release();
+  }
   return rel;
 }
 
@@ -201,7 +240,7 @@ export async function reviewProposal(
   file: string,
   opts: { now: string; rebase?: boolean; lang?: MadrLang },
 ): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; adr: string; base: ProposalBaseStatus }> {
-  const { value, arg } = await readAgentJson(root, file, "a proposal JSON file");
+  const { value, arg, path } = await readAgentJson(root, file, "a proposal JSON file");
   const model = await loadModel(root, { now: opts.now });
   const [first, ...rest] = validateProposal(value, model);
   if (first) throw new FlareplanError(first.code, first, rest);
@@ -222,9 +261,10 @@ export async function reviewProposal(
     return new FlareplanError("E_REVISION_CONFLICT", { ...info, fix }, more);
   };
 
-  // The base is keyed by the scaffold's file name (inputs/proposals/<key>.json); a hand-written proposal has none.
-  const key = basename(file, ".json");
-  const hasKey = KEY_RE.test(key);
+  // The base belongs to the scaffold's own file (inputs/proposals/<key>.json under the state root); a hand-written
+  // proposal has none, whatever its name. The key is the real file's, so a link under another name still compares.
+  const key = basename(path, ".json");
+  const hasKey = KEY_RE.test(key) && path === join(root.root, proposalFile(key));
   let base: ProposalBaseStatus = hasKey && opts.rebase ? "rebased" : "not_found";
   if (hasKey && !opts.rebase) {
     const old = await readBase(root, key);
@@ -236,10 +276,18 @@ export async function reviewProposal(
   const proposalDigest = digest(p);
   const id = existing ?? makeId("DEC", p.decision.key, proposalDigest);
   const obligations = await obligationsOf(root, p, id);
-  const deps = depsOf(p, model, obligations);
-  const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   const ledger = await openLedger(root);
   const current = await ledger.read("Decision", id);
+  // Only a write that accepts the current inputs (--rebase, an update) keeps a skipped file's old digest: a plain
+  // re-review of the same proposal is still refused, naming the file that could not be examined.
+  const cited = depsOf(p, model, obligations, opts.rebase || existing ? current?.deps : undefined);
+  const deps = withWatched(p, model, cited);
+  const inputsDigest = decisionInputsDigest(proposalDigest, deps);
+  // An update keeps its decision's key: the key names the decision's one ADR, so another decision's key would take
+  // over that one's ADR, and a new key would leave the old ADR behind at an older revision.
+  if (existing && current && p.decision.key !== current.key) {
+    throw new FlareplanError("E_VALIDATION", { path: "/decision/key", expected: `the key of ${id}, which an update keeps`, got: p.decision.key, allowed: [current.key] });
+  }
   // A new decision under a key a recorded one has is most likely an edited proposal that should update it; a second
   // decision would also take over the key's one ADR and leave the first without one.
   const taken = existing || current ? [] : model.decisions.filter((d) => d.key === p.decision.key);
@@ -263,14 +311,14 @@ export async function reviewProposal(
   }
   let decision: Decision;
   // The proposal and what it cites are unchanged. A newer rule set alone is not a reason to refuse or rewrite:
-  // check evaluates the current rules anyway.
-  if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, { ...deps, rules: current.deps.rules })) {
+  // check evaluates the current rules anyway. Nor is a watched input an older FlarePlan did not record.
+  if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, asRecorded(current.deps, deps, cited))) {
     decision = current;
   } else {
     // This same proposal was recorded before (its digest is part of the record's inputs digest) and an input changed:
     // refused, or with --rebase recorded again from the record's current revision, starting over as any update does.
     const own = current && !existing && decisionInputsDigest(proposalDigest, current.deps) === current.inputs_digest ? current : null;
-    if (own && !opts.rebase) throw refuse(depsChanges(own.deps, deps, model), [id], "decision_inputs_changed", { decision: id });
+    if (own && !opts.rebase) throw refuse(depsChanges(own.deps, asRecorded(own.deps, deps, cited), model), [id], "decision_inputs_changed", { decision: id });
     const content: RecordContent<"Decision"> = {
       id,
       key: p.decision.key,

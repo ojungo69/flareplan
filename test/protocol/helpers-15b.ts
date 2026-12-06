@@ -56,7 +56,7 @@ export interface SeedOptions {
   args?: string[];
   testText?: string;
   negativeControl?: Obligation["negative_control"];
-  obligation?: Partial<Pick<Obligation, "status" | "strength" | "last_run" | "reviewed_by_human">>;
+  obligation?: Partial<Pick<Obligation, "status" | "strength" | "last_run" | "reviewed_by_human" | "level">>;
   /** Extra code deps, e.g. the digest of the file under test. */
   codeDeps?: Record<string, `sha256:${string}`>;
   decision?: Partial<Pick<Decision, "status" | "review" | "requirements">>;
@@ -147,17 +147,23 @@ export const EXIT: Record<string, number | null> = {
   "node-empty": 0,
   "node-throw": 1,
   "node-skip": 0,
+  "node-fake-vitest": 0,
 };
 
 export const runnerOutput = (name: string) => readFile(fixture(`attest/runner-output/${name}.txt`), "utf8");
 
-/** A fake ExecFn: the main run prints `main`, the negative-control run (FLAREPLAN_NEGATIVE_CONTROL=1) prints `control`. */
-export function fakeRunner(outputs: { main: string; control?: string; killed?: boolean }, calls: ExecCall[] = []): ExecFn {
+/**
+ * A fake ExecFn: the main run prints `main`, the negative-control run (FLAREPLAN_NEGATIVE_CONTROL=1) prints `control`.
+ * A runner names the file it ran, so the recording's own path becomes the test file it was given, or `ran`.
+ */
+export function fakeRunner(outputs: { main: string; control?: string; killed?: boolean; ran?: string }, calls: ExecCall[] = []): ExecFn {
   return async (file, args, opts) => {
     calls.push({ file, args, env: opts.env, cwd: opts.cwd, timeoutMs: opts.timeoutMs });
     if (outputs.killed) return { stdout: "", stderr: "", code: null, signal: "SIGTERM" };
     const name = opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1" ? (outputs.control ?? outputs.main) : outputs.main;
-    return { stdout: await runnerOutput(name), stderr: "", code: EXIT[name] ?? 1, signal: null };
+    const ran = outputs.ran ?? args.find((a) => /\.test\.[cm]?[jt]s$/.test(a));
+    const stdout = await runnerOutput(name);
+    return { stdout: ran === undefined ? stdout : stdout.replace(/\btest\/[a-z-]+\.test\.(?:ts|mjs)\b/g, ran), stderr: "", code: EXIT[name] ?? 1, signal: null };
   };
 }
 

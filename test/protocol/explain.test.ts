@@ -1,11 +1,11 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluatePredicate } from "../../src/changes/predicates.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { localRuns } from "../../src/protocol/attest.ts";
 import { currentDeps, depFiles, explainDecision } from "../../src/protocol/explain.ts";
-import { fakeRunner, run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
+import { fakeRunner, KV_SUBJECT, run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
@@ -71,6 +71,55 @@ describe("explainDecision", () => {
     const files = await depFiles(root, d, m);
     for (const path of [...named, ".DEV.VARS"]) expect(files.has(path), path).toBe(false);
     for (const k of [...named, key]) expect(currentDeps(d, m, files).code).not.toHaveProperty([k]);
+  });
+
+  it("a code key the snapshot no longer has reads as changed, even while its file is unchanged", async () => {
+    // A key the booking-kv code never had (as when a binding leaves the config and its d1.* facts go).
+    const gone = "d1.check-then-act:src/booking.ts#claimSlot";
+    const { decision } = await seedDecision(s, { codeDeps: { [KV_SUBJECT]: `sha256:${"2".repeat(64)}`, [gone]: `sha256:${"2".repeat(64)}` } });
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const d = m.decisions.find((x) => x.id === decision.id)!;
+    const cur = currentDeps(d, m, await depFiles(root, d, m));
+    expect(cur.code[KV_SUBJECT]).toBe(m.code.files.find((f) => f.path === "src/booking.ts")!.digest);
+    expect(cur.code).not.toHaveProperty([gone]);
+  });
+
+  it("a dependency it cannot read reads as changed, never as an error", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    await chmod(join(s.repo, obligation.test.file), 0o000);
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const d = m.decisions.find((x) => x.id === decision.id)!;
+    expect(currentDeps(d, m, await depFiles(root, d, m)).code).not.toHaveProperty([obligation.test.file]);
+  });
+
+  it("a judgment accepted when it was recorded says so, and why it would not be now", async () => {
+    const { decision } = await seedDecision(s);
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const d = m.decisions.find((x) => x.id === decision.id)!;
+    const fact = "SF-d1-conditional-update";
+    const judgment = { about: { requirement: "REQ-no-double-booking", candidate: d.selected }, verdict: "insufficient" as const, reasoning: "Not enough yet.", evidence: [{ fact }], accepted: true, reason: null };
+    const judged = { ...d, judgments: [judgment] };
+    expect(explainDecision(judged, m).why).toContain("judgment insufficient REQ-no-double-booking (by agent, inferred; accepted): Not enough yet.");
+    const facts = new Map(m.facts).set(fact, { ...m.facts.get(fact)!, freshness: "stale" });
+    expect(explainDecision(judged, { ...m, facts }).why).toContain(
+      `judgment insufficient REQ-no-double-booking (by agent, inferred; accepted when recorded, not accepted now: fact_not_current:${fact}): Not enough yet.`,
+    );
+  });
+
+  it("says what the run was allowed to reach, and that a run recorded before FlarePlan kept it does not say", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const [d] = m.decisions;
+    expect(explainDecision(d!, m).obligations[0]!.last_run).toMatchObject({ remote_allowed: [] });
+    const { remote_allowed: _r, ...older } = d!.obligations[0]!.last_run!;
+    const before = { ...d!, obligations: [{ ...d!.obligations[0]!, last_run: older }] };
+    expect(explainDecision(before, m).obligations[0]!.last_run).toMatchObject({ remote_allowed: null });
   });
 
   it("says whether the last run happened on this machine", async () => {

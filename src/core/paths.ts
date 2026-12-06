@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { sha256Hex } from "./canonical.ts";
@@ -126,6 +126,49 @@ export async function writeFileAtomic(path: string, data: string, mode = 0o644):
   }
 }
 
+/** Writes a file that must not exist yet, never through a link (EEXIST when something is there). */
+async function writeNew(path: string, data: string, mode: number): Promise<void> {
+  const fh = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+  try {
+    await fh.writeFile(data, "utf8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+}
+
+/** What link() gives on a volume without hard links (exFAT, some network mounts). */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV"]);
+
+/**
+ * Creates `path` with `data` only if nothing is there, as one step: a complete temp file is hard-linked into place,
+ * so a reader sees no file or all of it. False when the path exists (a link included; it is never followed).
+ * shortcut: on a volume without hard links the file is written in place, so a reader can see it half written. Between
+ * link and unlink the file has a second name, so another process's read in that moment is refused as a hard link
+ * (not seen in 90 parallel inits), and a crash there leaves the name until the `.<name>.*.tmp` beside it is removed.
+ * Use an exclusive rename instead once Node offers one.
+ */
+export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+  await writeNew(tmp, data, mode);
+  try {
+    await link(tmp, path);
+    return true;
+  } catch (e) {
+    if (errno(e) === "EEXIST") return false;
+    if (!NO_HARD_LINKS.has(errno(e) ?? "")) throw e;
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+  try {
+    await writeNew(path, data, mode);
+    return true;
+  } catch (e) {
+    if (errno(e) === "EEXIST") return false;
+    throw e;
+  }
+}
+
 /** Appends `line` plus a newline if it lacks one. */
 export async function appendFileSafe(path: string, line: string): Promise<void> {
   let fh;
@@ -145,6 +188,11 @@ export async function appendFileSafe(path: string, line: string): Promise<void> 
   }
 }
 
+/**
+ * Reads only the file the caller's name checks looked at: no symlink swapped in at the last step, and no file with a
+ * second name. Every read, since an agent can place a file anywhere FlarePlan reads, and a hard link to .dev.vars
+ * passes every check on its own name and its realpath, then is parsed and may be echoed in an error.
+ */
 export async function readFileCapped(path: string, maxBytes: number): Promise<string> {
   let fh;
   try {
@@ -158,6 +206,8 @@ export async function readFileCapped(path: string, maxBytes: number): Promise<st
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
+    // 0 is a file deleted since the open (a lock just released), not a second name.
+    if (st.nlink > 1) throw new FlareplanError("E_NOT_ALLOWED", { path, expected: "a file with one name (a hard link can give a secrets file another)", got: "hard_link" });
     const tooLarge = () => new FlareplanError("E_VALIDATION", { path, expected: `at most ${maxBytes} bytes`, got: "too_large" });
     if (st.size > maxBytes) throw tooLarge();
     // Never buffer more than maxBytes + 1: a file that grew after fstat must not be read whole.

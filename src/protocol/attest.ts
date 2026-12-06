@@ -35,6 +35,13 @@ const SECRETS_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
 // s, so `.DEV.VARS` and `.dev.varſ` open `.dev.vars` too: the name is compared after NFKC and lower case.
 export const isSecretsFile = (path: string): boolean => SECRETS_FILE.test(posix.basename(posix.normalize(path)).normalize("NFKC").toLowerCase());
 
+/**
+ * node --test reads its argument as a glob: `x[1].test.mjs` runs `x1.test.mjs`, never the registered file, and node's
+ * output names no file to catch it. So a test path holds none of the characters its glob reads (`(` only after an
+ * extglob mark).
+ */
+export const hasGlob = (path: string): boolean => /[*?[\]{}\\]|[@!+]\(/.test(path);
+
 const RUN_REASONS = ["killed", "summary_unreadable", "test_files_mismatch", "zero_tests", "tests_failed"] as const;
 export type RunReason = (typeof RUN_REASONS)[number];
 
@@ -75,7 +82,7 @@ export interface Summary {
   /** Tests that ran (passed or failed); skipped and todo tests do not count. */
   counted: number;
   failed: number;
-  /** Test files vitest ran; null for runners that run exactly the file given. */
+  /** Test files vitest ran; null for node, which runs the file given (a path without glob characters, see hasGlob). */
   files: number | null;
 }
 
@@ -117,10 +124,26 @@ function nodeSummary(lines: readonly string[], file: string): Summary | null {
   return { counted: Math.max(0, pass - selfPass) + failed, failed, files: null };
 }
 
-/** Reads the runner's summary from stdout, the last block, since a test can print a fake one before it. Fails closed. */
-export function readSummary(stdout: string, file: string): Summary | null {
+/** The summary format a runner prints: node's for `node --test`, else vitest's (runOnce picks it from the argv). */
+export type SummaryFormat = "vitest" | "node";
+
+/**
+ * Reads the runner's summary from stdout: its own format only, and the last block of it, since a test can print a
+ * fake one in either format before or after the runner's own. Fails closed.
+ */
+export function readSummary(stdout: string, file: string, format: SummaryFormat): Summary | null {
   const lines = stdout.replace(ANSI, "").split(/\r?\n/);
-  return vitestSummary(lines) ?? nodeSummary(lines, file);
+  return format === "node" ? nodeSummary(lines, file) : vitestSummary(lines);
+}
+
+/**
+ * The files vitest's result lines name: ` ✓ [|project| ]<file> (2 tests)` per file, or ` ✓ <file>[:line] > <test>` per
+ * test (verbose). vitest runs every included file whose path contains its argument, so this, not "Test Files 1", shows
+ * which file ran. A test can print such a line too, so every line counts, not only one naming the registered file.
+ */
+function vitestFiles(stdout: string): string[] {
+  const line = /^ [✓❯×↓] (?:\|[^|]+\| )?(.+?)(?::\d+)? (?:\(\d+ tests?[ )]|> )/;
+  return [...new Set(stdout.replace(ANSI, "").split(/\r?\n/).flatMap((l) => l.match(line)?.[1] ?? []))];
 }
 
 // --- one run ----------------------------------------------------------------------------------------------------
@@ -129,6 +152,11 @@ interface RunOutcome {
   exit: number;
   killed: boolean;
   summary: Summary | null;
+  /**
+   * The files vitest's result lines name; null for node, whose output names none: it runs the path given, which
+   * checkArgv keeps free of glob characters so that it names that one file.
+   */
+  ran: string[] | null;
   outputDigest: Digest;
 }
 
@@ -141,27 +169,32 @@ async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string
     throw new FlareplanError("E_NOT_FOUND", { path: `config.json#runners.${runner}`, expected: "a runner program that starts", got: "spawn_failed" });
   }
   const killed = r.code === null;
+  const summary = killed ? null : readSummary(r.stdout, file, argv.includes("--test") ? "node" : "vitest");
   return {
     exit: r.code ?? -1,
     killed,
-    summary: killed ? null : readSummary(r.stdout, file),
+    summary,
+    ran: summary && summary.files !== null ? vitestFiles(r.stdout) : null,
     // Only a hash of the redacted output is kept, never the output itself.
     outputDigest: digestText(redactOutput(`${r.stdout}\n${r.stderr}`, { accountIds: [] })),
   };
 }
 
-function judge(o: RunOutcome): RunReason | null {
+function judge(o: RunOutcome, file: string): RunReason | null {
   if (o.killed) return "killed";
   if (!o.summary) return "summary_unreadable";
-  if (o.summary.files !== null && o.summary.files !== 1) return "test_files_mismatch";
+  // vitest prints the path relative to its root, normalized.
+  if (o.summary.files !== null && (o.summary.files !== 1 || o.ran!.some((f) => f !== posix.normalize(file)))) return "test_files_mismatch";
   if (o.summary.counted === 0) return "zero_tests";
   if (o.exit !== 0 || o.summary.failed > 0) return "tests_failed";
+  // Tests passed, but no line names their file (a reporter such as dot): which file passed is unknown.
+  if (o.ran?.length === 0) return "summary_unreadable";
   return null;
 }
 
 /** A control counts only when a counted test failed: a crash or a non-zero exit alone proves nothing (spec §9.5). */
-function controlOf(o: RunOutcome): { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } {
-  const reason = judge(o);
+function controlOf(o: RunOutcome, file: string): { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } {
+  const reason = judge(o, file);
   if (reason === "tests_failed" && o.summary!.failed >= 1) return { result: "failed_as_expected", reason: null };
   if (reason === null) return { result: "passed_unexpectedly", reason: "passed" };
   return { result: "not_run", reason };
@@ -173,7 +206,7 @@ const FORBIDDEN_ARG = /^(?:-c|-e|--eval)(?:=|$)/;
 // Names the negative control may not set: credentials, and what changes the runner rather than the code under test,
 // since failing the runner itself would fake a "failed as expected".
 const CREDENTIAL_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|AUTH|PRIVATE|^CLOUDFLARE_|^CF_/i;
-const RUNNER_NAME = /^(?:PATH|HOME|NODE_OPTIONS|NODE_PATH|NODE_ENV|TMPDIR|FLAREPLAN_.*|NPM_.*|PNPM_.*|VITEST.*|LD_.*|DYLD_.*)$/i;
+const RUNNER_NAME = /^(?:PATH|HOME|NODE_OPTIONS|NODE_PATH|NODE_ENV|TMPDIR|CI|UPDATE_SNAPSHOT|FLAREPLAN_.*|NPM_.*|PNPM_.*|VITEST.*|LD_.*|DYLD_.*)$/i;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 
@@ -185,22 +218,25 @@ function checkArgv(argv: readonly string[], file: string): void {
   }
   if (file.startsWith("-")) throw notAllowed(file, "a test file path that is not an option", "test.file");
   if (isSecretsFile(file)) throw notAllowed("secrets_file", "a test file, never .dev.vars or .env*", "test.file");
+  // A record made before review refused such paths is refused here too.
+  if (hasGlob(file)) throw notAllowed(file, "a test file path without glob characters: node --test reads it as a glob and runs other files", "test.file");
 }
 
 /**
  * What a record may add after the file. Another word there is another test file to node --test and another filter
  * to vitest, so a test nobody registered would count toward the pass (spec §9.5). Of the options, only these leave
- * the registered run as it is: a built-in reporter whose summary FlarePlan reads, --no-file-parallelism, and
- * --remote (refused below unless allowed). Others pick other files or another config (--root, --dir, --config,
- * --project), load a module that can print the summary (another reporter, setup files, --import), rewrite files
- * (-u) or retry and filter tests: those go in the runner's argv in config.json, which the user writes.
+ * the registered run as it is: a built-in reporter whose summary and file lines FlarePlan reads (dot names no file),
+ * --no-file-parallelism, and --remote (refused below unless allowed). Others pick other files or another config
+ * (--root, --dir, --config, --project), load a module that can print the summary (another reporter, setup files,
+ * --import), rewrite files (-u) or retry and filter tests: those go in the runner's argv in config.json, which the
+ * user writes.
  */
-const TEST_ARG = /^--(?:reporter=(?:default|verbose|dot|tree)|test-reporter=(?:spec|tap)|no-file-parallelism|remote)$/;
+const TEST_ARG = /^--(?:reporter=(?:default|verbose|tree)|test-reporter=(?:spec|tap)|no-file-parallelism|remote)$/;
 
 function checkTestArgs(args: readonly string[]): void {
   for (const a of args) {
     if (!TEST_ARG.test(a)) {
-      throw notAllowed(a, "after the test file only --reporter=default|verbose|dot|tree, --test-reporter=spec|tap, --no-file-parallelism or --remote; other options go in the runner's argv in config.json", "test.args");
+      throw notAllowed(a, "after the test file only --reporter=default|verbose|tree, --test-reporter=spec|tap, --no-file-parallelism or --remote; other options go in the runner's argv in config.json", "test.args");
     }
   }
 }
@@ -265,14 +301,47 @@ const REACH_EXPECTED = {
   remote: "--allow-remote <binding> to let the test reach this real resource",
   remote_unknown: "--allow-remote <binding>: Wrangler can make this binding remote and FlarePlan cannot tell, so the test may reach the real resource",
   unknown_key: "--allow-remote <key>: FlarePlan's copy of Wrangler's schema does not know this key, so it cannot tell whether it declares a binding the test would reach",
+  level: "--allow-remote <OBL-…>: a level-2 or level-3 obligation is an integration test in a real environment, so its test may reach real Cloudflare resources through cf, wrangler or fetch, which no binding shows",
 } as const;
+
+type Reach = { name: string; reach: keyof typeof REACH_EXPECTED; path: string; text: string };
+
+/**
+ * What a run can reach that needs the user's --allow-remote: remote bindings (every binding with `--remote`), keys
+ * FlarePlan does not know, and for a level-2 or level-3 obligation the obligation itself (brief §6.2).
+ */
+function reachOfRun(config: NonNullable<Model["config"]>, argv: readonly string[], obligation: string, level: number): Reach[] {
+  const flag = argv.some((a) => a === "--remote" || a.startsWith("--remote="));
+  return [
+    ...config.environments.flatMap((env) =>
+      env.bindings.flatMap((b) => {
+        const reach = reachOf(b, flag);
+        const name = b.name ?? configKeyOf(b);
+        return reach ? [{ name, reach, path: `${config.file}#${env.name === "default" ? "" : `env.${env.name}.`}${configKeyOf(b)}`, text: `${b.type} ${name} (${env.name}): ${resourceOf(b)}` }] : [];
+      }),
+    ),
+    // A key the vendored Wrangler schema does not know may be a newer Wrangler's binding kind, set remote or not:
+    // FlarePlan cannot tell, so it is refused like a binding that may be remote, and --allow-remote names its key.
+    ...config.unknown_keys.map((k) => ({ name: k.path.slice(k.path.lastIndexOf(".") + 1), reach: "unknown_key" as const, path: `${config.file}#${k.path}`, text: `unknown key ${k.path}` })),
+    ...(level >= 2 ? [{ name: obligation, reach: "level" as const, path: `${obligation}#level`, text: `level ${level} obligation ${obligation}` }] : []),
+  ];
+}
+
+// Binding names come from the repository: only identifier-shaped ones enter an Action or a record. The obligation ID
+// is FlarePlan's own (assertId checked it).
+const reachName = (r: Reach) => (r.reach === "level" || IDENT.test(r.name) ? r.name : "<binding>");
+
+/** The names a run that passed remoteRefusal reaches with the user's permission, as its record keeps them. */
+function remoteAllowed(m: Model, argv: readonly string[], obligation: string, level: number): string[] {
+  return m.config ? [...new Set(reachOfRun(m.config, argv, obligation, level).map(reachName))] : [];
+}
 
 /**
  * The bindings a run would reach on real resources: every remote one, every one that may be remote, every key
- * FlarePlan does not know, and with `--remote` every binding (spec §9.5). A config FlarePlan cannot read is not
- * "no remote bindings", so it refuses too.
+ * FlarePlan does not know, and with `--remote` every binding (spec §9.5); and a level-2 or level-3 obligation, whose
+ * test may reach them another way. A config FlarePlan cannot read is not "no remote bindings", so it refuses too.
  */
-export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string): RemoteBindingRefusal | null {
+export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string, level = 1): RemoteBindingRefusal | null {
   const config = m.config;
   const expected = "a Wrangler config FlarePlan can read, so the bindings a test can reach are known";
   if (!config) {
@@ -304,51 +373,41 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
     }));
     return new RemoteBindingRefusal(infos, []);
   }
-  const flag = argv.some((a) => a === "--remote" || a.startsWith("--remote="));
-  const touched = [
-    ...config.environments.flatMap((env) =>
-      env.bindings.flatMap((b) => {
-        const reach = reachOf(b, flag);
-        const name = b.name ?? configKeyOf(b);
-        return reach ? [{ name, reach, path: `${env.name === "default" ? "" : `env.${env.name}.`}${configKeyOf(b)}`, text: `${b.type} ${name} (${env.name}): ${resourceOf(b)}` }] : [];
-      }),
-    ),
-    // A key the vendored Wrangler schema does not know may be a newer Wrangler's binding kind, set remote or not:
-    // FlarePlan cannot tell, so it is refused like a binding that may be remote, and --allow-remote names its key.
-    ...config.unknown_keys.map((k) => ({ name: k.path.slice(k.path.lastIndexOf(".") + 1), reach: "unknown_key" as const, path: k.path, text: `unknown key ${k.path}` })),
-  ];
-  if (flag && touched.length === 0) {
+  const touched = reachOfRun(config, argv, obligation, level);
+  if (argv.some((a) => a === "--remote" || a.startsWith("--remote=")) && touched.every((t) => t.reach === "level")) {
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "test.args", expected: "no --remote: the config names no binding it would reach", got: "--remote" }], []);
   }
   const missing = touched.filter((t) => !allow.has(t.name));
   if (missing.length === 0) return null;
-  // Binding names come from the repository: only identifier-shaped ones enter the Action.
-  const safe = (name: string) => (IDENT.test(name) ? name : "<binding>");
   // Every name the run needs, those allowed already included, so following the Action never drops one.
-  const names = [...new Set(touched.map((t) => safe(t.name)))];
-  const unknown = [...new Set(touched.filter((t) => t.reach !== "remote").map((t) => safe(t.name)))];
+  const names = [...new Set(touched.map(reachName))];
+  const unknown = [...new Set(touched.filter((t) => t.reach === "remote_unknown" || t.reach === "unknown_key").map(reachName))];
   const fix = makeAction(`attest:${obligation}:remote`, {
     kind: "ask_user",
     actor: "user",
     blocking: [obligation],
     template: unknown.length === names.length ? "attest_remote_unknown" : "attest_remote_binding",
-    params: { bindings: names.join(","), ...(unknown.length > 0 ? { remote_unknown: unknown.join(",") } : {}) },
+    params: { bindings: names.join(","), ...(unknown.length > 0 ? { remote_unknown: unknown.join(",") } : {}), ...(level >= 2 ? { level } : {}) },
     argv: ["attest", obligation, "--allow-remote", names.join(",")],
     doneWhen: "the user decided whether this test may read and write these real resources",
   });
   const infos = missing.map((t, i): ErrorInfo => ({
     code: "E_REMOTE_BINDING",
-    path: `${config.file}#${t.path}`.slice(0, 300),
+    path: t.path.slice(0, 300),
     expected: REACH_EXPECTED[t.reach],
-    got: safe(t.name),
+    got: reachName(t),
     ...(i === 0 ? { fix } : {}),
   }));
-  const untrusted = missing.map((t): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text: t.text }));
+  // The level entry is FlarePlan's own text; only what the config names is the repository's.
+  const untrusted = missing.filter((t) => t.reach !== "level").map((t): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text: t.text }));
   return new RemoteBindingRefusal(infos, untrusted);
 }
 
 function baseEnv(): Record<string, string> {
-  const env: Record<string, string> = { NO_COLOR: "1" };
+  // vitest outside CI writes a missing snapshot and passes the assertion: a pass on a value the run wrote itself. With
+  // CI set and UPDATE_SNAPSHOT unset, every vitest version writes none, unless the user's vitest config sets `update`,
+  // which wins. Not UPDATE_SNAPSHOT=none: before vitest 4.1 any value of it means "rewrite every snapshot".
+  const env: Record<string, string> = { NO_COLOR: "1", CI: "1" };
   for (const k of PASS_THROUGH) {
     const v = process.env[k];
     if (v !== undefined) env[k] = v;
@@ -362,7 +421,8 @@ async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Prom
     text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES);
   } catch (e) {
     if (!(e instanceof FlareplanError)) throw e;
-    throw new FlareplanError(e.code, { path: o.test.file, expected: "the registered test file, inside the repository", got: e.code === "E_NOT_FOUND" ? "missing" : "unreadable" });
+    // The reason stays (hard_link, symlink, too_large): the agent must see what to change.
+    throw new FlareplanError(e.code, { path: o.test.file, expected: "the registered test file, inside the repository", got: e.code === "E_NOT_FOUND" ? "missing" : (e.info.got ?? "unreadable") });
   }
   const now = digestText(text);
   // A changed file is no longer the registered (and possibly reviewed) test: register it again first.
@@ -506,13 +566,16 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   checkTestArgs(o.test.args);
   const overlay = o.negative_control?.env ?? {};
   checkControlEnv(overlay);
-  const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id);
+  const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id, o.level);
   if (refusal) throw refusal;
+  const remote = remoteAllowed(m, argv, o.id, o.level);
   const testText = await registeredTest(root, d, o);
 
   const env = baseEnv();
   const main = await runOnce(opts.exec, argv, env, root.repo, o.test.file, o.test.runner);
-  const reason = judge(main);
+  // The record is for the registered digest: a file the run (or anyone) rewrote meanwhile is another test.
+  await registeredTest(root, d, o);
+  const reason = judge(main, o.test.file);
   let control: { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } = {
     result: "not_run",
     reason: reason !== null ? "main_run_failed" : "no_negative_control",
@@ -521,7 +584,8 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   if (reason === null && o.negative_control) {
     // FlarePlan's own switch goes last, so the overlay cannot turn it off.
     const ran = await runOnce(opts.exec, argv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root.repo, o.test.file, o.test.runner);
-    control = controlOf(ran);
+    await registeredTest(root, d, o);
+    control = controlOf(ran, o.test.file);
     controlDigest = ran.outputDigest;
   }
 
@@ -532,6 +596,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     env: digest(env),
     negative_control: o.negative_control,
     code: m.code.digest,
+    remote_allowed: remote,
   });
   const outputDigest = digest({ main: main.outputDigest, control: controlDigest });
   const codeDigest = depsDigest(m, d);
@@ -548,6 +613,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     local: true,
     ...(codeDigest ? { code_digest: codeDigest } : {}),
     ...(declared !== undefined ? { max_seconds: declared } : {}),
+    remote_allowed: remote,
   };
   const status = reason === null ? "passed" : "failed";
   const strength = status === "failed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";

@@ -61,6 +61,12 @@ function packetContent(d: Decision, c: DecisionCandidate, m: Model) {
 
 export type Packet = { id: string } & ReturnType<typeof packetContent>;
 
+/** The candidate key is part of the ID whenever the two keys fit the key grammar together (spec §13.4). */
+function packetId(d: Decision, c: DecisionCandidate, content: ReturnType<typeof packetContent>): string {
+  const both = `${d.key}-${c.key}`;
+  return makeId("PKT", KEY_RE.test(both) && both.length <= KEY_MAX ? both : d.key, digest(content));
+}
+
 /** The packet for one candidate of a decision, and the JSON Schema of the answer (spec §9.4 step 1). */
 export function buildPacket(d: Decision, candidateKey: string, m: Model): { id: string; packet: Packet; responseSchema: unknown } {
   const c = d.candidates.find((x) => x.key === candidateKey);
@@ -69,15 +75,14 @@ export function buildPacket(d: Decision, candidateKey: string, m: Model): { id: 
     throw new FlareplanError("E_NOT_FOUND", { path: candidateKey, expected: `a candidate of ${d.id}`, allowed: keys, did_you_mean: didYouMean(candidateKey, keys) });
   }
   const content = packetContent(d, c, m);
-  // The candidate key is part of the ID whenever the two keys fit the key grammar together (spec §13.4).
-  const both = `${d.key}-${c.key}`;
-  const id = makeId("PKT", KEY_RE.test(both) && both.length <= KEY_MAX ? both : d.key, digest(content));
+  const id = packetId(d, c, content);
   return { id, packet: { id, ...content }, responseSchema: z.toJSONSchema(JudgmentsInput.extend({ packet: z.literal(id) })) };
 }
 
 /** The decision and candidate of the one current packet with this ID; refused when none or several have it. */
 export function findPacket(m: Model, packet: string): { d: Decision; c: DecisionCandidate } {
-  const all = m.decisions.flatMap((d) => d.candidates.map((c) => ({ d, c, id: buildPacket(d, c.key, m).id })));
+  // Only the IDs: the answer's JSON Schema is needed for the one packet handed out, never for this lookup.
+  const all = m.decisions.flatMap((d) => d.candidates.map((c) => ({ d, c, id: packetId(d, c, packetContent(d, c, m)) })));
   const hits = all.filter((x) => x.id === packet);
   const [hit, ...more] = hits;
   if (!hit) {
@@ -99,10 +104,13 @@ export function findPacket(m: Model, packet: string): { d: Decision; c: Decision
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 const quoted = (f: SourceFact, q: string) => norm(q) !== "" && (norm(f.quote).includes(norm(q)) || norm(f.context).includes(norm(q)));
 
-/** FlarePlan's verdict on the agent's judgment, recorded beside it: the agent's own verdict is never rewritten. */
-function acceptance(j: Judgment, c: DecisionCandidate, m: Model): { accepted: boolean; reason: string | null } {
+/**
+ * FlarePlan's verdict on the agent's judgment, recorded beside it: the agent's own verdict is never rewritten.
+ * explain computes it again against the current facts; a fact gone since then reads as not current.
+ */
+export function acceptance(j: Judgment, c: DecisionCandidate, m: Model): { accepted: boolean; reason: string | null } {
   const facts = j.evidence.flatMap((e) => ("fact" in e ? [{ id: e.fact, quote: e.quote_used }] : []));
-  const stale = facts.find((e) => m.facts.get(e.id)!.freshness !== "current");
+  const stale = facts.find((e) => m.facts.get(e.id)?.freshness !== "current");
   if (stale) return { accepted: false, reason: `fact_not_current:${stale.id}` };
   const misquoted = facts.find((e) => e.quote !== undefined && !quoted(m.facts.get(e.id)!, e.quote));
   if (misquoted) return { accepted: false, reason: `quote_not_in_fact:${misquoted.id}` };

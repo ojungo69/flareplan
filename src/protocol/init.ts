@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { targetLabel } from "../collect/account/identity.ts";
 import { assertKey, KEY_RE } from "../core/ids.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { createFileExclusive, readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { updateRegistry } from "../core/registry.ts";
 import { ProjectSettings } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
@@ -45,16 +45,14 @@ export async function initProject(root: StateRoot, opts: { project?: string }): 
   // A state root inside the private home follows the home's modes (spec §6.1): 0700 directories, 0600 files.
   const priv = root.root.startsWith(root.home + sep);
   for (const dir of DIRS) await mkdir(await safePath(root.root, dir), { recursive: true, ...(priv ? { mode: 0o700 } : {}) });
-  const attributes = await safePath(root.root, ".gitattributes");
-  // Own file, so an edit by the user survives a second init.
-  await readFileCapped(attributes, 4096).catch((e: unknown) => {
-    if (!(e instanceof FlareplanError && e.code === "E_NOT_FOUND")) throw e;
-    return writeFileAtomic(attributes, "ledger/events.jsonl merge=union\n", priv ? 0o600 : undefined);
-  });
-  const created = existing === null;
+  // Own file, so an edit by the user survives a second init: only whether it exists matters, never what it holds.
+  await createFileExclusive(await safePath(root.root, ".gitattributes"), "ledger/events.jsonl merge=union\n", priv ? 0o600 : undefined);
+  let created = false;
   if (existing === null) {
-    existing = template(requested ?? projectKeyFrom(basename(root.repo)));
-    await writeFileAtomic(yamlPath, existing, priv ? 0o600 : undefined);
+    const text = template(requested ?? projectKeyFrom(basename(root.repo)));
+    // Created only if still absent: a parallel init may have written its own first, and then that one wins.
+    created = await createFileExclusive(yamlPath, text, priv ? 0o600 : undefined);
+    existing = created ? text : await readFileCapped(yamlPath, MAX_SETTINGS_BYTES);
   }
   const { value, positions } = readYaml(existing, "flareplan.yaml");
   const settings = parseInput(ProjectSettings, value, "flareplan.yaml", positions);
