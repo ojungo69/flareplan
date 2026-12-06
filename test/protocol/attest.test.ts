@@ -150,17 +150,27 @@ describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
 describe("remoteRefusal with a computed part in the config", () => {
   const OBL = "OBL-single-winner-0001";
   const env = (name: string, unresolved: string[]): EnvConfig => ({ name, bindings: [], unresolved: unresolved.map((key) => ({ key, reason: "r" })) }) as unknown as EnvConfig;
-  const refusal = (...environments: EnvConfig[]) =>
-    remoteRefusal({ config: { file: "cloudflare.config.ts", environments, dynamic: [{ path: "x", line: 1 }] } } as unknown as Model, [], new Set(), OBL);
+  // `dynamic` holds the paths of the computed parts, as the config reader reports them.
+  const refusal = (dynamic: string[], ...environments: EnvConfig[]) =>
+    remoteRefusal({ config: { file: "cloudflare.config.ts", environments, dynamic: dynamic.map((path) => ({ path, line: 1 })) } } as unknown as Model, [], new Set(), OBL);
 
   it("runs when no computed part can hide a binding", () => {
-    expect(refusal(env("default", ["vars", "compatibility_flags", "main"]))).toBeNull();
+    expect(refusal(["vars.RETRIES", "compatibility_flags[0]"], env("default", ["vars", "compatibility_flags", "main"]))).toBeNull();
+    // A binding key is listed for an entry without a name too (`assets` without `binding`): nothing computed there.
+    expect(refusal(["vars.RETRIES"], env("default", ["vars", "assets"]))).toBeNull();
   });
 
   it("refuses for a computed binding key, a computed env map (named environments vanish) or a computed whole", () => {
-    for (const [key, path] of [["services", "cloudflare.config.ts#env.staging.services"], ["env", "cloudflare.config.ts#env"], ["*", "cloudflare.config.ts#*"]] as const) {
-      const e = key === "services" ? env("staging", [key]) : env("default", [key]);
-      expect(refusal(env("default", []), e)?.infos).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", path, got: "config_unresolved", fix: expect.objectContaining({ why: { template: "attest_config_dynamic", params: { keys: key } } }) })]);
+    const cases = [
+      ["env.staging.services[0].service", env("staging", ["services"]), "cloudflare.config.ts#env.staging.services", "services"],
+      ["kv_namespaces[0].id", env("default", ["kv_namespaces"]), "cloudflare.config.ts#kv_namespaces", "kv_namespaces"],
+      ["env", env("default", ["env"]), "cloudflare.config.ts#env", "env"],
+      ["", env("default", ["*"]), "cloudflare.config.ts#*", "*"],
+    ] as const;
+    for (const [dynamic, e, path, key] of cases) {
+      expect(refusal([dynamic], env("default", []), e)?.infos).toEqual([
+        expect.objectContaining({ code: "E_REMOTE_BINDING", path, got: "config_unresolved", fix: expect.objectContaining({ why: { template: "attest_config_dynamic", params: { keys: key } } }) }),
+      ]);
     }
   });
 });
@@ -460,6 +470,24 @@ describe("flareplan attest", () => {
       fix: { kind: "ask_user", actor: "user", why: { template: "attest_config_dynamic", params: { keys: "kv_namespaces" } }, do: { argv: ["flareplan", "attest", obligation.id] } },
     });
     expect(calls).toHaveLength(2);
+  });
+
+  it("an entry with no binding name hides nothing: assets with only a directory never refuses", async () => {
+    await writeUserConfig(s);
+    // `assets.binding` is optional in Wrangler's schema; the normalizer lists such an entry as unresolved.
+    const config = join(s.repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace('"vars": {', '"assets": { "directory": "./public" },\n  "vars": {'));
+    const { obligation } = await seedDecision(s);
+    expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
+    // ...also next to a computed part that hides no binding.
+    await writeFile(
+      join(s.repo, "cloudflare.config.ts"),
+      'export default {\n  name: "booking-api",\n  main: "src/index.ts",\n  kv_namespaces: [{ binding: "BOOKINGS", id: "0000000000000000000000000000000a" }],\n  assets: { directory: "./public" },\n  vars: { RETRIES: String(3) },\n};\n',
+    );
+    const settings = join(s.repo, ".flareplan/flareplan.yaml");
+    await writeFile(settings, (await readFile(settings, "utf8")).replace("config: wrangler.jsonc", "config: cloudflare.config.ts"));
+    expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
+    expect(calls).toHaveLength(4);
   });
 
   it("a test file changed since it was registered must be registered again", async () => {

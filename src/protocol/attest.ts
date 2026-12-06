@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, posix } from "node:path";
 import { BINDING_KEYS } from "../collect/config/normalize.ts";
+import { parsePathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
@@ -227,7 +228,18 @@ function resourceOf(b: Binding): string {
 // unknown is refused like remote, never read as "not remote". Once the form carries `remote`, the flag decides.
 const REMOTE_UNKNOWN: ReadonlySet<Binding["type"]> = new Set(["service", "queue_producer"]);
 // Vars never reach a real resource, so a computed var hides nothing.
-const HIDES_BINDINGS: ReadonlySet<string> = new Set(["*", "env", ...BINDING_KEYS.filter((k) => k !== "vars")]);
+const REACHING_KEYS: ReadonlySet<string> = new Set(BINDING_KEYS.filter((k) => k !== "vars"));
+
+/** The key each computed part sits in: `kv_namespaces` for `kv_namespaces[0].id`, `services` for `env.x.services[0]`. */
+function computedKeys(dynamic: readonly { path: string }[]): Set<string> {
+  return new Set(
+    dynamic.map((d) => {
+      const p = parsePathKey(d.path);
+      const key = p[0] === "env" && typeof p[1] === "string" ? p[2] : p[0];
+      return typeof key === "string" ? key : "*";
+    }),
+  );
+}
 
 /** Whether a run would reach a real resource through this binding; null when it would not. */
 function reachOf(b: Binding, flag: boolean): "remote" | "remote_unknown" | null {
@@ -247,8 +259,11 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected, got: "config_unresolved", fix: configUnreadableAction() }], []);
   }
   // A computed part empties the key it sits in (collect/config/normalize.ts), so only a key that can hold a binding
-  // hides one: `*` (everything), `env` (every named environment) or a binding key other than `vars`.
-  const hidden = config.environments.flatMap((env) => env.unresolved.filter((u) => HIDES_BINDINGS.has(u.key)).map((u) => ({ env: env.name, key: u.key })));
+  // hides one: `*` (everything), `env` (every named environment) or a binding key other than `vars`. A binding key is
+  // also listed for an entry without a name, such as `assets` without `binding`; that one hides nothing.
+  const computed = computedKeys(config.dynamic);
+  const hides = (key: string) => key === "*" || key === "env" || (REACHING_KEYS.has(key) && computed.has(key));
+  const hidden = config.environments.flatMap((env) => env.unresolved.filter((u) => hides(u.key)).map((u) => ({ env: env.name, key: u.key })));
   if (hidden.length > 0) {
     const keys = [...new Set(hidden.map((h) => h.key))];
     const fix = makeAction(`attest:${obligation}:config`, {
