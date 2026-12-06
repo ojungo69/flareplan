@@ -199,35 +199,97 @@ describe("req link", () => {
 
 describe("link_code action", () => {
   const linkAction = async (r: Parameters<typeof openQuestions>[1]) => (await openQuestions(t.root, r)).find((a) => a.kind === "link_code");
+  const REQ_OF = (capabilities: string[], code?: string[]) => ({ id: REQ, digest: "x", file: "x", input: { capabilities, semantics: {}, ...(code ? { links: { code } } : {}) } }) as never;
+  const snap = (facts: { kind: string; key: string }[], notExamined: unknown[] = []) => ({ facts, scope: { not_examined: notExamined }, config: {} }) as never;
+  const kvFacts = (n: number) => Array.from({ length: n }, (_, i) => ({ kind: "kv.op", key: `kv.op:src/a${String(i).padStart(2, "0")}.ts#f` }));
 
-  it("start offers the KV read-then-write among the candidate keys, until a key is linked", async () => {
+  it("start offers the KV read-then-write among the candidate keys of the capability products, until a key is linked", async () => {
     const r = await start(t.root, EN, T1);
     const a = r.questions.find((q) => q.kind === "link_code");
     expect(a).toMatchObject({ actor: "agent", blocking: [REQ], do: { argv: ["flareplan", "req", "link", REQ, "--code", "<code key>"] } });
     expect(a?.options).toContain(CODE);
+    expect(a?.why.params).toMatchObject({ from: "capability products", scan: "complete" });
     const linked = await linkRequirement(t.root, REQ, CODE, T1);
     expect(await linkAction(linked)).toBeUndefined();
     expect((await openQuestions(t.root, linked)).some((q) => q.kind === "link_code")).toBe(false);
   });
 
-  it("falls back to every code key but env.use when no product of the capabilities has code", async () => {
-    const req = { id: REQ, digest: "x", file: "x", input: { capabilities: ["scheduled-execution"], semantics: {} } } as never;
-    const a = linkCodeAction(req, { facts: [{ kind: "kv.op", key: "kv.op:b" }, { kind: "env.use", key: "env.use:a" }, { kind: "kv.op", key: "kv.op:a" }] } as never);
+  it("falls back to every code key but env.use when no product of the capabilities has code", () => {
+    const a = linkCodeAction(REQ_OF(["scheduled-execution"]), snap([{ kind: "kv.op", key: "kv.op:b" }, { kind: "env.use", key: "env.use:a" }, { kind: "kv.op", key: "kv.op:a" }]));
     expect(a?.options).toEqual(["kv.op:a", "kv.op:b"]);
+    expect(a?.why.params).toMatchObject({ from: "all code facts" });
+  });
+
+  it("maps a capability KV documents as a gap to KV code, next to the D1 code", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap([{ kind: "d1.statement", key: "d1.statement:src/audit.ts#log" }, { kind: "kv.read-then-write", key: "kv.read-then-write:src/b.ts#claim" }, { kind: "handler", key: "handler:src/index.ts#fetch" }]));
+    expect(a?.options).toEqual(["kv.read-then-write:src/b.ts#claim", "d1.statement:src/audit.ts#log"]);
+    expect(a?.why.params).toMatchObject({ from: "capability products" });
+  });
+
+  it("lists the facts the requirement rules judge first, so the cap never cuts them", () => {
+    const facts = [...kvFacts(30), { kind: "kv.read-then-write", key: "kv.read-then-write:src/zzz.ts#claim" }];
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap(facts));
+    expect(a?.options).toHaveLength(25);
+    expect(a?.options?.[0]).toBe("kv.read-then-write:src/zzz.ts#claim");
+    expect(a?.why.params).toMatchObject({ candidates: 31, more: 6 });
   });
 
   it("caps the list and counts the rest", () => {
     const facts = Array.from({ length: 30 }, (_, i) => ({ kind: "d1.statement", key: `d1.statement:f${String(i).padStart(2, "0")}` }));
-    const req = { id: REQ, digest: "x", file: "x", input: { capabilities: ["single-winner"], semantics: {} } } as never;
-    const a = linkCodeAction(req, { facts } as never);
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap(facts));
     expect(a?.options).toHaveLength(25);
     expect(a?.why.params).toMatchObject({ more: 5 });
   });
 
   it("says so when the snapshot has no candidate, and invents no keys", () => {
-    const req = { id: REQ, digest: "x", file: "x", input: { capabilities: ["single-winner"], semantics: {} } } as never;
-    const a = linkCodeAction(req, { facts: [{ kind: "env.use", key: "env.use:a" }] } as never);
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap([{ kind: "env.use", key: "env.use:a" }]));
     expect(a?.why.template).toBe("requirement_unlinked_no_candidate");
     expect(a?.options).toBeUndefined();
+  });
+
+  it("does not call a partial scan empty: no candidate becomes a request to inspect", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap([], [{ item: "src/missing.ts", reason: "not_configured" }]));
+    expect(a?.why.template).toBe("requirement_unlinked_partial_scan");
+    expect(a?.why.params).toMatchObject({ scan: "partial" });
+    expect(a?.options).toBeUndefined();
+    const b = linkCodeAction(REQ_OF(["single-winner"]), { facts: [], scope: { not_examined: [] }, config: null } as never);
+    expect(b?.why.template).toBe("requirement_unlinked_partial_scan");
+  });
+
+  it("marks a short list from a partial scan as partial", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap([{ kind: "handler", key: "handler:src/index.ts#fetch" }], [{ item: "src/booking.ts", reason: "other" }]));
+    expect(a?.options).toEqual(["handler:src/index.ts#fetch"]);
+    expect(a?.why.params).toMatchObject({ scan: "partial" });
+  });
+
+  it("asks again when no linked key is in the snapshot any more, and not while one still is", () => {
+    const facts = [{ kind: "d1.statement", key: "d1.statement:x" }];
+    const stale = linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f"]), snap(facts));
+    expect(stale?.why.template).toBe("requirement_link_stale");
+    expect(stale?.options).toEqual(["d1.statement:x"]);
+    expect(linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f", "d1.statement:x"]), snap(facts))).toBeNull();
+  });
+
+  it("without a snapshot (the scan failed) still asks, lists nothing and says why", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"]), null);
+    expect(a?.why.template).toBe("requirement_unlinked_scan_failed");
+    expect(a?.options).toBeUndefined();
+  });
+
+  it("start on a project whose main file is missing reports a partial scan, not an absence", async () => {
+    const cfg = join(t.repo, "wrangler.jsonc");
+    await writeFile(cfg, (await readFile(cfg, "utf8")).replace("src/index.ts", "src/missing.ts"));
+    const r = await start(t.root, EN, T1);
+    const a = r.questions.find((q) => q.kind === "link_code");
+    expect(a?.why.params).toMatchObject({ scan: "partial" });
+    expect(a?.why.template).not.toBe("requirement_unlinked_no_candidate");
+  });
+
+  it("req answer still succeeds, with its questions, while another requirement file is invalid", async () => {
+    await writeFile(join(t.root.root, "inputs/requirements/other.yaml"), "key: other\ntext: x\npriority: must\ncapabilities: [single-winer]\n");
+    const { exit, env } = await t.run(["req", "answer", REQ, "Q-slot-model", "--value", "fixed"]);
+    expect(exit).toBe(4);
+    expect(env.results).toHaveLength(1);
+    expect(env.actions.some((a) => a.kind === "link_code")).toBe(true);
   });
 });

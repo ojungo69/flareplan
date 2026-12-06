@@ -1,5 +1,6 @@
 import { EXIT, exitCodeFor } from "./errors.ts";
 import { redactOutput } from "./redact.ts";
+import { UNSAFE_CHARS } from "./schema/common.ts";
 import type { Action, Envelope, EnvelopeState, ErrorInfo, Untrusted } from "./schema/actions.ts";
 
 export const VERSION = "0.1.0";
@@ -15,7 +16,7 @@ export interface EnvelopeParts {
 }
 
 // C0/C1 controls, bidi embeddings/overrides/isolates and zero-width characters (spec §13.2).
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/g;
+const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "g");
 
 function clip(s: string, max: number): string {
   if (s.length <= max) return s;

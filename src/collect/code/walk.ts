@@ -2,7 +2,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { FlareplanError } from "../../core/errors.ts";
 import { readFileCapped, safePath } from "../../core/paths.ts";
-import type { Scope } from "../../core/schema/common.ts";
+import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import { type BindingKinds, type ParsedFile, parseSources, type SourceFile } from "./scan.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -14,8 +14,9 @@ const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DECLARATION = /\.d\.[cm]?ts$/;
 const CODE_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 const JS_TO_TS: Record<string, string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
-// A code key cannot hold whitespace or '#', and must fit 300 characters with its kind and symbol.
-const KEYABLE = (p: string) => !/[\s#]/.test(p) && p.length <= 200;
+// A code key cannot hold whitespace, '#' or a control, bidi or zero-width character, and must fit 300 characters with its kind and symbol.
+const UNKEYABLE = new RegExp(`[\\s#${UNSAFE_CHARS}]`);
+const KEYABLE = (p: string) => !UNKEYABLE.test(p) && p.length <= 200;
 
 function langOf(path: string): SourceFile["lang"] {
   if (DECLARATION.test(path)) return "dts";

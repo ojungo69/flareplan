@@ -54,9 +54,15 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    answer: `flareplan req answer REQ-<key> Q-<id> --value <v> --json`.
 2. Link the code the requirement is about: `flareplan req link REQ-<key> --code <code key> --json`. Code keys look
    like `kv.read-then-write:src/booking.ts#claimSlot`. The `link_code` Action that `start`, `req` and `next` return
-   lists the candidate keys in its `options` (the code of the products the requirement's capabilities point to, else
-   all code facts; `params.more` counts the keys cut off, and a "no candidate" Action means the scan found none:
-   do not invent a key). Pick the key of the code the rule is about; the Action goes away once one is linked.
+   lists the candidate keys in its `options` (the code of the products the requirement's capabilities point to,
+   including products that document a gap for them such as KV for single-winner, else all code facts but `env.use`;
+   the kinds the rules judge come first; `params.more` counts the keys cut off). A rule that asks for the same link
+   may replace it with its own narrower list, without `params.more`. `params.scan: "partial"` or the template
+   `requirement_unlinked_partial_scan` or `requirement_unlinked_scan_failed` means the scan did not examine
+   everything: look with `flareplan inspect --json`, do not conclude that no code exists. Only the plain
+   "no candidate" template means a complete scan found none; do not invent a key. `requirement_link_stale` means
+   the linked key is gone from the code: link the key that replaced it. Pick the key of the code the rule is about;
+   the Action goes away once one is linked.
    `flareplan inspect --json` lists every key.
 3. See the candidates, always including keeping the current setup: `flareplan discover REQ-<key> --json`.
    Each candidate lists the capabilities it meets, misses or leaves unverified, with fact IDs. There is no score.

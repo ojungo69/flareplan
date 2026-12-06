@@ -189,7 +189,7 @@ describe("nextActions ordering and split (spec §13.3)", () => {
 
 describe("nextActions link_code", () => {
   const req = (links?: string[]) => ({ id: "REQ-a", input: { capabilities: ["single-winner"], semantics: {}, ...(links ? { links: { code: links } } : {}) } });
-  const code = { facts: [{ kind: "d1.statement", key: "d1.statement:x" }] };
+  const code = { facts: [{ kind: "d1.statement", key: "d1.statement:x" }], scope: { not_examined: [] }, config: {} };
   const plan = (r: ReturnType<typeof req>, results: CheckResult[] = []) => nextActions(model({ requirements: [r], code } as unknown as Partial<Model>), results).agent.filter((a) => a.kind === "link_code");
 
   it("asks an unlinked requirement to link code, listing the candidate keys", () => {

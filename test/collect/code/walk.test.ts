@@ -68,4 +68,13 @@ describe("walkSources", () => {
     expect(w.files.map((f) => f.path)).toEqual(["src/index.ts"]);
     expect(w.notExamined).toEqual([{ item: "my file.ts", reason: "other" }]);
   });
+
+  it("does not key a file whose name holds a bidi or zero-width character", async () => {
+    await put("src/index.ts", "export {};\n");
+    await put("src/a\u202Eb.ts", "export {};\n");
+    await put("src/c\u200Bd.ts", "export {};\n");
+    const w = await walkSources(repo, null, WALK_LIMITS);
+    expect(w.files.map((f) => f.path)).toEqual(["src/index.ts"]);
+    expect(w.notExamined.map((n) => n.reason)).toEqual(["other", "other"]);
+  });
 });

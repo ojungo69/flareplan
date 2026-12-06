@@ -6,7 +6,8 @@ import { parseDocument } from "yaml";
 import * as z from "zod";
 import { makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
-import { loadModel } from "../core/engine.ts";
+import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
+import { loadModel, loadSettings } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId, KEY_RE, makeId } from "../core/ids.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
@@ -100,28 +101,41 @@ function priorityAction(req: Requirement): Action {
 }
 
 const MAX_LINK_OPTIONS = 25;
+/** The fact kinds the requirement-vs-code rules judge (kv.atomic-requirement, kv.flag-propagation, ...): listed first, so the cap never cuts them. */
+const JUDGED_KINDS: ReadonlySet<string> = new Set(["kv.read-then-write", "d1.check-then-act", "kv.flag-read", "queue.consumer", "do.class"]);
 
 /**
  * Asks the agent to link a requirement to the code it is about, so the rules that compare code with a requirement
- * run. null once any code key is linked. Candidates: facts of a product the capabilities point to, else every fact
- * but env.use; sorted, capped, the rest counted. Nothing in the snapshot: says so and lists no key.
+ * run. null once a linked key is in the snapshot. Candidates: facts of a product the capabilities point to (as claims
+ * or as documented gaps: KV's tie to single-winner is a gap), else every fact but env.use; the judged kinds first,
+ * then sorted, capped, the rest counted. A scan that did not examine everything (or failed: code null) never says
+ * "none found". Nothing in a complete snapshot: says so and lists no key.
  */
-export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts">): Action | null {
-  if ((req.input.links?.code ?? []).length > 0) return null;
-  const products = new Set(loadCatalog().products.filter((p) => p.capabilities.some((c) => req.input.capabilities.includes(c.capability))).map((p) => p.id));
+export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts" | "scope" | "config"> | null): Action | null {
+  const linked = req.input.links?.code ?? [];
+  const known = code ? new Set(code.facts.map((f) => f.key)) : new Set<string>();
+  // A linked key that no longer exists (renamed, moved, fixed away) judges nothing; only a snapshot can tell.
+  const stale = linked.length > 0 && code !== null && !linked.some((k) => known.has(k));
+  if (linked.length > 0 && !stale) return null;
+  const base = { kind: "link_code" as const, actor: "agent" as const, blocking: [req.id], argv: ["req", "link", req.id, "--code", "<code key>"], doneWhen: `requirement ${req.id} links to the code it is about` };
+  if (!code) return makeAction(`${req.id}:link-code`, { ...base, template: "requirement_unlinked_scan_failed", params: { requirement: req.id } });
+  const products = new Set(
+    loadCatalog()
+      .products.filter((p) => [...p.capabilities, ...(p.gaps ?? [])].some((c) => req.input.capabilities.includes(c.capability)))
+      .map((p) => p.id),
+  );
   const byProduct = code.facts.filter((f) => products.has(factProduct(f.kind) ?? ""));
   const pool = byProduct.length > 0 ? byProduct : code.facts.filter((f) => f.kind !== "env.use");
-  const keys = [...new Set(pool.map((f) => f.key))].sort();
+  const rank = (f: { kind: string }) => (JUDGED_KINDS.has(f.kind) ? 0 : 1);
+  const keys = [...new Map([...pool].sort((a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((f) => [f.key, f])).keys()];
   const shown = keys.slice(0, MAX_LINK_OPTIONS);
+  const partial = code.config === null || code.scope.not_examined.length > 0;
+  const template = stale ? "requirement_link_stale" : keys.length > 0 ? "requirement_unlinked" : partial ? "requirement_unlinked_partial_scan" : "requirement_unlinked_no_candidate";
   return makeAction(`${req.id}:link-code`, {
-    kind: "link_code",
-    actor: "agent",
-    blocking: [req.id],
-    template: keys.length > 0 ? "requirement_unlinked" : "requirement_unlinked_no_candidate",
-    params: { requirement: req.id, candidates: keys.length, more: keys.length - shown.length, from: byProduct.length > 0 ? "capability products" : "all code facts" },
-    argv: ["req", "link", req.id, "--code", "<code key>"],
+    ...base,
+    template,
+    params: { requirement: req.id, candidates: keys.length, more: keys.length - shown.length, from: byProduct.length > 0 ? "capability products" : "all code facts", scan: partial ? "partial" : "complete" },
     ...(shown.length > 0 ? { options: shown } : {}),
-    doneWhen: `requirement ${req.id} links to the code it is about`,
   });
 }
 
@@ -129,14 +143,24 @@ export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts
  * Every question still open on a requirement: unanswered semantics, then start's drafts (the priority, the
  * capabilities) until they are confirmed. Every command that returns a requirement's questions should take them here.
  */
-export async function openQuestions(root: StateRoot, req: Requirement, code?: Pick<CodeSnapshot, "facts">, now = new Date().toISOString()): Promise<Action[]> {
+export async function openQuestions(root: StateRoot, req: Requirement, code?: Pick<CodeSnapshot, "facts" | "scope" | "config">, now = new Date().toISOString()): Promise<Action[]> {
   const out = requirementQuestions(req);
   if ((await prioritySource(root, req)) === "guessed") out.push(priorityAction(req));
   if ((await capabilitiesSource(root, req)) === "guessed") out.push(capabilitiesAction(req, req.input.capabilities));
-  // A caller that has the model passes its snapshot; one that does not (req) scans only while nothing is linked.
-  const link = (req.input.links?.code ?? []).length > 0 ? null : linkCodeAction(req, code ?? (await loadModel(root, { now })).code);
+  // A caller that has the model passes its snapshot; one that does not (req) scans only while nothing is linked, and
+  // only the code: an unrelated bad file must not turn a recorded answer into an error.
+  if ((req.input.links?.code ?? []).length > 0 && !code) return out;
+  const link = linkCodeAction(req, code ?? (await scanCode(root, now)));
   if (link) out.push(link);
   return out;
+}
+
+async function scanCode(root: StateRoot, now: string): Promise<CodeSnapshot | null> {
+  try {
+    return await buildCodeSnapshot(root.repo, await loadSettings(root), now);
+  } catch {
+    return null;
+  }
 }
 
 /** start's drafts, kept in privateDir and never in the requirement file the agent edits. */
