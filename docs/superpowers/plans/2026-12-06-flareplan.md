@@ -446,16 +446,17 @@ Nobody edits these in wave 1: `src/core/**` (except an optional schema field wit
 
 #### P2 wave 2 coordination (added by the coordinator after merging wave 1)
 
-Wave 1 is merged: cases 02–09 and 11–12 pass; 01 and 10 stay red for wave 2. Task 15 is split into three owners (15A, 15B, 15C). Two integration fixers (IF-A, IF-B) finish what the wave-1 reviews left open. All run in parallel worktrees.
+Wave 1 is merged: cases 02–09 and 11–12 pass; 01 and 10 stay red for wave 2. Task 15 is split into three owners (15A, 15B, 15C). Three integration fixers (IF-A, IF-B1, IF-B2) finish what the wave-1 reviews left open. All run in parallel worktrees.
 
 | Owner | Owns | Commands | Flips |
 |---|---|---|---|
 | 15A proposal path | `src/protocol/{start,requirements,proposal,packet,review}.ts`, `src/report/{madr,markdown}.ts`, `src/core/schema/parse.ts` (derived-field fix only), `test/protocol/` files for them, `test/report/**`, `fixtures/protocol/**` | `start`, `req`, `proposal`, `review` | 01 |
 | 15B obligations, human verbs, next, explain | `src/protocol/{attest,next,explain}.ts`, `test/protocol/` files for them, `fixtures/attest/**` | `attest`, `next`, `explain`, `decision`, `obligation`, `trust` | — |
 | 15C changes | `src/changes/**` (replaces the `evaluatePredicate` stub), `test/changes/**`, `fixtures/changes/**` | `changes`, `change`, `suppress` | 10 |
-| 16 CLI | `src/cli.ts`, `src/core/exec.ts` (new), `src/report/report.ts` (new), `test/cli/**`, `test/commands/**` | `init`, `doctor`, `report`, `explain-code`, `check`; also `context.ts`, `stub.ts`, `index.ts` | — |
+| 16 CLI | `src/cli.ts`, `src/core/exec.ts` (new), `src/protocol/init.ts` (replaces the `ensureInitialized` stub), `src/report/report.ts` (new), `test/cli/**`, `test/commands/**` | `init`, `doctor`, `report`, `explain-code`, `check`; also `context.ts`, `stub.ts`, `index.ts` | — |
 | IF-A sources and facts | `src/collect/sources/**`, `test/collect/sources/**`, `scripts/seed-facts.ts`, `test/scripts/**`, `catalog/facts.seed.json`, `docs/research/2026-12-06-source-facts.json`, `catalog/products.json`, `test/discover/**` (only for product changes), `fixtures/docs/**`, and in `src/collect/account/allowlist.ts` only the `fact`/`requiredPermission` of `workers.list` and `do.namespaces.list` | `sources`, `facts` | — |
-| IF-B account, coverage, rules, code, config | `src/collect/account/**` except `allowlist.ts`, `src/commands/inspect.ts`, `src/rules/**`, `src/collect/code/**`, `src/collect/config/**` and their tests and fixtures | `inspect` | — |
+| IF-B1 account and coverage | `src/collect/account/**` except `allowlist.ts`, `src/rules/{snapshot-coverage,account-resource-exists}.ts`, their tests and `fixtures/account/**` | `inspect` | — |
+| IF-B2 code, config and rule interplay | `src/collect/code/**`, `src/collect/config/**`, `src/rules/**` except the two IF-B1 rule files, their tests, `fixtures/{code,config,models}/**` | — | — |
 
 **Pinned decisions for wave 2:**
 - `Action.blocking` holds record IDs (`REQ-…`, `DEC-…`, `OBL-…`, `IMP-…`) or one of two scope tokens: `account` (the account snapshot) and `code` (the code snapshot). `next` ranks actions blocking a decision first, then scope tokens.
