@@ -444,6 +444,26 @@ Nobody edits these in wave 1: `src/core/**` (except an optional schema field wit
 - An account hash is `digestText(<raw account id>)` everywhere: `EnvConfig.account_id_hash`, `AccountSnapshot.account.hash`, and `registry.json` `accounts[].hash`. Raw IDs are never stored.
 - Tests never use the network, the real home directory or the real `cf`; fixtures only. No new dependencies.
 
+#### P2 wave 2 coordination (added by the coordinator after merging wave 1)
+
+Wave 1 is merged: cases 02–09 and 11–12 pass; 01 and 10 stay red for wave 2. Task 15 is split into three owners (15A, 15B, 15C). Two integration fixers (IF-A, IF-B) finish what the wave-1 reviews left open. All run in parallel worktrees.
+
+| Owner | Owns | Commands | Flips |
+|---|---|---|---|
+| 15A proposal path | `src/protocol/{start,requirements,proposal,packet,review}.ts`, `src/report/{madr,markdown}.ts`, `src/core/schema/parse.ts` (derived-field fix only), `test/protocol/` files for them, `test/report/**`, `fixtures/protocol/**` | `start`, `req`, `proposal`, `review` | 01 |
+| 15B obligations, human verbs, next, explain | `src/protocol/{attest,next,explain}.ts`, `test/protocol/` files for them, `fixtures/attest/**` | `attest`, `next`, `explain`, `decision`, `obligation`, `trust` | — |
+| 15C changes | `src/changes/**` (replaces the `evaluatePredicate` stub), `test/changes/**`, `fixtures/changes/**` | `changes`, `change`, `suppress` | 10 |
+| 16 CLI | `src/cli.ts`, `src/core/exec.ts` (new), `src/report/report.ts` (new), `test/cli/**`, `test/commands/**` | `init`, `doctor`, `report`, `explain-code`, `check`; also `context.ts`, `stub.ts`, `index.ts` | — |
+| IF-A sources and facts | `src/collect/sources/**`, `test/collect/sources/**`, `scripts/seed-facts.ts`, `test/scripts/**`, `catalog/facts.seed.json`, `docs/research/2026-12-06-source-facts.json`, `catalog/products.json`, `test/discover/**` (only for product changes), `fixtures/docs/**`, and in `src/collect/account/allowlist.ts` only the `fact`/`requiredPermission` of `workers.list` and `do.namespaces.list` | `sources`, `facts` | — |
+| IF-B account, coverage, rules, code, config | `src/collect/account/**` except `allowlist.ts`, `src/commands/inspect.ts`, `src/rules/**`, `src/collect/code/**`, `src/collect/config/**` and their tests and fixtures | `inspect` | — |
+
+**Pinned decisions for wave 2:**
+- `Action.blocking` holds record IDs (`REQ-…`, `DEC-…`, `OBL-…`, `IMP-…`) or one of two scope tokens: `account` (the account snapshot) and `code` (the code snapshot). `next` ranks actions blocking a decision first, then scope tokens.
+- `registry.json` writers: `init` adds the project entry (`repo`, `project`, `account_label`); `inspect --account --confirm-label <label>` is human-only (TTY) and records `{label, hash}` for the single account reachable with that label's `cf_profile`. Nothing else writes it.
+- The real `ExecFn` (Task 16, `src/core/exec.ts`) uses `execFile` with `shell: false`, `stdio: ["ignore", "pipe", "pipe"]`, the given env as is (never merged with `process.env`), a `maxBuffer` cap and kill on timeout. `cli.ts` passes it and the real `httpFetcher` from `src/collect/sources/`.
+- Shipped account interfaces differ from Task 9's Interfaces block: `cfTransport(exec, { cfPath?, profile?, cwd, timeoutMs? })`, `Identity` has `principal` and `reason` (no account names), and `paginate` takes `{ maxPages }` (the per-call timeout lives in the transport).
+- A `queue.consumer` fact with `complete: false` lists only the side effects the scanner could follow; an empty list then means "not known", never "none".
+
 ### Task 7: Config readers, normalization, inheritance table
 
 **Files:** Create `src/collect/config/*.ts`, `scripts/wrangler-keys.ts`, `catalog/wrangler-keys.json`; Test `test/collect/config/*.test.ts`; Fixtures `fixtures/config/*`.
