@@ -105,6 +105,21 @@ describe("validateProposal", () => {
     ]);
   });
 
+  it("rejects a second obligation key in one candidate and a second disposition of one candidate", async () => {
+    const p = await fixture();
+    const obligation = { key: "one-winner", level: 1, statement: "Only one of two parallel bookings wins.", test: { runner: "vitest", file: "test/x.test.ts" } };
+    // Both would get one OBL ID, and attest could then run only the first.
+    p.candidates[1].obligations = [obligation, { ...obligation, statement: "Another test." }];
+    // The same key in another candidate is another obligation: its ID includes the candidate.
+    p.candidates[2].obligations = [obligation];
+    // The ADR would show the first disposition while both reconsider-when lists are evaluated.
+    p.not_selected.push({ ...p.not_selected[0], state: "deferred" });
+    expect(validateProposal(p, m).map((e) => [e.code, e.path, e.got])).toEqual([
+      ["E_VALIDATION", "/candidates/1/obligations/1/key", "one-winner"],
+      ["E_VALIDATION", "/not_selected/2/candidate", "status-quo"],
+    ]);
+  });
+
   it("is the proposal validate command", async () => {
     expect((await t.run(["proposal", "validate", PROPOSAL])).env.results[0]).toEqual({ file: "inputs/proposals/booking-write-path.json", valid: true });
     const bad = await t.run(["proposal", "validate", ".flareplan/inputs/requirements/no-double-booking.yaml"]);

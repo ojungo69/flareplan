@@ -193,6 +193,11 @@ export function validateProposal(p: unknown, m: Model): ErrorInfo[] {
   const keys = input.candidates.map((c) => c.key);
   for (const [i, c] of input.candidates.entries()) {
     if (keys.indexOf(c.key) !== i) problems.push({ code: "E_VALIDATION", path: `/candidates/${i}/key`, expected: "a key no other candidate uses", got: c.key });
+    // An obligation's ID comes from its key and candidate, so a second one with the same key could never be attested.
+    const obligationKeys = (c.obligations ?? []).map((o) => o.key);
+    for (const [j, k] of obligationKeys.entries()) {
+      if (obligationKeys.indexOf(k) !== j) problems.push({ code: "E_VALIDATION", path: `/candidates/${i}/obligations/${j}/key`, expected: "a key no other obligation of this candidate uses", got: k });
+    }
     for (const [j, cl] of c.claims.entries()) {
       if (!input.requirements.includes(cl.about)) {
         problems.push({ code: "E_VALIDATION", path: `/candidates/${i}/claims/${j}/about`, expected: "one of the proposal's requirements", got: cl.about, allowed: input.requirements });
@@ -201,8 +206,10 @@ export function validateProposal(p: unknown, m: Model): ErrorInfo[] {
     }
   }
   const others = keys.filter((k) => k !== input.selected);
+  const disposed = input.not_selected.map((n) => n.candidate);
   for (const [i, n] of input.not_selected.entries()) {
     if (!others.includes(n.candidate)) problems.push({ code: "E_VALIDATION", path: `/not_selected/${i}/candidate`, expected: "the key of a candidate that is not selected", got: n.candidate, allowed: others });
+    else if (disposed.indexOf(n.candidate) !== i) problems.push({ code: "E_VALIDATION", path: `/not_selected/${i}/candidate`, expected: "one entry per candidate: merge their reasons and reconsider-when lists", got: n.candidate });
     for (const [j, pr] of n.reconsider_when.entries()) {
       const at = `/not_selected/${i}/reconsider_when/${j}`;
       if ("fact_changed" in pr) fact(pr.fact_changed, `${at}/fact_changed`);
