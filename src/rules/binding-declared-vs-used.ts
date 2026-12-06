@@ -57,7 +57,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 2,
+  version: 3,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -109,6 +109,17 @@ export const bindingDeclaredVsUsed: Rule = {
             ...(options ? { options } : {}),
           });
         const base = { subject, freshness: "current" as const, provenance: "observed" as const, scope };
+        /** ④ Parts of the config the reader could not resolve might declare the binding: unknown, never fail. */
+        const unresolvedResult = (unreadable: string[]) =>
+          result(rule, {
+            ...base,
+            status: "unknown",
+            severity: "high",
+            message: `${name} is used in code but not found; part of the config could not be read literally, so it may be declared there.`,
+            evidence: codeRefs,
+            scope: { ...scope, not_examined: [...scope.not_examined, ...unreadable.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: "unsupported_syntax" as const }))] },
+            actions: [ask("config_unresolved", `${name} is declared in a literal part of the config`)],
+          });
         // ① Declared in the environment itself, or inherited from the top level.
         const own = env.bindings.find((b) => b.name === name);
         const fromTop = isTop ? undefined : top.bindings.find((b) => b.name === name);
@@ -126,8 +137,14 @@ export const bindingDeclaredVsUsed: Rule = {
           );
           continue;
         }
-        // ② Declared at the top level only, and the key is not inherited (or not known to be).
+        // ② Declared at the top level only, and the key is not inherited (or not known to be). An environment whose own
+        // keys could not all be read (a spread, a non-literal part) may declare it there.
         if (fromTop) {
+          const hidden = env.unresolved.filter((u) => u.key === "*" || u.key === configKeyOf(fromTop).split(".")[0]).map((u) => u.key);
+          if (hidden.length > 0) {
+            out.push(unresolvedResult(hidden));
+            continue;
+          }
           const status = inheritanceStatus(m, fromTop);
           const deployed = envDeployed(m, env);
           const evidence: EvidenceRef[] = [...codeRefs, { type: "config", file: config.file, path: configKeyOf(fromTop) }];
@@ -158,17 +175,7 @@ export const bindingDeclaredVsUsed: Rule = {
         // Declared nowhere. ④ A key the reader could not resolve might declare it.
         const unreadable = [...env.unresolved.map((u) => u.key), ...config.dynamic.map((d) => d.path)];
         if (unreadable.length > 0) {
-          out.push(
-            result(rule, {
-              ...base,
-              status: "unknown",
-              severity: "high",
-              message: `${name} is used in code but not found; part of the config could not be read literally, so it may be declared there.`,
-              evidence: codeRefs,
-              scope: { ...scope, not_examined: [...scope.not_examined, ...unreadable.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: "unsupported_syntax" as const }))] },
-              actions: [ask("config_unresolved", `${name} is declared in a literal part of the config`)],
-            }),
-          );
+          out.push(unresolvedResult(unreadable));
           continue;
         }
         // ③ A required secret passes; any other name is a question for the user, never a fail.

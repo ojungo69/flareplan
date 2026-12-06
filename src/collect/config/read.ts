@@ -10,7 +10,8 @@ export interface RawConfigRead {
   value: unknown;
   lineOf(path: Seg[]): number | null;
   errors: { line: number; column: number; code: string }[];
-  dynamic: { path: string; line: number | null }[];
+  /** Non-literal parts, as runConfigParser reports them: `kept` lists the keys after a spread that stay certain. */
+  dynamic: { path: string; line: number | null; kept?: string[] }[];
   /** Set when the file could not be read at all (cf config parser failed): the config is not examined, never guessed. */
   unreadable?: { reason: NotExaminedReason };
 }
@@ -133,5 +134,8 @@ export async function readConfigTs(text: string, file = "cloudflare.config.ts"):
     return unreadable("parser_crash");
   }
   if (!parsed.ok) return unreadable(parsed.reason === "too_deep" ? "too_deep" : parsed.reason === "no_default_export" ? "unsupported_syntax" : "parser_crash");
-  return { value: parsed.value, lineOf: (path) => parsed.lines[pathKey(path)] ?? null, errors: [], dynamic: parsed.dynamic };
+  const lines = parsed.lines;
+  // Own keys only: a config key named `constructor` must not find Object.prototype's.
+  const lineOf = (path: Seg[]) => (Object.hasOwn(lines, pathKey(path)) ? (lines[pathKey(path)] ?? null) : null);
+  return { value: parsed.value, lineOf, errors: [], dynamic: parsed.dynamic };
 }

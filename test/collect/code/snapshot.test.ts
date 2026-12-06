@@ -77,7 +77,8 @@ describe("code snapshot: config and digests", () => {
     await symlink(join(base, "elsewhere.ts"), join(repo, "src", "linked.ts"));
     const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(s.config).toBeNull();
-    expect(s.scope.not_examined).toContainEqual({ item: "wrangler.jsonc, wrangler.toml", reason: "not_configured" });
+    expect(s.scope.not_examined).toContainEqual({ item: "wrangler.jsonc", reason: "not_configured" });
+    expect(s.scope.not_examined).toContainEqual({ item: "wrangler.toml", reason: "not_configured" });
     expect(s.scope.not_examined).toContainEqual({ item: "src/linked.ts", reason: "outside_root" });
   });
 

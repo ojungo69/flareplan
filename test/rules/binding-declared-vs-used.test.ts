@@ -44,6 +44,20 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     expect(run(m(account, `sha256:${"9".repeat(64)}` as const), "staging.BOOKINGS")?.status).toBe("unknown");
   });
 
+  // A spread or a non-literal part of the environment may declare the binding there: never a fail or "not needed".
+  it.each([
+    ["any key", "*"],
+    ["the binding's own key", "kv_namespaces"],
+  ])("2: is unknown, not fail, when the environment's %s could not be read", (_, key) => {
+    const config = withEnv("staging", { bindings: [], unresolved: [{ key, reason: "dynamic" }] });
+    for (const deployed of [true, false]) {
+      const m = model({ config, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed } } }), code: codeUsing(["BOOKINGS"]) });
+      const r = run(m, "staging.BOOKINGS");
+      expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", why: { template: "config_unresolved" } }] });
+      expect(r?.scope.not_examined).toContainEqual({ item: key, reason: "unsupported_syntax" });
+    }
+  });
+
   it("2: is unknown when the inheritance of the key is not known", () => {
     const inheritance = InheritanceTable.parse({ wrangler_version: "x", schema_sha256: "x", keys: {} });
     const r = run(model({ config: noKv, inheritance, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } }), code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS");

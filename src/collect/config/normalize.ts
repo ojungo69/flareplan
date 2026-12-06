@@ -86,14 +86,15 @@ function bindingsOf(v: Obj, unresolved: Unresolved): Binding[] {
   return out;
 }
 
-function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved): EnvConfig {
+/** `open`: the environment's own keys are not all known (a spread, a non-literal value), so its name may be set unseen. */
+function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, open = false): EnvConfig {
   const queues = isObj(v.queues) ? v.queues : {};
   const exportsMap = isObj(v.exports) ? v.exports : {};
   const topName = str(top.name);
   const own = name === "default" || typeof v.name === "string";
   return {
     name,
-    worker_name: own ? str(v.name) : topName ? `${topName}-${name}` : null,
+    worker_name: own ? str(v.name) : topName && !open ? `${topName}-${name}` : null,
     // The documented env-worker-name rule is a naming convention, not something the config states.
     worker_name_provenance: own ? "documented" : "inferred",
     account_id_hash: typeof v.account_id === "string" ? digestText(v.account_id) : null,
@@ -117,22 +118,25 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved): EnvConfi
 
 function valueAt(root: Obj, path: (string | number)[]): unknown {
   let cur: unknown = root;
-  for (const seg of path) cur = isObj(cur) ? cur[seg] : Array.isArray(cur) && typeof seg === "number" ? cur[seg] : undefined;
+  for (const seg of path) cur = isObj(cur) ? (Object.hasOwn(cur, seg) ? cur[seg] : undefined) : Array.isArray(cur) && typeof seg === "number" ? cur[seg] : undefined;
   return cur;
 }
 
 /**
- * Empties the container a non-literal part belongs to: all of its keys are unknown once one value is not a literal.
- * Convention for `dynamic` paths (Task 8 pins it): a path that resolves to an object or array in the literal value is
- * the container holding a spread or computed part (`""` is the root, `kv_namespaces[0]` an entry); otherwise the path
- * is a non-literal value and its parent is the container. Returns the container's path.
+ * Clears what a non-literal part leaves unknown, and returns the container's path. Convention for `dynamic` paths
+ * (Task 8 pins it): a path that resolves to an object or array in the literal value is the container holding a spread
+ * or computed part (`""` is the root, `kv_namespaces[0]` an entry); its `kept` keys, written after the last such part,
+ * stay, since later properties win in JavaScript, and every other key goes. Otherwise the path is a non-literal value
+ * and its parent is the container, emptied whole: spec §8.1 makes every key of it unknown.
  */
-function emptyContainer(root: Obj, path: (string | number)[]): (string | number)[] {
+function clearContainer(root: Obj, path: (string | number)[], kept: string[] | undefined): (string | number)[] {
   const here = valueAt(root, path);
-  const container = isObj(here) || Array.isArray(here) ? path : path.slice(0, -1);
-  const target = container === path ? here : valueAt(root, container);
+  const holder = isObj(here) || Array.isArray(here);
+  const container = holder ? path : path.slice(0, -1);
+  const target = holder ? here : valueAt(root, container);
+  const keep = new Set(holder ? (kept ?? []) : []);
   if (Array.isArray(target)) target.length = 0;
-  else if (isObj(target)) for (const k of Object.keys(target)) delete target[k];
+  else if (isObj(target)) for (const k of Object.keys(target)) if (!keep.has(k)) delete target[k];
   return container;
 }
 
@@ -143,13 +147,15 @@ function emptyContainer(root: Obj, path: (string | number)[]): (string | number)
 export function normalizeConfig(read: RawConfigRead, file: string, format: ProjectConfig["format"], table: InheritanceTable, fileDigest: Digest): ProjectConfig {
   // Work on a copy: dynamic parts are cleared below and the caller's read must stay intact.
   const root: Obj = isObj(read.value) ? (structuredClone(read.value) as Obj) : {};
-  const status = (key: string) => table.keys[key]?.status ?? "unknown";
+  // Own keys only: a config key named `constructor` must not find Object.prototype's.
+  const known = (key: string) => Object.hasOwn(table.keys, key);
+  const status = (key: string) => (known(key) ? table.keys[key]!.status : "unknown");
 
-  // Keys cleared by a non-literal part, per scope (null = top level, string = environment name).
+  // Keys cleared by a non-literal part, per scope (null = top level, string = environment name); "*" means any key.
   const lost = new Map<string | null, Set<string>>();
   const lose = (scope: string | null, key: string) => lost.set(scope, (lost.get(scope) ?? new Set()).add(key));
   for (const d of read.dynamic) {
-    const parent = emptyContainer(root, parsePathKey(d.path));
+    const parent = clearContainer(root, parsePathKey(d.path), d.kept);
     const inEnv = parent[0] === "env" && typeof parent[1] === "string";
     const rel = inEnv ? parent.slice(2) : parent;
     const scope = inEnv ? (parent[1] as string) : null;
@@ -159,29 +165,32 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
   const envsRaw = isObj(root.env) ? root.env : {};
   const topEnv = envOf("default", root, root, []);
   for (const k of lost.get(null) ?? []) topEnv.unresolved.push({ key: k, reason: DYNAMIC_REASON });
+  if (root.env !== undefined && !isObj(root.env)) topEnv.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
 
   const named = Object.entries(envsRaw).map(([name, raw]) => {
     const own: Obj = isObj(raw) ? raw : {};
     const unresolved: Unresolved = [];
+    if (!isObj(raw)) unresolved.push({ key: "*", reason: "this environment is not an object, so none of its keys are known" });
     const effective: Obj = { ...own };
     const lostTop = lost.get(null) ?? new Set<string>();
     for (const key of new Set([...Object.keys(root), ...lostTop])) {
       // `name` is never copied: an environment without its own name deploys as <top name>-<env> (env-worker-name).
-      if (key === "env" || key === "$schema" || key === "*" || key === "name" || key in own) continue;
+      if (key === "env" || key === "$schema" || key === "*" || key === "name" || Object.hasOwn(own, key)) continue;
       const s = status(key);
       // Top-level-only keys apply to the Worker as a whole and so to every environment (env-top-level-only).
       if ((s === "inherited" || s === "top_level_only") && Object.hasOwn(root, key)) effective[key] = root[key];
       if (lostTop.has(key) && (s === "inherited" || s === "unknown")) unresolved.push({ key, reason: DYNAMIC_REASON });
-      else if (s === "unknown") unresolved.push({ key, reason: table.keys[key] ? "inheritance of this key is unknown" : "key is not in the inheritance table" });
+      else if (s === "unknown") unresolved.push({ key, reason: known(key) ? "inheritance of this key is unknown" : "key is not in the inheritance table" });
     }
     if (lostTop.has("*")) unresolved.push({ key: "*", reason: DYNAMIC_REASON });
     for (const k of lost.get(name) ?? []) unresolved.push({ key: k, reason: DYNAMIC_REASON });
-    return envOf(name, effective, root, unresolved);
+    // An environment whose own keys are not all known may set its own name: none is guessed for it.
+    return envOf(name, effective, root, unresolved, !isObj(raw) || (lost.get(name)?.has("*") ?? false));
   });
 
   const keyLines = (obj: Obj, prefix: (string | number)[]) =>
     Object.keys(obj)
-      .filter((k) => !(k in table.keys))
+      .filter((k) => !known(k))
       .map((k) => ({ path: [...prefix, k].join("."), line: read.lineOf([...prefix, k]) }));
   return {
     format,

@@ -72,7 +72,7 @@ describe("runConfigParser", () => {
   it("reads the literal object of export default f(<object>) through satisfies, with 1-based lines", async () => {
     const r = await read(
       [
-        'import { defineConfig } from "cf";',
+        'import { defineConfig } from "cf/config";',
         "export default defineConfig({",
         '  name: "example-worker",',
         "  compatibility_date: `2026-11-01`,",
@@ -127,27 +127,62 @@ describe("runConfigParser", () => {
     );
     expect(r.ok).toBe(true);
     expect(r.value).toEqual({ kv_namespaces: [{ binding: "KV" }, null], compatibility_date: "2026-11-01" });
+    // Only a single literal key written after the last spread or computed key is certain: here compatibility_date.
+    const kept = ["compatibility_date"];
     expect(r.dynamic).toEqual([
-      { path: "", line: 3 },
+      { path: "", line: 3, kept },
       { path: "name", line: 4 },
       { path: "main", line: 5 },
       { path: "kv_namespaces[0].id", line: 6 },
       { path: "kv_namespaces[1]", line: 6 },
       { path: "r2_buckets", line: 7 },
-      { path: "", line: 8 },
+      { path: "", line: 8, kept },
       { path: "route", line: 9 },
       { path: "dup", line: 10 },
       { path: "dup", line: 11 },
     ]);
   });
 
-  // Spec §8.1 strips only the defineConfig call: any other call can change every key of the object it is given.
-  it.each(['merge({ name: "x" }, overrides)', 'withSecrets({ name: "x" })', 'defineConfig({ name: "x" }, extra)', 'cf.defineConfig({ name: "x" })'])(
-    "keeps the literal object of export default %s but marks all its keys unknown",
-    async (call) => {
-      expect(await read(`export default ${call};\n`)).toEqual({ ok: true, value: { name: "x" }, dynamic: [{ path: "", line: 1 }], lines: { name: 1 } });
-    },
-  );
+  // Later properties win in JavaScript: a spread cannot change a key written after it.
+  it("lists the keys written after the last spread of each object as kept", async () => {
+    const r = await read(
+      [
+        'import { defineConfig as define } from "cf/config";',
+        "export default define({",
+        '  name: "early",',
+        "  ...base,",
+        '  main: "src/index.ts",',
+        '  kv_namespaces: [{ ...shared, binding: "KV" }],',
+        "});",
+      ].join("\n"),
+    );
+    expect(r.value).toEqual({ name: "early", main: "src/index.ts", kv_namespaces: [{ binding: "KV" }] });
+    expect(r.dynamic).toEqual([
+      { path: "", line: 4, kept: ["main", "kv_namespaces"] },
+      { path: "kv_namespaces[0]", line: 6, kept: ["binding"] },
+    ]);
+  });
+
+  // Spec §8.1 strips only the defineConfig call of the cf config package: any other call can change every key of the
+  // object it is given, a same-named helper included.
+  it.each([
+    'merge({ name: "x" }, overrides)',
+    'withSecrets({ name: "x" })',
+    'defineConfig({ name: "x" }, extra)',
+    'cf.defineConfig({ name: "x" })',
+    'defineConfig({ name: "x" })',
+  ])("keeps the literal object of export default %s but marks all its keys unknown", async (call) => {
+    expect(await read(`export default ${call};\n`)).toEqual({ ok: true, value: { name: "x" }, dynamic: [{ path: "", line: 1 }], lines: { name: 1 } });
+  });
+
+  it.each([
+    ["a local helper of that name", "const defineConfig = (c) => ({ ...c, name: 'other' });"],
+    ["an import from another package", 'import { defineConfig } from "@acme/config";'],
+    ["a type-only import", 'import type { defineConfig } from "cf/config";'],
+  ])("strips no defineConfig that is %s", async (_, decl) => {
+    const r = await read(`${decl}\nexport default defineConfig({ name: "x" });\n`);
+    expect(r.dynamic).toEqual([{ path: "", line: 2 }]);
+  });
 
   // A stand-in child that would answer `ok` shows the guard turns the file away before any child starts.
   it("turns away a config nested deeper than 1,000 brackets before starting the child", async () => {

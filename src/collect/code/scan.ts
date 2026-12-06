@@ -46,12 +46,14 @@ export interface ParsedConfig {
   /**
    * Paths whose value is not known, in the form of `lines`. A non-literal value reports its own path
    * (`kv_namespaces[0].id`). A spread or computed key reports the path of the object holding it (`""` is the root
-   * object), and its literal siblings stay in `value`: spec §8.1 says every key of that object is then unknown.
+   * object) with `kept`: the keys written after the object's last spread or computed key, which later-wins makes
+   * certain. Its other literal siblings stay in `value` but are not known (spec §8.1; wave 2 keeps the later keys).
    * A duplicated key, getter, setter or method reports `<object>.<key>` and is left out. An array with a spread
-   * reports the array's path and is left out whole. `export default f(<object>)` with any `f` other than
-   * `defineConfig`, or with more arguments, reports `""`: the call can change every key (spec §8.1).
+   * reports the array's path and is left out whole. `export default f(<object>)` with any `f` other than the
+   * `defineConfig` imported from "cf/config", or with more arguments, reports `""` without `kept`: the call can
+   * change every key (spec §8.1). An entry without `kept` leaves no key of its object known.
    */
-  dynamic: { path: string; line: number | null }[];
+  dynamic: { path: string; line: number | null; kept?: string[] }[];
   /** 1-based line of each literal value and of each object or array kept, keyed by `a.b`, `a[0]`, `a["x-y"]`. */
   lines: Record<string, number>;
 }
@@ -116,7 +118,7 @@ const ConfigLine = z.object({
   ok: z.boolean(),
   reason: z.enum(["parser_crash", "too_deep", "timeout", "no_default_export"]).optional(),
   value: z.unknown(),
-  dynamic: z.array(z.object({ path: z.string(), line: z.int().nullable() })),
+  dynamic: z.array(z.object({ path: z.string(), line: z.int().nullable(), kept: z.array(z.string()).optional() })),
   lines: z.record(z.string(), z.int()),
 });
 

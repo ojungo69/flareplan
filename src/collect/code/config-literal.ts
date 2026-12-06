@@ -10,6 +10,19 @@ type Value = string | number | boolean | null | Value[] | { [key: string]: Value
 const child = (path: string, key: string) =>
   /^[A-Za-z_$][\w$]*$/.test(key) ? (path === "" ? key : `${path}.${key}`) : `${path}[${JSON.stringify(key)}]`;
 
+// The cf CLI's config package (developers.cloudflare.com/cf: `import { defineConfig } from "cf/config"`).
+const CONFIG_PACKAGE = "cf/config";
+
+/** Whether `local` names the defineConfig of the cf config package, imported as a value (renamed or not). */
+const isDefineConfig = (program: N, local: string): boolean =>
+  program.body.some(
+    (s: N) =>
+      s.type === "ImportDeclaration" &&
+      s.source.value === CONFIG_PACKAGE &&
+      s.importKind !== "type" &&
+      s.specifiers.some((sp: N) => sp.type === "ImportSpecifier" && sp.importKind !== "type" && sp.local.name === local && (sp.imported.name ?? sp.imported.value) === "defineConfig"),
+  );
+
 function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
   const decl = program.body.find((s: N) => s.type === "ExportDefaultDeclaration")?.declaration;
   const top = decl ? unwrap(decl) : null;
@@ -19,10 +32,11 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
   if (!root) return { ok: false, reason: "no_default_export", value: null, dynamic: [], lines: {} };
 
   const dynamic: ParsedConfig["dynamic"] = [];
-  // Only `defineConfig(<object>)` passes the object through as written (spec §8.1). Any other call, or more
-  // arguments, can change every key: the literal parts stay in `value`, and the root is listed as unknown.
+  // Only the cf config package's `defineConfig(<object>)` passes the object through as written (spec §8.1). Any
+  // other call (a same-named helper too), or more arguments, can change every key: the literal parts stay in
+  // `value`, and the root is listed as unknown.
   const callee = call ? unwrap(call.callee) : null;
-  if (call && !(callee?.type === "Identifier" && callee.name === "defineConfig" && call.arguments.length === 1)) {
+  if (call && !(callee?.type === "Identifier" && isDefineConfig(program, callee.name) && call.arguments.length === 1)) {
     dynamic.push({ path: "", line: lineOf(call.start) });
   }
   const lines: ParsedConfig["lines"] = {};
@@ -54,18 +68,27 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
       });
     }
     if (n.type === "ObjectExpression") {
+      const props: N[] = n.properties;
+      const nameOf = (p: N) => (p.type === "Property" ? keyName(p.key, p.computed) : null);
       const counts = new Map<string, number>();
-      for (const p of n.properties) {
-        const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
+      for (const p of props) {
+        const k = nameOf(p);
         if (k !== null) counts.set(k, (counts.get(k) ?? 0) + 1);
       }
+      const plainKey = (p: N, k: string | null): k is string => k !== null && counts.get(k) === 1 && p.kind === "init" && !p.method;
+      // Later properties win in JavaScript: a key written after the last spread or computed key is certain whatever
+      // those hold, so it is kept; every other key of this object stays unknown.
+      const kept = props.slice(props.findLastIndex((p) => nameOf(p) === null) + 1).flatMap((p) => {
+        const k = nameOf(p);
+        return plainKey(p, k) ? [k] : [];
+      });
       const obj: { [key: string]: Value } = {};
-      for (const p of n.properties) {
-        const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
+      for (const p of props) {
+        const k = nameOf(p);
         // A spread or computed key can set any key of this object: the object's own path is reported.
-        if (k === null) unknown(path, p);
+        if (k === null) dynamic.push({ path, line: lineOf(p.start), kept });
         // A duplicated key, a getter, setter or method: that key is reported and left out.
-        else if (counts.get(k)! > 1 || p.kind !== "init" || p.method) unknown(child(path, k), p);
+        else if (!plainKey(p, k)) unknown(child(path, k), p);
         else {
           const v = literal(p.value, child(path, k));
           if (v !== OMIT) obj[k] = v;
