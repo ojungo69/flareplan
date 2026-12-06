@@ -5,6 +5,7 @@ import type { Model } from "../core/schema/model.ts";
 import type { Action } from "../core/schema/actions.ts";
 import type { OpName } from "../core/schema/account.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
+import { notExaminedFile } from "./heuristic-support.ts";
 import { coverageAction } from "./snapshot-coverage.ts";
 import { result, type Rule } from "./types.ts";
 
@@ -51,12 +52,6 @@ function observation(m: Model, text: string): Seen {
   return ops.length > 0 && !incomplete ? { state: "absent" } : { state: "partial", action: coverageAction(t.op, incomplete, account.cf_version) };
 }
 
-/** The file part of a code key, `<kind>:<path>#<symbol>`; the scan skipped it, or a directory above it, when its facts are missing for that reason. */
-const unexamined = (m: Model, key: string) => {
-  const file = key.slice(key.indexOf(":") + 1, key.lastIndexOf("#"));
-  return m.code.scope.not_examined.some(({ item }) => file === item || file.startsWith(`${item}/`)) ? file : null;
-};
-
 function toEvidence(ref: Ref): EvidenceRef[] {
   if ("fact" in ref) return [{ type: "fact", id: ref.fact }];
   if ("code" in ref) return [{ type: "code", key: ref.code }];
@@ -94,7 +89,7 @@ export const evidenceIntegrity: Rule = {
         } else if ("code" in ref) {
           if (!codeKeys.has(ref.code)) {
             // A file the scan skipped says nothing about its keys: unknown, never absent.
-            const file = unexamined(m, ref.code);
+            const file = notExaminedFile(m, ref.code);
             if (file === null) missing.push(ref.code);
             else notScanned.push(file);
           }

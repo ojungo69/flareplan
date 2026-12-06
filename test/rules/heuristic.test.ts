@@ -60,6 +60,16 @@ describe("kv.atomic-requirement", () => {
     expect(only(kvAtomicRequirement, linked)).toEqual([]);
   });
 
+  it("is unknown with a link_code action when one code link no longer matches, even if another link is still known", () => {
+    const m = heuristicModel("kv-booking-unlinked");
+    const other = { ...m, code: { ...m.code, facts: [...m.code.facts, { kind: "handler" as const, key: "handler:src/index.ts#fetch", handler: "fetch" as const, loc: { file: "src/index.ts", line: 1, column: 0 } }] } };
+    const stale = { ...other, requirements: other.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code: ["handler:src/index.ts#fetch", "kv.read-then-write:src/booking.ts#renamedAway"] } } })) };
+    expect(only(kvAtomicRequirement, stale)).toMatchObject([{ status: "unknown", actions: [{ kind: "link_code", options: [RTW] }] }]);
+    // A link into a file the scan skipped is not known to be gone.
+    const skipped = { ...stale, code: { ...stale.code, scope: { ...stale.code.scope, not_examined: [{ item: "src/booking.ts", reason: "unsupported_syntax" as const }] } } };
+    expect(only(kvAtomicRequirement, skipped)).toEqual([]);
+  });
+
   it("gives one result per linked code key, citing every requirement that links it", () => {
     const m = heuristicModel("kv-booking-linked");
     const req = m.requirements[0]!;

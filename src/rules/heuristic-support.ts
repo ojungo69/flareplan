@@ -17,6 +17,12 @@ export const factRefs = (...ids: string[]): EvidenceRef[] => ids.map((id) => ({ 
 /** The file part of a code fact key (`<kind>:<path>#<fn>`). */
 export const fileOfKey = (key: string): string => key.slice(key.indexOf(":") + 1, key.lastIndexOf("#"));
 
+/** The file of a code key when the code scan skipped it, or a directory above it: the key's absence says nothing then. */
+export function notExaminedFile(m: Model, key: string): string | null {
+  const file = fileOfKey(key);
+  return m.code.scope.not_examined.some(({ item }) => file === item || file.startsWith(`${item}/`)) ? file : null;
+}
+
 export function codeScope(m: Model): Scope {
   return { examined: [`code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
 }
