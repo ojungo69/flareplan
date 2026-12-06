@@ -5,6 +5,7 @@ import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { ReqId } from "../core/schema/common.ts";
 import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
 import { discover as discoverCandidates } from "../discover/discover.ts";
+import { capabilitiesSource } from "../protocol/requirements.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 type DirectoryState = { status: "ok" } | { status: "unavailable"; reason: "fetch_failed" | "http_status" | "no_entries" };
@@ -29,7 +30,8 @@ export const discover: Command = (argv, ctx) =>
     const [id, ...extra] = positionals;
     if (id === undefined || extra.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "one requirement ID, e.g. REQ-no-double-booking", got: String(positionals.length) });
     if (!ReqId.safeParse(id).success) throw new FlareplanError("E_BAD_ID", { path: "argv", expected: "REQ-<key>", got: id.slice(0, 80) });
-    const model = await loadModel(await stateRootFor(flags, ctx), { now: ctx.now });
+    const root = await stateRootFor(flags, ctx);
+    const model = await loadModel(root, { now: ctx.now });
     const req = model.requirements.find((r) => r.id === id);
     if (!req) {
       const ids = model.requirements.map((r) => r.id);
@@ -37,7 +39,8 @@ export const discover: Command = (argv, ctx) =>
     }
 
     const { state, entries } = await readDirectory(ctx.fetcher);
-    const result = discoverCandidates(req, model, entries);
+    // A list start drafted is still the lexicon's guess until the agent confirms it (spec §10), though the file has it.
+    const result = { ...discoverCandidates(req, model, entries), capabilities_source: await capabilitiesSource(root, req) };
     const actions: Action[] = [];
     if (state.status === "unavailable") {
       actions.push(makeAction(id, { kind: "fetch_source", actor: "agent", template: "discover.directory-unavailable", params: { reason: state.reason }, argv: ["discover", id], doneWhen: "directory.status is ok" }));

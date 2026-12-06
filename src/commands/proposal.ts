@@ -1,8 +1,8 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { newProposal, validateProposal } from "../protocol/proposal.ts";
-import { readAgentJson } from "../protocol/review.ts";
+import { cliPath, readAgentJson } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const USAGE = "flareplan proposal new REQ-… --key <key> | proposal validate <proposal.json>";
@@ -18,8 +18,8 @@ export const proposal: Command = (argv, ctx) =>
     }
     const root = await stateRootFor(flags, ctx);
     if (isNew) {
-      const file = await newProposal(root, arg!, flags.key as string, ctx.now);
-      return { parts: { results: [{ requirement: arg, scaffold: file }], actions: [], errors: [], summary: `scaffold ${file}: replace every TODO marker, then flareplan review` } };
+      const scaffold = cliPath(root, join(root.root, await newProposal(root, arg!, flags.key as string, ctx.now)));
+      return { parts: { results: [{ requirement: arg, scaffold }], actions: [], errors: [], summary: `scaffold ${scaffold}: replace every TODO marker, then flareplan review` } };
     }
     const { value, rel } = await readAgentJson(root, resolve(ctx.cwd, arg!), "a proposal JSON file");
     const [first, ...more] = validateProposal(value, await loadModel(root, { now: ctx.now }));

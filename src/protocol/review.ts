@@ -20,13 +20,15 @@ const MAX_TEST_BYTES = 1024 * 1024;
 
 const inside = (path: string, dir: string) => path === dir || path.startsWith(dir + sep);
 
+/** How output names a file for the next command: relative to the repo (the CLI's default cwd) when inside it, else absolute. */
+export const cliPath = (root: StateRoot, path: string) => (inside(path, root.repo) ? relative(root.repo, path) : path);
+
 // .dev.vars and .env* hold secret values: never opened (spec §8.1). Lower case, since macOS opens .DEV.VARS as .dev.vars.
 const isSecretsFile = (path: string) => /^\.(?:dev\.vars|env)(?:\.|$)/.test(basename(path).toLowerCase());
 
 /**
  * Reads agent-written JSON (a proposal, judgments) only from inside the repo or the state root, and never a secrets
- * file, by its own name or through a link (spec §8.1). `arg` names the file for a follow-up command: relative to the
- * repo when it is inside it.
+ * file, by its own name or through a link (spec §8.1). `arg` names the file for a follow-up command (cliPath).
  */
 export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string }> {
   const secrets = () => new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected, got: "secrets_file" });
@@ -42,7 +44,7 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
     throw new FlareplanError("E_OUT_OF_ROOT", { path: file, expected: "a file inside the repository or the state root" });
   }
   const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
-  const arg = inside(real, root.repo) ? relative(root.repo, real) : real;
+  const arg = cliPath(root, real);
   try {
     return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES)), rel, arg };
   } catch (e) {
@@ -85,7 +87,11 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
   return out;
 }
 
-/** Records only the inputs the proposal actually cites (spec §6.7). Unknown references are left to evidence.integrity. */
+/**
+ * Records only the inputs the proposal actually cites (spec §6.7): the account snapshot only when a claim cites an
+ * observation, so a later `inspect --account` does not change a decision that never read the account. Unknown
+ * references are left to evidence.integrity.
+ */
 function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): DecisionDeps {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   const codeKeys = new Set(m.code.facts.map((f) => f.key));
@@ -96,7 +102,8 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): Decision
     const r = m.requirements.find((x) => x.id === id);
     if (r) requirements[id] = r.digest;
   }
-  for (const ev of p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence))) {
+  const evidence = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
+  for (const ev of evidence) {
     if ("fact" in ev) {
       const f = m.facts.get(ev.fact);
       if (f) facts[ev.fact] = factDigest(f);
@@ -106,7 +113,8 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): Decision
     }
   }
   for (const o of obligations) code[o.test.file] = o.test.file_digest;
-  return { requirements, facts, code, snapshot: m.account?.id ?? null, rules: Object.fromEntries(ALL_RULES.map((r) => [r.id, r.version])) };
+  const snapshot = evidence.some((ev) => "observation" in ev) ? (m.account?.id ?? null) : null;
+  return { requirements, facts, code, snapshot, rules: Object.fromEntries(ALL_RULES.map((r) => [r.id, r.version])) };
 }
 
 /** Decision.inputs_digest: a Merkle hash over the proposal and every recorded dependency (spec §6.3). */
@@ -229,6 +237,27 @@ export async function reviewProposal(
   const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   const ledger = await openLedger(root);
   const current = await ledger.read("Decision", id);
+  // A new decision under a key a recorded one has is most likely an edited proposal that should update it; a second
+  // decision would also take over the key's one ADR and leave the first without one.
+  const taken = existing || current ? [] : model.decisions.filter((d) => d.key === p.decision.key);
+  const [other] = taken;
+  if (other) {
+    throw new FlareplanError("E_REVISION_CONFLICT", {
+      path: "/decision/existing",
+      expected: "the ID of the decision this proposal updates, with decision.expect_revision, or a key no decision has",
+      got: "null",
+      allowed: taken.map((d) => d.id),
+      fix: makeAction(`${other.id}:update`, {
+        kind: "resolve_conflict",
+        actor: "agent",
+        blocking: taken.map((d) => d.id),
+        template: "decision_key_taken",
+        params: { decision: other.id, revision: other.revision },
+        argv: ["review", arg],
+        doneWhen: `${arg} updates ${other.id} (decision.existing and decision.expect_revision) or uses a key no decision has`,
+      }),
+    });
+  }
   let decision: Decision;
   // The proposal and what it cites are unchanged. A newer rule set alone is not a reason to refuse or rewrite:
   // check evaluates the current rules anyway.
@@ -237,7 +266,7 @@ export async function reviewProposal(
   } else {
     // This same proposal was recorded before (its digest is part of the record's inputs digest) and an input changed:
     // refused, or with --rebase recorded again from the record's current revision, starting over as any update does.
-    const own =current && !existing && decisionInputsDigest(proposalDigest, current.deps) === current.inputs_digest ? current : null;
+    const own = current && !existing && decisionInputsDigest(proposalDigest, current.deps) === current.inputs_digest ? current : null;
     if (own && !opts.rebase) throw refuse(depsChanges(own.deps, deps, model), [id], "decision_inputs_changed", { decision: id });
     const content: RecordContent<"Decision"> = {
       id,

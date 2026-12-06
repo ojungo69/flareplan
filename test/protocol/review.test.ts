@@ -1,9 +1,14 @@
 import { appendFile, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { accountDigest } from "../../src/collect/account/inventory.ts";
+import { saveAccountSnapshot } from "../../src/collect/account/store.ts";
 import { digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
+import { makeId } from "../../src/core/ids.ts";
 import { openLedger } from "../../src/core/ledger.ts";
+import { AccountSnapshot } from "../../src/core/schema/account.ts";
+import { buildPacket } from "../../src/protocol/packet.ts";
 import { newProposal } from "../../src/protocol/proposal.ts";
 import { T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
@@ -46,6 +51,14 @@ const withObligation = (file: string) =>
   editProposal((p) => {
     p.candidates[1].obligations = [{ key: "one-winner", level: 1, statement: "Only one of two parallel bookings wins.", test: { runner: "vitest", file } }];
   });
+
+/** What `inspect --account` leaves behind: the schema fixture as the latest private snapshot. */
+async function saveSnapshot() {
+  const fixture = JSON.parse(await readFile(new URL("../../fixtures/schema/AccountSnapshot.json", import.meta.url), "utf8"));
+  const { id: _id, digest: _digest, ...body } = AccountSnapshot.parse(fixture);
+  const d = accountDigest(body);
+  await saveAccountSnapshot(t.root, { ...body, id: makeId("SNAP", "account", d), digest: d });
+}
 
 describe("review of a scaffolded proposal", () => {
   it("records the decision and keeps one ADR per decision key", async () => {
@@ -159,6 +172,39 @@ describe("review of a scaffolded proposal", () => {
     expect((await t.run(["review", FILE, "--rebase"], T2)).exit).toBe(4);
   });
 
+  it("refuses a second decision under a recorded key, names the one to update, and the update then goes through", async () => {
+    const recorded = decisionOf((await t.run(["review", FILE])).env);
+    await editProposal((p) => {
+      p.title = "Booking path, edited after the review";
+    });
+    const { exit, env } = await t.run(["review", FILE], T2);
+    expect(exit).toBe(3);
+    expect(env.errors).toEqual([
+      expect.objectContaining({
+        code: "E_REVISION_CONFLICT",
+        path: "/decision/existing",
+        allowed: [recorded.id],
+        fix: expect.objectContaining({
+          kind: "resolve_conflict",
+          blocking: [recorded.id],
+          why: { template: "decision_key_taken", params: { decision: recorded.id, revision: recorded.revision } },
+          do: { argv: ["flareplan", "review", FILE] },
+        }),
+      }),
+    ]);
+    expect(await decisions()).toEqual([`${recorded.id}.json`]);
+
+    await editProposal((p) => {
+      p.decision.existing = recorded.id;
+      p.decision.expect_revision = recorded.revision;
+    });
+    const updated = await t.run(["review", FILE], T2);
+    expect(updated.exit).toBe(4);
+    expect(decisionOf(updated.env).id).toBe(recorded.id);
+    expect(await decisions()).toEqual([`${recorded.id}.json`]);
+    expect(await readdir(join(t.root.root, "adr"))).toEqual(["20261206-booking-path.md"]);
+  });
+
   it("says whether the proposal was compared with its base", async () => {
     expect((await t.run(["review", FILE])).env.results).toContainEqual({ proposal_base: "compared" });
     expect((await t.run(["review", FILE, "--rebase"])).env.results).toContainEqual({ proposal_base: "rebased" });
@@ -186,6 +232,34 @@ describe("review of a scaffolded proposal", () => {
     await rm(join(t.repo, "src/booking.ts"));
     await writeFile(join(t.repo, "src/booking.ts"), `${original}\n// changed while it was not examined\n`);
     expect((await t.run(["review", FILE])).env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: "src/booking.ts", got: "content_changed" });
+  });
+});
+
+describe("the account snapshot as a dependency (spec §6.7: only what the claims cite)", () => {
+  it("does not refuse or reset a decision that cites no observation when a snapshot appears", async () => {
+    const recorded = decisionOf((await t.run(["review", FILE])).env);
+    const m = await loadModel(t.root, { now: T1 });
+    const packet = buildPacket(m.decisions.find((d) => d.id === recorded.id)!, "status-quo", m).id;
+    const judgment = { about: { requirement: "REQ-no-double-booking", candidate: "status-quo" }, verdict: "insufficient", reasoning: "r", evidence: [] };
+    await writeFile(join(t.repo, "j.json"), JSON.stringify({ packet, judgments: [judgment] }));
+    const judged = decisionOf((await t.run(["review", "--judgments", "j.json"], T2)).env);
+
+    await saveSnapshot();
+    const again = await t.run(["review", FILE], T2);
+    expect(again.exit).toBe(4);
+    expect(decisionOf(again.env)).toEqual(judged);
+    expect((await (await openLedger(t.root)).read("Decision", recorded.id))?.judgments).toHaveLength(1);
+  });
+
+  it("refuses, naming the snapshot, when a claim cites an observation and the account changed", async () => {
+    await editProposal((p) => {
+      p.candidates[0].claims[0].evidence.push({ observation: "SNAP-account-7b1d:kv_namespace/example-kv" });
+    });
+    const recorded = decisionOf((await t.run(["review", FILE])).env);
+    await saveSnapshot();
+    const { exit, env } = await t.run(["review", FILE], T2);
+    expect(exit).toBe(3);
+    expect(env.errors).toEqual([expect.objectContaining({ code: "E_REVISION_CONFLICT", path: "snapshot", got: "changed", fix: expect.objectContaining({ blocking: [recorded.id] }) })]);
   });
 });
 

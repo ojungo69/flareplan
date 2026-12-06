@@ -1,13 +1,15 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { answerRequirement, linkRequirement, requirementQuestions } from "../../src/protocol/requirements.ts";
+import { answerRequirement, linkRequirement, openQuestions, requirementQuestions } from "../../src/protocol/requirements.ts";
 import { start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const EN = "When two customers try to book the same table at the same moment, exactly one of them may get it.";
 const REQ = "REQ-two-customers-try-book-same";
+const CODE = "kv.read-then-write:src/booking.ts#claimSlot";
 
 let t: TempRepo;
 beforeEach(async () => {
@@ -69,7 +71,7 @@ describe("req answer", () => {
     expect(exit).toBe(4);
     expect(env.results[0]).toMatchObject({ requirement: REQ, input: { semantics: { slot_model: "fixed" } } });
     // The capabilities start guessed are still open too, until the agent confirms them.
-    expect(env.actions.map((a) => a.why.params.field ?? a.why.template)).toEqual(["source_of_truth", "external_writers", "requirement_capabilities_guessed"]);
+    expect(env.actions.map((a) => a.why.params.field ?? a.why.template)).toEqual(["source_of_truth", "external_writers", "requirement_priority_guessed", "requirement_capabilities_guessed"]);
     expect((await t.run(["req", "answr", REQ, "Q-slot-model", "--value", "fixed"])).env.errors[0]).toMatchObject({ code: "E_VALIDATION", did_you_mean: ["answer"] });
   });
 
@@ -84,6 +86,67 @@ describe("req answer", () => {
       expect(await readFile(file(), "utf8")).toBe(before);
     },
   );
+});
+
+describe("parallel edits (Review Focus 3)", () => {
+  it("wait for each other, so every answer and link lands", async () => {
+    await Promise.all([
+      answerRequirement(t.root, REQ, "Q-slot-model", "fixed"),
+      answerRequirement(t.root, REQ, "Q-source-of-truth", "d1"),
+      answerRequirement(t.root, REQ, "Q-external-writers", "none"),
+      linkRequirement(t.root, REQ, CODE, T1),
+    ]);
+    const input = parseYaml(await readFile(file(), "utf8"));
+    expect(input.semantics).toEqual({ slot_model: "fixed", source_of_truth: "d1", external_writers: [] });
+    expect(input.links).toEqual({ code: [CODE] });
+  });
+
+  it.each([
+    ["older than 60 s", () => ({ pid: process.pid, at: Date.now() - 120_000 })],
+    ["whose process is gone", () => ({ pid: spawnSync(process.execPath, ["-e", ""]).pid, at: Date.now() })],
+  ])("take over a lock %s", async (_label, holder) => {
+    const lock = join(t.root.privateDir, "requirements/.edit.lock");
+    await mkdir(dirname(lock), { recursive: true });
+    await writeFile(lock, JSON.stringify(holder()));
+    expect((await answerRequirement(t.root, REQ, "Q-slot-model", "fixed")).input.semantics.slot_model).toBe("fixed");
+    await expect(stat(lock)).rejects.toThrow();
+  });
+});
+
+describe("req answer Q-priority", () => {
+  it("records the priority the user gives and stops asking", async () => {
+    const r = await answerRequirement(t.root, REQ, "Q-priority", "should");
+    expect(parseYaml(await readFile(file(), "utf8")).priority).toBe("should");
+    expect((await openQuestions(t.root, r)).map((q) => q.why.template)).not.toContain("requirement_priority_guessed");
+  });
+
+  it("asks until the user confirms the drafted must, by answer or by an edit", async () => {
+    const drafted = await answerRequirement(t.root, REQ, "Q-slot-model", "fixed");
+    expect(await openQuestions(t.root, drafted)).toContainEqual(
+      expect.objectContaining({
+        kind: "ask_user",
+        actor: "user",
+        blocking: [REQ],
+        why: { template: "requirement_priority_guessed", params: { requirement: REQ, priority: "must" } },
+        do: { argv: ["flareplan", "req", "answer", REQ, "Q-priority", "--value", "<must|should|could>"] },
+        options: ["must", "should", "could"],
+      }),
+    );
+    const kept = await answerRequirement(t.root, REQ, "Q-priority", "must");
+    expect((await openQuestions(t.root, kept)).map((q) => q.why.template)).not.toContain("requirement_priority_guessed");
+  });
+
+  it("counts a hand edit of the priority as the user's", async () => {
+    await writeFile(file(), (await readFile(file(), "utf8")).replace("priority: must", "priority: could"));
+    const r = await answerRequirement(t.root, REQ, "Q-slot-model", "fixed");
+    expect((await openQuestions(t.root, r)).map((q) => q.why.template)).not.toContain("requirement_priority_guessed");
+  });
+
+  it("refuses a priority that is not must, should or could", async () => {
+    const before = await readFile(file(), "utf8");
+    expect((await rejects(answerRequirement(t.root, REQ, "Q-priority", "mus"))).info).toMatchObject({ code: "E_VALIDATION", path: "--value", allowed: ["must", "should", "could"], did_you_mean: ["must"] });
+    expect(await readFile(file(), "utf8")).toBe(before);
+  });
 });
 
 describe("req answer Q-capabilities", () => {

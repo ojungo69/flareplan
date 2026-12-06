@@ -1,5 +1,7 @@
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseDocument } from "yaml";
 import * as z from "zod";
 import { makeAction } from "../core/actions.ts";
@@ -18,9 +20,12 @@ import { loadCatalog } from "../discover/catalog.ts";
 const MAX_INPUT_BYTES = 256 * 1024;
 type Semantics = RequirementInput["semantics"];
 
-/** Not a semantics field: the agent confirms the capabilities with it (spec §10). */
+/** Not semantics fields: the agent confirms the capabilities (spec §10), the user the priority, both drafted by start. */
 const CAPABILITIES = "Q-capabilities";
-const guessFile = (key: string) => `requirements/${key}.guess.json`;
+const PRIORITY = "Q-priority";
+const PRIORITIES = ["must", "should", "could"];
+type Drafted = "capabilities" | "priority";
+const guessFile = (key: string, field: Drafted) => `requirements/${key}.${field}.guess.json`;
 
 interface Question {
   key: string;
@@ -76,11 +81,52 @@ export function capabilitiesAction(req: Requirement, capabilities: readonly stri
   });
 }
 
-/** start's lexicon guess, kept in privateDir and never in the requirement file the agent edits. */
-export async function writeGuess(root: StateRoot, key: string, capabilities: readonly string[]): Promise<void> {
-  const path = await safePath(root.privateDir, guessFile(key));
+/** Asks the user to confirm the priority start drafted, or to change it (spec §13.4: must | should | could). */
+function priorityAction(req: Requirement): Action {
+  return makeAction(`${req.id}:priority`, {
+    kind: "ask_user",
+    actor: "user",
+    blocking: [req.id],
+    template: "requirement_priority_guessed",
+    params: { requirement: req.id, priority: req.input.priority },
+    argv: ["req", "answer", req.id, PRIORITY, "--value", `<${PRIORITIES.join("|")}>`],
+    options: PRIORITIES,
+    doneWhen: `requirement ${req.id} has a priority the user confirmed`,
+  });
+}
+
+/**
+ * Every question still open on a requirement: unanswered semantics, then start's drafts (the priority, the
+ * capabilities) until they are confirmed. Every command that returns a requirement's questions should take them here.
+ */
+export async function openQuestions(root: StateRoot, req: Requirement): Promise<Action[]> {
+  const out = requirementQuestions(req);
+  if ((await prioritySource(root, req)) === "guessed") out.push(priorityAction(req));
+  if ((await capabilitiesSource(root, req)) === "guessed") out.push(capabilitiesAction(req, req.input.capabilities));
+  return out;
+}
+
+/** start's drafts, kept in privateDir and never in the requirement file the agent edits. */
+export async function writeGuess(root: StateRoot, key: string, field: Drafted, value: unknown): Promise<void> {
+  const path = await safePath(root.privateDir, guessFile(key, field));
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFileAtomic(path, `${JSON.stringify(capabilities)}\n`, 0o600);
+  await writeFileAtomic(path, `${JSON.stringify(value)}\n`, 0o600);
+}
+
+/** The draft of one field: undefined when there is none (never drafted, or confirmed), null when it cannot be read. */
+async function readGuess(root: StateRoot, key: string, field: Drafted): Promise<unknown> {
+  let text: string;
+  try {
+    text = await readFileCapped(await safePath(root.privateDir, guessFile(key, field)), 64 * 1024);
+  } catch (e) {
+    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return undefined;
+    throw e;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -91,25 +137,20 @@ export async function writeGuess(root: StateRoot, key: string, capabilities: rea
  */
 export async function capabilitiesSource(root: StateRoot, req: Requirement): Promise<"declared" | "guessed"> {
   if (req.input.capabilities.length === 0) return "guessed";
-  let text: string;
-  try {
-    text = await readFileCapped(await safePath(root.privateDir, guessFile(req.input.key)), 64 * 1024);
-  } catch (e) {
-    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return "declared";
-    throw e;
-  }
-  let value: unknown = null;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    // Read as no list below.
-  }
+  const value = await readGuess(root, req.input.key, "capabilities");
+  if (value === undefined) return "declared";
   const guess = z.array(z.string()).safeParse(value);
   // A record that cannot be read cannot show that the guess was replaced: it stays a guess until confirmed.
   if (!guess.success) return "guessed";
   const listed = new Set(req.input.capabilities);
   const guessed = new Set(guess.data);
   return guessed.size === listed.size && [...guessed].every((c) => listed.has(c)) ? "guessed" : "declared";
+}
+
+/** "guessed" while the priority is still the one start drafted (or its record cannot be read); "declared" once changed or confirmed. */
+export async function prioritySource(root: StateRoot, req: Requirement): Promise<"declared" | "guessed"> {
+  const value = await readGuess(root, req.input.key, "priority");
+  return value === undefined || (typeof value === "string" && value !== req.input.priority) ? "declared" : "guessed";
 }
 
 function parseCapabilities(value: string): string[] {
@@ -121,6 +162,14 @@ function parseCapabilities(value: string): string[] {
     throw new FlareplanError("E_VALIDATION", { path: "--value", expected: "one or more capability ids from the catalog, comma-separated", got, allowed: known, did_you_mean: didYouMean(got, known) });
   }
   return list;
+}
+
+function parsePriority(value: string): string {
+  const v = value.trim();
+  if (!PRIORITIES.includes(v)) {
+    throw new FlareplanError("E_VALIDATION", { path: "--value", expected: `one of ${PRIORITIES.join(", ")}`, got: v.slice(0, 80), allowed: PRIORITIES, did_you_mean: didYouMean(v, PRIORITIES) });
+  }
+  return v;
 }
 
 function parseAnswer(q: Question, value: string): Semantics[keyof Semantics] {
@@ -146,55 +195,112 @@ async function knownRequirementIds(root: StateRoot): Promise<string[]> {
   return names.filter((n) => n.endsWith(".yaml") && KEY_RE.test(n.slice(0, -5))).map((n) => `REQ-${n.slice(0, -5)}`);
 }
 
+const EDIT_LOCK = "requirements/.edit.lock";
+const LOCK_WAIT_MS = 5000;
+const LOCK_STALE_MS = 60_000;
+
+/** Like the ledger's lock: stale once its process is gone, or once it is older than any edit takes. */
+async function isStale(path: string, held: string): Promise<boolean> {
+  let info: { pid?: unknown; at?: unknown } = {};
+  try {
+    info = JSON.parse(held) ?? {};
+  } catch {
+    // Created but not yet written, or garbled: it ages by its file time.
+  }
+  const at = typeof info.at === "number" ? info.at : ((await lstat(path).catch(() => null))?.mtimeMs ?? Date.now());
+  if (Date.now() - at > LOCK_STALE_MS) return true;
+  if (!("pid" in info)) return false;
+  if (typeof info.pid !== "number" || !Number.isInteger(info.pid) || info.pid <= 0) return true;
+  try {
+    process.kill(info.pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "EPERM";
+  }
+}
+
+/**
+ * One requirement edit at a time per repository (Review Focus 3): parallel req answer and req link calls wait for each
+ * other, so each reads what the one before wrote and no answer is lost. shortcut: unlike the ledger's lock (private to
+ * src/core/ledger.ts), taking over a stale lock is not serialized, so two waiters that find the same stale lock can
+ * both go ahead; reuse the ledger's lock once core exports it.
+ */
+async function withEditLock<T>(root: StateRoot, edit: () => Promise<T>): Promise<T> {
+  const path = await safePath(root.privateDir, EDIT_LOCK);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const mine = JSON.stringify({ pid: process.pid, at: Date.now(), nonce: randomUUID() });
+  const held = () => readFileCapped(path, 4096).catch(() => null);
+  for (const deadline = Date.now() + LOCK_WAIT_MS; ; ) {
+    try {
+      // wx: created only when absent, and never through a link.
+      await writeFile(path, mine, { flag: "wx", mode: 0o600 });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+    const other = await held();
+    if (other !== null && (await isStale(path, other))) await rm(path, { force: true });
+    else if (Date.now() >= deadline) throw new FlareplanError("E_LOCKED", { path: EDIT_LOCK, expected: "the requirement edit lock to be released", got: "held" });
+    else await sleep(20);
+  }
+  try {
+    return await edit();
+  } finally {
+    // Only our own: once stale, another writer may have taken it over.
+    if ((await held()) === mine) await rm(path, { force: true });
+  }
+}
+
 /**
  * Writes one value into a requirement file through the YAML document, so comments and layout survive. The file must
  * be valid as it is (an edit cannot go through `semantics: null`), and the result is validated before it is written;
- * `valueOf` returns undefined to leave the file as it is. shortcut: no lock around read-edit-write of an input file,
- * so two agents answering at the same moment can lose one answer; take a lock like the ledger's if parallel agents
- * edit one requirement.
+ * `valueOf` returns undefined to leave the file as it is. The read and the write happen under one lock.
  */
 async function editRequirement(root: StateRoot, reqId: string, path: readonly [string, ...string[]], valueOf: (input: RequirementInput) => unknown): Promise<Requirement> {
   assertId(reqId, "REQ");
   const key = reqId.slice("REQ-".length);
   const rel = requirementFile(key);
-  const text = await readInputOrNull(root, rel);
-  if (text === null) {
-    const known = await knownRequirementIds(root);
-    throw new FlareplanError("E_NOT_FOUND", { path: reqId, expected: "an existing requirement ID", allowed: known, did_you_mean: didYouMean(reqId, known) });
-  }
-  // Syntax and shape errors with positions, never the parser's own text.
-  const read = readYaml(text, rel);
-  const value = valueOf(parseInput(RequirementInput, read.value, rel, read.positions));
-  const doc = parseDocument(text, { uniqueKeys: true });
-  if (value !== undefined) {
-    try {
-      doc.setIn(path, value);
-    } catch {
-      // Valid as data, but the mapping on the way is an alias (`semantics: *a`), which an edit cannot write into.
-      const pos = read.positions([path[0]]);
-      throw new FlareplanError("E_VALIDATION", { path: `/${path[0]}${pos ? ` (${rel}:${pos.line}:${pos.col})` : ""}`, expected: "the mapping written out, not an alias", got: "alias" });
+  return withEditLock(root, async () => {
+    const text = await readInputOrNull(root, rel);
+    if (text === null) {
+      const known = await knownRequirementIds(root);
+      throw new FlareplanError("E_NOT_FOUND", { path: reqId, expected: "an existing requirement ID", allowed: known, did_you_mean: didYouMean(reqId, known) });
     }
-  }
-  const out = doc.toString({ lineWidth: 0 });
-  const after = readYaml(out, rel);
-  const input = parseInput(RequirementInput, after.value, rel, after.positions);
-  await writeInput(root, rel, out);
-  return { id: makeId("REQ", input.key), digest: digest(input), input, file: rel };
+    // Syntax and shape errors with positions, never the parser's own text.
+    const read = readYaml(text, rel);
+    const value = valueOf(parseInput(RequirementInput, read.value, rel, read.positions));
+    const doc = parseDocument(text, { uniqueKeys: true });
+    if (value !== undefined) {
+      try {
+        doc.setIn(path, value);
+      } catch {
+        // Valid as data, but the mapping on the way is an alias (`semantics: *a`), which an edit cannot write into.
+        const pos = read.positions([path[0]]);
+        throw new FlareplanError("E_VALIDATION", { path: `/${path[0]}${pos ? ` (${rel}:${pos.line}:${pos.col})` : ""}`, expected: "the mapping written out, not an alias", got: "alias" });
+      }
+    }
+    const out = doc.toString({ lineWidth: 0 });
+    const after = readYaml(out, rel);
+    const input = parseInput(RequirementInput, after.value, rel, after.positions);
+    await writeInput(root, rel, out);
+    return { id: makeId("REQ", input.key), digest: digest(input), input, file: rel };
+  });
 }
 
 /**
- * flareplan req answer REQ Q-… --value <v>: records the user's answer in the requirement's semantics, or with
- * Q-capabilities the capabilities the agent confirms, which ends start's guess.
+ * flareplan req answer REQ Q-… --value <v>: records the user's answer in the requirement's semantics; Q-capabilities
+ * and Q-priority confirm or replace what start drafted, which ends the draft.
  */
 export async function answerRequirement(root: StateRoot, req: string, question: string, value: string): Promise<Requirement> {
-  if (question === CAPABILITIES) {
-    const list = parseCapabilities(value);
-    const r = await editRequirement(root, req, ["capabilities"], () => list);
-    // After the write, so a failed write leaves the capabilities guessed.
-    await rm(await safePath(root.privateDir, guessFile(r.input.key)), { force: true });
+  if (question === CAPABILITIES || question === PRIORITY) {
+    const field: Drafted = question === CAPABILITIES ? "capabilities" : "priority";
+    const answer = field === "capabilities" ? parseCapabilities(value) : parsePriority(value);
+    const r = await editRequirement(root, req, [field], () => answer);
+    // After the write, so a failed write leaves the draft unconfirmed.
+    await rm(await safePath(root.privateDir, guessFile(r.input.key, field)), { force: true });
     return r;
   }
-  const ids = [...QUESTIONS.map((q) => `Q-${q.key}`), CAPABILITIES];
+  const ids = [...QUESTIONS.map((q) => `Q-${q.key}`), PRIORITY, CAPABILITIES];
   const q = QUESTIONS.find((x) => `Q-${x.key}` === question);
   if (!q) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a question ID", got: question.slice(0, 80), allowed: ids, did_you_mean: didYouMean(question, ids) });
   const answer = parseAnswer(q, value);

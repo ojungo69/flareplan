@@ -5,7 +5,7 @@ import { digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import type { Decision } from "../../src/core/schema/records.ts";
-import { applyJudgments, buildPacket } from "../../src/protocol/packet.ts";
+import { applyJudgments, buildPacket, findPacket } from "../../src/protocol/packet.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
@@ -66,6 +66,25 @@ describe("review --packet", () => {
     expect(await packetId("status-quo", T2)).toBe(id);
     await setFact("SF-kv-no-atomic", { quote: "Changed.", quote_digest: digestText("Changed.") });
     expect(await packetId("status-quo", T2)).not.toBe(id);
+  });
+
+  it("puts the candidate key in each packet ID, so two candidates never share one (spec §13.4)", async () => {
+    const m = await loadModel(t.root, { now: T1 });
+    expect(d.candidates.map((c) => buildPacket(d, c.key, m).id)).toEqual([
+      expect.stringMatching(/^PKT-booking-write-path-status-quo-[0-9a-f]{4}$/),
+      expect.stringMatching(/^PKT-booking-write-path-d1-conditional-update-[0-9a-f]{4}$/),
+      expect.stringMatching(/^PKT-booking-write-path-do-coordinator-[0-9a-f]{4}$/),
+    ]);
+    // Keys too long to join keep the decision key alone.
+    expect(buildPacket({ ...d, key: "a-very-long-decision-key-here" }, "d1-conditional-update", m).id).toMatch(/^PKT-a-very-long-decision-key-here-[0-9a-f]{4}$/);
+  });
+
+  it("refuses a packet ID that several current packets have, naming each, instead of picking one", async () => {
+    const m = await loadModel(t.root, { now: T1 });
+    const id = buildPacket(d, "status-quo", m).id;
+    expect(findPacket(m, id)).toMatchObject({ d: { id: d.id }, c: { key: "status-quo" } });
+    const e = await rejects((async () => findPacket({ ...m, decisions: [d, d] }, id))());
+    expect(e.infos).toEqual([0, 1].map(() => expect.objectContaining({ code: "E_VALIDATION", path: "/packet", got: `${d.id}:status-quo` })));
   });
 
   it("reports an unknown decision with the nearest IDs", async () => {
@@ -150,6 +169,16 @@ describe("review --judgments", () => {
     const { exit, env } = await t.run(["review", "--judgments", file]);
     expect(exit).toBe(2);
     expect(env.errors[0]).toMatchObject({ code: "E_NOT_FOUND", path: "/packet", got: id });
+  });
+
+  it("puts a reviewed decision back to draft when its judgments change, and writes nothing for the same ones", async () => {
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
+    await (await openLedger(t.root)).write("Decision", { ...content, status: "accepted", review: "reviewed" }, { expectRevision: revision, actor: "human", now: T1 });
+    const file = await judge("status-quo", [{ about: about("status-quo"), verdict: "contradicts", reasoning: "r", evidence: [{ fact: "SF-kv-no-atomic" }] }]);
+    const first = (await applyJudgments(t.root, file, T2)).decision;
+    // The human has not seen these judgments: the decision stands, its review does not.
+    expect(first).toMatchObject({ status: "accepted", review: "draft" });
+    expect((await applyJudgments(t.root, file, "2026-12-09T09:00:00.000Z")).decision.revision).toBe(first.revision);
   });
 
   it("rewrites the ADR with the judgments, apart from FlarePlan's checks", async () => {

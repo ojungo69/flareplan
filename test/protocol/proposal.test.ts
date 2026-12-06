@@ -55,7 +55,7 @@ describe("proposal new", () => {
   it("is the proposal new command", async () => {
     const { exit, env } = await t.run(["proposal", "new", "REQ-no-double-booking", "--key", "booking-path"]);
     expect(exit).toBe(0);
-    expect(env.results[0]).toEqual({ requirement: "REQ-no-double-booking", scaffold: "inputs/proposals/booking-path.json" });
+    expect(env.results[0]).toEqual({ requirement: "REQ-no-double-booking", scaffold: ".flareplan/inputs/proposals/booking-path.json" });
   });
 });
 

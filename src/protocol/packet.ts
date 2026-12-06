@@ -2,14 +2,14 @@ import * as z from "zod";
 import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
-import { makeId } from "../core/ids.ts";
+import { KEY_MAX, KEY_RE, makeId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
 import type { StateRoot } from "../core/paths.ts";
 import type { Action, ErrorInfo } from "../core/schema/actions.ts";
 import { type Judgment, JudgmentsInput } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
-import type { CheckResult, Decision, DecisionCandidate, SourceFact } from "../core/schema/records.ts";
+import type { CheckResult, Decision, DecisionCandidate, DecisionJudgment, SourceFact } from "../core/schema/records.ts";
 import type { MadrLang } from "../report/madr.ts";
 import { codeFile } from "./proposal.ts";
 import { checkAndWriteAdr, readAgentJson } from "./review.ts";
@@ -69,8 +69,31 @@ export function buildPacket(d: Decision, candidateKey: string, m: Model): { id: 
     throw new FlareplanError("E_NOT_FOUND", { path: candidateKey, expected: `a candidate of ${d.id}`, allowed: keys, did_you_mean: didYouMean(candidateKey, keys) });
   }
   const content = packetContent(d, c, m);
-  const id = makeId("PKT", d.key, digest(content));
+  // The candidate key is part of the ID whenever the two keys fit the key grammar together (spec §13.4).
+  const both = `${d.key}-${c.key}`;
+  const id = makeId("PKT", KEY_RE.test(both) && both.length <= KEY_MAX ? both : d.key, digest(content));
   return { id, packet: { id, ...content }, responseSchema: z.toJSONSchema(JudgmentsInput.extend({ packet: z.literal(id) })) };
+}
+
+/** The decision and candidate of the one current packet with this ID; refused when none or several have it. */
+export function findPacket(m: Model, packet: string): { d: Decision; c: DecisionCandidate } {
+  const all = m.decisions.flatMap((d) => d.candidates.map((c) => ({ d, c, id: buildPacket(d, c.key, m).id })));
+  const hits = all.filter((x) => x.id === packet);
+  const [hit, ...more] = hits;
+  if (!hit) {
+    throw new FlareplanError("E_NOT_FOUND", {
+      path: "/packet",
+      expected: "a packet of a current decision (what it showed may have changed: flareplan review --packet DEC-… builds a new one)",
+      got: packet,
+      did_you_mean: didYouMean(packet, all.map((x) => x.id)),
+    });
+  }
+  // Possible only when the keys are too long to join and the content digests meet: never a guess at which one.
+  if (more.length > 0) {
+    const infos = hits.map(({ d, c }): ErrorInfo => ({ code: "E_VALIDATION", path: "/packet", expected: "a packet ID only one candidate's packet has", got: `${d.id}:${c.key}` }));
+    throw new FlareplanError("E_VALIDATION", infos[0]!, infos.slice(1));
+  }
+  return hit;
 }
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -107,17 +130,7 @@ export async function applyJudgments(
   const { value, rel } = await readAgentJson(root, file, "a judgments JSON file");
   const input = parseInput(JudgmentsInput, value, rel);
   const m = await loadModel(root, { now });
-  const all = m.decisions.flatMap((d) => d.candidates.map((c) => ({ d, c, id: buildPacket(d, c.key, m).id })));
-  const hit = all.find((x) => x.id === input.packet);
-  if (!hit) {
-    throw new FlareplanError("E_NOT_FOUND", {
-      path: "/packet",
-      expected: "a packet of a current decision (what it showed may have changed: flareplan review --packet DEC-… builds a new one)",
-      got: input.packet,
-      did_you_mean: didYouMean(input.packet, all.map((x) => x.id)),
-    });
-  }
-  const { d, c } = hit;
+  const { d, c } = findPacket(m, input.packet);
   const factIds = [...m.facts.keys()];
   const codeKeys = m.code.facts.map((f) => f.key);
   const problems: ErrorInfo[] = [];
@@ -143,8 +156,16 @@ export async function applyJudgments(
   if (first) throw new FlareplanError(first.code, first, rest);
 
   const judged = input.judgments.map((j) => ({ ...j, ...acceptance(j, c, m) }));
-  const kept = d.judgments.filter((x) => !(x.about.candidate === c.key && seen.has(x.about.requirement)));
+  const replaced = (x: DecisionJudgment) => x.about.candidate === c.key && seen.has(x.about.requirement);
+  // Keyed by requirement, so the same judgments in another order are the same.
+  const byRequirement = (js: readonly DecisionJudgment[]) => digest(Object.fromEntries(js.map((j) => [j.about.requirement, j])));
+  if (byRequirement(d.judgments.filter(replaced)) === byRequirement(judged)) return { decision: d, ...(await checkAndWriteAdr(root, m, d, lang)) };
   const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
-  const decision = await (await openLedger(root)).write("Decision", { ...content, judgments: [...kept, ...judged] }, { expectRevision: revision, actor: "agent", now });
+  // A human review did not see these judgments: the decision keeps its status, its review goes back to draft.
+  const decision = await (await openLedger(root)).write(
+    "Decision",
+    { ...content, review: "draft", judgments: [...d.judgments.filter((x) => !replaced(x)), ...judged] },
+    { expectRevision: revision, actor: "agent", now },
+  );
   return { decision, ...(await checkAndWriteAdr(root, m, decision, lang)) };
 }

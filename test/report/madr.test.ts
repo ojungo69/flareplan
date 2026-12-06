@@ -98,6 +98,13 @@ describe("renderMadr", () => {
     expect(body).toContain("\\[x\\](https://evil.example/)");
   });
 
+  it.each(["~~~ see the old design", "```js", "___"])("keeps record text %j from opening a code block or a rule", (context) => {
+    const d = { ...decision(), context, drivers: [context] };
+    const lines = split(renderMadr(d, model(d), "en", [])).body.split("\n");
+    expect(lines.filter((l) => /^(- )?(`{3}|~{3}|_{3})/.test(l))).toEqual([]);
+    expect(lines).toContain(`\\${context}`);
+  });
+
   it("writes Japanese labels for --lang ja and keeps the MADR headings", () => {
     const d = decision();
     const text = renderMadr(d, model(d), "ja", []);

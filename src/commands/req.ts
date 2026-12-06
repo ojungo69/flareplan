@@ -1,5 +1,7 @@
+import { join } from "node:path";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
-import { answerRequirement, capabilitiesAction, capabilitiesSource, linkRequirement, requirementQuestions } from "../protocol/requirements.ts";
+import { answerRequirement, linkRequirement, openQuestions } from "../protocol/requirements.ts";
+import { cliPath } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const USAGE = "flareplan req answer REQ-… Q-… --value <v> | req link REQ-… --code <key>";
@@ -15,12 +17,11 @@ export const req: Command = (argv, ctx) =>
     }
     const root = await stateRootFor(flags, ctx);
     const r = answer ? await answerRequirement(root, id!, rest[0]!, flags.value as string) : await linkRequirement(root, id!, flags.code as string, ctx.now);
-    const questions = requirementQuestions(r);
-    // Capabilities start guessed stay open until the agent confirms them.
-    if ((await capabilitiesSource(root, r)) === "guessed") questions.push(capabilitiesAction(r, r.input.capabilities));
+    // What start drafted stays open until it is confirmed.
+    const questions = await openQuestions(root, r);
     return {
       parts: {
-        results: [{ requirement: r.id, file: r.file, digest: r.digest, input: r.input }],
+        results: [{ requirement: r.id, file: cliPath(root, join(root.root, r.file)), digest: r.digest, input: r.input }],
         actions: questions,
         errors: [],
         summary: `${r.id} ${answer ? "answered" : "linked"}: open questions ${questions.length}`,

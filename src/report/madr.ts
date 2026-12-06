@@ -78,7 +78,8 @@ export function md(s: string): string {
     .replaceAll("[", "\\[")
     .replaceAll("]", "\\]")
     .trim();
-  return /^([#+*=-]|\d+[.)])/.test(flat) ? `\\${flat}` : flat;
+  // Headings, lists, rules and code fences start a line with these.
+  return /^([#+*=~`_-]|\d+[.)])/.test(flat) ? `\\${flat}` : flat;
 }
 
 const uniq = <T>(xs: T[]) => [...new Set(xs)];

@@ -1,4 +1,4 @@
-import { readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -96,9 +96,54 @@ describe("start", () => {
   it.each([
     ["empty text", "   "],
     ["text over 2000 characters", "x ".repeat(1001)],
-  ])("refuses %s before it initializes anything", async (_label, text) => {
+  ])("refuses %s before it initializes or writes anything", async (_label, text) => {
     await rm(join(t.root.root, "flareplan.yaml"));
+    const files = async () => [...(await readdir(t.root.root, { recursive: true })), ...(await readdir(t.root.privateDir, { recursive: true }))].sort();
+    const before = await files();
     expect(await rejects(start(t.root, text, T1))).toMatchObject({ code: "E_VALIDATION", info: { path: "argv" } });
+    // Not left to today's init stub, which refuses a missing flareplan.yaml: a real init would create it.
+    expect(await files()).toEqual(before);
+    expect(before).not.toContain("flareplan.yaml");
+  });
+
+  it("asks the user to confirm the priority it drafted as must", async () => {
+    const r = await start(t.root, EN, T1);
+    expect(r.questions).toContainEqual(
+      expect.objectContaining({ kind: "ask_user", actor: "user", why: { template: "requirement_priority_guessed", params: { requirement: r.requirement, priority: "must" } } }),
+    );
+  });
+
+  it("hands discover a list that is still guessed, so discover says so too (spec §10)", async () => {
+    const r = await start(t.root, EN, T1);
+    const { env } = await t.run(["discover", r.requirement]);
+    expect(env.results[0]).toMatchObject({ capabilities: ["single-winner"], capabilities_source: "guessed" });
+    expect(env.actions.map((a) => a.why.template)).toContain("discover.confirm-capabilities");
+    await answerRequirement(t.root, r.requirement, "Q-capabilities", "single-winner");
+    expect((await t.run(["discover", r.requirement])).env.results[0]).toMatchObject({ capabilities_source: "declared" });
+  });
+
+  it("names its files so the CLI takes them back, relative to the repo", async () => {
+    const { env } = await t.run(["start", EN]);
+    const { file, scaffold } = env.results[0] as { file: string; scaffold: string };
+    expect(scaffold).toBe(".flareplan/inputs/proposals/two-customers-try-book-same.json");
+    expect(parseYaml(await readFile(join(t.repo, file), "utf8")).statement).toBe(EN);
+    // Found and read: what stops it is the scaffold's own TODO markers.
+    for (const argv of [["review", scaffold], ["proposal", "validate", scaffold]]) {
+      expect((await t.run(argv)).env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "TODO" });
+    }
+    expect((await t.run(["proposal", "new", "REQ-two-customers-try-book-same", "--key", "second-path"])).env.results[0]).toMatchObject({
+      scaffold: ".flareplan/inputs/proposals/second-path.json",
+    });
+    expect((await t.run(["req", "answer", "REQ-two-customers-try-book-same", "Q-slot-model", "--value", "fixed"])).env.results[0]).toMatchObject({ file });
+  });
+
+  it("names its files by their absolute path when the state root is outside the repo", async () => {
+    const state = join(t.base, "home", "elsewhere");
+    await cp(join(t.repo, ".flareplan"), state, { recursive: true });
+    const { env } = await t.run(["start", EN, "--state-dir", state]);
+    const { scaffold } = env.results[0] as { scaffold: string };
+    expect(scaffold).toBe(join(state, "inputs/proposals/two-customers-try-book-same.json"));
+    expect((await t.run(["review", scaffold, "--state-dir", state])).env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "TODO" });
   });
 
   it("is a CLI command that prints the discover result and waits on the user", async () => {
@@ -113,7 +158,7 @@ describe("start", () => {
 
 describe("guessed capabilities (spec §10: the agent confirms them)", () => {
   const confirmations = (r: StartResult) => r.questions.filter((q) => q.why.template === "requirement_capabilities_guessed");
-  const guessFile = (key: string) => join(t.root.privateDir, `requirements/${key}.guess.json`);
+  const guessFile = (key: string) => join(t.root.privateDir, `requirements/${key}.capabilities.guess.json`);
 
   it("stay guessed across runs, with an Action that names the confirming step", async () => {
     const first = await start(t.root, EN, T1);
