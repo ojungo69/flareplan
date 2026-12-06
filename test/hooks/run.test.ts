@@ -103,6 +103,10 @@ describe("hooks act only in a repository with .flareplan/flareplan.yaml that a p
     const { decision } = await trusted(s);
     const viaSub = context(await fire(edit(join(s.repo, "src"), join(s.repo, "src/booking.ts"))), "PostToolUse");
     expect(viaSub).toContain(decision.id);
+    // The CLI never looks upward, so from src/ the named commands need --repo (fixed ".." words, never repository text).
+    expect(viaSub).toContain("flareplan check --json --repo .. re-checks");
+    expect(context(await fire(start(join(s.repo, "src"))), "SessionStart")).toContain("flareplan next --json --repo .. gives the command");
+    expect(context(await fire(edit(s.repo, join(s.repo, "src/booking.ts"))), "PostToolUse")).toContain("flareplan check --json re-checks");
     // Paths through a symlinked directory (as /tmp is on macOS) name the same real file.
     const link = join(dirname(s.repo), "repo-link");
     await symlink(s.repo, link);

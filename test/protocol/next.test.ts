@@ -54,7 +54,7 @@ const VERBS: Record<ActionKind, readonly string[]> = {
 };
 
 const act = (subject: string, over: Partial<Parameters<typeof makeAction>[1]> = {}): Action =>
-  makeAction(subject, { kind: "ask_user", actor: "agent", template: "t", argv: ["check"], doneWhen: "done", ...over });
+  makeAction(subject, { kind: "ask_user", actor: "agent", template: "t", argv: ["check", subject], doneWhen: "done", ...over });
 
 const model = (over: Partial<Model> = {}) => ({ decisions: [], requirements: [], ...over }) as unknown as Model;
 

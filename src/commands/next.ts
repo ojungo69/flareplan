@@ -12,6 +12,8 @@ import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 /** At most this many actions in the brief form: `next --brief` and the SessionStart hook (spec §13.6). */
 export const BRIEF_ACTIONS = 5;
+/** Record IDs named after "blocks" in one brief line. */
+export const BRIEF_BLOCKS = 5;
 const TEMPLATE = /^[a-z0-9_.-]{1,80}$/;
 
 export interface NextPlan {
@@ -52,13 +54,15 @@ export function countsOf(p: { agent: readonly Action[]; user: readonly Action[];
  * ID, kind, actor, template and the record IDs it blocks. Never argv, params, options or done_when: they carry code
  * keys, config names and other text from the repository, which `trust` (it pins only flareplan.yaml) does not vouch for.
  */
-export function briefText(p: { agent: readonly Action[]; user: readonly Action[]; counts: readonly string[] }): string {
+export function briefText(p: { agent: readonly Action[]; user: readonly Action[]; counts: readonly string[]; repoArg?: string }): string {
   const all = [...p.agent, ...p.user];
   const lines = all.slice(0, BRIEF_ACTIONS).map((a) => {
     const blocks = a.blocking.filter((b) => AnyId.safeParse(b).success);
-    return `- ${a.id} ${a.kind} (${a.actor}): ${TEMPLATE.test(a.why.template) ? a.why.template : "unnamed"}${blocks.length > 0 ? ` blocks ${blocks.join(" ")}` : ""}`;
+    // A large project can block hundreds of records: name a few, so the brief stays under Claude Code's context cap.
+    const named = blocks.length > BRIEF_BLOCKS ? `${blocks.slice(0, BRIEF_BLOCKS).join(" ")} and ${blocks.length - BRIEF_BLOCKS} more` : blocks.join(" ");
+    return `- ${a.id} ${a.kind} (${a.actor}): ${TEMPLATE.test(a.why.template) ? a.why.template : "unnamed"}${blocks.length > 0 ? ` blocks ${named}` : ""}`;
   });
-  if (all.length > 0) lines.push(`${all.length > BRIEF_ACTIONS ? `Showing ${BRIEF_ACTIONS} of ${all.length}. ` : ""}flareplan next --json gives the command for each.`);
+  if (all.length > 0) lines.push(`${all.length > BRIEF_ACTIONS ? `Showing ${BRIEF_ACTIONS} of ${all.length}. ` : ""}flareplan next --json${p.repoArg ?? ""} gives the command for each.`);
   return [`FlarePlan next: ${p.counts.join(", ")}`, ...lines].join("\n");
 }
 

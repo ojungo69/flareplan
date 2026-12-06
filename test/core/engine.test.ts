@@ -89,6 +89,16 @@ describe("runChecks", () => {
     expect(evaluations).toBe(2);
   });
 
+  it("keeps only the newest cache files of a rule, so the cache cannot grow without bound", async () => {
+    const cache = fileCheckCache(root);
+    const digestOf = (i: number) => `sha256:${String(i).padStart(64, "0")}` as `sha256:${string}`;
+    for (let i = 0; i < 40; i++) await cache.put("test.probe", digestOf(i), []);
+    const left = await readdir(join(root.privateDir, "checks", "test.probe"));
+    expect(left.length).toBeLessThanOrEqual(20);
+    expect(left).toContain(`${"0".repeat(62)}39.json`); // the one just written is never pruned
+    expect(await cache.get("test.probe", digestOf(39))).toEqual([]);
+  });
+
   it("does not reuse results across different inputs", async () => {
     const seen: string[] = [];
     const cache: CheckCache = { get: async () => null, put: async (_r, d: string) => void seen.push(d) };

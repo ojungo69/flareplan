@@ -71,12 +71,12 @@ describe("review --packet", () => {
   it("puts the candidate key in each packet ID, so two candidates never share one (spec §13.4)", async () => {
     const m = await loadModel(t.root, { now: T1 });
     expect(d.candidates.map((c) => buildPacket(d, c.key, m).id)).toEqual([
-      expect.stringMatching(/^PKT-booking-write-path-status-quo-[0-9a-f]{4}$/),
-      expect.stringMatching(/^PKT-booking-write-path-d1-conditional-update-[0-9a-f]{4}$/),
-      expect.stringMatching(/^PKT-booking-write-path-do-coordinator-[0-9a-f]{4}$/),
+      expect.stringMatching(/^PKT-booking-write-path-status-quo-[0-9a-f]{8}$/),
+      expect.stringMatching(/^PKT-booking-write-path-d1-conditional-update-[0-9a-f]{8}$/),
+      expect.stringMatching(/^PKT-booking-write-path-do-coordinator-[0-9a-f]{8}$/),
     ]);
     // Keys too long to join keep the decision key alone.
-    expect(buildPacket({ ...d, key: "a-very-long-decision-key-here" }, "d1-conditional-update", m).id).toMatch(/^PKT-a-very-long-decision-key-here-[0-9a-f]{4}$/);
+    expect(buildPacket({ ...d, key: "a-very-long-decision-key-here" }, "d1-conditional-update", m).id).toMatch(/^PKT-a-very-long-decision-key-here-[0-9a-f]{8}$/);
   });
 
   it("refuses a packet ID that several current packets have, naming each, instead of picking one", async () => {

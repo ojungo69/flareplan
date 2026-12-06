@@ -5,6 +5,8 @@ export const ID_RE = /^(REQ|SF|DEC|OBL|IMP|CAND|Q|ACT|SNAP|PKT)-[a-z0-9]+(-[a-z0
 export const KEY_RE = /^[a-z0-9]+(-[a-z0-9]+){0,6}$/;
 export const ID_MAX = 80;
 export const KEY_MAX = 60;
+// 32 bits: with ~100 same-kind IDs the chance of a collision is ~1e-6 (16 bits gave ~7%).
+export const ID_SUFFIX_LEN = 8;
 export type IdKind = "REQ" | "SF" | "DEC" | "OBL" | "IMP" | "CAND" | "Q" | "ACT" | "SNAP" | "PKT";
 
 export function assertKey(key: string): string {
@@ -27,6 +29,6 @@ const BARE: ReadonlySet<IdKind> = new Set(["REQ", "Q", "CAND"]);
 
 export function makeId(kind: IdKind, key: string, salt?: string): string {
   assertKey(key);
-  const id = BARE.has(kind) ? `${kind}-${key}` : `${kind}-${key}-${sha256Hex(`${key}\0${salt ?? ""}`).slice(0, 4)}`;
+  const id = BARE.has(kind) ? `${kind}-${key}` : `${kind}-${key}-${sha256Hex(`${key}\0${salt ?? ""}`).slice(0, ID_SUFFIX_LEN)}`;
   return assertId(id, kind);
 }

@@ -60,10 +60,12 @@ function pidAlive(pid: unknown): boolean {
 
 async function lockIsStale(path: string, raw: string): Promise<boolean> {
   const info = parseJsonObject(raw) ?? {};
+  // A live owner keeps its lock however old it is: a suspended writer (SIGSTOP, sleep) must not lose it mid-write.
+  if ("pid" in info) return !pidAlive(info.pid);
   const at = typeof info.at === "string" ? Date.parse(info.at) : Number.NaN;
   // A lock with no readable timestamp (e.g. a crash right after create) ages by its mtime.
   const since = Number.isNaN(at) ? await lstat(path).then((s) => s.mtimeMs, () => Date.now()) : at;
-  return Date.now() - since > LOCK_STALE_MS || ("pid" in info && !pidAlive(info.pid));
+  return Date.now() - since > LOCK_STALE_MS;
 }
 
 // Takeovers are serialized by a guard file, so two waiters cannot both delete the same stale lock
@@ -87,7 +89,7 @@ async function takeOver(lockPath: string, staleRaw: string): Promise<boolean> {
   }
 }
 
-/** O_EXCL lock with guarded takeover of a stale lock (dead pid, or older than 60 s). `label` names it in E_LOCKED. */
+/** O_EXCL lock with guarded takeover of a stale lock (dead pid, or no readable pid and older than 60 s). `label` names it in E_LOCKED. */
 export async function acquireLock(lockPath: string, waitMs: number, label: string): Promise<() => Promise<void>> {
   const mine = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), nonce: randomUUID() });
   const deadline = Date.now() + waitMs;

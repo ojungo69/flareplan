@@ -37,7 +37,7 @@ describe("takeAccountSnapshot", () => {
     expect(AccountSnapshot.parse(snap)).toEqual(snap);
     expect(snap).toMatchObject({ transport: "fixture", cf_version: null, profile: "default", identity_consistent: true, taken_at: NOW });
     expect(snap.account).toEqual({ label: "main", hash: digestText(A) });
-    expect(snap.id).toMatch(/^SNAP-account-[0-9a-f]{4}$/);
+    expect(snap.id).toMatch(/^SNAP-account-[0-9a-f]{8}$/);
     const text = JSON.stringify(snap);
     for (const s of [A, "example-account", "user@example.invalid", "scopes"]) expect(text).not.toContain(s);
     expect(snap.operations.map((o) => [o.op, o.status])).toEqual(OpName.options.map((op) => [op, op === "workers.settings" ? "unsupported" : "complete"]));

@@ -148,10 +148,11 @@ export async function appendFileSafe(path: string, line: string): Promise<void> 
 export async function readFileCapped(path: string, maxBytes: number): Promise<string> {
   let fh;
   try {
-    // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it.
-    fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it. O_NOFOLLOW closes the window after safePath's lstat.
+    fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   } catch (e) {
     if (errno(e) === "ENOENT") throw new FlareplanError("E_NOT_FOUND", { path });
+    if (errno(e) === "ELOOP") throw new FlareplanError("E_SYMLINK", { path, got: "symlink" });
     throw e;
   }
   try {
@@ -159,9 +160,16 @@ export async function readFileCapped(path: string, maxBytes: number): Promise<st
     if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
     const tooLarge = () => new FlareplanError("E_VALIDATION", { path, expected: `at most ${maxBytes} bytes`, got: "too_large" });
     if (st.size > maxBytes) throw tooLarge();
-    const buf = await fh.readFile();
-    if (buf.length > maxBytes) throw tooLarge();
-    return buf.toString("utf8");
+    // Never buffer more than maxBytes + 1: a file that grew after fstat must not be read whole.
+    const buf = Buffer.alloc(maxBytes + 1);
+    let len = 0;
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, len, buf.length - len, null);
+      if (bytesRead === 0) break;
+      len += bytesRead;
+      if (len > maxBytes) throw tooLarge();
+    }
+    return buf.toString("utf8", 0, len);
   } finally {
     await fh.close();
   }

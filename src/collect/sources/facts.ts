@@ -3,7 +3,7 @@ import * as z from "zod";
 import { makeAction } from "../../core/actions.ts";
 import { canonicalize, type Digest, digestText } from "../../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../../core/errors.ts";
-import { makeId } from "../../core/ids.ts";
+import { ID_SUFFIX_LEN, makeId } from "../../core/ids.ts";
 import type { Fetcher } from "../../core/io.ts";
 import type { Ledger, RecordContent } from "../../core/ledger.ts";
 import { type Freshness, Key } from "../../core/schema/common.ts";
@@ -45,10 +45,10 @@ function contentOf(f: SourceFact): RecordContent<"SourceFact"> {
   return content;
 }
 
-/** The matter a fact is about: an added fact's key (its ID minus the 4-hex suffix), or a seed fact's ID minus "SF-". */
+/** The matter a fact is about: an added fact's key (its ID minus the hex suffix), or a seed fact's ID minus "SF-". */
 export function topicOf(f: Pick<SourceFact, "id" | "origin">): string {
   const rest = f.id.slice("SF-".length);
-  return f.origin === "added" ? rest.replace(/-[0-9a-f]{4}$/, "") : rest;
+  return f.origin === "added" ? rest.replace(new RegExp(`-[0-9a-f]{${ID_SUFFIX_LEN}}$`), "") : rest;
 }
 
 // The numbers a quote states; "100,000" and "100000" are one number.

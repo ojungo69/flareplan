@@ -4,13 +4,10 @@ import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { pathOfCodeDep } from "../changes/predicates.ts";
-import { briefText, countsOf, planNext } from "../commands/next.ts";
-import { isTrusted } from "../commands/trust.ts";
-import { openLedger } from "../core/ledger.ts";
-import { resolveStateRoot, type StateRoot } from "../core/paths.ts";
-import { redactOutput } from "../core/redact.ts";
-import { templatesFor } from "../protocol/next.ts";
+import type { StateRoot } from "../core/paths.ts";
+
+// Only node: modules are loaded statically: the rest (the whole rule engine) is imported once a trusted repository is
+// found, so an edit in a repository without .flareplan pays about 30 ms for node, not 150.
 
 // The FlarePlan plugin's Claude Code hooks (spec §13.6; the semantics relied on are quoted in
 // docs/research/2026-12-07-claude-code-hooks.md). Run by plugin/scripts/flareplan-hook with the hook's JSON on stdin.
@@ -27,6 +24,8 @@ export const MAX_STDIN_BYTES = 8 * 1024 * 1024;
  */
 export const DEADLINE_MS = 8000;
 const MAX_PATH = 4096;
+/** Decision IDs named in one notice: Claude Code keeps only about 10,000 characters of additionalContext. */
+const MAX_IDS = 5;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isPath = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= MAX_PATH && !v.includes("\0");
@@ -59,17 +58,21 @@ async function findRepo(cwd: string): Promise<string | null> {
 }
 
 /** SessionStart: next's brief form. The hook never counts attempts (only `next` does), so it names none as stuck. */
-async function sessionBrief(root: StateRoot, now: string): Promise<string | null> {
+async function sessionBrief(root: StateRoot, now: string, repoArg: string): Promise<string | null> {
+  const { briefText, countsOf, planNext } = await import("../commands/next.ts");
+  const { templatesFor } = await import("../protocol/next.ts");
   const { m, results, plan, waived } = await planNext(root, now);
   const agent = plan.agent;
   const user = plan.waiting_on_user;
   if (agent.length + user.length === 0) return null;
   const templates = templatesFor(m, results, [...agent, ...user], ["next"]);
-  return briefText({ agent, user, counts: countsOf({ agent, user, stuck: [], templates, waived }) });
+  return briefText({ agent, user, counts: countsOf({ agent, user, stuck: [], templates, waived }), repoArg });
 }
 
 /** PostToolUse: the decisions whose recorded inputs include the file just written. Read from the ledger only. */
-async function editNotice(root: StateRoot, toolInput: unknown, cwd: string): Promise<string | null> {
+async function editNotice(root: StateRoot, toolInput: unknown, cwd: string, repoArg: string): Promise<string | null> {
+  const { pathOfCodeDep } = await import("../changes/predicates.ts");
+  const { openLedger } = await import("../core/ledger.ts");
   const filePath = isRecord(toolInput) ? toolInput.file_path : undefined;
   if (!isPath(filePath)) return null;
   // The real file written: through a link to outside the repository it is outside; a link to a dependency is it.
@@ -84,7 +87,8 @@ async function editNotice(root: StateRoot, toolInput: unknown, cwd: string): Pro
     if (Object.keys(d.deps.code).some((k) => posix.normalize(pathOfCodeDep(k)) === rel)) ids.push(d.id);
   }
   if (ids.length === 0) return null;
-  return `FlarePlan: the file just edited is a recorded input of ${ids.join(", ")}. flareplan check --json re-checks the decisions whose inputs changed; run it before finishing.`;
+  const named = ids.length > MAX_IDS ? `${ids.slice(0, MAX_IDS).join(", ")} and ${ids.length - MAX_IDS} more` : ids.join(", ");
+  return `FlarePlan: the file just edited is a recorded input of ${named}. flareplan check --json${repoArg} re-checks the decisions whose inputs changed; run it before finishing.`;
 }
 
 async function respond(stdin: Readable, now: string): Promise<string> {
@@ -96,11 +100,19 @@ async function respond(stdin: Readable, now: string): Promise<string> {
   const cwd = input.cwd;
   if ((event !== "SessionStart" && event !== "PostToolUse") || !isPath(cwd) || !isAbsolute(cwd)) return "";
   const repo = await findRepo(cwd);
+  if (repo === null) return "";
+  const { isTrusted } = await import("../commands/trust.ts");
   // Asked before resolveStateRoot, which creates the private state directory: an untrusted repository leaves no trace.
-  if (repo === null || !(await isTrusted({ repo, root: join(repo, ".flareplan") }))) return "";
+  if (!(await isTrusted({ repo, root: join(repo, ".flareplan") }))) return "";
+  const { resolveStateRoot } = await import("../core/paths.ts");
   const root = await resolveStateRoot({ repo });
-  const text = event === "SessionStart" ? await sessionBrief(root, now) : await editNotice(root, input.tool_input, cwd);
+  // The CLI never looks upward for .flareplan, so from a sub-directory the commands named below need --repo. The
+  // value is only ".." segments (repo is an ancestor of the real cwd): fixed words, never text from the repository.
+  const up = relative(await realpath(cwd), repo);
+  const repoArg = up === "" ? "" : ` --repo ${up.split(sep).join("/")}`;
+  const text = event === "SessionStart" ? await sessionBrief(root, now, repoArg) : await editNotice(root, input.tool_input, cwd, repoArg);
   if (text === null) return "";
+  const { redactOutput } = await import("../core/redact.ts");
   return `${JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: redactOutput(text, { accountIds: [] }) } })}\n`;
 }
 

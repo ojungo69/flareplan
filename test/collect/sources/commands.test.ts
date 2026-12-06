@@ -199,6 +199,26 @@ describe("sources add", () => {
     expect([readd.exit, readd.env.summary]).toEqual([0, `${old.id}: stale; set aside for ${docs.id}; ${NUMBERS_ONLY}`]);
   });
 
+  it("facts review clears needs_review, only for a person at a terminal, and a later sync keeps it cleared", async () => {
+    const url = "https://developers.cloudflare.com/queues/platform/limits/";
+    pages[url] = "# Limits\n\nEach queue can hold up to 10 consumers, per account.\n";
+    const fact = (await add(url, "queues-consumers", "Each queue can hold up to 10 consumers")).env.results[0] as SourceFact;
+    pages[url] = "# Limits\n\nEach queue can hold up to 10 consumers, unless you ask for more.\n";
+    const synced = await run(["sources", "sync"], "2026-12-06T12:01:00.000Z");
+    expect(synced.env.results).toEqual([expect.objectContaining({ id: fact.id, needs_review: true })]);
+    const check = await run(["check", "--full"], "2026-12-06T12:01:30.000Z");
+    expect(JSON.stringify(check.env.actions)).toContain(`"argv":["flareplan","facts","review","${fact.id}"]`);
+    expect(JSON.stringify(check.env.actions)).not.toContain('"sources","sync"');
+    const refused = await run(["facts", "review", fact.id], "2026-12-06T12:02:00.000Z");
+    expect([refused.exit, refused.env.errors[0]?.code]).toEqual([2, "E_NEEDS_TTY"]);
+    const done = await atTerminal(() => run(["facts", "review", fact.id], "2026-12-06T12:03:00.000Z"));
+    expect([done.exit, done.env.results]).toEqual([0, [expect.objectContaining({ id: fact.id, needs_review: false, updated_by: "human" })]]);
+    const again = await atTerminal(() => run(["facts", "review", fact.id], "2026-12-06T12:04:00.000Z"));
+    // Reviewing again changes nothing: the fact stays reviewed and not flagged.
+    expect([again.exit, again.env.results]).toEqual([0, [expect.objectContaining({ id: fact.id, needs_review: false, review: "reviewed" })]]);
+    expect((await run(["sources", "sync"], "2026-12-06T12:05:00.000Z")).env.results).toEqual([expect.objectContaining({ id: fact.id, needs_review: false })]);
+  });
+
   it("a page replacing its own number: once the old quote is stale, the new sentence's fact is current and names no peer", async () => {
     const url = "https://developers.cloudflare.com/queues/platform/limits/";
     pages[url] = "# Limits\n\nEach queue can hold up to 10 consumers.\n";

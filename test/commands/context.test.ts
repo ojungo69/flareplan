@@ -1,5 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { runCommand } from "../../src/commands/context.ts";
+import { parseFlags, runCommand } from "../../src/commands/context.ts";
 import { FlareplanError } from "../../src/core/errors.ts";
 
 const RAW = "0123456789abcdef0123456789abcdef";
@@ -29,5 +31,32 @@ describe("runCommand redaction channel", () => {
     });
     expect(exit).toBe(2);
     expect(out.join("")).not.toContain(RAW);
+  });
+});
+
+describe("parseFlags", () => {
+  const got = (argv: string[]) => {
+    try {
+      return parseFlags(argv, {}).flags;
+    } catch (e) {
+      return e instanceof FlareplanError ? e.info : e;
+    }
+  };
+
+  it("reports a string flag followed by another flag as a missing value, not as a repository named --json", () => {
+    expect(got(["--repo", "--json"])).toMatchObject({ code: "E_VALIDATION", expected: "--repo <value>", got: "--repo" });
+  });
+
+  it("still takes a value written with = or a value that does not look like a flag", () => {
+    expect(got(["--repo=--odd", "--json"])).toEqual({ repo: "--odd", json: true });
+    expect(got(["--repo", "../x", "--json"])).toEqual({ repo: "../x", json: true });
+  });
+});
+
+describe("cli entry point", () => {
+  it("can be imported when argv[1] does not resolve to a file", () => {
+    const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
+    const r = spawnSync(process.execPath, ["-e", `import(${JSON.stringify(cli)}).then((m) => console.log(typeof m.main))`, "extra"], { encoding: "utf8" });
+    expect([r.status, r.stdout.trim()]).toEqual([0, "function"]);
   });
 });

@@ -30,11 +30,24 @@ export function makeAction(subject: string, spec: ActionSpec): Action {
   });
 }
 
-/** The actions of all results, once each. */
+const sameWork = (a: Action, b: Action) =>
+  a.kind === b.kind && a.actor === b.actor && JSON.stringify(a.do.argv) === JSON.stringify(b.do.argv) && JSON.stringify(a.why) === JSON.stringify(b.why);
+
+/** The actions of all results, once each. Equal IDs, and different IDs that ask for the same command, collapse into the first; their `blocking` lists are united. */
 export function actionsOf(results: readonly CheckResult[]): Action[] {
-  const byId = new Map<string, Action>();
-  for (const a of results.flatMap((r) => r.actions)) if (!byId.has(a.id)) byId.set(a.id, a);
-  return [...byId.values()];
+  const out: Action[] = [];
+  for (const a of results.flatMap((r) => r.actions)) {
+    const i = out.findIndex((o) => o.id === a.id || sameWork(o, a));
+    if (i < 0) {
+      out.push({ ...a, blocking: [...a.blocking] });
+      continue;
+    }
+    const o = out[i]!;
+    o.blocking = [...new Set([...o.blocking, ...a.blocking])];
+    if (a.done_when !== o.done_when && !o.done_when.split("; ").includes(a.done_when)) o.done_when = `${o.done_when}; ${a.done_when}`;
+    if (a.options) o.options = [...new Set([...(o.options ?? []), ...a.options])];
+  }
+  return out;
 }
 
 /** The command that creates the state root; the fix for any command run where flareplan.yaml does not exist yet. */

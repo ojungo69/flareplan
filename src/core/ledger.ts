@@ -21,7 +21,7 @@ export type RecordContent<K extends LedgerKind> = Omit<
   RecordOf<K>,
   "revision" | "parent_revision" | "updated_at" | "updated_by" | "schema_version" | "kind"
 >;
-export type LedgerProblem = { id: string; file: string; problem: "out_of_band_edit" | "bad_schema" | "bad_id" };
+export type LedgerProblem = { id: string; file: string; problem: "out_of_band_edit" | "bad_schema" | "bad_id" | "missing_event" };
 
 export interface Ledger {
   root: StateRoot;
@@ -117,6 +117,23 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     }
   }
 
+  async function events(): Promise<LedgerEvent[]> {
+    const rel = "ledger/events.jsonl";
+    let text: string;
+    try {
+      text = await readFileCapped(await safePath(root.root, rel), MAX_EVENTS_BYTES);
+    } catch (e) {
+      if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return [];
+      throw e;
+    }
+    return text.split("\n").flatMap((line, i) => {
+      if (line.trim() === "") return [];
+      const r = LedgerEvent.safeParse(parseJsonObject(line));
+      if (!r.success) throw new FlareplanError("E_VALIDATION", { path: `${rel}:${i + 1}`, expected: "a ledger event", got: "bad_schema" });
+      return [r.data];
+    });
+  }
+
   return {
     root,
     read: readRecord,
@@ -159,25 +176,19 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       }
     },
 
-    async events() {
-      const rel = "ledger/events.jsonl";
-      let text: string;
-      try {
-        text = await readFileCapped(await safePath(root.root, rel), MAX_EVENTS_BYTES);
-      } catch (e) {
-        if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return [];
-        throw e;
-      }
-      return text.split("\n").flatMap((line, i) => {
-        if (line.trim() === "") return [];
-        const r = LedgerEvent.safeParse(parseJsonObject(line));
-        if (!r.success) throw new FlareplanError("E_VALIDATION", { path: `${rel}:${i + 1}`, expected: "a ledger event", got: "bad_schema" });
-        return [r.data];
-      });
-    },
+    events,
 
     async verify() {
       const problems: LedgerProblem[] = [];
+      // write() renames the record before it appends the event; a record whose revision no event names is an interrupted write.
+      const logged = new Set<string>();
+      try {
+        for (const e of await events()) logged.add(`${e.id}\0${e.to}`);
+      } catch (e) {
+        if (!(e instanceof FlareplanError)) throw e;
+        problems.push({ id: "events", file: "ledger/events.jsonl", problem: "bad_schema" });
+        logged.add("*");
+      }
       for (const kind of Object.keys(KINDS) as LedgerKind[]) {
         const { dirRel, names } = await listIds(kind);
         for (const name of names) {
@@ -196,6 +207,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
           else if (rec.id !== id) problems.push({ id, file, problem: "bad_id" });
           // Hash the raw JSON, not the parsed record: zod strips unknown keys, which would hide added fields.
           else if (revisionOf(rec) !== rec.revision) problems.push({ id, file, problem: "out_of_band_edit" });
+          else if (!logged.has("*") && !logged.has(`${id}\0${String(rec.revision)}`)) problems.push({ id, file, problem: "missing_event" });
         }
       }
       return problems;

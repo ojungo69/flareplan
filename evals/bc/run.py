@@ -129,6 +129,9 @@ def audit(result: dict, forbidden: list) -> dict:
         return {"transcripts": 0, "hits": ["no session id"], "outside_paths": []}
     inputs, files = transcript_inputs(result["session_id"])
     hits = sorted({f"{needle}" for needle in forbidden for i in inputs if needle in i})
+    # Nothing to read (another config directory, or the session was not saved) is not a clean audit: the run stays invalid.
+    if not files:
+        hits.append("no transcript found")
     flareplan_calls = sum("flareplan" in i.lower() for i in inputs)
     sandbox = result["sandbox"]
     paths = sorted({p for i in inputs for p in re.findall(r"(/(?:Users|private|tmp|var|opt|etc)/[^\s\"'`]+)", i) if not p.startswith(sandbox)})
@@ -186,12 +189,33 @@ def run_judge(job: dict) -> dict:
     return out
 
 
-def aggregate(task: str, judged: list) -> dict:
-    """Per item and arm: yes with 3 or 4 of 4 scorings, no with 0 or 1, split with 2 (protocol §Aggregation)."""
+def key_items(key_text: str) -> dict:
+    """How many items the answer key lists under must_find and must_not_claim (stdlib only, so no YAML parser: a list is
+    the lines starting with "- " at the first item's indent, up to the next key at the left margin)."""
+    counts = {}
+    for name in ("must_find", "must_not_claim"):
+        block, inside = [], False
+        for line in key_text.splitlines():
+            if re.match(rf"^{name}\s*:", line):
+                inside = True
+                continue
+            if inside and line.strip() and not line.startswith((" ", "-", "#")):
+                break
+            if inside:
+                block.append(line)
+        indent = next((len(l) - len(l.lstrip()) for l in block if l.lstrip().startswith("- ")), None)
+        counts[name] = 0 if indent is None else sum(1 for l in block if l.lstrip().startswith("- ") and len(l) - len(l.lstrip()) == indent)
+    return counts
+
+
+def aggregate(task: str, judged: list, expected: dict | None = None) -> dict:
+    """Per item and arm: yes with 3 or 4 of 4 scorings, no with 0 or 1, split with 2 (protocol §Aggregation).
+    `expected` is key_items of the answer key: every run must list exactly those items, or the task is an error."""
     runs = [j for j in judged if j["task"] == task and j.get("ok")]
     shapes = {(j["judge"], j["order"]): sorted((i["list"], i["index"]) for i in j["items"]) for j in runs}
-    if len(runs) != 4 or len({tuple(s) for s in shapes.values()}) != 1:
-        return {"task": task, "error": "judge runs missing or listing the key differently", "shapes": {f"{k[0]}/{k[1]}": len(v) for k, v in shapes.items()}}
+    want = None if expected is None else sorted((name, n) for name, c in expected.items() for n in range(c))
+    if len(runs) != 4 or len({tuple(s) for s in shapes.values()}) != 1 or want is None or not want or any(s != want for s in shapes.values()):
+        return {"task": task, "error": "judge runs missing, listing the key differently, or not covering the answer key", "shapes": {f"{k[0]}/{k[1]}": len(v) for k, v in shapes.items()}, "expected_items": len(want or [])}
     votes = {}
     for j in runs:
         first, second = ("B", "C") if j["order"] == "BC" else ("C", "B")
@@ -213,6 +237,12 @@ def aggregate(task: str, judged: list) -> dict:
             "false_claims": false, "must_not_claim": len(claim), "splits": sum(i["B"] == "split" or i["C"] == "split" for i in items), "outcome": outcome}
 
 
+def conditions(frozen: Path, heldout: Path, task: str, arm: str, prompt: str) -> dict:
+    """What an arm's answer depends on: the frozen commit, the task files and the prompt it was given."""
+    head = subprocess.run(["git", "-C", str(frozen), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True).stdout.strip()
+    return {"tree": head, "fixtures": sha256_bytes(json.dumps(file_hashes(heldout / "tasks" / task)).encode()), "prompt": sha256_bytes(prompt.encode())}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--set", choices=SETS, required=True)
@@ -223,6 +253,8 @@ def main() -> None:
     ap.add_argument("--stage", choices=["all", "arms", "judge"], default="all")
     ap.add_argument("--only", default="", help="comma-separated task:arm pairs to (re)run in the arms stage")
     a = ap.parse_args()
+    # The solvers run in their sandboxes, so a relative path in the prompt or --plugin-dir would not resolve there.
+    a.frozen, a.heldout = a.frozen.resolve(), a.heldout.resolve()
     tasks = SETS[a.set]
     out = a.out.resolve()
     results_dir = a.results.resolve()
@@ -268,6 +300,7 @@ def main() -> None:
             # Every other sandbox root under --out, earlier runs' included.
             others = [str(p) for p in out.glob("w*") if str(p) != own]
             forbidden = common + others + ([str(a.frozen)] if r["arm"] == "B" else [])
+            r["conditions"] = conditions(a.frozen, a.heldout, r["task"], r["arm"], prompts[r["arm"]])
             r["audit"] = audit(r, forbidden)
             r["valid"] = bool(r.get("ok")) and not r["audit"]["hits"]
             arms[f"{r['task']}:{r['arm']}"] = r
@@ -289,15 +322,23 @@ def main() -> None:
         bad = [k for k in (f"{t}:{x}" for t in tasks for x in ("B", "C")) if not arms.get(k, {}).get("valid")]
         if bad:
             raise SystemExit(f"not judging: runs missing or invalid: {', '.join(bad)}")
+        # --only keeps earlier answers: they must come from the same commit, task files and prompt, or the judging compares unlike runs.
+        prompt_b = (HERE / "prompt-b.md").read_text()
+        launcher = a.frozen / "plugin" / "scripts" / "flareplan"
+        now_prompts = {"B": prompt_b, "C": prompt_b + (HERE / "prompt-c-extra.md").read_text().replace("{LAUNCHER}", str(launcher))}
+        stale = [f"{t}:{x}" for t in tasks for x in ("B", "C") if arms[f"{t}:{x}"].get("conditions") != conditions(a.frozen, a.heldout, t, x, now_prompts[x])]
+        if stale:
+            raise SystemExit(f"not judging: runs made under other conditions (commit, task files or prompt): {', '.join(stale)}")
         grading = grading_text(a.heldout)
         template = (HERE / "judge-prompt.md").read_text()
-        jobs, answerable = [], {}
+        jobs, answerable, key_counts = [], {}, {}
         for task in tasks:
             normal = {x: normalize(arms[f"{task}:{x}"]["answer"]) for x in ("B", "C")}
             for x in ("B", "C"):
                 (results_dir / f"answer-{task}-{x}.md").write_text(normal[x])
             task_text = (a.heldout / "tasks" / task / "task.md").read_text()
             key_text = (a.heldout / "tasks" / task / "answer_key.yaml").read_text()
+            key_counts[task] = key_items(key_text)
             m = re.search(r"^answerable:\s*(\w+)", key_text, re.MULTILINE)
             answerable[task] = None if m is None else m.group(1).lower() == "true"
             for order in ("BC", "CB"):
@@ -310,7 +351,7 @@ def main() -> None:
         with futures.ThreadPoolExecutor(max_workers=6) as pool:
             judged = list(pool.map(run_judge, jobs))
         (results_dir / "judged.json").write_text(json.dumps(judged, indent=1, ensure_ascii=False))
-        scores = [aggregate(t, judged) for t in tasks]
+        scores = [aggregate(t, judged, key_counts[t]) for t in tasks]
         for sc in scores:
             t = sc["task"]
             sc["answerable"] = answerable[t]

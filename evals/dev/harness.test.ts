@@ -1,6 +1,9 @@
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Action, Envelope } from "../../src/core/schema/actions.ts";
-import { type CaseRun, checkExpectations, type DevCase, type Expectation, matches } from "./harness.ts";
+import { type CaseRun, checkExpectations, type DevCase, type Expectation, matches, validateCase } from "./harness.ts";
 
 const action: Action = { id: "ACT-ask-user-0a1b", kind: "ask_user", actor: "user", blocking: [], why: { template: "t", params: {} }, do: { argv: ["flareplan", "check"] }, done_when: "d", attempts: 0 };
 const envelope: Envelope = {
@@ -66,5 +69,24 @@ describe("checkExpectations", () => {
     expect(failuresOf([{ rule: "r.one", status: "pass", basis: ["SF-kv-no-atomic"] }])).toHaveLength(1);
     expect(failuresOf([{ action_kind: "grant_permission" }])).toHaveLength(1);
     expect(failuresOf([{ not_in_output: ["x"] }], { ...run, stdout: [""], written: [] })).toHaveLength(1);
+  });
+});
+
+describe("validateCase", () => {
+  it("reports an account recording path that does not exist, whether the case or a step names it", async () => {
+    const base = await mkdtemp(join(tmpdir(), "fp-case-"));
+    try {
+      const dir = join(base, "99-t");
+      await mkdir(join(dir, "repo"), { recursive: true });
+      await mkdir(join(dir, "account-ok"));
+      const c = {
+        id: "99", title: "t", domain: "review", answerable: true, owner: "o", repo: "repo", account: "account-typo",
+        steps: [{ run: ["check"] }, { account: "account-ok" }, { account: "account-typo-2" }],
+        expect: [{ rule: "r.one", status: "pass", basis: ["SF-kv-no-atomic"] }],
+      } as DevCase;
+      expect(await validateCase(dir, c, new Set(["SF-kv-no-atomic"]))).toEqual(["missing file: account-typo", "missing file: account-typo-2"]);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
   });
 });
