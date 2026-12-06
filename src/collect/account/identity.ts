@@ -11,7 +11,7 @@ import type { Identity } from "./transport.ts";
 export type AccountTarget = { label: string; accountId: string; profile: string | null };
 
 /** The label of an account that neither flareplan.yaml nor registry.json names. */
-const UNLABELED = "unlabeled";
+export const UNLABELED = "unlabeled";
 
 // Labels reach Action params and the inspect summary, so only key-shaped ones are used (spec §13.2).
 const isLabel = (s: string) => Key.safeParse(s).success;

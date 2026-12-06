@@ -123,6 +123,23 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
     expect(find({ settings: bare }, "staging.account")).toMatchObject({ status: "unknown", actions: [{ why: { template: "account_unresolved" } }] });
   });
 
+  // inspect --account alone never maps an environment to an account: an agent re-running it got the same result.
+  it("says what resolves an environment whose account is not known, and following it resolves it", () => {
+    const bare = ProjectSettings.parse({ project: "example-app" });
+    const [a] = find({ settings: bare }, "staging.account")?.actions ?? [];
+    expect(a).toMatchObject({ actor: "user", why: { template: "account_unresolved" }, do: { argv: ["flareplan", "check"] } });
+    expect(a?.done_when).toContain("environments.staging.account: main");
+    const mapped = ProjectSettings.parse({ project: "example-app", environments: { staging: { account: "main", deployed: false } } });
+    expect(find({ settings: mapped }, "staging.account")).toBeUndefined();
+    // A snapshot of an account no label names: a label with a cf_profile, and a person confirming it, come first.
+    const unlabeled = AccountSnapshot.parse({ ...account, account: { ...account.account, label: "unlabeled" } });
+    const [b] = find({ settings: bare, account: unlabeled }, "staging.account")?.actions ?? [];
+    expect(b?.done_when).toContain("flareplan inspect --account --confirm-label");
+    // inspect --account --confirm-label main records the label and saves a snapshot under it (the fixture's).
+    const confirmed = ProjectSettings.parse({ ...mapped, accounts: { main: { cf_profile: "default" } } });
+    expect(find({ settings: confirmed }, "staging.account")).toBeUndefined();
+  });
+
   it("does not compare anything when the login identity changed during the snapshot", () => {
     const changed = AccountSnapshot.parse({ ...account, identity_consistent: false });
     const results = run({ account: changed });

@@ -1,4 +1,4 @@
-import { configAccountUnmapped, configAccountUnreadable } from "../collect/account/identity.ts";
+import { configAccountUnmapped, configAccountUnreadable, UNLABELED } from "../collect/account/identity.ts";
 import { snapshotStale } from "../collect/account/inventory.ts";
 import { makeAction } from "../core/actions.ts";
 import type { OpName, Resource } from "../core/schema/account.ts";
@@ -79,6 +79,17 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
   return { wanted, skipped };
 }
 
+/**
+ * What maps an environment that neither flareplan.yaml nor the config puts on an account. One snapshot covers one
+ * account, so the label must be the snapshot's; an account no label names needs one, which only a person confirms.
+ */
+function unresolvedHow(env: string, label: string): string {
+  const literal = `or the Wrangler config sets account_id for the ${env} environment as a literal`;
+  return label === UNLABELED
+    ? `flareplan.yaml maps the ${env} environment to an account label with a cf_profile (environments.${env}.account, with deployed, and accounts.<label>.cf_profile), and a person runs flareplan inspect --account --confirm-label <label> in a terminal, which records the label and saves a snapshot of its account; ${literal}`
+    : `flareplan.yaml maps the ${env} environment to the snapshot's account label (environments.${env}.account: ${label}, with deployed) if it runs on that account, ${literal}; an environment on another account stays unknown, as one snapshot covers one account`;
+}
+
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
   version: 4,
@@ -107,6 +118,8 @@ export const accountResourceExists: Rule = {
           message: "No Wrangler config could be read, so no resource can be compared with the account snapshot.",
           evidence: [],
           scope: { examined: [`account snapshot ${account.id}`], not_examined: [{ item: "wrangler config", reason: "not_configured" }] },
+          // Without the candidate files: they come from the code snapshot, which this rule does not read (reading it would
+          // re-run the rule on every code edit). binding.declared-vs-used asks the same question, same ID, with them.
           actions: [configUnreadableAction()],
         }),
       ];
@@ -149,11 +162,14 @@ export const accountResourceExists: Rule = {
                 actor: "user",
                 template: problem,
                 params: { env: env.name, account: account.account.label },
-                argv: ["inspect", "--account"],
+                // Re-running inspect never maps an environment to an account: the user's mapping does, then check shows it.
+                argv: problem === "account_unresolved" ? ["check"] : ["inspect", "--account"],
                 doneWhen:
                   problem === "config_account_unmapped"
                     ? `FlarePlan compares the accountId the config states for the ${env.name} environment with the snapshot's account (this version leaves cf's accountId unread)`
-                    : `the ${env.name} environment maps to the account of the snapshot`,
+                    : problem === "account_unresolved"
+                      ? unresolvedHow(env.name, account.account.label)
+                      : `the ${env.name} environment maps to the account of the snapshot`,
               }),
             ],
           }),

@@ -60,6 +60,8 @@ export const snapshotCoverage: Rule = {
           message: "No Wrangler config could be read, so it is not known which account listings are needed.",
           evidence: [],
           scope: { examined: [], not_examined: [{ item: "wrangler config", reason: "not_configured" }] },
+          // Without the candidate files: they come from the code snapshot, which this rule does not read (reading it would
+          // re-run the rule on every code edit). binding.declared-vs-used asks the same question, same ID, with them.
           actions: [configUnreadableAction()],
         }),
       ];
