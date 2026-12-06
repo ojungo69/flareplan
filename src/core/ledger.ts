@@ -1,12 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { dirname } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import type * as z from "zod";
 import { canonicalize, type Digest, digest } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
 import { assertId, type IdKind } from "./ids.ts";
+import { acquireLock } from "./lock.ts";
 import { appendFileSafe, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
 import { parseInput } from "./schema/parse.ts";
 import { ChangeImpact, Decision, LedgerEvent, SourceFact, type UpdatedBy } from "./schema/records.ts";
@@ -48,8 +46,6 @@ const KINDS: Record<LedgerKind, { dir: string; prefix: IdKind; schema: z.ZodType
 const MAX_RECORD_BYTES = 5 * 1024 * 1024;
 const MAX_EVENTS_BYTES = 64 * 1024 * 1024;
 const PLACEHOLDER: Digest = `sha256:${"0".repeat(64)}`;
-const LOCK_STALE_MS = 60_000;
-const TAKEOVER_STALE_MS = 10_000;
 
 // The only place that maps a record ID to its file (spec §6.3).
 function recordRel(kind: LedgerKind, id: string): string {
@@ -87,90 +83,6 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
     return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
   } catch {
     return null;
-  }
-}
-
-// Lock files are tiny; the cap and regular-file check keep a device or FIFO from hanging a writer.
-async function readOrNull(path: string): Promise<string | null> {
-  try {
-    return await readFileCapped(path, 64 * 1024);
-  } catch (e) {
-    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
-    throw e;
-  }
-}
-
-async function createExclusive(path: string, content: string): Promise<boolean> {
-  let fh;
-  try {
-    fh = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
-  } catch (e) {
-    if (errno(e) === "EEXIST") return false;
-    throw e;
-  }
-  try {
-    await fh.writeFile(content, "utf8");
-  } finally {
-    await fh.close();
-  }
-  return true;
-}
-
-function pidAlive(pid: unknown): boolean {
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return errno(e) === "EPERM";
-  }
-}
-
-async function lockIsStale(path: string, raw: string): Promise<boolean> {
-  const info = parseJsonObject(raw) ?? {};
-  const at = typeof info.at === "string" ? Date.parse(info.at) : Number.NaN;
-  // A lock with no readable timestamp (e.g. a crash right after create) ages by its mtime.
-  const since = Number.isNaN(at) ? await lstat(path).then((s) => s.mtimeMs, () => Date.now()) : at;
-  return Date.now() - since > LOCK_STALE_MS || ("pid" in info && !pidAlive(info.pid));
-}
-
-// Takeovers are serialized by a guard file, so two waiters cannot both delete the same stale lock
-// and then one of them delete the other's fresh lock.
-async function takeOver(lockPath: string, staleRaw: string): Promise<boolean> {
-  const guard = `${lockPath}.takeover`;
-  if (!(await createExclusive(guard, String(process.pid)))) {
-    const st = await lstat(guard).catch(() => null);
-    if (st && Date.now() - st.mtimeMs > TAKEOVER_STALE_MS) await unlink(guard).catch(() => {});
-    return false;
-  }
-  try {
-    if ((await readOrNull(lockPath)) !== staleRaw) return false;
-    await unlink(lockPath);
-    return true;
-  } catch (e) {
-    if (errno(e) === "ENOENT") return false;
-    throw e;
-  } finally {
-    await unlink(guard).catch(() => {});
-  }
-}
-
-async function acquireLock(lockPath: string, waitMs: number): Promise<() => Promise<void>> {
-  const mine = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), nonce: randomUUID() });
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    if (await createExclusive(lockPath, mine)) {
-      return async () => {
-        // Only remove our own lock: after 60 s another writer may have taken it over.
-        if ((await readOrNull(lockPath)) === mine) await unlink(lockPath).catch(() => {});
-      };
-    }
-    const held = await readOrNull(lockPath);
-    if (held !== null && (await lockIsStale(lockPath, held)) && (await takeOver(lockPath, held))) continue;
-    if (Date.now() >= deadline) {
-      throw new FlareplanError("E_LOCKED", { path: "ledger/.lock", expected: "the ledger lock to be released", got: held ?? "unknown" });
-    }
-    await sleep(20);
   }
 }
 
@@ -226,7 +138,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       const lockPath = await safePath(root.root, "ledger/.lock");
       const eventsPath = await safePath(root.root, "ledger/events.jsonl");
       await mkdir(dirname(path), { recursive: true });
-      const release = await acquireLock(lockPath, lockWaitMs);
+      const release = await acquireLock(lockPath, lockWaitMs, "ledger/.lock");
       try {
         const current = (await readRecord(kind, content.id))?.revision ?? null;
         if (current !== opts.expectRevision) {

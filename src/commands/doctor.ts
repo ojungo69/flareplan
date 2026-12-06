@@ -7,10 +7,20 @@ import { FlareplanError } from "../core/errors.ts";
 import { type LedgerProblem, openLedger } from "../core/ledger.ts";
 import { flareplanHome, type StateRoot } from "../core/paths.ts";
 import type { CheckResult } from "../core/schema/records.ts";
+import { renderSummary } from "../report/markdown.ts";
 import { hasCountedFail } from "../rules/index.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
 
-export type Problem = "symlink" | "special_file" | "unreadable" | "permissions" | "state_root_outside" | "too_many_entries" | "depth_limit" | LedgerProblem["problem"];
+export type Problem =
+  | "symlink"
+  | "special_file"
+  | "unreadable"
+  | "permissions"
+  | "home_unwritable"
+  | "state_root_outside"
+  | "too_many_entries"
+  | "depth_limit"
+  | LedgerProblem["problem"];
 
 const MAX_ENTRIES = 20_000;
 const MAX_DEPTH = 8;
@@ -21,6 +31,8 @@ const MESSAGES: Record<Problem, string> = {
   special_file: "Not a regular file or directory (a pipe, socket or device). Remove it.",
   unreadable: "FlarePlan could not read this entry, so its content is unchecked.",
   permissions: "Group or other users can access this private FlarePlan path. Run chmod go-rwx on it.",
+  home_unwritable:
+    "FlarePlan cannot create its private state under the FlarePlan home (permission denied or read-only). Fix the owner or mode of that directory, or set FLAREPLAN_HOME to a writable one.",
   state_root_outside: "The state root resolves outside the repository and the FlarePlan home. Fix the symlink or --state-dir.",
   too_many_entries: "The state root holds more entries than doctor scans, so the rest is unchecked. Remove old files, or inspect the rest by hand.",
   depth_limit: "A directory nests deeper than doctor scans, so what is below it is unchecked. Flatten it or inspect it by hand.",
@@ -33,6 +45,7 @@ const SEVERITY: Record<Problem, CheckResult["severity"]> = {
   special_file: "high",
   unreadable: "medium",
   permissions: "medium",
+  home_unwritable: "high",
   state_root_outside: "high",
   too_many_entries: "low",
   depth_limit: "low",
@@ -159,8 +172,12 @@ export const doctor: Command = (argv, ctx) =>
       root = await stateRootFor(flags, ctx);
     } catch (e) {
       // A state root that is a link or points elsewhere cannot be resolved; that is the finding.
-      if (!(e instanceof FlareplanError && (e.code === "E_STATE_ROOT" || e.code === "E_SYMLINK"))) throw e;
-      found.push({ problem: e.code === "E_SYMLINK" ? "symlink" : "state_root_outside", path: stateDir === undefined ? ".flareplan" : "--state-dir" });
+      if (e instanceof FlareplanError && (e.code === "E_STATE_ROOT" || e.code === "E_SYMLINK")) {
+        found.push({ problem: e.code === "E_SYMLINK" ? "symlink" : "state_root_outside", path: stateDir === undefined ? ".flareplan" : "--state-dir" });
+      } else if (["EACCES", "EPERM", "EROFS"].includes((e as NodeJS.ErrnoException | null)?.code ?? "")) {
+        // Resolving the root creates the private state dir; a home we cannot write is the problem doctor exists to name.
+        found.push({ problem: "home_unwritable", path: "<home>" });
+      } else throw e;
     }
     let initialized = true;
     if (root) {
@@ -190,5 +207,5 @@ export const doctor: Command = (argv, ctx) =>
       : results.length === 0
         ? `no problems (${entries} entries checked)`
         : summaryOf(results, actions, `${results.length} problems: `);
-    return { parts: { results, actions, errors: [], summary, failed: hasCountedFail(results, false) } };
+    return { parts: { results, actions, errors: [], summary, failed: hasCountedFail(results, false) }, render: renderSummary };
   });

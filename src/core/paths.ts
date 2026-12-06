@@ -55,7 +55,12 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
   }
   const home = await realpathLoose(flareplanHome());
   const inRepo = join(repo, ".flareplan");
-  const root = await realpathLoose(opts.stateDir ?? inRepo);
+  // The configured root itself must not be a link: resolving it first would let a planted link pick where we write (spec §14).
+  const configured = opts.stateDir ?? inRepo;
+  if ((await lstat(configured).catch(() => null))?.isSymbolicLink()) {
+    throw new FlareplanError("E_SYMLINK", { path: configured, got: "symlink" });
+  }
+  const root = await realpathLoose(configured);
   if (root !== inRepo && !root.startsWith(home + sep)) {
     throw new FlareplanError("E_STATE_ROOT", { path: root, expected: `${inRepo} or a directory under ${home}` });
   }

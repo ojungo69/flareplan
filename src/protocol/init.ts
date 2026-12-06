@@ -1,11 +1,10 @@
 import { basename, sep } from "node:path";
-import { mkdir, open, stat, unlink } from "node:fs/promises";
-import { constants } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { targetLabel } from "../collect/account/identity.ts";
 import { assertKey, KEY_RE } from "../core/ids.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { flareplanHome, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
-import { loadRegistry, saveRegistry } from "../core/registry.ts";
+import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { updateRegistry } from "../core/registry.ts";
 import { ProjectSettings } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
 
@@ -67,46 +66,16 @@ export async function initProject(root: StateRoot, opts: { project?: string }): 
   return { created, project: settings.project };
 }
 
-const LOCK_STALE_MS = 30_000;
-const LOCK_WAIT_MS = 10_000;
-
-// shortcut: an O_EXCL lock local to init; the inspect --confirm-label writer is not under it, so move this
-// into core/registry.ts (updateRegistry) when the coordinator merges both writers.
-async function withRegistryLock<T>(fn: () => Promise<T>): Promise<T> {
-  const home = flareplanHome();
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  const lock = `${home}/registry.lock`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      await (await open(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)).close();
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      const age = await stat(lock).then((st) => Date.now() - st.mtimeMs, () => 0);
-      if (age > LOCK_STALE_MS) await unlink(lock).catch(() => {});
-      else if (Date.now() > deadline) throw new FlareplanError("E_LOCKED", { path: "registry.lock", expected: "the registry lock to be released", got: "held" });
-      else await new Promise((r) => setTimeout(r, 20));
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    await unlink(lock).catch(() => {});
-  }
-}
-
 // A hand-edited settings file could name a raw ID or an email as the label; only a key-shaped label reaches the registry.
 const validLabel = (l: string | null) => (l !== null && KEY_RE.test(l) ? l : "");
 
 async function register(root: StateRoot, settings: ProjectSettings): Promise<void> {
   const entry = { repo: root.repo, project: settings.project, account_label: validLabel(targetLabel(settings)) };
   // Read, change and save under one lock: parallel inits in different repos must not drop each other's entry.
-  await withRegistryLock(async () => {
-    const registry = await loadRegistry();
+  await updateRegistry((registry) => {
     const old = registry.projects.find((p) => p.repo === entry.repo);
-    if (old && old.project === entry.project && old.account_label === entry.account_label) return;
-    await saveRegistry({ ...registry, projects: [...registry.projects.filter((p) => p.repo !== entry.repo), entry] });
+    if (old && old.project === entry.project && old.account_label === entry.account_label) return null;
+    return { ...registry, projects: [...registry.projects.filter((p) => p.repo !== entry.repo), entry] };
   });
 }
 

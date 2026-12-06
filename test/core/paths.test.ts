@@ -80,9 +80,15 @@ describe("resolveStateRoot", () => {
     expect(existsSync(elsewhere)).toBe(false);
   });
 
-  it("rejects a repo .flareplan that is a symlink out of bounds", async () => {
+  it("rejects a repo .flareplan that is a symlink, wherever it points", async () => {
     await symlink(outside, join(repo, ".flareplan"));
-    expect(await codeOf(resolveStateRoot({ repo }))).toBe("E_STATE_ROOT");
+    expect(await codeOf(resolveStateRoot({ repo }))).toBe("E_SYMLINK");
+    // Even a link into the FlarePlan home is refused: a planted link must not choose where FlarePlan writes.
+    await rm(join(repo, ".flareplan"));
+    const inHome = join(process.env.FLAREPLAN_HOME!, "linked-state");
+    await mkdir(inHome, { recursive: true });
+    await symlink(inHome, join(repo, ".flareplan"));
+    expect(await codeOf(resolveStateRoot({ repo }))).toBe("E_SYMLINK");
   });
 
   it("rejects a dangling .flareplan symlink", async () => {

@@ -1,8 +1,8 @@
-import { mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadRegistry, loadUserConfig, saveRegistry } from "../../src/core/registry.ts";
+import { loadRegistry, loadUserConfig, saveRegistry, updateRegistry } from "../../src/core/registry.ts";
 
 describe("registry and user config", () => {
   const saved = process.env.FLAREPLAN_HOME;
@@ -36,5 +36,19 @@ describe("registry and user config", () => {
     await expect(loadRegistry()).rejects.toMatchObject({ code: "E_VALIDATION" });
     writeFileSync(join(home, "config.json"), JSON.stringify({ version: 1, runners: {} }));
     await expect(loadUserConfig()).rejects.toMatchObject({ code: "E_VALIDATION" });
+  });
+
+  it("updateRegistry serializes concurrent writers so no entry is lost", async () => {
+    await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        updateRegistry((r) => ({ ...r, projects: [...r.projects, { repo: `/r${i}`, project: `app-${i}`, account_label: "main" }] })),
+      ),
+    );
+    expect((await loadRegistry()).projects.map((p) => p.repo).sort()).toEqual(Array.from({ length: 8 }, (_, i) => `/r${i}`).sort());
+  });
+
+  it("updateRegistry skips the write when the change returns null", async () => {
+    expect(await updateRegistry(() => null)).toEqual({ version: 1, projects: [], accounts: [] });
+    expect(existsSync(join(home, "registry.json"))).toBe(false);
   });
 });

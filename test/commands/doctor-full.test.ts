@@ -42,6 +42,28 @@ describe("doctor", { timeout: 30_000 }, () => {
     expect(JSON.stringify(r.env?.actions)).not.toContain("evil");
   });
 
+  it("prints each problem's path and message in text mode", async () => {
+    await symlink(join(sb.base, "elsewhere"), join(sb.repo, ".flareplan/inputs/requirements/evil.yaml"));
+    const r = await sb.run(["doctor"]);
+    expect(r.out).toMatch(/\| doctor\.state-root \| inputs\/requirements\/evil\.yaml \| fail \|/);
+    expect(r.out).toContain("symbolic link");
+  });
+
+  it("names an unwritable FlarePlan home as a problem instead of failing internally", async () => {
+    const home = join(sb.base, "home");
+    await rm(home, { recursive: true, force: true });
+    await mkdir(home, { mode: 0o500 });
+    try {
+      const r = await sb.run(["doctor", "--json"]);
+      expect(r.env?.errors).toEqual([]);
+      expect(r.exit).not.toBe(5);
+      expect(checks(r.env?.results)).toEqual([expect.objectContaining({ subject: "<home>", status: "fail" })]);
+      expect(checks(r.env?.results)[0]?.message).toContain("cannot create its private state");
+    } finally {
+      await chmod(home, 0o700);
+    }
+  });
+
   it("reports a symlinked ledger directory instead of crashing, and a state root that is a link", async () => {
     await mkdir(join(sb.repo, ".flareplan/ledger"), { recursive: true });
     await symlink(sb.base, join(sb.repo, ".flareplan/ledger/decisions"));
@@ -85,7 +107,9 @@ describe("doctor", { timeout: 30_000 }, () => {
     await rename(join(sb.repo, ".flareplan"), join(sb.base, "moved"));
     await symlink(join(sb.base, "moved"), join(sb.repo, ".flareplan"));
     const r = await sb.run(["doctor", "--json"]);
-    expect(checks(r.env?.results).map((c) => c.message).join(" ")).toContain("outside");
+    // resolveStateRoot refuses any link as the state root, so the finding is the link itself.
+    expect(checks(r.env?.results)).toContainEqual(expect.objectContaining({ subject: ".flareplan", status: "fail" }));
+    expect(checks(r.env?.results).map((c) => c.message).join(" ")).toContain("symbolic link");
     await rm(join(sb.repo, ".flareplan"));
   });
 
@@ -97,7 +121,7 @@ describe("doctor", { timeout: 30_000 }, () => {
     expect(checks(r.env?.results).map((c) => c.subject)).toContain("<home>/registry.json");
   });
 
-  it("flags an in-repo state root that is a link into the private home, which resolveStateRoot accepts", async () => {
+  it("flags an in-repo state root that is a link into the private home", async () => {
     await mkdir(join(sb.base, "home/linked"), { recursive: true });
     await rm(join(sb.repo, ".flareplan"), { recursive: true });
     await symlink(join(sb.base, "home/linked"), join(sb.repo, ".flareplan"));

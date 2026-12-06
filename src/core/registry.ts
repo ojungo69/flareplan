@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { FlareplanError } from "./errors.ts";
+import { acquireLock } from "./lock.ts";
 import { flareplanHome, readFileCapped, safePath, writeFileAtomic } from "./paths.ts";
 import { Registry, UserConfig } from "./schema/user.ts";
 
@@ -41,6 +42,25 @@ export async function loadRegistry(): Promise<Registry> {
 
 export async function saveRegistry(registry: Registry): Promise<void> {
   await writeHomeJson("registry.json", Registry.parse(registry));
+}
+
+/**
+ * Reads, changes and saves registry.json under one lock, so concurrent writers (init in two repos,
+ * inspect --confirm-label) never drop each other's entries. `change` returning null skips the write.
+ */
+export async function updateRegistry(change: (r: Registry) => Registry | null, opts: { lockWaitMs?: number } = {}): Promise<Registry> {
+  const home = flareplanHome();
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const release = await acquireLock(await safePath(home, "registry.lock"), opts.lockWaitMs ?? 10_000, "registry.lock");
+  try {
+    const current = await loadRegistry();
+    const next = change(current);
+    if (next === null) return current;
+    await saveRegistry(next);
+    return Registry.parse(next);
+  } finally {
+    await release();
+  }
 }
 
 /** null when config.json is absent; the caller decides what absence means (attest refuses to run without runners). */
