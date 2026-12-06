@@ -1,0 +1,190 @@
+// Markdown projection and quote matching for fetched docs pages (spec §8.3). Quote and page always go through the
+// same projection, so a quote written with or without Markdown syntax matches the text a reader sees.
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: " " };
+
+/**
+ * What a reader sees: no link targets, emphasis, code marks, footnote markers, HTML tags, escapes or entities.
+ * Every span pattern has a length bound: an unbounded one is quadratic on a 5 MB page full of unclosed `[` or `**`.
+ */
+export function toPlainText(md: string): string {
+  return (
+    md
+      .replace(/<!--[\s\S]{0,2000}?-->/g, "")
+      .replace(/<sup\b[^<>]{0,100}>[^<]{0,100}<\/sup>/gi, "")
+      // [text](url "title") and ![alt](url): keep the text; URLs may hold one level of parentheses.
+      .replace(/!?\[((?:\\.|[^\\\]\n]){0,300})\]\((?:[^()\s]|\([^()\s]{0,300}\)){0,1000}(?:\s+"[^"\n]{0,300}")?\)/g, "$1")
+      .replace(/\[((?:\\.|[^\\\]\n]){0,300})\]\[[^\]\n]{0,100}\]/g, "$1")
+      // Tags only: <YOUR_ACCOUNT_ID> and <https://...> are not tags and stay. A line break stays a space.
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, "")
+      .replace(/(?<!\\)`+/g, "")
+      .replace(/(?<![\\\w])(\*\*|__)(?=\S)([^\n]{0,300}?\S)\1(?!\w)/g, "$2")
+      .replace(/(?<![\\\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g, "$1")
+      .replace(/(?<![\\\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, "$1")
+      // Brackets left from partial links, e.g. a quote that ends inside one: "secrets are [non-inheritable]".
+      .replace(/(?<!\\)[[\]]/g, "")
+      .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|(?:[-*+]|\d+[.)])[ \t]+)/gm, "")
+      .replace(/\\([!-/:-@[-`{-~])/g, "$1")
+      .replace(/&(amp|lt|gt|quot|apos|#39|nbsp);/g, (_, e: string) => ENTITIES[e]!)
+      .replace(/[ \t ]+/g, " ")
+  );
+}
+
+// Controls, bidi controls, zero-width and other invisible characters never reach a record (spec §13.2): the soft
+// hyphen, the Mongolian vowel separator, interlinear annotation marks, and the tag characters that spell ASCII
+// invisibly ("ASCII smuggling"). Tabs and line breaks are whitespace. They go before whitespace is collapsed:
+// "ten.\u200b Ignore" must still end a sentence after "ten.".
+export const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu;
+const norm = (s: string) => s.normalize("NFC").replace(HIDDEN, "").replace(/[ \t\r\n\u00a0]+/g, " ").trim();
+
+/** A quote as findQuote matches it: projected, cleaned and whitespace-normalized. */
+export const projectQuote = (quote: string) => norm(toPlainText(quote));
+
+export interface Section {
+  heading: string;
+  level: number;
+  text: string;
+}
+
+/** ATX headings outside code fences; text before the first heading is the section with heading "" and level 0. */
+export function splitSections(md: string): Section[] {
+  const out: Section[] = [{ heading: "", level: 0, text: "" }];
+  const lines: string[][] = [[]];
+  let fence: string | null = null;
+  for (const line of md.split(/\r?\n/)) {
+    const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) fence = fence === null ? f[1]![0]! : f[1]![0] === fence ? null : fence;
+    const h = fence === null && !f ? /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(line) : null;
+    if (h) {
+      // Closing #s are cut after the match: in one regex with a lazy title, a long run of spaces is quadratic.
+      const title = line.slice(h[0].length).trimEnd().replace(/(?:^|[ \t])#+$/, "");
+      out.push({ heading: norm(toPlainText(title)), level: h[1]!.length, text: "" });
+      lines.push([]);
+    } else lines.at(-1)!.push(line);
+  }
+  return out.map((s, i) => ({ ...s, text: lines[i]!.join("\n") }));
+}
+
+// One paragraph, list item or table row, projected and whitespace-normalized. Quotes never span two units.
+interface Unit {
+  heading: string;
+  text: string;
+  row: boolean;
+}
+
+
+function units(md: string): Unit[] {
+  const out: Unit[] = [];
+  for (const s of splitSections(md)) {
+    let buf: string[] = [];
+    const push = (raw: string, row: boolean) => {
+      const text = norm(toPlainText(raw));
+      if (text) out.push({ heading: s.heading, text, row });
+    };
+    // A heading can be quoted too; like a row, it is its own whole context.
+    push(s.heading, true);
+    const flush = () => {
+      push(buf.join("\n"), false);
+      buf = [];
+    };
+    for (const line of s.text.split("\n")) {
+      if (line.trim() === "") flush();
+      else if (/^\s*\|/.test(line)) {
+        flush();
+        push(line, true);
+      } else {
+        if (/^\s*(?:[-*+]|\d+[.)])\s|^\s*>/.test(line)) flush();
+        buf.push(line);
+      }
+    }
+    flush();
+  }
+  return out;
+}
+
+// A sentence ends at . ! ? before whitespace and a non-lower-case letter (not after another dot, so "..." and
+// "e.g. x" do not split), or at 。！？. Deterministic on purpose: sync compares contexts across runs and machines.
+const SENTENCE_END = /(?<!\.)[.!?](?=\s+[^\sa-z])|[。！？]/g;
+
+function ends(text: string): number[] {
+  return [...text.matchAll(SENTENCE_END)].map((m) => m.index + m[0].length);
+}
+
+const CONTEXT_MAX = 1500; // SourceFact.context
+const SECTION_MAX = 200; // A heading is page text of any length; the record keeps its start.
+
+// Never ends on half of a surrogate pair.
+const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, /[\ud800-\udbff]/.test(s[max - 1]!) ? max - 1 : max));
+
+function contextOf(u: Unit, from: number, to: number): string {
+  let start = 0;
+  let end = u.text.length;
+  // A loop, not Math.max(...ends): spreading 300k sentence ends of one paragraph overflows the call stack.
+  for (const e of u.row ? [] : ends(u.text)) {
+    if (e <= from) start = e;
+    else if (e >= to) {
+      end = e;
+      break;
+    }
+  }
+  // A quote is at most 600 characters, so a window of CONTEXT_MAX around it always contains it.
+  const lo = Math.max(start, Math.min(from, end - CONTEXT_MAX));
+  return u.text.slice(lo, Math.min(end, lo + CONTEXT_MAX)).trim();
+}
+
+function sentencesOf(u: Unit): string[] {
+  if (u.row) return [u.text];
+  const cuts = [0, ...ends(u.text), u.text.length];
+  return cuts.slice(1).map((c, i) => u.text.slice(cuts[i], c).trim()).filter((s) => s !== "");
+}
+
+/** Every sentence (or table row) of a page with its section heading, in page order. */
+export function pageSentences(md: string): { heading: string; text: string }[] {
+  return units(md).flatMap((u) => sentencesOf(u).map((text) => ({ heading: u.heading, text })));
+}
+
+export interface Nearest {
+  heading: string;
+  snippet: string;
+}
+
+export type QuoteMatch =
+  | { found: true; section: string; context: string; nearest: Nearest[] }
+  | { found: false; section: null; context: null; nearest: Nearest[] };
+
+function trigrams(s: string): Set<string> {
+  const t = ` ${s.toLowerCase()} `;
+  const out = new Set<string>();
+  for (let i = 0; i + 3 <= t.length; i++) out.add(t.slice(i, i + 3));
+  return out;
+}
+
+function similarity(a: Set<string>, b: Set<string>): number {
+  let shared = 0;
+  for (const g of a) if (b.has(g)) shared++;
+  return a.size + b.size === 0 ? 0 : (2 * shared) / (a.size + b.size);
+}
+
+/**
+ * Finds `quote` verbatim (after projection and whitespace normalization) inside one paragraph, list item or table
+ * row. context is the enclosing sentence(s), or the whole row. When absent, `nearest` holds the 3 most similar
+ * sentences: page text, which callers must treat as untrusted.
+ */
+export function findQuote(md: string, quote: string): QuoteMatch {
+  const q = projectQuote(quote);
+  const all = units(md);
+  if (q === "") return { found: false, section: null, context: null, nearest: [] };
+  for (const u of all) {
+    const at = u.text.indexOf(q);
+    if (at >= 0) return { found: true, section: clip(u.heading, SECTION_MAX), context: contextOf(u, at, at + q.length), nearest: [] };
+  }
+  const target = trigrams(q);
+  const nearest = all
+    .flatMap((u) => sentencesOf(u).map((snippet) => ({ heading: u.heading, snippet })))
+    .map((n, i) => ({ n, i, score: similarity(target, trigrams(n.snippet)) }))
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .slice(0, 3)
+    .map(({ n }) => n);
+  return { found: false, section: null, context: null, nearest };
+}
