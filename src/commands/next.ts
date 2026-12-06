@@ -85,15 +85,16 @@ export const next: Command = (argv, ctx) =>
     const { m, results, pending, plan, waived } = await planNext(root, ctx.now, { ...(limit === undefined ? {} : { limit }), ...(forReq === undefined ? {} : { for: forReq }) });
     const brief = flags.brief === true && flags.json !== true;
     const ordered = [...plan.agent, ...plan.waiting_on_user];
-    const shown = await countAttempts(root, m, brief ? ordered.slice(0, BRIEF_ACTIONS) : ordered, new Set([...pending.agent, ...pending.waiting_on_user].map((a) => a.id)));
-    const agent = shown.filter((a) => a.actor !== "user");
-    const user = shown.filter((a) => a.actor === "user");
-    const stuck = shown.filter((a) => a.attempts >= STUCK_AFTER).map((a) => a.id);
-    const templates = templatesFor(m, results, shown, forReq === undefined ? ["next"] : ["next", "--for", forReq]);
-    const counts = countsOf({ agent: plan.agent, user: plan.waiting_on_user, stuck, templates, waived });
+    const pendingIds = new Set([...pending.agent, ...pending.waiting_on_user].map((a) => a.id));
+    const actions = await countAttempts(root, m, ordered, pendingIds, brief ? BRIEF_ACTIONS : undefined);
+    const agent = actions.filter((a) => a.actor !== "user");
+    const user = actions.filter((a) => a.actor === "user");
+    const stuck = actions.filter((a) => a.attempts >= STUCK_AFTER).map((a) => a.id);
+    const templates = templatesFor(m, results, actions, forReq === undefined ? ["next"] : ["next", "--for", forReq]);
+    const counts = countsOf({ agent, user, stuck, templates, waived });
     const repeatFlags: string[] = [];
     let repoArg = "";
-    if (brief) for (const name of ["repo", "state-dir"]) {
+    if (brief) for (const name of ["repo", "state-dir", "for", "limit"]) {
       const value = flags[name];
       if (typeof value !== "string") continue;
       const arg = ` --${name}='${value.replaceAll("'", "'\\''")}'`;
@@ -104,10 +105,10 @@ export const next: Command = (argv, ctx) =>
     return {
       parts: {
         results: [{ agent: agent.map((a) => a.id), waiting_on_user: user.map((a) => a.id), stuck, templates, waived }],
-        actions: [...agent, ...user],
+        actions,
         errors: [],
         summary: counts.join(", "),
       },
-      ...(brief ? { render: () => briefText({ agent: plan.agent, user: plan.waiting_on_user, counts, repoArg, repeatFlags }) } : {}),
+      ...(brief ? { render: () => briefText({ agent, user, counts, repoArg, repeatFlags }) } : {}),
     };
   });

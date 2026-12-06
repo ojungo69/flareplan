@@ -1,4 +1,4 @@
-import { mkdir, readdir } from "node:fs/promises";
+import { lstat, mkdir, readdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import type * as z from "zod";
 import { makeAction } from "./actions.ts";
@@ -47,6 +47,7 @@ const KINDS: Record<LedgerKind, { dir: string; prefix: IdKind; schema: z.ZodType
 const MAX_RECORD_BYTES = 5 * 1024 * 1024;
 const MAX_EVENT_BYTES = 64 * 1024;
 const EVENTS_REL = "ledger/events.jsonl";
+const LOCK_REL = "ledger/.lock";
 const PLACEHOLDER: Digest = `sha256:${"0".repeat(64)}`;
 
 // The only place that maps a record ID to its file (spec §6.3).
@@ -175,8 +176,37 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
   }
 
   async function lock(): Promise<() => Promise<void>> {
-    const rel = "ledger/.lock";
-    return acquireLock(await safePath(root.root, rel), lockWaitMs, rel);
+    return acquireLock(await safePath(root.root, LOCK_REL), lockWaitMs, LOCK_REL);
+  }
+
+  async function verifyWithoutLock(): Promise<LedgerProblem[]> {
+    const lockPath = await safePath(root.root, LOCK_REL);
+    const busy = () => new FlareplanError("E_LOCKED", {
+      path: LOCK_REL,
+      expected: "a ledger with no writes in progress during verification",
+      fix: makeAction("ledger:verify-busy", {
+        kind: "resolve_conflict",
+        actor: "user",
+        template: "lock_held",
+        argv: [],
+        options: ["Wait for ledger writers to finish and retry. If ledger/.lock persists after you confirm no writer is using it, have someone with write access remove the stale lock and retry."],
+        doneWhen: "verification can read the ledger without concurrent writes",
+      }),
+    });
+    const directoryStamp = async () => {
+      const held = await lstat(lockPath).then(() => true, (e: unknown) => {
+        if (errno(e) === "ENOENT") return false;
+        throw e;
+      });
+      if (held) throw busy();
+      // Creating and releasing the lock both change its directory, including when a writer finishes between reads.
+      const { dev, ino, ctimeNs, mtimeNs } = await lstat(dirname(lockPath), { bigint: true });
+      return `${dev}:${ino}:${ctimeNs}:${mtimeNs}`;
+    };
+    const before = await directoryStamp();
+    const problems = await verifyRecords();
+    if (await directoryStamp() !== before) throw busy();
+    return problems;
   }
 
   async function verifyRecords(): Promise<LedgerProblem[]> {
@@ -194,7 +224,12 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
           continue;
         }
         // Unreadable (symlink, FIFO, oversized) counts as bad_schema: it cannot be a valid record.
-        const text = await readFileCapped(await safePath(root.root, file), MAX_RECORD_BYTES).catch(() => null);
+        let text: string | null = null;
+        try {
+          text = await readFileCapped(await safePath(root.root, file), MAX_RECORD_BYTES);
+        } catch {
+          // Continue checking the other records.
+        }
         const rec = text === null ? null : parseJsonObject(text);
         const { _generated, ...body } = rec ?? {};
         if (!rec || !KINDS[kind].schema.safeParse(body).success) problems.push({ id, file, problem: "bad_schema" });
@@ -245,9 +280,13 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         const parsed = parseInput(KINDS[kind].schema, { ...base, revision: PLACEHOLDER }, rel) as Record<string, unknown>;
         const { revision: _placeholder, ...stored } = parsed;
         const record = { ...stored, revision: digest(stored) } as RecordOf<typeof kind>;
+        const event: LedgerEvent = { at: record.updated_at, actor: record.updated_by, kind, id: record.id, from: current, to: record.revision };
+        const line = JSON.stringify(event);
+        if (Buffer.byteLength(line) > MAX_EVENT_BYTES) {
+          throw new FlareplanError("E_VALIDATION", { path: EVENTS_REL, expected: `a ledger event of at most ${MAX_EVENT_BYTES} bytes`, got: "too_large" });
+        }
         await writeFileAtomic(path, serialize(record));
-        const event: LedgerEvent = { at: opts.now, actor: opts.actor, kind, id: content.id, from: current, to: record.revision };
-        await appendFileSafe(eventsPath, JSON.stringify(event));
+        await appendFileSafe(eventsPath, line);
         return record;
       } finally {
         await release();
@@ -264,7 +303,9 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         release = await lock();
       } catch (e) {
         // Before the first write, there may be no ledger directory to lock.
-        if (errno(e) === "ENOENT") return [];
+        const code = errno(e);
+        if (code === "ENOENT") return [];
+        if (code === "EROFS" || code === "EACCES" || code === "EPERM") return verifyWithoutLock();
         throw e;
       }
       try {

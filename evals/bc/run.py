@@ -31,6 +31,7 @@ ARM_MODEL = "sonnet"
 ARM_TIMEOUT_S = 2700
 JUDGE_TIMEOUT_S = 1200
 ARM_BUDGET_USD = "25"
+ARM_ACCOUNT_ENV = {"CLOUDFLARE_API_TOKEN": "invalid-for-evaluation", "CLOUDFLARE_ACCOUNT_ID": "0" * 32}
 # Tools neither arm may use; MCP is limited to Cloudflare's documentation server by --strict-mcp-config.
 DISALLOWED = ["Workflow", "Agent", "ScheduleWakeup", "CronCreate", "RemoteTrigger", "SendMessage", "PushNotification"]
 STUB_CF = """#!/bin/sh
@@ -74,19 +75,21 @@ def copy_task(src: Path, dst: Path) -> None:
         raise SystemExit(f"refusing: grading files copied into {dst}")
 
 
+def arm_options() -> list:
+    return ["--model", ARM_MODEL, "--output-format", "json", "--permission-mode", "bypassPermissions",
+            "--strict-mcp-config", "--disallowedTools", ",".join(DISALLOWED), "--max-budget-usd", ARM_BUDGET_USD]
+
+
 def arm_command(arm: str, prompt: str, frozen: Path) -> list:
-    cmd = ["claude", "-p", prompt, "--model", ARM_MODEL, "--output-format", "json",
-           "--json-schema", (HERE / "answer.schema.json").read_text(), "--permission-mode", "bypassPermissions",
-           "--strict-mcp-config", "--mcp-config", str(HERE / "mcp-docs.json"),
-           "--disallowedTools", ",".join(DISALLOWED), "--max-budget-usd", ARM_BUDGET_USD]
+    cmd = ["claude", "-p", prompt, *arm_options(), "--json-schema", (HERE / "answer.schema.json").read_text(),
+           "--mcp-config", str(HERE / "mcp-docs.json")]
     if arm == "C":
         cmd += ["--plugin-dir", str(frozen / "plugin")]
     return cmd
 
 
 def run_arm(job: dict) -> dict:
-    env = {**os.environ, "PATH": f"{job['stub']}:{os.environ['PATH']}", "CLOUDFLARE_API_TOKEN": "invalid-for-evaluation",
-           "CLOUDFLARE_ACCOUNT_ID": "0" * 32, "FLAREPLAN_HOME": job["home"]}
+    env = {**os.environ, **ARM_ACCOUNT_ENV, "PATH": f"{job['stub']}:{os.environ['PATH']}", "FLAREPLAN_HOME": job["home"]}
     out = {"task": job["task"], "arm": job["arm"], "sandbox": job["sandbox"]}
     try:
         r = subprocess.run(job["cmd"], cwd=job["sandbox"], env=env, capture_output=True, text=True, timeout=ARM_TIMEOUT_S,
@@ -252,13 +255,69 @@ def file_hash(path: Path):
         return None
 
 
+def dependency_names(package: Path) -> set:
+    try:
+        manifest = json.loads((package / "package.json").read_bytes())
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
+        return set()
+    if not isinstance(manifest, dict):
+        return set()
+    names = set()
+    for field in ("dependencies", "optionalDependencies", "peerDependencies"):
+        entries = manifest.get(field)
+        if isinstance(entries, dict):
+            names.update(name for name in entries if re.fullmatch(r"(?:@[\w.-]+/)?[\w-][\w.-]*", name))
+    return names
+
+
+def package_files(package: Path) -> dict:
+    def walk(directory: Path, ancestors: set):
+        for path in directory.iterdir():
+            if path.name == "node_modules":
+                continue
+            if path.is_dir():
+                target = path.resolve()
+                if target not in ancestors:
+                    yield from walk(path, ancestors | {target})
+            elif path.is_file():
+                yield str(path.relative_to(package)), file_hash(path)
+
+    return dict(walk(package, {package}))
+
+
+def installed_runtime_inputs(frozen: Path, entry: Path) -> dict:
+    packages = {}
+
+    def resolve_from(directory: Path, names: set) -> dict:
+        resolved = {}
+        for name in sorted(names):
+            # Follow pnpm's links before looking up that package's own imports. The binding .node
+            # files are part of the optional packages and are hashed just like JavaScript files.
+            candidates = (p / "node_modules" / name for p in (directory, *directory.parents) if p.name != "node_modules")
+            target = next((p.resolve() for p in candidates if p.is_dir()), None)
+            if target is None:
+                resolved[name] = None
+                continue
+            key = os.path.relpath(target, frozen)
+            resolved[name] = key
+            if key not in packages:
+                packages[key] = {"files": package_files(target)}
+                packages[key]["imports"] = resolve_from(target, dependency_names(target))
+        return resolved
+
+    return {"entry": resolve_from(entry.resolve(), dependency_names(frozen)), "packages": packages}
+
+
 def worktree_inputs(frozen: Path) -> dict:
     # The launcher prefers the TypeScript source. The packaged CLI uses dist when src is absent.
     entry = "src" if (frozen / "src/cli.ts").is_file() else "dist"
     inputs = [frozen / name for name in ("plugin", "catalog", entry)]
     files = [*(p for tree in inputs for p in tree.rglob("*") if p.is_file()),
              frozen / "package.json", frozen / "pnpm-lock.yaml"]
-    return {str(p.relative_to(frozen)): file_hash(p) for p in files}
+    return {
+        "files": {str(p.relative_to(frozen)): file_hash(p) for p in files},
+        "dependencies": installed_runtime_inputs(frozen, frozen / entry),
+    }
 
 
 def conditions(frozen: Path, heldout: Path, task: str, arm: str, prompt: str) -> dict:
@@ -272,7 +331,13 @@ def conditions(frozen: Path, heldout: Path, task: str, arm: str, prompt: str) ->
         "reference": hash_manifest({name: file_hash(p) for name, p in reference_files(frozen).items()}),
         "fixtures": hash_manifest(file_hashes(heldout / "tasks" / task)),
         "prompt": sha256_bytes(prompt.encode()),
-        "solver_config": hash_manifest({name: file_hash(HERE / name) for name in ("answer.schema.json", "mcp-docs.json")}),
+        "solver_config": hash_manifest({
+            "options": arm_options(),
+            "timeout_seconds": ARM_TIMEOUT_S,
+            "account_env": ARM_ACCOUNT_ENV,
+            "cf_stub": STUB_CF,
+            "config_files": {name: file_hash(HERE / name) for name in ("answer.schema.json", "mcp-docs.json")},
+        }),
     }
 
 
@@ -365,7 +430,7 @@ def main() -> None:
         now_prompts = {"B": prompt_b, "C": prompt_b + (HERE / "prompt-c-extra.md").read_text().replace("{LAUNCHER}", str(launcher))}
         stale = [f"{t}:{x}" for t in tasks for x in ("B", "C") if arms[f"{t}:{x}"].get("conditions") != conditions(a.frozen, a.heldout, t, x, now_prompts[x])]
         if stale:
-            raise SystemExit(f"not judging: runs made under other conditions (checkout, reference files, task files or prompt): {', '.join(stale)}")
+            raise SystemExit(f"not judging: runs made under other conditions (checkout, runtime dependencies, reference files, task files, prompt or solver configuration): {', '.join(stale)}")
         grading = grading_text(a.heldout)
         template = (HERE / "judge-prompt.md").read_text()
         jobs, answerable, key_counts = [], {}, {}
