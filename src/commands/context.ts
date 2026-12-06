@@ -41,7 +41,8 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
     if (t.kind !== "option") continue;
     const type = spec[t.name];
     if (!type) errors.push({ code: "E_VALIDATION", path: "argv", expected: "a known flag", got: t.rawName, allowed: known, did_you_mean: didYouMean(t.rawName, known) });
-    else if (type === "string" ? typeof t.value !== "string" : t.value !== undefined) {
+    // strict: false lets `--repo --json` take "--json" as the value; a value that looks like a flag is a missing value (write --repo=--x to mean it).
+    else if (type === "string" ? typeof t.value !== "string" || (!t.inlineValue && t.value.startsWith("--")) : t.value !== undefined) {
       errors.push({ code: "E_VALIDATION", path: "argv", expected: type === "string" ? `${t.rawName} <value>` : `${t.rawName} without a value`, got: t.rawName });
     } else flags[t.name] = t.value ?? true;
   }
