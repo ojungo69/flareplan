@@ -450,10 +450,19 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     ["no constraint the INSERT can conflict on", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT", []],
     ["a UNIQUE column the INSERT supplies", "id INTEGER PRIMARY KEY, slot TEXT UNIQUE, user TEXT", ["checks_changes", "unique_constraint", "on_conflict"]],
     ["a UNIQUE column with a non-null DEFAULT (SCAN-37)", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT, singleton INTEGER UNIQUE NOT NULL DEFAULT 1", ["checks_changes", "on_conflict"]],
+    ["an FK action and no column default (R2 SCAN-10)", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT, owner TEXT UNIQUE REFERENCES parent(id) ON DELETE SET DEFAULT ON UPDATE CASCADE", []],
+    ["a nonconstant default (R2 SCAN-16)", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT, owner INTEGER UNIQUE DEFAULT (random())", []],
   ])("a checked INSERT OR IGNORE keeps its mitigations only with %s", async (_, columns, expected) => {
     await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (${columns});\n`);
     await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([expected]);
+  });
+
+  it("R2 SCAN-12 reads the default of a column added by a later migration", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT);");
+    await put("migrations/0003_owner.sql", "ALTER TABLE bookings ADD COLUMN owner TEXT DEFAULT 'x'; CREATE UNIQUE INDEX by_owner ON bookings(owner);");
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
   });
 
   // drizzle-kit and Prisma change a SQLite table by rebuilding it, so the constraints of the new table end up under the

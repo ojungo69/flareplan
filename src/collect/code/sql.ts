@@ -38,7 +38,7 @@ function strip(sql: string): string {
 }
 
 /** Keep offsets while hiding quoted names from keyword searches. */
-const maskNames = (s: string) => s.replace(/"(?:[^"]|"")*"|\x60[^\x60]*\x60|\[[^\]]*\]/g, (name) => "_".repeat(name.length));
+const maskNames = (s: string) => s.replace(/"(?:[^"]|"")*"|\x60[^\x60]*\x60|\[[^\]]*\]/g, (name) => "~".repeat(name.length));
 
 /** Stripped SQL with each parameter written `?N`, numbered as SQLite does (a bare `?` takes the largest number so far plus one). */
 function numbered(sql: string): { s: string; params: number } {
@@ -83,7 +83,8 @@ const mentioned = (clause: string) =>
 
 /** The columns an UPDATE assigns: `SET a = ?, b = b + 1, (c, d) = (?, ?)`. */
 function setColumns(s: string): Set<string> {
-  const set = /\bSET\b(.*?)(?:\bFROM\b|\bWHERE\b|\bRETURNING\b|$)/i.exec(s)?.[1] ?? "";
+  const m = /\bSET\b(.*?)(?:\bFROM\b|\bWHERE\b|\bRETURNING\b|$)/i.exec(maskNames(s));
+  const set = m ? s.slice(m.index + 3, m.index + 3 + m[1]!.length) : "";
   return new Set(splitTop(set).flatMap((a) => [...mentioned(a.split("=")[0] ?? "")]));
 }
 
@@ -244,6 +245,20 @@ const PLAIN_COLUMN = new RegExp(String.raw`^${IDENT}(?:\s+COLLATE\s+\w+)?(?:\s+(
 const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX)\s+(?:IF\s+EXISTS\s+)?${NAME}`, "i");
 // `RENAME TO t` renames the table; `RENAME [COLUMN] a TO b` a column.
 const RENAME = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+RENAME\s+(?:(?:COLUMN\s+)?${NAME}\s+)?TO\s+${NAME}`, "i");
+const ADD_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+ADD\s+(?:COLUMN\s+)?`, "i");
+
+// Only a fixed non-null literal establishes that competing inserts receive the same omitted value.
+const DEFAULT_LITERAL = /^(?:x?''|"(?:[^"]|"")*"|[+-]?\s*(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)|TRUE|FALSE)(?=\s|$)/i;
+
+function fixedDefault(rest: string, clauses: string): boolean {
+  const clause = [...clauses.matchAll(/\b(SET\s+)?DEFAULT\b/gi)].find((m) => !m[1]);
+  if (!clause) return false;
+  const tail = rest.slice(clause.index + clause[0].length).trimStart();
+  if (!tail.startsWith("(")) return DEFAULT_LITERAL.test(tail);
+  const value = balanced(tail, 0);
+  const literal = DEFAULT_LITERAL.exec(value.trim());
+  return !!literal && literal[0] === value.trim();
+}
 
 /** The column and table constraints in the body of a CREATE TABLE. */
 function tableDefinition(table: string, body: string): { constraints: Constraint[]; defaults: Set<string> } {
@@ -259,10 +274,10 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
       const column = new RegExp(`^${IDENT}`).exec(part)?.[0] ?? "";
       if (!column) continue;
       const col = unquote(column).toLowerCase();
-      const rest = columnClauses(part.slice(column.length));
-      if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(rest)) constraints.push({ table, columns: [col], primaryKey: !/\bUNIQUE\b/i.test(rest), ownConflict });
-      // An expression default or generated column may supply a non-null value when omitted.
-      if (/\bDEFAULT\s+(?!NULL\b)\S|\bAS\s*_+/i.test(rest)) defaults.add(col);
+      const rest = part.slice(column.length);
+      const clauses = columnClauses(rest);
+      if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(clauses)) constraints.push({ table, columns: [col], primaryKey: !/\bUNIQUE\b/i.test(clauses), ownConflict });
+      if (fixedDefault(rest, clauses)) defaults.add(col);
     }
   }
   return { constraints, defaults };
@@ -271,7 +286,7 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
 /**
  * The tables one database's migrations leave, by lower-case name, with their UNIQUE and PRIMARY KEY constraints
  * (column or table level, CREATE UNIQUE INDEX). The statements are replayed in the order the files run, following
- * DROP TABLE, DROP INDEX and ALTER TABLE … RENAME, so the table rebuild drizzle-kit and Prisma write (CREATE TABLE
+ * DROP TABLE, DROP INDEX, ALTER TABLE … ADD COLUMN and RENAME, so the table rebuild drizzle-kit and Prisma write (CREATE TABLE
  * __new_t …; DROP TABLE t; ALTER TABLE __new_t RENAME TO t) leaves the new table's constraints on t, even when an
  * earlier file created t. `whole` is false for a table whose history they do not show (renamed from a table they do
  * not create, or only given an index, or given a unique index on an expression or a partial one): it may have
@@ -312,6 +327,10 @@ export function migratedTables(sqlTexts: string[]) {
         indexes.delete(name);
         for (const t of tables.values()) t.constraints = t.constraints.filter((c) => c.index !== name);
       }
+    } else if ((m = ADD_COLUMN.exec(s))) {
+      const name = unquote(m[1] ?? "");
+      const t = tables.get(name.toLowerCase());
+      if (t) for (const col of tableDefinition(name, s.slice(m[0].length)).defaults) t.defaults.add(col);
     } else if ((m = RENAME.exec(s))) {
       const from = unquote(m[1] ?? "").toLowerCase();
       const to = unquote(m[3] ?? "");

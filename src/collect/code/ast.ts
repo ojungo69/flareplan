@@ -13,7 +13,10 @@ export type NotExamined = Scope["not_examined"];
  * A name declared in a function: the node it is visible in, and whether it holds the Worker env (a handler's second
  * parameter, `const e = env`) or a binding (`const kv = env.KV`, `const { KV } = env`).
  */
-type Name = { scope: N; site: N; env: boolean; binding: string | null; resolve?: () => void };
+type Name = {
+  scope: N; site: N; env: boolean; binding: string | null;
+  kind?: "var" | "param"; iterates?: boolean; written?: boolean; resolve?: () => void; envProperty?: boolean;
+};
 
 /** A function scope. `name` is null for an anonymous callback, which does not start a unit of its own. */
 export interface Fn {
@@ -142,19 +145,37 @@ function lookup<T>(fn: Fn, get: (f: Fn) => T | undefined): T | undefined {
   return undefined;
 }
 
-/**
- * The declaration `ref` means among those `fn` makes: the innermost one around `ref`. Two in one scope that hold
- * different things (two `var`s) leave it not known: null. Undefined when none of them is around `ref`.
- */
-function nameAt(fn: Fn, ref: N): Name | null | undefined {
-  let best: Name | undefined;
-  let clash = false;
-  for (const d of fn.names.get(ref.name) ?? []) {
+/** The innermost declarations around a reference in this function. */
+function nameGroupAt(fn: Fn, ref: N): Name[] | undefined {
+  const names = fn.names.get(ref.name);
+  if (!names) return undefined;
+  let group: Name[] = [];
+  for (const d of names) {
     if (!within(ref, d.scope)) continue;
-    if (best && d.scope === best.scope) clash = true;
-    else if (!best || within(d.scope, best.scope)) [best, clash] = [d, false];
+    const best = group[0];
+    if (d.scope === best?.scope) group.push(d);
+    else if (!best || within(d.scope, best.scope)) group = [d];
   }
-  return best && (clash ? null : best);
+  return group.length > 0 ? group : undefined;
+}
+
+/** A compatible declaration for this name. Null covers ambiguous redeclarations and undefined covers globals. */
+function nameAt(fn: Fn, ref: N, bindingValue = false): Name | null | undefined {
+  const group = nameGroupAt(fn, ref);
+  if (!group || group.length === 1) return group?.[0];
+  if (!group.every((d) => d.kind === "var" || d.kind === "param")) return null;
+  // A bare `var x;` shares the existing binding and performs no assignment.
+  if (bindingValue && group.some((d) => d.written || d.iterates)) return null;
+  const values = group.filter((d) => d.kind !== "var" || d.site.init || d.iterates);
+  if (values.length <= 1) return values[0] ?? group[0];
+  if (!bindingValue) return null;
+  const first = values[0]!;
+  first.resolve?.();
+  for (const d of values.slice(1)) {
+    d.resolve?.();
+    if ((!first.env && first.binding === null) || d.env !== first.env || d.binding !== first.binding) return null;
+  }
+  return first;
 }
 
 /** The declaration an identifier means: the innermost around it in `fn` or a function around `fn`; undefined for a global. */
@@ -170,7 +191,7 @@ export const declared = (ref: N, fn: Fn): boolean => declOf(ref, fn) !== undefin
 export const declarationOf = (ref: N, ctx: Ctx): Readonly<{ scope: N; site: N }> | null | undefined => declOf(ref, ctx.fnOf.get(ref)!);
 
 function heldBy(ref: N, fn: Fn): Name | null | undefined {
-  const d = declOf(ref, fn);
+  const d = lookup(fn, (f) => nameAt(f, ref, true));
   // Within one function a variable's initializer cannot reach an earlier read.
   if (d?.site.type === "VariableDeclarator" && ref.start < d.site.end && within(d.site, fn.node ?? d.scope)) return null;
   d?.resolve?.();
@@ -194,9 +215,28 @@ export function isEnvRoot(expr: N, fn: Fn): boolean {
   }
   if (e.type === "MemberExpression" && memberName(e) === "env") {
     const base = unwrap(e.object);
-    return !isBuildEnv(e, fn) && !(base.type === "Identifier" && base.name === "process");
+    if (base.type === "Identifier" && base.name === "process") return heldBy(base, fn)?.envProperty === true;
+    return !isBuildEnv(e, fn);
   }
   return false;
+}
+
+/** Whether an identifier only names something (a key, a member, a label, a type, what a declaration or pattern binds) rather than reads a value. */
+export function namesOnly(ctx: Ctx, id: N): boolean {
+  const p = ctx.parent.get(id);
+  if (!p) return true;
+  if (p.type === "MemberExpression" || p.type === "MetaProperty") return p.property === id && !p.computed;
+  if (p.key === id && p.value !== id) return !p.computed;
+  // A type, or a TS declaration's name; not the value a TS wrapper, `export =` or an enum member's initialiser reads.
+  if (p.type.startsWith("TS") && unwrap(p) === p) return p.expression !== id && p.initializer !== id;
+  if (p.type === "AssignmentPattern") return p.left === id;
+  if (p.type === "Property") return ctx.parent.get(p)?.type === "ObjectPattern";
+  if (p.type === "ExportSpecifier") return p.local !== id;
+  if (p.type === "ClassDeclaration" || p.type === "ClassExpression") return p.id === id;
+  if (p.type === "ForOfStatement" || p.type === "ForInStatement") return p.left === id;
+  if (["ArrayPattern", "RestElement", "CatchClause", "LabeledStatement", "BreakStatement", "ContinueStatement"].includes(p.type) || p.type.startsWith("Import")) return true;
+  // A function's name or parameter, not its expression body.
+  return isFunction(p) && p.body !== id;
 }
 
 /** The binding `expr` reads: `env.X`, `this.env.X`, a D1 session of one, or a local alias of one. */
@@ -481,8 +521,8 @@ export function boundNames(p: N | null | undefined): string[] {
   return [];
 }
 
-function declare(fn: Fn, name: string, scope: N, site: N): Name {
-  const entry: Name = { scope, site, env: false, binding: null };
+function declare(fn: Fn, name: string, scope: N, site: N, kind?: Name["kind"]): Name {
+  const entry: Name = { scope, site, env: false, binding: null, kind };
   (fn.names.get(name) ?? fn.names.set(name, []).get(name)!).push(entry);
   return entry;
 }
@@ -490,7 +530,7 @@ function declare(fn: Fn, name: string, scope: N, site: N): Name {
 /** A parameter that holds the env: its name, or the bindings the pattern takes from it. */
 function bindEnvParam(param: N, fn: Fn, ctx: Ctx): void {
   const p = param.type === "AssignmentPattern" ? param.left : param;
-  const names = new Map(boundNames(p).map((name) => [name, declare(fn, name, fn.node!, p)]));
+  const names = new Map(boundNames(p).map((name) => [name, declare(fn, name, fn.node!, p, "param")]));
   if (p.type === "Identifier") names.get(p.name)!.env = true;
   else if (p.type === "ObjectPattern") destructureEnv(p, names, ctx);
 }
@@ -526,9 +566,15 @@ function destructureEnv(pattern: N, names: Map<string, Name>, ctx: Ctx): void {
 }
 
 /** A `const`, `let` or `var`: an alias of the env (`const e = env`) or of a binding (`const kv = env.KV`), or another value. */
-function declareVariable(decl: N, fn: Fn, ctx: Ctx): () => void {
-  const scope = declaredIn(ctx.parent.get(decl)!, ctx);
-  const names = new Map(boundNames(decl.id).map((name) => [name, declare(fn, name, scope, decl)]));
+function declareVariable(decl: N, fn: Fn, ctx: Ctx, processEscapes: Set<Name>): () => void {
+  const declaration = ctx.parent.get(decl)!;
+  const scope = declaredIn(declaration, ctx);
+  const kind = declaration.kind === "var" ? "var" : undefined;
+  const names = new Map(boundNames(decl.id).map((name) => [name, declare(fn, name, scope, decl, kind)]));
+  const statement = ctx.parent.get(declaration);
+  if (kind === "var" && (statement?.type === "ForInStatement" || statement?.type === "ForOfStatement") && statement.left === declaration) {
+    for (const entry of names.values()) entry.iterates = true;
+  }
   let pending = true;
   const resolve = () => {
     if (!pending) return;
@@ -541,6 +587,12 @@ function declareVariable(decl: N, fn: Fn, ctx: Ctx): () => void {
       const entry = names.get(decl.id.name)!;
       entry.env = env;
       entry.binding = env ? null : (bindingOf(init, fn)?.name ?? null);
+      if (decl.id.name === "process" && declaration.kind === "const" && init.type === "ObjectExpression" &&
+        !processEscapes.has(entry) && !statement?.type.startsWith("Export")) {
+        const property = (init.properties as N[]).findLast((p) => p.type !== "Property" || keyName(p.key, p.computed) === null || keyName(p.key, p.computed) === "env");
+        entry.envProperty = property?.type === "Property" && property.kind === "init" && keyName(property.key, property.computed) === "env" &&
+          isEnvRoot(property.value, fn);
+      }
     }
   };
   for (const entry of names.values()) entry.resolve = resolve;
@@ -575,6 +627,9 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
   };
   const handlerFns = new Set([...ctx.handlers.values()].flatMap((h) => (h.fn ? [h.fn] : [])));
   const initializers: (() => void)[] = [];
+  const processRefs: N[] = [];
+  const processEscapes = new Set<Name>();
+  const assignments: N[] = [];
   const stack: [N, N | null, Fn][] = [[program, null, module]];
   while (stack.length > 0) {
     const [node, parent, outer] = stack.pop()!;
@@ -587,7 +642,7 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
       const envAt = handlerFns.has(node) || isDoConstructor(node, ctx) ? 1 : -1;
       for (const [i, p] of node.params.entries()) {
         if (i === envAt || envTyped(p, ctx)) bindEnvParam(p, fn, ctx);
-        else for (const name of boundNames(p)) declare(fn, name, node, p);
+        else for (const name of boundNames(p)) declare(fn, name, node, p, "param");
       }
       // A function declaration's name is declared around it; a named function expression's only inside it.
       if (node.type === "FunctionDeclaration" && node.id) declare(outer, node.id.name, declaredIn(node, ctx), node);
@@ -595,7 +650,8 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     }
     ctx.fnOf.set(node, fn);
     // `declare const x` and the like only describe types: no value is bound.
-    if (node.type === "VariableDeclarator" && !parent?.declare) initializers.push(declareVariable(node, fn, ctx));
+    if (node.type === "VariableDeclarator" && !parent?.declare) initializers.push(declareVariable(node, fn, ctx, processEscapes));
+    else if (node.type === "Identifier" && node.name === "process") processRefs.push(node);
     else if (node.type === "CatchClause") for (const name of boundNames(node.param)) declare(fn, name, node, node);
     else if (node.type === "ClassDeclaration" && node.id && !node.declare) declare(fn, node.id.name, declaredIn(node, ctx), node);
     else if (node.type === "ClassExpression" && node.id) declare(fn, node.id.name, node, node);
@@ -606,6 +662,9 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
         name.env = node.source.value === "cloudflare:workers" && sp.type === "ImportSpecifier" && keyName(sp.imported, false) === "env";
       }
     } else if (node.type === "TSImportEqualsDeclaration") declare(fn, node.id.name, program, node);
+    else if (node.type === "AssignmentExpression" || ((node.type === "ForInStatement" || node.type === "ForOfStatement") && node.left.type !== "VariableDeclaration")) {
+      assignments.push(unwrap(node.left));
+    } else if (node.type === "UpdateExpression") assignments.push(unwrap(node.argument));
     const keys = visitorKeys[node.type] ?? [];
     for (let k = keys.length - 1; k >= 0; k--) {
       const child = node[keys[k]!];
@@ -613,6 +672,23 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
         for (let i = child.length - 1; i >= 0; i--) if (child[i]) stack.push([child[i], node, fn]);
       } else if (child && typeof child === "object" && typeof child.type === "string") stack.push([child, node, fn]);
     }
+  }
+  for (const target of assignments) {
+    const fn = ctx.fnOf.get(target)!;
+    for (const name of boundNames(target)) {
+      const ref = { type: "Identifier", name, start: target.start, end: target.end };
+      for (const entry of lookup(fn, (f) => nameGroupAt(f, ref)) ?? []) entry.written = true;
+    }
+  }
+  for (const ref of processRefs) {
+    const d = declOf(ref, ctx.fnOf.get(ref)!);
+    if (!d || ref === d.site.id || namesOnly(ctx, ref)) continue;
+    const { cur, parent } = outerOf(ref, ctx);
+    if (parent?.object === cur && memberName(parent) === "env") {
+      const access = outerOf(parent, ctx);
+      if (access.parent?.type === "MemberExpression" && access.parent.object === access.cur) continue;
+    }
+    processEscapes.add(d);
   }
   for (const resolve of initializers) resolve();
   // Descendants follow their node in pre-order; walking back, each node's end is known before its parent's.

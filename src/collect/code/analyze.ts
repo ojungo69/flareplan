@@ -160,9 +160,9 @@ function bindingsOffOther(ctx: Ctx, notes: NotExamined): void {
   for (const n of ctx.nodes) {
     const written = ctx.parent.get(n)?.type === "AssignmentExpression" && ctx.parent.get(n)!.left === n;
     if (n.type === "MemberExpression" && !written && watched(memberName(n)) && !isEnvRoot(n.object, ctx.fnOf.get(n)!)) {
-      let root = unwrap(n.object);
-      while (root.type === "MemberExpression") root = unwrap(root.object);
-      if (root.type !== "MetaProperty" && !(root.type === "Identifier" && root.name === "process")) notes.push({ item: spot(ctx, n), reason: "other" });
+      let base = unwrap(n.object);
+      while (base.type === "MemberExpression" && !isBuildEnv(base, ctx.fnOf.get(n)!)) base = unwrap(base.object);
+      if (!isBuildEnv(base, ctx.fnOf.get(n)!)) notes.push({ item: spot(ctx, n), reason: "other" });
     }
     if (n.type !== "ObjectPattern" || ctx.envPatterns.has(n)) continue;
     const p = ctx.parent.get(n);

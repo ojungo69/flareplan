@@ -14,6 +14,7 @@ import {
   locAt,
   literalString,
   memberName,
+  namesOnly,
   type N,
   type NotExamined,
   nodesWithin,
@@ -96,8 +97,8 @@ const GLOBAL_OBJECTS = new Set(["globalThis", "self"]);
 const DEFINES = new Set(["assign", "defineProperty", "defineProperties", "setPrototypeOf", "set"]);
 
 /**
- * What the file writes after declarations: `x = v`, `x ??= v`, `[x] = list`, `for (x of list)` and a default `x = v`
- * in a pattern under `x`; `o.k = v`, `o.k.j = v` and Object.assign(o, …) under `o` (`this` too).
+ * What the file writes after declarations: `x = v`, `x ??= v`, `[x] = list`, `for (x of list)`;
+ * `o.k = v`, `o.k.j = v` and Object.assign(o, …) under `o` (`this` too).
  */
 function writesOf(ctx: Ctx): { names: Map<string, Write[]>; members: MemberWrite[] } {
   const names = new Map<string, Write[]>();
@@ -125,8 +126,17 @@ function writesOf(ctx: Ctx): { names: Map<string, Write[]>; members: MemberWrite
     else if (t.type === "ArrayPattern") for (const el of t.elements) if (el) to(el, at);
     if (t.type === "ObjectPattern") for (const p of t.properties) to(p.type === "RestElement" ? p.argument : p.value, at);
   };
+  const inDeclaration = (pattern: N) => {
+    let node = pattern;
+    let parent = ctx.parent.get(node);
+    while (parent && ["ArrayPattern", "ObjectPattern", "Property", "RestElement", "AssignmentPattern"].includes(parent.type)) {
+      node = parent;
+      parent = ctx.parent.get(node);
+    }
+    return parent?.type === "VariableDeclarator" && parent.id === node;
+  };
   for (const n of ctx.nodes) {
-    if (n.type === "AssignmentExpression" || n.type === "AssignmentPattern") to(n.left, n);
+    if (n.type === "AssignmentExpression" || n.type === "AssignmentPattern" && !inDeclaration(n)) to(n.left, n);
     else if (n.type === "UpdateExpression" || (n.type === "UnaryExpression" && n.operator === "delete")) to(n.argument, n);
     else if ((n.type === "ForOfStatement" || n.type === "ForInStatement") && n.left.type !== "VariableDeclaration") to(n.left, n);
     else if (n.type === "CallExpression" && n.arguments[0]) {
@@ -155,24 +165,6 @@ function topNames(program: N): Set<string> {
   return out;
 }
 
-/** Whether an identifier only names something (a key, a member, a label, a type, what a declaration or pattern binds) rather than reads a value. */
-function namesOnly(ctx: Ctx, id: N): boolean {
-  const p = ctx.parent.get(id);
-  if (!p) return true;
-  if (p.type === "MemberExpression" || p.type === "MetaProperty") return p.property === id && !p.computed;
-  if (p.key === id && p.value !== id) return !p.computed;
-  // A type, or a TS declaration's name; not the value a TS wrapper, `export =` or an enum member's initialiser reads.
-  if (p.type.startsWith("TS") && unwrap(p) === p) return p.expression !== id && p.initializer !== id;
-  if (p.type === "AssignmentPattern") return p.left === id;
-  if (p.type === "Property") return ctx.parent.get(p)?.type === "ObjectPattern";
-  if (p.type === "ExportSpecifier") return p.local !== id;
-  if (p.type === "ClassDeclaration" || p.type === "ClassExpression") return p.id === id;
-  if (p.type === "ForOfStatement" || p.type === "ForInStatement") return p.left === id;
-  if (["ArrayPattern", "RestElement", "CatchClause", "LabeledStatement", "BreakStatement", "ContinueStatement"].includes(p.type) || p.type.startsWith("Import")) return true;
-  // A function's name or parameter, not its expression body.
-  return isFunction(p) && p.body !== id;
-}
-
 /** The call `x` is handed to as an argument, directly or inside an object or array literal; null when none. */
 function argumentOf(ctx: Ctx, x: N): N | null {
   for (let c = x, p = ctx.parent.get(c); p; c = p, p = ctx.parent.get(p)) {
@@ -184,20 +176,28 @@ function argumentOf(ctx: Ctx, x: N): N | null {
 }
 
 /** A path through a destructuring pattern, with the object member consumed by each property. */
-function boundThrough(p: N, path: ResultPath): { id: N; rest: ResultPath }[] {
-  if (p.type === "Identifier") return [{ id: p, rest: path }];
-  if (p.type === "ArrayPattern") return p.elements.flatMap((e: N | null, i: number) => e && path[0]?.includes(String(i)) ? boundThrough(e, path.slice(1)) : []);
+function boundThrough(p: N, path: ResultPath, duplicate: ValueOnDuplicate): { id: N; rest: ResultPath; duplicate: ValueOnDuplicate }[] {
+  if (p.type === "Identifier") return [{ id: p, rest: path, duplicate }];
+  if (p.type === "AssignmentPattern") {
+    // Defaults apply to undefined, not to the zero changes returned for a duplicate.
+    if (path.length > 0 || duplicate !== undefined) return boundThrough(p.left, path, duplicate);
+    const fallback = unwrap(p.right);
+    return fallback.type === "Literal" && (fallback.value === null || ["number", "string", "boolean"].includes(typeof fallback.value))
+      ? boundThrough(p.left, path, fallback.value) : [];
+  }
+  if (p.type === "ArrayPattern") return p.elements.flatMap((e: N | null, i: number) =>
+    e && path[0]?.includes(String(i)) ? boundThrough(e, path.slice(1), undefined) : []);
   if (p.type !== "ObjectPattern") return [];
-  return p.properties.flatMap((q: N) => q.type === "Property" && path[0]?.includes(keyName(q.key, q.computed) ?? "") ? boundThrough(q.value, path.slice(1)) : []);
+  return p.properties.flatMap((q: N) => q.type === "Property" && path[0]?.includes(keyName(q.key, q.computed) ?? "")
+    ? boundThrough(q.value, path.slice(1), duplicate) : []);
 }
 
 function comparedOnDuplicate(bin: N, cur: N, duplicate: ValueOnDuplicate): boolean | undefined {
   const other = unwrap(bin.left === cur ? bin.right : bin.left);
   // An unbound identifier cannot be treated as the undefined literal.
   if (other.type !== "Literal") return undefined;
-  const value = duplicate === "zero" ? 0 : duplicate === "null" ? null : duplicate === "undefined" ? undefined : duplicate;
-  const a = bin.left === cur ? value : other.value;
-  const b = bin.left === cur ? other.value : value;
+  const a = bin.left === cur ? duplicate : other.value;
+  const b = bin.left === cur ? other.value : duplicate;
   switch (bin.operator) {
     case "===": return a === b;
     case "!==": return a !== b;
@@ -298,7 +298,7 @@ function directFunction(fn: N, ctx: Ctx): boolean {
 
 type Placed = { node: N; at: number; visit: string | null; effect?: SideEffect };
 type Decision = { node: N; duplicate: boolean; consumer: boolean };
-type ValueOnDuplicate = "zero" | "null" | "undefined" | boolean;
+type ValueOnDuplicate = number | string | null | undefined | boolean;
 
 /** Follow calls for effect evidence and record each place completeness cannot be established. */
 function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen: Set<N>): {
@@ -502,7 +502,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const method = memberName(callee);
       if (method === null) return null;
       const binding = bindingName(callee.object, fixed);
-      if (binding === null || (!captured && !bindingCall(n, ctx))) return null;
+      if (binding === null) return null;
       return { kind: ctx.kinds.get(binding), method };
     };
     const withArgs = (fn: N, args: N[], message = false): Target => {
@@ -846,6 +846,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       for (const node of own.unseen) unseen.push({ node, at, visit: key });
     }
   }
+  const returns = new Map<N, N | null>();
+  for (const n of ctx.nodes) {
+    if (n.type !== "ReturnStatement") continue;
+    const fn = ctx.fnOf.get(n)?.node;
+    if (!fn) continue;
+    returns.set(fn, !returns.has(fn) && ctx.parent.get(n) === fn.body ? n : null);
+  }
   /**
    * Follow each result path only through operations whose value for a duplicate we know. A callee's return
    * may reach a test at one of its direct call sites, and a local is followed only while it keeps the result.
@@ -862,7 +869,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     };
     const flow = (v: N, path: ResultPath, initial: ValueOnDuplicate, depth: number): void => {
       if (depth > CHAIN_MAX) return;
-      const state = JSON.stringify([path, initial]);
+      const state = JSON.stringify([path, typeof initial, initial]);
       const visited = seen.get(v) ?? seen.set(v, new Set()).get(v)!;
       if (visited.has(state)) return;
       visited.add(state);
@@ -874,20 +881,20 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (path.length > 0) {
             const member = memberName(p);
             if (member === null || !path[0]!.includes(member)) return;
-            if (member === "0") duplicate = "undefined";
+            if (member === "0") duplicate = undefined;
             path = path.slice(1);
-          } else if (p.optional && (duplicate === "null" || duplicate === "undefined")) duplicate = "undefined";
+          } else if (p.optional && (duplicate === null || duplicate === undefined)) duplicate = undefined;
           else return;
           continue;
         }
         const isTest = (p.type === "IfStatement" || p.type === "ConditionalExpression") && p.test === cur ||
           p.type === "LogicalExpression" && p.left === cur && p.operator !== "??";
         if (isTest && path.length === 0) {
-          found.push({ node: cur, duplicate: duplicate === true, consumer: inConsumer(cur) });
+          found.push({ node: cur, duplicate: Boolean(duplicate), consumer: inConsumer(cur) });
           return;
         }
         if (p.type === "UnaryExpression" && p.operator === "!" && path.length === 0) {
-          duplicate = duplicate !== true;
+          duplicate = !duplicate;
           continue;
         }
         if (p.type === "BinaryExpression" && path.length === 0) {
@@ -897,23 +904,26 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           continue;
         }
         if (p.type === "VariableDeclarator" && p.init === cur) {
-          for (const { id, rest } of boundThrough(p.id, path)) {
+          for (const { id, rest, duplicate: bound } of boundThrough(p.id, path, duplicate)) {
             const decl = declarationOf(id, ctx);
             if (!decl || rewriteOf(id)) continue;
             for (const n of idents.get(id.name) ?? []) {
-              if (n.start >= p.end && !namesOnly(ctx, n) && declarationOf(n, ctx) === decl) flow(n, rest, duplicate, depth + 1);
+              if (n.start >= p.end && !namesOnly(ctx, n) && declarationOf(n, ctx) === decl) flow(n, rest, bound, depth + 1);
             }
           }
           return;
         }
         if (p.type === "ReturnStatement" || (p.type === "ArrowFunctionExpression" && p.body === cur)) {
           const fn = p.type === "ReturnStatement" ? ctx.fnOf.get(p)!.node : p;
+          // A return inside a branch may not run for the duplicate. Only a single, unconditional return
+          // (or an expression-bodied arrow) establishes the value observed at the call site.
+          if (p.type === "ReturnStatement" && (!fn || returns.get(fn) !== p)) return;
           for (const c of (fn && callsTo.get(fn)) ?? []) flow(c, path, duplicate, depth + 1);
         }
         return;
       }
     };
-    for (const path of paths) flow(start, path, method === "first" ? "null" : "zero", 0);
+    for (const path of paths) flow(start, path, method === "first" ? null : 0, 0);
     return found;
   };
   return { scope: out, unseen, acks, decisions, isMessage: (ref, visit) => roleAt.get(visit)?.(ref) === "message" };
@@ -997,9 +1007,52 @@ function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMess
     return undefined;
   };
   const isKey = (name: string) => /^idempotency-key$/i.test(name);
+  const messageAt = (expr: N, visit: string | null) => {
+    const n = initOf(expr);
+    if (!isMessage(n, visit)) return null;
+    return n.type === "Identifier" ? declarationOf(n, ctx) ?? null : n;
+  };
+  const currentMessage = (request: N, visit: string | null) => {
+    for (let n = ctx.parent.get(request); n; n = ctx.parent.get(n)) {
+      if (n.type === "ForOfStatement" && within(request, n.body) && n.left.type === "VariableDeclaration") {
+        const id = n.left.declarations[0]?.id;
+        const message = id?.type === "Identifier" && messageAt(id, visit);
+        if (message) return message;
+      } else if (isFunction(n)) {
+        const messages = (n.params as N[]).flatMap((p) => p.type === "Identifier" ? messageAt(p, visit) ?? [] : []);
+        if (messages.length > 0) return messages.length === 1 ? messages[0]! : null;
+      }
+    }
+    return null;
+  };
+  const matchesMessage = (message: NonNullable<ReturnType<typeof messageAt>>, request: N, visit: string | null, payload: N[], hasBody: boolean) => {
+    const seen = new Set<N>();
+    const origins = new Set<NonNullable<ReturnType<typeof messageAt>>>();
+    for (const expr of payload) {
+      if (payload.length > CHAIN_MAX) return false;
+      const n = initOf(expr);
+      if (seen.has(n)) continue;
+      seen.add(n);
+      for (const part of nodesWithin(ctx, n)) {
+        if (part.type !== "MemberExpression" && (part.type !== "Identifier" || namesOnly(ctx, part))) continue;
+        const origin = messageAt(part, visit);
+        if (origin) origins.add(origin);
+        if (part.type === "Identifier" && initOf(part) !== part) payload.push(initOf(part));
+      }
+    }
+    if (origins.size > 0) return origins.size === 1 && origins.has(message);
+    return !hasBody && currentMessage(request, visit) === message;
+  };
   const plumbing = new Map<string | null, Set<N>>();
   const forRequest = ({ node, visit }: Placed) => {
     const used = new Set<N>();
+    const payload: N[] = [];
+    let hasBody = false;
+    const recordBody = (opts: N | undefined) => {
+      const body = prop(opts, (name) => name === "body");
+      if (body) payload.push(body);
+      if (body !== undefined) hasBody = true;
+    };
     const keyAt = (origin: N, boundary: N, key: N | null | undefined): N | null | undefined => {
       if (ctx.fnOf.get(origin) !== ctx.fnOf.get(boundary) || (origin.end > boundary.start && !within(origin, boundary))) return null;
       used.add(origin);
@@ -1033,26 +1086,29 @@ function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMess
     const fromRequest = (req: N, boundary: N, depth: number): N | null | undefined => {
       const headers = prop(req.arguments[1], (name) => name === "headers");
       if (headers === null || depth > CHAIN_MAX) return null;
+      recordBody(req.arguments[1]);
       const input = req.arguments[0] ? initOf(req.arguments[0]) : null;
+      if (input && !isNew(input, "Request")) payload.push(input);
       const key = headers ? fromHeaders(headers, req, depth + 1)
         : input && isNew(input, "Request") ? fromRequest(input, req, depth + 1) : undefined;
       return keyAt(req, boundary, key);
     };
     const headers = prop(node.arguments[1], (name) => name === "headers");
     if (headers === null) return false;
+    recordBody(node.arguments[1]);
     const input = node.arguments[0] ? initOf(node.arguments[0]) : null;
-    const key = headers ? fromHeaders(headers, node, 0) : input && isNew(input, "Request") ? fromRequest(input, node, 0) : undefined;
+    const requestKey = input && isNew(input, "Request") ? fromRequest(input, node, 0) : undefined;
+    if (input && !isNew(input, "Request")) payload.push(input);
+    const key = headers ? fromHeaders(headers, node, 0) : requestKey;
     if (!key || ctx.fnOf.get(key) !== ctx.fnOf.get(node)) return false;
-    let expr = initOf(key);
-    let member: string | null = null;
-    let depth = 0;
-    while (expr.type === "MemberExpression") {
-      member = memberName(expr);
-      if (member === null) return false;
-      expr = initOf(expr.object);
-      depth++;
-    }
-    if ((member !== "id" && !(member === "body" && depth > 1)) || !isMessage(expr, visit)) return false;
+    const expr = initOf(key);
+    if (expr.type !== "MemberExpression") return false;
+    const member = memberName(expr);
+    const base = initOf(expr.object);
+    // The actual ID or a direct application key in the body is evidence. Accessing part of that value is not.
+    const message = memberName(base) === "body" && (member === "id" || member === "key")
+      ? messageAt(base.object, visit) : member === "id" ? messageAt(base, visit) : null;
+    if (!message || !matchesMessage(message, node, visit, payload, hasBody)) return false;
     const examined = plumbing.get(visit) ?? plumbing.set(visit, new Set()).get(visit)!;
     for (const n of used) examined.add(n);
     return true;
