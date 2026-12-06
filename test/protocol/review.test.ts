@@ -245,6 +245,15 @@ describe("review of a scaffolded proposal", () => {
     expect(await readFile(join(t.root.root, rel), "utf8")).toBe(adr);
   });
 
+  it("compares with and rebases only the scaffold's own file, never another file of the same name", async () => {
+    await mkdir(join(t.repo, "docs"));
+    await writeFile(join(t.repo, "docs/booking-path.json"), await readFile(join(t.repo, FILE), "utf8"));
+    const was = await base();
+    expect((await t.run(["review", "docs/booking-path.json"])).env.results).toContainEqual({ proposal_base: "not_found" });
+    expect((await t.run(["review", "docs/booking-path.json", "--rebase"], T2)).env.results).toContainEqual({ proposal_base: "not_found" });
+    expect(await base()).toEqual(was);
+  });
+
   it("says whether the proposal was compared with its base", async () => {
     expect((await t.run(["review", FILE])).env.results).toContainEqual({ proposal_base: "compared" });
     expect((await t.run(["review", FILE, "--rebase"])).env.results).toContainEqual({ proposal_base: "rebased" });

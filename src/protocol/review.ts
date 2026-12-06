@@ -1,5 +1,5 @@
 import { mkdir, readdir, realpath } from "node:fs/promises";
-import { basename, relative, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
@@ -15,7 +15,7 @@ import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/sc
 import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { isSecretsFile } from "./attest.ts";
-import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, readBase, validateProposal, writeBase } from "./proposal.ts";
+import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBase } from "./proposal.ts";
 
 const MAX_PROPOSAL_BYTES = 1024 * 1024;
 const MAX_TEST_BYTES = 1024 * 1024;
@@ -29,7 +29,7 @@ export const cliPath = (root: StateRoot, path: string) => (inside(path, root.rep
  * Reads agent-written JSON (a proposal, judgments) only from inside the repo or the state root, and never a secrets
  * file, by its own name or through a link (spec §8.1). `arg` names the file for a follow-up command (cliPath).
  */
-export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string }> {
+export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string; path: string }> {
   const secrets = () => new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected, got: "secrets_file" });
   if (isSecretsFile(file)) throw secrets();
   let real: string;
@@ -45,7 +45,7 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
   const arg = cliPath(root, real);
   try {
-    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES, { oneName: true })), rel, arg };
+    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES, { oneName: true })), rel, arg, path: real };
   } catch (e) {
     if (e instanceof FlareplanError) throw e;
     throw new FlareplanError("E_VALIDATION", { path: rel, expected: "JSON", got: "invalid_json" });
@@ -214,7 +214,7 @@ export async function reviewProposal(
   file: string,
   opts: { now: string; rebase?: boolean; lang?: MadrLang },
 ): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; adr: string; base: ProposalBaseStatus }> {
-  const { value, arg } = await readAgentJson(root, file, "a proposal JSON file");
+  const { value, arg, path } = await readAgentJson(root, file, "a proposal JSON file");
   const model = await loadModel(root, { now: opts.now });
   const [first, ...rest] = validateProposal(value, model);
   if (first) throw new FlareplanError(first.code, first, rest);
@@ -235,9 +235,10 @@ export async function reviewProposal(
     return new FlareplanError("E_REVISION_CONFLICT", { ...info, fix }, more);
   };
 
-  // The base is keyed by the scaffold's file name (inputs/proposals/<key>.json); a hand-written proposal has none.
+  // The base belongs to the scaffold's own file (inputs/proposals/<key>.json under the state root); a hand-written
+  // proposal has none, whatever its name.
   const key = basename(file, ".json");
-  const hasKey = KEY_RE.test(key);
+  const hasKey = KEY_RE.test(key) && path === join(root.root, proposalFile(key));
   let base: ProposalBaseStatus = hasKey && opts.rebase ? "rebased" : "not_found";
   if (hasKey && !opts.rebase) {
     const old = await readBase(root, key);
