@@ -499,7 +499,26 @@ describe("do.class-declaration (draft)", () => {
     const env = m.config!.environments[0]!;
     const external = { ...m, config: { ...m.config!, environments: [{ ...env, bindings: env.bindings.map((b) => (b.type === "durable_object" ? { ...b, script_name: "other-worker" } : b)) }] } };
     expect(only(doClassDeclaration, external)).toEqual([]);
-    expect(only(doClassDeclaration, heuristicModel("clean-do"))).toEqual([]);
+  });
+
+  it("says a class declared in exports and found in the code was checked, as info and never a pass", () => {
+    expect(only(doClassDeclaration, heuristicModel("clean-do"))).toMatchObject([{ status: "not_applicable", severity: "info", actions: [] }]);
+  });
+
+  // migrations behind a spread may declare the class too; declared in both is a conflict.
+  it.each(["migrations", "*"])("is unknown for an exports declaration when %s could not be read", (key) => {
+    const m = heuristicModel("clean-do");
+    const env = { ...m.config!.environments[0]!, unresolved: [{ key, reason: "dynamic" }] };
+    expect(only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user" }] }]);
+  });
+
+  it("does not say no declaration exists when exports could not be read", () => {
+    const m = heuristicModel("do-undeclared");
+    const env = { ...m.config!.environments[0]!, unresolved: [{ key: "exports", reason: "dynamic" }] };
+    const [r] = only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } });
+    expect(r).toMatchObject({ status: "unknown" });
+    expect(r?.message).toContain("could not be read");
+    expect(r?.message).not.toContain("has no declaration");
   });
 });
 
@@ -531,6 +550,25 @@ describe("queues.consumer-dlq (draft)", () => {
     const env = m.config!.environments[0]!;
     const orphan = { ...m, config: { ...m.config!, environments: [{ ...env, queue_consumers: env.queue_consumers.slice(0, 1) }] } };
     expect(only(queuesConsumerDlq, orphan)[0]).toMatchObject({ status: "unknown" });
+  });
+});
+
+describe("queues.consumer-dlq: a dead letter queue that also receives normal messages", () => {
+  const withProducer = (into: string) => {
+    const m = heuristicModel("clean-queue-worker");
+    const env = m.config!.environments[0]!;
+    const dlq = env.queue_consumers.find((c) => env.queue_consumers.some((o) => o.dead_letter_queue === c.queue))!.queue;
+    const producer = { type: "queue_producer" as const, name: "OUT", queue: into === "dlq" ? dlq : "unrelated" };
+    return { m, dlq, model: { ...m, config: { ...m.config!, environments: [{ ...env, bindings: [...env.bindings, producer] }] } } };
+  };
+
+  it("still asks its consumer for a DLQ when a producer binding sends it messages", () => {
+    const { model, dlq } = withProducer("dlq");
+    expect(only(queuesConsumerDlq, model)).toMatchObject([{ subject: `default.${dlq}`, status: "unknown" }]);
+  });
+
+  it("keeps exempting the consumer of a DLQ nothing produces into", () => {
+    expect(only(queuesConsumerDlq, withProducer("other").model)).toEqual([]);
   });
 });
 

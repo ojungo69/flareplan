@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 2,
+  version: 3,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -64,6 +64,28 @@ export const doClassDeclaration: Rule = {
               ],
             }),
           );
+        } else if (inExports && env.unresolved.some((u) => u.key === "*" || u.key === "migrations")) {
+          // migrations behind a spread or a non-literal part may declare the class too, which the two must not both do.
+          out.push(
+            result(rule, {
+              ...base,
+              status: "unknown",
+              provenance: "inferred",
+              severity: "medium",
+              message: `${b.class_name} is declared in exports, and migrations could not be read literally, so whether it is declared in both is not known.`,
+              evidence,
+              actions: [
+                makeAction(`${rule.id}:${subject}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "do_migrations_unresolved",
+                  params: { binding: b.name, env: env.name },
+                  argv: ["check"],
+                  doneWhen: `migrations in the config is written literally, so the declarations of ${b.class_name} can be compared`,
+                }),
+              ],
+            }),
+          );
         } else if (inMigrations) {
           out.push(
             result(rule, {
@@ -75,14 +97,31 @@ export const doClassDeclaration: Rule = {
               actions: [],
             }),
           );
-        } else if (!inExports || !classes.has(b.class_name)) {
+        } else if (inExports && classes.has(b.class_name)) {
+          // A heuristic rule cannot pass, but silence would read as "not checked": say it was checked and found nothing.
+          out.push(
+            result(rule, {
+              ...base,
+              status: "not_applicable",
+              severity: "info",
+              message: `${b.class_name} is declared in exports and the examined code has a class with that name; nothing to report.`,
+              evidence: [...evidence, ...factRefs("SF-do-exports-replaces-migrations")],
+              actions: [],
+            }),
+          );
+        } else {
+          const exportsUnread = !inExports && env.unresolved.some((u) => u.key === "*" || u.key === "exports");
           out.push(
             result(rule, {
               ...base,
               status: "unknown",
               provenance: "inferred",
               severity: "medium",
-              message: inExports ? `${b.class_name} is declared in exports, but the examined code has no class with that name.` : `${b.class_name} has no declaration in exports or migrations.`,
+              message: inExports
+                ? `${b.class_name} is declared in exports, but the examined code has no class with that name.`
+                : exportsUnread
+                  ? `${b.class_name} is not declared in migrations, and exports could not be read literally, so whether it is declared there is not known.`
+                  : `${b.class_name} has no declaration in exports or migrations.`,
               evidence,
               actions: [
                 makeAction(`${rule.id}:${subject}`, {
