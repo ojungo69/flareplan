@@ -110,14 +110,13 @@ stays until a person runs `flareplan decision review DEC-…` in a terminal.
    `review --judgments` rendered ADRs. Fixed in commit "fix(adr): rewrite the ADR after attest, decision review
    and waive": `attest`, `decision review` and `obligation waive` now rewrite the ADR from the new revision, in the
    language it was written in (now recorded in its front matter).
-2. **attest did not ask before a level-2 test reached Cloudflare.** Its remote guard reads the Wrangler config's
-   bindings. This test reaches D1 through `cf`, not a binding, so attest ran it without `--allow-remote`, and the
-   run record does not say that it touched a real resource. (`last_run.local: true` means the run happened on
-   this machine; it does not mean nothing remote was touched, which is the misreading brief §6.2 warns about.)
-   The user had approved this test in advance, so nothing ran without consent here, but FlarePlan would not have
-   stopped an agent. Fixed in commit "fix(attest): a level-2 or level-3 obligation runs only when --allow-remote
-   names it": attest now refuses such an obligation unless `--allow-remote` names its OBL ID, and the run records
-   what was allowed in `last_run.remote_allowed`.
+2. **attest did not ask before a level-2 test reached Cloudflare.** Its remote guard read only the Wrangler config's
+   bindings. This test reaches D1 through `cf`, not a binding, so attest ran it without `--allow-remote`, and the run
+   record did not say that it touched a real resource. The user had approved this test in advance, so nothing ran
+   without consent here, but FlarePlan would not have stopped an agent. Fixed after this run: attest now refuses a
+   level-2 or level-3 obligation unless `--allow-remote` names it (the Action asks the user), and the run records what
+   was allowed in `remote_allowed`. `last_run.local` is documented as "ran on this machine", which says nothing about
+   what the test touched (brief §6.2 warns against reading "local" as safe).
 3. **Process:** the plan said to tell the user right before creating the database. The database was created
    without that message; the user was told afterwards. It held one table and one row and was deleted a few
    minutes later.

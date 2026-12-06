@@ -18,7 +18,7 @@ profile reaches.
 | Expected | Reported | Verdict |
 |---|---|---|
 | KV used as a kill switch: changes take 60 s or more to propagate, plus the code's own cache (30 s by default) | `kv.flag-propagation`: unknown, medium, inferred, on both functions that read the flag. The message cites the documented propagation delay and the missing documented maximum, and says a requirement limit cannot be confirmed without measuring. | Found. On the first run FlarePlan missed the cache-time variable because the code reads it in a helper; fixed ("find a KV flag's cache time in a same-file helper it calls"). It now finds the variable and says its value could not be resolved: the value comes from the environment, and the 30 s default in the code is not read. |
-| A Durable Object declared the `exports` way | `do.class-declaration` returned nothing: the class is declared in `exports` and exists in the code, and the rule reports only problems. | Checked, but invisibly. Open: the rule should report an explicit `pass`, so a reader can tell "checked and fine" from "not checked". |
+| A Durable Object declared the `exports` way | `do.class-declaration` returned nothing: the class is declared in `exports` and exists in the code, and the rule reported only problems. | Checked, but invisibly at the time; fixed since (see below). |
 | Secret names checked against the config | `binding.declared-vs-used`: three values the code reads are declared nowhere in the config and appear only in an example secrets file: unknown, high, "it may be a secret set outside the config". | Found, and stated correctly: FlarePlan cannot see secrets set with `wrangler secret put`, so it does not call them missing. |
 
 The other 18 `binding.declared-vs-used` results were `pass` (observed).
@@ -39,10 +39,11 @@ The other 18 `binding.declared-vs-used` results were `pass` (observed).
 ## Problems this run found
 
 1. Fixed: the KV kill switch's cache-time variable was missed when a helper reads it (above).
-2. Open: `do.class-declaration` is silent when everything is right (above).
-3. Open: the Action attached to the unresolved account says to run `flareplan inspect --account`, which does not
-   resolve it. It should name what does: map the environment to an account label in `flareplan.yaml`
-   (`environments.<env>.account`, `accounts.<label>.cf_profile`), then have a person run
+2. Fixed: `do.class-declaration` now reports a correctly declared class as `not_applicable`, severity info, "nothing
+   to report", so "checked and fine" no longer looks like "not checked" (a heuristic rule cannot report `pass`).
+3. Fixed: the Action attached to the unresolved account said to run `flareplan inspect --account`, which does not
+   resolve it. It now names what does: map the environment to an account label in `flareplan.yaml`
+   (`environments.<env>.account` with `deployed`, `accounts.<label>.cf_profile`), then a person runs
    `flareplan inspect --account --confirm-label <label>` in a terminal.
 4. Open: the kill-switch message could quote the code's default cache time when the variable has one.
 
