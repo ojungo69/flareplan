@@ -295,7 +295,12 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
     const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(s.unique_constraints).toEqual(unique);
-    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([expected]);
+    const [fact] = ofKind(s.facts, "d1.check-then-act");
+    expect(fact?.mitigations).toEqual(expected);
+    // Fed to the rule with a single-winner requirement linked, the claim the index guards stays silent.
+    const m = heuristicModel("d1-race-linked");
+    const linked = { ...m, code: s, requirements: m.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code: [fact!.key] } } })) };
+    expect(d1CheckThenAct.evaluate(linked)).toEqual([]);
   });
 
   // Its constraints before the rename are not in the migrations read: no claim is dropped on a guess.
