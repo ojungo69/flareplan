@@ -41,15 +41,16 @@ export function produceDrafts(ctx: Ctx): Draft[] {
 function effectsByCall(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[]): Map<N, SideEffect> {
   const out = new Map<N, SideEffect>();
   for (const o of kv) if (o.op === "put" || o.op === "delete") out.set(o.call, "kv_write");
-  const reads = new Set(stmts.flatMap((s) => (s.shape.op === "select" ? [s.call] : [])));
+  // Any SQL but a literal SELECT may write, and counts as a write to be safe: exec() text, SQL kept in a variable
+  // or built at run time (both reported by d1Statements), and SQL that is neither a read nor a known write (a CTE).
+  // A statement writes where it runs; one whose runs are not seen (handed to other code) writes where it is prepared.
+  for (const s of stmts) if (s.shape.op !== "select") for (const r of s.runs.length > 0 ? s.runs : [{ node: s.call }]) out.set(r.node, "d1_write");
   for (const n of ctx.nodes) {
     if (isGlobalFetch(n)) out.set(n, "external_fetch");
     const c = bindingCall(n, ctx);
     if (c?.kind === "queue_producer" && SEND.has(c.method)) out.set(n, "queue_send");
     else if (c?.kind === "r2" && R2_WRITE.has(c.method)) out.set(n, "r2_write");
-    // Any SQL but a literal SELECT may write, and counts as a write to be safe: exec() text, SQL kept in a variable
-    // or built at run time (both reported by d1Statements), and SQL that is neither a read nor a known write (a CTE).
-    else if (c?.kind === "d1" && (c.method === "exec" || (c.method === "prepare" && !reads.has(n)))) out.set(n, "d1_write");
+    else if (c?.kind === "d1" && c.method === "exec") out.set(n, "d1_write");
     else if (c?.kind === "durable_object" && DO_STUB.has(c.method)) out.set(n, "do_call");
   }
   return out;
@@ -235,6 +236,15 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       const fn = fnRef(bind ? unwrap(bind.callee).object : a);
       return fn && { fn, given: givenFor(fn, bind ? bind.arguments.slice(1) : [], 0, true) };
     };
+    /**
+     * A value from code not examined (an import, a member of one, an undeclared name), alone or in an array literal:
+     * it may be a function the call it is given to runs. A whole binding is an object, never such a function.
+     */
+    const opaque = (arg: N): boolean => {
+      const a = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
+      if (a.type === "ArrayExpression") return a.elements.some((e: N | null) => !!e && opaque(e));
+      return (a.type === "Identifier" || a.type === "MemberExpression") && !bindingOf(a, ctx.fnOf.get(a)!) && !isKnown(a);
+    };
     const follow = (t: Target, at: number) => {
       if (seen.has(t.fn)) return;
       seen.add(t.fn);
@@ -250,13 +260,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       for (const arg of n.type === "TaggedTemplateExpression" ? [] : n.arguments) {
         const cb = callbackOf(arg);
         if (cb) follow(cb, at ?? n.start);
-        // Any other value from code not examined (an import, a member of one, an undeclared name) may be a function
-        // the call runs: `map(deliver)`, `then(mail.send)`, `setTimeout(deliver, 0, m)`. Calls whose effect is
-        // counted (fetch, a binding's write) take data, not callbacks.
-        else if (!effectOf.has(n)) {
-          const a = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
-          if ((a.type === "Identifier" || a.type === "MemberExpression") && !isKnown(a)) partial = true;
-        }
+        // Any other function from code not examined runs unseen: `map(deliver)`, `then(mail.send)`,
+        // `setTimeout(deliver, 0, m)`. Calls whose effect is counted (fetch, a binding's write) take data, not callbacks.
+        else if (!effectOf.has(n) && opaque(arg)) partial = true;
       }
     }
   };
@@ -302,7 +308,12 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const consumer = handler.fn;
   const fn = consumer ? unitName(ctx.fnOf.get(consumer)!) : "queue";
   const effectOf = effectsByCall(ctx, kv, stmts);
-  const stmtOf = new Map(stmts.map((s) => [s.call, s]));
+  // Each call that runs one statement, with whether that run's result is checked; a batch runs several and is no claim.
+  const runOf = new Map<N, { s: D1Stmt; checked: boolean }>();
+  for (const s of stmts) {
+    if (s.runs.length === 0) runOf.set(s.call, { s, checked: false });
+    for (const r of s.runs) if (memberName(unwrap(r.node.callee)) !== "batch") runOf.set(r.node, { s, checked: r.checked });
+  }
   // The batch and the execution context come from the runtime; the env parameter is recognised on its own.
   const known = consumer ? new Set([consumer.params[0], consumer.params[2]].flatMap(boundNames)) : new Set<string>();
   const { scope, partial } = consumer ? reach(ctx, consumer, effectOf, known) : { scope: [], partial: true };
@@ -316,17 +327,17 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const own = consumer ? nodesWithin(ctx, consumer) : [];
   const inLoop = (l: { variable: string; body: N }, pred: (n: N, variable: string) => boolean) => own.some((n) => within(n, l.body) && pred(n, l.variable));
 
-  // A dedup key claimed first: an insert whose result is checked, so a duplicate can skip what follows. An unchecked
-  // insert does not stop the effects after it, and one that overwrites on conflict claims nothing.
-  const isClaim = (s: D1Stmt | undefined) => s?.shape.op === "insert" && s.checksChanges && (!s.shape.onConflict || s.shape.ignoresDuplicate);
-  const claims = effects.filter((x) => isClaim(stmtOf.get(x.node)));
+  // A dedup key claimed first: an insert run with its result checked, so a duplicate can skip what follows. An
+  // unchecked insert does not stop the effects after it, and one that overwrites on conflict claims nothing.
+  const isClaim = (r: { s: D1Stmt; checked: boolean } | undefined) => !!r && r.checked && r.s.shape.op === "insert" && (!r.s.shape.onConflict || r.s.shape.ignoresDuplicate);
+  const claims = effects.filter((x) => isClaim(runOf.get(x.node)));
   const firstOther = Math.min(...effects.filter((x) => !claims.includes(x)).map((x) => x.at));
   const signals = new Set<DedupSignal>();
   if (firstOther < Infinity && claims.some((x) => x.at < firstOther)) signals.add("dedup_key_before_effect");
   // ON CONFLICT DO NOTHING or INSERT OR IGNORE skips a duplicate. It guards other effects only as a claim made before
   // one that was seen; unchecked, it counts only when such inserts are all the consumer does, which a consumer not
   // followed to the end cannot show. An upsert skips nothing.
-  const ignoring = effects.filter((x) => stmtOf.get(x.node)?.shape.ignoresDuplicate);
+  const ignoring = effects.filter((x) => runOf.get(x.node)?.s.shape.ignoresDuplicate);
   const onlyIgnoring = !partial && ignoring.length > 0 && ignoring.length === effects.length;
   if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && x.at < firstOther))) signals.add("on_conflict");
   if (scope.some(({ node }) => node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value))) {

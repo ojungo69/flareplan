@@ -26,10 +26,15 @@ const EXEC = new Set(["run", "all", "first", "raw"]);
 const NO_SQL = new Set(["prepare", "batch", "withSession", "getBookmark"]);
 
 export interface D1Stmt extends BindingCall {
-  sql: string;
+  /** Null when the SQL is not a literal (reported as not examined): it still runs, and may write. */
+  sql: string | null;
   shape: SqlShape;
   checksChanges: boolean;
   inBatch: boolean;
+  /** The calls that run it, in source order: `.run()`, `.first()`, `.all()`, `.raw()`, and batch() calls holding it. */
+  runs: { node: N; checked: boolean }[];
+  /** Where it first runs, else where it is prepared: a statement prepared once and bound per use runs later. */
+  at: number;
 }
 
 /** The start of a call chain: `env.DB.prepare(…).bind(…).run()` → the prepare call; `stmt.bind(…)` → `stmt`. */
@@ -111,10 +116,14 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     }
     return out;
   };
+  // Batch items, each with the batch() call that runs it.
+  const batchOf = new Map<N, N>();
   const batches = group(
     calls.flatMap((c) => {
       const list = c.method === "batch" && c.call.arguments[0] ? unwrap(c.call.arguments[0]) : null;
-      return list?.type === "ArrayExpression" ? (list.elements.filter(Boolean) as N[]) : [];
+      const items = list?.type === "ArrayExpression" ? (list.elements.filter(Boolean) as N[]) : [];
+      for (const item of items) batchOf.set(item, c.call);
+      return items;
     }),
   );
   const execs = group(ctx.nodes.filter((n) => n.type === "CallExpression" && EXEC.has(memberName(unwrap(n.callee)) ?? "")));
@@ -124,34 +133,32 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     if (!NO_SQL.has(c.method)) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
     if (c.method !== "prepare") continue;
     const sql = literalString(c.call.arguments[0]);
-    if (sql === null) {
-      notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
-      continue;
-    }
+    if (sql === null) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
     const unitFn = unitOf(c.fn);
     const held = storedAs(c.call, ctx);
     const keys: (N | string)[] = held === null ? [c.call] : [c.call, unitKey(unitFn, held)];
-    const shape = classifySql(sql);
+    const shape = classifySql(sql ?? "");
     const unit = () => {
       if (!units.has(unitFn.node)) units.set(unitFn.node, unitFn.node ? nodesWithin(ctx, unitFn.node) : ctx.nodes);
       return units.get(unitFn.node)!;
     };
-    out.push({
-      ...c,
-      sql,
-      shape,
-      checksChanges: shape.op !== "select" && keys.some((k) => (execs.get(k) ?? []).some((e) => resultChecked(e, ctx, unit(), shape.returning))),
-      inBatch: keys.some((k) => batches.has(k)),
-    });
+    const runs = [
+      ...keys.flatMap((k) => execs.get(k) ?? []).map((e) => ({ node: e, checked: shape.op !== "select" && resultChecked(e, ctx, unit(), shape.returning) })),
+      // A batch's results are not read per statement here, so a batch run is never a checked one.
+      ...keys.flatMap((k) => batches.get(k) ?? []).map((item) => ({ node: batchOf.get(item)!, checked: false })),
+    ].sort((a, b) => a.node.start - b.node.start);
+    out.push({ ...c, sql, shape, checksChanges: runs.some((r) => r.checked), inBatch: keys.some((k) => batches.has(k)), runs, at: runs[0]?.node.start ?? c.call.start });
   }
   return out;
 }
 
 export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
   const drafts: Draft[] = [];
-  // Statements so far, by function: a check-then-act pairs a write with a SELECT before it in the same one.
+  // Statements so far, by function, in the order they run: a check-then-act pairs a write with a SELECT that runs
+  // before it in the same one.
   const byUnit = new Map<Fn, D1Stmt[]>();
-  for (const s of stmts) {
+  for (const s of [...stmts].sort((a, b) => a.at - b.at)) {
+    if (s.sql === null) continue;
     const unit = unitOf(s.fn);
     const sofar = byUnit.get(unit) ?? [];
     byUnit.set(unit, sofar);

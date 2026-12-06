@@ -378,6 +378,44 @@ describe("queue consumer", () => {
     expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
   });
 
+  it("does not report a binding or a secret handed to a call as data, but reports a statement from elsewhere run in a batch", () => {
+    const seen = scan(
+      `const URL = "https://hooks.example.invalid";
+      export default { async queue(batch, env) {
+        const enc = new TextEncoder();
+        for (const m of batch.messages) { const key = enc.encode(env.SIGNING_KEY); console.log(env.KV); await fetch(URL, { body: key }); m.ack(); }
+      } };`,
+      { KV: "kv" },
+    );
+    expect(ofKind(seen.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: true });
+    const batched = scan('import { audit } from "./audit";\nexport default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.batch([audit]); m.ack(); } } };', { DB: "d1" });
+    expect(ofKind(batched.facts, "queue.consumer")[0]).toMatchObject({ complete: false });
+  });
+
+  // A statement prepared once and run per message: where it runs places it, not where it is prepared.
+  it.each([
+    ["literal SQL", 'const insert = env.DB.prepare("INSERT INTO sent (id) VALUES (?)");'],
+    ["SQL kept in a const", 'const sql = "INSERT INTO sent (id) VALUES (?)"; const insert = env.DB.prepare(sql);'],
+  ])("acks per message a statement prepared before the loop and run in it (%s)", (_, prepare) => {
+    const r = scan(`export default { async queue(batch, env) {\n${prepare}\nfor (const m of batch.messages) { await insert.bind(m.id).run(); m.ack(); }\n} };`, { DB: "d1" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], per_message_ack: true, complete: true });
+  });
+
+  it.each([
+    ["run after the fetch: no sign of deduplication", "await fetch(URL); const r = await claim.bind(m.body.id).run(); if (r.meta.changes === 0) continue;", []],
+    ["run before the fetch: a claim", "const r = await claim.bind(m.body.id).run(); if (r.meta.changes === 0) continue; await fetch(URL);", ["dedup_key_before_effect", "on_conflict"]],
+  ])("places a claim prepared before the loop where it runs, %s", (_, body, signals) => {
+    const r = scan(
+      `const URL = "https://hooks.example.invalid";
+      export default { async queue(batch, env) {
+        const claim = env.DB.prepare("INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING");
+        for (const m of batch.messages) { ${body} m.ack(); }
+      } };`,
+      { DB: "d1" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: signals, complete: true });
+  });
+
   it("does not report what it can see: globals, the batch and its messages, a response, and locals built from them", () => {
     const r = scan(
       `export default {
@@ -561,6 +599,26 @@ describe("D1", () => {
       ["delete", "holds", false],
     ]);
     expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[], ["conditional_where"]]);
+  });
+
+  // Preparing once and binding per use is common D1 style: the order of the runs decides, not that of the prepares.
+  it("pairs a check and a write in the order they run, not the order they are prepared", () => {
+    const pairs = (first: string, second: string) =>
+      ofKind(
+        d1(`
+      const insert = env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)");
+      const check = env.DB.prepare("SELECT 1 FROM slots WHERE id = ?");
+      ${first}
+      ${second}
+      return true;`).facts,
+        "d1.check-then-act",
+      );
+    const select = "if (await check.bind(slot).first()) return false;";
+    const write = "await insert.bind(slot, user).run();";
+    expect(pairs(select, write)).toEqual([
+      expect.objectContaining({ table: "slots", select_loc: expect.objectContaining({ line: 4 }), write_loc: expect.objectContaining({ line: 3 }), mitigations: [] }),
+    ]);
+    expect(pairs(write, select)).toEqual([]);
   });
 
   it("matches a kept statement to its runs in the same function or a callback in it, not to a same-named one elsewhere", () => {
