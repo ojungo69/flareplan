@@ -65,8 +65,9 @@ describe("snapshot.coverage (spec §9.2)", () => {
     // Drift, a missing page echo or FlarePlan's page limit come back on every inspect: a refresh would loop.
     for (const [status, reason, template] of [
       ["unsupported", "unparseable_stdout", "cf_output_unrecognized"],
-      ["error", "exit_nonzero", "cf_output_unrecognized"],
+      ["error", "exit_nonzero", "cf_call_failed"],
       ["partial", "total_unknown", "cf_output_unrecognized"],
+      ["partial", "page_mismatch", "cf_output_unrecognized"],
       ["partial", "max_pages", "listing_limit"],
     ] as const) {
       const r = run({ account: withCoverage("kv.namespaces.list", { status, reason }) }).find((x) => x.subject === "kv.namespaces.list");
@@ -75,7 +76,7 @@ describe("snapshot.coverage (spec §9.2)", () => {
   });
 
   it("lets the agent refresh a listing that failed for a transient reason", () => {
-    for (const [status, reason, codes] of [["partial", "timeout", []], ["partial", "count_mismatch", []], ["error", "exit_nonzero", [7003]]] as const) {
+    for (const [status, reason, codes] of [["partial", "timeout", []], ["partial", "count_mismatch", []], ["partial", "cursor_repeat", []], ["error", "exit_nonzero", [7003]]] as const) {
       const r = run({ account: withCoverage("kv.namespaces.list", { status, reason, error_codes: [...codes] }) }).find((x) => x.subject === "kv.namespaces.list");
       expect(r?.actions, reason).toMatchObject([{ kind: "refresh_snapshot", actor: "agent", why: { template: "listing_incomplete" } }]);
     }

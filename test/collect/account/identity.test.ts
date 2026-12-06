@@ -4,17 +4,19 @@ import { describe, expect, it } from "vitest";
 import { fixtureTransport } from "../../../src/collect/account/fixture.ts";
 import {
   type AccountTarget,
+  configAccountUnmapped,
   configAccountUnreadable,
   confirmAccountLabel,
   labelAction,
   resolveAccountTarget,
+  targetLabel,
   unconfirmedLabelAction,
 } from "../../../src/collect/account/identity.ts";
 import type { Identity } from "../../../src/collect/account/transport.ts";
 import { COMMANDS } from "../../../src/commands/index.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 import type { Action } from "../../../src/core/schema/actions.ts";
-import { ProjectConfig } from "../../../src/core/schema/config.ts";
+import { type EnvConfig, ProjectConfig } from "../../../src/core/schema/config.ts";
 import type { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import type { Registry } from "../../../src/core/schema/user.ts";
 
@@ -51,6 +53,12 @@ function action(v: unknown): Action {
 }
 
 const CONFIRM_MAIN = ["flareplan", "inspect", "--account", "--confirm-label", "main"];
+const RETRY = ["flareplan", "inspect", "--account"];
+/** A top level that is not a literal: the reader empties it and lists the non-literal path. */
+const dynamicTop = (path: string): ProjectConfig => ({ ...configWith(null), dynamic: [{ path, line: 2 }], environments: [{ ...configWith(null).environments[0]!, unresolved: [{ key: "*", reason: "not a literal" }] }] });
+/** cf's accountId as a literal in cloudflare.config.ts: the reader leaves it unhashed in unknown_keys. */
+const literalAccountId: ProjectConfig = { ...configWith(null), format: "cloudflare-config-ts", file: "cloudflare.config.ts", unknown_keys: [{ path: "accountId", line: 3 }] };
+const noProfile: ProjectSettings = { ...mapped, accounts: {} };
 /** Two environments on two labels and no default one: inspect cannot tell which account to read. */
 const perEnv: ProjectSettings = {
   project: "booking-app",
@@ -106,6 +114,24 @@ describe("resolveAccountTarget", () => {
     expect(labelAction(bare)).toBeNull();
   });
 
+  it("with no environment naming a label, reads the labels under accounts", () => {
+    // The review's major: two accounts labels and no environments ran cf without --profile and saved the only account.
+    const accountsOnly: ProjectSettings = { project: "booking-app", accounts: perEnv.accounts };
+    const a = action(labelAction(accountsOnly));
+    expect(a).toMatchObject({ kind: "confirm_account", why: { template: "account_label_ambiguous", params: { count: 2, labels: "main, prod" } }, do: { argv: RETRY } });
+    expect(resolveAccountTarget(accountsOnly, configWith(A), one, noRegistry)).toEqual(a);
+    expect(unconfirmedLabelAction(accountsOnly, "unlabeled")).toEqual(a);
+    // One label is the target, with its cf_profile; the only account still needs a person to confirm it.
+    const oneAccount: ProjectSettings = { project: "booking-app", accounts: { main: { cf_profile: "default" } } };
+    expect(targetLabel(oneAccount)).toBe("main");
+    expect(labelAction(oneAccount)).toBeNull();
+    expect(resolveAccountTarget(oneAccount, configWith(null), one, noRegistry)).toEqual({ label: "unlabeled", accountId: A, profile: "default" });
+    expect(action(unconfirmedLabelAction(oneAccount, "unlabeled"))).toMatchObject({ why: { template: "account_label_unconfirmed", params: { expected: "main" } }, do: { argv: CONFIRM_MAIN } });
+    expect(resolveAccountTarget(oneAccount, configWith(A), two, noRegistry)).toEqual({ label: "main", accountId: A, profile: "default" });
+    // A label an environment names wins over the other keys of accounts.
+    expect(targetLabel({ ...accountsOnly, environments: { staging: { account: "prod", deployed: true } } })).toBe("prod");
+  });
+
   it("keeps labels that are not keys out of the ambiguous-label params", () => {
     const odd: ProjectSettings = { ...perEnv, environments: { staging: { account: "main", deployed: true }, production: { account: "Prod Account‮", deployed: true } } };
     const a = action(labelAction(odd));
@@ -115,9 +141,8 @@ describe("resolveAccountTarget", () => {
 
   it("a config whose account_id is not a literal is never resolved to the only account", () => {
     // spec §8.1: a non-literal value is unknown. Wrangler's account_id or cf's accountId (cloudflare.config.ts).
-    const dynamicTop = (path: string): ProjectConfig => ({ ...configWith(null), dynamic: [{ path, line: 2 }], environments: [{ ...configWith(null).environments[0]!, unresolved: [{ key: "*", reason: "not a literal" }] }] });
-    const literalAccountId: ProjectConfig = { ...configWith(null), unknown_keys: [{ path: "accountId", line: 3 }] };
-    for (const config of [dynamicTop("account_id"), dynamicTop("accountId"), dynamicTop(""), literalAccountId]) {
+    for (const config of [dynamicTop("account_id"), dynamicTop("accountId"), dynamicTop("")]) {
+      expect(configAccountUnmapped(config, config.environments[0]!)).toBe(false);
       const a = action(resolveAccountTarget(mapped, config, one, noRegistry));
       expect(a).toMatchObject({ kind: "confirm_account", why: { template: "config_account_unreadable", params: { label: "main" } } });
       expect(a.do.argv).toEqual(CONFIRM_MAIN);
@@ -130,10 +155,32 @@ describe("resolveAccountTarget", () => {
     expect(resolveAccountTarget(mapped, otherDynamic, one, noRegistry)).toMatchObject({ label: "unlabeled", accountId: A });
   });
 
+  it("a literal accountId the config reader leaves unhashed is never matched by a mapping, a confirmed label or the only account", () => {
+    // cf's documented account field (cloudflare.config.ts) names an account FlarePlan cannot compare yet (spec §0, §14).
+    expect(configAccountUnmapped(literalAccountId, literalAccountId.environments[0]!)).toBe(true);
+    expect(configAccountUnreadable(literalAccountId, literalAccountId.environments[0]!)).toBe(false);
+    const unmapped = { kind: "confirm_account", actor: "user", why: { template: "config_account_unmapped" }, do: { argv: ["flareplan", "inspect", "--account"] } };
+    expect(action(resolveAccountTarget(mapped, literalAccountId, one, noRegistry))).toMatchObject({ ...unmapped, why: { params: { label: "main" } } });
+    expect(action(resolveAccountTarget(bare, literalAccountId, one, noRegistry))).toMatchObject({ ...unmapped, why: { params: {} } });
+    // Neither a label a person confirmed earlier nor a sign-in to fix first can stand for it.
+    expect(action(resolveAccountTarget(mapped, literalAccountId, two, registry([{ label: "main", hash: digestText(A) }])))).toMatchObject(unmapped);
+    expect(action(resolveAccountTarget(mapped, literalAccountId, { authenticated: false, accounts: [], reason: "not_signed_in" }, noRegistry))).toMatchObject(unmapped);
+    // Its done_when states a condition, not a config edit to make.
+    expect(action(resolveAccountTarget(mapped, literalAccountId, one, noRegistry)).done_when).toMatch(/accountId/);
+    // A named environment inherits it (the reader lists it as unresolved there), or states its own.
+    const inherited: EnvConfig = { ...literalAccountId.environments[0]!, name: "staging", unresolved: [{ key: "accountId", reason: "key is not in the inheritance table" }] };
+    expect(configAccountUnmapped(literalAccountId, inherited)).toBe(true);
+    const ownOnly: ProjectConfig = { ...configWith(null), unknown_keys: [{ path: "env.staging.accountId", line: 5 }] };
+    expect(configAccountUnmapped(ownOnly, { ...ownOnly.environments[0]!, name: "staging" })).toBe(true);
+    expect(configAccountUnmapped(ownOnly, ownOnly.environments[0]!)).toBe(false);
+    expect(resolveAccountTarget(mapped, ownOnly, one, noRegistry)).toMatchObject({ label: "unlabeled", accountId: A });
+  });
+
   it("an accountId the config reader maps to a hash is read like account_id", () => {
     // Should the config reader map cf's accountId, the key may still sit in unknown_keys beside the hash it gave.
     const mappedAccountId: ProjectConfig = { ...configWith(A), unknown_keys: [{ path: "accountId", line: 3 }] };
     expect(configAccountUnreadable(mappedAccountId, mappedAccountId.environments[0]!)).toBe(false);
+    expect(configAccountUnmapped(mappedAccountId, mappedAccountId.environments[0]!)).toBe(false);
     expect(resolveAccountTarget(mapped, mappedAccountId, two, noRegistry)).toEqual({ label: "main", accountId: A, profile: "default" });
     expect(confirmAccountLabel(mapped, { ...configWith(B), unknown_keys: [{ path: "accountId", line: 3 }] }, "main", one, noRegistry)).toMatchObject({ why: { template: "account_mapping_conflict" } });
   });
@@ -166,7 +213,6 @@ describe("resolveAccountTarget", () => {
     // A login to the wrong single account (a personal one, say) must not be read as `main` (spec §8.2, §14).
     // cf_profile does not confirm it either: `default` is simply whatever `cf auth login` signed in to.
     expect(resolveAccountTarget(mapped, null, one, noRegistry)).toEqual({ label: "unlabeled", accountId: A, profile: "default" });
-    const noProfile: ProjectSettings = { ...mapped, accounts: {} };
     expect(resolveAccountTarget(noProfile, configWith(null), { authenticated: true, accounts: [{ id: B }] }, noRegistry)).toEqual({
       label: "unlabeled",
       accountId: B,
@@ -212,7 +258,6 @@ describe("resolveAccountTarget", () => {
 
   it("without a cf_profile, says that cf runs outside the repository and ignores a profile bound to it", () => {
     // The user's own `cf auth whoami` in the repository may use a `cf auth activate` binding that FlarePlan's cf cannot see.
-    const noProfile: ProjectSettings = { ...mapped, accounts: {} };
     const signedOut: Identity = { authenticated: false, accounts: [], reason: "not_signed_in" };
     const hint = /cf auth activate.*cf_profile/;
     expect(action(resolveAccountTarget(noProfile, configWith(A), signedOut, noRegistry)).done_when).toMatch(hint);
@@ -222,6 +267,26 @@ describe("resolveAccountTarget", () => {
     // A named profile is passed with --profile, so the hint would only mislead.
     expect(action(resolveAccountTarget(mapped, configWith(A), signedOut, noRegistry)).done_when).not.toMatch(/cf auth activate/);
     expect(action(unconfirmedLabelAction(mapped, "unlabeled")).done_when).not.toMatch(/cf auth activate/);
+  });
+
+  it("offers --confirm-label only for a label that flareplan.yaml gives a cf_profile, which is all it takes", () => {
+    // inspect refuses --confirm-label for any other label (checkConfirmable), so the argv would only fail.
+    const offered = [
+      unconfirmedLabelAction(noProfile, "unlabeled"),
+      resolveAccountTarget(noProfile, configWith(A), two, registry([{ label: "main", hash: digestText(B) }])),
+      resolveAccountTarget(noProfile, null, one, registry([{ label: "main", hash: digestText(B) }])),
+      resolveAccountTarget(noProfile, dynamicTop("account_id"), one, noRegistry),
+    ].map(action);
+    expect(offered.map((a) => a.why.template)).toEqual(["account_label_unconfirmed", "account_mapping_conflict", "mapped_account_not_accessible", "config_account_unreadable"]);
+    for (const a of offered) {
+      expect(a.do.argv).toEqual(RETRY);
+      expect(a.done_when).toMatch(/accounts\.<label>\.cf_profile/);
+    }
+    // With a cf_profile the same actions offer it, and say that registry.json labels serve every project on this machine.
+    for (const a of [unconfirmedLabelAction(mapped, "unlabeled"), resolveAccountTarget(mapped, dynamicTop("account_id"), one, noRegistry)].map(action)) {
+      expect(a.do.argv).toEqual(CONFIRM_MAIN);
+      expect(a.done_when).toMatch(/every project on this machine/);
+    }
   });
 
   it("an unconfirmed sign-in is a user action; FlarePlan never runs an auth command itself", () => {
@@ -276,5 +341,14 @@ describe("confirmAccountLabel (inspect --account --confirm-label, human-only)", 
     // An environment whose own account the config does not state as a literal is what confirming is for.
     const unreadable: ProjectConfig = { ...configWith(B), environments: [{ ...top!, unresolved: [{ key: "*", reason: "not a literal" }] }] };
     expect(confirm(one, noRegistry, unreadable)).toMatchObject({ accounts: [{ label: "main", hash: digestText(A) }] });
+  });
+
+  it("refuses while the config states an accountId it cannot compare, for any label, before any sign-in check", () => {
+    // Probe p4 of the review: the label's cf_profile reached another account than cloudflare.config.ts names (§0, §14).
+    const unmapped = { kind: "confirm_account", why: { template: "config_account_unmapped", params: { label: "main" } }, do: { argv: RETRY } };
+    expect(action(confirm(one, registry([{ label: "main", hash: digestText(B) }]), literalAccountId))).toMatchObject(unmapped);
+    expect(action(confirm({ authenticated: false, accounts: [], reason: "not_signed_in" }, noRegistry, literalAccountId))).toMatchObject(unmapped);
+    // cf applies the top level's accountId to every command, so labels of named environments the config lacks too.
+    expect(action(confirm(one, noRegistry, { ...literalAccountId, environments: [literalAccountId.environments[0]!] }, perEnv))).toMatchObject(unmapped);
   });
 });

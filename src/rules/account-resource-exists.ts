@@ -1,4 +1,4 @@
-import { configAccountUnreadable } from "../collect/account/identity.ts";
+import { configAccountUnmapped, configAccountUnreadable } from "../collect/account/identity.ts";
 import { makeAction } from "../core/actions.ts";
 import type { OpName, Resource } from "../core/schema/account.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -76,7 +76,7 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 2,
+  version: 3,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
@@ -118,10 +118,15 @@ export const accountResourceExists: Rule = {
         examined: [m.config.file, `account snapshot ${account.id}`],
         not_examined: skipped.map((item) => ({ item: item.slice(0, 300), reason: "other" as const })),
       };
-      // With no settings label, the config's hash decides; it proves nothing when the config does not state the
-      // environment's own account (an emptied environment keeps the top level's inherited account_id).
-      const unmapped = m.settings.environments?.[env.name] === undefined;
-      const problem = accountProblem(m, env, account) ?? (unmapped && configAccountUnreadable(m.config, env) ? "account_unresolved" : null);
+      // An account the config states but FlarePlan cannot compare (cf's accountId, unhashed) may not be the snapshot's,
+      // whatever the settings label says. With no settings label, the config's hash decides; it proves nothing when
+      // the config does not state the environment's own account (an emptied environment keeps the top level's
+      // inherited account_id).
+      const unlabeled = m.settings.environments?.[env.name] === undefined;
+      const problem =
+        (configAccountUnmapped(m.config, env) ? "config_account_unmapped" : null) ??
+        accountProblem(m, env, account) ??
+        (unlabeled && configAccountUnreadable(m.config, env) ? "account_unresolved" : null);
       if (problem) {
         out.push(
           result(accountResourceExists, {
@@ -130,7 +135,7 @@ export const accountResourceExists: Rule = {
             freshness: "unavailable",
             provenance: "observed",
             severity: "high",
-            message: `Which account the ${env.name} environment uses is not confirmed to be the snapshot's account (${problem.replace("_", " ")}); no resource was compared.`,
+            message: `Which account the ${env.name} environment uses is not confirmed to be the snapshot's account (${problem.replaceAll("_", " ")}); no resource was compared.`,
             evidence: [{ type: "observation", snapshot: account.id, resource: "account" }],
             scope: { ...scope, not_examined: [...scope.not_examined, ...wanted.map((w) => ({ item: w.subject, reason: "other" as const }))] },
             actions: [
@@ -140,7 +145,10 @@ export const accountResourceExists: Rule = {
                 template: problem,
                 params: { env: env.name, account: account.account.label },
                 argv: ["inspect", "--account"],
-                doneWhen: `the ${env.name} environment maps to the account of the snapshot`,
+                doneWhen:
+                  problem === "config_account_unmapped"
+                    ? `FlarePlan compares the accountId the config states for the ${env.name} environment with the snapshot's account (this version leaves cf's accountId unread)`
+                    : `the ${env.name} environment maps to the account of the snapshot`,
               }),
             ],
           }),

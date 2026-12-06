@@ -44,9 +44,12 @@ describe("listingAction (spec §8.2): who acts on a listing that is not complete
     ["unsupported", "unparseable_stdout", [], "cf_output_unrecognized"],
     ["unsupported", "empty_stdout", [], "cf_output_unrecognized"],
     ["unsupported", null, [], "cf_output_unrecognized"],
-    ["error", "exit_nonzero", [], "cf_output_unrecognized"],
+    ["error", "exit_nonzero", [], "cf_call_failed"],
+    ["partial", "exit_nonzero", [], "cf_call_failed"],
     ["partial", "unparseable_stdout", [], "cf_output_unrecognized"],
     ["partial", "page_unconfirmed", [], "cf_output_unrecognized"],
+    // cf answered another page than the one asked for: it ignored --page, on every run alike.
+    ["partial", "page_mismatch", [], "cf_output_unrecognized"],
     ["partial", "total_unknown", [], "cf_output_unrecognized"],
     ["partial", "short_page_inferred", [], "cf_output_unrecognized"],
     ["partial", "max_pages", [], "listing_limit"],
@@ -56,6 +59,14 @@ describe("listingAction (spec §8.2): who acts on a listing that is not complete
     const a = act(listing(status, reason, codes));
     expect(a).toMatchObject({ kind: "ask_user", actor: "user", blocking: [], why: { template, params: { op: "kv.namespaces.list", status, cf_version: "1.0.1" } } });
     expect(a?.why.params.reason).toBe(reason ?? undefined);
+  });
+
+  it("names both causes of an exit with no API code, without calling it cf drift", () => {
+    // A failed network call exits the same way as a refused flag; only the user can tell them apart.
+    const doneWhen = act(listing("error", "exit_nonzero"))?.done_when ?? "";
+    expect(doneWhen).toMatch(/flag/);
+    expect(doneWhen).toMatch(/network/);
+    expect(doneWhen).not.toMatch(/in a shape FlarePlan reads/);
   });
 
   it("keeps the cf version out when it is unknown, and the salt apart per caller", () => {

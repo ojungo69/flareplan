@@ -28,7 +28,8 @@ import type { Model } from "../core/schema/model.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type CommandContext, type Command, type Known, runCommand, stateRootFor } from "./context.ts";
 
-type AccountRun = { confirmed: boolean } & ({ action: Action } | { snapshot: AccountSnapshot; unconfirmed: Action | null });
+/** `confirmed`: whether --confirm-label wrote registry.json, and whether it re-pointed a label mapped to another account. */
+type AccountRun = { confirmed: null | "new" | "replaced" } & ({ action: Action } | { snapshot: AccountSnapshot; unconfirmed: Action | null });
 
 /**
  * Resolves the target account and takes its snapshot; returns an Action instead when the user must act first.
@@ -54,20 +55,25 @@ async function inspectAccount(root: StateRoot, m: Model, ctx: CommandContext, kn
         },
       };
     };
-    let registry = await loadRegistry();
-    // The label's own cf_profile reaches the account, so confirming needs no default environment.
-    const confirmed = confirmLabel !== null;
+    let confirmed: AccountRun["confirmed"] = null;
     if (confirmLabel !== null) {
-      const next = confirmAccountLabel(m.settings, m.config, confirmLabel, await transport(profileOf(m.settings, confirmLabel)).whoami(), registry);
-      if (!("accounts" in next)) return { confirmed: false, action: next };
+      // The label's own cf_profile reaches the account, so confirming needs no default environment.
+      const identity = await transport(profileOf(m.settings, confirmLabel)).whoami();
+      // shortcut: read-modify-write without a lock, read only after cf answered to keep the window small; a registry
+      // write by init in between is lost. Upgrade when src/core/registry.ts has a locked update (spec §6.7).
+      const before = await loadRegistry();
+      const next = confirmAccountLabel(m.settings, m.config, confirmLabel, identity, before);
+      if (!("accounts" in next)) return { confirmed, action: next };
       await saveRegistry(next);
-      registry = next;
+      const hash = next.accounts.find((a) => a.label === confirmLabel)?.hash;
+      // registry.json labels serve every project on this machine: re-pointing one changes it for the others too.
+      confirmed = before.accounts.some((a) => a.label === confirmLabel && a.hash !== hash) ? "replaced" : "new";
     }
     // Settings that name no single account to read stop here, before cf runs without a --profile (spec §8.2).
     const blocked = labelAction(m.settings);
     if (blocked) return { confirmed, action: blocked };
     const t = transport(profileOf(m.settings, targetLabel(m.settings)));
-    const target = resolveAccountTarget(m.settings, m.config, await t.whoami(), registry);
+    const target = resolveAccountTarget(m.settings, m.config, await t.whoami(), await loadRegistry());
     if (!("accountId" in target)) return { confirmed, action: target };
     const snapshot = await takeAccountSnapshot(t, target, OpName.options, ctx.now);
     // An unconfirmed label is shown, not saved: check would read the snapshot as the settings' account.
@@ -167,7 +173,7 @@ export const inspect: Command = (argv, ctx) =>
     if (flags.account !== true) return { parts: { results: [m.code], actions: [], errors: [], summary: code } };
     if (confirmLabel !== null) checkConfirmable(m, confirmLabel);
     const run = await inspectAccount(root, m, ctx, known, confirmLabel);
-    const confirmed = run.confirmed ? `; account label ${confirmLabel} confirmed in registry.json` : "";
+    const confirmed = run.confirmed === null ? "" : `; account label ${confirmLabel} confirmed in registry.json${run.confirmed === "replaced" ? ", replacing the account it mapped before" : ""}`;
     if ("action" in run) {
       return { parts: { results: [m.code], actions: [run.action], errors: [], summary: `${code}${confirmed}; account snapshot not taken` } };
     }

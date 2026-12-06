@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -232,13 +232,15 @@ describe("inspect", () => {
   });
 
   it.each([
-    ["a banner on stdout", (r: Run) => ({ ...r, stdout: `Update available!\n${r.stdout}` }), "unsupported", "unparseable_stdout"],
-    ["a notice line besides result_info", (r: Run) => ({ ...r, stderr: `\u25b2 [WARNING] cf 1.0.1 is available\n${r.stderr}` }), "unsupported", "unexpected_stderr"],
-    // A renamed flag: cf exits 2 with its own usage text and no API code.
-    ["a refused flag", (_r: Run) => ({ stdout: "", stderr: "Error: unknown flag: --per-page\n", code: 2, signal: null }), "error", "exit_nonzero"],
+    ["a banner on stdout", (r: Run) => ({ ...r, stdout: `Update available!\n${r.stdout}` }), "unsupported", "unparseable_stdout", "cf_output_unrecognized"],
+    ["a notice line besides result_info", (r: Run) => ({ ...r, stderr: `\u25b2 [WARNING] cf 1.0.1 is available\n${r.stderr}` }), "unsupported", "unexpected_stderr", "cf_output_unrecognized"],
+    // A renamed flag: cf exits 2 with its own usage text and no API code. A failed network call looks the same.
+    ["a refused flag", (_r: Run) => ({ stdout: "", stderr: "Error: unknown flag: --per-page\n", code: 2, signal: null }), "error", "exit_nonzero", "cf_call_failed"],
     // cf stops echoing the page number, so no page can be confirmed.
-    ["result_info without the page", (r: Run) => ({ ...r, stderr: r.stderr.replace(/"page":\s*\d+,?/, "") }), "partial", "page_unconfirmed"],
-  ])("cf output drift (%s) is never complete: the user gets an action for each listing", async (_name, drift, status, reason) => {
+    ["result_info without the page", (r: Run) => ({ ...r, stderr: r.stderr.replace(/"page":\s*\d+,?/, "") }), "partial", "page_unconfirmed", "cf_output_unrecognized"],
+    // cf answers another page than the one asked for: it ignored --page (probe p1 of the review).
+    ["result_info with another page", (r: Run) => ({ ...r, stderr: r.stderr.replace(/"page":\s*\d+/, '"page": 7') }), "partial", "page_mismatch", "cf_output_unrecognized"],
+  ])("cf output drift (%s) is never complete: the user gets an action for each listing", async (_name, drift, status, reason, template) => {
     // Re-running inspect cannot fix drift, so the action is the user's, not a refresh for the agent (review focus 5).
     const replay = replayExec(FIXTURE("account/basic"));
     const exec: ExecFn = async (file, args, opts) => {
@@ -254,7 +256,7 @@ describe("inspect", () => {
     const affected = status === "partial" ? LISTED_IN_ORDER.filter((op) => op !== "r2.buckets.list") : LISTED_IN_ORDER;
     expect(env.actions).toEqual(
       affected.map((op) =>
-        expect.objectContaining({ kind: "ask_user", actor: "user", blocking: [], why: { template: "cf_output_unrecognized", params: { op, status, reason, cf_version: "1.0.1" } } }),
+        expect.objectContaining({ kind: "ask_user", actor: "user", blocking: [], why: { template, params: { op, status, reason, cf_version: "1.0.1" } } }),
       ),
     );
     expect(env.actions.some((a) => a.actor === "agent")).toBe(false);
@@ -290,6 +292,42 @@ describe("inspect", () => {
     expect(env.state).toBe("blocked_on_human");
     expect(calls).toEqual([]);
     expect(accountResult(env)).toBeUndefined();
+    await expectCheckWithoutAccount();
+  });
+
+  const ACCOUNTS_ONLY = "project: booking-app\nconfig: wrangler.jsonc\naccounts:\n  main: { cf_profile: default }\n";
+
+  it("one label under accounts and no environments: cf runs with its cf_profile, and the only account is not saved unconfirmed", async () => {
+    // The review's major (probe p2): with no environment naming a label, cf ran without the cf_profile flareplan.yaml names.
+    await writeFile(settingsFile(), ACCOUNTS_ONLY);
+    await dropAccountId();
+    const calls: string[][] = [];
+    const replay = replayExec(FIXTURE("account/basic"));
+    const { exit, env } = await run("inspect", ["--account"], async (file, args, opts) => (calls.push(args), replay(file, args, opts)));
+    expect(exit).toBe(4);
+    const cf = calls.filter((c) => c[0] !== "--version");
+    expect(cf.length).toBeGreaterThan(1);
+    for (const c of cf) expect(c.slice(-2), c.join(" ")).toEqual(["--profile", "default"]);
+    expect(env.actions).toEqual([
+      expect.objectContaining({
+        kind: "confirm_account",
+        why: { template: "account_label_unconfirmed", params: { label: "unlabeled", expected: "main" } },
+        do: { argv: ["flareplan", "inspect", "--account", "--confirm-label", "main"] },
+      }),
+    ]);
+    await expectCheckWithoutAccount();
+  });
+
+  it("two labels under accounts and no environments: asks first, runs no cf, saves nothing", async () => {
+    await writeFile(settingsFile(), `${ACCOUNTS_ONLY}  prod: { cf_profile: prod }\n`);
+    const calls: string[][] = [];
+    const { exit, env } = await run("inspect", ["--account"], async (_f, args) => (calls.push(args), { stdout: "", stderr: "", code: 1, signal: null }));
+    expect(exit).toBe(4);
+    expect(env.actions).toEqual([
+      expect.objectContaining({ kind: "confirm_account", actor: "user", blocking: ["account"], why: { template: "account_label_ambiguous", params: { count: 2, labels: "main, prod" } } }),
+    ]);
+    expect(env.state).toBe("blocked_on_human");
+    expect(calls).toEqual([]);
     await expectCheckWithoutAccount();
   });
 
@@ -416,6 +454,7 @@ describe("inspect", () => {
       const confirmed = await run("inspect", ["--account", "--confirm-label", "main"], replayExec(FIXTURE("account/basic")));
       expect(confirmed.exit).toBe(0);
       expect(confirmed.env.summary).toMatch(/account label main confirmed in registry\.json/);
+      expect(confirmed.env.summary).not.toMatch(/replacing/);
       expect(accountResult(confirmed.env)?.account).toEqual({ label: "main", hash: digestText(ACCOUNT_ID) });
       const registry = await readFile(registryFile(), "utf8");
       expect(JSON.parse(registry)).toEqual({ version: 1, projects: [], accounts: [{ label: "main", hash: digestText(ACCOUNT_ID) }] });
@@ -430,6 +469,64 @@ describe("inspect", () => {
         throw new Error("check never runs cf");
       });
       expect(check.env.results).toContainEqual(expect.objectContaining({ rule: "account.resource-exists", subject: "default.BOOKINGS", status: "pass" }));
+    });
+
+    it("says when a confirm re-points a label that registry.json mapped to another account", async () => {
+      // Labels in registry.json serve every project on this machine, so another project may have mapped `main`.
+      await dropAccountId();
+      await mkdir(process.env.FLAREPLAN_HOME!, { recursive: true });
+      await writeFile(registryFile(), JSON.stringify({ version: 1, projects: [], accounts: [{ label: "main", hash: digestText("0000000000000000000000000000ffff") }] }));
+      setTty(true);
+      const confirmed = await run("inspect", ["--account", "--confirm-label", "main"], replayExec(FIXTURE("account/basic")));
+      expect(confirmed.exit).toBe(0);
+      expect(confirmed.env.summary).toMatch(/account label main confirmed in registry\.json, replacing the account it mapped before/);
+      expect(JSON.parse(await readFile(registryFile(), "utf8")).accounts).toEqual([{ label: "main", hash: digestText(ACCOUNT_ID) }]);
+    });
+
+    it("a literal accountId in cloudflare.config.ts, which FlarePlan cannot compare yet, stops check, inspect and a confirm", async () => {
+      // The review's blocker (probes p4, p5): cf's documented account field is left unhashed by the config reader, so
+      // the account a label's cf_profile reached passed as the project's although the config names another (§0, §14).
+      const cfConfig = (accountId: string) =>
+        `export default { name: "booking-api", main: "src/index.ts",${accountId} kv_namespaces: [{ binding: "BOOKINGS", id: "0000000000000000000000000000000a" }] };\n`;
+      await writeFile(join(repo, "cloudflare.config.ts"), cfConfig(""));
+      await editSettings("config: wrangler.jsonc", "config: cloudflare.config.ts");
+      setTty(true);
+      expect((await run("inspect", ["--account", "--confirm-label", "main"], replayExec(FIXTURE("account/basic")))).exit).toBe(0);
+      const check = async () => {
+        const c = await run("check", [], async () => {
+          throw new Error("check never runs cf");
+        });
+        return { exit: c.exit, results: (c.env.results as CheckResult[]).filter((r) => r.rule === "account.resource-exists") };
+      };
+      expect((await check()).results).toContainEqual(expect.objectContaining({ subject: "default.BOOKINGS", status: "pass" }));
+      // Edited after the last inspect: the config now names an account that nothing can be compared with.
+      await writeFile(join(repo, "cloudflare.config.ts"), cfConfig(' accountId: "0000000000000000000000000000ffff",'));
+      const after = await check();
+      expect(after.results).toEqual([
+        expect.objectContaining({
+          subject: "default.account",
+          status: "unknown",
+          actions: [expect.objectContaining({ kind: "confirm_account", actor: "user", why: expect.objectContaining({ template: "config_account_unmapped" }) })],
+        }),
+      ]);
+      expect(after.exit).toBe(4);
+      // inspect saves nothing and offers no --confirm-label: the label's earlier mapping cannot stand for that account.
+      setTty(false);
+      const inspect = await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")));
+      expect(inspect.exit).toBe(4);
+      expect(inspect.env.actions).toEqual([
+        expect.objectContaining({ kind: "confirm_account", why: expect.objectContaining({ template: "config_account_unmapped" }), do: { argv: ["flareplan", "inspect", "--account"] } }),
+      ]);
+      expect(existsSync(await snapshotFile())).toBe(false);
+      // A person's confirm is refused as well, and registry.json is left as it was.
+      const registry = await readFile(registryFile(), "utf8");
+      setTty(true);
+      const confirm = await run("inspect", ["--account", "--confirm-label", "main"], replayExec(FIXTURE("account/basic")));
+      expect(confirm.exit).toBe(4);
+      expect(confirm.env.actions).toEqual([expect.objectContaining({ why: expect.objectContaining({ template: "config_account_unmapped" }) })]);
+      expect(confirm.env.summary).not.toMatch(/confirmed in registry/);
+      expect(await readFile(registryFile(), "utf8")).toBe(registry);
+      for (const r of [after, inspect, confirm].map((x) => JSON.stringify(x))) expect(r).not.toContain("0000000000000000000000000000ffff");
     });
   });
 });

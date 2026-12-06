@@ -5,7 +5,8 @@ import { ALLOWLIST } from "./allowlist.ts";
 
 // Reasons a later run can clear: a per-call timeout, a listing that changed while it was read, cf not starting this
 // once, a sign-in that changed during the run. Every other reason comes back on every run: cf output FlarePlan does
-// not read (drift), or FlarePlan's own page limit.
+// not read (drift), or FlarePlan's own page limit. snapshot.coverage and account.resource-exists give these Actions
+// and cache their results by rule version, so a change here (or to ALLOWLIST's permissions) needs both versions bumped.
 const TRANSIENT = new Set(["timeout", "count_mismatch", "cursor_repeat", "cf_not_run", "identity_changed", "target_unreachable"]);
 
 const ARGV = ["inspect", "--account"];
@@ -32,5 +33,7 @@ export function listingAction(o: Pick<OpCoverage, "op" | "status" | "reason" | "
     makeAction(salt, { kind: "ask_user", actor: "user", template, params: { ...params, ...(cfVersion === null ? {} : { cf_version: cfVersion }) }, argv: ARGV, doneWhen: `${doneWhen}: ${why}` });
   if (o.reason === "no_cf_command") return user("listing_unsupported", "cf has no command for it, so it stays unknown until cf has one");
   if (o.reason === "max_pages") return user("listing_limit", "the account has more pages of it than FlarePlan reads in one run (100), so it stays unknown");
+  // Not necessarily drift: a failed network call exits the same way, and only the user can tell the two apart.
+  if (o.reason === "exit_nonzero") return user("cf_call_failed", "cf exited with an error but no API error code, as when it refuses a flag (a cf version FlarePlan does not support) or cannot reach the API (a network failure)");
   return user("cf_output_unrecognized", "cf prints it in a shape FlarePlan reads (a cf version FlarePlan supports)");
 }

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { actionsOf } from "../../src/core/actions.ts";
 import { AccountSnapshot, type OpCoverage } from "../../src/core/schema/account.ts";
+import { ProjectConfig } from "../../src/core/schema/config.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { accountResourceExists } from "../../src/rules/account-resource-exists.ts";
 import { snapshotCoverage } from "../../src/rules/snapshot-coverage.ts";
-import { account, model, settings, withBindings, withEnv, withOp, withoutResources } from "./deterministic-model.ts";
+import { account, config, model, settings, withBindings, withEnv, withOp, withoutResources } from "./deterministic-model.ts";
 
 const run = (over: Parameters<typeof model>[0]) => accountResourceExists.evaluate(model(over));
 const withCoverage = (op: OpCoverage["op"], patch: Partial<OpCoverage>) => AccountSnapshot.parse({ ...account, operations: account.operations.map((o) => (o.op === op ? { ...o, ...patch } : o)) });
@@ -64,6 +65,33 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
     expect(find({ settings: unmapped, config: dynamicStaging }, "staging.account")).toMatchObject({ status: "unknown", actions: [{ kind: "confirm_account", why: { template: "account_unresolved" } }] });
     // A settings label still resolves it (spec §8.2: the mapping comes first).
     expect(find({ config: dynamicStaging }, "staging.account")).toBeUndefined();
+  });
+
+  it("does not compare an environment whose config states a literal accountId FlarePlan cannot compare, whatever its label", () => {
+    // cf's accountId in cloudflare.config.ts: the config reader leaves it unhashed, in unknown_keys (and, where a named
+    // environment inherits it, in that environment's unresolved). The snapshot may be another account's (spec §0, §14).
+    const inherited = { key: "accountId", reason: "key is not in the inheritance table" };
+    const cfConfig = ProjectConfig.parse({
+      ...config,
+      format: "cloudflare-config-ts",
+      file: "cloudflare.config.ts",
+      unknown_keys: [{ path: "accountId", line: 3 }],
+      environments: config.environments.map((e) => ({ ...e, account_id_hash: null, unresolved: e.name === "default" ? [] : [inherited] })),
+    });
+    for (const s of [settings, ProjectSettings.parse({ project: "example-app" })]) {
+      const results = run({ settings: s, config: cfConfig });
+      expect(results.map((r) => [r.subject, r.status])).toEqual([
+        ["default.account", "unknown"],
+        ["staging.account", "unknown"],
+        ["production.account", "unknown"],
+      ]);
+      for (const r of results) expect(r.actions).toMatchObject([{ kind: "confirm_account", actor: "user", why: { template: "config_account_unmapped" } }]);
+      expect(results[0]?.message).toContain("(config account unmapped)");
+    }
+    // An accountId of one named environment leaves the others compared.
+    const stagingOwn = ProjectConfig.parse({ ...withEnv("staging", { account_id_hash: null }), unknown_keys: [{ path: "env.staging.accountId", line: 7 }] });
+    expect(find({ config: stagingOwn }, "staging.account")).toMatchObject({ status: "unknown", actions: [{ why: { template: "config_account_unmapped" } }] });
+    expect(find({ config: stagingOwn }, "default.BOOKINGS")?.status).toBe("pass");
   });
 
   it("names the permission to grant for a denied listing, from the facts", () => {
