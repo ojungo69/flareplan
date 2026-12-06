@@ -23,7 +23,9 @@ export type Command = (argv: string[], ctx: CommandContext) => Promise<number>;
 type FlagType = "boolean" | "string";
 export type Flags = Record<string, string | boolean>;
 
-const GLOBAL_FLAGS: Record<string, FlagType> = { json: "boolean", repo: "string", "state-dir": "string", "allow-needs": "boolean" };
+const GLOBAL_FLAGS: Record<string, FlagType> = { json: "boolean", repo: "string", "state-dir": "string", "allow-needs": "boolean", lang: "string" };
+export const LANGS = ["en", "ja"] as const;
+export type Lang = (typeof LANGS)[number];
 
 /** Unknown flags and missing values become E_VALIDATION with the offending flag, never Node's own error text. */
 export function parseFlags(argv: string[], own: Record<string, FlagType>): { flags: Flags; positionals: string[] } {
@@ -43,10 +45,17 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
       errors.push({ code: "E_VALIDATION", path: "argv", expected: type === "string" ? `${t.rawName} <value>` : `${t.rawName} without a value`, got: t.rawName });
     } else flags[t.name] = t.value ?? true;
   }
+  const lang = flags.lang;
+  if (typeof lang === "string" && !(LANGS as readonly string[]).includes(lang)) {
+    errors.push({ code: "E_VALIDATION", path: "argv", expected: "--lang en or --lang ja", got: lang, allowed: [...LANGS], did_you_mean: didYouMean(lang, LANGS) });
+  }
   const [first, ...rest] = errors;
   if (first) throw new FlareplanError(first.code, first, rest);
   return { flags, positionals };
 }
+
+/** Display language of reports and explanations; parseFlags already refused any other value. */
+export const langOf = (flags: Flags): Lang => (flags.lang === "ja" ? "ja" : "en");
 
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
 

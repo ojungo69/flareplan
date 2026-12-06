@@ -109,7 +109,7 @@ async function readInput(root: StateRoot, rel: string): Promise<{ value: unknown
   return readYaml(await readFileCapped(await safePath(root.root, rel), MAX_INPUT_BYTES), rel);
 }
 
-async function loadSettings(root: StateRoot): Promise<ProjectSettings> {
+export async function loadSettings(root: StateRoot): Promise<ProjectSettings> {
   const { value, positions } = await readInput(root, "flareplan.yaml");
   return parseInput(ProjectSettings, value, "flareplan.yaml", positions);
 }
