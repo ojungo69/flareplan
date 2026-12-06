@@ -1062,6 +1062,15 @@ describe("D1", () => {
       expect(claim(`const r = await ${insert}.run(); r.meta.changes === 0 && fail(); return true;`)).toEqual([won]);
     });
 
+    // A response or an object returned to the caller carries the outcome on; one handed to other code does not.
+    it("counts a value put in an object, an array or a call's arguments only where that is returned", () => {
+      expect(claim(`const r = await ${insert}.run(); return { ok: r.meta.changes === 1 };`)).toEqual([won]);
+      expect(claim(`const r = await ${insert}.run(); return Response.json({ ok: r.meta.changes > 0 });`)).toEqual([won]);
+      expect(claim(`const r = await ${insert}.run(); const ok = r.meta.changes > 0; return Response.json({ ok });`)).toEqual([won]);
+      expect(claim(`const r = await ${returning}.first(); return Response.json(r);`)).toEqual([row]);
+      expect(claim(`const r = await ${insert}.run(); await log({ ok: r.meta.changes > 0 }); return true;`)).toEqual([[]]);
+    });
+
     it("credits a RETURNING row only where the row, or a member of it, decides something", () => {
       expect(claim(`const r = await ${returning}.first(); return true;`)).toEqual([[]]);
       expect(claim(`console.log(await ${returning}.first()); return true;`)).toEqual([[]]);
@@ -1080,6 +1089,21 @@ describe("D1", () => {
       expect(claim(`const { results } = await ${returning}.all(); if (results) return true; return false;`)).toEqual([[]]);
       expect(claim(`const { results } = await ${returning}.all(); return true;`)).toEqual([[]]);
     });
+  });
+
+  // Both requests pass the check; each clears the key, then inserts: the second clear deletes the first one's row, so
+  // both INSERTs succeed and both see `changes` 1.
+  it.each([
+    ["a checked INSERT OR IGNORE", "const r = await env.DB.prepare(\"INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?)\").bind(slot, user).run(); if (r.meta.changes === 0) return false;"],
+    ["a checked INSERT … WHERE NOT EXISTS", "const r = await env.DB.prepare(\"INSERT INTO slots (id, booked_by) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM slots WHERE id = ?1)\").bind(slot, user).run(); if (r.meta.changes === 0) return false;"],
+  ])("gives %s no mitigation when a DELETE runs between the check and it", (_, write) => {
+    const pairs = (between: string) =>
+      ofKind(d1(`if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;\n${between}\n${write}\nreturn true;`).facts, "d1.check-then-act")
+        .filter((f) => f.write_loc.line === 4)
+        .map((f) => [f.mitigations.length, f.same_value_columns ?? []]);
+    expect(pairs('await env.DB.prepare("DELETE FROM slots WHERE id = ?").bind(slot).run();')).toEqual([[0, []]]);
+    expect(pairs('await env.DB.prepare("UPDATE slots SET id = NULL WHERE id = ?").bind(slot).run();')).toEqual([[0, []]]);
+    expect(pairs('await env.DB.prepare("UPDATE slots SET note = NULL WHERE id = ?").bind(slot).run();')[0]?.[0]).toBeGreaterThan(0);
   });
 
   // A variable set again may hold another statement at each read: its runs are not the first statement's.
@@ -1148,6 +1172,15 @@ describe("D1", () => {
     expect(same("alias.slot = crypto.randomUUID();")).toEqual([[]]);
     expect(same("let other; other = alias; other.slot = crypto.randomUUID();")).toEqual([[]]);
     expect(same("console.log(alias.slot);")).toEqual([["id"]]);
+    // Kept as a member of another object, the value is not set; a bare variable changes only when it is set again.
+    expect(same("const resp = {}; resp.data = body;")).toEqual([["id"]]);
+    const bare = ofKind(
+      d1(`const out = {}; out.id = slot;
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;
+      await env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();`).facts,
+      "d1.check-then-act",
+    ).map((f) => f.same_value_columns ?? []);
+    expect(bare).toEqual([["id"]]);
   });
 });
 

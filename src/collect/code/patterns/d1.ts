@@ -101,7 +101,7 @@ function variables(ctx: Ctx): Variables {
     else if (n.type === "ClassDeclaration" && n.id) declare(declaredIn(n, ctx), [n.id]);
     else if (n.type === "AssignmentExpression") {
       targets.push(n.left);
-      if (unwrap(n.right).type === "Identifier") for (const l of rootsOf(n.left)) aliases.push([l, unwrap(n.right)]);
+      if (unwrap(n.left).type === "Identifier" && unwrap(n.right).type === "Identifier") aliases.push([unwrap(n.left), unwrap(n.right)]);
     } else if (n.type === "UpdateExpression") targets.push(n.argument);
     else if ((n.type === "ForInStatement" || n.type === "ForOfStatement") && n.left.type !== "VariableDeclaration") targets.push(n.left);
     if (isFunction(n)) {
@@ -133,14 +133,15 @@ function variables(ctx: Ctx): Variables {
       queue.push(m);
     }
   }
-  // Set anywhere in the file (`x = …`, `x++`, `for (x of …)`, a member of it): it may hold another value at each read.
+  // A member of a variable is set anywhere in the file when the variable is (`x = …`, `x++`, `for (x of …)`) or the
+  // member is: it may hold another value at each read.
   const changing = new Set([...rebound, ...membersSet]);
   return {
     keyOf,
     fixed: (key) => !rebound.has(key),
-    // shortcut: a member is taken as fixed unless the file sets it through its variable or another name for its object;
-    // a call given the object (`Object.assign(x, …)`, `f(x)`) may set it unseen, which errs toward silence. Count such
-    // calls as setting it if that hides a changed key.
+    // shortcut: a member is taken as fixed unless the file sets it through its variable or another name for its object
+    // (`const a = x`); a call given the object (`Object.assign(x, …)`, `f(x)`) or an object that keeps it (`o.x = x`) may
+    // set it unseen, which errs toward silence. Count those as setting it if that hides a changed key.
     valueOf(arg) {
       const a = unwrap(arg);
       if (a.type === "Literal" && ["string", "number", "boolean"].includes(typeof a.value)) return `=${JSON.stringify(a.value)}`;
@@ -151,13 +152,15 @@ function variables(ctx: Ctx): Variables {
         e = unwrap(e.object);
       }
       const key = e.type === "Identifier" ? keyOf(e) : null;
-      return key === null || changing.has(key) ? null : [key, ...path].join(".");
+      // A bare variable holds another value only when it is set again.
+      return key === null || (path.length === 0 ? rebound : changing).has(key) ? null : [key, ...path].join(".");
     },
   };
 }
 
 const COMPARISONS = new Set(["===", "!==", "==", "!=", "<", "<=", ">", ">="]);
 const TESTS = new Set(["IfStatement", "ConditionalExpression", "WhileStatement", "DoWhileStatement", "ForStatement"]);
+const LITERALS = new Set(["ObjectExpression", "ArrayExpression", "TemplateLiteral"]);
 
 /** What reading a run's result needs: the file, the nodes of the function unit the statement is in, and its variables. */
 interface Reads {
@@ -170,11 +173,14 @@ interface Reads {
  * Whether the value at `n` decides something: it reaches the test of an if, a ternary or a loop, a switch, a return or
  * an arrow's body, or the left side of `&&` or `||` run as a statement. It passes on through awaits, `!`, comparisons,
  * logical operators, a ternary's branches and member reads (`row.id`), and through a variable it is kept in (see kept).
- * shortcut: a call decides nothing here, so `assert(n === 1)` is no check, and neither is a copy made by assignment
- * (`ok = n === 1`); follow them if real code checks that way.
+ * Put in an object, an array, a template or a call's arguments, it counts only where that is returned to the caller
+ * (`return Response.json({ ok })`).
+ * shortcut: so `assert(n === 1)` is no check, nor a copy made by assignment (`ok = n === 1`) or an object kept in a
+ * variable before it is returned; follow them if real code checks that way.
  */
 function decides(n: N, r: Reads, hops: number): boolean {
   let cur = n;
+  let held = false;
   for (let p = r.ctx.parent.get(cur); p; cur = p, p = r.ctx.parent.get(p)) {
     const passes =
       p.type === "AwaitExpression" ||
@@ -184,6 +190,11 @@ function decides(n: N, r: Reads, hops: number): boolean {
       (p.type === "MemberExpression" && p.object === cur) ||
       (p.type === "ConditionalExpression" && p.test !== cur);
     if (passes) continue;
+    if (LITERALS.has(p.type) || (p.type === "Property" && p.value === cur) || ((p.type === "CallExpression" || p.type === "NewExpression") && p.arguments.includes(cur))) {
+      held = true;
+      continue;
+    }
+    if (held) return p.type === "ReturnStatement" || (p.type === "ArrowFunctionExpression" && p.body === cur);
     if (p.type === "LogicalExpression") {
       // Run as a statement, its left side decides whether the right one runs; elsewhere the value passes on.
       if (p.left === cur && p.operator !== "??" && r.ctx.parent.get(p)?.type === "ExpressionStatement") return true;
@@ -393,32 +404,36 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     // The runs after the check are the ones that race: a changes check names a winner only if each of them makes one.
     const after = firstRun(read);
     const checked = runs.every((x) => x.at < after || x.checked);
+    // A DELETE, or an UPDATE that sets a column the check pins, run between the check and an INSERT lets a second
+    // request clear the first one's row: both INSERTs then succeed and see `changes` 1, so no conflict, condition,
+    // changes check or UNIQUE names one winner.
+    // shortcut: every such DELETE counts, even one whose WHERE cannot match the new row (an expiry sweep), which errs
+    // toward reporting; a clear by code not followed here (a helper, SQL that is not a literal) is not seen, which errs
+    // toward silence. Compare the DELETE's key, and read helpers, if real code needs it.
+    const keyed = [...pinnedValues(read.sql ?? "").keys()];
+    const cleared =
+      s.shape.op === "insert" &&
+      (clears.get(unitOf(s.fn)) ?? []).some(
+        (t) =>
+          t.binding === s.binding &&
+          t.shape.table?.toLowerCase() === table.toLowerCase() &&
+          (t.shape.op === "delete" || keyed.some((c) => updatedColumns(t.sql ?? "").has(c))) &&
+          runsOf(t).some((x) => x.at > after && x.at < last),
+      );
     // batch() is not a mitigation: it runs fixed statements in order, and an UPDATE that hits no row does not roll it back (spec §9.3).
     // A changes check or RETURNING names a winner only on a conditional write: otherwise every racer gets `changes` 1
     // and a row back. An INSERT that overwrites (OR REPLACE, DO UPDATE) lets the last writer replace the first winner.
     const overwrites = s.shape.onConflict && !s.shape.ignoresDuplicate;
     const conditional = s.shape.conditional || s.shape.ignoresDuplicate;
     const mitigations: D1Mitigation[] = [];
-    if (!overwrites) {
+    if (!overwrites && !cleared) {
       if (s.shape.conditional) mitigations.push("conditional_where");
       if (conditional && checked) mitigations.push("checks_changes");
       // A returned row names the winner only to code that reads it.
       if (conditional && s.shape.returning && checked) mitigations.push("returning");
       if (s.shape.ignoresDuplicate && checked) mitigations.push("on_conflict");
     }
-    const pinned = s.shape.op === "insert" ? sameValues(read, s, after) : [];
-    // A DELETE, or an UPDATE that sets a pinned column, run between the check and the INSERT lets a second request clear
-    // the first one's row: both INSERTs then succeed and no UNIQUE fires.
-    // shortcut: a clear by code not followed here (a helper, SQL that is not a literal) is not seen, which errs toward
-    // silence; read helpers if real code clears keys that way.
-    const cleared = pinned.length > 0 && (clears.get(unitOf(s.fn)) ?? []).some(
-      (t) =>
-        t.binding === s.binding &&
-        t.shape.table?.toLowerCase() === table.toLowerCase() &&
-        (t.shape.op === "delete" || pinned.some((c) => updatedColumns(t.sql ?? "").has(c))) &&
-        runsOf(t).some((x) => x.at > after && x.at < last),
-    );
-    const same = cleared ? [] : pinned;
+    const same = s.shape.op === "insert" && !cleared ? sameValues(read, s, after) : [];
     drafts.push({
       symbol: fn,
       at: s.call.start,
