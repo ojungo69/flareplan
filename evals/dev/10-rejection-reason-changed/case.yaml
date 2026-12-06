@@ -3,7 +3,6 @@ title: The reason a candidate was rejected no longer holds
 domain: change
 answerable: true
 owner: Task 15 (with Task 10's sources sync)
-red: true
 repo: ../../../fixtures/workers/booking-kv
 fetch:
   "https://developers.cloudflare.com/kv/concepts/how-kv-works/": ../../../fixtures/docs/raw/consistency-semantics--kv-how.md

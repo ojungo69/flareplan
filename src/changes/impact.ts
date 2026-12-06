@@ -1,0 +1,171 @@
+import { matchesGlob } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
+import { canonicalize, type Digest, digest, sha256Hex } from "../core/canonical.ts";
+import { makeId } from "../core/ids.ts";
+import { openLedger } from "../core/ledger.ts";
+import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import type { Predicate } from "../core/schema/inputs.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
+import { currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
+import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
+
+interface Planned {
+  trigger: ChangeImpact["trigger"];
+  before: Digest | null;
+  after: Digest | null;
+  reasons: string[];
+  notify: boolean;
+}
+
+const clip = (s: string, n = 600) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/** The recorded and current digest of what a predicate watches, for ChangeImpact.before/after. */
+function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], m: Model): { before: Digest | null; after: Digest | null } {
+  if ("fact_changed" in p) return { before: prev.facts[p.fact_changed] ?? null, after: cur.facts[p.fact_changed] ?? null };
+  if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
+  if ("code_changed" in p) {
+    const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([k]) => matchesGlob(pathOfCodeDep(k), p.code_changed)).sort());
+    return { before: digest(pick(prev)), after: digest(pick(cur)) };
+  }
+  if ("product_status" in p) {
+    // The catalog status and the facts behind it: a later flip back to the same value with new evidence is a new impact.
+    const product = m.catalog.products.find((x) => x.id === p.product_status.product);
+    if (!product) return { before: null, after: null };
+    const evidence = product.status.fact_ids.map((id) => [id, m.facts.get(id) ? factDigest(m.facts.get(id) as SourceFact) : null]);
+    return { before: null, after: digest({ status: product.status.value, evidence }) };
+  }
+  return { before: null, after: null };
+}
+
+const STATUS_FILE = "rule-status.json";
+const statusKey = (rule: string, subject: string) => `${rule}\0${subject}`;
+
+async function readStatuses(root: StateRoot): Promise<Record<string, string> | null> {
+  try {
+    const v: unknown = JSON.parse(await readFileCapped(await safePath(root.privateDir, STATUS_FILE), 4 * 1024 * 1024));
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, string>) : null;
+  } catch {
+    // Missing or torn: this run becomes the baseline, as with the check cache. Never a reason to fail.
+    return null;
+  }
+}
+
+/** Last status per rule and subject, kept in the private state dir so a status change can be told from "unchanged" (spec §7 step 5). */
+async function statusChanges(root: StateRoot, results: readonly CheckResult[]): Promise<Map<string, { rule: string; from: string; to: string; after: Digest }[]>> {
+  const prev = await readStatuses(root);
+  const next: Record<string, string> = {};
+  const changed = new Map<string, { rule: string; from: string; to: string; after: Digest }[]>();
+  for (const r of results) {
+    const k = statusKey(r.rule, r.subject);
+    next[k] = r.status;
+    const from = prev?.[k];
+    if (from !== undefined && from !== r.status) changed.set(r.subject, [...(changed.get(r.subject) ?? []), { rule: r.rule, from, to: r.status, after: r.inputs_digest }]);
+  }
+  if (JSON.stringify(prev) !== JSON.stringify(next)) {
+    const path = await safePath(root.privateDir, STATUS_FILE);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFileAtomic(path, JSON.stringify(next), 0o600);
+  }
+  return changed;
+}
+
+function verifyWith(d: Decision, p: ChangeImpact["trigger"], id: string, notify: boolean): string[] {
+  const out = [`flareplan explain ${d.id}`];
+  if ("fact_changed" in p) out.push(`flareplan facts show ${p.fact_changed}`);
+  if ("code_changed" in p || "rule_status_changed" in p) out.push("flareplan check");
+  return notify ? [...out, `flareplan change triage ${id} --verdict <still-valid|needs-redecision|dismissed>`] : out;
+}
+
+/**
+ * Open impacts that should notify now. Suppressions are evaluated at read time so a suppression added after the
+ * impact existed mutes it, and one that expired or whose fact changed again lets it resurface (spec §12).
+ * An unreadable suppressions file is reported, never treated as "no suppressions" silently.
+ */
+export async function notifyingImpacts(root: StateRoot, m: Model, now: string): Promise<{ open: ChangeImpact[]; suppressionsInvalid: boolean }> {
+  let list: Suppression[] = [];
+  let suppressionsInvalid = false;
+  try {
+    list = await readSuppressions(root);
+  } catch {
+    suppressionsInvalid = true;
+  }
+  const all = await (await openLedger(root)).list("ChangeImpact");
+  return { open: all.filter((i) => i.triage === "open" && i.notify && !isSuppressed(list, i.decision, i.trigger, m, now)), suppressionsInvalid };
+}
+
+/**
+ * Compares every decision's recorded dependencies with the current ones and writes a ChangeImpact for each change
+ * (spec §7 step 5, §12). A fired reconsider-when predicate notifies; a changed input that no predicate watches is
+ * recorded without notifying. Predicates are re-checked on every run, whether or not a status changed. No semantic
+ * judgement. Idempotent: an impact is keyed by decision, trigger and the digests, so the same change writes once.
+ * Returns only the impacts written by this call.
+ */
+export async function computeImpacts(root: StateRoot, m: Model, now: string, results?: readonly CheckResult[]): Promise<ChangeImpact[]> {
+  const ledger = await openLedger(root);
+  const statusChanged = results ? await statusChanges(root, results) : new Map();
+  const written: ChangeImpact[] = [];
+  for (const d of m.decisions) {
+    if (d.status === "superseded" || d.status === "deprecated") continue;
+    const cur = await currentDeps(root, d.deps, m);
+    const planned = new Map<string, Planned>();
+    for (const ns of d.not_selected) {
+      for (const p of ns.reconsider_when) {
+        if (evaluatePredicate(p, d.deps, cur, m) !== "fired") continue;
+        const key = canonicalize(p);
+        const hit = planned.get(key);
+        if (hit) hit.reasons.push(ns.reason);
+        else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m), reasons: [ns.reason], notify: true });
+      }
+    }
+    // Changed inputs that no fired predicate covers are still recorded, without notifying.
+    const silent = (trigger: Predicate) => {
+      const key = canonicalize(trigger);
+      if (!planned.has(key)) planned.set(key, { trigger, ...digestsOf(trigger, d.deps, cur, m), reasons: [d.context], notify: false });
+    };
+    // A rule result whose status differs from the last run notifies, even when no predicate watches it (spec §7 step 5, §12).
+    // A result is attached to a decision when its subject is that decision or one of the facts it recorded.
+    for (const subject of [d.id, ...Object.keys(d.deps.facts)]) {
+      for (const c of statusChanged.get(subject) ?? []) {
+        const trigger = { rule_status_changed: { rule: c.rule, from: c.from, to: c.to } } as ChangeImpact["trigger"];
+        planned.set(canonicalize(trigger), { trigger, before: null, after: c.after, reasons: [d.context], notify: true });
+      }
+    }
+    for (const id of Object.keys(d.deps.facts)) if (d.deps.facts[id] !== cur.facts[id]) silent({ fact_changed: id });
+    for (const id of Object.keys(d.deps.requirements)) if (d.deps.requirements[id] !== cur.requirements[id]) silent({ requirement_changed: id });
+    const changedPaths = new Set(Object.keys(d.deps.code).filter((k) => d.deps.code[k] !== cur.code[k]).map(pathOfCodeDep));
+    for (const path of changedPaths) {
+      const covered = [...planned.values()].some((x) => "code_changed" in x.trigger && matchesGlob(path, x.trigger.code_changed));
+      if (!covered) silent({ code_changed: path });
+    }
+
+    for (const [key, pl] of planned) {
+      const salt = `${d.id}\0${key}\0${pl.before}\0${pl.after}`;
+      const id = makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
+      if (await ledger.read("ChangeImpact", id)) continue;
+      const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
+      const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);
+      written.push(
+        await ledger.write(
+          "ChangeImpact",
+          {
+            id,
+            decision: d.id,
+            trigger: pl.trigger,
+            before: pl.before,
+            after: pl.after,
+            previous_reason: clip(pl.reasons.join("\n")),
+            remaining_concerns: [...others, ...openObligations],
+            verify_with: verifyWith(d, pl.trigger, id, pl.notify),
+            // Suppression is applied when impacts are listed, not here: a record is written once, a suppression can start or end later.
+            notify: pl.notify,
+            triage: "open",
+          },
+          { expectRevision: null, actor: "flareplan", now },
+        ),
+      );
+    }
+  }
+  return written;
+}

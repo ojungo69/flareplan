@@ -1,0 +1,300 @@
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { computeImpacts, notifyingImpacts } from "../../src/changes/impact.ts";
+import { evaluatePredicate, factDigest } from "../../src/changes/predicates.ts";
+import { addSuppression, isSuppressed, readSuppressions } from "../../src/changes/suppress.ts";
+import { change } from "../../src/commands/change.ts";
+import { changes } from "../../src/commands/changes.ts";
+import type { CommandContext } from "../../src/commands/context.ts";
+import { suppress } from "../../src/commands/suppress.ts";
+import { digestText } from "../../src/core/canonical.ts";
+import { loadModel } from "../../src/core/engine.ts";
+import { openLedger } from "../../src/core/ledger.ts";
+import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
+import type { Model } from "../../src/core/schema/model.ts";
+import type { CheckResult, Decision, DecisionDeps, SourceFact } from "../../src/core/schema/records.ts";
+
+const NOW = "2026-12-06T12:00:00.000Z";
+const d = (s: string) => digestText(s);
+const FACT = "SF-kv-no-atomic";
+const fact = (context: string): SourceFact =>
+  ({ id: FACT, quote_digest: d("q"), context_digest: d(context), context, freshness: "current" }) as unknown as SourceFact;
+
+const deps = (over: Partial<DecisionDeps> = {}): DecisionDeps => ({ requirements: {}, facts: {}, code: {}, snapshot: null, rules: {}, ...over });
+const decision = (over: Partial<Decision> = {}): Decision =>
+  ({
+    id: "DEC-booking-1234",
+    key: "booking",
+    status: "accepted",
+    title: "t",
+    context: "chosen because D1 is atomic",
+    obligations: [],
+    deps: deps({ facts: { [FACT]: factDigest(fact("old")) } }),
+    not_selected: [{ candidate: "status-quo", state: "rejected", reason: "単一の勝者を保証できない。", reconsider_when: [{ fact_changed: FACT }] }],
+    ...over,
+  }) as unknown as Decision;
+
+const model = (over: Partial<Model> = {}, f = fact("new")): Model =>
+  ({
+    now: NOW,
+    catalog: { products: [{ id: "kv", status: { value: "beta", fact_ids: [] } }, { id: "mystery", status: { value: "unknown", fact_ids: [] } }], capabilities: [] },
+    requirements: [],
+    facts: new Map([[FACT, f]]),
+    code: { files: [], facts: [] },
+    account: null,
+    decisions: [decision()],
+    ...over,
+  }) as unknown as Model;
+
+describe("evaluatePredicate", () => {
+  const m = model();
+  const prev = deps({ facts: { [FACT]: d("a") }, requirements: { "REQ-x": d("r") }, code: { "src/a.ts": d("1"), "kv.read:src/b.ts#f": d("2") } });
+  it("fact and requirement changes", () => {
+    expect(evaluatePredicate({ fact_changed: FACT }, prev, deps({ facts: { [FACT]: d("a") } }), m)).toBe("not_fired");
+    expect(evaluatePredicate({ fact_changed: FACT }, prev, deps({ facts: { [FACT]: d("b") } }), m)).toBe("fired");
+    // a fact that vanished is a change, never "unchanged"
+    expect(evaluatePredicate({ fact_changed: FACT }, prev, deps(), m)).toBe("fired");
+    // no baseline recorded: cannot be judged
+    expect(evaluatePredicate({ fact_changed: "SF-other" }, prev, deps(), m)).toBe("not_evaluated");
+    expect(evaluatePredicate({ requirement_changed: "REQ-x" }, prev, deps({ requirements: { "REQ-x": d("r2") } }), m)).toBe("fired");
+  });
+  it("code globs match recorded files only", () => {
+    const same = deps({ code: { ...prev.code } });
+    expect(evaluatePredicate({ code_changed: "src/**" }, prev, same, m)).toBe("not_fired");
+    expect(evaluatePredicate({ code_changed: "src/b.ts" }, prev, deps({ code: { "src/a.ts": d("1"), "kv.read:src/b.ts#f": d("9") } }), m)).toBe("fired");
+    expect(evaluatePredicate({ code_changed: "lib/**" }, prev, same, m)).toBe("not_evaluated");
+  });
+  it("after, product_status", () => {
+    expect(evaluatePredicate({ after: "2026-12-05" }, prev, prev, m)).toBe("fired");
+    expect(evaluatePredicate({ after: "2026-12-06" }, prev, prev, m)).toBe("not_fired");
+    expect(evaluatePredicate({ product_status: { product: "kv", is: "generally-available" } }, prev, prev, m)).toBe("not_fired");
+    expect(evaluatePredicate({ product_status: { product: "kv", is: "beta" } }, prev, prev, m)).toBe("fired");
+  });
+  it("missing inputs and unsupported forms are not_evaluated, never not_fired", () => {
+    expect(evaluatePredicate({ product_status: { product: "nope", is: "beta" } }, prev, prev, m)).toBe("not_evaluated");
+    expect(evaluatePredicate({ product_status: { product: "mystery", is: "beta" } }, prev, prev, m)).toBe("not_evaluated");
+    expect(evaluatePredicate({ product_status: { product: "kv", is: "deprecated" } }, prev, prev, m)).toBe("not_evaluated");
+    expect(evaluatePredicate({ usage_over: { metric: "reads", per: "day", value: 1 } }, prev, prev, m)).toBe("not_evaluated");
+    expect(evaluatePredicate({ plan_is: "free" }, prev, prev, m)).toBe("not_evaluated");
+    expect(evaluatePredicate({ manual: "look again" }, prev, prev, m)).toBe("not_evaluated");
+  });
+});
+
+let base: string;
+let root: StateRoot;
+const savedHome = process.env.FLAREPLAN_HOME;
+beforeEach(async () => {
+  base = await mkdtemp(join(tmpdir(), "flareplan-changes-"));
+  process.env.FLAREPLAN_HOME = join(base, "home");
+  await cp(fileURLToPath(new URL("../../fixtures/workers/booking-kv", import.meta.url)), join(base, "repo"), { recursive: true });
+  root = await resolveStateRoot({ repo: join(base, "repo") });
+});
+afterEach(async () => {
+  process.env.FLAREPLAN_HOME = savedHome;
+  await rm(base, { recursive: true, force: true });
+});
+
+describe("computeImpacts", () => {
+  const result = (status: string, subject = "DEC-booking-1234", inputs = d("in1")) =>
+    ({ rule: "decision.demo", rule_version: 1, rule_kind: "deterministic", subject, status, inputs_digest: inputs }) as unknown as CheckResult;
+  it("a rule status change notifies even when no predicate watches it; an unchanged status stays quiet", async () => {
+    const m = model({}, fact("old")); // the fact is unchanged, so no predicate fires
+    expect(await computeImpacts(root, m, NOW, [result("pass")])).toHaveLength(0); // first run is the baseline
+    expect(await computeImpacts(root, m, NOW, [result("pass", "DEC-booking-1234", d("in2"))])).toHaveLength(0);
+    const [imp] = await computeImpacts(root, m, NOW, [result("fail", "DEC-booking-1234", d("in3"))]);
+    expect(imp).toMatchObject({ trigger: { rule_status_changed: { rule: "decision.demo", from: "pass", to: "fail" } }, notify: true, triage: "open" });
+    expect(imp!.previous_reason).toContain("D1 is atomic");
+    expect(await computeImpacts(root, m, NOW, [result("fail", "DEC-booking-1234", d("in3"))])).toHaveLength(0);
+    expect((await notifyingImpacts(root, m, NOW)).open.map((i) => i.id)).toEqual([imp!.id]);
+  });
+  it("a product_status impact records the catalog evidence digest, so a later flip is a new impact", async () => {
+    const dec = decision({ not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [{ product_status: { product: "kv", is: "beta" } }] }] } as Partial<Decision>);
+    const [imp] = await computeImpacts(root, model({ decisions: [dec] }), NOW);
+    expect(imp!.after).not.toBeNull();
+  });
+  it("writes an impact with the previous reason when a watched fact changed, once", async () => {
+    const [imp] = await computeImpacts(root, model(), NOW);
+    expect(imp).toMatchObject({ decision: "DEC-booking-1234", trigger: { fact_changed: FACT }, previous_reason: "単一の勝者を保証できない。", notify: true, triage: "open" });
+    expect(imp?.before).not.toBe(imp?.after);
+    expect(imp?.verify_with.join("\n")).toContain(`facts show ${FACT}`);
+    expect(await computeImpacts(root, model(), NOW)).toEqual([]);
+    expect(await (await openLedger(root)).list("ChangeImpact")).toHaveLength(1);
+  });
+  it("lists the other rejected candidates and open obligations as remaining concerns", async () => {
+    const dec = decision({
+      not_selected: [
+        { candidate: "status-quo", state: "rejected", reason: "r1", reconsider_when: [{ fact_changed: FACT }] },
+        { candidate: "do-coordinator", state: "deferred", reason: "r2", reconsider_when: [{ manual: "x" }] },
+      ],
+      obligations: [{ id: "OBL-t-0001", status: "open" } as never],
+    });
+    const [imp] = await computeImpacts(root, model({ decisions: [dec] }), NOW);
+    expect(imp?.remaining_concerns).toEqual(["do-coordinator: r2", "OBL-t-0001: open"]);
+  });
+  it("records a changed input no predicate watches without notifying", async () => {
+    const dec = decision({ not_selected: [] });
+    const [imp] = await computeImpacts(root, model({ decisions: [dec] }), NOW);
+    expect(imp).toMatchObject({ trigger: { fact_changed: FACT }, notify: false, previous_reason: "chosen because D1 is atomic" });
+  });
+  it("writes nothing when nothing changed and no predicate fired", async () => {
+    expect(await computeImpacts(root, model({}, fact("old")), NOW)).toEqual([]);
+  });
+  it("re-checks a predicate even though the inputs did not change", async () => {
+    const dec = decision({ deps: deps(), not_selected: [{ candidate: "x", state: "deferred", reason: "wait for GA", reconsider_when: [{ product_status: { product: "kv", is: "beta" } }] }] });
+    const [imp] = await computeImpacts(root, model({ decisions: [dec] }), NOW);
+    expect(imp).toMatchObject({ trigger: { product_status: { product: "kv", is: "beta" } }, notify: true, previous_reason: "wait for GA" });
+  });
+  it("skips superseded decisions", async () => {
+    expect(await computeImpacts(root, model({ decisions: [decision({ status: "superseded" })] }), NOW)).toEqual([]);
+  });
+  it("the record keeps the predicate's notify intent; suppression is applied when listing", async () => {
+    await addSuppression(root, { decision: "DEC-booking-1234", reason: "known churn", until: "2026-12-20" }, model(), NOW);
+    const [imp] = await computeImpacts(root, model(), NOW);
+    expect(imp?.notify).toBe(true);
+    expect((await notifyingImpacts(root, model(), NOW)).open).toEqual([]);
+  });
+  it("a suppression added after the impact exists mutes it", async () => {
+    await computeImpacts(root, model(), NOW);
+    expect((await notifyingImpacts(root, model(), NOW)).open).toHaveLength(1);
+    await addSuppression(root, { decision: "DEC-booking-1234", reason: "known churn", until: "2026-12-20" }, model(), NOW);
+    expect((await notifyingImpacts(root, model(), NOW)).open).toEqual([]);
+  });
+  it("an expired suppression lets the impact resurface", async () => {
+    await computeImpacts(root, model(), NOW);
+    await addSuppression(root, { decision: "DEC-booking-1234", reason: "known churn", until: "2026-12-20" }, model(), NOW);
+    expect((await notifyingImpacts(root, model(), "2026-12-21T00:00:00.000Z")).open).toHaveLength(1);
+  });
+  it("a suppression until the fact changes again ends when it does", async () => {
+    await addSuppression(root, { fact: FACT, reason: "r", untilFactChanges: true }, model(), NOW);
+    await computeImpacts(root, model(), NOW);
+    expect((await notifyingImpacts(root, model(), NOW)).open).toEqual([]);
+    expect((await notifyingImpacts(root, model({}, fact("newer")), NOW)).open).toHaveLength(1);
+  });
+  it("an unreadable suppressions file is reported and does not stop listing", async () => {
+    await computeImpacts(root, model(), NOW);
+    await mkdir(root.root, { recursive: true });
+    await writeFile(join(root.root, "suppressions.json"), "{nope");
+    const r = await notifyingImpacts(root, model(), NOW);
+    expect(r.suppressionsInvalid).toBe(true);
+    expect(r.open).toHaveLength(1);
+  });
+  it("a context-only fact change still fires fact_changed (pinned; spec 8.3 deviation awaits the coordinator)", () => {
+    const dec = decision();
+    const cur = { ...dec.deps, facts: { [FACT]: factDigest({ ...fact("old"), context_digest: d("other") } as SourceFact) } };
+    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, model())).toBe("fired");
+  });
+});
+
+describe("suppressions", () => {
+  const m = model();
+  it("requires a reason and an end, and caps the end at 90 days", async () => {
+    const ok = { decision: "DEC-booking-1234", reason: "r", until: "2026-12-20" };
+    await expect(addSuppression(root, { ...ok, reason: " " }, m, NOW)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    await expect(addSuppression(root, { decision: ok.decision, reason: "r" }, m, NOW)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    await expect(addSuppression(root, { ...ok, until: "2027-03-07" }, m, NOW)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    await expect(addSuppression(root, { ...ok, until: "2026-12-06" }, m, NOW)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    await expect(addSuppression(root, { reason: "r", until: "2026-12-20" }, m, NOW)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    await expect(addSuppression(root, { ...ok, decision: "DEC-nope-0000" }, m, NOW)).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+    expect(await readSuppressions(root)).toEqual([]);
+    expect((await addSuppression(root, { ...ok, until: "2027-03-06" }, m, NOW)).expires_at).toBe("2027-03-06");
+  });
+  it("a condition alone still ends within 90 days and needs a fact", async () => {
+    await expect(addSuppression(root, { decision: "DEC-booking-1234", reason: "r", untilFactChanges: true }, m, NOW)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    const s = await addSuppression(root, { fact: FACT, reason: "r", untilFactChanges: true }, m, NOW);
+    expect(s.expires_at).toBe("2027-03-06");
+    const trigger = { fact_changed: FACT };
+    expect(isSuppressed([s], "DEC-booking-1234", trigger, m, NOW)).toBe(true);
+    // the fact changed again
+    expect(isSuppressed([s], "DEC-booking-1234", trigger, model({}, fact("newer")), NOW)).toBe(false);
+    // expired
+    expect(isSuppressed([s], "DEC-booking-1234", trigger, m, "2027-03-07T00:00:00.000Z")).toBe(false);
+  });
+  it("is stored once", async () => {
+    const input = { decision: "DEC-booking-1234", reason: "r", until: "2026-12-20" };
+    await addSuppression(root, input, m, NOW);
+    await addSuppression(root, input, m, NOW);
+    expect(await readSuppressions(root)).toHaveLength(1);
+  });
+});
+
+function ctx(over: Partial<CommandContext> = {}): { c: CommandContext; out: () => string } {
+  let out = "";
+  const c: CommandContext = {
+    cwd: join(base, "repo"),
+    now: NOW,
+    exec: async () => ({ stdout: "", stderr: "", code: 1, signal: null }),
+    fetcher: async (u) => ({ status: 404, contentType: "text/plain", body: "", finalUrl: u.href }),
+    stdout: (s) => (out += s),
+    ...over,
+  };
+  return { c, out: () => out };
+}
+
+describe("commands", () => {
+  it("suppress add refuses without a terminal", async () => {
+    const { c, out } = ctx();
+    const exit = await suppress(["add", "--decision", "DEC-x-0000", "--reason", "r", "--until", "2026-12-20", "--json"], c);
+    expect(exit).not.toBe(0);
+    expect(JSON.parse(out()).errors[0].code).toBe("E_NEEDS_TTY");
+  });
+  it("suppress add on a terminal stores a record from the flags", async () => {
+    const real = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    try {
+      const factId = [...(await loadModel(root, { now: NOW })).facts.keys()][0]!;
+      const { c, out } = ctx();
+      const exit = await suppress(["add", "--fact", factId, "--reason", "known", "--until-fact-changes", "--repo", join(base, "repo"), "--json"], c);
+      expect(exit).toBe(0);
+      const stored = await readSuppressions(root);
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ fact: factId, reason: "known" });
+      expect(stored[0]!.until_fact_changes?.fact).toBe(factId);
+      expect(JSON.parse(out()).results[0].id).toBe(stored[0]!.id);
+    } finally {
+      if (real) Object.defineProperty(process.stdin, "isTTY", real);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
+  });
+  it("change triage updates an impact, rejects a bad verdict and an unknown ID", async () => {
+    const [imp] = await computeImpacts(root, model(), NOW);
+    const run = async (args: string[]) => {
+      const { c, out } = ctx();
+      const exit = await change([...args, "--json"], c);
+      return { exit, env: JSON.parse(out()) };
+    };
+    const bad = await run(["triage", imp!.id, "--verdict", "still-vlaid"]);
+    expect(bad.env.errors[0]).toMatchObject({ code: "E_VALIDATION", did_you_mean: ["still-valid"] });
+    expect((await run(["triage", "IMP-nope-0000", "--verdict", "dismissed"])).env.errors[0].code).toBe("E_NOT_FOUND");
+    const ok = await run(["triage", imp!.id, "--verdict", "needs-redecision"]);
+    expect(ok.exit).toBe(0);
+    expect(ok.env.results[0]).toMatchObject({ id: imp!.id, triage: "needs-redecision" });
+    expect((await (await openLedger(root)).read("ChangeImpact", imp!.id))?.triage).toBe("needs-redecision");
+  });
+  it("changes reports an unreachable Directory as unavailable with an action, not as no new products", async () => {
+    const { c, out } = ctx();
+    const exit = await changes(["--repo", join(base, "repo"), "--json"], c);
+    const env = JSON.parse(out());
+    // 4 covers both an open triage and an unreachable Directory; the fetch_source Action tells them apart.
+    expect(exit).toBe(4);
+    expect(env.results.at(-1).directory).toEqual({ status: "unavailable", reason: "http_status", basis: "catalog" });
+    expect(env.actions.some((a: { kind: string }) => a.kind === "fetch_source")).toBe(true);
+  });
+  it("changes lists new Directory products with names only in untrusted[]", async () => {
+    const body = await readFile(fileURLToPath(new URL("../../fixtures/docs/directory.md", import.meta.url)), "utf8");
+    const { c, out } = ctx({ fetcher: async (u) => ({ status: 200, contentType: "text/markdown", body, finalUrl: u.href }) });
+    await changes(["--repo", join(base, "repo"), "--json"], c);
+    const env = JSON.parse(out());
+    const res = env.results.at(-1);
+    expect(res.directory).toEqual({ status: "ok", basis: "catalog" });
+    expect(res.unclassified_products.length).toBeGreaterThan(0);
+    // results carry slugs only; the third-party names live in untrusted[]
+    expect(env.untrusted).toHaveLength(res.unclassified_products.length);
+    expect(res.unclassified_products.every((p: unknown) => typeof p === "string")).toBe(true);
+    for (const u of env.untrusted) {
+      expect(JSON.stringify(env.actions)).not.toContain(u.text);
+    }
+  });
+});
