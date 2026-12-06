@@ -177,6 +177,25 @@ describe("paginate strict completeness", () => {
     expect(asked).toHaveLength(3);
   });
 
+  // cf pages by offset: a namespace deleted after page 1 shifts page 2 by one, so one item is never seen, yet the
+  // items counted agree with the totals the last page reports.
+  it("a listing whose totals change between pages is partial, not complete", async () => {
+    const { t } = pages((p) =>
+      p.page === 1
+        ? { kind: "ok", items: kv(100), info: { page: 1, per_page: 100, total_count: 250, total_pages: 3 } }
+        : { kind: "ok", items: kv(p.page === 2 ? 100 : 49, p.page === 2 ? 101 : 201), info: { page: p.page, per_page: 100, total_count: 249, total_pages: 3 } },
+    );
+    const { coverage } = await paginate(t, "kv.namespaces.list", P);
+    expect(coverage).toMatchObject({ status: "partial", reason: "listing_changed", pages_fetched: 1 });
+  });
+
+  it("an item that comes back on a later page is partial, not complete", async () => {
+    // One namespace inserted and one deleted between the pages: the totals stay, and page 2 repeats page 1's last item.
+    const { t } = pages((p) => ({ kind: "ok", items: kv(100, p.page === 1 ? 0 : 99), info: { page: p.page, per_page: 100, total_count: 200, total_pages: 2 } }));
+    const { coverage } = await paginate(t, "kv.namespaces.list", P);
+    expect(coverage).toMatchObject({ status: "partial", reason: "listing_changed", pages_fetched: 1 });
+  });
+
   it("fewer items than total_count is partial", async () => {
     const { t } = pages(() => ({ kind: "ok", items: kv(3), info: { page: 1, per_page: 100, total_count: 5, total_pages: 1 } }));
     expect((await paginate(t, "kv.namespaces.list", P)).coverage).toMatchObject({ status: "partial", reason: "count_mismatch" });

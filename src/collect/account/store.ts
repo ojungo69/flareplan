@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { makeAction } from "../../core/actions.ts";
 import { FlareplanError } from "../../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../../core/paths.ts";
+import { loadRegistry } from "../../core/registry.ts";
 import { AccountSnapshot } from "../../core/schema/account.ts";
 import { accountDigest } from "./inventory.ts";
 
@@ -46,7 +47,12 @@ export async function clearAccountSnapshot(root: StateRoot): Promise<void> {
   await rm(await safePath(root.privateDir, FILE), { force: true });
 }
 
-/** null before the first `inspect --account`. A file that fails its schema or digest is an error, never trusted. */
+/**
+ * null before the first `inspect --account`, and once registry.json maps the snapshot's label to another account:
+ * its labels serve every repository on this machine, so another one may have re-pointed it, and the snapshot no
+ * longer shows the account the label names (the next `inspect --account` takes one that does). A file that fails its
+ * schema or digest is an error, never trusted.
+ */
 export async function loadLatestAccountSnapshot(root: StateRoot): Promise<AccountSnapshot | null> {
   let text: string;
   try {
@@ -61,5 +67,8 @@ export async function loadLatestAccountSnapshot(root: StateRoot): Promise<Accoun
   } catch {
     throw bad("bad_schema");
   }
-  return verified(value);
+  const snapshot = verified(value);
+  const { label, hash } = snapshot.account;
+  const repointed = (await loadRegistry()).accounts.some((a) => a.label === label && a.hash !== hash);
+  return repointed ? null : snapshot;
 }

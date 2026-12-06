@@ -41,7 +41,8 @@ export const REMOTE_KEYS: ReadonlySet<string> = new Set([
   ...["send_email", "stream", "vectorize", "vpc_networks", "vpc_services"],
 ]);
 
-const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
+/** The reason a key cleared by a non-literal part is unresolved; exported so a rule can tell it from the others. */
+export const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
 
 function varBinding(name: string, value: unknown): Binding {
   const kept = !SECRET_NAME.test(name) && (typeof value === "string" || typeof value === "number") && /^\d+$/.test(String(value));
@@ -66,39 +67,56 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
       else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) unresolved.push({ key, reason: "an entry has no literal binding name" });
     }
   };
+  // A collection in a shape Wrangler does not read (not a list, an entry that is not an object, a table that is not
+  // one) is unresolved, never "no bindings": what it was meant to declare is not known.
+  const wrong = (key: string) => unresolved.push({ key, reason: "is not in a shape Wrangler reads, so what it declares is not known" });
+  const list = (key: string, x: unknown): Obj[] => {
+    if (x !== undefined && !(Array.isArray(x) && x.every(isObj))) wrong(key);
+    return objs(x);
+  };
+  const table = (key: string, x: unknown): Obj => {
+    if (x !== undefined && !isObj(x)) wrong(key);
+    return isObj(x) ? x : {};
+  };
   // Left out, `remote` is false (Wrangler's default). In a cleared entry of a kind that can be remote, it is not known
   // unless written after the spread.
   const remote = (b: Obj, key: string) => (Object.hasOwn(b, "remote") ? b.remote === true : cleared.has(b) && REMOTE_KEYS.has(key) ? null : false);
-  each("kv_namespaces", objs(v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
-  each("d1_databases", objs(v.d1_databases), "binding", (b, name) => ({
+  // An optional ID or script left out is null; "" when the config does not state it literally: a value that is not a
+  // string, or one a spread in a cleared entry may set because it is not written after the spread.
+  const optional = (b: Obj, key: string) => (Object.hasOwn(b, key) ? (str(b[key]) ?? "") : cleared.has(b) ? "" : null);
+  each("kv_namespaces", list("kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
+  each("d1_databases", list("d1_databases", v.d1_databases), "binding", (b, name) => ({
     type: "d1",
     name,
-    database_id: str(b.database_id),
+    database_id: optional(b, "database_id"),
     database_name: str(b.database_name),
     migrations_dir: str(b.migrations_dir),
     ...(typeof b.migrations_pattern === "string" ? { migrations_pattern: b.migrations_pattern } : {}),
     remote: remote(b, "d1_databases"),
   }));
-  each("r2_buckets", objs(v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), remote: remote(b, "r2_buckets") }));
-  const queues = isObj(v.queues) ? v.queues : {};
-  each("queues", objs(queues.producers), "binding", (b, name) => ({ type: "queue_producer", name, queue: str(b.queue) ?? "" }));
-  const durable = isObj(v.durable_objects) ? v.durable_objects : {};
-  each("durable_objects", objs(durable.bindings), "name", (b, name) => ({
+  // Left out, a bucket is in the default jurisdiction; in a cleared entry that is not known unless written after the spread.
+  const jurisdiction = (b: Obj) => (Object.hasOwn(b, "jurisdiction") ? str(b.jurisdiction) : cleared.has(b) ? null : "default");
+  each("r2_buckets", list("r2_buckets", v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), jurisdiction: jurisdiction(b), remote: remote(b, "r2_buckets") }));
+  const queues = table("queues", v.queues);
+  // "" (here, for class_name and for a consumer's queue) is a name the config does not state literally: never looked up.
+  each("queues", list("queues", queues.producers), "binding", (b, name) => ({ type: "queue_producer", name, queue: str(b.queue) ?? "" }));
+  const durable = table("durable_objects", v.durable_objects);
+  each("durable_objects", list("durable_objects", durable.bindings), "name", (b, name) => ({
     type: "durable_object",
     name,
     class_name: str(b.class_name) ?? "",
-    script_name: str(b.script_name),
+    script_name: optional(b, "script_name"),
   }));
-  each("services", objs(v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "" }));
+  each("services", list("services", v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "" }));
   for (const [key, nameKey] of Object.entries(OTHER_BINDING_KEYS)) {
     const raw = v[key];
     if (raw === undefined) continue;
     // A single object (ai, browser, ...) or a list of them.
-    each(key, isObj(raw) ? [raw] : objs(raw), nameKey, (b, name) => ({ type: "other", name, config_key: key, remote: remote(b, key) }));
+    each(key, isObj(raw) ? [raw] : list(key, raw), nameKey, (b, name) => ({ type: "other", name, config_key: key, remote: remote(b, key) }));
   }
-  each("unsafe", objs((isObj(v.unsafe) ? v.unsafe : {}).bindings), "name", (b, name) => ({ type: "other", name, config_key: "unsafe", remote: false }));
-  for (const key of NAME_MAP_KEYS) for (const name of Object.keys(isObj(v[key]) ? (v[key] as Obj) : {})) out.push({ type: "other", name, config_key: key, remote: false });
-  for (const [name, value] of Object.entries(isObj(v.vars) ? v.vars : {})) out.push(varBinding(name, value));
+  each("unsafe", list("unsafe", table("unsafe", v.unsafe).bindings), "name", (b, name) => ({ type: "other", name, config_key: "unsafe", remote: false }));
+  for (const key of NAME_MAP_KEYS) for (const name of Object.keys(table(key, v[key]))) out.push({ type: "other", name, config_key: key, remote: false });
+  for (const [name, value] of Object.entries(table("vars", v.vars))) out.push(varBinding(name, value));
   return out;
 }
 
@@ -195,19 +213,22 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
     if (!isObj(raw)) unresolved.push({ key: "*", reason: "this environment is not an object, so none of its keys are known" });
     const effective: Obj = { ...own };
     const lostTop = lost.get(null) ?? new Set<string>();
+    // An environment whose own keys are not all known (a spread over it) may override what it would inherit.
+    const open = !isObj(raw) || (lost.get(name)?.has("*") ?? false);
     for (const key of new Set([...Object.keys(root), ...lostTop])) {
       // `name` is never copied: an environment without its own name deploys as <top name>-<env> (env-worker-name).
       if (key === "env" || key === "$schema" || key === "*" || key === "name" || Object.hasOwn(own, key)) continue;
       const s = status(key);
-      // Top-level-only keys apply to the Worker as a whole and so to every environment (env-top-level-only).
-      if ((s === "inherited" || s === "top_level_only") && Object.hasOwn(root, key)) effective[key] = root[key];
+      // Top-level-only keys apply to the Worker as a whole and so to every environment (env-top-level-only); an
+      // inherited key is the environment's for certain only when nothing unseen there may override it.
+      if ((s === "top_level_only" || (s === "inherited" && !open)) && Object.hasOwn(root, key)) effective[key] = root[key];
       if (lostTop.has(key) && (s === "inherited" || s === "unknown")) unresolved.push({ key, reason: DYNAMIC_REASON });
       else if (s === "unknown") unresolved.push({ key, reason: known(key) ? "inheritance of this key is unknown" : "key is not in the inheritance table" });
     }
     if (lostTop.has("*")) unresolved.push({ key: "*", reason: DYNAMIC_REASON });
     for (const k of lost.get(name) ?? []) unresolved.push({ key: k, reason: DYNAMIC_REASON });
     // An environment whose own keys are not all known may set its own name: none is guessed for it.
-    return envOf(name, effective, root, unresolved, cleared, !isObj(raw) || (lost.get(name)?.has("*") ?? false));
+    return envOf(name, effective, root, unresolved, cleared, open);
   });
 
   const keyLines = (obj: Obj, prefix: (string | number)[]) =>

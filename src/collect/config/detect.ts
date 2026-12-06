@@ -4,8 +4,8 @@ import { safePath } from "../../core/paths.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
 
 export const CONFIG_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml", "cloudflare.config.ts"];
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", "coverage"]);
-const MAX_DEPTH = 3;
+// Installed dependencies and build output: they hold no Worker config of the project's own, and a large one would use up MAX_DIRS.
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", "coverage", "out", "target", "vendor", "venv", "python_modules"]);
 const MAX_DIRS = 2000;
 
 type Format = ProjectConfig["format"];
@@ -29,17 +29,17 @@ async function namesIn(repo: string, rel: string): Promise<{ files: string[]; di
 
 /**
  * Finds the config file (spec §8.1). An explicit `config:` setting wins. Otherwise a config is chosen only when
- * the whole bounded scan (root plus sub-directories, for monorepos) found exactly one candidate and every directory
- * could be listed: several candidates, or a scan that was cut short or hit an unreadable directory, choose nothing so
- * the caller asks which Worker is meant.
+ * the whole bounded scan (root plus every level of sub-directories, for monorepos, up to MAX_DIRS of them) found
+ * exactly one candidate and every directory could be listed: several candidates, or a scan that was cut short or hit
+ * an unreadable directory, choose nothing so the caller asks which Worker is meant.
  */
 export async function detectConfig(repo: string, explicit?: string): Promise<{ chosen: { format: Format; file: string } | null; candidates: string[] }> {
-  const root = await namesIn(repo, "");
-  const candidates = [...root.files];
-  let complete = true;
-  let level = root.dirs;
+  const root = await namesIn(repo, "").catch(() => null);
+  const candidates = [...(root?.files ?? [])];
+  let complete = root !== null;
+  let level = root?.dirs ?? [];
   let visited = 0;
-  for (let depth = 1; depth <= MAX_DEPTH && level.length > 0; depth++) {
+  while (level.length > 0 && visited <= MAX_DIRS) {
     const next: string[] = [];
     for (const dir of level) {
       if (++visited > MAX_DIRS) {
@@ -55,8 +55,6 @@ export async function detectConfig(repo: string, explicit?: string): Promise<{ c
     }
     level = next;
   }
-  // shortcut: configs deeper than MAX_DEPTH are not seen (almost every repo has deeper source directories, so this
-  // cannot count as "incomplete"); such a project names its config in flareplan.yaml.
   const file = explicit ?? (complete && candidates.length === 1 ? candidates[0] : undefined);
   const format = file === undefined ? null : formatOf(file);
   return {

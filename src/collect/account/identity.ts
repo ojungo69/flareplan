@@ -11,7 +11,7 @@ import type { Identity } from "./transport.ts";
 export type AccountTarget = { label: string; accountId: string; profile: string | null };
 
 /** The label of an account that neither flareplan.yaml nor registry.json names. */
-const UNLABELED = "unlabeled";
+export const UNLABELED = "unlabeled";
 
 // Labels reach Action params and the inspect summary, so only key-shaped ones are used (spec §13.2).
 const isLabel = (s: string) => Key.safeParse(s).success;
@@ -44,8 +44,8 @@ const ACCOUNT_KEYS = ["account_id", "accountId"];
 
 /**
  * Whether the config leaves an environment's account unknown (spec §8.1): a non-literal value, or a spread that
- * empties the environment (a hash may still be present then: an emptied named environment inherits the top
- * level's account_id, which its own value may override). A person may say which account it is (the label mapping).
+ * empties the environment (a hash may still be present then, from an account_id written after the spread; the top
+ * level's is not copied into it, as the spread may override it). A person may say which account it is (the label mapping).
  */
 export function configAccountUnreadable(config: ProjectConfig, env: EnvConfig): boolean {
   const at = env.name === "default" ? "" : `env.${env.name}`;

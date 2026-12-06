@@ -82,13 +82,38 @@ interface TomlHeader {
 const splitDotted = (s: string): string[] => [...s.matchAll(/"([^"]*)"|'([^']*)'|([^.\s]+)/g)].map((m) => m[1] ?? m[2] ?? (m[3] as string));
 const sameSegs = (a: Seg[], b: Seg[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+/** Whether each line starts inside a multi-line string ("""…""" or '''…'''): such a line is no key and no header. */
+function inMultilineString(lines: string[]): boolean[] {
+  let open: string | null = null;
+  return lines.map((line) => {
+    const inside = open !== null;
+    for (let i = 0; i < line.length; ) {
+      if (open !== null) {
+        if (open === '"""' && line[i] === "\\") i += 2;
+        else if (line.startsWith(open, i)) [open, i] = [null, i + 3];
+        else i++;
+      } else if (line[i] === "#") break;
+      else if (line.startsWith('"""', i) || line.startsWith("'''", i)) [open, i] = [line.slice(i, i + 3), i + 3];
+      else if (line[i] === '"' || line[i] === "'") {
+        // A one-line string: skip to its closing quote (a basic string may escape one).
+        const q = line[i];
+        for (i++; i < line.length && line[i] !== q; i += q === '"' && line[i] === "\\" ? 2 : 1);
+        i++;
+      } else i++;
+    }
+    return inside;
+  });
+}
+
 // shortcut: dotted keys on the left of `=`, multi-line values and sub-tables of array elements are not located; the
 // nearest table header line is returned instead. Upgrade when a rule needs exact lines inside such tables.
 function tomlLineOf(text: string): (path: Seg[]) => number | null {
   const lines = text.split(/\r?\n/);
+  const inString = inMultilineString(lines);
   const headers: TomlHeader[] = [];
   const seen = new Map<string, number>();
   lines.forEach((l, i) => {
+    if (inString[i]) return;
     const m = /^\s*(\[\[?)\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$/.exec(l);
     if (!m) return;
     const segs: Seg[] = splitDotted(m[2] as string);
@@ -104,6 +129,7 @@ function tomlLineOf(text: string): (path: Seg[]) => number | null {
   });
   const keyLine = (from: number, to: number, key: Seg): number | null => {
     for (let i = from; i < to; i++) {
+      if (inString[i]) continue;
       const m = /^\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*=/.exec(lines[i] as string);
       if (m && (m[1] ?? m[2] ?? m[3]) === String(key)) return i + 1;
     }

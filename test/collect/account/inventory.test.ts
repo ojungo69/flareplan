@@ -9,6 +9,7 @@ import { clearAccountSnapshot, loadLatestAccountSnapshot, saveAccountSnapshot } 
 import type { Identity, Transport } from "../../../src/collect/account/transport.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 import { resolveStateRoot, type StateRoot } from "../../../src/core/paths.ts";
+import { saveRegistry } from "../../../src/core/registry.ts";
 import { AccountSnapshot, OpName } from "../../../src/core/schema/account.ts";
 
 const BASIC = fileURLToPath(new URL("../../../fixtures/account/basic", import.meta.url));
@@ -134,6 +135,18 @@ describe("account snapshot store", () => {
     await expect(saveAccountSnapshot(root, { ...s, digest: placeholder })).rejects.toMatchObject({ code: "E_VALIDATION", info: { got: "bad_digest" } });
     await expect(saveAccountSnapshot(root, { ...s, resources: [] })).rejects.toMatchObject({ info: { got: "bad_digest" } });
     expect(await loadLatestAccountSnapshot(root)).toBeNull();
+  });
+
+  // registry.json labels serve every repository on the machine: another one may re-point "main" to another account.
+  it("does not hand out a snapshot whose label registry.json now maps to another account", async () => {
+    await saveAccountSnapshot(root, await snapshot());
+    await saveRegistry({ version: 1, projects: [], accounts: [{ label: "main", hash: digestText("0000000000000000000000000000000b") }] });
+    expect(await loadLatestAccountSnapshot(root)).toBeNull();
+    // The label still maps to the snapshot's account, or registry.json does not name it: the snapshot stands.
+    await saveRegistry({ version: 1, projects: [], accounts: [{ label: "main", hash: digestText(A) }] });
+    expect(await loadLatestAccountSnapshot(root)).toMatchObject({ account: { label: "main" } });
+    await saveRegistry({ version: 1, projects: [], accounts: [] });
+    expect(await loadLatestAccountSnapshot(root)).not.toBeNull();
   });
 
   it("refuses a snapshot edited outside FlarePlan instead of trusting it", async () => {

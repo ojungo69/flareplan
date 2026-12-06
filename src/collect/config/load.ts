@@ -20,8 +20,10 @@ async function readCapped(repo: string, rel: string, notExamined: NotExamined): 
   try {
     return await readFileCapped(await safePath(repo, rel), MAX_CONFIG_BYTES);
   } catch (e) {
-    if (!(e instanceof FlareplanError)) throw e;
-    const reason = e.code === "E_VALIDATION" ? "too_large" : e.code === "E_NOT_FOUND" ? "not_configured" : "outside_root";
+    // A file system error (no permission, say) leaves the file not examined, as walk.ts records it: never a crash.
+    const fsError = typeof (e as NodeJS.ErrnoException | null)?.code === "string";
+    if (!(e instanceof FlareplanError) && !fsError) throw e;
+    const reason = !(e instanceof FlareplanError) ? "other" : e.code === "E_VALIDATION" ? "too_large" : e.code === "E_NOT_FOUND" ? "not_configured" : "outside_root";
     notExamined.push({ item: rel, reason });
     return null;
   }

@@ -5,14 +5,14 @@ import { configScope, factRefs } from "./heuristic-support.ts";
 import { result, type Rule } from "./types.ts";
 
 const SECRET_NAME = /(^|_)(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|API_?KEY|PRIVATE_?KEY)(S)?(_|$)/;
-// Names that look secret but are not: addresses, labels and public keys.
-const NOT_SECRET = /(_URL|_ENDPOINT|_NAME|_ID)$|PUBLIC|SITE_KEY|PUBLISHABLE/;
+// Names that look secret but are not: addresses, labels and public keys. Whole name segments: REPUBLIC is not PUBLIC.
+const NOT_SECRET = /(_URL|_ENDPOINT|_NAME|_ID)$|(^|_)(PUBLIC|PUBLISHABLE|SITE_KEY)(_|$)/;
 // The Model keeps no value, only its type and length; a very short value is unlikely to be a credential.
 const MIN_LENGTH = 8;
 
 export const configPlaintextSecret: Rule = {
   id: "config.plaintext-secret",
-  version: 1,
+  version: 2,
   kind: "heuristic",
   maturity: "draft",
   products: ["workers"],

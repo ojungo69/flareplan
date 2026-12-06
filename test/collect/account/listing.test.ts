@@ -30,6 +30,7 @@ describe("listingAction (spec §8.2): who acts on a listing that is not complete
     ["error", "timeout", []],
     ["partial", "count_mismatch", []],
     ["partial", "cursor_repeat", []],
+    ["partial", "listing_changed", []],
     ["error", "cf_not_run", []],
     ["error", "exit_nonzero", [7003]],
     ["skipped", "identity_changed", []],

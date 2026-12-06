@@ -14,6 +14,15 @@ export function accountDigest(s: Omit<AccountSnapshot, "id" | "digest">): Digest
   return digest({ ...rest, operations: operations.map(({ duration_ms: _ms, ...o }) => o) });
 }
 
+// shortcut: one fixed threshold, make it a setting if projects need another.
+const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * Whether a result that rests on the snapshot is stale at `now`: a resource may have been created or removed since.
+ * The engine adds this flag (not the clock) to the account part of the reuse digest, so crossing the line re-evaluates.
+ */
+export const snapshotStale = (s: Pick<AccountSnapshot, "taken_at">, now: string): boolean => Date.parse(now) - Date.parse(s.taken_at) > STALE_AFTER_MS;
+
 const reaches = (i: Identity, accountId: string) => i.authenticated && i.accounts.some((a) => a.id === accountId);
 const sameIdentity = (a: Identity, b: Identity) =>
   a.principal === b.principal && a.accounts.length === b.accounts.length && a.accounts.every((x) => b.accounts.some((y) => y.id === x.id));

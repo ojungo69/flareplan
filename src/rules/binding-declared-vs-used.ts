@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { snapshotStale } from "../collect/account/inventory.ts";
 import { CONFIG_NAMES } from "../collect/config/detect.ts";
 import { makeAction } from "../core/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -62,14 +63,17 @@ export const configUnreadableAction = (m?: Model) => {
   });
 };
 
-/** Whether an environment is deployed: the project's mapping first, then a complete workers.list of the environment's own account. null means "not known". */
+/**
+ * Whether an environment is deployed: the project's mapping first, then a complete workers.list of the environment's
+ * own account, under 7 days old. null means "not known".
+ */
 export function envDeployed(m: Model, env: EnvConfig): boolean | null {
   const mapped = m.settings.environments?.[env.name]?.deployed;
   if (mapped !== undefined) return mapped;
   const list = m.account?.operations.find((o) => o.op === "workers.list");
   if (!env.worker_name || list?.status !== "complete") return null;
-  // A listing of some other account says nothing about this environment.
-  if (accountProblem(m, env, m.account!) !== null) return null;
+  // A listing of some other account says nothing about this environment, and an old one nothing about now.
+  if (accountProblem(m, env, m.account!) !== null || snapshotStale(m.account!, m.now)) return null;
   return m.account!.resources.some((r) => r.type === "worker" && r.name === env.worker_name);
 }
 
@@ -77,7 +81,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 3,
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -140,25 +144,32 @@ export const bindingDeclaredVsUsed: Rule = {
             scope: { ...scope, not_examined: [...scope.not_examined, ...unreadable.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: "unsupported_syntax" as const }))] },
             actions: [ask("config_unresolved", `${name} is declared in a literal part of the config`)],
           });
-        // ① Declared in the environment itself, or inherited from the top level.
+        // ① Declared in the environment. The config reader gives an environment the top-level bindings it inherits for
+        // certain, so a top-level one missing here is one it overrides with its own key, or may override (a spread).
         const own = env.bindings.find((b) => b.name === name);
         const fromTop = isTop ? undefined : top.bindings.find((b) => b.name === name);
-        if (own || (fromTop && inheritanceStatus(m, fromTop) === "inherited")) {
-          const b = (own ?? fromTop)!;
+        if (own) {
           out.push(
             result(rule, {
               ...base,
               status: "pass",
               severity: "info",
-              message: `${name} is used in code and ${own ? "declared in" : "inherited by"} the ${env.name} environment.`,
-              evidence: [...codeRefs, { type: "config", file: config.file, path: configKeyOf(b) }],
+              message: `${name} is used in code and declared in the ${env.name} environment.`,
+              evidence: [...codeRefs, { type: "config", file: config.file, path: configKeyOf(own) }],
               actions: [],
             }),
           );
           continue;
         }
-        // ② Declared at the top level only, and the key is not inherited (or not known to be). An environment whose own
-        // keys could not all be read (a spread, a non-literal part) may declare it there.
+        // ③ A required secret of the environment passes, whatever the top level declares under that name (a var for
+        // local development, say), and whatever else of the config could not be read.
+        if (env.secrets_required.includes(name)) {
+          out.push(result(rule, { ...base, status: "pass", severity: "info", message: `${name} is used in code and listed as a required secret of the ${env.name} environment.`, evidence: codeRefs, actions: [] }));
+          continue;
+        }
+        // ② Declared at the top level only, and not inherited: the key is not inheritable (or not known to be), or the
+        // environment sets it itself. An environment whose own keys could not all be read (a spread, a non-literal part)
+        // may declare it there.
         if (fromTop) {
           const hidden = env.unresolved.filter((u) => u.key === "*" || u.key === configKeyOf(fromTop).split(".")[0]).map((u) => u.key);
           if (hidden.length > 0) {
@@ -167,7 +178,13 @@ export const bindingDeclaredVsUsed: Rule = {
           }
           const status = inheritanceStatus(m, fromTop);
           const deployed = envDeployed(m, env);
-          const evidence: EvidenceRef[] = [...codeRefs, { type: "config", file: config.file, path: configKeyOf(fromTop) }];
+          // A deployment learned from the account snapshot is cited: the result rests on that listing.
+          const listing = deployed !== null && m.settings.environments?.[env.name]?.deployed === undefined ? m.account : null;
+          const evidence: EvidenceRef[] = [
+            ...codeRefs,
+            { type: "config", file: config.file, path: configKeyOf(fromTop) },
+            ...(listing ? [{ type: "observation" as const, snapshot: listing.id, resource: "workers.list" }] : []),
+          ];
           if (status !== "unknown" && deployed === true) {
             const message = `${name} is declared only at the top level, which the ${env.name} environment does not inherit, and ${env.name} is deployed.`;
             out.push(result(rule, { ...base, status: "fail", severity: "high", message: message.slice(0, 500), evidence, actions: [] }));
@@ -186,7 +203,12 @@ export const bindingDeclaredVsUsed: Rule = {
                 severity: "high",
                 message: message.slice(0, 500),
                 evidence,
-                actions: [ask(known ? "env_deployment_unknown" : "inheritance_unknown", `environments.${env.name}.deployed is set in flareplan.yaml, or an account snapshot shows the worker`, ["deployed", "not-deployed"])],
+                actions: [
+                  known
+                    ? ask("env_deployment_unknown", `environments.${env.name}.deployed is set in flareplan.yaml, or a complete workers.list of its account, under 7 days old, shows whether the worker exists`, ["deployed", "not-deployed"])
+                    : // Whether it is deployed does not settle this: only a declaration of its own, or a table that knows the key.
+                      ask("inheritance_unknown", `${name} is declared in the ${env.name} environment itself, or FlarePlan's inheritance table classifies ${configKeyOf(fromTop).split(".")[0]}`),
+                ],
               }),
             );
           }
@@ -198,11 +220,7 @@ export const bindingDeclaredVsUsed: Rule = {
           out.push(unresolvedResult(unreadable));
           continue;
         }
-        // ③ A required secret passes; any other name is a question for the user, never a fail.
-        if (env.secrets_required.includes(name)) {
-          out.push(result(rule, { ...base, status: "pass", severity: "info", message: `${name} is used in code and listed as a required secret of the ${env.name} environment.`, evidence: codeRefs, actions: [] }));
-          continue;
-        }
+        // ③ Any name that is not a required secret is a question for the user, never a fail.
         const candidate = secretCandidates.has(name);
         out.push(
           result(rule, {

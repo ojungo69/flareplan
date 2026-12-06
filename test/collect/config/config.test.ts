@@ -91,6 +91,35 @@ describe("detectConfig", () => {
     }
   });
 
+  it("sees a config deeper than three directories, so a shallow one is not chosen silently", async () => {
+    await mkdir(join(repo, "apps/a/b/c"), { recursive: true });
+    await writeFile(join(repo, "wrangler.toml"), "");
+    await writeFile(join(repo, "apps/a/b/c/wrangler.toml"), "");
+    const d = await detectConfig(repo);
+    expect(d.chosen).toBeNull();
+    expect(d.candidates).toEqual(["wrangler.toml", "apps/a/b/c/wrangler.toml"]);
+  });
+
+  it("does not walk build and dependency trees that hold no Worker config, so a large one leaves the scan complete", async () => {
+    await writeFile(join(repo, "wrangler.toml"), "");
+    // More directories than the scan lists, under Rust's build output (and a Python Worker's vendored packages).
+    for (let i = 0; i < 45; i++) await mkdir(join(repo, `target/debug/incremental/c${i}`, ...Array.from({ length: 50 }, (_, j) => `d${j}`)), { recursive: true });
+    await mkdir(join(repo, "python_modules/pkg"), { recursive: true });
+    await writeFile(join(repo, "python_modules/pkg/wrangler.toml"), "");
+    expect(await detectConfig(repo)).toEqual({ chosen: { format: "wrangler-toml", file: "wrangler.toml" }, candidates: ["wrangler.toml"] });
+  });
+
+  it("an unreadable repository root makes the scan incomplete instead of failing", async () => {
+    await writeFile(join(repo, "wrangler.toml"), "");
+    await chmod(repo, 0o300);
+    try {
+      // Skipped when the test runs as a user that can read anything.
+      if (process.getuid?.() !== 0) expect(await detectConfig(repo)).toEqual({ chosen: null, candidates: [] });
+    } finally {
+      await chmod(repo, 0o755);
+    }
+  });
+
   it("an unknown extension in the setting is not chosen", async () => {
     expect((await detectConfig(repo, "wrangler.yaml")).chosen).toBeNull();
   });
@@ -127,6 +156,14 @@ describe("readers", () => {
     expect(r.lineOf(["kv_namespaces", 1])).toBe(7);
     expect(r.lineOf(["env", "staging", "name"])).toBe(11);
     expect(r.lineOf(["env", "staging", "kv_namespaces", 0, "binding"])).toBe(14);
+  });
+
+  it("toml lines: a line inside a multi-line string is no key and no table header", () => {
+    const r = readToml(['name = "w"', "[vars]", 'NOTE = """', 'main = "x"', "[kv_namespaces]", '"""', "TEXT = '''", "[d1]", "'''", 'GREETING = "hi"'].join("\n"));
+    expect(r.errors).toEqual([]);
+    expect(r.lineOf(["vars", "GREETING"])).toBe(10);
+    expect(r.lineOf(["main"])).toBeNull();
+    expect(r.lineOf(["kv_namespaces"])).toBeNull();
   });
 });
 
@@ -181,6 +218,46 @@ describe("normalizeConfig", () => {
     const c = norm(readJsonc('{"exports":{"Room":{"type":"durable-object","state":"created","storage":"sqlite"},"Api":{"type":"worker"}},"env":{"staging":{}}}'));
     expect(env(c, "staging").do.exports).toEqual([{ class_name: "Room", state: "created", storage: "sqlite" }]);
     expect(env(c, "staging").unresolved).toEqual([]);
+  });
+
+  it("lists a binding collection that is not a list of entries as unresolved, never as no bindings", () => {
+    const c = norm(readJsonc('{"kv_namespaces":["bad"],"d1_databases":{"binding":"DB"},"queues":{"producers":[1]},"vars":["x"],"ai":"AI"}'));
+    expect(env(c, "default").bindings).toEqual([]);
+    expect(env(c, "default").unresolved.map((u) => u.key).sort()).toEqual(["ai", "d1_databases", "kv_namespaces", "queues", "vars"]);
+    // A single object is how Wrangler writes some kinds (ai, browser): that is an entry, not a wrong shape.
+    expect(env(norm(readJsonc('{"ai":{"binding":"AI"}}')), "default")).toMatchObject({ bindings: [{ name: "AI" }], unresolved: [] });
+  });
+
+  it("copies into an environment that a spread covers only the keys it cannot override, never inherited ones", () => {
+    const p = analyzeConfig({
+      path: "cloudflare.config.ts",
+      text: 'const o = {};\nexport default { name: "w", account_id: "0000000000000000000000000000a001", triggers: { crons: ["* * * * *"] }, exports: { Slot: { type: "durable-object" } }, env: { staging: { ...o, migrations: [] } } };',
+    });
+    const c = norm({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare-config-ts");
+    // The spread may set its own account_id, crons and exports: the top level's are not this environment's for certain.
+    expect(env(c, "staging")).toMatchObject({ account_id_hash: null, crons: [], do: { exports: [] } });
+    expect(env(c, "staging").unresolved).toContainEqual({ key: "*", reason: expect.any(String) });
+    expect(env(c, "default")).toMatchObject({ crons: ["* * * * *"], do: { exports: [{ class_name: "Slot" }] } });
+  });
+
+  it("r2: keeps the jurisdiction, default when left out and unknown when a spread may set it", () => {
+    const literal = norm(readJsonc('{"r2_buckets":[{"binding":"A","bucket_name":"a"},{"binding":"B","bucket_name":"b","jurisdiction":"eu"}]}'));
+    expect(env(literal, "default").bindings.map((b) => (b.type === "r2" ? b.jurisdiction : undefined))).toEqual(["default", "eu"]);
+    const p = analyzeConfig({ path: "cloudflare.config.ts", text: 'const s = {};\nexport default { r2_buckets: [{ ...s, binding: "C", bucket_name: "c" }] };' });
+    const spread = norm({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare-config-ts");
+    expect(env(spread, "default").bindings).toMatchObject([{ type: "r2", name: "C", bucket_name: "c", jurisdiction: null }]);
+  });
+
+  it("d1 and durable objects: an ID or script a spread may set is not known, never left out", () => {
+    const literal = norm(readJsonc('{"d1_databases":[{"binding":"DB","database_name":"db"}],"durable_objects":{"bindings":[{"name":"S","class_name":"Slot"}]}}'));
+    expect(env(literal, "default").bindings).toMatchObject([{ database_id: null }, { script_name: null }]);
+    const p = analyzeConfig({
+      path: "cloudflare.config.ts",
+      text: 'const s = {};\nexport default { d1_databases: [{ ...s, binding: "DB", database_name: "db" }], durable_objects: { bindings: [{ ...s, name: "S", class_name: "Slot" }] } };',
+    });
+    const spread = norm({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare-config-ts");
+    // "": the spread may set database_id (which then decides the database) or script_name (another Worker's class).
+    expect(env(spread, "default").bindings).toMatchObject([{ database_id: "", database_name: "db" }, { class_name: "Slot", script_name: "" }]);
   });
 
   it("vars: digit-only values of non-secret names are kept, secret-looking names never", () => {
@@ -458,6 +535,17 @@ describe("loadProjectConfig", () => {
   // A placeholder, not a file name: a question listing the candidates must not offer a file that was never found.
   it("no config at all is reported without naming a file that does not exist", async () => {
     expect((await loadProjectConfig(repo, { project: "p" })).notExamined).toEqual([{ item: "wrangler config", reason: "not_configured" }]);
+  });
+
+  it("a config file it may not read is not examined, never a crash", async () => {
+    await writeFile(join(repo, "wrangler.toml"), 'name = "w"');
+    await chmod(join(repo, "wrangler.toml"), 0o000);
+    try {
+      // Skipped when the test runs as a user that can read anything.
+      if (process.getuid?.() !== 0) expect(await loadProjectConfig(repo, { project: "p" })).toEqual({ config: null, file: null, notExamined: [{ item: "wrangler.toml", reason: "other" }] });
+    } finally {
+      await chmod(join(repo, "wrangler.toml"), 0o644);
+    }
   });
 
   it("one config found by a scan that could not finish is named, not chosen", async () => {

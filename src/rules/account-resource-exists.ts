@@ -1,4 +1,5 @@
-import { configAccountUnmapped, configAccountUnreadable } from "../collect/account/identity.ts";
+import { configAccountUnmapped, configAccountUnreadable, UNLABELED } from "../collect/account/identity.ts";
+import { snapshotStale } from "../collect/account/inventory.ts";
 import { makeAction } from "../core/actions.ts";
 import type { OpName, Resource } from "../core/schema/account.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -17,46 +18,52 @@ interface Wanted {
   type: Resource["type"];
   matches: (r: Resource) => boolean;
   configPath: string;
+  /** The part of the account the resource is in, as a listing's coverage.target names it (an R2 jurisdiction). */
+  target?: string;
 }
-
-// shortcut: one fixed threshold, make it a setting if projects need another.
-const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
 
 function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[]; skipped: string[] } {
   const wanted: Wanted[] = [];
   const skipped: string[] = [];
   const add = (w: Wanted | null, label: string) => (w ? wanted.push(w) : skipped.push(label));
-  const queue = (queue: string, subject: string, configPath: string): Wanted => ({
-    subject,
-    op: "queues.list",
-    type: "queue",
-    // A queue binding names the queue, but the API also knows it by ID.
-    matches: (r) => r.type === "queue" && (r.id === queue || r.name === queue),
-    configPath,
-  });
+  // An empty ID or name is one the config does not state literally (an entry a spread emptied): nothing to look up.
+  const queue = (queue: string, subject: string, configPath: string): Wanted | null =>
+    queue === ""
+      ? null
+      : {
+          subject,
+          op: "queues.list",
+          type: "queue",
+          // A queue binding names the queue, but the API also knows it by ID.
+          matches: (r) => r.type === "queue" && (r.id === queue || r.name === queue),
+          configPath,
+        };
   env.bindings.forEach((b, i) => {
     const subject = `${env.name}.${b.name ?? `${b.type}#${i}`}`;
     const configPath = configKeyOf(b);
     const label = `${subject} (${b.type})`;
     switch (b.type) {
       case "kv":
-        add(b.id === null ? null : { subject, op: "kv.namespaces.list", type: "kv_namespace", matches: (r) => r.type === "kv_namespace" && r.id === b.id, configPath }, label);
+        add(b.id ? { subject, op: "kv.namespaces.list", type: "kv_namespace", matches: (r) => r.type === "kv_namespace" && r.id === b.id, configPath } : null, label);
         break;
-      case "d1": {
-        const ref = b.database_id ?? b.database_name;
-        add(ref === null ? null : { subject, op: "d1.databases.list", type: "d1_database", matches: (r) => r.type === "d1_database" && (b.database_id !== null ? r.id === b.database_id : r.name === b.database_name), configPath }, label);
+      case "d1":
+        // An ID the config does not state ("") may be set, and it, not the name, decides the database.
+        add(b.database_id !== "" && (b.database_id || b.database_name) ? { subject, op: "d1.databases.list", type: "d1_database", matches: (r) => r.type === "d1_database" && (b.database_id ? r.id === b.database_id : r.name === b.database_name), configPath } : null, label);
+        break;
+      case "r2": {
+        const known = !!b.bucket_name && b.jurisdiction !== null;
+        const target = `jurisdiction=${b.jurisdiction}`;
+        add(known ? { subject, op: "r2.buckets.list", type: "r2_bucket", matches: (r) => r.type === "r2_bucket" && r.name === b.bucket_name, configPath, target } : null, label);
         break;
       }
-      case "r2":
-        add(b.bucket_name === null ? null : { subject, op: "r2.buckets.list", type: "r2_bucket", matches: (r) => r.type === "r2_bucket" && r.name === b.bucket_name, configPath }, label);
-        break;
       case "queue_producer":
-        wanted.push(queue(b.queue, subject, configPath));
+        add(queue(b.queue, subject, configPath), label);
         break;
       case "durable_object": {
-        // Declared in this worker unless script_name says otherwise; a DO class exists only once the worker is deployed.
+        // Declared in this worker unless script_name says otherwise ("": not stated, so not known); a DO class exists only
+        // once the worker is deployed.
         const script = b.script_name ?? env.worker_name;
-        if (script === null || deployed !== true) skipped.push(label);
+        if (!script || !b.class_name || deployed !== true) skipped.push(label);
         else wanted.push({ subject, op: "do.namespaces.list", type: "do_namespace", matches: (r) => r.type === "do_namespace" && r.class === b.class_name && r.script === script, configPath });
         break;
       }
@@ -64,7 +71,7 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
         break; // service, var and other bindings name no listed resource.
     }
   });
-  for (const c of env.queue_consumers) wanted.push(queue(c.queue, `${env.name}.queue-consumer:${c.queue}`, "queues.consumers"));
+  for (const c of env.queue_consumers) add(queue(c.queue, `${env.name}.queue-consumer:${c.queue}`, "queues.consumers"), `${env.name}.queue-consumer (queue)`);
   // An inferred worker name is a guess, so its absence proves nothing.
   if (env.worker_name && deployed === true) {
     const name = env.worker_name;
@@ -74,16 +81,27 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
   return { wanted, skipped };
 }
 
+/**
+ * What maps an environment that neither flareplan.yaml nor the config puts on an account. One snapshot covers one
+ * account, so the label must be the snapshot's; an account no label names needs one, which only a person confirms.
+ */
+function unresolvedHow(env: string, label: string): string {
+  const literal = `or the Wrangler config sets account_id for the ${env} environment as a literal`;
+  return label === UNLABELED
+    ? `flareplan.yaml maps the ${env} environment to an account label with a cf_profile (environments.${env}.account, with deployed, and accounts.<label>.cf_profile), and a person runs flareplan inspect --account --confirm-label <label> in a terminal, which records the label and saves a snapshot of its account; ${literal}`
+    : `flareplan.yaml maps the ${env} environment to the snapshot's account label (environments.${env}.account: ${label}, with deployed) if it runs on that account, ${literal}; an environment on another account stays unknown, as one snapshot covers one account`;
+}
+
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 3,
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
   sources: ["SF-api-kv-list", "SF-api-d1-list", "SF-api-r2-cursor", "SF-api-queues-list", "SF-api-do-list", "SF-api-workers-scripts-list", "SF-cf-pagination-total-pages", "SF-cf-pagination-cursor"],
   limitations: [
     "Absence is concluded only from a listing that was complete, and only for the account the environment maps to.",
-    "A binding without an ID or name in the config, a Durable Object of an environment that is not known to be deployed, and a worker whose name was inferred are not checked.",
+    "A binding whose ID, name or script the config does not state literally, a Durable Object of an environment that is not known to be deployed, a worker whose name was inferred, and an R2 bucket outside the jurisdiction the listing covers (cf lists the default one) are not checked.",
     "Service bindings are not looked up.",
   ],
   reads: ["config", "account", "settings"],
@@ -102,12 +120,14 @@ export const accountResourceExists: Rule = {
           message: "No Wrangler config could be read, so no resource can be compared with the account snapshot.",
           evidence: [],
           scope: { examined: [`account snapshot ${account.id}`], not_examined: [{ item: "wrangler config", reason: "not_configured" }] },
+          // Without the candidate files: they come from the code snapshot, which this rule does not read (reading it would
+          // re-run the rule on every code edit). binding.declared-vs-used asks the same question, same ID, with them.
           actions: [configUnreadableAction()],
         }),
       ];
     }
     // A result that rests on an old snapshot is not current: the resource may have been created or removed since.
-    const aged = Date.parse(m.now) - Date.parse(account.taken_at) > STALE_AFTER_MS;
+    const aged = snapshotStale(account, m.now);
     const age = aged ? " The snapshot is older than 7 days." : "";
     const out: CheckResult[] = [];
     for (const env of m.config.environments) {
@@ -120,8 +140,8 @@ export const accountResourceExists: Rule = {
       };
       // An account the config states but FlarePlan cannot compare (cf's accountId, unhashed) may not be the snapshot's,
       // whatever the settings label says. With no settings label, the config's hash decides; it proves nothing when
-      // the config does not state the environment's own account (an emptied environment keeps the top level's
-      // inherited account_id).
+      // the config does not state the environment's own account for certain (a spread over the environment may set
+      // another).
       const unlabeled = m.settings.environments?.[env.name] === undefined;
       const problem =
         (configAccountUnmapped(m.config, env) ? "config_account_unmapped" : null) ??
@@ -144,11 +164,14 @@ export const accountResourceExists: Rule = {
                 actor: "user",
                 template: problem,
                 params: { env: env.name, account: account.account.label },
-                argv: ["inspect", "--account"],
+                // Re-running inspect never maps an environment to an account: the user's mapping does, then check shows it.
+                argv: problem === "account_unresolved" ? ["check"] : ["inspect", "--account"],
                 doneWhen:
                   problem === "config_account_unmapped"
                     ? `FlarePlan compares the accountId the config states for the ${env.name} environment with the snapshot's account (this version leaves cf's accountId unread)`
-                    : `the ${env.name} environment maps to the account of the snapshot`,
+                    : problem === "account_unresolved"
+                      ? unresolvedHow(env.name, account.account.label)
+                      : `the ${env.name} environment maps to the account of the snapshot`,
               }),
             ],
           }),
@@ -164,7 +187,7 @@ export const accountResourceExists: Rule = {
             freshness: "current",
             provenance: "observed",
             severity: "info",
-            message: "Not checked against the account: the config gives no ID or name to look up, or the target is not known to exist yet.",
+            message: "Not checked against the account: the config does not state literally what to look up, or the target is not known to exist yet.",
             evidence: [{ type: "config", file: m.config.file, path: env.name === "default" ? "." : `env.${env.name}` }],
             scope,
             actions: [],
@@ -175,6 +198,22 @@ export const accountResourceExists: Rule = {
         const coverage = account.operations.find((o) => o.op === w.op);
         const config: EvidenceRef = { type: "config", file: m.config.file, path: w.configPath };
         const base = { subject: w.subject, provenance: "observed" as const, scope };
+        // A listing of another part of the account (cf lists R2's default jurisdiction only) cannot show this resource,
+        // complete or not, and nothing FlarePlan runs lists the other part: not checked, never absent.
+        if (coverage?.target !== undefined && w.target !== undefined && coverage.target !== w.target) {
+          out.push(
+            result(accountResourceExists, {
+              ...base,
+              status: "not_applicable",
+              freshness: "current",
+              severity: "info",
+              message: `${w.type} was not checked: the ${w.op} listing covers ${coverage.target} only, and the config puts it in another jurisdiction.`,
+              evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
+              actions: [],
+            }),
+          );
+          continue;
+        }
         if (coverage?.status !== "complete") {
           // A 403, a cut-off listing or a missing listing says nothing about the resource (spec §8.2).
           out.push(
