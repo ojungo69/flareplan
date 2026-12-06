@@ -67,4 +67,11 @@ describe("obligationTemplate", () => {
     const subject = "queue.consumer:src/予約.ts#queue";
     expect(obligationTemplate("duplicate-delivery", { subject }).file).toMatch(/^flareplan-tests\/duplicate-delivery-[a-z0-9-]+\.test\.ts$/);
   });
+
+  it("writes a subject that holds a placeholder as given", () => {
+    const subject = "queue.consumer:src/{{maxSeconds}}.ts#queue";
+    const { content } = obligationTemplate("propagation-measure", { subject, maxSeconds: 30 });
+    expect(content).toContain(`const SUBJECT: string = ${JSON.stringify(subject)};`);
+    expect(content).toContain("MAX_SECONDS: number | null = 30;");
+  });
 });

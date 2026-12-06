@@ -66,8 +66,18 @@ describe("kv.atomic-requirement", () => {
     const stale = { ...other, requirements: other.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code: ["handler:src/index.ts#fetch", "kv.read-then-write:src/booking.ts#renamedAway"] } } })) };
     expect(only(kvAtomicRequirement, stale)).toMatchObject([{ status: "unknown", actions: [{ kind: "link_code", options: [RTW] }] }]);
     // A link into a file the scan skipped is not known to be gone.
+    // The requirement is not judged, but it is not silent either: the link may be the read-then-write itself.
     const skipped = { ...stale, code: { ...stale.code, scope: { ...stale.code.scope, not_examined: [{ item: "src/booking.ts", reason: "unsupported_syntax" as const }] } } };
-    expect(only(kvAtomicRequirement, skipped)).toEqual([]);
+    expect(only(kvAtomicRequirement, skipped)).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user", done_when: expect.stringContaining("src/booking.ts") }] }]);
+  });
+
+  it("a dangling link does not outlive the link the action asks for", () => {
+    const m = heuristicModel("kv-booking-unlinked");
+    const withLinks = (code: string[]) => ({ ...m, requirements: m.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code } } })) });
+    const dangling = "kv.read-then-write:src/booking.ts#renamedAway";
+    expect(only(kvAtomicRequirement, withLinks([dangling]))).toMatchObject([{ status: "unknown", actions: [{ kind: "link_code" }] }]);
+    // The agent followed the action: `req link` only appends, so the dangling key stays next to the new one.
+    expect(only(kvAtomicRequirement, withLinks([dangling, RTW]))).toMatchObject([{ subject: RTW, status: "fail" }]);
   });
 
   it("gives one result per linked code key, citing every requirement that links it", () => {
@@ -95,6 +105,12 @@ const flagWithProof = (name: string, over: Partial<Parameters<typeof withProof>[
 describe("kv.flag-propagation proofs", () => {
   it("keeps the fail that rests on the documented limit, even when a strong test passes", () => {
     expect(only(kvFlagPropagation, flagWithProof("flag-short", { maxSeconds: 120 }))[0]).toMatchObject({ status: "fail", provenance: "inferred" });
+  });
+
+  it("keeps the fail for a test that declares the requirement's own limit or a shorter one (only canPass holds it)", () => {
+    for (const maxSeconds of [30, 20]) {
+      expect(only(kvFlagPropagation, flagWithProof("flag-short", { maxSeconds }))[0]).toMatchObject({ status: "fail", provenance: "inferred" });
+    }
   });
 
   it("passes only for a test that declares a limit at most the requirement's", () => {
@@ -512,6 +528,19 @@ describe("do.class-declaration (draft)", () => {
     expect(only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user" }] }]);
   });
 
+  it.each([
+    [["migrations"], "migrations"],
+    [["*"], "exports and migrations"],
+    [["exports", "migrations"], "exports and migrations"],
+  ])("does not say no declaration exists when %j could not be read", (keys, named) => {
+    const m = heuristicModel("do-undeclared");
+    const env = { ...m.config!.environments[0]!, unresolved: keys.map((key) => ({ key, reason: "dynamic" })) };
+    const [r] = only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } });
+    expect(r).toMatchObject({ status: "unknown" });
+    expect(r?.message).toContain(`${named} could not be read`);
+    expect(r?.message).not.toContain("has no declaration");
+  });
+
   it("does not say no declaration exists when exports could not be read", () => {
     const m = heuristicModel("do-undeclared");
     const env = { ...m.config!.environments[0]!, unresolved: [{ key: "exports", reason: "dynamic" }] };
@@ -640,6 +669,35 @@ describe("a heuristic rule passes only with a tested proof", () => {
       expect(r).toMatchObject({ status: "unknown", freshness: "stale", provenance: "inferred" });
       expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]); // the recorded digest matches: running it again clears this
     }
+  });
+
+  it("does not count a run once a scanned file the decision does not cite has changed", async () => {
+    const m1 = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
+    const ran = m1.code.files.find((f) => f.path === "src/booking.ts") ?? m1.code.files[0]!;
+    const m = { ...m1, code: { ...m1.code, files: [...m1.code.files.filter((f) => f !== ran), { ...ran, digest: `sha256:${"b".repeat(64)}` as const }] } };
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r).toMatchObject({ status: "unknown", freshness: "stale" });
+    expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]); // the decision records what it should: running again clears it
+  });
+
+  it("asks for a review, however many re-runs, when a file the decision cites is gone", async () => {
+    const other = "env.use:src/gone.ts#OTHER";
+    for (const over of [{}, { ranOn: null }]) {
+      const m1 = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, ...over });
+      const d = m1.decisions[0]!;
+      const m = { ...m1, decisions: [{ ...d, deps: { ...d.deps, code: { ...d.deps.code, [other]: `sha256:${"a".repeat(64)}` as const } } }] };
+      const [r] = await run(m, [queuesIdempotency]);
+      expect(r).toMatchObject({ status: "unknown", freshness: "stale" });
+      expect(r?.actions[0]).toMatchObject({ kind: "resolve_conflict", do: { argv: ["flareplan", "review", "<proposal.json>"] } });
+    }
+  });
+
+  it("names the test file in the review's done_when when the registered test changed", async () => {
+    const m1 = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
+    const file = m1.decisions[0]!.obligations[0]!.test.file;
+    const m = { ...m1, code: { ...m1.code, files: [...m1.code.files, { path: file, digest: `sha256:${"6".repeat(64)}` as const }] } };
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r?.actions[0]?.done_when).toContain(file);
   });
 
   it("does not count a run once the registered test file in the scan has changed", async () => {

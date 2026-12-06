@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 3,
+  version: 4,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -110,7 +110,9 @@ export const doClassDeclaration: Rule = {
             }),
           );
         } else {
-          const exportsUnread = !inExports && env.unresolved.some((u) => u.key === "*" || u.key === "exports");
+          // Never state absence from a list that was not read: "*" is a spread, so neither list was read in full.
+          const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
+          const notRead = [unread("exports") ? "exports" : null, unread("migrations") ? "migrations" : null].filter((x) => x !== null);
           out.push(
             result(rule, {
               ...base,
@@ -119,8 +121,8 @@ export const doClassDeclaration: Rule = {
               severity: "medium",
               message: inExports
                 ? `${b.class_name} is declared in exports, but the examined code has no class with that name.`
-                : exportsUnread
-                  ? `${b.class_name} is not declared in migrations, and exports could not be read literally, so whether it is declared there is not known.`
+                : notRead.length > 0
+                  ? `${b.class_name} is not declared in the parts of exports and migrations that were read, and ${notRead.join(" and ")} could not be read literally, so whether it is declared there is not known.`
                   : `${b.class_name} has no declaration in exports or migrations.`,
               evidence,
               actions: [

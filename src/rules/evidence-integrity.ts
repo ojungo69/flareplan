@@ -41,7 +41,7 @@ type Seen = { state: "found" | "absent" } | { state: "other_snapshot" } | { stat
  */
 function observation(m: Model, text: string): Seen {
   const o = OBSERVATION.exec(text);
-  const t = o && TYPES[o[2]!];
+  const t = o && Object.hasOwn(TYPES, o[2]!) ? TYPES[o[2]!] : undefined; // `constructor` and `__proto__` are not types
   if (!o || !t) return { state: "absent" }; // it cannot name anything
   const account = m.account;
   if (!account || account.id !== o[1]) return { state: "other_snapshot" };
@@ -61,7 +61,7 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
-  version: 3,
+  version: 4,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -69,6 +69,7 @@ export const evidenceIntegrity: Rule = {
   limitations: [
     "An observation is checked only against the current account snapshot; one that names another snapshot, or any when none is loaded, is unknown, never fail.",
     "An observation of a resource the snapshot lacks fails only when that listing was complete; a denied, partial or skipped listing is unknown.",
+    "A listing covers only its target (an R2 listing is the default jurisdiction), so a bucket of another jurisdiction cited as absent fails here though it may exist; and a worker_bindings observation is always unknown, because the Workers settings listing is not collected.",
     "A code key whose file the code scan could not examine is unknown, never fail.",
   ],
   reads: ["decisions", "facts", "code", "account"],
@@ -171,9 +172,9 @@ export const evidenceIntegrity: Rule = {
                 actor: "agent",
                 blocking: [d.id],
                 template: "observation_other_snapshot",
-                params: { decision: d.id, count: otherSnapshot },
-                argv: ["review", proposalFile(d.key), "--rebase"],
-                doneWhen: `${d.id} cites observations of ${m.account.id}`,
+                params: { existing: d.id, expect_revision: d.revision, count: otherSnapshot },
+                argv: ["review", "<proposal.json>", "--rebase"],
+                doneWhen: `the proposal cites observations of ${m.account.id} and names decision.existing ${d.id} with expect_revision`,
               }),
             ]
           : []),

@@ -56,20 +56,17 @@ function recordedFileDigest(d: Decision, subject: string, codeFile: string): str
 }
 
 /**
- * The content of every file the decision's recorded code deps name, as the code scan sees it now (undefined when one
- * is gone or was not scanned). attest records it on the run, and findProof compares it, so a run counts only for the
- * code it ran on: reverting a file to the recorded version does not bring back a run made on another one.
+ * The content of every file the code scan sees now, or undefined when a file the decision's recorded code deps cite by
+ * key is gone or was not scanned. attest records it on the run, and findProof compares it, so a run counts only for the
+ * code it ran on: reverting a file to the recorded version does not bring back a run made on another one, and an edit
+ * to a helper the decision does not cite is seen too (the scan has no import edges to narrow it to the subject's).
  */
 export function depsDigest(m: Model, d: Decision): Digest | undefined {
-  const files = new Map<string, Digest>();
   for (const k of Object.keys(d.deps.code)) {
-    const isKey = k.includes(":") && k.includes("#");
-    const path = isKey ? fileOfKey(k) : k;
-    const now = m.code.files.find((f) => f.path === path)?.digest;
-    if (now !== undefined) files.set(path, now);
-    else if (isKey) return undefined; // a cited code file is gone or was not scanned; a plain path outside the scan (a registered test) cannot be seen here
+    // a plain path outside the scan (a registered test) cannot be seen here
+    if (k.includes(":") && k.includes("#") && !m.code.files.some((f) => f.path === fileOfKey(k))) return undefined;
   }
-  return digest([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return digest(m.code.files.map((f) => [f.path, f.digest]).sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0)));
 }
 
 /** The test file is in the scan and differs from the one the obligation registered. */
@@ -96,10 +93,14 @@ function findProof(m: Model, kind: ObligationKind, subject: string): Proof {
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
       // the run must be of the files the decision records, and the registered test must be the one now in the repository.
       else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, failed: !!failed, rereview: true });
-      else if (run.code_digest === undefined || run.code_digest !== depsDigest(m, d)) found.push({ s: "stale", d, o, failed: !!failed, rereview: false });
-      else if (failed) found.push({ s: "failed", d, o, run });
-      else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
-      else found.push({ s: "weak", d, o });
+      else {
+        // A cited file that is gone can only be cleared by a review, which records the deps again; any other change is cleared by running the test again.
+        const ran = depsDigest(m, d);
+        if (run.code_digest === undefined || run.code_digest !== ran) found.push({ s: "stale", d, o, failed: !!failed, rereview: ran === undefined });
+        else if (failed) found.push({ s: "failed", d, o, run });
+        else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
+        else found.push({ s: "weak", d, o });
+      }
     }
   }
   return ORDER.map((s) => found.find((p) => p.s === s)).find((p) => p !== undefined) ?? { s: "none" };
@@ -160,7 +161,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       template: "obligation_stale_decision",
       params: { existing: p.d.id, expect_revision: p.d.revision },
       argv: ["review", "<proposal.json>"],
-      doneWhen: `the proposal names decision.existing ${p.d.id} with expect_revision, and the decision records the current digest of ${fileOfKey(f.subject)}`,
+      doneWhen: `the proposal names decision.existing ${p.d.id} with expect_revision, and the decision records the current digest of ${fileOfKey(f.subject)}${testChanged(m, p.o) ? ` and the registered test ${p.o.test.file}` : ""}`,
     });
   // A test written for a longer limit than the requirement's says nothing about the requirement's.
   const limitNotCovered = proof.s === "passed" && f.maxSeconds !== undefined && !(typeof proof.run.max_seconds === "number" && proof.run.max_seconds <= f.maxSeconds);

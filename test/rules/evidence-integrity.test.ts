@@ -35,7 +35,7 @@ describe("evidence.integrity (spec §9.2)", () => {
     const other = "SNAP-account-0000:kv_namespace/00000000000000000000000000000001";
     // Another snapshot is loaded: inspecting again cannot bring the cited one back, so the Action re-cites the current one.
     expect(run([{ observation: other }])).toMatchObject([
-      { status: "unknown", actions: [{ kind: "resolve_conflict", do: { argv: ["flareplan", "review", expect.stringMatching(/^inputs\/proposals\/.+\.json$/), "--rebase"] }, done_when: expect.stringContaining(account.id) }] }],
+      { status: "unknown", actions: [{ kind: "resolve_conflict", do: { argv: ["flareplan", "review", "<proposal.json>", "--rebase"] }, why: { params: { existing: expect.any(String), expect_revision: expect.stringMatching(/^sha256:/) } }, done_when: expect.stringContaining(account.id) }] }],
     );
     // None is loaded: taking one is the way out.
     expect(run([{ observation: inSnapshot }], { account: null })).toMatchObject([{ status: "unknown", actions: [{ kind: "refresh_snapshot" }] }]);
@@ -55,7 +55,7 @@ describe("evidence.integrity (spec §9.2)", () => {
   });
 
   it("does not resolve a resource through a field that does not identify it", () => {
-    for (const ref of ["worker/worker", "worker/2026-01-01", "do_namespace/example-worker", "do_namespace/SlotCoordinator", "r2_bucket/r2_bucket"]) {
+    for (const ref of ["constructor/x", "__proto__/x", "toString/x", "worker/worker", "worker/2026-01-01", "do_namespace/example-worker", "do_namespace/SlotCoordinator", "r2_bucket/r2_bucket"]) {
       expect(run([{ observation: `${account.id}:${ref}` }])).toMatchObject([{ status: "fail" }]);
     }
   });

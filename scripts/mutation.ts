@@ -31,8 +31,8 @@ export const MUTATIONS: Mutation[] = [
     id: "kv-atomic-silent",
     what: "kv.atomic-requirement no longer reports a single-winner requirement linked to a KV read-then-write (case 04)",
     file: "src/rules/kv-atomic-requirement.ts",
-    find: "      if (hit.length > 0) for (const key of hit) linked.set(key, [...(linked.get(key) ?? []), req.id]);",
-    replace: "      // MUTANT: the linked read-then-write is dropped.",
+    find: "        for (const key of hit) linked.set(key, [...(linked.get(key) ?? []), req.id]);",
+    replace: "        // MUTANT: the linked read-then-write is dropped.",
     killers: ["evals/dev/04-kv-only-atomic-booking", "test/rules/heuristic.test.ts"],
   },
   {

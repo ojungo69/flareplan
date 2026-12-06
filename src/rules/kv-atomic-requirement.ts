@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const kvAtomicRequirement: Rule = {
   id: "kv.atomic-requirement",
-  version: 3,
+  version: 4,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -31,11 +31,18 @@ export const kvAtomicRequirement: Rule = {
       if (!req.input.capabilities.some((c) => ATOMIC_CAPS.has(c))) continue;
       const links = req.input.links?.code ?? [];
       const hit = links.filter((k) => rtwKeys.has(k));
-      // A link to code that is gone (a rename) is not "other code": it needs a new link, whatever else the requirement links.
+      if (hit.length > 0) {
+        // A dangling link next to a known one needs no action of its own: nothing can remove it, and the linked key is judged.
+        for (const key of hit) linked.set(key, [...(linked.get(key) ?? []), req.id]);
+        continue;
+      }
+      // A link to code that is gone (a rename) is not "other code": it needs a new link.
       const dangling = links.filter((k) => !known.has(k) && notExaminedFile(m, k) === null);
-      if (hit.length > 0) for (const key of hit) linked.set(key, [...(linked.get(key) ?? []), req.id]);
-      if (hit.length === 0 && dangling.length === 0 && links.length > 0) continue; // linked to other code (for example D1), which this rule does not judge
-      if (hit.length === 0 || dangling.length > 0) {
+      // A link into a file the scan skipped may be the very read-then-write, so it is not "other code" either.
+      const unexamined = [...new Set(links.filter((k) => !known.has(k) && notExaminedFile(m, k) !== null).map((k) => notExaminedFile(m, k)!))];
+      if (dangling.length === 0 && unexamined.length === 0 && links.length > 0) continue; // linked to other code (for example D1), which this rule does not judge
+      const evidence = rtw.slice(0, MAX_REFS).map((f) => ({ type: "code" as const, key: f.key }));
+      if (dangling.length === 0 && unexamined.length > 0) {
         out.push(
           result(rule, {
             subject: req.id,
@@ -43,25 +50,48 @@ export const kvAtomicRequirement: Rule = {
             freshness: "current",
             provenance: "inferred",
             severity: "high",
-            message:
-              dangling.length > 0
-                ? "This requirement needs a single winner, and the code has a KV read-then-write, but a code link of the requirement no longer matches any code, so FlarePlan cannot say whether they are related."
-                : "This requirement needs a single winner, and the code has a KV read-then-write, but the requirement is not linked to any code, so FlarePlan cannot say whether they are related.",
-            evidence: rtw.slice(0, MAX_REFS).map((f) => ({ type: "code" as const, key: f.key })),
+            message: "This requirement needs a single winner, and the code has a KV read-then-write, but the code the requirement links to was not examined by the code scan, so FlarePlan cannot say whether they are related.",
+            evidence,
             scope,
             actions: [
-              makeAction(`${rule.id}:${req.id}`, {
-                kind: "link_code",
-                actor: "agent",
-                template: "requirement_unlinked",
-                argv: ["req", "link", req.id, "--code", "<code-key>"],
-                options: rtw.slice(0, MAX_REFS).map((f) => f.key),
-                doneWhen: `${req.id} links to the code that decides the winner`,
+              makeAction(`${rule.id}:${req.id}:unexamined`, {
+                kind: "ask_user",
+                actor: "user",
+                template: "code_not_examined",
+                params: { requirement: req.id, count: unexamined.length },
+                argv: ["check"],
+                doneWhen: `${unexamined.slice(0, 3).join(", ")} is examined by the code scan`.slice(0, 300),
               }),
             ],
           }),
         );
+        continue;
       }
+      out.push(
+        result(rule, {
+          subject: req.id,
+          status: "unknown",
+          freshness: "current",
+          provenance: "inferred",
+          severity: "high",
+          message:
+            dangling.length > 0
+              ? "This requirement needs a single winner, and the code has a KV read-then-write, but a code link of the requirement no longer matches any code, so FlarePlan cannot say whether they are related."
+              : "This requirement needs a single winner, and the code has a KV read-then-write, but the requirement is not linked to any code, so FlarePlan cannot say whether they are related.",
+          evidence,
+          scope,
+          actions: [
+            makeAction(`${rule.id}:${req.id}`, {
+              kind: "link_code",
+              actor: "agent",
+              template: "requirement_unlinked",
+              argv: ["req", "link", req.id, "--code", "<code-key>"],
+              options: rtw.slice(0, MAX_REFS).map((f) => f.key),
+              doneWhen: `${req.id} links to the code that decides the winner`,
+            }),
+          ],
+        }),
+      );
     }
     for (const [key, reqs] of linked) {
       out.push(

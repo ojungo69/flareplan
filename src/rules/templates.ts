@@ -100,8 +100,7 @@ export function obligationTemplate(kind: ObligationKind, params: TemplateParams)
   if (max !== undefined && max !== null && !Number.isFinite(max)) throw new FlareplanError("E_VALIDATION", { expected: "a finite number of seconds or null", got: "invalid maxSeconds" });
   const content = [...HEADER, ...BODY[kind], ""]
     .join("\n")
-    // Replacer functions: a string replacement would read `$'` or `$&` in the subject as a pattern.
-    .replaceAll("{{subject}}", () => JSON.stringify(params.subject))
-    .replaceAll("{{maxSeconds}}", () => JSON.stringify(max ?? null));
+    // One pass with a replacer function: a string replacement would read `$'` or `$&` in the subject as a pattern, and a second pass would rewrite a placeholder spelled inside the subject.
+    .replace(/\{\{(subject|maxSeconds)\}\}/g, (_, k: string) => (k === "subject" ? JSON.stringify(params.subject) : JSON.stringify(max ?? null)));
   return { file: obligationFile(kind, params.subject), content };
 }
