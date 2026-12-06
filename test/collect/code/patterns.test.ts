@@ -664,6 +664,25 @@ describe("queue consumer", () => {
     expect(r.notExamined).toEqual([]);
   });
 
+  // Controls for calls made outside the consumer (test/rules/heuristic.test.ts): a factory the consumer calls itself is
+  // followed, and a global built at module level from data alone stays known.
+  it("follows a client a same-file factory makes inside the consumer, and keeps a module-level TextEncoder known", () => {
+    const factory = 'function createClient(u) { return { post: (b) => fetch(u, { method: "POST", body: b }) }; }';
+    const inside = scan(`${factory}\nexport default { async queue(batch, env) { const webhook = createClient("https://hooks.example.invalid"); for (const m of batch.messages) await webhook.post(m.body); } };`);
+    expect(ofKind(inside.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: true });
+    const encoder = scan("const enc = new TextEncoder();\nexport default { async queue(batch, env) { for (const m of batch.messages) { await env.Q.send(enc.encode(m.body)); m.ack(); } } };", { Q: "queue_producer" });
+    expect(ofKind(encoder.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, complete: true });
+  });
+
+  // Controls for names told as the env or a binding (test/rules/heuristic.test.ts): given or set from the env, they stay so.
+  it("follows a helper whose env parameter is given the env, and binding aliases made from the env", () => {
+    const r = scan(
+      "async function send(env, m) { await env.Q.send(m.body); }\nexport default { async queue(batch, e) { const { Q } = e; const q = e.Q; for (const m of batch.messages) { await send(e, m); await Q.send(m.body); await q.send(m.body); m.ack(); } } };",
+      { Q: "queue_producer" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, complete: true });
+  });
+
   it("counts exec() in a consumer as a D1 write, and reports its SQL as not examined", () => {
     const r = scan('export default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.exec("INSERT INTO log VALUES (1)"); m.ack(); } } };', {
       DB: "d1",
@@ -1105,5 +1124,15 @@ describe("kv.flag-read cache time read through a same-file helper", () => {
   it("still ignores a TTL read by a function the flag read never calls", () => {
     const text = 'export function session(env) { return Number(env.SESSION_TTL); }\nexport async function readSwitch(env) { return env.FLAGS.get("control:kill-switch"); }';
     expect(flag(text)).toMatchObject({ fn: "readSwitch", cache_ms_var: null });
+  });
+  // Hono-style routes are anonymous callbacks that all belong to `<module>`: one route's TTL says nothing about another's.
+  it("takes the cache time var from the flag read's own route, never another anonymous route", () => {
+    const session = 'app.get("/session", (c) => c.json({ ttl: Number(c.env.SESSION_TTL) }));';
+    expect(flag(`${session}\napp.get("/checkout", async (c) => c.json(await c.env.FLAGS.get("checkout")));`)).toMatchObject({ cache_ms_var: null });
+    const own = 'app.get("/checkout", async (c) => { const ms = Number(c.env.KILL_SWITCH_CACHE_MS); return c.json(await c.env.FLAGS.get("checkout", { cacheTtl: ms / 1000 })); });';
+    expect(flag(`${session}\n${own}`)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
+    // In a named function, a callback of its own still counts, as before.
+    const memo = 'export async function readSwitch(env) { const ttl = await memo(() => Number(env.KILL_SWITCH_CACHE_MS)); return env.FLAGS.get("control:kill-switch"); }';
+    expect(flag(memo)).toMatchObject({ fn: "readSwitch", cache_ms_var: "KILL_SWITCH_CACHE_MS" });
   });
 });

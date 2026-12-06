@@ -8,7 +8,7 @@ import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
-import { classifySql, createdTables, equalityColumns, insertColumns, SQL_FACT_MAX, uniqueConstraints } from "./sql.ts";
+import { classifySql, type Constraint, equalityColumns, insertColumns, migratedTables, SQL_FACT_MAX } from "./sql.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -41,7 +41,7 @@ function notExaminedReason(r: ParsedFile): NotExamined[number]["reason"] {
  */
 async function readMigrations(repo: string, config: ProjectConfig | null, configDir: string, notExamined: NotExamined) {
   const files: { path: string; digest: Digest }[] = [];
-  const constraints: ReturnType<typeof uniqueConstraints> = [];
+  const constraints: Constraint[] = [];
   const explicitDirs = new Map<string, boolean>();
   const dirsOf = new Map<string, Set<string>>();
   for (const b of bindingsOf(config)) {
@@ -51,15 +51,14 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
   }
   const inDir = new Map<string, Unique[]>();
-  // The tables of each directory listed and read whole: their constraints are all known.
+  // The tables of each directory listed and read whole whose history it shows whole: their constraints are all known.
   const tablesIn = new Map<string, Set<string>>();
   for (const [dir, explicit] of [...explicitDirs].sort(([a], [b]) => byText(a, b))) {
     const found: NotExamined = [];
     const paths = await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES);
     // The default directory may simply not exist; a configured one that is missing is reported.
     notExamined.push(...found.filter((f) => explicit || f.item !== dir));
-    const here: ReturnType<typeof uniqueConstraints> = [];
-    const tables = new Set<string>();
+    const texts: string[] = [];
     let whole = found.length === 0 && paths.length > 0;
     for (const path of paths) {
       const text = await readInside(repo, path, WALK_LIMITS.maxFileBytes, notExamined);
@@ -68,10 +67,12 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
         continue;
       }
       files.push({ path, digest: digestText(text) });
-      here.push(...uniqueConstraints(text));
-      for (const t of createdTables(text)) tables.add(t);
+      texts.push(text);
     }
-    if (whole) tablesIn.set(dir, tables);
+    // Replayed in the order the files run (listed by name), so a later file's rename or drop applies to earlier ones.
+    const tables = migratedTables(texts);
+    const here = [...tables.values()].flatMap((t) => t.constraints);
+    if (whole) tablesIn.set(dir, new Set([...tables].flatMap(([name, t]) => (t.whole ? [name] : []))));
     inDir.set(dir, here);
     constraints.push(...here);
   }
@@ -91,8 +92,9 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
  * that the SELECT pinned with `=` and the INSERT supplies: the second INSERT of those values then fails instead of
  * booking twice. An INSERT that overwrites or silently skips on conflict gains nothing, and neither does SQL cut
  * at the fact's length cap, whose end is not seen. An INSERT OR IGNORE / DO NOTHING skips a row only when some UNIQUE
- * or PRIMARY KEY makes it conflict: when the migrations read whole create the table and give it no constraint that
- * the INSERT supplies, every racer inserts and sees `changes` 1, so the checks that rest on a conflict go.
+ * or PRIMARY KEY makes it conflict: when the migrations read whole show the table's whole history (see migratedTables)
+ * and leave it no constraint that the INSERT supplies, every racer inserts and sees `changes` 1, so the checks that
+ * rest on a conflict go.
  */
 function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Unique[]>, tables: Map<string, Set<string>>): CodeFact[] {
   const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`;

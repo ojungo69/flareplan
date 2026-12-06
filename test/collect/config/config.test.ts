@@ -347,8 +347,10 @@ describe("cloudflare.config.ts through the parser child", () => {
       }),
     );
     const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
-    expect(env(c, "default").bindings).toEqual([{ type: "kv", name: "A", id: null, remote: false }]);
+    // The spread came before `remote` too: it may set `remote: true`, so the flag is not known (null), never false.
+    expect(env(c, "default").bindings).toEqual([{ type: "kv", name: "A", id: null, remote: null }]);
     expect(env(c, "default").unresolved).toEqual([{ key: "kv_namespaces", reason: expect.any(String) }]);
+    // A list written after the environment's spread is literal whole: its entry's missing `remote` is false.
     expect(env(c, "staging").bindings).toEqual([{ type: "kv", name: "B", id: "2", remote: false }]);
     // The spread may set `name`, written before it: the environment's Worker name is not known.
     expect(env(c, "staging").worker_name).toBeNull();

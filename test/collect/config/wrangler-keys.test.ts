@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../../../src/core/canonical.ts";
 import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts";
-import { BINDING_KEYS, NAME_OPTIONAL_KEYS } from "../../../src/collect/config/normalize.ts";
+import { BINDING_KEYS, NAME_OPTIONAL_KEYS, REMOTE_KEYS } from "../../../src/collect/config/normalize.ts";
 import { buildTable, wranglerVersionFromNotice } from "../../../scripts/wrangler-keys.ts";
 
 const at = (p: string) => new URL(`../../../${p}`, import.meta.url);
@@ -77,5 +77,21 @@ describe("wrangler inheritance table", () => {
       .map(([k]) => k)
       .sort();
     expect(optional).toEqual([...NAME_OPTIONAL_KEYS].sort());
+  });
+
+  it("REMOTE_KEYS lists exactly the binding kinds whose entries may set remote, but services, whose flag is not kept", () => {
+    type Def = { $ref?: string; anyOf?: Def[]; type?: string; items?: Def; properties?: Record<string, Def> };
+    const defs = (JSON.parse(readFileSync(at("vendor/wrangler/config-schema.json"), "utf8")) as { definitions: Record<string, Def> }).definitions;
+    const entry = (x: Def | undefined): Def | undefined => {
+      const d = x?.$ref ? defs[x.$ref.split("/").pop() as string] : x;
+      if (!d) return undefined;
+      if (d.anyOf) return entry(d.anyOf[0]);
+      return d.type === "array" ? entry(d.items) : d;
+    };
+    const remote = Object.entries(defs.RawConfig?.properties ?? {})
+      .filter(([k, v]) => k !== "services" && entry(v)?.properties?.remote !== undefined)
+      .map(([k]) => k)
+      .sort();
+    expect(remote).toEqual([...REMOTE_KEYS].sort());
   });
 });

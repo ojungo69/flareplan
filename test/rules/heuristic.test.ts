@@ -159,6 +159,175 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     }
   });
 
+  // A call made outside the consumer is never visited: neither the function it runs nor what it is given. A client
+  // built at module level, by a same-file factory or by a global, therefore hides code the scan did not read.
+  it.each([
+    [
+      "a client a same-file factory makes at module level",
+      'function createClient(u: string) { return { post: (b: unknown) => fetch(u, { method: "POST", body: JSON.stringify(b) }) }; }\nconst webhook = createClient(URL);',
+      "for (const msg of batch.messages) await webhook.post(msg.body);",
+    ],
+    ["a sender a module-level factory returns, mapped over the messages", 'const makeSender = (u) => (b) => fetch(u, { method: "POST", body: b });\nconst send = makeSender(URL);', "await Promise.all(batch.messages.map(send));"],
+    ["a handler a module-level factory returns, wrapping an import", 'import { deliver } from "./deliver";\nconst make = () => (m) => deliver(m);\nconst handle = make();', "batch.messages.forEach(handle);"],
+    ["a client frozen at module level", 'const webhook = Object.freeze({ post: (b) => fetch(URL, { method: "POST", body: b }) });', "for (const msg of batch.messages) await webhook.post(msg.body);"],
+    ["a client kept in a Map built at module level", 'const clients = new Map([["hook", { post: (b) => fetch(URL, { method: "POST", body: b }) }]]);', 'for (const msg of batch.messages) await clients.get("hook").post(msg.body);'],
+    // A container filled, handed over, kept under another name or exported outside the consumer may hold any code.
+    [
+      "a dispatch table a module-level Map.set fills",
+      'import { sendEmail } from "./email";\nconst handlers = new Map();\nhandlers.set("email", { run: (m) => sendEmail(m) });',
+      "for (const m of batch.messages) { const h = handlers.get(m.body.type); await h.run(m); }",
+    ],
+    ["hooks a module-level Array.push fills", 'import { deliver } from "./deliver";\nconst hooks = [];\nhooks.push({ post: (b) => deliver(b) });', "for (const m of batch.messages) for (const h of hooks) await h.post(m.body);"],
+    ["sinks a module-level Set.add fills", 'import { deliver } from "./deliver";\nconst sinks = new Set();\nsinks.add({ write: (m) => deliver(m) });', "for (const m of batch.messages) for (const s of sinks) await s.write(m);"],
+    ["an import a module-level push keeps, called by index", 'import { deliver } from "./deliver";\nconst hooks = [];\nhooks.push(deliver);', "for (const m of batch.messages) await hooks[0](m);"],
+    ["an import a module-level set keeps, run through call()", 'import { deliver } from "./deliver";\nconst handlers = new Map();\nhandlers.set("k", deliver);', 'for (const m of batch.messages) await handlers.get("k").call(null, m);'],
+    ["a table handed to imported code at module level", 'import { register } from "./register";\nconst handlers = new Map();\nregister(handlers);', 'for (const m of batch.messages) await handlers.get("k").run(m);'],
+    ["a table filled through a module-level alias", 'import { deliver } from "./deliver";\nconst handlers = new Map();\nconst alias = handlers;\nalias.set("k", { run: (m) => deliver(m) });', 'for (const m of batch.messages) await handlers.get("k").run(m);'],
+    ["an exported table, which another module may fill", "export const handlers = new Map();", 'for (const m of batch.messages) await handlers.get("k").run(m);'],
+    ["thenables a module-level push keeps, awaited together", 'import { deliver } from "./deliver";\nconst hooks = [];\nhooks.push({ then: (r) => deliver(r) });', "for (const m of batch.messages) await Promise.all(hooks);"],
+    ["a same-file function run through call() on a top-level alias", 'import { deliver } from "./deliver";\nasync function handle(m) { await deliver(m); }\nconst h = handle;', "for (const m of batch.messages) await h.call(null, m);"],
+    ["a method its object's own method replaces at module level", 'import { deliver } from "./deliver";\nconst svc = { send(m) { console.log(m.body); }, init() { this.send = deliver; } };\nsvc.init();', "for (const m of batch.messages) svc.send(m);"],
+  ])("are unknown, from the scanner's own fact, for a consumer that calls %s", (_, top, body) => {
+    const text = `const URL = "https://hooks.example.invalid";\n${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: [], complete: false, per_message_ack: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      const rs = only(rule, hidden);
+      expect(rs, rule.id).toMatchObject([{ subject: Q, status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
+      expect(rs[0]?.message, rule.id).toContain("could not follow");
+    }
+  });
+
+  // A name means its innermost binding: a parameter or a local never reads as a same-named top-level function, object,
+  // import or global, and a local of a callback or a block says nothing about the same name outside it.
+  it.each([
+    [
+      "a parameter that shadows a same-file function, given an import",
+      'import { deliver as realDeliver } from "./deliver";\nfunction deliver(m) { console.log(m.body); }\nasync function processAll(msgs, deliver) { for (const m of msgs) await deliver(m); }',
+      "await processAll(batch.messages, env.DRY ? deliver : realDeliver);",
+    ],
+    ["a parameter that shadows a global, given an import", 'import { client } from "./client";\nasync function send(console, m) { console.log(m.body); }', "for (const m of batch.messages) await send(client, m);"],
+    [
+      "a parameter that shadows a top-level object, given an import",
+      'import { mailer } from "./mailer";\nconst svc = { send(m) { console.log(m.body); } };\nasync function run(svc, m) { await svc.send(m); }',
+      "for (const m of batch.messages) await run(mailer, m);",
+    ],
+    ["an import that a callback's local shadows only inside the callback", 'import { deliver } from "./deliver";', "batch.messages.forEach((m) => { const deliver = (x) => x; deliver(m); }); for (const m of batch.messages) await deliver(m);"],
+    ["an import that a block's local shadows only inside the block", 'import { deliver } from "./deliver";', "if (env.DRY) { const deliver = (x) => x; deliver(batch); } for (const m of batch.messages) await deliver(m);"],
+    ["an import that a callback's parameter shadows only inside the callback", 'import { send } from "./send";', "const bodies = batch.messages.map((send) => send.body); for (const m of batch.messages) await send(m);"],
+    ["a top-level const that shadows a global", 'import { schedule } from "./schedule";\nconst setTimeout = schedule;', "for (const m of batch.messages) setTimeout(() => console.log(m.body), 0);"],
+    // Any top-level binding hides a global, whatever its shape.
+    ["a top-level destructured name that shadows a global", 'import * as timers from "./timers";\nconst { setTimeout } = timers;', "for (const m of batch.messages) setTimeout(() => console.log(m.body), 0);"],
+    ["an exported destructured name that shadows console", 'import * as logging from "./logging";\nexport const { console } = logging;', "for (const m of batch.messages) console.log(m.body);"],
+    ["an array pattern that shadows JSON", 'import { lib } from "./lib";\nconst [JSON] = [lib];', "for (const m of batch.messages) JSON.stringify(m.body);"],
+    ["an import-equals that shadows a global", 'import setTimeout = require("./timers");', "for (const m of batch.messages) setTimeout(() => console.log(m.body), 0);"],
+    ["a namespace that shadows console", 'import { deliver } from "./deliver";\nnamespace console { export function log(m) { deliver(m); } }', "for (const m of batch.messages) console.log(m.body);"],
+    // A function declared in a function's body shares that scope with its `var`s: which one a call runs is not known.
+    [
+      "a function declared in a function's body and set again by a var there",
+      'import { deliver as realDeliver } from "./deliver";\nasync function process(m) { function deliver(x) { console.log(x); } var deliver = realDeliver; await deliver(m); }',
+      "for (const m of batch.messages) await process(m);",
+    ],
+    [
+      "a function declared in a function's body and set again by a var in a block",
+      'import { deliver as realDeliver } from "./deliver";\nasync function process(m) { function deliver(x) { console.log(x); } if (m.flag) { var deliver = realDeliver; } await deliver(m); }',
+      "for (const m of batch.messages) await process(m);",
+    ],
+    ["a callback's var and a function of the same name", 'import { deliver as realDeliver } from "./deliver";', "batch.messages.forEach((m) => { var deliver = realDeliver; function deliver(x) { console.log(x); } deliver(m); });"],
+    // A name read as the Worker env (`env`) holds the env only when it is given or set from the env.
+    ["a parameter named env, given an import", 'import { client } from "./client";\nasync function send(env, m) { await env.post(m.body); }', "for (const m of batch.messages) await send(client, m);"],
+    ["a local named env, set from an import", 'import { client } from "./client";', "{ const env = client; for (const m of batch.messages) await env.post(m.body); }"],
+  ])("are unknown, from the scanner's own fact, for a consumer that reaches %s", (_, top, body) => {
+    const text = `${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: [], complete: false, per_message_ack: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      const rs = only(rule, hidden);
+      expect(rs, rule.id).toMatchObject([{ subject: Q, status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
+      expect(rs[0]?.message, rule.id).toContain("could not follow");
+    }
+  });
+
+  // A `fetch` the file or a function binds again is that value, not the global: what it runs is not read.
+  it.each([
+    ["an imported fetch", 'import { fetch } from "./client";', "for (const m of batch.messages) await fetch(m.body);"],
+    ["a destructured fetch", 'import * as lib from "./lib";\nconst { fetch } = lib;', "for (const m of batch.messages) await fetch(m.body);"],
+    ["a parameter named fetch, given an import", 'import { client } from "./client";\nasync function send(fetch, m) { await fetch(m.body); }', "for (const m of batch.messages) await send(client, m);"],
+  ])("are unknown, from the scanner's own fact, for a consumer that calls %s", (_, top, body) => {
+    const text = `${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, complete: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) expect(only(rule, hidden), rule.id).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  // A binding alias is told by name too: a callback's `const q = client` is the import, whatever `q` is outside.
+  it("is unknown, from the scanner's own fact, for a consumer whose callback hides a binding alias with an import", () => {
+    const text = 'import { client } from "./client";\nexport default { async queue(batch, env) { const q = env.Q; batch.messages.forEach((m) => { const q = client; q.send(m.body); }); } };';
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, { Q: "queue_producer" }).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, complete: false, per_message_ack: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) expect(only(rule, hidden), rule.id).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  // A binding alias means the one declared around the call: a same-named alias in another block reads another binding,
+  // and two `var`s of one name that read different bindings leave the name not known.
+  it.each([
+    [
+      "a D1 alias, and a KV alias of the same name in a later block",
+      'const db = env.DB; for (const m of batch.messages) await db.prepare("INSERT INTO log (id) VALUES (?)").bind(m.id).run(); if (batch.queue === "x") { const db = env.CACHE; await db.get("k"); }',
+      { side_effects: ["d1_write"], complete: true },
+      ["DB:insert"],
+    ],
+    ["a queue alias, and a KV alias of the same name in a later block", 'const out = env.OUT; for (const m of batch.messages) await out.send(m.body); { const out = env.CACHE; await out.get("k"); }', { side_effects: ["queue_send"], complete: true }, []],
+    [
+      "two vars of one name that read different bindings",
+      'var db = env.DB; if (batch.queue === "x") { var db = env.CACHE; } for (const m of batch.messages) await db.prepare("INSERT INTO log (id) VALUES (?)").bind(m.id).run();',
+      { side_effects: [], complete: false },
+      [],
+    ],
+  ])("reads %s by its own scope, from the scanner's own facts", (_, body, consumer, statements) => {
+    const text = `export default { async queue(batch, env) { ${body} } };`;
+    const facts = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, { DB: "d1", OUT: "queue_producer", CACHE: "kv" }).facts;
+    const fact = facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, per_message_ack: false, ...consumer });
+    expect(facts.flatMap((f) => (f.kind === "d1.statement" ? [`${f.binding}:${f.op}`] : []))).toEqual(statements);
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) expect(only(rule, hidden), rule.id).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  // What the rule for code outside the consumer must not catch: data written outside it, and containers it keeps itself.
+  it.each([
+    ["a module-level Map filled with plain data", 'const LIMITS = new Map();\nLIMITS.set("email", 3);', 'for (const m of batch.messages) { console.log(LIMITS.get("email")); }', []],
+    ["a Set the consumer keeps to skip repeats", "", "const seen = new Set(); for (const m of batch.messages) { if (seen.has(m.id)) continue; seen.add(m.id); console.log(m.body); }", []],
+    ["a string constant other code also passes on", 'const PREFIX = "job:";\nfunction tag(s) { return s.startsWith(PREFIX); }', "for (const m of batch.messages) { if (m.body.startsWith(PREFIX)) console.log(tag(m.body)); }", []],
+    ["a list other code only reads", 'const ALLOWED = ["a", "b"];\nfunction ok(x) { return ALLOWED.includes(x); }', "for (const m of batch.messages) { if (ALLOWED.includes(m.body.o) && ok(m.body.o)) console.log(m.body); }", []],
+    ["a config whose number other code passes on", "const LIMIT = { max: 5 };\nfunction cap(n) { return Math.min(LIMIT.max, n); }", "for (const m of batch.messages) console.log(Math.min(LIMIT.max, m.body.n), cap(1));", []],
+    ["a built-in encoder other code also uses", "const enc = new TextEncoder();\nexport function digest(s) { return enc.encode(s); }", "for (const m of batch.messages) console.log(enc.encode(m.body));", []],
+    [
+      "a service object other code also calls",
+      'const mailer = { async send(to) { await fetch("https://mail.example.invalid", { method: "POST", body: to }); } };\nexport function notify(x) { return mailer.send(x.to); }',
+      "for (const m of batch.messages) await mailer.send(m.body.to);",
+      ["external_fetch"],
+    ],
+  ])("still follows the whole consumer for %s", (_, top, body, effects) => {
+    const text = `${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    expect(analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer")).toMatchObject({ key: Q, side_effects: effects, complete: true });
+  });
+
+  // The default export is the Worker's entry: exporting it does not make its methods unknown.
+  it.each(["export default worker;", "export { worker as default };"])("still follows a method the Worker object calls by name, exported with %s", (exported) => {
+    const text = `const worker = { async queue(batch, env) { for (const m of batch.messages) await worker.process(m); }, async process(m) { await fetch("https://x.invalid", { method: "POST", body: m.body }); } };\n${exported}`;
+    expect(analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer")).toMatchObject({ side_effects: ["external_fetch"], complete: true });
+  });
+
   it("silences only the idempotency finding when a dedup key is written before the effects", () => {
     const m = heuristicModel("notify-queue");
     const dedup = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, dedup_signals: ["dedup_key_before_effect" as const, "message_id_check" as const] } : f)) } };

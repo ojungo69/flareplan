@@ -16,8 +16,8 @@ export interface Fn {
   parent: Fn | null;
   /** Identifiers that hold the Worker env here: a handler's second parameter, `const e = env`. */
   envNames: Set<string>;
-  /** Local name → binding name: `const kv = env.KV`, `const { KV } = env`. */
-  aliases: Map<string, string>;
+  /** Local name → the binding it reads (`const kv = env.KV`, `const { KV } = env`) and the node it is visible in. */
+  aliases: Map<string, { binding: string; scope: N }[]>;
 }
 
 export interface Ctx {
@@ -72,6 +72,28 @@ export function unwrap(n: N): N {
 
 export const isFunction = (n: N | null | undefined): n is N => !!n && FUNCTIONS.has(n.type);
 
+export const within = (n: N, outer: N): boolean => n.start >= outer.start && n.end <= outer.end;
+
+// Nodes whose `let`, `const`, class and function declarations are visible only inside them (with functions).
+const BLOCKS = new Set(["BlockStatement", "StaticBlock", "SwitchStatement", "Program"]);
+// Loops whose head may declare a `let` or `const` visible only in the loop.
+const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement"]);
+
+/**
+ * The node a declaration (a VariableDeclaration, a function or a class) is visible in: a `var`'s function (or the
+ * module), the loop whose head declares a `let` or `const`, else the block around it. A function declared directly in
+ * a function's body shares that function's scope with its parameters and `var`s, so a `var` of its name sets it again.
+ */
+export function declaredIn(decl: N, ctx: Ctx): N {
+  const program = ctx.nodes[0]!;
+  if (decl.type === "VariableDeclaration" && decl.kind === "var") return ctx.fnOf.get(decl)?.node ?? program;
+  let p = ctx.parent.get(decl);
+  if (decl.type === "VariableDeclaration" && p && LOOPS.has(p.type)) return p;
+  while (p && !BLOCKS.has(p.type) && !isFunction(p)) p = ctx.parent.get(p);
+  const owner = p ? ctx.parent.get(p) : undefined;
+  return decl.type === "FunctionDeclaration" && isFunction(owner) && owner.body === p ? owner : (p ?? program);
+}
+
 /** A static property or member key: `a`, `["a"]`, `1`, `#a`; null when computed. */
 export function keyName(key: N, computed: boolean): string | null {
   if (!computed && key.type === "Identifier") return key.name;
@@ -111,14 +133,29 @@ export function isEnvRoot(expr: N, fn: Fn): boolean {
   return false;
 }
 
+/**
+ * The binding a name reads at `ref` through the aliases `fn` declares: the innermost one around `ref`. Two in one scope
+ * that read different bindings (two `var`s) leave it not known: null. Undefined when none of them is around `ref`.
+ */
+function aliasAt(fn: Fn, ref: N): string | null | undefined {
+  let best: { binding: string; scope: N } | undefined;
+  let clash = false;
+  for (const a of fn.aliases.get(ref.name) ?? []) {
+    if (!within(ref, a.scope)) continue;
+    if (best && a.scope === best.scope) clash ||= a.binding !== best.binding;
+    else if (!best || within(a.scope, best.scope)) [best, clash] = [a, false];
+  }
+  return best && (clash ? null : best.binding);
+}
+
 /** The binding `expr` reads: `env.X`, `this.env.X`, a D1 session of one, or a local alias of one. */
 export function bindingOf(expr: N, fn: Fn): { name: string; at: N } | null {
   const e = unwrap(expr);
   // `env.DB.withSession(…)` runs SQL on the same database, so its handle counts as the binding.
   if (e.type === "CallExpression" && memberName(unwrap(e.callee)) === "withSession") return bindingOf(unwrap(e.callee).object, fn);
   if (e.type === "Identifier") {
-    const name = lookup(fn, (f) => f.aliases.get(e.name));
-    return name === undefined ? null : { name, at: e };
+    const name = lookup(fn, (f) => aliasAt(f, e));
+    return typeof name === "string" ? { name, at: e } : null;
   }
   const name = memberName(e);
   return name !== null && isEnvRoot(e.object, fn) ? { name, at: e.property } : null;
@@ -373,7 +410,7 @@ function bindEnvParam(param: N | undefined, fn: Fn, ctx: Ctx): void {
   if (!param) return;
   const p = param.type === "AssignmentPattern" ? param.left : param;
   if (p.type === "Identifier") fn.envNames.add(p.name);
-  else if (p.type === "ObjectPattern") destructureEnv(p, fn, ctx);
+  else if (p.type === "ObjectPattern") destructureEnv(p, fn, fn.node!, ctx);
 }
 
 /**
@@ -390,25 +427,29 @@ function envTyped(param: N): boolean {
   return typeof name === "string" && name.endsWith("Env") && name !== "ProcessEnv";
 }
 
-function destructureEnv(pattern: N, fn: Fn, ctx: Ctx): void {
+const addAlias = (fn: Fn, local: string, binding: string, scope: N) => (fn.aliases.get(local) ?? fn.aliases.set(local, []).get(local)!).push({ binding, scope });
+
+/** `scope`: where the names the pattern declares are visible. */
+function destructureEnv(pattern: N, fn: Fn, scope: N, ctx: Ctx): void {
   ctx.envPatterns.add(pattern);
   for (const prop of pattern.properties) {
     const key = prop.type === "Property" ? keyName(prop.key, prop.computed) : null;
     const local = prop.type === "Property" ? (prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value) : null;
-    if (key !== null && local?.type === "Identifier") fn.aliases.set(local.name, key);
+    if (key !== null && local?.type === "Identifier") addAlias(fn, local.name, key, scope);
   }
 }
 
 function recordAlias(decl: N, fn: Fn, ctx: Ctx): void {
   if (!decl.init) return;
   const init = unwrap(decl.init);
+  const scope = declaredIn(ctx.parent.get(decl)!, ctx);
   if (decl.id.type === "Identifier") {
     if (isEnvRoot(init, fn)) fn.envNames.add(decl.id.name);
     else {
       const b = bindingOf(init, fn);
-      if (b) fn.aliases.set(decl.id.name, b.name);
+      if (b) addAlias(fn, decl.id.name, b.name, scope);
     }
-  } else if (decl.id.type === "ObjectPattern" && isEnvRoot(init, fn)) destructureEnv(decl.id, fn, ctx);
+  } else if (decl.id.type === "ObjectPattern" && isEnvRoot(init, fn)) destructureEnv(decl.id, fn, scope, ctx);
 }
 
 export function lineStartsOf(text: string): number[] {

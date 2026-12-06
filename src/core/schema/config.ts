@@ -1,17 +1,20 @@
 import * as z from "zod";
 import { Digest, RelPath } from "./common.ts";
 
+/** null when the config does not state it: a spread or computed part in the entry, with no `remote` written after it. */
+const Remote = z.boolean().nullable();
+
 export const Binding = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("kv"), name: z.string(), id: z.string().nullable(), remote: z.boolean() }),
+  z.object({ type: z.literal("kv"), name: z.string(), id: z.string().nullable(), remote: Remote }),
   z.object({
     type: z.literal("d1"),
     name: z.string(),
     database_id: z.string().nullable(),
     database_name: z.string().nullable(),
     migrations_dir: z.string().nullable(),
-    remote: z.boolean(),
+    remote: Remote,
   }),
-  z.object({ type: z.literal("r2"), name: z.string(), bucket_name: z.string().nullable(), remote: z.boolean() }),
+  z.object({ type: z.literal("r2"), name: z.string(), bucket_name: z.string().nullable(), remote: Remote }),
   z.object({ type: z.literal("queue_producer"), name: z.string(), queue: z.string() }),
   z.object({ type: z.literal("durable_object"), name: z.string(), class_name: z.string(), script_name: z.string().nullable() }),
   z.object({ type: z.literal("service"), name: z.string(), service: z.string() }),
@@ -23,7 +26,7 @@ export const Binding = z.discriminatedUnion("type", [
     value_type: z.enum(["string", "number", "boolean", "object", "array"]),
     length: z.int(),
   }),
-  z.object({ type: z.literal("other"), name: z.string().nullable(), config_key: z.string(), remote: z.boolean() }),
+  z.object({ type: z.literal("other"), name: z.string().nullable(), config_key: z.string(), remote: Remote }),
 ]);
 export type Binding = z.infer<typeof Binding>;
 
