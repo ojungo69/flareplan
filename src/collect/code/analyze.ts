@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, isEnvRoot, keyName, literalString, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, isEnvRoot, keyName, literalString, memberName, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -150,6 +150,20 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
   }
 }
 
+/**
+ * A binding the config declares, read off a name not taken for the env (`e.DB` or `{ DB }` in `book(e)` called as
+ * `book(env)` from another file, see ast.ts envTyped): its calls give no facts here, so where it is read is reported.
+ */
+function bindingsOffOther(ctx: Ctx, notes: NotExamined): void {
+  const watched = (name: string | null) => name !== null && WATCHED.has(ctx.kinds.get(name) ?? "");
+  for (const n of ctx.nodes) {
+    const base = n.type === "MemberExpression" ? unwrap(n.object) : null;
+    if (base?.type === "Identifier" && watched(memberName(n)) && !isEnvRoot(base, ctx.fnOf.get(n)!)) notes.push({ item: spot(ctx, n), reason: "other" });
+    if (n.type !== "ObjectPattern" || ctx.envPatterns.has(n)) continue;
+    for (const p of n.properties) if (p.type === "Property" && watched(keyName(p.key, p.computed))) notes.push({ item: spot(ctx, p), reason: "other" });
+  }
+}
+
 /** A binding the config does not type, called with a kind-specific method: its facts cannot be kept. */
 function untypedBindings(ctx: Ctx, notes: NotExamined): void {
   const seen = new Set<string>();
@@ -176,6 +190,7 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
     const stmts = d1Statements(ctx, notes);
     handedOff(ctx, notes);
     envHandedOff(ctx, notes);
+    bindingsOffOther(ctx, notes);
     untypedBindings(ctx, notes);
     const drafts = [
       ...envUseDrafts(ctx, uses),

@@ -54,6 +54,22 @@ describe("env.use", () => {
     expect(facts.map((f) => f.key)).toEqual(["env.use:src/index.ts#BOOKINGS", "env.use:src/index.ts#KV", "kv.op:src/index.ts#claim", "kv.op:src/index.ts#f"]);
   });
 
+  // `book(e)` called as `book(env)` from another file: `e` is not known as the env here, so its D1 calls give no facts.
+  it.each([
+    ["a parameter", 'export async function book(e, slot) {\n  return e.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n'],
+    ["a destructured parameter", 'export async function book({ DB }, slot) {\n  return DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n'],
+  ])("reports a configured binding read off %s it does not take for the env", (_, text) => {
+    const r = scan(text, { DB: "d1" }, "src/book.ts");
+    expect(ofKind(r.facts, "d1.statement")).toEqual([]);
+    expect(r.notExamined).toEqual([{ item: expect.stringMatching(/^src\/book\.ts:[12]$/), reason: "other" }]);
+  });
+
+  it("does not report a binding read off the env, or a member that names no binding", () => {
+    const r = scan('export async function book(env, slot, row) {\n  console.log(row.name, row.slot);\n  return env.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n', { DB: "d1" });
+    expect(ofKind(r.facts, "d1.statement")).toHaveLength(1);
+    expect(r.notExamined).toEqual([]);
+  });
+
   it("reports a binding handed to other code: its calls there are not seen", () => {
     const r = scan("export async function f(env, slot) {\n  return claim(env.BOOKINGS, slot);\n}\n", { BOOKINGS: "kv" });
     expect(ofKind(r.facts, "kv.op")).toEqual([]);
@@ -103,11 +119,14 @@ describe("env.use", () => {
     expect(scan("export function f(env) { return env.KV ? 1 : 0; }\n", { KV: "kv" }).notExamined).toEqual([]);
   });
 
-  // Pins the shortcut in ast.ts envTyped: an untyped env under another name is not followed.
-  it("does not see the env in an untyped parameter under another name (known limit)", () => {
+  // Pins the shortcut in ast.ts envTyped: an untyped env under another name is not followed; its binding reads are reported.
+  it("does not see the env in an untyped parameter under another name (known limit), and reports where its bindings are read", () => {
     const r = scan("export async function claim(e, slot) {\n  const v = await e.KV.get(slot);\n  if (!v) await e.KV.put(slot, '1');\n}\n", { KV: "kv" });
     expect(r.facts).toEqual([]);
-    expect(r.notExamined).toEqual([]);
+    expect(r.notExamined).toEqual([
+      { item: "src/index.ts:2", reason: "other" },
+      { item: "src/index.ts:3", reason: "other" },
+    ]);
   });
 
   it("reports env[name] with a computed name instead of guessing", () => {
