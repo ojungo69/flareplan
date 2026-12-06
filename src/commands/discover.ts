@@ -1,4 +1,59 @@
-import { notYet } from "./stub.ts";
+import { makeAction } from "../core/actions.ts";
+import { loadModel } from "../core/engine.ts";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
+import { ReqId } from "../core/schema/common.ts";
+import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
+import { discover as discoverCandidates } from "../discover/discover.ts";
+import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-// Owner: plan Task 13. Replace this stub with the real command (spec §13.1); keep the export name.
-export const discover = notYet("discover", "plan Task 13");
+type DirectoryState = { status: "ok" } | { status: "unavailable"; reason: "fetch_failed" | "http_status" | "no_entries" };
+
+/** Reads the Docs directory. Any failure is reported as unavailable, never as "no unclassified products". */
+async function readDirectory(fetcher: Parameters<Command>[1]["fetcher"]): Promise<{ state: DirectoryState; entries: DirectoryEntry[] }> {
+  let res;
+  try {
+    res = await fetcher(new URL(DIRECTORY_URL));
+  } catch {
+    return { state: { status: "unavailable", reason: "fetch_failed" }, entries: [] };
+  }
+  if (res.status !== 200) return { state: { status: "unavailable", reason: "http_status" }, entries: [] };
+  const entries = parseDirectory(res.body);
+  // A page that lists nothing means the layout changed; it does not mean Cloudflare has no products.
+  return entries.length === 0 ? { state: { status: "unavailable", reason: "no_entries" }, entries } : { state: { status: "ok" }, entries };
+}
+
+/** flareplan discover REQ-…: capabilities, candidates and the facts behind each capability (spec §10). */
+export const discover: Command = (argv, ctx) =>
+  runCommand(ctx, "discover", argv, {}, async ({ flags, positionals }) => {
+    const [id, ...extra] = positionals;
+    if (id === undefined || extra.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "one requirement ID, e.g. REQ-no-double-booking", got: String(positionals.length) });
+    if (!ReqId.safeParse(id).success) throw new FlareplanError("E_BAD_ID", { path: "argv", expected: "REQ-<key>", got: id.slice(0, 80) });
+    const model = await loadModel(await stateRootFor(flags, ctx), { now: ctx.now });
+    const req = model.requirements.find((r) => r.id === id);
+    if (!req) {
+      const ids = model.requirements.map((r) => r.id);
+      throw new FlareplanError("E_NOT_FOUND", { path: id, expected: "an existing requirement ID", allowed: ids, did_you_mean: didYouMean(id, ids) });
+    }
+
+    const { state, entries } = await readDirectory(ctx.fetcher);
+    const result = discoverCandidates(req, model, entries);
+    const actions: Action[] = [];
+    if (state.status === "unavailable") {
+      actions.push(makeAction(id, { kind: "fetch_source", actor: "agent", template: "discover.directory-unavailable", params: { reason: state.reason }, argv: ["discover", id], doneWhen: "directory.status is ok" }));
+    }
+    if (result.capabilities.length === 0) {
+      actions.push(makeAction(id, { kind: "fill_requirement", actor: "agent", template: "discover.no-capabilities", params: { requirement: id }, argv: ["next"], doneWhen: "the requirement lists at least one capability" }));
+    }
+    // Directory names are third-party text: they stay in the data and in untrusted[], never in an Action.
+    const untrusted: Untrusted[] = result.unclassified_products.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
+    return {
+      parts: {
+        results: [{ requirement: id, ...result, directory: state }],
+        actions,
+        errors: [],
+        untrusted,
+        summary: `capabilities ${result.capabilities.length}, candidates ${result.candidates.length}, unclassified ${result.unclassified_products.length}, directory ${state.status}, actions ${actions.length}`,
+      },
+    };
+  });

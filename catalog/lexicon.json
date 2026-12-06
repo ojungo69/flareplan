@@ -1,0 +1,74 @@
+{
+  "sql-relational": {
+    "en": ["sql", "relational", "foreign key", "join tables"],
+    "ja": ["リレーショナル", "外部キー", "テーブル結合", "sql"]
+  },
+  "key-value": {
+    "en": ["key-value", "key value", "kv store"],
+    "ja": ["キーバリュー", "キーと値"]
+  },
+  "object-storage": {
+    "en": ["file upload", "uploaded files", "large files", "blob", "object storage", "store images"],
+    "ja": ["ファイルの保存", "アップロード", "画像の保存", "オブジェクトストレージ", "大きなファイル"]
+  },
+  "strong-consistency": {
+    "en": ["strong consistency", "strongly consistent", "read your own writes", "read-your-writes", "always the latest", "stale read"],
+    "ja": ["強い整合性", "最新の値", "古い値を読", "書いた直後に読"]
+  },
+  "atomic-conditional-write": {
+    "en": ["compare-and-set", "compare and swap", "conditional write", "only if it does not exist", "only if not exists", "atomic"],
+    "ja": ["条件付きの書き込み", "条件付き書き込み", "存在しない場合のみ", "原子的", "アトミック"]
+  },
+  "single-winner": {
+    "en": ["exactly one", "only one of them", "at the same moment", "at the same time", "simultaneous", "concurrent", "double book", "double-book", "race condition", "one winner"],
+    "ja": ["同時に", "同時の", "1件だけ", "一件だけ", "一人だけ", "二重予約", "二重に", "ダブルブッキング", "競合"]
+  },
+  "multi-statement-transaction": {
+    "en": ["transaction", "all or nothing", "all-or-nothing", "roll back", "rollback", "multiple statements"],
+    "ja": ["トランザクション", "全部成功か全部失敗", "ロールバック", "まとめて成功"]
+  },
+  "per-entity-serialization": {
+    "en": ["one at a time", "serialize", "serialise", "one request at a time per", "ordered per user", "ordered per room"],
+    "ja": ["1件ずつ", "順番に処理", "直列", "ユーザーごとに順"]
+  },
+  "async-messaging": {
+    "en": ["background job", "async job", "asynchronous", "message queue", "queue", "enqueue", "buffer bursts"],
+    "ja": ["非同期", "キュー", "バックグラウンド", "メッセージ"]
+  },
+  "at-least-once-delivery": {
+    "en": ["at least once", "at-least-once", "no message loss", "never lose a message", "must not lose", "redeliver"],
+    "ja": ["少なくとも1回", "メッセージを失わ", "取りこぼし", "再配信"]
+  },
+  "dead-letter": {
+    "en": ["dead letter", "dead-letter", "poison message", "failed messages", "dlq"],
+    "ja": ["デッドレター", "処理できないメッセージ", "失敗したメッセージ"]
+  },
+  "durable-multistep-execution": {
+    "en": ["multi-step", "multistep", "long-running", "resume after", "wait for approval", "retry each step", "saga", "workflow"],
+    "ja": ["複数の手順", "長時間", "再開", "承認を待", "ステップごとに再試行", "ワークフロー"]
+  },
+  "scheduled-execution": {
+    "en": ["every night", "every hour", "every day", "cron", "scheduled", "periodically", "nightly"],
+    "ja": ["毎晩", "毎時", "毎日", "定期", "スケジュール"]
+  },
+  "vector-similarity-search": {
+    "en": ["similarity search", "semantic search", "vector", "embedding", "nearest neighbor"],
+    "ja": ["類似検索", "意味検索", "ベクトル", "埋め込み"]
+  },
+  "managed-retrieval": {
+    "en": ["rag", "retrieval", "search our documents", "search our docs", "knowledge base", "question answering over"],
+    "ja": ["検索拡張", "文書を検索", "社内文書", "ナレッジベース"]
+  },
+  "ai-inference": {
+    "en": ["summarize", "summarise", "classify", "translate", "generate text", "llm", "language model", "chatbot", "image generation", "transcribe"],
+    "ja": ["要約", "翻訳", "チャットボット", "文字起こし", "言語モデル", "文章を生成", "画像を生成"]
+  },
+  "external-db-acceleration": {
+    "en": ["existing postgres", "existing mysql", "existing database", "postgres", "mysql", "connection pool", "legacy database"],
+    "ja": ["既存のデータベース", "既存のpostgres", "既存のmysql", "接続プール", "postgres", "mysql"]
+  },
+  "agent-memory": {
+    "en": ["agent memory", "remember the user", "long-term memory", "across conversations", "remembers past conversations"],
+    "ja": ["エージェントの記憶", "会話をまたいで", "ユーザーの好みを覚え", "長期記憶"]
+  }
+}

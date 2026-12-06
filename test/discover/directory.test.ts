@@ -1,0 +1,47 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { loadCatalog } from "../../src/discover/catalog.ts";
+import { parseDirectory } from "../../src/discover/directory.ts";
+import { unclassifiedProducts } from "../../src/discover/discover.ts";
+
+const page = readFileSync(fileURLToPath(new URL("../../fixtures/docs/directory.md", import.meta.url)), "utf8");
+const entries = parseDirectory(page);
+const catalog = loadCatalog();
+
+describe("parseDirectory", () => {
+  it("reads the recorded Directory page, with unique slugs", () => {
+    expect(entries.length).toBeGreaterThan(100);
+    expect(new Set(entries.map((e) => e.slug)).size).toBe(entries.length);
+    expect(entries).toContainEqual({ slug: "agent-lee", name: "Agent Lee", url: "https://developers.cloudflare.com/agent-lee/" });
+    // The stray letter before a bold name ("[A**Account**") must not break the entry.
+    expect(entries.find((e) => e.slug === "fundamentals/account")?.name).toBe("Account");
+  });
+
+  it("finds every catalog product by its docs URL", () => {
+    const urls = new Set(entries.map((e) => e.url));
+    for (const p of catalog.products) expect(urls.has(p.docs_url), p.id).toBe(true);
+  });
+
+  it("ignores links to other hosts and cleans names", () => {
+    const md = "[**Evil** x](https://evil.example/d1/) [**Bad‮\u0007Name** y](https://developers.cloudflare.com/bad/?q=1#z)";
+    expect(parseDirectory(md)).toEqual([{ slug: "bad", name: "BadName", url: "https://developers.cloudflare.com/bad/" }]);
+  });
+
+  it("returns nothing for a page without entries", () => {
+    expect(parseDirectory("# Docs directory\n\nNo folders found")).toEqual([]);
+  });
+});
+
+describe("unclassifiedProducts", () => {
+  it("lists Agent Lee but no catalog product", () => {
+    const out = unclassifiedProducts(entries, catalog);
+    expect(out).toContainEqual({ slug: "agent-lee", name: "Agent Lee" });
+    for (const p of catalog.products) expect(out.map((o) => o.slug)).not.toContain(p.id);
+  });
+
+  it("matches by URL, not by name", () => {
+    const fake = [{ slug: "d1-clone", name: "D1", url: "https://developers.cloudflare.com/d1-clone/" }];
+    expect(unclassifiedProducts(fake, catalog)).toEqual([{ slug: "d1-clone", name: "D1" }]);
+  });
+});

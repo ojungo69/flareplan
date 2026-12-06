@@ -17,6 +17,8 @@ export const DiscoverResult = z.object({
       missing: z.array(z.string()),
       unverified: z.array(z.string()),
       facts: z.array(z.object({ capability: z.string(), fact_ids: z.array(SfId) })),
+      /** The conditions under which a satisfied or unverified capability holds (spec §10); tool-owned catalog text. */
+      conditions: z.array(z.object({ product: z.string(), capability: z.string(), condition: z.string() })).optional(),
     }),
   ),
   unclassified_products: z.array(z.object({ slug: z.string(), name: z.string() })),
@@ -43,6 +45,8 @@ export const Product = z.object({
     fact_ids: z.array(SfId),
   }),
   capabilities: z.array(CapabilityClaim),
+  /** Documented limits: a capability this product does not give, with the facts that say so. */
+  gaps: z.array(z.object({ capability: z.string(), reason: z.string(), fact_ids: z.array(SfId).min(1) })).optional(),
   checked_at: z.iso.date(),
 });
 export type Product = z.infer<typeof Product>;
