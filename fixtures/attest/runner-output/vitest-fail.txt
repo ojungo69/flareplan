@@ -1,0 +1,12 @@
+
+ RUN  v5.1.2 /tmp/example-repo
+
+ ❯ test/fail.test.ts (2 tests | 1 failed) 5ms
+   ✓ a 1ms
+   × b 3ms
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  21:06:06
+   Duration  94ms (import 37%, tests 30%, transform 18%, worker 15%, environment 1%)
+

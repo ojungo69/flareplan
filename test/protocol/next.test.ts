@@ -1,0 +1,282 @@
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { COMMANDS } from "../../src/commands/index.ts";
+import { makeAction } from "../../src/core/actions.ts";
+import type { Action, ActionKind } from "../../src/core/schema/actions.ts";
+import type { Model } from "../../src/core/schema/model.ts";
+import type { ChangeImpact, CheckResult, Decision, Obligation } from "../../src/core/schema/records.ts";
+import { countAttempts, nextActions, STUCK_AFTER } from "../../src/protocol/next.ts";
+import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
+import { run, type Sandbox, sandbox, seedDecision } from "./helpers-15b.ts";
+
+// Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
+
+const ZERO = `sha256:${"0".repeat(64)}` as const;
+
+function res(over: Partial<CheckResult> & Pick<CheckResult, "status" | "actions">): CheckResult {
+  return {
+    rule: "test.rule",
+    rule_version: 1,
+    rule_kind: "deterministic",
+    subject: "s",
+    freshness: "current",
+    provenance: "observed",
+    severity: "medium",
+    message: "m",
+    evidence: [],
+    scope: { examined: [], not_examined: [] },
+    inputs_digest: ZERO,
+    reused: false,
+    ...over,
+  };
+}
+
+const act = (subject: string, over: Partial<Parameters<typeof makeAction>[1]> = {}): Action =>
+  makeAction(subject, { kind: "ask_user", actor: "agent", template: "t", argv: ["check"], doneWhen: "done", ...over });
+
+const model = (over: Partial<Model> = {}) => ({ decisions: [], requirements: [], ...over }) as unknown as Model;
+
+function obl(id: string, over: Partial<Obligation> = {}): Obligation {
+  return {
+    id,
+    candidate: "chosen",
+    statement: "s",
+    level: 1,
+    test: { runner: "vitest", file: "t.test.ts", file_digest: ZERO, args: [] },
+    negative_control: null,
+    status: "open",
+    last_run: null,
+    strength: "none",
+    reviewed_by_human: false,
+    ...over,
+  };
+}
+
+const decision = (id: string, over: Partial<Decision> = {}) =>
+  ({ id, status: "proposed", review: "reviewed", selected: "chosen", requirements: ["REQ-a"], obligations: [], ...over }) as Decision;
+
+describe("nextActions ordering and split (spec §13.3)", () => {
+  it("ranks decision blockers, then scope tokens, then fails by severity, then stale evidence, then the rest", () => {
+    const other = act("other");
+    const failLow = act("fail-low");
+    const failCritical = act("fail-critical");
+    const blocksDecision = act("blocks-decision", { blocking: ["DEC-booking-write-path-1a2b"] });
+    const blocksAccount = act("blocks-account", { blocking: ["account"] });
+    const stale = act("stale");
+    const forUser = act("for-user", { actor: "user" });
+    const results = [
+      res({ status: "unknown", actions: [other] }),
+      res({ status: "fail", severity: "low", actions: [failLow] }),
+      res({ status: "fail", severity: "critical", actions: [failCritical] }),
+      res({ status: "unknown", actions: [blocksDecision] }),
+      res({ status: "unknown", actions: [blocksAccount] }),
+      res({ status: "unknown", freshness: "stale", actions: [stale] }),
+      res({ status: "unknown", actions: [forUser] }),
+    ];
+    const plan = nextActions(model(), results);
+    expect(plan.agent.map((a) => a.id)).toEqual([blocksDecision, blocksAccount, failCritical, failLow, stale, other].map((a) => a.id));
+    expect(plan.waiting_on_user.map((a) => a.id)).toEqual([forUser.id]);
+  });
+
+  it("lists an action once, even when several results carry it", () => {
+    const a = act("shared");
+    expect(nextActions(model(), [res({ status: "unknown", actions: [a] }), res({ status: "fail", actions: [a] })]).agent).toHaveLength(1);
+  });
+
+  it("asks to run open, failed and weak obligations of the selected candidate, and to review draft decisions", () => {
+    const d = decision("DEC-x-0001", {
+      review: "draft",
+      obligations: [
+        obl("OBL-open-0001"),
+        obl("OBL-failed-0001", { status: "failed" }),
+        obl("OBL-weak-0001", { status: "passed", strength: "weak" }),
+        obl("OBL-strong-0001", { status: "passed", strength: "strong" }),
+        obl("OBL-waived-0001", { status: "waived", waived_reason: "covered by the staging soak test" }),
+        obl("OBL-other-0001", { candidate: "not-chosen" }),
+      ],
+    });
+    const dead = decision("DEC-y-0001", { status: "superseded", review: "draft", obligations: [obl("OBL-dead-0001")] });
+    const plan = nextActions(model({ decisions: [d, dead] }), []);
+    expect(plan.agent.map((a) => [a.kind, a.do.argv.slice(1), a.blocking])).toEqual([
+      ["run_obligation", ["attest", "OBL-open-0001"], ["DEC-x-0001"]],
+      ["run_obligation", ["attest", "OBL-failed-0001"], ["DEC-x-0001"]],
+      ["run_obligation", ["attest", "OBL-weak-0001"], ["DEC-x-0001"]],
+    ]);
+    expect(plan.waiting_on_user).toEqual([expect.objectContaining({ kind: "review_decision", actor: "user", blocking: [], do: { argv: ["flareplan", "decision", "review", "DEC-x-0001"] } })]);
+  });
+
+  it("does not repeat an obligation a rule already asks to attest", () => {
+    const d = decision("DEC-x-0001", { obligations: [obl("OBL-open-0001")] });
+    const fromRule = act("rule", { kind: "run_obligation", blocking: ["DEC-x-0001"], argv: ["attest", "OBL-open-0001"] });
+    const plan = nextActions(model({ decisions: [d] }), [res({ status: "unknown", actions: [fromRule] })]);
+    expect(plan.agent.map((a) => a.id)).toEqual([fromRule.id]);
+  });
+
+  it("asks to triage open change impacts", () => {
+    const imp = { id: "IMP-kv-no-atomic-0001", decision: "DEC-x-0001", triage: "open" } as ChangeImpact;
+    const done = { ...imp, id: "IMP-done-0001", triage: "still-valid" } as ChangeImpact;
+    const plan = nextActions(model(), [], { impacts: [imp, done] });
+    expect(plan.agent).toEqual([
+      expect.objectContaining({ kind: "triage_change", blocking: ["IMP-kv-no-atomic-0001", "DEC-x-0001"], options: ["still-valid", "needs-redecision", "dismissed"] }),
+    ]);
+    expect(plan.agent[0]!.do.argv.slice(1, 4)).toEqual(["change", "triage", "IMP-kv-no-atomic-0001"]);
+  });
+
+  it("--for keeps what concerns the requirement, its decisions and their obligations; --limit caps each list", () => {
+    const d = decision("DEC-x-0001", { requirements: ["REQ-a"], obligations: [obl("OBL-open-0001"), obl("OBL-two-0001")] });
+    const elsewhere = decision("DEC-z-0001", { requirements: ["REQ-b"], obligations: [obl("OBL-z-0001")] });
+    const link = act("link", { kind: "link_code", argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
+    const unrelated = act("unrelated");
+    const m = model({ decisions: [d, elsewhere] });
+    const plan = nextActions(m, [res({ status: "unknown", actions: [link, unrelated] })], { for: "REQ-a" });
+    expect(plan.agent.map((a) => a.do.argv[2])).toEqual(["OBL-open-0001", "OBL-two-0001", "link"]);
+    expect(nextActions(m, [], { limit: 1 }).agent).toHaveLength(1);
+  });
+});
+
+describe("attempts", () => {
+  let s: Sandbox;
+  beforeEach(async () => {
+    s = await sandbox();
+  });
+  afterEach(() => s.cleanup());
+
+  it("counts how often an action was handed out, and forgets actions that went away", async () => {
+    const root = await s.root();
+    const a = act("a");
+    const b = act("b");
+    expect((await countAttempts(root, [a, b], new Set([a.id, b.id]))).map((x) => x.attempts)).toEqual([0, 0]);
+    expect((await countAttempts(root, [a], new Set([a.id, b.id]))).map((x) => x.attempts)).toEqual([1]);
+    // b is no longer pending: resolved, so it starts over if it ever comes back.
+    await countAttempts(root, [a], new Set([a.id]));
+    expect((await countAttempts(root, [a, b], new Set([a.id, b.id]))).map((x) => x.attempts)).toEqual([3, 0]);
+  });
+
+  it("starts over from a torn counter file", async () => {
+    const root = await s.root();
+    await countAttempts(root, [act("a")], new Set());
+    await writeFile(join(root.privateDir, "next/attempts.json"), "{ torn");
+    expect((await countAttempts(root, [act("a")], new Set()))[0]!.attempts).toBe(0);
+  });
+});
+
+describe("flareplan next", () => {
+  let s: Sandbox;
+  beforeEach(async () => {
+    s = await sandbox();
+  });
+  afterEach(() => s.cleanup());
+
+  it("returns ranked actions whose verbs are registered, and reports an action as stuck after repeated hand-outs", async () => {
+    const { decision: d, obligation } = await seedDecision(s);
+    let last;
+    for (let i = 0; i <= STUCK_AFTER; i++) last = await run(s, ["next"]);
+    const { exit, env } = last!;
+    expect(exit).toBe(4);
+    const verbs = Object.keys(COMMANDS);
+    for (const a of env.actions) expect(verbs).toContain(a.do.argv[1]);
+    // The rule asks for this obligation: it is first (it blocks the decision) and not repeated.
+    const attest = env.actions.filter((a) => a.do.argv[1] === "attest");
+    expect(attest).toHaveLength(1);
+    expect(attest[0]).toMatchObject({ kind: "run_obligation", blocking: [d.id], do: { argv: ["flareplan", "attest", obligation.id] }, attempts: STUCK_AFTER });
+    expect(env.actions[0]!.id).toBe(attest[0]!.id);
+    const [r] = env.results as { agent: string[]; waiting_on_user: string[]; stuck: string[] }[];
+    expect(r!.stuck).toContain(attest[0]!.id);
+    expect(r!.waiting_on_user).toContain(env.actions.find((a) => a.kind === "review_decision")!.id);
+    expect(env.summary).toContain("stuck");
+  });
+
+  it("--for an unknown requirement is not found, with near IDs", async () => {
+    const { exit, env } = await run(s, ["next", "--for", "REQ-no-double-bookin"]);
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_FOUND", did_you_mean: ["REQ-no-double-booking"] });
+  });
+
+  it("--limit must be a positive integer", async () => {
+    expect((await run(s, ["next", "--limit", "0"])).env.errors[0]).toMatchObject({ code: "E_VALIDATION" });
+  });
+});
+
+describe("flareplan next --for REQ hands out obligation templates", () => {
+  let s: Sandbox;
+  beforeEach(async () => {
+    s = await sandbox("booking-d1");
+  });
+  afterEach(() => s.cleanup());
+
+  it("returns the template the obligation_missing action sent the agent for", async () => {
+    // A D1 check-then-act linked to a single-winner requirement, with no proof yet.
+    await writeFile(
+      join(s.repo, "src/booking.ts"),
+      [
+        "export async function claimSlot(env: { DB: D1Database }, slot: string, user: string): Promise<boolean> {",
+        '  const row = await env.DB.prepare("SELECT booked_by FROM slots WHERE id = ?").bind(slot).first();',
+        "  if (row && row.booked_by !== null) return false;",
+        '  await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE id = ?").bind(user, slot).run();',
+        "  return true;",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const req = join(s.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    await writeFile(req, (await readFile(req, "utf8")).replace("d1.statement:src/booking.ts#claimSlot", "d1.check-then-act:src/booking.ts#claimSlot"));
+    const subject = "d1.check-then-act:src/booking.ts#claimSlot";
+
+    const { env } = await run(s, ["next", "--for", "REQ-no-double-booking"]);
+    const missing = env.actions.find((a) => a.why.template === "obligation_missing");
+    expect(missing?.do.argv).toEqual(["flareplan", "next", "--for", "REQ-no-double-booking"]);
+    const [r] = env.results as { templates: { kind: string; subject: string; obligation_key: string; file: string; content: string }[] }[];
+    expect(r!.templates).toHaveLength(1);
+    expect(r!.templates[0]).toMatchObject({ kind: "concurrent-claims", subject, obligation_key: obligationKey("concurrent-claims", subject), file: obligationFile("concurrent-claims", subject) });
+    expect(r!.templates[0]!.content).toContain(JSON.stringify(subject));
+
+    // Plain `next` hands out no template for an action that points at `next --for`.
+    const plain = await run(s, ["next"]);
+    expect((plain.env.results[0] as { templates: unknown[] }).templates).toEqual([]);
+  });
+});
+
+describe("every Action names a registered verb", () => {
+  // The verb each kind stands for (spec §13.1–13.2); typed over every kind, so a new kind must be added here.
+  const KIND_VERB: Record<ActionKind, string> = {
+    ask_user: "req",
+    fill_requirement: "req",
+    link_code: "req",
+    fetch_source: "sources",
+    retry_with_quote: "sources",
+    run_obligation: "attest",
+    grant_permission: "inspect",
+    confirm_account: "inspect",
+    refresh_snapshot: "inspect",
+    triage_change: "change",
+    resolve_conflict: "sources",
+    review_decision: "decision",
+  };
+
+  it("each kind's verb is in the command table", () => {
+    for (const verb of Object.values(KIND_VERB)) expect(Object.keys(COMMANDS)).toContain(verb);
+  });
+
+  it("every literal argv in src starts with a registered verb", async () => {
+    const src = fileURLToPath(new URL("../../src", import.meta.url));
+    const files = (await readdir(src, { recursive: true })).filter((f) => f.endsWith(".ts"));
+    const verbs = new Set<string>();
+    for (const f of files) {
+      const text = await readFile(join(src, f), "utf8");
+      // `argv: [...]`, `argv: x ? [...] : [...]`, and constants used as `argv: RETRY`.
+      const named = [...text.matchAll(/\bargv: ([A-Z_]+)\b/g)].map((m) => m[1]!);
+      for (const line of text.split("\n").filter((l) => /\bargv: /.test(l) || named.some((n) => l.includes(`const ${n} = [`)))) {
+        for (const m of line.matchAll(/(?:argv: |\? |: |= )\[\s*"([a-z][a-z-]*)"(?:,\s*"([a-z][a-z-]*)")?/g)) {
+          // A full argv starts with "flareplan"; its verb is the next word.
+          const verb = m[1] === "flareplan" ? m[2] : m[1];
+          if (verb !== undefined) verbs.add(verb);
+        }
+      }
+    }
+    expect(verbs.size).toBeGreaterThan(5);
+    for (const v of verbs) expect(Object.keys(COMMANDS), `argv verb ${v}`).toContain(v);
+  });
+});

@@ -1,0 +1,130 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { evaluatePredicate } from "../../src/changes/predicates.ts";
+import { loadModel } from "../../src/core/engine.ts";
+import { localRuns } from "../../src/protocol/attest.ts";
+import { currentDeps, depFiles, explainDecision } from "../../src/protocol/explain.ts";
+import { fakeRunner, run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
+
+// Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
+
+// The predicate evaluator belongs to the changes owner; explain must only pass each condition through it.
+vi.mock("../../src/changes/predicates.ts", () => ({
+  evaluatePredicate: vi.fn((p: Record<string, unknown>) => ("fact_changed" in p ? "fired" : "not_evaluated")),
+}));
+
+describe("explainDecision", () => {
+  let s: Sandbox;
+  beforeEach(async () => {
+    s = await sandbox();
+    vi.mocked(evaluatePredicate).mockClear();
+  });
+  afterEach(() => s.cleanup());
+
+  it("gives the reasons, each reconsider-when status from evaluatePredicate, and the open obligations", async () => {
+    const { decision } = await seedDecision(s);
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const d = m.decisions.find((x) => x.id === decision.id)!;
+    const ex = explainDecision(d, m, { files: await depFiles(root, d, m) });
+
+    expect(ex.why).toContain("selected d1-conditional-update: D1 conditional UPDATE");
+    expect(ex.why).toContain("supports REQ-no-double-booking (by agent, inferred): One UPDATE with WHERE and RETURNING picks one winner. [SF-d1-conditional-update, kv.read-then-write:src/booking.ts#claimSlot]");
+    expect(ex.why).toContain("rejected status-quo: It cannot guarantee one winner.");
+    expect(ex.reconsider_when).toEqual([
+      { candidate: "status-quo", predicate: { fact_changed: "SF-kv-no-atomic" }, status: "fired" },
+      { candidate: "status-quo", predicate: { after: "2027-06-01" }, status: "not_evaluated" },
+    ]);
+    // Called with the recorded deps and the current ones; the registered test is unchanged, so its digest matches.
+    const [p, prev, cur] = vi.mocked(evaluatePredicate).mock.calls[0]!;
+    expect(p).toEqual({ fact_changed: "SF-kv-no-atomic" });
+    expect(prev).toEqual(d.deps);
+    expect(cur.code).toEqual(d.deps.code);
+    expect(ex.open_obligations).toEqual([d.obligations[0]!.id]);
+    expect(ex.obligations[0]).toMatchObject({ status: "open", test: { label: "agent-authored, unreviewed" }, last_run: null });
+  });
+
+  it("a registered test that changed reads as changed, not as unchanged", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    await writeFile(join(s.repo, obligation.test.file), "// rewritten\n");
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const d = m.decisions.find((x) => x.id === decision.id)!;
+    const cur = currentDeps(d, m, await depFiles(root, d, m));
+    expect(cur.code[obligation.test.file]).not.toBe(d.deps.code[obligation.test.file]);
+  });
+
+  it("says whether the last run happened on this machine", async () => {
+    await writeUserConfig(s);
+    const { decision, obligation } = await seedDecision(s);
+    await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const d = m.decisions.find((x) => x.id === decision.id)!;
+    const runId = d.obligations[0]!.last_run!.run;
+    const here = explainDecision(d, m, { localRuns: await localRuns(root, [runId]) });
+    expect(here.obligations[0]!.last_run).toMatchObject({ where: "here", negative_control: "failed_as_expected", reason: null });
+    expect(here.open_obligations).toEqual([]);
+    // The same record read on another machine: the run is only in the repository.
+    const elsewhere = explainDecision(d, m, { localRuns: new Set() });
+    expect(elsewhere.obligations[0]!.last_run!.where).toBe("elsewhere, not run here");
+  });
+});
+
+describe("flareplan explain", () => {
+  let s: Sandbox;
+  beforeEach(async () => {
+    s = await sandbox();
+  });
+  afterEach(() => s.cleanup());
+
+  it("prints the explanation and needs nothing", async () => {
+    const { decision } = await seedDecision(s);
+    const { exit, env } = await run(s, ["explain", decision.id]);
+    expect(exit).toBe(0);
+    expect(env.state).toBe("complete");
+    expect(env.actions).toEqual([]);
+    expect(env.summary).toContain("1 fired");
+    expect(env.results[0]).toMatchObject({ decision: { id: decision.id, review: "draft" }, open_obligations: [decision.obligations[0]!.id] });
+  });
+
+  it("an unknown decision is not found, with near IDs", async () => {
+    const { decision } = await seedDecision(s);
+    const wrong = decision.id.replace(/.$/, (c) => (c === "0" ? "1" : "0"));
+    const { exit, env } = await run(s, ["explain", wrong]);
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_FOUND", did_you_mean: [decision.id] });
+  });
+});
+
+describe("current deps match what review records", () => {
+  let s: Sandbox;
+  beforeEach(async () => {
+    s = await sandbox();
+  });
+  afterEach(() => s.cleanup());
+
+  // Drift guard: explain rebuilds the deps the way review.ts records them. If review changes how it hashes a
+  // fact, a code key or a test file, this fails instead of explain silently reporting changes that did not happen.
+  it("right after review, every current dep equals the recorded one", async () => {
+    // The fixture proposal, plus a cited code fact and a registered test, so every kind of dep is recorded.
+    const file = join(s.repo, ".flareplan/inputs/proposals/booking-write-path.json");
+    const p = JSON.parse(await readFile(file, "utf8"));
+    p.candidates[0].claims[0].evidence.push({ code: "kv.read-then-write:src/booking.ts#claimSlot" });
+    p.candidates[1].obligations = [{ key: "single-winner", level: 1, statement: "one winner", test: { runner: "vitest", file: "test/claim.test.ts" }, negative_control: { env: { BOOKING_IMPL: "kv" }, expect: "fail" } }];
+    await writeFile(file, JSON.stringify(p));
+    await mkdir(join(s.repo, "test"), { recursive: true });
+    await writeFile(join(s.repo, "test/claim.test.ts"), 'import { it } from "vitest";\nit("one winner", () => {});\n');
+
+    const reviewed = await run(s, ["review", ".flareplan/inputs/proposals/booking-write-path.json"]);
+    expect([0, 1, 4]).toContain(reviewed.exit);
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const [d] = m.decisions;
+    expect(Object.keys(d!.deps.facts).length).toBeGreaterThan(0);
+    expect(Object.keys(d!.deps.code).sort()).toEqual(["kv.read-then-write:src/booking.ts#claimSlot", "test/claim.test.ts"]);
+    expect(currentDeps(d!, m, await depFiles(root, d!, m))).toEqual(d!.deps);
+  });
+});

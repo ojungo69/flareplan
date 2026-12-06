@@ -1,4 +1,31 @@
-import { notYet } from "./stub.ts";
+import { loadModel } from "../core/engine.ts";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { assertId } from "../core/ids.ts";
+import { localRuns } from "../protocol/attest.ts";
+import { depFiles, explainDecision } from "../protocol/explain.ts";
+import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-// Owner: plan Task 15. Replace this stub with the real command (spec §13.1); keep the export name.
-export const explain = notYet("explain", "plan Task 15");
+/** flareplan explain DEC: the decision's reasons, its reconsider-when conditions and its open obligations. */
+export const explain: Command = (argv, ctx) =>
+  runCommand(ctx, "explain", argv, {}, async ({ flags, positionals }) => {
+    if (positionals.length !== 1) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "flareplan explain <DEC-…>", got: positionals.join(" ") || "missing" });
+    const id = assertId(positionals[0]!, "DEC");
+    const root = await stateRootFor(flags, ctx);
+    const m = await loadModel(root, { now: ctx.now });
+    const d = m.decisions.find((x) => x.id === id);
+    if (!d) {
+      const known = m.decisions.map((x) => x.id);
+      throw new FlareplanError("E_NOT_FOUND", { path: "argv", expected: "a recorded decision ID", got: id, did_you_mean: didYouMean(id, known) });
+    }
+    const runs = d.obligations.flatMap((o) => (o.last_run ? [o.last_run.run] : []));
+    const ex = explainDecision(d, m, { files: await depFiles(root, d, m), localRuns: await localRuns(root, runs) });
+    const n = (s: string) => ex.reconsider_when.filter((r) => r.status === s).length;
+    return {
+      parts: {
+        results: [ex],
+        actions: [],
+        errors: [],
+        summary: `${d.id}: ${d.status}, ${d.review}; reconsider-when: ${n("fired")} fired, ${n("not_fired")} not fired, ${n("not_evaluated")} not evaluated; ${ex.open_obligations.length} open obligations`,
+      },
+    };
+  });

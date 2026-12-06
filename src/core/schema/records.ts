@@ -91,6 +91,8 @@ export const Obligation = z.object({
   last_run: ObligationRun.nullable(),
   strength: z.enum(["none", "weak", "strong"]),
   reviewed_by_human: z.boolean(),
+  /** Why a person waived it (`obligation waive --reason`); a waiver is never a proof. */
+  waived_reason: z.string().min(1).max(500).optional(),
 });
 export type Obligation = z.infer<typeof Obligation>;
 
