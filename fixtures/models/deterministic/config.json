@@ -13,7 +13,7 @@
       "bindings": [
         { "type": "kv", "name": "BOOKINGS", "id": "00000000000000000000000000000001", "remote": false },
         { "type": "d1", "name": "DB", "database_id": "00000000-0000-0000-0000-000000000001", "database_name": "example-db", "migrations_dir": null, "remote": false },
-        { "type": "r2", "name": "FILES", "bucket_name": "example-bucket", "remote": false },
+        { "type": "r2", "name": "FILES", "bucket_name": "example-bucket", "jurisdiction": "default", "remote": false },
         { "type": "queue_producer", "name": "NOTIFY", "queue": "example-queue" },
         { "type": "durable_object", "name": "SLOTS", "class_name": "SlotCoordinator", "script_name": null }
       ],

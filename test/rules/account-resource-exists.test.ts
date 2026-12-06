@@ -137,6 +137,18 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
     expect(results.find((r) => r.subject === "staging.worker (name inferred)")?.scope.not_examined).toHaveLength(2);
   });
 
+  it("does not look an R2 bucket up in a listing of another jurisdiction", () => {
+    const r2 = (jurisdiction: string | null) => ({ type: "r2" as const, name: "FILES", bucket_name: "example-bucket", jurisdiction, remote: false });
+    const defaultOnly = withCoverage("r2.buckets.list", { target: "jurisdiction=default" });
+    const at = (jurisdiction: string | null) => find({ account: defaultOnly, config: withBindings("default", [r2(jurisdiction)]) }, "default.FILES");
+    expect(at("default")).toMatchObject({ status: "pass" });
+    // An EU bucket of that name may exist although the default-jurisdiction listing lacks it: not checked, never fail.
+    expect(at("eu")).toMatchObject({ status: "not_applicable", actions: [] });
+    expect(find({ account: withCoverage("r2.buckets.list", { target: "jurisdiction=default" }), config: withBindings("default", [{ ...r2("eu"), bucket_name: "only-in-eu" }]) }, "default.FILES")?.status).toBe("not_applicable");
+    // A spread may set the jurisdiction: which listing would cover it is not known.
+    expect(find({ account: defaultOnly, config: withBindings("default", [r2(null)]) }, "default.FILES (r2)")).toMatchObject({ status: "not_applicable" });
+  });
+
   it("does not check a Durable Object of an environment that is not known to be deployed", () => {
     const results = run({ config: withEnv("staging", { bindings: [{ type: "durable_object", name: "SLOTS", class_name: "Missing", script_name: null }] }) });
     expect(results.filter((r) => r.subject.startsWith("staging")).map((r) => r.status)).toEqual(["not_applicable"]);

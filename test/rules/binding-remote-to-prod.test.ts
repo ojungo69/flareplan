@@ -6,7 +6,7 @@ import { digestText } from "../../src/core/canonical.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { remoteRefusal } from "../../src/protocol/attest.ts";
 import { bindingRemoteToProd } from "../../src/rules/binding-remote-to-prod.ts";
-import { ProjectConfig } from "../../src/core/schema/config.ts";
+import { type Binding, ProjectConfig } from "../../src/core/schema/config.ts";
 import { config, model, settings, withEnv } from "./deterministic-model.ts";
 
 const kv = (id: string, remote: boolean) => ({ type: "kv" as const, name: "BOOKINGS", id, remote });
@@ -97,6 +97,31 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     const rs = run(model({ config: both }));
     expect(rs).toMatchObject([{ subject: "staging.VEC", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user", why: { template: "remote_binding_kind_not_compared" } }] }]);
     expect(rs[0]?.message).not.toContain("no environment marked production uses the same resource");
+  });
+
+  /** staging with one remote binding, production with one local binding. */
+  const remoteBesideProd = (staging: Binding, prod: Binding) => {
+    const p = withEnv("production", { bindings: [prod] });
+    return ProjectConfig.parse({ ...p, environments: p.environments.map((e) => (e.name === "staging" ? { ...e, bindings: [staging] } : e)) });
+  };
+
+  it("fails a remote D1 binding written by name only when production gives that name an ID", () => {
+    const d1 = (database_id: string | null, remote: boolean) => ({ type: "d1" as const, name: "DB", database_id, database_name: "app", migrations_dir: null, remote });
+    const U1 = "00000000-0000-0000-0000-0000000000a1";
+    expect(run(model({ config: remoteBesideProd(d1(null, true), d1(U1, false)) }))).toMatchObject([{ subject: "staging.DB", status: "fail", severity: "critical" }]);
+    expect(run(model({ config: remoteBesideProd(d1("00000000-0000-0000-0000-0000000000a2", true), d1(U1, false)) }))).toMatchObject([{ status: "pass" }]);
+  });
+
+  it("does not take R2 buckets of one name in two jurisdictions for one resource", () => {
+    const r2 = (jurisdiction: string | null, remote: boolean) => ({ type: "r2" as const, name: "FILES", bucket_name: "assets", jurisdiction, remote });
+    expect(run(model({ config: remoteBesideProd(r2("eu", true), r2("default", false)) }))).toMatchObject([{ status: "pass" }]);
+    expect(run(model({ config: remoteBesideProd(r2("default", true), r2("default", false)) }))).toMatchObject([{ status: "fail" }]);
+    expect(run(model({ config: remoteBesideProd(r2(null, true), r2("default", false)) }))).toMatchObject([{ status: "unknown", actions: [{ why: { template: "remote_binding_resource_unknown" } }] }]);
+  });
+
+  it("does not take an empty ID for a resource on either side", () => {
+    expect(run(model({ config: remoteBesideProd(kv("", true), kv("", false)) }))).toMatchObject([{ status: "unknown" }]);
+    expect(run(model({ config: remoteBesideProd(kv("00000000000000000000000000000002", true), kv("", false)) }))).toMatchObject([{ status: "unknown" }]);
   });
 
   it("gives two unnamed bindings of one type different subjects", () => {

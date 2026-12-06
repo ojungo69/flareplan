@@ -183,6 +183,14 @@ describe("normalizeConfig", () => {
     expect(env(c, "staging").unresolved).toEqual([]);
   });
 
+  it("r2: keeps the jurisdiction, default when left out and unknown when a spread may set it", () => {
+    const literal = norm(readJsonc('{"r2_buckets":[{"binding":"A","bucket_name":"a"},{"binding":"B","bucket_name":"b","jurisdiction":"eu"}]}'));
+    expect(env(literal, "default").bindings.map((b) => (b.type === "r2" ? b.jurisdiction : undefined))).toEqual(["default", "eu"]);
+    const p = analyzeConfig({ path: "cloudflare.config.ts", text: 'const s = {};\nexport default { r2_buckets: [{ ...s, binding: "C", bucket_name: "c" }] };' });
+    const spread = norm({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare-config-ts");
+    expect(env(spread, "default").bindings).toMatchObject([{ type: "r2", name: "C", bucket_name: "c", jurisdiction: null }]);
+  });
+
   it("vars: digit-only values of non-secret names are kept, secret-looking names never", () => {
     const c = norm(readJsonc('{"vars":{"KILL_SWITCH_CACHE_MS":"30000","API_TOKEN":"12345","NAME":"abc","NESTED":{"a":1}}}'));
     const v = (n: string) => env(c, "default").bindings.find((b) => b.name === n);

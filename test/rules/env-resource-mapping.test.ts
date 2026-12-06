@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { actionsOf } from "../../src/core/actions.ts";
 import { envResourceMapping } from "../../src/rules/env-resource-mapping.ts";
-import { model, settings, settingsUnmapped, withEnv } from "./deterministic-model.ts";
+import { type Binding, ProjectConfig } from "../../src/core/schema/config.ts";
+import { config, model, settings, settingsUnmapped, withEnv } from "./deterministic-model.ts";
 
 const sharedKv = withEnv("production", { bindings: [{ type: "kv", name: "BOOKINGS", id: "00000000000000000000000000000002", remote: false }] });
 const run = (over: Parameters<typeof model>[0]) => envResourceMapping.evaluate(model(over));
@@ -45,9 +46,45 @@ describe("env.resource-mapping (spec §9.2)", () => {
 
   it("compares D1 and R2 resources too, and ignores differing ones", () => {
     const d1 = { type: "d1" as const, name: "DB", database_id: "00000000-0000-0000-0000-000000000001", database_name: null, migrations_dir: null, remote: false };
-    const r2 = { type: "r2" as const, name: "FILES", bucket_name: "example-bucket", remote: false };
+    const r2 = { type: "r2" as const, name: "FILES", bucket_name: "example-bucket", jurisdiction: "default", remote: false };
     const results = run({ config: withEnv("staging", (e) => ({ bindings: [...e.bindings, d1, r2, { ...r2, name: "OTHER", bucket_name: "example-other" }] })) });
     expect(results.map((r) => r.status)).toEqual(["fail", "fail"]);
+  });
+
+  /** default and staging with their bindings replaced. */
+  const pair = (d: Binding[], s: Binding[]) =>
+    ProjectConfig.parse({ ...config, environments: config.environments.map((e) => (e.name === "default" ? { ...e, bindings: d } : e.name === "staging" ? { ...e, bindings: s } : e)) });
+  const kv = (name: string, id: string) => ({ type: "kv" as const, name, id, remote: false });
+  const d1 = (database_name: string | null, database_id: string | null) => ({ type: "d1" as const, name: "DB", database_id, database_name, migrations_dir: null, remote: false });
+  const r2 = (jurisdiction: string) => ({ type: "r2" as const, name: "FILES", bucket_name: "assets", jurisdiction, remote: false });
+
+  it("finds a D1 database that one environment names by ID and another by name only", () => {
+    const U1 = "00000000-0000-0000-0000-0000000000a1";
+    expect(run({ config: pair([d1("app", U1)], [d1("app", null)]) })).toMatchObject([{ status: "fail", subject: "D1:DB@default+staging" }]);
+    // Two IDs: two databases, whatever name the config gives them.
+    expect(run({ config: pair([d1("app", U1)], [d1("app", "00000000-0000-0000-0000-0000000000a2")]) })).toEqual([]);
+  });
+
+  it("tells R2 buckets of the same name apart by jurisdiction", () => {
+    expect(run({ config: pair([r2("default")], [r2("eu")]) })).toEqual([]);
+    expect(run({ config: pair([r2("eu")], [r2("eu")]) })).toMatchObject([{ status: "fail" }]);
+  });
+
+  it("does not take an empty ID for a resource", () => {
+    expect(run({ config: pair([kv("BOOKINGS", "")], [kv("BOOKINGS", "")]) })).toEqual([]);
+  });
+
+  it("keys each result by its resource, and lists sharing only for the binding that shares it", () => {
+    const [X, Y] = ["0000000000000000000000000000000x", "0000000000000000000000000000000y"];
+    const swapped = pair([kv("A", X), kv("B", Y)], [kv("A", Y), kv("B", X)]);
+    const listed = ProjectSettings.parse({ ...settings, shared_resources: [{ binding: "A", envs: ["default", "staging"], reason: "example" }] });
+    const results = run({ config: swapped, settings: listed });
+    // A is not one resource in both environments, so listing A as shared lists neither of the two.
+    expect(results.map((r) => [r.subject, r.status])).toEqual([
+      ["KV:A@default,B@staging", "fail"],
+      ["KV:A@staging,B@default", "fail"],
+    ]);
+    expect(actionsOf(run({ config: swapped, settings: settingsUnmapped }))).toHaveLength(2);
   });
 
   it("is silent without a config", () => {

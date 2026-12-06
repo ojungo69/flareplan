@@ -3,7 +3,7 @@ import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { configKeyOf } from "./binding-declared-vs-used.ts";
-import { resourceKey } from "./env-resource-mapping.ts";
+import { resourceKeys } from "./env-resource-mapping.ts";
 import { result, type Rule } from "./types.ts";
 
 const askUser = (subject: string, template: string, params: Record<string, string>, doneWhen: string) =>
@@ -11,14 +11,14 @@ const askUser = (subject: string, template: string, params: Record<string, strin
 
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
-  version: 3,
+  version: 4,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
   sources: ["SF-remote-bindings-flag", "SF-remote-bindings-real-resources"],
   limitations: [
     "Production is only what environments.<name>.production says in flareplan.yaml; names such as production or prod never decide a result.",
-    "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config; a remote binding of any other kind is unknown outside production.",
+    "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config (an R2 bucket within its jurisdiction); a remote binding of any other kind is unknown outside production.",
     "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind are written literally.",
   ],
   reads: ["config", "settings"],
@@ -28,6 +28,7 @@ export const bindingRemoteToProd: Rule = {
     const mapping = m.settings.environments;
     const prodEnvs = new Set(Object.entries(mapping ?? {}).filter(([, e]) => e.production === true).map(([name]) => name));
     const prodInConfig = config.environments.filter((e) => prodEnvs.has(e.name));
+    const resourceKey = resourceKeys(config);
     const prodResources = new Set(prodInConfig.flatMap((e) => e.bindings.map(resourceKey)));
     // Passing needs both sides: some production is named and its resources are readable, and this environment is said not to be production.
     const prodKnown = prodEnvs.size > 0 && prodInConfig.length === prodEnvs.size;

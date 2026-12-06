@@ -78,7 +78,9 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     migrations_dir: str(b.migrations_dir),
     remote: remote(b, "d1_databases"),
   }));
-  each("r2_buckets", objs(v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), remote: remote(b, "r2_buckets") }));
+  // Left out, a bucket is in the default jurisdiction; in a cleared entry that is not known unless written after the spread.
+  const jurisdiction = (b: Obj) => (Object.hasOwn(b, "jurisdiction") ? str(b.jurisdiction) : cleared.has(b) ? null : "default");
+  each("r2_buckets", objs(v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), jurisdiction: jurisdiction(b), remote: remote(b, "r2_buckets") }));
   const queues = isObj(v.queues) ? v.queues : {};
   each("queues", objs(queues.producers), "binding", (b, name) => ({ type: "queue_producer", name, queue: str(b.queue) ?? "" }));
   const durable = isObj(v.durable_objects) ? v.durable_objects : {};

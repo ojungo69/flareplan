@@ -1,29 +1,42 @@
 import { makeAction } from "../core/actions.ts";
-import type { Binding } from "../core/schema/config.ts";
+import type { Binding, ProjectConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { configKeyOf } from "./binding-declared-vs-used.ts";
 import { result, type Rule } from "./types.ts";
 
-/** Identity of the KV, D1 or R2 resource a binding points to; null for every other binding. */
-export function resourceKey(b: Binding): string | null {
-  switch (b.type) {
-    case "kv":
-      return b.id && `kv:${b.id}`;
-    case "d1": {
-      const ref = b.database_id ?? b.database_name;
-      return ref && `d1:${ref}`;
+type D1Binding = Extract<Binding, { type: "d1" }>;
+
+/**
+ * Identity of the KV, D1 or R2 resource each binding of the config points to, by the IDs and names the config writes;
+ * null for every other binding, and when the config does not tell. A D1 database written by name only is the one the
+ * config gives that name an ID for (Wrangler finds a database by its name when the ID is left out), else that name;
+ * null when two IDs carry the name or an ID without a name may be it. An R2 bucket is a name within a jurisdiction.
+ */
+export function resourceKeys(config: ProjectConfig): (b: Binding) => string | null {
+  const d1 = config.environments.flatMap((e) => e.bindings.filter((b): b is D1Binding => b.type === "d1"));
+  const unnamed = d1.some((b) => b.database_id && !b.database_name);
+  return (b) => {
+    switch (b.type) {
+      case "kv":
+        return b.id ? `kv:${b.id}` : null;
+      case "d1": {
+        if (b.database_id) return `d1:${b.database_id}`;
+        if (!b.database_name) return null;
+        const ids = [...new Set(d1.flatMap((x) => (x.database_name === b.database_name && x.database_id ? [x.database_id] : [])))];
+        return ids.length === 1 ? `d1:${ids[0]}` : ids.length === 0 && !unnamed ? `d1:name:${b.database_name}` : null;
+      }
+      case "r2":
+        return b.bucket_name && b.jurisdiction ? `r2:${b.jurisdiction}:${b.bucket_name}` : null;
+      default:
+        return null;
     }
-    case "r2":
-      return b.bucket_name && `r2:${b.bucket_name}`;
-    default:
-      return null;
-  }
+  };
 }
 
 export const envResourceMapping: Rule = {
   id: "env.resource-mapping",
-  version: 2,
+  version: 3,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -31,12 +44,13 @@ export const envResourceMapping: Rule = {
   sources: ["SF-env-bindings-vars-per-env", "SF-env-non-inheritable-def"],
   limitations: [
     "Whether sharing a resource between environments is intended is read from shared_resources in flareplan.yaml; no document says it is wrong.",
-    "Only KV, D1 and R2 resources are compared, by the ID or name written in the config. Names such as production never decide a result.",
+    "Only KV, D1 and R2 resources are compared, by the ID or name written in the config (an R2 bucket within its jurisdiction). Names such as production never decide a result.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
     const config = m.config;
     if (!config || config.environments.length < 2) return [];
+    const resourceKey = resourceKeys(config);
     // resource -> env name -> binding names
     const groups = new Map<string, Map<string, Set<string>>>();
     for (const env of config.environments) {
@@ -54,15 +68,25 @@ export const envResourceMapping: Rule = {
     for (const [key, envs] of groups) {
       if (envs.size < 2) continue;
       const names = [...envs.keys()];
-      const bindings = new Set([...envs.values()].flatMap((s) => [...s]));
+      // binding name -> the environments that bind this resource under it
+      const byBinding = new Map<string, string[]>();
+      for (const [env, bs] of envs) for (const b of bs) byBinding.set(b, [...(byBinding.get(b) ?? []), env]);
       const kind = key.slice(0, key.indexOf(":")).toUpperCase();
-      const subject = `${kind}:${[...bindings].sort().join("+")}@${names.join("+")}`.slice(0, 300);
+      // One subject per resource, never per set of names: two resources bound under swapped names get two.
+      const subject = `${kind}:${[...byBinding.keys()].sort().map((b) => `${b}@${byBinding.get(b)!.join("+")}`).join(",")}`.slice(0, 300);
       // One config entry per environment that uses the resource: the top level's own key, a named one's under env.<name>.
       const evidence = config.environments.flatMap((e) => {
         const b = e.bindings.find((x) => resourceKey(x) === key);
         return b ? [{ type: "config" as const, file: config.file, path: (e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) }] : [];
       });
-      const listed = (m.settings.shared_resources ?? []).some((s) => bindings.has(s.binding) && names.every((n) => s.envs.includes(n)));
+      // An entry lists this resource when it names one of its bindings, covers every environment that uses it, and its
+      // binding points to this resource in each of its environments that declares one by that name.
+      const listed = (m.settings.shared_resources ?? []).some(
+        (s) =>
+          byBinding.has(s.binding) &&
+          names.every((n) => s.envs.includes(n)) &&
+          config.environments.every((e) => !s.envs.includes(e.name) || e.bindings.every((b) => b.name !== s.binding || resourceKey(b) === key)),
+      );
       const base = { subject, provenance: "observed" as const, freshness: "current" as const, severity: "high" as const, evidence, scope };
       const shared = `${kind} resource is used by the environments ${names.join(", ")}`;
       if (!mapped) {

@@ -18,6 +18,8 @@ interface Wanted {
   type: Resource["type"];
   matches: (r: Resource) => boolean;
   configPath: string;
+  /** The part of the account the resource is in, as a listing's coverage.target names it (an R2 jurisdiction). */
+  target?: string;
 }
 
 function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[]; skipped: string[] } {
@@ -45,9 +47,12 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
         add(ref === null ? null : { subject, op: "d1.databases.list", type: "d1_database", matches: (r) => r.type === "d1_database" && (b.database_id !== null ? r.id === b.database_id : r.name === b.database_name), configPath }, label);
         break;
       }
-      case "r2":
-        add(b.bucket_name === null ? null : { subject, op: "r2.buckets.list", type: "r2_bucket", matches: (r) => r.type === "r2_bucket" && r.name === b.bucket_name, configPath }, label);
+      case "r2": {
+        const known = b.bucket_name !== null && b.jurisdiction !== null;
+        const target = `jurisdiction=${b.jurisdiction}`;
+        add(known ? { subject, op: "r2.buckets.list", type: "r2_bucket", matches: (r) => r.type === "r2_bucket" && r.name === b.bucket_name, configPath, target } : null, label);
         break;
+      }
       case "queue_producer":
         wanted.push(queue(b.queue, subject, configPath));
         break;
@@ -81,7 +86,7 @@ export const accountResourceExists: Rule = {
   sources: ["SF-api-kv-list", "SF-api-d1-list", "SF-api-r2-cursor", "SF-api-queues-list", "SF-api-do-list", "SF-api-workers-scripts-list", "SF-cf-pagination-total-pages", "SF-cf-pagination-cursor"],
   limitations: [
     "Absence is concluded only from a listing that was complete, and only for the account the environment maps to.",
-    "A binding without an ID or name in the config, a Durable Object of an environment that is not known to be deployed, and a worker whose name was inferred are not checked.",
+    "A binding without an ID or name in the config, a Durable Object of an environment that is not known to be deployed, a worker whose name was inferred, and an R2 bucket outside the jurisdiction the listing covers (cf lists the default one) are not checked.",
     "Service bindings are not looked up.",
   ],
   reads: ["config", "account", "settings"],
@@ -162,7 +167,7 @@ export const accountResourceExists: Rule = {
             freshness: "current",
             provenance: "observed",
             severity: "info",
-            message: "Not checked against the account: the config gives no ID or name to look up, or the target is not known to exist yet.",
+            message: "Not checked against the account: the config does not state literally what to look up, or the target is not known to exist yet.",
             evidence: [{ type: "config", file: m.config.file, path: env.name === "default" ? "." : `env.${env.name}` }],
             scope,
             actions: [],
@@ -173,6 +178,22 @@ export const accountResourceExists: Rule = {
         const coverage = account.operations.find((o) => o.op === w.op);
         const config: EvidenceRef = { type: "config", file: m.config.file, path: w.configPath };
         const base = { subject: w.subject, provenance: "observed" as const, scope };
+        // A listing of another part of the account (cf lists R2's default jurisdiction only) cannot show this resource,
+        // complete or not, and nothing FlarePlan runs lists the other part: not checked, never absent.
+        if (coverage?.target !== undefined && w.target !== undefined && coverage.target !== w.target) {
+          out.push(
+            result(accountResourceExists, {
+              ...base,
+              status: "not_applicable",
+              freshness: "current",
+              severity: "info",
+              message: `${w.type} was not checked: the ${w.op} listing covers ${coverage.target} only, and the config puts it in another jurisdiction.`,
+              evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
+              actions: [],
+            }),
+          );
+          continue;
+        }
         if (coverage?.status !== "complete") {
           // A 403, a cut-off listing or a missing listing says nothing about the resource (spec §8.2).
           out.push(

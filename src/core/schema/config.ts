@@ -14,7 +14,14 @@ export const Binding = z.discriminatedUnion("type", [
     migrations_dir: z.string().nullable(),
     remote: Remote,
   }),
-  z.object({ type: z.literal("r2"), name: z.string(), bucket_name: z.string().nullable(), remote: Remote }),
+  z.object({
+    type: z.literal("r2"),
+    name: z.string(),
+    bucket_name: z.string().nullable(),
+    /** "default" when the config leaves it out (Wrangler's default); null when a spread or computed part may set it. */
+    jurisdiction: z.string().nullable(),
+    remote: Remote,
+  }),
   z.object({ type: z.literal("queue_producer"), name: z.string(), queue: z.string() }),
   z.object({ type: z.literal("durable_object"), name: z.string(), class_name: z.string(), script_name: z.string().nullable() }),
   z.object({ type: z.literal("service"), name: z.string(), service: z.string() }),

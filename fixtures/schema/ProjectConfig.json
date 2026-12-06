@@ -29,6 +29,7 @@
           "type": "r2",
           "name": "FILES",
           "bucket_name": "example-bucket",
+          "jurisdiction": "default",
           "remote": true
         },
         {
