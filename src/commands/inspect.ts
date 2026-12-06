@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { ALLOWLIST } from "../collect/account/allowlist.ts";
 import { cfTransport } from "../collect/account/cf.ts";
-import { profileOf, resolveAccountTarget, targetLabel } from "../collect/account/identity.ts";
+import { profileOf, resolveAccountTarget, targetLabel, unconfirmedLabelAction } from "../collect/account/identity.ts";
 import { takeAccountSnapshot } from "../collect/account/inventory.ts";
 import { saveAccountSnapshot } from "../collect/account/store.ts";
 import type { Transport } from "../collect/account/transport.ts";
@@ -13,6 +14,7 @@ import { loadRegistry } from "../core/registry.ts";
 import { type AccountSnapshot, OpName } from "../core/schema/account.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
+import type { ProjectSettings } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import { type CommandContext, type Command, type Known, runCommand, stateRootFor } from "./context.ts";
 
@@ -44,22 +46,43 @@ async function inspectAccount(root: StateRoot, m: Model, ctx: CommandContext, kn
 
 const codeSummary = (c: CodeSnapshot) => `code snapshot ${c.id}: ${c.files.length} files, ${c.facts.length} facts, ${c.scope.not_examined.length} not examined`;
 
-function accountParts(s: AccountSnapshot): { result: unknown; untrusted: Untrusted[]; summary: string; actions: Action[] } {
+const RETRY = ["inspect", "--account"];
+
+/** A denied listing names its permission right away (spec §8.2); re-running cf cannot fix an unsupported one. */
+function listingActions(s: AccountSnapshot): Action[] {
+  if (!s.identity_consistent) {
+    const reason = s.operations[0]?.reason ?? "identity_changed";
+    return [
+      makeAction(`inspect:account:${s.id}`, {
+        kind: "refresh_snapshot",
+        actor: "agent",
+        template: "identity_unconfirmed",
+        params: { reason },
+        argv: RETRY,
+        doneWhen: "an account snapshot with identity_consistent true",
+      }),
+    ];
+  }
+  return s.operations.flatMap((o): Action[] => {
+    const doneWhen = `${o.op} is listed completely`;
+    if (o.status === "denied") {
+      const { requiredPermission: permission, fact } = ALLOWLIST[o.op];
+      const params = { op: o.op, permission, ...(fact === null ? {} : { fact }) };
+      return [makeAction(`inspect:account:${o.op}`, { kind: "grant_permission", actor: "user", template: "listing_denied", params, argv: RETRY, doneWhen })];
+    }
+    if (o.status !== "partial" && o.status !== "error") return [];
+    const params = { op: o.op, status: o.status, ...(o.reason === null ? {} : { reason: o.reason }) };
+    return [makeAction(`inspect:account:${o.op}`, { kind: "refresh_snapshot", actor: "agent", template: "listing_incomplete", params, argv: RETRY, doneWhen })];
+  });
+}
+
+function accountParts(s: AccountSnapshot, settings: ProjectSettings): { result: unknown; untrusted: Untrusted[]; summary: string; actions: Action[] } {
   const { resources, ...rest } = s;
   const counts: Record<string, number> = {};
   for (const r of resources) counts[r.type] = (counts[r.type] ?? 0) + 1;
   const incomplete = s.operations.filter((o) => o.status !== "complete").map((o) => `${o.op} ${o.status}`);
-  const actions = s.identity_consistent
-    ? []
-    : [
-        makeAction(`inspect:account:${s.id}`, {
-          kind: "refresh_snapshot",
-          actor: "agent",
-          template: "identity_changed_during_listing",
-          argv: ["inspect", "--account"],
-          doneWhen: "an account snapshot with identity_consistent true",
-        }),
-      ];
+  const label = unconfirmedLabelAction(settings, s.account.label);
+  const actions = [...(label === null ? [] : [label]), ...listingActions(s)];
   return {
     // Resource names and titles come from the account, so they are untrusted text, not part of the result (spec §13.2).
     result: { ...rest, resource_counts: counts },
@@ -85,6 +108,6 @@ export const inspect: Command = (argv, ctx) =>
     if (account.kind !== "AccountSnapshot") {
       return { parts: { results: [m.code], actions: [account], errors: [], summary: `${code}; account snapshot not taken` } };
     }
-    const a = accountParts(account);
+    const a = accountParts(account, m.settings);
     return { parts: { results: [m.code, a.result], actions: a.actions, errors: [], untrusted: a.untrusted, summary: `${code}; ${a.summary}` } };
   });

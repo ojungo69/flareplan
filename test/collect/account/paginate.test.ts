@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { cfTransport } from "../../../src/collect/account/cf.ts";
 import { fixtureTransport } from "../../../src/collect/account/fixture.ts";
 import { paginate } from "../../../src/collect/account/paginate.ts";
 import type { PageParams, PageResult, Transport } from "../../../src/collect/account/transport.ts";
@@ -84,6 +85,48 @@ describe("paginate strict completeness", () => {
     expect(items).toHaveLength(100);
   });
 
+  it("follows the cursor to its end and checks the items against total_count", async () => {
+    const { t, asked } = pages((p) =>
+      p.cursor === undefined
+        ? { kind: "ok", items: [{ name: "example-bucket-1" }, { name: "example-bucket-2" }], info: { total_count: 3, cursor: "example-cursor-1" } }
+        : { kind: "ok", items: [{ name: "example-bucket-3" }], info: { total_count: 3 } },
+    );
+    const { items, coverage } = await paginate(t, "r2.buckets.list", P);
+    expect(coverage).toMatchObject({ status: "complete", pages_fetched: 2, reason: null });
+    expect(items).toHaveLength(3);
+    expect(asked.map((p) => p.cursor)).toEqual([undefined, "example-cursor-1"]);
+  });
+
+  it("an R2 listing that ends before total_count is partial: cf may have dropped the cursor", async () => {
+    const buckets = Array.from({ length: 100 }, (_, i) => ({ name: `example-bucket-${i}` }));
+    const { t } = pages(() => ({ kind: "ok", items: buckets, info: { total_count: 150, per_page: 100 } }));
+    expect((await paginate(t, "r2.buckets.list", P)).coverage).toMatchObject({ status: "partial", reason: "count_mismatch", pages_fetched: 1 });
+  });
+
+  // cf prints R2's result_info as {"total_count":N}; without that line or that count nothing proves the end.
+  it.each([
+    ["no result_info line", "", { status: "unsupported", reason: "missing_result_info", pages_fetched: 0 }],
+    ["an empty result_info", "result_info: {}", { status: "partial", reason: "total_unknown", pages_fetched: 1 }],
+  ])("an R2 listing with %s is not complete", async (_name, stderr, expected) => {
+    const stdout = JSON.stringify({ buckets: Array.from({ length: 100 }, (_, i) => ({ name: `example-bucket-${i}` })) });
+    const t = cfTransport(async () => ({ stdout, stderr, code: 0, signal: null }));
+    expect((await paginate(t, "r2.buckets.list", P)).coverage).toMatchObject(expected);
+  });
+
+  it("records that an R2 listing covers the default jurisdiction only", async () => {
+    const { coverage } = await paginate(fixtureTransport(CF), "r2.buckets.list", P);
+    expect(coverage).toMatchObject({ status: "complete", target: "jurisdiction=default" });
+    expect((await paginate(fixtureTransport(CF), "kv.namespaces.list", P)).coverage.target).toBeUndefined();
+  });
+
+  it("passes the plan's per-call timeout to the transport", async () => {
+    const timeouts: number[] = [];
+    const t = cfTransport(async (_f, _a, opts) => (timeouts.push(opts.timeoutMs), { stdout: "[]", stderr: 'result_info: {"page":1,"per_page":100,"total_pages":1}', code: 0, signal: null }));
+    await paginate(t, "kv.namespaces.list", P, { maxPages: 100, perCallTimeoutMs: 5_000 });
+    await paginate(t, "kv.namespaces.list", P);
+    expect(timeouts).toEqual([5_000, 30_000]);
+  });
+
   it("a repeated cursor is partial", async () => {
     const { t, asked } = pages(() => ({ kind: "ok", items: [{ name: "example-bucket" }], info: { cursor: "example-cursor-1" } }));
     expect((await paginate(t, "r2.buckets.list", P)).coverage).toMatchObject({ status: "partial", reason: "cursor_repeat", pages_fetched: 2 });
@@ -97,8 +140,17 @@ describe("paginate strict completeness", () => {
     expect(items).toHaveLength(100);
   });
 
+  it("a page whose number cf does not echo is partial: it may repeat page 1", async () => {
+    // cf ignoring --page and omitting `page` would return page 1 three times, matching total_pages.
+    const { t, asked } = pages(() => ({ kind: "ok", items: kv(100), info: { per_page: 100, total_pages: 3, total_count: 300 } }));
+    const { items, coverage } = await paginate(t, "kv.namespaces.list", P);
+    expect(coverage).toMatchObject({ status: "partial", reason: "page_unconfirmed", pages_fetched: 0 });
+    expect(items).toEqual([]);
+    expect(asked).toHaveLength(1);
+  });
+
   it("without totals a listing is never complete, even after a short page", async () => {
-    expect((await paginate(pages(() => ({ kind: "ok", items: kv(3), info: {} })).t, "kv.namespaces.list", P)).coverage).toMatchObject({
+    expect((await paginate(pages(() => ({ kind: "ok", items: kv(3), info: { page: 1 } })).t, "kv.namespaces.list", P)).coverage).toMatchObject({
       status: "partial",
       reason: "short_page_inferred",
     });

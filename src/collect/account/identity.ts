@@ -25,15 +25,36 @@ export function profileOf(settings: ProjectSettings, label: string | null): stri
 }
 
 const RETRY = ["inspect", "--account"];
+// Not a record ID: each of these user actions leaves the account snapshot untaken or unusable until the user acts.
+const BLOCKING = ["account-snapshot"];
+// How the user can name the project's account. account_id also confirms the label; a cf profile that reaches one
+// account only ends the ambiguity, and that snapshot stays unlabeled (nothing writes registry.json yet).
+const REMEDIES = ["wrangler-account-id", "single-account-cf-profile"];
 
 // Params hold labels, counts and reason codes only: never an account ID, name or email (spec §8.2, §14).
 const userAction = (kind: "ask_user" | "confirm_account" | "grant_permission", template: string, params: Action["why"]["params"], doneWhen: string, options?: string[]) =>
-  makeAction(`inspect:account:${template}`, { kind, actor: "user", template, params, argv: RETRY, doneWhen, ...(options ? { options } : {}) });
+  makeAction(`inspect:account:${template}`, { kind, actor: "user", blocking: BLOCKING, template, params, argv: RETRY, doneWhen, ...(options ? { options } : {}) });
+
+/**
+ * A confirm_account Action when a snapshot's label is not the one flareplan.yaml gives the default environment:
+ * the snapshot cannot stand for that account, so account checks stay unknown until the user confirms it.
+ */
+export function unconfirmedLabelAction(settings: ProjectSettings, label: string): Action | null {
+  const expected = targetLabel(settings);
+  if (label === expected) return null;
+  return userAction(
+    "confirm_account",
+    "account_label_unconfirmed",
+    { label, ...(expected === null ? {} : { expected }) },
+    "flareplan.yaml labels the default environment's account and the Wrangler config's account_id names it",
+  );
+}
 
 /**
  * Picks the account to read (spec §8.2): the Wrangler config's account_id wins; else the settings label mapped
  * through registry.json; else the only account the sign-in reaches; else the user chooses. An account the
- * config or the mapping names but the sign-in cannot reach is never swapped for another one.
+ * config or the mapping names but the sign-in cannot reach is never swapped for another one, and the settings
+ * label is given only to an account one of those two names: the only account could be any login's.
  */
 export function resolveAccountTarget(settings: ProjectSettings, config: ProjectConfig | null, identity: Identity, registry: Registry): AccountTarget | Action {
   const label = targetLabel(settings);
@@ -49,8 +70,8 @@ export function resolveAccountTarget(settings: ProjectSettings, config: ProjectC
   const accounts = identity.accounts.map((a) => ({ id: a.id, hash: digestText(a.id) }));
   const count = accounts.length;
   const reach = (hash: string) => accounts.find((a) => a.hash === hash);
-  const target = (a: { id: string; hash: string }): AccountTarget => ({
-    label: label ?? registry.accounts.find((r) => r.hash === a.hash)?.label ?? UNLABELED,
+  const target = (a: { id: string; hash: string }, confirmed: boolean): AccountTarget => ({
+    label: (confirmed ? label : null) ?? registry.accounts.find((r) => r.hash === a.hash)?.label ?? UNLABELED,
     accountId: a.id,
     profile,
   });
@@ -63,20 +84,21 @@ export function resolveAccountTarget(settings: ProjectSettings, config: ProjectC
     const hit = reach(configHash);
     if (!hit) return confirm("config_account_not_accessible");
     if (mapped !== undefined && mapped !== configHash) return confirm("account_mapping_conflict");
-    return target(hit);
+    return target(hit, true);
   }
   if (mapped !== undefined) {
     const hit = reach(mapped);
-    return hit ? target(hit) : confirm("mapped_account_not_accessible");
+    return hit ? target(hit, true) : confirm("mapped_account_not_accessible");
   }
-  if (count === 1) return target(accounts[0]!);
+  if (count === 1) return target(accounts[0]!, false);
   if (count === 0) return confirm("no_accessible_account");
+  // Registry labels of reachable accounts come first: naming one as the default environment's account resolves it.
   const labels = [...new Set(registry.accounts.filter((r) => reach(r.hash)).map((r) => r.label))].sort();
   return userAction(
     "ask_user",
     "account_ambiguous",
     { count, ...(labels.length > 0 ? { labels: labels.join(", ") } : {}) },
-    "flareplan.yaml maps the default environment to an account label, or the Wrangler config sets account_id",
-    labels.length > 0 ? labels : undefined,
+    "the Wrangler config sets account_id (this also confirms the label), or flareplan.yaml names a cf_profile that reaches only one account",
+    [...labels, ...REMEDIES],
   );
 }

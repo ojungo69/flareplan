@@ -18,6 +18,8 @@ export interface PageParams {
   perPage?: number;
   cursor?: string;
   target?: string;
+  /** The per-call limit for this page; the transport's own limit when absent. */
+  timeoutMs?: number;
 }
 
 /** The fields of cf's `result_info:` stderr line that decide completeness. */

@@ -19,8 +19,9 @@ const sameAccounts = (a: Identity, b: Identity) =>
   a.accounts.length === b.accounts.length && a.accounts.every((x) => b.accounts.some((y) => y.id === x.id));
 
 /**
- * Lists `ops` for the target account (spec §8.2). The sign-in is checked before and after listing; if it
- * changed, nothing listed can be attributed to the target, so every operation is skipped and no resource kept.
+ * Lists `ops` for the target account (spec §8.2). The sign-in is checked before and after listing; if the
+ * target is out of reach before (`target_unreachable`) or the accounts differ after (`identity_changed`),
+ * nothing listed can be attributed to the target, so every operation is skipped and no resource kept.
  */
 export async function takeAccountSnapshot(t: Transport, target: AccountTarget, ops: OpName[], now: string): Promise<AccountSnapshot> {
   const cfVersion = await t.version();
@@ -28,7 +29,8 @@ export async function takeAccountSnapshot(t: Transport, target: AccountTarget, o
   let operations: OpCoverage[] = [];
   let resources: Resource[] = [];
   let consistent = false;
-  if (reaches(before, target.accountId)) {
+  const reachable = reaches(before, target.accountId);
+  if (reachable) {
     for (const op of ops) {
       const { items, coverage } = await paginate(t, op, { accountId: target.accountId });
       operations.push(coverage);
@@ -38,7 +40,8 @@ export async function takeAccountSnapshot(t: Transport, target: AccountTarget, o
     consistent = reaches(after, target.accountId) && sameAccounts(before, after);
   }
   if (!consistent) {
-    operations = ops.map((op) => ({ op, status: "skipped", pages_fetched: 0, pages_total: null, reason: "identity_changed", error_codes: [], duration_ms: 0 }));
+    const reason = reachable ? "identity_changed" : "target_unreachable";
+    operations = ops.map((op) => ({ op, status: "skipped", pages_fetched: 0, pages_total: null, reason, error_codes: [], duration_ms: 0 }));
     resources = [];
   }
   const body = {

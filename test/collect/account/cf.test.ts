@@ -33,6 +33,16 @@ describe("ALLOWLIST", () => {
     }
     expect(ALLOWLIST["workers.settings"].argv).toBeNull();
   });
+
+  it("names each required permission as the seed fact it cites quotes it", () => {
+    const seed = new Map((JSON.parse(readFileSync(new URL("../../../catalog/facts.seed.json", import.meta.url), "utf8")) as { id: string; quote: string }[]).map((f) => [f.id, f.quote]));
+    for (const op of OpName.options) {
+      const { fact, requiredPermission } = ALLOWLIST[op];
+      if (fact !== null) expect(seed.get(fact), op).toContain(`\`${requiredPermission}\``);
+    }
+    // No seed fact quotes these permissions yet: /workers/workers (what `cf workers list` reads), DO namespaces, Worker settings.
+    expect(OpName.options.filter((op) => ALLOWLIST[op].fact === null)).toEqual(["workers.list", "workers.settings", "do.namespaces.list"]);
+  });
 });
 
 describe("cfTransport", () => {
@@ -42,9 +52,19 @@ describe("cfTransport", () => {
     const [call] = calls;
     expect(call!.file).toBe("cf");
     expect(call!.args).toEqual(["kv", "namespaces", "list", "--page", "1", "--per-page", "100", "--profile", "work"]);
-    expect(Object.keys(call!.opts.env ?? {}).sort()).toEqual(["CLOUDFLARE_ACCOUNT_ID", "HOME", "NO_COLOR", "PATH"]);
-    expect(call!.opts).toMatchObject({ cwd: "/private/cf", timeoutMs: 30_000, env: { CLOUDFLARE_ACCOUNT_ID: ACCOUNT, NO_COLOR: "1" } });
+    expect(Object.keys(call!.opts.env ?? {}).sort()).toEqual(["CF_SEND_TELEMETRY", "CLOUDFLARE_ACCOUNT_ID", "DO_NOT_TRACK", "HOME", "NO_COLOR", "PATH"]);
+    expect(call!.opts).toMatchObject({
+      cwd: "/private/cf",
+      timeoutMs: 30_000,
+      env: { CLOUDFLARE_ACCOUNT_ID: ACCOUNT, NO_COLOR: "1", DO_NOT_TRACK: "1", CF_SEND_TELEMETRY: "0" },
+    });
     expect(call!.args).not.toContain("-q");
+  });
+
+  it("takes the plan's cf path argument as well as options", async () => {
+    const { exec, calls } = fake({ stdout: "[]", stderr: INFO });
+    await cfTransport(exec, "/opt/cf/bin/cf").page("kv.namespaces.list", KV);
+    expect(calls[0]!.file).toBe("/opt/cf/bin/cf");
   });
 
   it("refuses an operation outside the allowlist without running cf", async () => {
@@ -87,6 +107,7 @@ describe("cfTransport", () => {
   it.each([
     ["banner on stdout is not complete", { stdout: "Welcome to cf!\n[]", stderr: INFO }, "unparseable_stdout"],
     ["exit 0 with empty stdout", { stdout: " \n", stderr: INFO }, "empty_stdout"],
+    ["exit 0 without a result_info line", { stdout: "[]", stderr: " \n" }, "missing_result_info"],
     ["an object where a list is expected", { stdout: '{"result":[]}', stderr: INFO }, "unexpected_shape"],
     ["a message besides result_info", { stdout: "[]", stderr: `Selected account example\n${INFO}` }, "unexpected_stderr"],
     ["two result_info lines", { stdout: "[]", stderr: `${INFO}\n${INFO}` }, "unexpected_stderr"],
@@ -107,6 +128,18 @@ describe("cfTransport", () => {
   it("reads an API error envelope on stderr", async () => {
     const { exec } = fake({ code: 1, stderr: JSON.stringify({ success: false, errors: [{ code: 9109, message: "Unauthorized" }] }) });
     expect(await cfTransport(exec).page("d1.databases.list", KV)).toEqual({ kind: "denied", reason: "access_denied", errorCodes: [9109] });
+  });
+
+  it.each(["error: request failed with HTTP status 401", '{"success":false,"status":403}', "statusCode: 403", "HTTP 403 Forbidden"])(
+    "reads a 401 or 403 status without an API code as denied: %s",
+    async (stderr) => {
+      expect(await cfTransport(fake({ code: 1, stderr }).exec).page("kv.namespaces.list", KV)).toEqual({ kind: "denied", reason: "access_denied", errorCodes: [] });
+    },
+  );
+
+  it("does not read a 403 elsewhere in the text as denied", async () => {
+    const stderr = "error: request failed: 503 Service Unavailable (retry after 403 ms); forbidden characters stripped";
+    expect(await cfTransport(fake({ code: 1, stderr }).exec).page("kv.namespaces.list", KV)).toEqual({ kind: "error", reason: "exit_nonzero", errorCodes: [] });
   });
 
   it("reads other failures as errors, never as an empty listing", async () => {
@@ -133,7 +166,7 @@ describe("cfTransport.whoami", () => {
     const identity = await cfTransport(exec, { profile: "work" }).whoami();
     expect(identity).toEqual({ authenticated: true, accounts: [{ id: "00000000000000000000000000000001" }, { id: "0000000000000000000000000000a002" }] });
     expect(calls[0]!.args).toEqual(["auth", "whoami", "--profile", "work"]);
-    expect(calls[0]!.opts.env).not.toHaveProperty("CLOUDFLARE_ACCOUNT_ID");
+    expect(Object.keys(calls[0]!.opts.env ?? {}).sort()).toEqual(["CF_SEND_TELEMETRY", "DO_NOT_TRACK", "HOME", "NO_COLOR", "PATH"]);
   });
 
   it.each([

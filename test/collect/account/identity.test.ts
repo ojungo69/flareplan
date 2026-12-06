@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { fixtureTransport } from "../../../src/collect/account/fixture.ts";
-import { resolveAccountTarget } from "../../../src/collect/account/identity.ts";
+import { type AccountTarget, resolveAccountTarget, unconfirmedLabelAction } from "../../../src/collect/account/identity.ts";
 import type { Identity } from "../../../src/collect/account/transport.ts";
 import { COMMANDS } from "../../../src/commands/index.ts";
 import { digestText } from "../../../src/core/canonical.ts";
@@ -28,32 +28,44 @@ const configWith = (accountId: string | null): ProjectConfig => ({
 
 const isAction = (v: unknown): v is Action => typeof v === "object" && v !== null && "kind" in v;
 
-/** Asserts an Action that names no raw account ID and no account name, and that runs a registered verb. */
+/**
+ * Asserts an Action that names no raw account ID and no account name, runs a registered verb, and blocks the
+ * account snapshot, so the envelope reads blocked_on_human.
+ */
 function action(v: unknown): Action {
   expect(isAction(v)).toBe(true);
   const a = v as Action;
   const text = JSON.stringify(a);
   for (const raw of [A, B, "example-account"]) expect(text).not.toContain(raw);
   expect(Object.keys(COMMANDS)).toContain(a.do.argv[1]);
+  expect(a).toMatchObject({ actor: "user", blocking: ["account-snapshot"] });
   return a;
 }
+
+const REMEDIES = ["wrangler-account-id", "single-account-cf-profile"];
 
 describe("resolveAccountTarget", () => {
   it("two accounts and no mapping: asks the user with a count only, never IDs or names", async () => {
     const identity = await fixtureTransport(fileURLToPath(new URL("../../../fixtures/account/two-accounts", import.meta.url))).whoami();
     expect(identity).toEqual(two);
     const a = action(resolveAccountTarget(bare, configWith(null), identity, noRegistry));
-    expect(a).toMatchObject({ kind: "ask_user", actor: "user", why: { params: { count: 2 } } });
-    expect(a.options).toBeUndefined();
+    expect(a).toMatchObject({ kind: "ask_user", actor: "user", why: { params: { count: 2 } }, options: REMEDIES });
   });
 
-  it("two accounts: offers the registry labels of the accessible accounts", () => {
+  it("two accounts with a settings label but no registry hash: names remedies that work, not the mapping it already has", () => {
+    const a = action(resolveAccountTarget(mapped, configWith(null), two, noRegistry));
+    expect(a).toMatchObject({ kind: "ask_user", why: { template: "account_ambiguous", params: { count: 2 } }, options: REMEDIES });
+    expect(a.done_when).toMatch(/^the Wrangler config sets account_id/);
+    expect(a.done_when).not.toContain("maps the default environment");
+  });
+
+  it("two accounts: offers the registry labels of the accessible accounts first", () => {
     const reg = registry([
       { label: "main", hash: digestText(A) },
       { label: "elsewhere", hash: digestText("0000000000000000000000000000ffff") },
     ]);
     const a = action(resolveAccountTarget(bare, null, two, reg));
-    expect(a).toMatchObject({ kind: "ask_user", why: { params: { count: 2, labels: "main" } }, options: ["main"] });
+    expect(a).toMatchObject({ kind: "ask_user", why: { params: { count: 2, labels: "main" } }, options: ["main", ...REMEDIES] });
   });
 
   it("the config's account_id wins over the only-account rule and labels the target from the settings", () => {
@@ -77,9 +89,28 @@ describe("resolveAccountTarget", () => {
     expect(a).toMatchObject({ kind: "confirm_account", why: { template: "mapped_account_not_accessible" } });
   });
 
-  it("without account_id or a mapping, the only account is the target", () => {
-    expect(resolveAccountTarget(mapped, null, one, noRegistry)).toEqual({ label: "main", accountId: A, profile: "default" });
+  it("without account_id or a mapping, the only account is the target, but never under the settings label", () => {
+    // A login to the wrong single account (a personal one, say) must not be read as `main` (spec §8.2, §14).
+    // cf_profile does not confirm it either: `default` is simply whatever `cf auth login` signed in to.
+    expect(resolveAccountTarget(mapped, null, one, noRegistry)).toEqual({ label: "unlabeled", accountId: A, profile: "default" });
+    const noProfile: ProjectSettings = { ...mapped, accounts: {} };
+    expect(resolveAccountTarget(noProfile, configWith(null), { authenticated: true, accounts: [{ id: B }] }, noRegistry)).toEqual({
+      label: "unlabeled",
+      accountId: B,
+      profile: null,
+    });
     expect(resolveAccountTarget(bare, null, one, noRegistry)).toEqual({ label: "unlabeled", accountId: A, profile: null });
+    // The registry's own label for the account is kept, so a check sees that it differs from `main`.
+    expect(resolveAccountTarget(mapped, null, one, registry([{ label: "personal", hash: digestText(A) }]))).toEqual({ label: "personal", accountId: A, profile: "default" });
+  });
+
+  it("an unconfirmed target label gets a confirm_account action naming the settings label", () => {
+    const labelOf = (settings: ProjectSettings, config: ProjectConfig | null) => (resolveAccountTarget(settings, config, one, noRegistry) as AccountTarget).label;
+    const a = action(unconfirmedLabelAction(mapped, labelOf(mapped, null)));
+    expect(a).toMatchObject({ kind: "confirm_account", why: { template: "account_label_unconfirmed", params: { label: "unlabeled", expected: "main" } } });
+    expect(a.done_when).toMatch(/account_id/);
+    expect(unconfirmedLabelAction(mapped, labelOf(mapped, configWith(A)))).toBeNull();
+    expect(action(unconfirmedLabelAction(bare, labelOf(bare, null))).why.params).toEqual({ label: "unlabeled" });
   });
 
   it("an unconfirmed sign-in is a user action; FlarePlan never runs an auth command itself", () => {

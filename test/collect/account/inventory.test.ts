@@ -65,11 +65,17 @@ describe("takeAccountSnapshot", () => {
     expect(snap.resources).toEqual([]);
   });
 
-  it("a target that is no longer reachable lists nothing", async () => {
+  it("a target that is no longer reachable lists nothing, and says so rather than claiming a change", async () => {
     const { t, pages } = scripted([{ authenticated: true, accounts: [{ id: "0000000000000000000000000000a002" }] }]);
     const snap = await takeAccountSnapshot(t, target, OpName.options, NOW);
     expect(pages()).toBe(0);
     expect(snap).toMatchObject({ identity_consistent: false, resources: [] });
+    expect(snap.operations.every((o) => o.status === "skipped" && o.reason === "target_unreachable")).toBe(true);
+    // A cf failure on the first whoami is the same: unreachable, not changed.
+    expect((await takeAccountSnapshot(scripted([{ authenticated: false, accounts: [], reason: "cf_failed" }]).t, target, ["kv.namespaces.list"], NOW)).operations[0]).toMatchObject({
+      status: "skipped",
+      reason: "target_unreachable",
+    });
   });
 });
 

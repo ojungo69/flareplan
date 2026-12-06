@@ -19,6 +19,8 @@ type Obj = Record<string, unknown>;
 
 // Cloudflare API codes for a credential that may not do this: 10000 "Authentication error", 9109 "Unauthorized".
 const AUTH_CODES = new Set([10000, 9109]);
+// A 401/403 only where the text says it is the HTTP status; a bare "403" may be anything (a delay, a count).
+const AUTH_STATUS = /\b(?:status(?:\s*code)?|HTTP)["']?\s*[:=]?\s*40[13]\b/i;
 const PROFILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // A cursor comes from cf's own output and goes back as an argument; it must never read as a flag.
 const CURSOR = /^[A-Za-z0-9_.~+/=][A-Za-z0-9_.~+/=-]{0,1023}$/;
@@ -41,10 +43,9 @@ function errorCodes(text: string): number[] {
   return [...new Set([...text.matchAll(/\bcode\b["']?\s*[:=]?\s*(\d{3,6})\b/gi)].map((m) => Number(m[1])))].slice(0, 10);
 }
 
-/** stderr must be exactly one `result_info: {...}` line (whitespace allowed), or empty; anything else is null. */
+/** stderr must be exactly one `result_info: {...}` line (whitespace allowed); anything else, nothing included, is null. */
 function resultInfo(stderr: string): PageInfo | null {
   const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
-  if (lines.length === 0) return {};
   const m = lines.length === 1 ? /^result_info:\s*(\{.*\})$/.exec(lines[0]!) : null;
   const v = m ? parseJson(m[1]!) : undefined;
   if (!isObj(v)) return null;
@@ -67,7 +68,7 @@ function classify(run: Run | null, spec: OpSpec): PageResult {
   if (run.code === null) return fail("error", "timeout");
   if (run.code !== 0) {
     const codes = errorCodes(`${run.stderr}\n${run.stdout}`);
-    const denied = codes.some((c) => AUTH_CODES.has(c)) || /\b40[13]\b|\bforbidden\b|\bunauthori[sz]ed\b/i.test(run.stderr);
+    const denied = codes.some((c) => AUTH_CODES.has(c)) || AUTH_STATUS.test(run.stderr);
     return denied ? fail("denied", "access_denied", codes) : fail("error", "exit_nonzero", codes);
   }
   if (run.stdout.trim() === "") return fail("unsupported", "empty_stdout");
@@ -75,8 +76,9 @@ function classify(run: Run | null, spec: OpSpec): PageResult {
   if (v === undefined) return fail("unsupported", "unparseable_stdout");
   const items = spec.listKey === undefined ? v : isObj(v) ? v[spec.listKey] : undefined;
   if (!Array.isArray(items)) return fail("unsupported", "unexpected_shape");
+  // Every allowlisted listing prints result_info; without it nothing says whether more items exist.
   const info = resultInfo(run.stderr);
-  if (info === null) return fail("unsupported", "unexpected_stderr");
+  if (info === null) return fail("unsupported", run.stderr.trim() === "" ? "missing_result_info" : "unexpected_stderr");
   return { kind: "ok", items, info };
 }
 
@@ -92,19 +94,25 @@ function identityOf(run: Run | null): Identity {
   return { authenticated: true, accounts: [...new Set(ids as string[])].map((id) => ({ id })) };
 }
 
-/** cf through `exec`, without a shell. Arguments come only from ALLOWLIST; the account goes in the environment. */
-export function cfTransport(exec: ExecFn, opts: CfOptions = {}): Transport {
+/**
+ * cf through `exec`, without a shell. Arguments come only from ALLOWLIST; the account goes in the environment.
+ * A string second argument is the cf path (the plan's `cfTransport(exec, cfPath?)`). Each call is limited to
+ * `timeoutMs`, or to the `timeoutMs` paginate passes in a page's params.
+ */
+export function cfTransport(exec: ExecFn, options: CfOptions | string = {}): Transport {
+  const opts = typeof options === "string" ? { cfPath: options } : options;
   const { cfPath = "cf", profile = null, cwd, timeoutMs = 30_000 } = opts;
   if (profile !== null && !PROFILE.test(profile)) {
     throw new FlareplanError("E_VALIDATION", { path: "flareplan.yaml", expected: `a cf_profile matching ${PROFILE.source}`, got: profile });
   }
   const profileArgs = profile === null ? [] : ["--profile", profile];
-  const run = async (args: string[], accountId?: string): Promise<Run | null> => {
+  const run = async (args: string[], accountId?: string, callTimeoutMs = timeoutMs): Promise<Run | null> => {
     // Nothing else from the user's environment: a CLOUDFLARE_API_TOKEN there would override the chosen profile.
-    const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? homedir(), NO_COLOR: "1" };
+    // Telemetry is off whatever cf's saved preference is: a read-only inspection sends nothing but its API calls.
+    const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? homedir(), NO_COLOR: "1", DO_NOT_TRACK: "1", CF_SEND_TELEMETRY: "0" };
     if (accountId !== undefined) env.CLOUDFLARE_ACCOUNT_ID = accountId;
     try {
-      return await exec(cfPath, args, { timeoutMs, env, ...(cwd === undefined ? {} : { cwd }) });
+      return await exec(cfPath, args, { timeoutMs: callTimeoutMs, env, ...(cwd === undefined ? {} : { cwd }) });
     } catch {
       return null; // cf missing or not runnable; its error text is not kept
     }
@@ -123,7 +131,7 @@ export function cfTransport(exec: ExecFn, opts: CfOptions = {}): Transport {
       const spec = ALLOWLIST[op];
       if (spec.argv === null) return fail("unsupported", "no_cf_command");
       if (p.cursor !== undefined && !CURSOR.test(p.cursor)) return fail("unsupported", "unsafe_cursor");
-      return classify(await run([...spec.argv(p), ...profileArgs], p.accountId), spec);
+      return classify(await run([...spec.argv(p), ...profileArgs], p.accountId, p.timeoutMs), spec);
     },
   };
 }

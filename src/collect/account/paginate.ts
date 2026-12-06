@@ -4,18 +4,21 @@ import { ALLOWLIST, PER_PAGE } from "./allowlist.ts";
 import type { PageParams, Transport } from "./transport.ts";
 
 /**
- * Lists one operation and records how much of it was seen (spec §8.2). "complete" needs every page up to
- * total_pages (or ceil(total_count / per_page)), or an empty cursor, with every item mapped; a 403, a cut-off
- * page or an unknown shape is never read as "no resources".
+ * Lists one operation and records how much of it was seen (spec §8.2). "complete" needs every page, each
+ * confirmed by its echoed number, up to total_pages (or ceil(total_count / per_page)), or the cursor's end with
+ * total_count items, and every item mapped; a 403, a cut-off page or an unknown shape is never read as "no
+ * resources". `perCallTimeoutMs` (the plan's limit) is handed to the transport, which enforces it on each call.
  */
 export async function paginate(
   t: Transport,
   op: OpName,
   p: Pick<PageParams, "accountId" | "target">,
-  limits: { maxPages: number } = { maxPages: 100 },
+  limits: { maxPages: number; perCallTimeoutMs?: number } = { maxPages: 100 },
 ): Promise<{ items: Resource[]; coverage: OpCoverage }> {
   if (!Object.hasOwn(ALLOWLIST, op)) throw new FlareplanError("E_NOT_ALLOWED", { got: op, allowed: Object.keys(ALLOWLIST) });
   const spec = ALLOWLIST[op];
+  const target = p.target ?? spec.target;
+  const timeout = limits.perCallTimeoutMs === undefined ? {} : { timeoutMs: limits.perCallTimeoutMs };
   const started = Date.now();
   const items: Resource[] = [];
   const seenCursors = new Set<string>();
@@ -29,7 +32,7 @@ export async function paginate(
     items,
     coverage: {
       op,
-      ...(p.target === undefined ? {} : { target: p.target }),
+      ...(target === undefined ? {} : { target }),
       status,
       pages_fetched: fetched,
       pages_total: total,
@@ -42,13 +45,13 @@ export async function paginate(
   for (;;) {
     if (fetched >= limits.maxPages) return done("partial", "max_pages");
     const page = spec.pagination === "page" ? fetched + 1 : undefined;
-    const r = await t.page(op, { ...p, perPage: PER_PAGE, ...(page === undefined ? {} : { page }), ...(cursor === undefined ? {} : { cursor }) });
+    const r = await t.page(op, { ...p, ...timeout, perPage: PER_PAGE, ...(page === undefined ? {} : { page }), ...(cursor === undefined ? {} : { cursor }) });
     if (r.kind !== "ok") {
       if (fetched > 0) return done("partial", r.reason, r.errorCodes);
       return done(r.kind, r.kind === "denied" ? `requires ${spec.requiredPermission}` : r.reason, r.errorCodes);
     }
-    // cf answered another page than the one asked for (it ignored --page): its items repeat what was seen.
-    if (page !== undefined && r.info.page !== undefined && r.info.page !== page) return done("partial", "cursor_repeat");
+    // A page is counted only when cf echoes its number: if cf ignored --page, every answer would be page 1 again.
+    if (page !== undefined && r.info.page !== page) return done("partial", r.info.page === undefined ? "page_unconfirmed" : "cursor_repeat");
     fetched++;
     raw += r.items.length;
     for (const x of r.items) {
@@ -56,10 +59,10 @@ export async function paginate(
       if (resource) items.push(resource);
       else unmapped++;
     }
+    totalCount = r.info.total_count ?? totalCount;
     if (spec.pagination === "page") {
       const { per_page, total_pages, total_count } = r.info;
       total = total_pages ?? (total_count !== undefined && per_page ? Math.ceil(total_count / per_page) : null);
-      totalCount = total_count;
       // A short page suggests the end, but without a total nothing proves it (spec §8.2: strict completeness).
       if (total === null) return done("partial", r.items.length < (per_page ?? PER_PAGE) ? "short_page_inferred" : "total_unknown");
       if (fetched >= total) break;
@@ -71,6 +74,8 @@ export async function paginate(
     } else break;
   }
   if (unmapped > 0) return done("unsupported", "unexpected_item_shape");
+  // A missing cursor alone does not prove the end: cf may have dropped or renamed it. total_count must agree.
+  if (spec.pagination === "cursor" && totalCount === undefined) return done("partial", "total_unknown");
   if (totalCount !== undefined && raw !== totalCount) return done("partial", "count_mismatch");
   return done("complete", null);
 }
