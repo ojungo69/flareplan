@@ -186,6 +186,78 @@ describe("queue consumer", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ key: "queue.consumer:src/index.ts#queue", side_effects: ["r2_write"], per_message_ack: false });
     expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
   });
+
+  it("follows this.method() to a sibling of an object-literal export, and a method of a same-file object", () => {
+    const sibling = scan(`export default {
+      async queue(batch, env) { for (const m of batch.messages) { await this.process(m, env); m.ack(); } },
+      async process(m, env) { await fetch("https://hooks.example.invalid", { method: "POST", body: JSON.stringify(m.body) }); },
+    };`);
+    expect(ofKind(sibling.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true });
+    expect(sibling.notExamined).toEqual([]);
+    const helper = scan(`const svc = { async handle(m, env) { await env.OUT.send(m.body); }, log: (m) => console.log(m.id) };
+    export default { async queue(batch, env) { for (const m of batch.messages) { await svc.handle(m, env); svc.log(m); } } };`, {
+      OUT: "queue_producer",
+    });
+    expect(ofKind(helper.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"] });
+    expect(helper.notExamined).toEqual([]);
+  });
+
+  // Each of these hides what the call does: the consumer is reported, never shown as free of side effects.
+  it.each([
+    ["an imported class and a call on its instance", `import { Notifier } from "./notifier";
+      export default { async queue(batch, env) { const n = new Notifier(env); for (const m of batch.messages) await n.send(m.body); } };`],
+    ["this.method() that is not there", "export default { async queue(batch, env) { for (const m of batch.messages) await this.deliver(m, env); } };"],
+    ["env handed to a helper under another name", `async function save(m, e) { await e.OUT.send(m.body); }
+      export default { async queue(batch, env) { for (const m of batch.messages) await save(m, env); } };`],
+    ["a service binding, whose effects are not modelled", "export default { async queue(batch, env) { for (const m of batch.messages) await env.AUTH.fetch(m.body.url); } };"],
+    ["a client made by an unknown function", "export default { async queue(batch, env) { const client = makeClient(); for (const m of batch.messages) await client.post(m.body); } };"],
+    ["a field of the class", `export default class extends WorkerEntrypoint {
+      async queue(batch) { for (const m of batch.messages) await this.mailer.send(m.body); }
+    }`],
+  ])("reports a consumer that reaches %s", (_, text) => {
+    const r = scan(text, { OUT: "queue_producer", AUTH: "service" });
+    expect(ofKind(r.facts, "queue.consumer")[0]?.side_effects).toEqual([]);
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+  });
+
+  it("does not report what it can see: globals, the batch and its messages, a response, and locals built from them", () => {
+    const r = scan(
+      `export default {
+        async queue(batch, env, ctx) {
+          const seen = [];
+          for (const m of batch.messages) {
+            try {
+              const res = await fetch(env.WEBHOOK_URL, { method: "POST", body: JSON.stringify(m.body) });
+              const data = await res.json();
+              for (const item of data.items) seen.push(item.id.trim());
+              const { tags } = m.body;
+              tags.map((t) => t.toLowerCase()).forEach((t) => console.log(t));
+              await new Promise((resolve) => { setTimeout(resolve, 10); resolve(); });
+              m.ack();
+            } catch (e) {
+              console.error(e.message.slice(0, 50));
+              m.retry({ delaySeconds: 10 });
+            }
+          }
+          ctx.waitUntil(Promise.resolve(seen.length));
+          if (seen.length === 0) batch.retryAll();
+          const url = new URL(env.WEBHOOK_URL);
+          url.searchParams.set("n", String(seen.length));
+        },
+      };`,
+      { WEBHOOK_URL: "var" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true });
+    expect(r.notExamined).toEqual([]);
+  });
+
+  it("counts exec() in a consumer as a D1 write, and reports its SQL as not examined", () => {
+    const r = scan('export default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.exec("INSERT INTO log VALUES (1)"); m.ack(); } } };', {
+      DB: "d1",
+    });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], per_message_ack: true });
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:1", reason: "orm_or_dynamic_sql" }]);
+  });
 });
 
 describe("D1", () => {
@@ -267,6 +339,85 @@ describe("D1", () => {
       ["update", false],
     ]);
     expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  // The last writer silently replaces the first winner: the race itself, not a mitigation (spec §9.3).
+  it.each([
+    "INSERT OR REPLACE INTO slots (id, booked_by) VALUES (?, ?) RETURNING id",
+    "REPLACE INTO slots (id, booked_by) VALUES (?, ?) RETURNING id",
+    "INSERT INTO slots (id, booked_by) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET booked_by = excluded.booked_by RETURNING id",
+  ])("an INSERT that overwrites (%s) has no mitigation, whatever the code checks", (write) => {
+    const { facts } = d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;
+      const won = await env.DB.prepare("${write}").bind(slot, user).first();
+      return won !== null;`);
+    expect(ofKind(facts, "d1.statement")[1]?.checks_changes).toBe(true);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  it("INSERT OR IGNORE / DO NOTHING is on_conflict only when the code checks whether it won", () => {
+    const claim = (write: string, check: string) =>
+      ofKind(
+        d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;
+      const r = await env.DB.prepare("${write}").bind(slot, user).run();
+      return ${check};`).facts,
+        "d1.check-then-act",
+      ).map((f) => f.mitigations);
+    expect(claim("INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?)", "true")).toEqual([[]]);
+    expect(claim("INSERT INTO slots (id, booked_by) VALUES (?, ?) ON CONFLICT DO NOTHING", "true")).toEqual([[]]);
+    expect(claim("INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?)", "r.meta.changes === 1")).toEqual([["checks_changes", "on_conflict"]]);
+  });
+
+  // Without a condition, `changes` is 1 and RETURNING gives the row to every racer.
+  it("a write that tests nothing beyond its key is no mitigation, even with RETURNING or a changes check", () => {
+    const { facts } = d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;
+      const a = await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE id = ? RETURNING id").bind(user, slot).first();
+      const c = await env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();
+      return a !== null && c.meta.changes === 1;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.conditional, s.checks_changes])).toEqual([
+      ["select", false, false],
+      ["update", false, true],
+      ["insert", false, true],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[], []]);
+  });
+
+  it("reads a D1 session handle, stored or inline, like the binding itself", () => {
+    const r = d1(`
+      const db = env.DB.withSession("first-primary");
+      const row = await db.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
+      if (row) return false;
+      await env.DB.withSession().prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();
+      return true;`);
+    expect(ofKind(r.facts, "d1.statement").map((s) => [s.binding, s.op, s.table])).toEqual([
+      ["DB", "select", "slots"],
+      ["DB", "insert", "slots"],
+    ]);
+    expect(ofKind(r.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+    expect(r.notExamined).toEqual([]);
+  });
+
+  it("reports a session handle that leaves the function, and SQL run through exec()", () => {
+    const r = scan(
+      [
+        "export class Repo {",
+        "  constructor(env) { this.db = env.DB.withSession(); }",
+        "  open(env) { return env.DB.withSession(); }",
+        "  load(env, id) { return find(env.DB.withSession(), id); }",
+        '  wipe(env) { return env.DB.exec("DELETE FROM slots"); }',
+        "}",
+      ].join("\n"),
+      { DB: "d1" },
+    );
+    expect(ofKind(r.facts, "d1.statement")).toEqual([]);
+    expect(r.notExamined).toEqual([
+      { item: "src/index.ts:5", reason: "orm_or_dynamic_sql" },
+      { item: "src/index.ts:2", reason: "orm_or_dynamic_sql" },
+      { item: "src/index.ts:3", reason: "orm_or_dynamic_sql" },
+      { item: "src/index.ts:4", reason: "orm_or_dynamic_sql" },
+    ]);
   });
 
   it("SQL it cannot see (built strings, an ORM) is reported, not dropped silently", () => {

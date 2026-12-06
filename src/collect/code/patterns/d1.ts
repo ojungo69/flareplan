@@ -17,9 +17,12 @@ import {
   unitOf,
   unwrap,
 } from "../ast.ts";
-import { classifySql, type SqlShape } from "../sql.ts";
+import { classifySql, SQL_FACT_MAX, type SqlShape } from "../sql.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
+// D1 methods that run no SQL of their own here (batch runs prepared statements, seen where they are prepared).
+// Any other, `exec` first, runs SQL this scanner does not classify or returns a handle it does not follow.
+const NO_SQL = new Set(["prepare", "batch", "withSession", "getBookmark"]);
 
 export interface D1Stmt extends BindingCall {
   sql: string;
@@ -95,6 +98,7 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
   const units = new Map<N | null, N[]>();
   const out: D1Stmt[] = [];
   for (const c of calls) {
+    if (!NO_SQL.has(c.method)) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
     if (c.method !== "prepare") continue;
     const sql = literalString(c.call.arguments[0]);
     if (sql === null) {
@@ -132,7 +136,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       fact: {
         kind: "d1.statement",
         binding: s.binding,
-        sql: s.sql.slice(0, 500),
+        sql: s.sql.slice(0, SQL_FACT_MAX),
         op: s.shape.op,
         table: s.shape.table,
         conditional: s.shape.conditional,
@@ -153,11 +157,17 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       .find((r) => r.shape.op === "select" && r.binding === s.binding && r.shape.table?.toLowerCase() === table.toLowerCase() && unitOf(r.fn) === unit);
     if (!read) continue;
     // batch() is not a mitigation: it runs fixed statements in order, and an UPDATE that hits no row does not roll it back (spec §9.3).
+    // A changes check or RETURNING names a winner only on a conditional write: otherwise every racer gets `changes` 1
+    // and a row back. An INSERT that overwrites (OR REPLACE, DO UPDATE) lets the last writer replace the first winner.
+    const overwrites = s.shape.onConflict && !s.shape.ignoresDuplicate;
+    const conditional = s.shape.conditional || s.shape.ignoresDuplicate;
     const mitigations: D1Mitigation[] = [];
-    if (s.shape.conditional) mitigations.push("conditional_where");
-    if (s.checksChanges) mitigations.push("checks_changes");
-    if (s.shape.returning) mitigations.push("returning");
-    if (s.shape.onConflict) mitigations.push("on_conflict");
+    if (!overwrites) {
+      if (s.shape.conditional) mitigations.push("conditional_where");
+      if (conditional && s.checksChanges) mitigations.push("checks_changes");
+      if (conditional && s.shape.returning) mitigations.push("returning");
+      if (s.shape.ignoresDuplicate && s.checksChanges) mitigations.push("on_conflict");
+    }
     drafts.push({
       symbol: fn,
       at: s.call.start,

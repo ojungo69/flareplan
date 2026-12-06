@@ -78,20 +78,24 @@ function envMembers(ctx: Ctx): string[] {
 }
 
 /**
- * A binding handed to other code (`drizzle(env.DB)`, `new Cache(env.KV)`, `claim(env.KV, slot)`): the calls made
- * on it there are not visible here. For D1 that is the ORM case of spec §8.1.
+ * A binding (or D1 session) handed to other code (`drizzle(env.DB)`, `new Cache(env.KV)`, `claim(env.KV, slot)`),
+ * returned, or stored in a field: the calls made on it elsewhere are not visible here. For D1 that is the ORM case
+ * of spec §8.1.
  */
 function handedOff(ctx: Ctx, notes: NotExamined): void {
   for (const n of ctx.nodes) {
-    if (n.type !== "MemberExpression" && n.type !== "Identifier") continue;
+    if (n.type !== "MemberExpression" && n.type !== "Identifier" && n.type !== "CallExpression") continue;
     const b = bindingOf(n, ctx.fnOf.get(n)!);
     const kind = b ? ctx.kinds.get(b.name) : undefined;
     if (kind === undefined || !WATCHED.has(kind)) continue;
     const { cur, parent } = outerOf(n, ctx);
-    const passed =
+    const leaves =
       ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent.arguments.includes(cur)) ||
-      (parent?.type === "Property" && parent.value === cur && ctx.parent.get(parent)?.type === "ObjectExpression");
-    if (passed) notes.push({ item: spot(ctx, n), reason: kind === "d1" ? "orm_or_dynamic_sql" : "other" });
+      (parent?.type === "Property" && parent.value === cur && ctx.parent.get(parent)?.type === "ObjectExpression") ||
+      parent?.type === "ReturnStatement" ||
+      (parent?.type === "ArrowFunctionExpression" && parent.body === cur) ||
+      (parent?.type === "AssignmentExpression" && parent.right === cur && parent.left.type === "MemberExpression");
+    if (leaves) notes.push({ item: spot(ctx, n), reason: kind === "d1" ? "orm_or_dynamic_sql" : "other" });
   }
 }
 

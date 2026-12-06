@@ -23,6 +23,9 @@ async function put(rel: string, text: string): Promise<void> {
 
 const opened = () =>
   [...vi.mocked(fsp.open).mock.calls, ...vi.mocked(fsp.readFile).mock.calls].map(([p]) => basename(String(p)));
+// Lower case: macOS volumes ignore it, so `.DEV.VARS` opens `.dev.vars`.
+const secretFiles = (names: string[]) =>
+  names.filter((n) => /^\.(?:dev\.vars|env)(?:\..*)?$/.test(n.toLowerCase()) && n !== ".dev.vars.example" && n !== ".env.example");
 
 beforeEach(async () => {
   base = await realpath(await mkdtemp(join(tmpdir(), "fp-secrets-")));
@@ -49,7 +52,7 @@ describe("collectSecretNames", () => {
       { name: "WEBHOOK_SECRET", source: ".dev.vars.example" },
     ]);
     expect(opened()).toContain(".dev.vars.example");
-    expect(opened().filter((n) => n === ".dev.vars" || n.startsWith(".env"))).toEqual([]);
+    expect(secretFiles(opened())).toEqual([]);
     expect(JSON.stringify(names)).not.toContain(CANARY);
   });
 
@@ -58,7 +61,20 @@ describe("collectSecretNames", () => {
     await put("src/index.ts", "interface Env { A?: string; KV: KVNamespace }\nexport default { async fetch(r: Request, env: Env) { return new Response(env.A); } };\n");
     const s = await buildCodeSnapshot(repo, { project: "example" }, "2026-12-06T12:00:00.000Z");
     expect(s.secret_names.map((n) => n.name)).toEqual(["A", "SESSION_SECRET", "STRIPE_KEY", "WEBHOOK_SECRET"]);
-    expect(opened().filter((n) => n === ".dev.vars" || n.startsWith(".env"))).toEqual([]);
+    expect(secretFiles(opened())).toEqual([]);
+    expect(JSON.stringify(s)).not.toContain(CANARY);
+  });
+
+  // The config is project input: its `main` must not be a way to read real values.
+  it.each([".dev.vars", ".env", ".DEV.VARS", ".dev.vars.staging", "src/.env.local"])("a config main of %s is refused before it is opened", async (main) => {
+    await put(".dev.vars.staging", `API_KEY=${CANARY}\n`);
+    await put("src/.env.local", `API_KEY=${CANARY}\n`);
+    await put("wrangler.jsonc", JSON.stringify({ name: "example-worker", main }));
+    const s = await buildCodeSnapshot(repo, { project: "example" }, "2026-12-06T12:00:00.000Z");
+    expect(secretFiles(opened())).toEqual([]);
+    expect(s.files.map((f) => f.path)).not.toContain(main);
+    expect(s.scope.examined).not.toContain(main);
+    expect(s.scope.not_examined).toContainEqual({ item: main, reason: "other" });
     expect(JSON.stringify(s)).not.toContain(CANARY);
   });
 });

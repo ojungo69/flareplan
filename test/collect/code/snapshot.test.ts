@@ -2,10 +2,18 @@ import { appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
+import { ProjectConfig } from "../../../src/core/schema/config.ts";
+
+// The real loader, wrapped so one test can add an environment the Task 7 stub does not read yet.
+vi.mock("../../../src/collect/config/load.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../src/collect/config/load.ts")>();
+  return { ...real, loadProjectConfig: vi.fn(real.loadProjectConfig) };
+});
 
 const workers = (name: string) => fileURLToPath(new URL(`../../../fixtures/workers/${name}`, import.meta.url));
 const NOW = "2026-12-06T12:00:00.000Z";
@@ -146,6 +154,77 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       ["claimSlot", ["unique_constraint"]],
       ["remark", []],
     ]);
+  });
+
+  const claimWith = (select: string, insert: string, binding = "DB") =>
+    put(
+      "src/booking.ts",
+      [
+        "export async function claimSlot(env, slot, user) {",
+        `  if (await env.${binding}.prepare("${select}").bind(slot).first()) return false;`,
+        `  await env.${binding}.prepare("${insert}").bind(crypto.randomUUID(), slot, user).run();`,
+        "  return true;",
+        "}",
+      ].join("\n"),
+    );
+  const mitigations = async () => ofKind((await buildCodeSnapshot(repo, settings, NOW)).facts, "d1.check-then-act").map((f) => f.mitigations);
+
+  // A constraint stops two bookings only if it is on what the SELECT tested and the INSERT can collide on it.
+  it.each([
+    ["a random primary key", "id TEXT PRIMARY KEY, slot TEXT, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (id, slot, user) VALUES (?, ?, ?)"],
+    ["an unrelated UNIQUE column", "id INTEGER PRIMARY KEY, slot TEXT, email TEXT UNIQUE", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, email) VALUES (?, ?)"],
+    ["an INSERT without a column list", "id TEXT PRIMARY KEY, slot TEXT, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings VALUES (?, ?, ?)"],
+    ["a SELECT with OR", "slot TEXT UNIQUE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ? OR user = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)"],
+    ["an INSERT OR IGNORE whose result is not checked", "slot TEXT UNIQUE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)"],
+    ["an INSERT OR REPLACE", "slot TEXT UNIQUE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT OR REPLACE INTO bookings (slot, user) VALUES (?, ?)"],
+    ["an upsert", "slot TEXT UNIQUE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT(slot) DO UPDATE SET user = excluded.user"],
+    [
+      "an upsert whose end is past the fact's SQL cap",
+      "slot TEXT UNIQUE, user TEXT",
+      "SELECT 1 FROM bookings WHERE slot = ?",
+      `INSERT INTO bookings (slot, user) VALUES (?, ?) /* ${"x".repeat(500)} */ ON CONFLICT(slot) DO UPDATE SET user = excluded.user`,
+    ],
+  ])("gives no unique_constraint for %s", async (_, columns, select, insert) => {
+    await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (${columns});\n`);
+    await claimWith(select, insert);
+    expect(await mitigations()).toEqual([[]]);
+  });
+
+  it("counts a composite UNIQUE when the SELECT tests every column of it with =", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (date TEXT, time TEXT, user TEXT, UNIQUE (date, time));\n");
+    await claimWith("SELECT 1 FROM bookings WHERE date = ? AND \\\"time\\\" = ?", "INSERT INTO bookings (date, time, user) VALUES (?, ?, ?)");
+    expect(await mitigations()).toEqual([["unique_constraint"]]);
+  });
+
+  it("takes constraints from the binding's own migrations_dir only", async () => {
+    await put(
+      "wrangler.jsonc",
+      JSON.stringify({
+        name: "booking-api",
+        main: "src/index.ts",
+        d1_databases: [
+          { binding: "DB", database_name: "bookings", database_id: "00000000-0000-4000-8000-0000000000d1", migrations_dir: "migrations" },
+          { binding: "AUDIT", database_name: "audit", database_id: "00000000-0000-4000-8000-0000000000d2", migrations_dir: "audit-migrations" },
+        ],
+      }),
+    );
+    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT, user TEXT);\n");
+    await put("audit-migrations/0001_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
+    await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([[]]);
+    await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)", "AUDIT");
+    expect(await mitigations()).toEqual([["unique_constraint"]]);
+  });
+
+  it("gives none when the binding's environments use different migrations dirs", async () => {
+    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
+    await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["unique_constraint"]]);
+    const loaded = await loadProjectConfig(repo, settings);
+    const top = loaded.config!.environments[0]!;
+    const staging = { ...top, name: "staging", bindings: top.bindings.map((b) => (b.type === "d1" ? { ...b, migrations_dir: "migrations-staging" } : b)) };
+    vi.mocked(loadProjectConfig).mockResolvedValueOnce({ ...loaded, config: ProjectConfig.parse({ ...loaded.config, environments: [top, staging] }) });
+    expect(await mitigations()).toEqual([[]]);
   });
 
   it("interface Env { A?: string; KV: KVNamespace } with the config declaring KV gives the secret name A only", async () => {

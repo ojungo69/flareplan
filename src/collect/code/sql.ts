@@ -15,6 +15,9 @@ export interface SqlShape {
   ignoresDuplicate: boolean;
 }
 
+/** A `d1.statement` fact keeps at most this much SQL (the schema's cap); longer text is cut. */
+export const SQL_FACT_MAX = 500;
+
 const IDENT = String.raw`(?:"[^"]+"|\x60[^\x60]+\x60|\[[^\]]+\]|[A-Za-z_][\w$]*)`;
 const NAME = String.raw`(${IDENT}(?:\s*\.\s*${IDENT})?)`;
 
@@ -37,6 +40,22 @@ function tableAfter(s: string, keyword: string): string | null {
   return m?.[1] ? unquote(m[1]) : null;
 }
 
+/** The WHERE clause of stripped SQL, without the clauses after it; "" when there is none. */
+const whereOf = (s: string) => /\bWHERE\b(.*?)(?:\bRETURNING\b|\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i.exec(s)?.[1] ?? "";
+
+/**
+ * Columns the WHERE pins with `col = …`, lower case, when its tests are joined by AND only (tests of other shapes
+ * pin nothing); null without a WHERE, or with OR or parentheses, which can widen what it matches.
+ */
+export function equalityColumns(sql: string): string[] | null {
+  const where = whereOf(strip(sql));
+  if (where === "" || /[()]|\bOR\b/i.test(where)) return null;
+  return where.split(/\bAND\b/i).flatMap((test) => {
+    const m = new RegExp(String.raw`^\s*${NAME}\s*==?(?!=)`).exec(test);
+    return m?.[1] ? [unquote(m[1]).toLowerCase()] : [];
+  });
+}
+
 export function classifySql(sql: string): SqlShape {
   const s = strip(sql);
   const first = /^\w+/.exec(s)?.[0]?.toUpperCase();
@@ -51,7 +70,7 @@ export function classifySql(sql: string): SqlShape {
     : op === "insert" ? tableAfter(s, "INTO")
     : op === "update" ? tableAfter(s, String.raw`UPDATE(?:\s+OR\s+\w+)?`)
     : null;
-  const where = /\bWHERE\b(.*?)(?:\bRETURNING\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i.exec(s)?.[1] ?? "";
+  const where = whereOf(s);
   const conditional =
     ((op === "update" || op === "delete") && /\bAND\b|\bIS\s+(?:NOT\s+)?NULL\b/i.test(where)) ||
     (op === "insert" && /\bWHERE\s+NOT\s+EXISTS\b/i.test(s));

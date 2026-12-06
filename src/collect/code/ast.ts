@@ -104,9 +104,11 @@ export function isEnvRoot(expr: N, fn: Fn): boolean {
   return false;
 }
 
-/** The binding `expr` reads: `env.X`, `this.env.X`, or a local alias of one. */
+/** The binding `expr` reads: `env.X`, `this.env.X`, a D1 session of one, or a local alias of one. */
 export function bindingOf(expr: N, fn: Fn): { name: string; at: N } | null {
   const e = unwrap(expr);
+  // `env.DB.withSession(…)` runs SQL on the same database, so its handle counts as the binding.
+  if (e.type === "CallExpression" && memberName(unwrap(e.callee)) === "withSession") return bindingOf(unwrap(e.callee).object, fn);
   if (e.type === "Identifier") {
     const name = lookup(fn, (f) => f.aliases.get(e.name));
     return name === undefined ? null : { name, at: e };
@@ -210,7 +212,8 @@ function functionName(node: N, ctx: Ctx): string | null {
   return node.id?.name ?? null;
 }
 
-function topLevel(program: N, name: string): N | null {
+/** What a top-level name holds: its function or class declaration, or the initialiser of its `const`. */
+export function topLevel(program: N, name: string): N | null {
   for (const s of program.body) {
     const d = s.type === "ExportNamedDeclaration" && s.declaration ? s.declaration : s;
     if ((d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") && d.id?.name === name) return d;

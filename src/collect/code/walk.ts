@@ -36,8 +36,19 @@ function reasonOf(e: unknown): NotExamined[number]["reason"] {
   throw e;
 }
 
+// Files that hold real values (`.dev.vars`, `.dev.vars.staging`, `.env.local`, …): only the two example files are
+// read, by exact name (spec §8.1). Matched in lower case, since macOS volumes open `.DEV.VARS` as `.dev.vars`.
+const SECRET_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
+const EXAMPLE_FILES = new Set([".dev.vars.example", ".env.example"]);
+
 /** A file under the repo, never through a symlink (spec §8.1); null and a scope entry when it cannot be read. */
 export async function readInside(repo: string, rel: string, maxBytes: number, notExamined: NotExamined): Promise<string | null> {
+  // The single read path, so a config `main` or an import cannot point it at a secrets file.
+  const name = posix.basename(posix.normalize(rel));
+  if (SECRET_FILE.test(name.toLowerCase()) && !EXAMPLE_FILES.has(name)) {
+    notExamined.push({ item: rel.slice(0, 300), reason: "other" });
+    return null;
+  }
   try {
     return await readFileCapped(await safePath(repo, rel), maxBytes);
   } catch (e) {
