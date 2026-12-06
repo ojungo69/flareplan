@@ -184,6 +184,37 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     }
   });
 
+  // A name means its innermost binding: a parameter or a local never reads as a same-named top-level function, object,
+  // import or global, and a local of a callback or a block says nothing about the same name outside it.
+  it.each([
+    [
+      "a parameter that shadows a same-file function, given an import",
+      'import { deliver as realDeliver } from "./deliver";\nfunction deliver(m) { console.log(m.body); }\nasync function processAll(msgs, deliver) { for (const m of msgs) await deliver(m); }',
+      "await processAll(batch.messages, env.DRY ? deliver : realDeliver);",
+    ],
+    ["a parameter that shadows a global, given an import", 'import { client } from "./client";\nasync function send(console, m) { console.log(m.body); }', "for (const m of batch.messages) await send(client, m);"],
+    [
+      "a parameter that shadows a top-level object, given an import",
+      'import { mailer } from "./mailer";\nconst svc = { send(m) { console.log(m.body); } };\nasync function run(svc, m) { await svc.send(m); }',
+      "for (const m of batch.messages) await run(mailer, m);",
+    ],
+    ["an import that a callback's local shadows only inside the callback", 'import { deliver } from "./deliver";', "batch.messages.forEach((m) => { const deliver = (x) => x; deliver(m); }); for (const m of batch.messages) await deliver(m);"],
+    ["an import that a block's local shadows only inside the block", 'import { deliver } from "./deliver";', "if (env.DRY) { const deliver = (x) => x; deliver(batch); } for (const m of batch.messages) await deliver(m);"],
+    ["an import that a callback's parameter shadows only inside the callback", 'import { send } from "./send";', "const bodies = batch.messages.map((send) => send.body); for (const m of batch.messages) await send(m);"],
+    ["a top-level const that shadows a global", 'import { schedule } from "./schedule";\nconst setTimeout = schedule;', "for (const m of batch.messages) setTimeout(() => console.log(m.body), 0);"],
+  ])("are unknown, from the scanner's own fact, for a consumer that reaches %s", (_, top, body) => {
+    const text = `${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: [], complete: false, per_message_ack: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      const rs = only(rule, hidden);
+      expect(rs, rule.id).toMatchObject([{ subject: Q, status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
+      expect(rs[0]?.message, rule.id).toContain("could not follow");
+    }
+  });
+
   it("silences only the idempotency finding when a dedup key is written before the effects", () => {
     const m = heuristicModel("notify-queue");
     const dedup = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, dedup_signals: ["dedup_key_before_effect" as const, "message_id_check" as const] } : f)) } };
