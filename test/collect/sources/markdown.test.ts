@@ -111,11 +111,12 @@ describe("adversarial pages", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  // At the 5 MB fetch cap these runs once cost 14 to 45 s each in the matcher and the detector together: every `[`,
-  // `![`, `<!--` or `\[` of the run scanned its whole window again. They now take under 0.7 s of CPU each, and the 1.3
-  // million one-line sections of the last run (once 16 s) about 4 s, both measured on a loaded machine. Each run has
-  // its own budget, about 3 and 2 times that, so one run slowing down fails even when the others stay fast. The budget
-  // counts this process's CPU time, not the clock: other processes on a loaded machine stretch the clock many times.
+  // At the 5 MB fetch cap the wave-1 code (aa6b28d) spent 11 to 19 s of CPU on each opener run in the matcher and the
+  // detector together: every `[`, `![`, `<!--` or `\[` of the run scanned its whole window again. They now take under
+  // 0.7 s each. The 1.3 million one-line sections of the last run took 5.4 s there and about 3.3 s now (up to 4 s inside
+  // the full suite), so its budget catches only a slowdown of about 2 times or more. Each run has its own budget, so one
+  // run slowing down fails even when the others stay fast. It counts this process's CPU time, not the clock: other
+  // processes on a loaded machine stretch the clock many times over.
   it.each<[string, number]>([
     ["[", 2_000],
     ["![", 2_000],
