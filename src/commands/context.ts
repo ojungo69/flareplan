@@ -47,7 +47,7 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
   }
   const lang = flags.lang;
   if (typeof lang === "string" && !(LANGS as readonly string[]).includes(lang)) {
-    errors.push({ code: "E_VALIDATION", path: "argv", expected: "--lang en or --lang ja", got: lang, allowed: [...LANGS], did_you_mean: didYouMean(lang, LANGS) });
+    errors.push({ code: "E_VALIDATION", path: "--lang", expected: "--lang en or --lang ja", got: lang, allowed: [...LANGS], did_you_mean: didYouMean(lang, LANGS) });
   }
   const [first, ...rest] = errors;
   if (first) throw new FlareplanError(first.code, first, rest);
