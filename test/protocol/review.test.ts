@@ -269,6 +269,12 @@ describe("review of a scaffolded proposal", () => {
     expect(await base()).toEqual(was);
   });
 
+  it("compares the scaffold with its base also when it is reviewed through a link under another name", async () => {
+    await mkdir(join(t.repo, "docs"));
+    await symlink(join(t.repo, FILE), join(t.repo, "docs/alias.json"));
+    expect((await t.run(["review", "docs/alias.json"])).env.results).toContainEqual({ proposal_base: "compared" });
+  });
+
   it("says whether the proposal was compared with its base", async () => {
     expect((await t.run(["review", FILE])).env.results).toContainEqual({ proposal_base: "compared" });
     expect((await t.run(["review", FILE, "--rebase"])).env.results).toContainEqual({ proposal_base: "rebased" });

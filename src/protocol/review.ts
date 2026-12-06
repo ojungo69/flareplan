@@ -262,8 +262,8 @@ export async function reviewProposal(
   };
 
   // The base belongs to the scaffold's own file (inputs/proposals/<key>.json under the state root); a hand-written
-  // proposal has none, whatever its name.
-  const key = basename(file, ".json");
+  // proposal has none, whatever its name. The key is the real file's, so a link under another name still compares.
+  const key = basename(path, ".json");
   const hasKey = KEY_RE.test(key) && path === join(root.root, proposalFile(key));
   let base: ProposalBaseStatus = hasKey && opts.rebase ? "rebased" : "not_found";
   if (hasKey && !opts.rebase) {
