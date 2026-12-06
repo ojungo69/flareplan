@@ -23,6 +23,19 @@ vi.mock("../../../src/collect/sources/markdown.ts", async (importOriginal) => {
   };
 });
 
+// Counts runs of the suspicious-content detector, which costs a full pass over each page.
+const { detector } = vi.hoisted(() => ({ detector: { runs: 0 } }));
+vi.mock("../../../src/collect/sources/suspicious.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../src/collect/sources/suspicious.ts")>();
+  return {
+    ...real,
+    isSuspicious: (text: string) => {
+      detector.runs++;
+      return real.isSuspicious(text);
+    },
+  };
+});
+
 const doc = (rel: string) => readFileSync(fileURLToPath(new URL(`../../../fixtures/docs/${rel}`, import.meta.url)), "utf8");
 const KV_URL = "https://developers.cloudflare.com/kv/concepts/how-kv-works/";
 const D1_URL = "https://developers.cloudflare.com/d1/best-practices/query-d1/";
@@ -58,5 +71,17 @@ describe("syncFacts on a page the matcher cannot read", () => {
     expect(JSON.stringify(rows)).not.toContain("Maximum call stack");
     expect(await ledger.read("SourceFact", d1.id)).toMatchObject({ freshness: "unavailable", context: d1.context, fetched_at: d1.fetched_at });
     expect(await ledger.read("SourceFact", kv.id)).toMatchObject({ needs_review: true, fetched_at: "2026-12-06T12:01:00.000Z", parent_revision: kv.revision });
+  });
+});
+
+describe("syncFacts on a page that several facts cite", () => {
+  it("runs the suspicious-content detector once for the page, not once per fact", async () => {
+    const add = (key: string, quote: string) => addFact(ledger, fixtureFetcher(PAGES), { url: KV_URL, key, quote, claim: "A claim." }, "2026-12-06T12:00:00.000Z");
+    await add("kv-atomic-guidance", "values must be read and written in a single transaction");
+    await add("kv-atomic-operations", "KV is not ideal for applications where you need support for atomic operations");
+    detector.runs = 0;
+    const rows = await syncFacts(ledger, fixtureFetcher(PAGES), "2026-12-06T12:01:00.000Z");
+    expect(rows.map((r) => r.freshness)).toEqual(["current", "current"]);
+    expect(detector.runs).toBe(1);
   });
 });

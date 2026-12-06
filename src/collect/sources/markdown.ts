@@ -31,9 +31,11 @@ export function toPlainText(md: string): string {
   );
 }
 
-// Controls, bidi controls and zero-width characters never reach a record (spec §13.2); tabs and line breaks are
-// whitespace. They go before whitespace is collapsed: "ten.\u200b Ignore" must still end a sentence after "ten.".
-const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+// Controls, bidi controls, zero-width and other invisible characters never reach a record (spec §13.2): the soft
+// hyphen, the Mongolian vowel separator, interlinear annotation marks, and the tag characters that spell ASCII
+// invisibly ("ASCII smuggling"). Tabs and line breaks are whitespace. They go before whitespace is collapsed:
+// "ten.\u200b Ignore" must still end a sentence after "ten.".
+export const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu;
 const norm = (s: string) => s.normalize("NFC").replace(HIDDEN, "").replace(/[ \t\r\n\u00a0]+/g, " ").trim();
 
 /** A quote as findQuote matches it: projected, cleaned and whitespace-normalized. */

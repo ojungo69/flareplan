@@ -15,7 +15,7 @@ const CONTENT_TYPES = ["text/markdown", "text/x-markdown", "text/plain", "applic
 const denied = (got: string) =>
   new FlareplanError("E_FETCH_DENIED", {
     path: "url",
-    expected: "an https URL on an allowed host (raw.githubusercontent.com only under /cloudflare/)",
+    expected: "an https URL without a query on an allowed host (raw.githubusercontent.com only under /cloudflare/)",
     allowed: [...ALLOWED_HOSTS],
     got,
   });
@@ -40,6 +40,11 @@ export function checkUrl(raw: string, base?: URL): URL {
 /** The checked way to read a page through any Fetcher: the injected fetchers in tests get the same gates as httpFetcher. */
 export async function fetchPage(f: Fetcher, raw: string): Promise<{ url: URL; body: string }> {
   const url = checkUrl(raw);
+  // This URL is stored in the ledger and printed, and a query can carry a token. Redirect hops may still have one.
+  if (url.search !== "") throw denied("query");
+  // A fragment never reaches the server: one page, one URL (and one fact ID). A bare "?" goes too.
+  url.search = "";
+  url.hash = "";
   let res: Awaited<ReturnType<Fetcher>>;
   try {
     res = await f(url);

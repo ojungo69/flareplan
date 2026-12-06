@@ -57,6 +57,28 @@ describe("fetchPage", () => {
     expect(seen).toEqual([]);
   });
 
+  it("refuses a URL with a query before fetching: the URL is stored and printed, and a query can carry a token", async () => {
+    const seen: string[] = [];
+    const f: Fetcher = async (u) => {
+      seen.push(u.href);
+      return { status: 200, contentType: "text/markdown", body: page, finalUrl: u.href };
+    };
+    const denied = await failure(fetchPage(f, `${KV}?token=t0ken`));
+    expect(denied).toMatchObject({ code: "E_FETCH_DENIED", got: "query" });
+    expect(denied.text).not.toContain("t0ken");
+    expect(seen).toEqual([]);
+  });
+
+  it("drops the fragment and a bare ? or #, so one page has one URL", async () => {
+    const seen: string[] = [];
+    const f: Fetcher = async (u) => {
+      seen.push(u.href);
+      return fixtureFetcher({ [KV]: page })(u);
+    };
+    for (const u of [`${KV}#consistency`, `${KV}?`, `${KV}#`]) expect((await fetchPage(f, u)).url.href).toBe(KV);
+    expect(seen).toEqual([KV, KV, KV]);
+  });
+
   it("re-checks where a redirect ended", async () => {
     const f: Fetcher = async () => ({ status: 200, contentType: "text/markdown", body: page, finalUrl: "https://evil.example/kv/" });
     expect(await failure(fetchPage(f, KV))).toMatchObject({ code: "E_FETCH_DENIED", got: "host_not_allowed" });

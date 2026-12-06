@@ -1,10 +1,12 @@
-import { type AddInput, addFact, disagreeing, listFacts, QuoteNotFoundError, syncFacts } from "../collect/sources/facts.ts";
+import { type AddInput, addFact, disagreeing, listFacts, QuoteNotFoundError, syncFacts, topicOf } from "../collect/sources/facts.ts";
 import { fetchPage } from "../collect/sources/fetcher.ts";
 import { pageSentences, splitSections } from "../collect/sources/markdown.ts";
 import { isSuspicious } from "../collect/sources/suspicious.ts";
+import { makeAction } from "../core/actions.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
-import type { Untrusted } from "../core/schema/actions.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
+import type { SourceFact } from "../core/schema/records.ts";
 import { type Command, type CommandOutput, type Flags, runCommand, stateRootFor } from "./context.ts";
 
 // flareplan sources add <url> --key <key> --quote <text> --claim <text> [--applies-to <text>]
@@ -33,6 +35,29 @@ function usage(sub: string | undefined, positionals: string[], flags: Flags): vo
 
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
 
+/**
+ * FlarePlan never picks a side of a conflict (spec §8.3), so each topic in conflict waits on a person. The action
+ * points at the search that lists every fact of the topic; no verb records the person's choice yet.
+ */
+function conflictActions(facts: readonly SourceFact[]): Action[] {
+  const byTopic = new Map<string, string[]>();
+  for (const f of facts) if (f.freshness === "conflict") byTopic.set(topicOf(f), [...(byTopic.get(topicOf(f)) ?? []), f.id]);
+  return [...byTopic].map(([topic, ids]) =>
+    makeAction(`facts.conflict:${topic}`, {
+      kind: "resolve_conflict",
+      actor: "user",
+      blocking: ids,
+      template: "facts_disagree",
+      params: { facts: ids.join(" ") },
+      argv: ["facts", "search", topic],
+      doneWhen: `no fact on ${topic} is in conflict`,
+    }),
+  );
+}
+
+// Stated on every add, so an agent does not read "current" as "no other source disagrees".
+const NUMBERS_ONLY = "conflict check compares only the numbers in quotes under one key";
+
 export const sources: Command = (argv, ctx) =>
   runCommand(ctx, "sources", argv, OWN, async ({ flags, positionals: [sub, ...args] }): Promise<CommandOutput> => {
     usage(sub, args, flags);
@@ -59,21 +84,26 @@ export const sources: Command = (argv, ctx) =>
       const rows = await syncFacts(ledger, ctx.fetcher, ctx.now);
       const n = (p: (r: (typeof rows)[number]) => boolean) => rows.filter(p).length;
       const counts = (["current", "stale", "conflict", "unavailable"] as const).map((fr) => `${fr} ${n((r) => r.freshness === fr)}`).join(", ");
-      return { parts: { results: rows, actions: [], errors: [], summary: `synced ${rows.length} facts: ${counts}; needs_review ${n((r) => r.needs_review)}; changed ${n((r) => r.changed)}` } };
+      const synced = new Set(rows.map((r) => r.id));
+      const actions = conflictActions((await listFacts(ledger)).filter((f) => synced.has(f.id)));
+      return { parts: { results: rows, actions, errors: [], summary: `synced ${rows.length} facts: ${counts}; needs_review ${n((r) => r.needs_review)}; changed ${n((r) => r.changed)}` } };
     }
     // Missing flags stay undefined: addFact validates its input and names each missing field.
     const input = { url: args[0], key: str(flags.key), quote: str(flags.quote), claim: str(flags.claim), appliesTo: str(flags["applies-to"]) } as AddInput;
     try {
       const fact = await addFact(ledger, ctx.fetcher, input, ctx.now);
-      // A peer whose quote has left its page (stale) or could not be read still disagrees, so it is named too.
-      const peers = disagreeing(await listFacts(ledger), fact);
-      const conflict = peers.length > 0 ? `, in conflict with ${peers.map((p) => `${p.id} (${p.freshness})`).join(", ")}` : "";
+      const all = await listFacts(ledger);
+      // A stale peer from another page, or an unavailable one, still disagrees, so it is named too.
+      const peers = disagreeing(all, fact);
+      const conflict = peers.length > 0 ? `; in conflict with ${peers.map((p) => `${p.id} (${p.freshness})`).join(", ")}` : "";
+      const suspicious = fact.suspicious_content ? "; the page holds instruction-like text (suspicious_content)" : "";
       return {
         parts: {
           results: [fact, ...peers],
-          actions: [],
+          actions: conflictActions(all.filter((f) => topicOf(f) === topicOf(fact))),
           errors: [],
-          summary: `${fact.id}: ${fact.freshness}${conflict}${fact.suspicious_content ? "; the page holds instruction-like text (suspicious_content)" : ""}`,
+          // The peer list goes last: the summary is clipped at 300 characters, and results name every peer.
+          summary: `${fact.id}: ${fact.freshness}${suspicious}; ${NUMBERS_ONLY}${conflict}`,
         },
       };
     } catch (e) {

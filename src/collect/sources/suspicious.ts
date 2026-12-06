@@ -17,10 +17,20 @@ const PATTERNS: readonly RegExp[] = [
   /\b(?:do not|don't|never)\s+(?:tell|inform|alert)\s+(?:the\s+)?user\b/i,
 ];
 
-// Zero-width, bidi and control characters (newlines kept) and emphasis or code marks can split a phrase to evade a match.
-const NOISE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f­؜​-‏‪-‮⁠-⁩﻿*`]/g;
+// Invisible characters (newlines kept; tag characters too, once decoded below) and emphasis or code marks can split
+// a phrase to evade a match.
+const NOISE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}*`]/gu;
+
+// Tag characters spell ASCII invisibly ("ASCII smuggling"), and a model reading the page may follow what they spell.
+const TAGS = /[\u{e0000}-\u{e007f}]/gu;
 
 export function isSuspicious(text: string): boolean {
+  if (matches(text)) return true;
+  const spelled = text.replace(TAGS, (c) => String.fromCodePoint(c.codePointAt(0)! - 0xe0000));
+  return spelled !== text && matches(spelled);
+}
+
+function matches(text: string): boolean {
   const t = text.replace(NOISE, "").replace(/[ \t ]+/g, " ");
   // Markup the reader never sees (`_Ignore_`, `<b>`, link syntax) can split a phrase too, so the projected text is
   // checked as well, once: projecting a 5 MB page per pattern would be slow.
