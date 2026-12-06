@@ -103,8 +103,31 @@ function receiver(call: N, ctx: Ctx): string | null {
 
 const isRead = (o: KvOp) => o.op === "get" || o.op === "getWithMetadata";
 
+/**
+ * Per function: what a node's value is made from (see sources), as whether it reaches the clock and which of `vars`
+ * it reads, worked out once per node; and the comparisons in the function. A flag read then looks these up, so many
+ * reads after many comparisons stay linear (Review Focus 2). Reach from several nodes is the union of each one's.
+ */
+function reachIn(ctx: Ctx, scope: N | null, vars: EnvUse[]) {
+  const from = sources(ctx, scope);
+  const memo = new Map<N, { clock: boolean; vars: EnvUse[] }>();
+  const reached = (root: N) => {
+    let r = memo.get(root);
+    if (!r) {
+      const made = from([root]);
+      r = { clock: made.some((x) => nodesWithin(ctx, x).some(isClock)), vars: vars.filter((u) => made.some((x) => within(u.at, x))) };
+      memo.set(root, r);
+    }
+    return r;
+  };
+  const comparisons = scope ? nodesWithin(ctx, scope).filter((n) => n.type === "BinaryExpression" && COMPARE.has(n.operator)) : [];
+  return { reached, comparisons };
+}
+
 export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
   const drafts: Draft[] = [];
+  const cacheVars = uses.filter((u) => CACHE_VAR.test(u.binding));
+  const units = new Map<N | null, ReturnType<typeof reachIn>>();
   for (const [i, o] of ops.entries()) {
     const unit = unitOf(o.fn);
     const fn = unitName(o.fn);
@@ -136,11 +159,12 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       const module = ctx.fnOf.get(ctx.nodes[0]!)!;
       let own = unit;
       if (!unit.node) for (let f: Fn | null = o.fn; f && f !== module; f = f.parent) own = f;
-      const from = sources(ctx, own.node);
-      const near = own.node ? nodesWithin(ctx, own.node) : [];
-      const clocked = near.filter((n) => n.type === "BinaryExpression" && COMPARE.has(n.operator) && n.end <= o.call.start && from([n]).some((x) => nodesWithin(ctx, x).some(isClock)));
-      const fed = from([...o.call.arguments.slice(1), ...clocked]);
-      const cache = uses.find((u) => CACHE_VAR.test(u.binding) && fed.some((x) => within(u.at, x)));
+      let reach = units.get(own.node);
+      if (!reach) units.set(own.node, (reach = reachIn(ctx, own.node, cacheVars)));
+      const { reached, comparisons } = reach;
+      const clocked = comparisons.filter((n) => n.end <= o.call.start && reached(n).clock);
+      const fed = new Set([...o.call.arguments.slice(1), ...clocked].flatMap((n: N) => reached(n).vars));
+      const cache = uses.find((u) => fed.has(u));
       drafts.push({
         symbol: fn,
         at: o.call.start,
