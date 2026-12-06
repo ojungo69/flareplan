@@ -1,0 +1,21 @@
+name = "demo-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+account_id = "0000000000000000000000000000a001"
+
+[[kv_namespaces]]
+binding = "CACHE"
+id = "0000000000000000000000000000c001"
+
+[[d1_databases]]
+binding = "DB"
+database_id = "0000000000000000000000000000d001"
+database_name = "example-db"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "example-files"
+
+[vars]
+KILL_SWITCH_CACHE_MS = "30000"
+API_TOKEN = "example-not-a-real-token"

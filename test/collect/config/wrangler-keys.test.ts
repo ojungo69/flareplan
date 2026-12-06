@@ -1,0 +1,45 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { sha256Hex } from "../../../src/core/canonical.ts";
+import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts";
+import { buildTable, wranglerVersionFromNotice } from "../../../scripts/wrangler-keys.ts";
+
+const at = (p: string) => new URL(`../../../${p}`, import.meta.url);
+const seed = new Set((JSON.parse(readFileSync(at("catalog/facts.seed.json"), "utf8")) as { id: string }[]).map((f) => f.id));
+
+describe("wrangler inheritance table", () => {
+  const bytes = readFileSync(at("vendor/wrangler/config-schema.json"));
+  const generated = buildTable(JSON.parse(bytes.toString("utf8")), sha256Hex(bytes), wranglerVersionFromNotice(readFileSync(at("vendor/wrangler/NOTICE.md"), "utf8")));
+
+  it("the committed catalog is what the generator produces", () => {
+    expect(loadInheritanceTable()).toEqual(generated);
+  });
+
+  it("matches the vendored schema's version and hash", () => {
+    expect(generated.wrangler_version).toBe("4.171.0");
+    expect(readFileSync(at("vendor/wrangler/NOTICE.md"), "utf8")).toContain(generated.schema_sha256);
+  });
+
+  it("schema notes give the not-inherited keys; keys only in RawConfig are top-level only", () => {
+    const k = generated.keys;
+    expect(k.kv_namespaces?.status).toBe("not_inherited");
+    expect(k.vars?.status).toBe("not_inherited");
+    expect(k.compatibility_date?.status).toBe("inherited");
+    expect(k.env?.status).toBe("top_level_only");
+    expect(k.site?.status).toBe("top_level_only");
+    // 41 keys carry the schema note (spec §8.1); durable_objects is the one the docs add.
+    expect(Object.values(k).filter((v) => v.status === "not_inherited")).toHaveLength(42);
+  });
+
+  it("doc overlays carry both origins and cite seed facts that exist", () => {
+    const k = generated.keys;
+    expect(k.durable_objects).toEqual({ status: "not_inherited", sources: ["wrangler-schema#RawEnvironment.durable_objects", "SF-env-non-inheritable-def"] });
+    expect(k.exports).toEqual({ status: "inherited", sources: ["wrangler-schema#RawEnvironment.exports", "SF-do-exports-env-inherit"] });
+    expect(k.migrations?.status).toBe("unknown");
+    for (const v of Object.values(k)) for (const s of v.sources) if (s.startsWith("SF-")) expect(seed.has(s)).toBe(true);
+  });
+
+  it("refuses a NOTICE without a version", () => {
+    expect(() => wranglerVersionFromNotice("no version here")).toThrow();
+  });
+});
