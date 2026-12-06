@@ -266,10 +266,11 @@ type Target = { fn: N; given: Set<string>; part?: boolean };
 /** A name bound in a scanned function: where it is visible, what it was set from, and whether it is known whatever that is. */
 type Bound = { scope: N; from: N | null; known: boolean };
 
-/** The values a function returns: its expression body, or the argument of each `return` of its own. */
+/** The values a function hands out: its expression body, or the argument of each `return` of its own, and of each `yield` of a generator. */
 function returned(ctx: Ctx, fn: N): N[] {
   if (fn.body?.type !== "BlockStatement") return fn.body ? [fn.body] : [];
-  return nodesWithin(ctx, fn.body).flatMap((n) => (n.type === "ReturnStatement" && n.argument && ctx.fnOf.get(n)?.node === fn ? [n.argument] : []));
+  const out = (n: N) => n.type === "ReturnStatement" || (n.type === "YieldExpression" && fn.generator);
+  return nodesWithin(ctx, fn.body).flatMap((n) => (out(n) && n.argument && ctx.fnOf.get(n)?.node === fn ? [n.argument] : []));
 }
 
 /**

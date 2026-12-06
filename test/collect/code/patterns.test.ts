@@ -1395,6 +1395,13 @@ describe("queue consumers that reach code the scan does not follow", () => {
     ["an import a bound local arrow, handed to map, returns in an object", "const handlers = { email: sendEmail, sms: sendSms };", "const pick = (m) => ({ run: handlers[m.body.type] }); const tasks = batch.messages.map(pick.bind(null)); for (const t of tasks) await t.run(t);"],
   ])("is unknown for a consumer that runs %s", (_, top, body) => unknownByBothRules(top, body));
 
+  // A generator hands out what it yields, as a function hands out what it returns.
+  it.each([
+    ["an import a same-file generator yields", "function* gen() { yield sendEmail; }", "const it = gen(); for (const m of batch.messages) await it.next().value(m);"],
+    ["an import a same-file generator yields in an object", "function* gen() { yield { run: sendEmail }; }", "const it = gen(); for (const m of batch.messages) await it.next().value.run(m);"],
+    ["an import a generator written in place yields", "", "const it = (function* () { yield sendEmail; })(); for (const m of batch.messages) await it.next().value(m);"],
+  ])("is unknown for a consumer that runs %s", (_, top, body) => unknownByBothRules(top, body));
+
   // What an imported function handed to a call returns may be code: a call through that result runs code not examined
   // where it is made, so an ack in that loop is one per message, as for a call into an import (see the describe above).
   it.each([
