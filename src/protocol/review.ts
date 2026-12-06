@@ -6,6 +6,7 @@ import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { KEY_RE, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
+import { acquireLock } from "../core/lock.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action, ErrorInfo } from "../core/schema/actions.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -184,9 +185,17 @@ export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: Mad
   const name = (await readdir(dir)).sort().find((n) => own.test(n)) ?? `${d.updated_at.slice(0, 10).replaceAll("-", "")}-${d.key}.md`;
   const rel = `adr/${name}`;
   const path = await safePath(root.root, rel);
-  const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
-  const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
-  if (old !== text) await writeFileAtomic(path, text);
+  // Under the ledger's lock and only while `d` is the ledger's revision: a slower command that read an older one must
+  // not overwrite the ADR a newer command already wrote.
+  const release = await acquireLock(await safePath(root.root, "ledger/.lock"), 5000, "ledger/.lock");
+  try {
+    if ((await (await openLedger(root)).read("Decision", d.id))?.revision !== d.revision) return rel;
+    const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
+    const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
+    if (old !== text) await writeFileAtomic(path, text);
+  } finally {
+    await release();
+  }
   return rel;
 }
 

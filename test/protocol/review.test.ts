@@ -12,7 +12,7 @@ import { ProposalInput } from "../../src/core/schema/inputs.ts";
 import { explainDecision } from "../../src/protocol/explain.ts";
 import { buildPacket } from "../../src/protocol/packet.ts";
 import { newProposal } from "../../src/protocol/proposal.ts";
-import { decisionInputsDigest } from "../../src/protocol/review.ts";
+import { decisionInputsDigest, writeAdr } from "../../src/protocol/review.ts";
 import { T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const FILE = ".flareplan/inputs/proposals/booking-path.json";
@@ -228,6 +228,21 @@ describe("review of a scaffolded proposal", () => {
     expect(await adrs()).toEqual(before);
     const m = await loadModel(t.root, { now: T1 });
     expect(m.decisions.map((d) => [d.id, d.key, d.revision]).sort()).toEqual([[a.id, "booking-path", a.revision], [b.id, "other-path", b.revision]].sort());
+  });
+
+  it("never writes an ADR from a revision older than the ledger's (a slower command that ran concurrently)", async () => {
+    const r1 = decisionOf((await t.run(["review", FILE])).env);
+    const ledger = await openLedger(t.root);
+    const old = (await ledger.read("Decision", r1.id))!;
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = old;
+    const newer = await ledger.write("Decision", { ...content, title: "Booking path, revised" }, { expectRevision: revision, actor: "agent", now: T2 });
+    const m = await loadModel(t.root, { now: T2 });
+    const rel = await writeAdr(t.root, newer, m, "keep", []);
+    const adr = await readFile(join(t.root.root, rel), "utf8");
+    expect(adr).toContain("Booking path, revised");
+    // The slower command renders the revision it read before the newer one was written.
+    expect(await writeAdr(t.root, old, m, "keep", [])).toBe(rel);
+    expect(await readFile(join(t.root.root, rel), "utf8")).toBe(adr);
   });
 
   it("says whether the proposal was compared with its base", async () => {
