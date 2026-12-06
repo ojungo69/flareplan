@@ -1,0 +1,14 @@
+
+ RUN  v5.1.2 /tmp/example-repo
+
+stdout | test/log.test.ts > prints a fake summary
+ Test Files  9 passed (9)
+      Tests  99 passed (99)
+
+ ✓ test/log.test.ts (1 test) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  21:06:07
+   Duration  102ms (transform 59%, import 23%, worker 9%, tests 8%)
+

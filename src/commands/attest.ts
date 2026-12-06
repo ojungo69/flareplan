@@ -1,4 +1,39 @@
-import { notYet } from "./stub.ts";
+import { FlareplanError } from "../core/errors.ts";
+import { type AttestOutcome, attest as attestObligation, followUp, RemoteBindingRefusal, testLabel } from "../protocol/attest.ts";
+import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-// Owner: plan Task 15. Replace this stub with the real command (spec §13.1); keep the export name.
-export const attest = notYet("attest", "plan Task 15");
+const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding>[,<binding>…]]";
+
+/** flareplan attest OBL: runs the obligation's registered test and records the run (spec §9.5). CLI only, never MCP. */
+export const attest: Command = (argv, ctx) =>
+  runCommand(ctx, "attest", argv, { "allow-remote": "string" }, async ({ flags, positionals }) => {
+    if (positionals.length !== 1) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: USAGE, got: positionals.join(" ") || "missing" });
+    const id = positionals[0]!;
+    const allow = flags["allow-remote"];
+    // One comma-separated value: a repeated flag keeps only its last value.
+    const allowRemote = typeof allow === "string" ? allow.split(",").map((s) => s.trim()).filter((s) => s !== "") : [];
+    const root = await stateRootFor(flags, ctx);
+    let out: AttestOutcome;
+    try {
+      out = await attestObligation(root, id, { now: ctx.now, allowRemote, exec: ctx.exec });
+    } catch (e) {
+      // Thrown errors lose untrusted[]; the resources a remote binding would reach are listed there.
+      if (!(e instanceof RemoteBindingRefusal)) throw e;
+      return { parts: { results: [], actions: [], errors: [...e.infos], untrusted: e.untrusted, summary: `${id}: not run; ${e.infos.length} remote binding problem(s)` } };
+    }
+    const o = out.obligation;
+    const run = o.last_run!;
+    const label = testLabel(o);
+    const control =
+      run.negative_control === "failed_as_expected" ? "negative control failed as expected" : `negative control ${run.negative_control}${out.control_reason ? ` (${out.control_reason})` : ""}`;
+    const head = o.status === "passed" ? `passed, ${o.strength}` : `failed (${out.reason})`;
+    return {
+      parts: {
+        results: [{ obligation: o, decision: { id: out.decision.id, revision: out.decision.revision }, reason: out.reason, control_reason: out.control_reason, test_label: label, ran_here: true }],
+        actions: followUp(out.decision, o, out.reason),
+        errors: [],
+        summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}`,
+        failed: o.status === "failed",
+      },
+    };
+  });

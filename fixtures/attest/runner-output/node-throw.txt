@@ -1,0 +1,30 @@
+file:///tmp/example-repo/test/throw.test.mjs:1
+throw new Error("boom at import");
+      ^
+
+Error: boom at import
+    at file:///tmp/example-repo/test/throw.test.mjs:1:7
+    at #evaluateSync (node:internal/modules/esm/module_job:702:24)
+    at ModuleJobSync.runSync (node:internal/modules/esm/module_job:717:43)
+    at node:internal/modules/esm/loader:383:11
+    at TracingChannel.traceSync (node:diagnostics_channel:557:14)
+    at ModuleLoader.importForEntryPoint (node:internal/modules/esm/loader:372:21)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:184:34)
+    at node:internal/main/run_main_module:33:47
+
+Node.js v26.14.0
+✖ test/throw.test.mjs (43.876875ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 50.497334
+
+✖ failing tests:
+
+test at test/throw.test.mjs:1:1
+✖ test/throw.test.mjs (43.876875ms)
+  'test failed'

@@ -1,0 +1,10 @@
+
+ RUN  v5.1.2 /tmp/example-repo
+
+ ❯ test/empty.test.ts (0 test)
+
+ Test Files  1 failed (1)
+      Tests  no tests
+   Start at  21:06:06
+   Duration  90ms (import 44%, transform 31%, worker 24%, environment 1%)
+

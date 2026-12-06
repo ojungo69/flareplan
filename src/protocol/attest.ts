@@ -1,0 +1,555 @@
+import { mkdir } from "node:fs/promises";
+import { dirname, posix } from "node:path";
+import { BINDING_KEYS } from "../collect/config/normalize.ts";
+import { parsePathKey } from "../collect/config/read.ts";
+import { makeAction } from "../core/actions.ts";
+import { type Digest, digest, digestText } from "../core/canonical.ts";
+import { loadModel } from "../core/engine.ts";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { assertId } from "../core/ids.ts";
+import type { ExecFn } from "../core/io.ts";
+import { openLedger } from "../core/ledger.ts";
+import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { redactOutput } from "../core/redact.ts";
+import { loadUserConfig } from "../core/registry.ts";
+import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
+import type { Binding } from "../core/schema/config.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { Decision, Obligation, ObligationRun } from "../core/schema/records.ts";
+import { configKeyOf, configUnreadableAction } from "../rules/binding-declared-vs-used.ts";
+
+// flareplan attest (spec §9.5): runs one registered test, never a command string. CLI only: the MCP server must
+// never expose it, so it cannot route around the agent's own Bash permissions.
+
+const TIMEOUT_MS = 300_000;
+const MAX_TEST_BYTES = 1024 * 1024;
+/** The test sees only these from the user's environment, so CLOUDFLARE_API_TOKEN and the like never reach it. */
+const PASS_THROUGH = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ"] as const;
+/** Set in the negative-control run; the obligation templates switch to the wrong implementation on it. */
+export const NEGATIVE_CONTROL_VAR = "FLAREPLAN_NEGATIVE_CONTROL";
+
+/** .dev.vars and .env* hold secrets: never read, hashed or run, whatever a record names (spec §8.1). */
+const SECRETS_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
+// The last part is the one safePath opens (`.dev.vars/.` opens `.dev.vars`). macOS volumes ignore case and fold ſ to
+// s, so `.DEV.VARS` and `.dev.varſ` open `.dev.vars` too: the name is compared after NFKC and lower case.
+export const isSecretsFile = (path: string): boolean => SECRETS_FILE.test(posix.basename(posix.normalize(path)).normalize("NFKC").toLowerCase());
+
+const RUN_REASONS = ["killed", "summary_unreadable", "test_files_mismatch", "zero_tests", "tests_failed"] as const;
+export type RunReason = (typeof RUN_REASONS)[number];
+
+export interface AttestOutcome {
+  decision: Decision;
+  obligation: Obligation;
+  /** Why the run failed; null when it passed. */
+  reason: RunReason | null;
+  /** Why the negative control proves nothing; null when it failed as expected. */
+  control_reason: RunReason | "passed" | "no_negative_control" | "main_run_failed" | null;
+}
+
+/** E_REMOTE_BINDING with the resources the run would reach; their names are untrusted text (spec §13.2). */
+export class RemoteBindingRefusal extends FlareplanError {
+  readonly untrusted: Untrusted[];
+  constructor(infos: ErrorInfo[], untrusted: Untrusted[]) {
+    const [first, ...rest] = infos;
+    super("E_REMOTE_BINDING", first, rest);
+    this.untrusted = untrusted;
+  }
+}
+
+/** The shown label of a test until a person reviews its decision (spec §9.5). */
+export const testLabel = (o: Obligation): string => (o.reviewed_by_human ? "reviewed by a person" : "agent-authored, unreviewed");
+
+export function findObligation(decisions: readonly Decision[], id: string): { d: Decision; o: Obligation } {
+  for (const d of decisions) {
+    const o = d.obligations.find((x) => x.id === id);
+    if (o) return { d, o };
+  }
+  const known = decisions.flatMap((d) => d.obligations.map((o) => o.id));
+  throw new FlareplanError("E_NOT_FOUND", { path: "argv", expected: "an obligation ID recorded in a decision", got: id, did_you_mean: didYouMean(id, known) });
+}
+
+// --- the runner's own summary ---------------------------------------------------------------------------------
+
+export interface Summary {
+  /** Tests that ran (passed or failed); skipped and todo tests do not count. */
+  counted: number;
+  failed: number;
+  /** Test files vitest ran; null for runners that run exactly the file given. */
+  files: number | null;
+}
+
+const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function lastIndex(lines: readonly string[], test: (l: string) => boolean): number {
+  for (let i = lines.length - 1; i >= 0; i--) if (test(lines[i]!)) return i;
+  return -1;
+}
+
+/** `Test Files  1 passed (1)` directly above `Tests  1 failed | 2 passed (3)` or `Tests  no tests`. */
+function vitestSummary(lines: readonly string[]): Summary | null {
+  const at = lastIndex(lines, (l) => /^\s*Tests\s{2}/.test(l));
+  if (at < 1) return null;
+  const files = lines[at - 1]!.match(/^\s*Test Files\s{2}.*\((\d+)\)\s*$/);
+  if (!files) return null;
+  const n = (word: string) => Number(lines[at]!.match(new RegExp(`(\\d+) ${word}\\b`))?.[1] ?? 0);
+  return { counted: n("passed") + n("failed"), failed: n("failed"), files: Number(files[1]) };
+}
+
+/**
+ * The `ℹ tests N` (spec reporter) or `# tests N` (tap) block. node reports a file that registers no test as one test
+ * named after the file (it passes when empty, fails when it throws on import), so that one is not counted.
+ */
+function nodeSummary(lines: readonly string[], file: string): Summary | null {
+  const at = lastIndex(lines, (l) => /^[ℹ#] tests \d+\s*$/.test(l));
+  if (at < 0) return null;
+  const field = (name: string) => {
+    const line = lines.slice(at + 1, at + 9).find((l) => new RegExp(`^[ℹ#] ${name} \\d+\\s*$`).test(l));
+    return line === undefined ? null : Number(line.match(/\d+/)![0]);
+  };
+  const [pass, fail, cancelled] = [field("pass"), field("fail"), field("cancelled")];
+  if (pass === null || fail === null || cancelled === null) return null;
+  const self = lines.find((l) => new RegExp(`^(?:[✔✖]|(?:not )?ok \\d+ -) ${escapeRe(file)}(?: \\(|\\s*$)`).test(l));
+  const selfPass = self !== undefined && /^(?:✔|ok)/.test(self) ? 1 : 0;
+  const selfFail = self !== undefined && selfPass === 0 ? 1 : 0;
+  const failed = Math.max(0, fail - selfFail) + cancelled;
+  return { counted: Math.max(0, pass - selfPass) + failed, failed, files: null };
+}
+
+/** Reads the runner's summary from stdout, the last block, since a test can print a fake one before it. Fails closed. */
+export function readSummary(stdout: string, file: string): Summary | null {
+  const lines = stdout.replace(ANSI, "").split(/\r?\n/);
+  return vitestSummary(lines) ?? nodeSummary(lines, file);
+}
+
+// --- one run ----------------------------------------------------------------------------------------------------
+
+interface RunOutcome {
+  exit: number;
+  killed: boolean;
+  summary: Summary | null;
+  outputDigest: Digest;
+}
+
+async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string, string>, cwd: string, file: string, runner: string): Promise<RunOutcome> {
+  let r: Awaited<ReturnType<ExecFn>>;
+  try {
+    r = await exec(argv[0]!, argv.slice(1), { timeoutMs: TIMEOUT_MS, env, cwd });
+  } catch {
+    // The spawn error is third-party text; only the fact that the program did not start is reported.
+    throw new FlareplanError("E_NOT_FOUND", { path: `config.json#runners.${runner}`, expected: "a runner program that starts", got: "spawn_failed" });
+  }
+  const killed = r.code === null;
+  return {
+    exit: r.code ?? -1,
+    killed,
+    summary: killed ? null : readSummary(r.stdout, file),
+    // Only a hash of the redacted output is kept, never the output itself.
+    outputDigest: digestText(redactOutput(`${r.stdout}\n${r.stderr}`, { accountIds: [] })),
+  };
+}
+
+function judge(o: RunOutcome): RunReason | null {
+  if (o.killed) return "killed";
+  if (!o.summary) return "summary_unreadable";
+  if (o.summary.files !== null && o.summary.files !== 1) return "test_files_mismatch";
+  if (o.summary.counted === 0) return "zero_tests";
+  if (o.exit !== 0 || o.summary.failed > 0) return "tests_failed";
+  return null;
+}
+
+/** A control counts only when a counted test failed: a crash or a non-zero exit alone proves nothing (spec §9.5). */
+function controlOf(o: RunOutcome): { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } {
+  const reason = judge(o);
+  if (reason === "tests_failed" && o.summary!.failed >= 1) return { result: "failed_as_expected", reason: null };
+  if (reason === null) return { result: "passed_unexpectedly", reason: "passed" };
+  return { result: "not_run", reason };
+}
+
+// --- refusals before anything runs ------------------------------------------------------------------------------
+
+const FORBIDDEN_ARG = /^(?:-c|-e|--eval)(?:=|$)/;
+// Names the negative control may not set: credentials, and what changes the runner rather than the code under test,
+// since failing the runner itself would fake a "failed as expected".
+const CREDENTIAL_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|AUTH|PRIVATE|^CLOUDFLARE_|^CF_/i;
+const RUNNER_NAME = /^(?:PATH|HOME|NODE_OPTIONS|NODE_PATH|NODE_ENV|TMPDIR|FLAREPLAN_.*|NPM_.*|PNPM_.*|VITEST.*|LD_.*|DYLD_.*)$/i;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+
+const notAllowed = (got: string, expected: string, path = "argv") => new FlareplanError("E_NOT_ALLOWED", { path, expected, got: got.slice(0, 120) });
+
+function checkArgv(argv: readonly string[], file: string): void {
+  for (const a of argv) {
+    if (FORBIDDEN_ARG.test(a) || a.includes("|")) throw notAllowed(a, "a registered test run: no -c, -e, --eval or pipes");
+  }
+  if (file.startsWith("-")) throw notAllowed(file, "a test file path that is not an option", "test.file");
+  if (isSecretsFile(file)) throw notAllowed("secrets_file", "a test file, never .dev.vars or .env*", "test.file");
+}
+
+/**
+ * What a record may add after the file. Another word there is another test file to node --test and another filter
+ * to vitest, so a test nobody registered would count toward the pass (spec §9.5). Of the options, only these leave
+ * the registered run as it is: a built-in reporter whose summary FlarePlan reads, --no-file-parallelism, and
+ * --remote (refused below unless allowed). Others pick other files or another config (--root, --dir, --config,
+ * --project), load a module that can print the summary (another reporter, setup files, --import), rewrite files
+ * (-u) or retry and filter tests: those go in the runner's argv in config.json, which the user writes.
+ */
+const TEST_ARG = /^--(?:reporter=(?:default|verbose|dot|tree)|test-reporter=(?:spec|tap)|no-file-parallelism|remote)$/;
+
+function checkTestArgs(args: readonly string[]): void {
+  for (const a of args) {
+    if (!TEST_ARG.test(a)) {
+      throw notAllowed(a, "after the test file only --reporter=default|verbose|dot|tree, --test-reporter=spec|tap, --no-file-parallelism or --remote; other options go in the runner's argv in config.json", "test.args");
+    }
+  }
+}
+
+function checkControlEnv(env: Record<string, string>): void {
+  for (const name of Object.keys(env)) {
+    if (!ENV_NAME.test(name) || CREDENTIAL_NAME.test(name) || RUNNER_NAME.test(name)) {
+      throw notAllowed(name, "a negative-control variable for the code under test: no credentials and no runner settings", "negative_control.env");
+    }
+  }
+}
+
+function resourceOf(b: Binding): string {
+  switch (b.type) {
+    case "kv":
+      return b.id ?? "unknown id";
+    case "d1":
+      return b.database_id ?? b.database_name ?? "unknown database";
+    case "r2":
+      return b.bucket_name ?? "unknown bucket";
+    case "queue_producer":
+      return b.queue;
+    case "durable_object":
+      return b.script_name === null ? b.class_name : `${b.script_name}.${b.class_name}`;
+    case "service":
+      return b.service;
+    default:
+      return configKeyOf(b);
+  }
+}
+
+// Wrangler's schema lets services and queue producers be remote, but their normalized form does not keep the flag:
+// unknown is refused like remote, never read as "not remote". Once the form carries `remote`, the flag decides.
+const REMOTE_UNKNOWN: ReadonlySet<Binding["type"]> = new Set(["service", "queue_producer"]);
+// Workers AI and Media Transformations connect to Cloudflare when `remote` is left out (Cloudflare's local-development
+// docs), and K2 always uses the real stream (the vendored schema). The normalizer writes `remote: false` for a key
+// left out, and Wrangler refuses `remote: false` for these, so for them it never means local.
+const REMOTE_BY_DEFAULT: ReadonlySet<string> = new Set(["ai", "media", "k2"]);
+// Vars never reach a real resource, so a computed var hides nothing.
+const REACHING_KEYS: ReadonlySet<string> = new Set(BINDING_KEYS.filter((k) => k !== "vars"));
+
+/** The key each computed part sits in: `kv_namespaces` for `kv_namespaces[0].id`, `services` for `env.x.services[0]`. */
+function computedKeys(dynamic: readonly { path: string }[]): Set<string> {
+  return new Set(
+    dynamic.map((d) => {
+      const p = parsePathKey(d.path);
+      const key = p[0] === "env" && typeof p[1] === "string" ? p[2] : p[0];
+      return typeof key === "string" ? key : "*";
+    }),
+  );
+}
+
+/** Whether a run would reach a real resource through this binding; null when it would not. */
+function reachOf(b: Binding, flag: boolean): "remote" | "remote_unknown" | null {
+  if (("remote" in b && b.remote === true) || (b.type === "other" && REMOTE_BY_DEFAULT.has(b.config_key)) || (flag && b.type !== "var")) return "remote";
+  return !("remote" in b) && REMOTE_UNKNOWN.has(b.type) ? "remote_unknown" : null;
+}
+
+const REACH_EXPECTED = {
+  remote: "--allow-remote <binding> to let the test reach this real resource",
+  remote_unknown: "--allow-remote <binding>: Wrangler can make this binding remote and FlarePlan cannot tell, so the test may reach the real resource",
+  unknown_key: "--allow-remote <key>: FlarePlan's copy of Wrangler's schema does not know this key, so it cannot tell whether it declares a binding the test would reach",
+} as const;
+
+/**
+ * The bindings a run would reach on real resources: every remote one, every one that may be remote, every key
+ * FlarePlan does not know, and with `--remote` every binding (spec §9.5). A config FlarePlan cannot read is not
+ * "no remote bindings", so it refuses too.
+ */
+export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string): RemoteBindingRefusal | null {
+  const config = m.config;
+  const expected = "a Wrangler config FlarePlan can read, so the bindings a test can reach are known";
+  if (!config) {
+    return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected, got: "config_unresolved", fix: configUnreadableAction() }], []);
+  }
+  // A computed part empties the key it sits in (collect/config/normalize.ts), so only a key that can hold a binding
+  // hides one: `*` (everything), `env` (every named environment) or a binding key other than `vars`. A binding key is
+  // also listed for an entry without a name, such as `assets` without `binding`; that one hides nothing.
+  const computed = computedKeys(config.dynamic);
+  const hides = (key: string) => key === "*" || key === "env" || (REACHING_KEYS.has(key) && computed.has(key));
+  const hidden = config.environments.flatMap((env) => env.unresolved.filter((u) => hides(u.key)).map((u) => ({ env: env.name, key: u.key })));
+  if (hidden.length > 0) {
+    const keys = [...new Set(hidden.map((h) => h.key))];
+    const fix = makeAction(`attest:${obligation}:config`, {
+      kind: "ask_user",
+      actor: "user",
+      blocking: [obligation],
+      template: "attest_config_dynamic",
+      params: { keys: keys.join(",") },
+      argv: ["attest", obligation],
+      doneWhen: `the Wrangler config gives ${keys.join(", ")} as literal values, so every binding a test can reach is known`,
+    });
+    const infos = hidden.map((h, i): ErrorInfo => ({
+      code: "E_REMOTE_BINDING",
+      path: `${config.file}#${h.env === "default" ? "" : `env.${h.env}.`}${h.key}`.slice(0, 300),
+      expected,
+      got: "config_unresolved",
+      ...(i === 0 ? { fix } : {}),
+    }));
+    return new RemoteBindingRefusal(infos, []);
+  }
+  const flag = argv.some((a) => a === "--remote" || a.startsWith("--remote="));
+  const touched = [
+    ...config.environments.flatMap((env) =>
+      env.bindings.flatMap((b) => {
+        const reach = reachOf(b, flag);
+        const name = b.name ?? configKeyOf(b);
+        return reach ? [{ name, reach, path: `${env.name === "default" ? "" : `env.${env.name}.`}${configKeyOf(b)}`, text: `${b.type} ${name} (${env.name}): ${resourceOf(b)}` }] : [];
+      }),
+    ),
+    // A key the vendored Wrangler schema does not know may be a newer Wrangler's binding kind, set remote or not:
+    // FlarePlan cannot tell, so it is refused like a binding that may be remote, and --allow-remote names its key.
+    ...config.unknown_keys.map((k) => ({ name: k.path.slice(k.path.lastIndexOf(".") + 1), reach: "unknown_key" as const, path: k.path, text: `unknown key ${k.path}` })),
+  ];
+  if (flag && touched.length === 0) {
+    return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "test.args", expected: "no --remote: the config names no binding it would reach", got: "--remote" }], []);
+  }
+  const missing = touched.filter((t) => !allow.has(t.name));
+  if (missing.length === 0) return null;
+  // Binding names come from the repository: only identifier-shaped ones enter the Action.
+  const safe = (name: string) => (IDENT.test(name) ? name : "<binding>");
+  // Every name the run needs, those allowed already included, so following the Action never drops one.
+  const names = [...new Set(touched.map((t) => safe(t.name)))];
+  const unknown = [...new Set(touched.filter((t) => t.reach !== "remote").map((t) => safe(t.name)))];
+  const fix = makeAction(`attest:${obligation}:remote`, {
+    kind: "ask_user",
+    actor: "user",
+    blocking: [obligation],
+    template: unknown.length === names.length ? "attest_remote_unknown" : "attest_remote_binding",
+    params: { bindings: names.join(","), ...(unknown.length > 0 ? { remote_unknown: unknown.join(",") } : {}) },
+    argv: ["attest", obligation, "--allow-remote", names.join(",")],
+    doneWhen: "the user decided whether this test may read and write these real resources",
+  });
+  const infos = missing.map((t, i): ErrorInfo => ({
+    code: "E_REMOTE_BINDING",
+    path: `${config.file}#${t.path}`.slice(0, 300),
+    expected: REACH_EXPECTED[t.reach],
+    got: safe(t.name),
+    ...(i === 0 ? { fix } : {}),
+  }));
+  const untrusted = missing.map((t): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text: t.text }));
+  return new RemoteBindingRefusal(infos, untrusted);
+}
+
+function baseEnv(): Record<string, string> {
+  const env: Record<string, string> = { NO_COLOR: "1" };
+  for (const k of PASS_THROUGH) {
+    const v = process.env[k];
+    if (v !== undefined) env[k] = v;
+  }
+  return env;
+}
+
+async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Promise<void> {
+  let text: string;
+  try {
+    text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES);
+  } catch (e) {
+    if (!(e instanceof FlareplanError)) throw e;
+    throw new FlareplanError(e.code, { path: o.test.file, expected: "the registered test file, inside the repository", got: e.code === "E_NOT_FOUND" ? "missing" : "unreadable" });
+  }
+  const now = digestText(text);
+  // A changed file is no longer the registered (and possibly reviewed) test: register it again first.
+  if (now !== o.test.file_digest) {
+    throw new FlareplanError("E_REVISION_CONFLICT", {
+      path: o.test.file,
+      expected: o.test.file_digest,
+      got: now,
+      fix: makeAction(`attest:${o.id}:test-changed`, {
+        kind: "resolve_conflict",
+        actor: "agent",
+        blocking: [d.id],
+        template: "attest_test_changed",
+        // An update of a recorded decision names it and the revision it is based on (spec §6.7).
+        params: { existing: d.id, expect_revision: d.revision },
+        argv: ["review", "<proposal.json>"],
+        doneWhen: `the proposal names decision.existing ${d.id} with expect_revision, and the decision records the current digest of ${o.test.file}`,
+      }),
+    });
+  }
+}
+
+/** privateDir/attest/<run>.json: this machine ran it (spec §9.5). Counts and hashes only. */
+const runRel = (run: Digest) => `attest/${run.slice("sha256:".length)}.json`;
+
+/**
+ * The runs recorded under this machine's private state, each with the reason recorded for it (null: it passed); a
+ * run only in the repository ran elsewhere. A record whose reason FlarePlan does not know reads "not recorded here".
+ */
+export async function localRuns(root: StateRoot, runs: readonly Digest[]): Promise<Map<Digest, RunReason | "not recorded here" | null>> {
+  const out = new Map<Digest, RunReason | "not recorded here" | null>();
+  for (const run of runs) {
+    let text: string;
+    try {
+      text = await readFileCapped(await safePath(root.privateDir, runRel(run)), 64 * 1024);
+    } catch (e) {
+      if (!(e instanceof FlareplanError)) throw e;
+      continue;
+    }
+    let reason: unknown;
+    try {
+      reason = (JSON.parse(text) as { reason?: unknown }).reason;
+    } catch {
+      reason = undefined;
+    }
+    out.set(run, reason === null || RUN_REASONS.includes(reason as RunReason) ? (reason as RunReason | null) : "not recorded here");
+  }
+  return out;
+}
+
+const runnerParam = (runner: string) => (/^[A-Za-z0-9_.-]{1,60}$/.test(runner) ? runner : "<runner>");
+
+/** What to do after a run that gave no verdict on the code; running it again as it is helps only after a timeout. */
+export function followUp(d: Decision, o: Obligation, reason: RunReason | null): Action[] {
+  if (reason === "killed") {
+    return [makeAction(`attest:${o.id}:killed`, { kind: "run_obligation", actor: "agent", blocking: [d.id], template: "attest_killed", argv: ["attest", o.id], doneWhen: `${o.id} has a run that finished within 300 s` })];
+  }
+  if (reason === "summary_unreadable") {
+    return [
+      makeAction(`attest:${o.id}:summary`, {
+        kind: "ask_user",
+        actor: "user",
+        blocking: [o.id],
+        template: "attest_summary_unreadable",
+        params: { runner: runnerParam(o.test.runner) },
+        argv: ["attest", o.id],
+        doneWhen: "config.json lists this runner as vitest run or node --test, whose summary FlarePlan reads",
+      }),
+    ];
+  }
+  if (reason === "test_files_mismatch") {
+    return [
+      makeAction(`attest:${o.id}:files`, {
+        kind: "resolve_conflict",
+        actor: "agent",
+        blocking: [d.id],
+        template: "attest_test_files_mismatch",
+        params: { existing: d.id, expect_revision: d.revision },
+        argv: ["review", "<proposal.json>"],
+        doneWhen: `${o.id} names a test file path that vitest matches to that one file only`,
+      }),
+    ];
+  }
+  return [];
+}
+
+/** Runs the obligation's registered test and its negative control, then records the run on the decision. */
+export async function attest(root: StateRoot, obligationId: string, opts: { now: string; allowRemote: string[]; exec: ExecFn }): Promise<AttestOutcome> {
+  assertId(obligationId, "OBL");
+  const m = await loadModel(root, { now: opts.now });
+  const { d, o } = findObligation(m.decisions, obligationId);
+  // A person's waiver is not undone by an agent's run: whether it stands is the user's call.
+  if (o.status === "waived") {
+    throw new FlareplanError("E_NOT_ALLOWED", {
+      path: o.id,
+      expected: "an obligation that a person has not waived",
+      got: "waived",
+      fix: makeAction(`attest:${o.id}:waived`, {
+        kind: "ask_user",
+        actor: "user",
+        blocking: [o.id],
+        template: "attest_obligation_waived",
+        params: { decision: d.id },
+        argv: ["explain", d.id],
+        doneWhen: `the user decided whether ${o.id} stays waived (explain ${d.id} shows the reason); while it is, attest does not run it and what needs its test stays unproven`,
+      }),
+    });
+  }
+
+  const config = await loadUserConfig();
+  const runners = config?.runners ?? {};
+  const runner = runners[o.test.runner];
+  if (!runner || runner.length === 0) {
+    const names = Object.keys(runners);
+    throw new FlareplanError("E_NOT_ALLOWED", {
+      path: `config.json#runners`,
+      expected: "a runner listed in config.json under FLAREPLAN_HOME",
+      got: o.test.runner,
+      allowed: names,
+      did_you_mean: didYouMean(o.test.runner, names),
+      fix: makeAction(`attest:${o.id}:runner`, {
+        kind: "ask_user",
+        actor: "user",
+        blocking: [o.id],
+        template: config ? "attest_runner_not_allowed" : "attest_no_runner_config",
+        params: { runner: runnerParam(o.test.runner) },
+        argv: ["attest", o.id],
+        doneWhen: "config.json under FLAREPLAN_HOME lists this runner",
+      }),
+    });
+  }
+  const argv = [...runner, o.test.file, ...o.test.args];
+  checkArgv(argv, o.test.file);
+  checkTestArgs(o.test.args);
+  const overlay = o.negative_control?.env ?? {};
+  checkControlEnv(overlay);
+  const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id);
+  if (refusal) throw refusal;
+  await registeredTest(root, d, o);
+
+  const env = baseEnv();
+  const main = await runOnce(opts.exec, argv, env, root.repo, o.test.file, o.test.runner);
+  const reason = judge(main);
+  let control: { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } = {
+    result: "not_run",
+    reason: reason !== null ? "main_run_failed" : "no_negative_control",
+  };
+  let controlDigest: Digest | null = null;
+  if (reason === null && o.negative_control) {
+    // FlarePlan's own switch goes last, so the overlay cannot turn it off.
+    const ran = await runOnce(opts.exec, argv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root.repo, o.test.file, o.test.runner);
+    control = controlOf(ran);
+    controlDigest = ran.outputDigest;
+  }
+
+  const inputsDigest = digest({
+    argv,
+    file_digest: o.test.file_digest,
+    cwd: digestText(root.repo),
+    env: digest(env),
+    negative_control: o.negative_control,
+    code: m.code.digest,
+  });
+  const outputDigest = digest({ main: main.outputDigest, control: controlDigest });
+  const counted = main.summary?.counted ?? 0;
+  const run: ObligationRun = {
+    run: digest({ obligation: o.id, inputs: inputsDigest, at: opts.now, output: outputDigest, exit: main.exit, counted, control: control.result }),
+    at: opts.now,
+    exit_code: main.exit,
+    tests_counted: reason === "test_files_mismatch" ? 0 : counted,
+    output_digest: outputDigest,
+    inputs_digest: inputsDigest,
+    negative_control: control.result,
+    local: true,
+  };
+  const status = reason === null ? "passed" : "failed";
+  const strength = status === "failed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";
+  const obligation: Obligation = { ...o, status, last_run: run, strength };
+
+  // This machine's record first: a revision conflict on the ledger must not lose the fact that it ran here.
+  const path = await safePath(root.privateDir, runRel(run.run));
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFileAtomic(path, `${JSON.stringify({ obligation: o.id, decision: d.id, run, status, strength, reason, control_reason: control.reason })}\n`, 0o600);
+
+  const { revision, parent_revision: _p, updated_at: _u, updated_by: _b, schema_version: _s, kind: _k, ...content } = d;
+  const ledger = await openLedger(root);
+  const decision = await ledger.write(
+    "Decision",
+    { ...content, obligations: d.obligations.map((x) => (x.id === o.id ? obligation : x)) },
+    { expectRevision: revision, actor: "flareplan", now: opts.now },
+  );
+  return { decision, obligation, reason, control_reason: control.reason };
+}
