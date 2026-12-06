@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import * as z from "zod";
 import { makeAction } from "../../core/actions.ts";
 import { canonicalize, type Digest, digestText } from "../../core/canonical.ts";
-import { FlareplanError } from "../../core/errors.ts";
+import { didYouMean, FlareplanError } from "../../core/errors.ts";
 import { makeId } from "../../core/ids.ts";
 import type { Fetcher } from "../../core/io.ts";
 import type { Ledger, RecordContent } from "../../core/ledger.ts";
@@ -10,7 +10,7 @@ import { type Freshness, Key } from "../../core/schema/common.ts";
 import { parseInput } from "../../core/schema/parse.ts";
 import { type Decision, SourceFact } from "../../core/schema/records.ts";
 import { fetchPage } from "./fetcher.ts";
-import { matchQuote, type Nearest, pageUnits, projectQuote } from "./markdown.ts";
+import { HIDDEN, matchQuote, type Nearest, pageUnits, projectQuote } from "./markdown.ts";
 import { isSuspicious } from "./suspicious.ts";
 
 // Fact intake and freshness (spec §8.3). A fact enters only after FlarePlan fetched its page from an allowed host and
@@ -59,17 +59,22 @@ const numbersOf = (quote: string) => new Set((quote.match(/\d[\d,]*(?:\.\d+)?/g)
 const within = (a: Set<string>, b: Set<string>) => [...a].every((n) => b.has(n));
 const clashes = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 && !within(a, b) && !within(b, a);
 
-type Voice = Pick<SourceFact, "id" | "origin" | "quote" | "url">;
+type Voice = Pick<SourceFact, "id" | "origin" | "quote" | "url" | "freshness" | "set_aside">;
 
 /**
  * The other facts of `fact`'s topic whose quotes disagree with its own. A stale or unavailable peer still disagrees:
- * its last verified quote stands. The one exception is a stale peer from `fact`'s own page: that page replaced the
- * peer's quote, which is an update, not a disagreement.
+ * its last verified quote stands. Two exceptions. A fact a person set aside (`facts resolve`) is no longer a voice.
+ * A stale quote whose own page speaks for the topic again, through a fact of that page with numbers verified at its
+ * last fetch, was replaced by that page: an update, not a disagreement. `facts` holds the topic's facts.
  */
-export function disagreeing<T extends Voice & Pick<SourceFact, "freshness">>(facts: readonly T[], fact: Voice): T[] {
+export function disagreeing<T extends Voice>(facts: readonly T[], fact: Omit<Voice, "freshness">): T[] {
+  if (fact.set_aside) return [];
+  const topic = topicOf(fact);
   const mine = numbersOf(fact.quote);
+  const speaksFor = (url: string) =>
+    facts.some((p) => p.url === url && topicOf(p) === topic && !p.set_aside && (p.freshness === "current" || p.freshness === "conflict") && numbersOf(p.quote).size > 0);
   return facts.filter(
-    (o) => o.id !== fact.id && topicOf(o) === topicOf(fact) && !(o.freshness === "stale" && o.url === fact.url) && clashes(mine, numbersOf(o.quote)),
+    (o) => o.id !== fact.id && topicOf(o) === topic && !o.set_aside && !(o.freshness === "stale" && speaksFor(o.url)) && clashes(mine, numbersOf(o.quote)),
   );
 }
 
@@ -77,14 +82,15 @@ export function disagreeing<T extends Voice & Pick<SourceFact, "freshness">>(fac
  * Facts on one topic whose quotes state numbers that neither contains are in conflict (spec §8.3). Both stay recorded
  * with their own fetched_at, and FlarePlan never picks one. A conflict is never resolved automatically: a stale or
  * unavailable fact keeps its own freshness, but its last verified quote still disagrees with the other pages, so
- * neither a quote leaving its page nor a failed fetch turns the other side current. Only a page's own update ends
- * it: once the old quote is stale, a fact of the page's new sentence no longer disagrees with it (see disagreeing).
- * Returns the freshness of every fact of the topic; only current and conflict facts change.
+ * neither a quote leaving its page nor a failed fetch turns the other side current. It ends when the outdated page
+ * states the matter again (a fact of its new sentence, see disagreeing), or when a person sets one side aside with
+ * `facts resolve`; a set-aside fact is stale whatever its page says. Returns the freshness of every fact of the topic.
  */
-export function markConflicts(facts: readonly (Voice & Pick<SourceFact, "freshness">)[], topicKey: string): Map<string, Freshness> {
+export function markConflicts(facts: readonly Voice[], topicKey: string): Map<string, Freshness> {
   const mine = facts.filter((f) => topicOf(f) === topicKey);
   return new Map(
     mine.map((f) => {
+      if (f.set_aside) return [f.id, "stale"];
       if (f.freshness === "stale" || f.freshness === "unavailable") return [f.id, f.freshness];
       return [f.id, disagreeing(mine, f).length > 0 ? "conflict" : "current"];
     }),
@@ -214,6 +220,8 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
     suspicious_content: isSuspicious(body),
     review: "unreviewed",
     origin: "added",
+    // Re-adding a quote a person set aside never revives it.
+    ...(taken?.set_aside ? { set_aside: taken.set_aside } : {}),
   };
   const topic = topicOf(fact);
   const freshness = markConflicts([...facts.filter((x) => x.id !== id), fact], topic).get(id)!;
@@ -222,6 +230,39 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
   // The peers are re-marked from a fresh read, which also sees a fact another `sources add` wrote since the read above.
   await remark(ledger, new Set([topic]), now);
   return (await ledger.read("SourceFact", id))!;
+}
+
+/**
+ * `facts resolve`, a person's choice in a conflict (spec §8.3; the command allows it only at a terminal): keeps
+ * `keepId` and sets aside every fact of its topic that disagrees with it, recording when, why and for which fact.
+ * Set-aside facts are stale from then on and no longer count; a later fact that disagrees opens a new conflict.
+ */
+export async function resolveConflict(ledger: Ledger, keepId: string, reason: string, now: string): Promise<{ kept: SourceFact; setAside: SourceFact[] }> {
+  const why = reason.replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  if (why === "" || why.length > 300) {
+    throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why the kept fact is right, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
+  }
+  const before = await listFacts(ledger);
+  const keep = before.find((f) => f.id === keepId);
+  if (!keep) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: keepId, did_you_mean: didYouMean(keepId, before.map((f) => f.id)) });
+  if (keep.set_aside || (keep.freshness !== "current" && keep.freshness !== "conflict")) {
+    const got = keep.set_aside ? "set_aside" : keep.freshness;
+    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact whose quote was on its page at the last fetch, not set aside", got });
+  }
+  // The person decided on the facts that disagreed when they looked; one added since is not set aside unseen.
+  const losers = new Set(disagreeing(before, keep).map((f) => f.id));
+  if (losers.size === 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact that another fact disagrees with", got: "no_conflict" });
+  await withOneRetry(async () => {
+    const { facts, rev } = await factState(ledger);
+    for (const f of facts) {
+      if (!losers.has(f.id) || f.set_aside) continue;
+      const set_aside = { at: now, kept: keep.id, reason: why };
+      await ledger.write("SourceFact", contentOf({ ...f, freshness: "stale", set_aside }), { expectRevision: rev.get(f.id) ?? null, actor: "human", now });
+    }
+  });
+  await remark(ledger, new Set([topicOf(keep)]), now);
+  const after = await listFacts(ledger);
+  return { kept: after.find((f) => f.id === keep.id)!, setAside: after.filter((f) => losers.has(f.id)) };
 }
 
 /**

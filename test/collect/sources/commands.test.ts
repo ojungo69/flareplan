@@ -54,6 +54,20 @@ async function run(argv: string[], now = "2026-12-06T12:00:00.000Z"): Promise<{ 
 const add = (url: string, key: string, quote: string) => run(["sources", "add", url, "--key", key, "--quote", quote, "--claim", "A claim."]);
 // Every `sources add` summary states what the conflict check compares.
 const NUMBERS_ONLY = "conflict check compares only the numbers in quotes under one key";
+// What a resolve_conflict action asks the person to run.
+const RESOLVE = ["flareplan", "facts", "resolve", "<fact to keep>", "--reason", "<why>"];
+
+/** Runs `f` as if stdin were a terminal: vitest has none, and human-only verbs refuse to run without one. */
+async function atTerminal<T>(f: () => Promise<T>): Promise<T> {
+  const had = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  try {
+    return await f();
+  } finally {
+    if (had) Object.defineProperty(process.stdin, "isTTY", had);
+    else delete (process.stdin as { isTTY?: boolean }).isTTY;
+  }
+}
 
 describe("sources sync after a decision (dev case 10, steps 1-3)", () => {
   it("marks the cited fact whose quote left the page stale and leaves the others untouched", async () => {
@@ -98,8 +112,8 @@ describe("sources add", () => {
     expect(fact.freshness).toBe("conflict");
     expect(env.results).toEqual([fact, expect.objectContaining({ id: old.id, freshness: "stale" })]);
     expect(env.summary).toBe(`${fact.id}: conflict; ${NUMBERS_ONLY}; in conflict with ${old.id} (stale)`);
-    // Only the side marked conflict is blocked; the stale side is listed by the search the action names.
-    expect(env.actions).toEqual([expect.objectContaining({ kind: "resolve_conflict", blocking: [fact.id], do: { argv: ["flareplan", "facts", "search", DAILY] } })]);
+    // Only the side marked conflict is blocked, and only it can be kept; keeping it sets the stale side aside.
+    expect(env.actions).toEqual([expect.objectContaining({ kind: "resolve_conflict", blocking: [fact.id], do: { argv: RESOLVE }, options: [fact.id] })]);
   });
 
   it("a conflict waits on a person: add and sync ask for one resolve_conflict per topic, holding only IDs", async () => {
@@ -116,15 +130,56 @@ describe("sources add", () => {
         actor: "user",
         blocking: ids,
         why: { template: "facts_disagree", params: { facts: ids.join(" ") } },
-        do: { argv: ["flareplan", "facts", "search", DAILY] },
+        do: { argv: RESOLVE },
+        options: ids,
         done_when: `no fact on ${DAILY} is in conflict`,
       }),
     ]);
     // Syncing unchanged pages never settles it, and asks the same person the same thing.
     const sync = await run(["sources", "sync"], "2026-12-06T12:02:00.000Z");
     expect([sync.exit, sync.env.state, sync.env.actions]).toEqual([4, "blocked_on_human", second.env.actions]);
-    // The search the action names lists both sides.
+    // A search lists both sides.
     expect(((await run(["facts", "search", DAILY])).env.results as SourceFact[]).map((f) => f.id).sort()).toEqual(ids);
+  });
+
+  it("case 09 end to end, source fixed: add and sync stay blocked until the skill's new sentence is added, then complete", async () => {
+    pages[SKILL] = "# Cloudflare\n\n- Workers Free plan: 10,000 requests per day\n";
+    pages[LIMITS] = doc("raw/pricing-limits--workers-limits.md");
+    const old = (await add(SKILL, DAILY, "Workers Free plan: 10,000 requests per day")).env.results[0] as SourceFact;
+    const docs = (await add(LIMITS, DAILY, DOCS_QUOTE)).env.results[0] as SourceFact;
+    pages[SKILL] = "# Cloudflare\n\n- Workers Free plan: 100,000 requests per day\n";
+    const synced = await run(["sources", "sync"], "2026-12-06T12:01:00.000Z");
+    expect([synced.exit, synced.env.actions.map((a) => a.blocking)]).toEqual([4, [[docs.id]]]);
+    const fresh = await run(["sources", "add", SKILL, "--key", DAILY, "--quote", "Workers Free plan: 100,000 requests per day", "--claim", "100,000."], "2026-12-06T12:02:00.000Z");
+    const fact = fresh.env.results[0] as SourceFact;
+    expect([fresh.exit, fresh.env.state, fresh.env.actions, fresh.env.summary]).toEqual([0, "complete", [], `${fact.id}: current; ${NUMBERS_ONLY}`]);
+    const again = await run(["sources", "sync"], "2026-12-06T12:03:00.000Z");
+    expect([again.exit, again.env.state, again.env.actions]).toEqual([0, "complete", []]);
+    const listed = ((await run(["facts", "search", DAILY])).env.results as SourceFact[]).map((f) => [f.id, f.freshness]);
+    expect(Object.fromEntries(listed)).toEqual({ [old.id]: "stale", [docs.id]: "current", [fact.id]: "current" });
+  });
+
+  it("case 09 end to end, source not fixed: only a person at a terminal keeps a side, and add and sync then complete", async () => {
+    pages[SKILL] = "# Cloudflare\n\n- Workers Free plan: 10,000 requests per day\n";
+    pages[LIMITS] = doc("raw/pricing-limits--workers-limits.md");
+    const old = (await add(SKILL, DAILY, "Workers Free plan: 10,000 requests per day")).env.results[0] as SourceFact;
+    const docs = (await add(LIMITS, DAILY, DOCS_QUOTE)).env.results[0] as SourceFact;
+    const resolve = ["facts", "resolve", docs.id, "--reason", "The docs are authoritative."];
+    // An agent's shell has no terminal: refused, nothing written.
+    const refused = await run(resolve, "2026-12-06T12:01:00.000Z");
+    expect([refused.exit, refused.env.errors[0]?.code]).toEqual([2, "E_NEEDS_TTY"]);
+    expect((await run(["sources", "sync"], "2026-12-06T12:01:00.000Z")).exit).toBe(4);
+    const kept = await atTerminal(() => run(resolve, "2026-12-06T12:02:00.000Z"));
+    expect([kept.exit, kept.env.state, kept.env.actions]).toEqual([0, "complete", []]);
+    expect(kept.env.results).toEqual([
+      expect.objectContaining({ id: docs.id, freshness: "current" }),
+      expect.objectContaining({ id: old.id, freshness: "stale", updated_by: "human", set_aside: { at: "2026-12-06T12:02:00.000Z", kept: docs.id, reason: "The docs are authoritative." } }),
+    ]);
+    expect(kept.env.summary).toBe(`${docs.id}: current; set aside ${old.id}`);
+    const sync = await run(["sources", "sync"], "2026-12-06T12:03:00.000Z");
+    expect([sync.exit, sync.env.state, sync.env.actions]).toEqual([0, "complete", []]);
+    const readd = await add(SKILL, DAILY, "Workers Free plan: 10,000 requests per day");
+    expect([readd.exit, readd.env.summary]).toEqual([0, `${old.id}: stale; set aside for ${docs.id}; ${NUMBERS_ONLY}`]);
   });
 
   it("a page replacing its own number: once the old quote is stale, the new sentence's fact is current and names no peer", async () => {
@@ -223,5 +278,13 @@ describe("facts", () => {
     expect((await run(["facts", "show", "SF-kv-no-atomik"])).env.errors[0]).toMatchObject({ code: "E_UNKNOWN_FACT", did_you_mean: ["SF-kv-no-atomic"] });
     expect((await run(["facts", "show", "../x"])).env.errors[0]).toMatchObject({ code: "E_BAD_ID" });
     expect((await run(["facts"])).exit).toBe(2);
+  });
+
+  it("facts resolve needs one fact ID and --reason, and --reason belongs to resolve only", async () => {
+    for (const argv of [["facts", "resolve", "SF-kv-no-atomic"], ["facts", "resolve", "--reason", "x"], ["facts", "list", "--reason", "x"]]) {
+      const { exit, env } = await atTerminal(() => run(argv));
+      expect([exit, env.errors[0]?.code], argv.join(" ")).toEqual([2, "E_VALIDATION"]);
+    }
+    expect((await atTerminal(() => run(["facts", "resolve", "../x", "--reason", "x"]))).env.errors[0]).toMatchObject({ code: "E_BAD_ID" });
   });
 });
