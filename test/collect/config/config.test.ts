@@ -396,6 +396,16 @@ describe("cloudflare.config.ts through the parser child", () => {
     expect(r.lineOf(["env", "staging", "kv_namespaces", 0, "id"])).toBe(11);
   });
 
+  // `__proto__:` sets the object's prototype, whose keys the object then inherits: like a spread, it can supply any
+  // key not written after it. Assigned as a key, it would vanish from the value, unreported.
+  it("reads a __proto__ key as a part that can set any key, like a spread", () => {
+    for (const key of ["__proto__", '["__proto__"]']) {
+      const r = analyzeConfig({ path: "cloudflare.config.ts", text: `export default {\n  ${key}: { d1_databases: [] },\n  name: "w",\n};\n` });
+      expect(r, key).toMatchObject({ ok: true, value: { name: "w" }, dynamic: [{ path: "", line: 2, kept: ["name"] }] });
+      expect(Object.getPrototypeOf(r.value), key).toBe(Object.prototype);
+    }
+  });
+
   it("an environment whose own name is not a literal has no guessed Worker name", async () => {
     vi.mocked(runConfigParser).mockResolvedValue(parsed({ value: { name: "w", env: { staging: { kv_namespaces: [] } } }, dynamic: [{ path: "env.staging.name", line: 5 }] }));
     const c = norm(await readConfigTs("x"), "cloudflare-config-ts");

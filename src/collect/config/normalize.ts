@@ -76,6 +76,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     database_id: str(b.database_id),
     database_name: str(b.database_name),
     migrations_dir: str(b.migrations_dir),
+    ...(typeof b.migrations_pattern === "string" ? { migrations_pattern: b.migrations_pattern } : {}),
     remote: remote(b, "d1_databases"),
   }));
   each("r2_buckets", objs(v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), remote: remote(b, "r2_buckets") }));

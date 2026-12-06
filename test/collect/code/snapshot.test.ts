@@ -176,25 +176,35 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     ]);
   });
 
-  const claimWith = (select: string, insert: string, binding = "DB") =>
+  // The check binds `check`, the INSERT `write`: a constraint counts only on a column both bind to the same value.
+  const claimWith = (select: string, insert: string, binding = "DB", check = "slot", write = "slot, user") =>
     put(
       "src/booking.ts",
       [
-        "export async function claimSlot(env, slot, user) {",
-        `  if (await env.${binding}.prepare("${select}").bind(slot).first()) return false;`,
-        `  await env.${binding}.prepare("${insert}").bind(crypto.randomUUID(), slot, user).run();`,
+        "export async function claimSlot(env, slot, user, date, time) {",
+        `  if (await env.${binding}.prepare("${select}").bind(${check}).first()) return false;`,
+        `  await env.${binding}.prepare("${insert}").bind(${write}).run();`,
         "  return true;",
         "}",
       ].join("\n"),
     );
   const mitigations = async () => ofKind((await buildCodeSnapshot(repo, settings, NOW)).facts, "d1.check-then-act").map((f) => f.mitigations);
+  const random = "crypto.randomUUID(), slot, user";
 
   // A constraint stops two bookings only if it is on what the SELECT tested and the INSERT can collide on it.
   it.each([
-    ["a random primary key", "id TEXT PRIMARY KEY, slot TEXT, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (id, slot, user) VALUES (?, ?, ?)"],
+    ["a random primary key", "id TEXT PRIMARY KEY, slot TEXT, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (id, slot, user) VALUES (?, ?, ?)", random],
     ["an unrelated UNIQUE column", "id INTEGER PRIMARY KEY, slot TEXT, email TEXT UNIQUE", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, email) VALUES (?, ?)"],
-    ["an INSERT without a column list", "id TEXT PRIMARY KEY, slot TEXT, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings VALUES (?, ?, ?)"],
+    ["an INSERT without a column list", "id TEXT PRIMARY KEY, slot TEXT, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings VALUES (?, ?, ?)", random],
     ["a SELECT with OR", "slot TEXT UNIQUE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ? OR user = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)"],
+    ["a SELECT that compares the UNIQUE column with another column", "id INTEGER PRIMARY KEY, slot TEXT, owner TEXT UNIQUE, creator TEXT", "SELECT 1 FROM bookings WHERE slot = ? AND owner = creator", "INSERT INTO bookings (slot, owner, creator) VALUES (?, ?, ?)", "slot, user, user"],
+    ["an INSERT of a quoted column whose name holds a space", 'id INTEGER PRIMARY KEY, "slot day" TEXT, slot TEXT UNIQUE, user TEXT', "SELECT 1 FROM bookings WHERE slot = ?", 'INSERT INTO bookings (\\"slot day\\", user) VALUES (?, ?)'],
+    ["a DEFAULT string that reads UNIQUE", "id INTEGER PRIMARY KEY, slot TEXT NOT NULL DEFAULT 'UNIQUE', user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)"],
+    ["a CHECK that lists 'unique'", "id INTEGER PRIMARY KEY, slot TEXT CHECK (slot IN ('unique', 'shared')), user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)"],
+    ["a DEFAULT string that reads primary key", "slot TEXT DEFAULT 'primary key', user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)"],
+    ["a UNIQUE with its own ON CONFLICT REPLACE", "slot TEXT UNIQUE ON CONFLICT REPLACE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)"],
+    ["a table UNIQUE with its own ON CONFLICT IGNORE", "slot TEXT, user TEXT, UNIQUE (slot) ON CONFLICT IGNORE", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)"],
+    ["a PRIMARY KEY with its own ON CONFLICT REPLACE", "slot TEXT PRIMARY KEY ON CONFLICT REPLACE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)"],
     ["an INSERT OR IGNORE whose result is not checked", "slot TEXT UNIQUE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)"],
     ["an INSERT OR REPLACE", "slot TEXT UNIQUE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT OR REPLACE INTO bookings (slot, user) VALUES (?, ?)"],
     ["an upsert", "slot TEXT UNIQUE, user TEXT", "SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT(slot) DO UPDATE SET user = excluded.user"],
@@ -204,9 +214,9 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       "SELECT 1 FROM bookings WHERE slot = ?",
       `INSERT INTO bookings (slot, user) VALUES (?, ?) /* ${"x".repeat(500)} */ ON CONFLICT(slot) DO UPDATE SET user = excluded.user`,
     ],
-  ])("gives no unique_constraint for %s", async (_, columns, select, insert) => {
+  ])("gives no unique_constraint for %s", async (_, columns, select, insert, write?: string) => {
     await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (${columns});\n`);
-    await claimWith(select, insert);
+    await claimWith(select, insert, "DB", "slot", write);
     expect(await mitigations()).toEqual([[]]);
   });
 
@@ -219,8 +229,187 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
 
   it("counts a composite UNIQUE when the SELECT tests every column of it with =", async () => {
     await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (date TEXT, time TEXT, user TEXT, UNIQUE (date, time));\n");
-    await claimWith("SELECT 1 FROM bookings WHERE date = ? AND \\\"time\\\" = ?", "INSERT INTO bookings (date, time, user) VALUES (?, ?, ?)");
+    await claimWith("SELECT 1 FROM bookings WHERE date = ? AND \\\"time\\\" = ?", "INSERT INTO bookings (date, time, user) VALUES (?, ?, ?)", "DB", "date, time", "date, time, user");
     expect(await mitigations()).toEqual([["unique_constraint"]]);
+  });
+
+  // The INSERT's own OR clause overrides the constraint's: the second INSERT fails again.
+  it("counts a constraint with its own ON CONFLICT REPLACE for an INSERT OR ABORT", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT UNIQUE ON CONFLICT REPLACE, user TEXT);\n");
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT OR ABORT INTO bookings (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["unique_constraint"]]);
+  });
+
+  // Rotation checks the old token and inserts a new one: the PRIMARY KEY never sees one key twice, so two requests with
+  // one stolen token both pass the check and fork it.
+  it("gives no unique_constraint when the INSERT writes another key than the one the check tested", async () => {
+    await put("migrations/0002_tokens.sql", "CREATE TABLE refresh_tokens (token TEXT PRIMARY KEY, user_id TEXT);\n");
+    await put(
+      "src/booking.ts",
+      [
+        "export async function rotate(env, oldToken) {",
+        '  const row = await env.DB.prepare("SELECT user_id FROM refresh_tokens WHERE token = ?").bind(oldToken).first();',
+        "  if (!row) return null;",
+        '  await env.DB.prepare("DELETE FROM refresh_tokens WHERE token = ?").bind(oldToken).run();',
+        "  const next = crypto.randomUUID();",
+        '  await env.DB.prepare("INSERT INTO refresh_tokens (token, user_id) VALUES (?, ?)").bind(next, row.user_id).run();',
+        "  return next;",
+        "}",
+      ].join("\n"),
+    );
+    expect(await mitigations()).toEqual([[]]);
+  });
+
+  // Two requests both pass the check, then each clears the key before its INSERT: the second deletes the first one's
+  // row, both INSERTs succeed, and the UNIQUE never fires.
+  it.each([
+    ["a DELETE of the key", "DELETE FROM bookings WHERE slot = ?", []],
+    ["an UPDATE that sets the key's column", "UPDATE bookings SET slot = NULL WHERE slot = ?", []],
+    ["an UPDATE of another column", "UPDATE bookings SET user = NULL WHERE slot = ?", ["unique_constraint"]],
+  ])("counts unique_constraint with %s between the check and the INSERT only when the key stays", async (_, between, expected) => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT);\n");
+    await put(
+      "src/booking.ts",
+      [
+        "export async function claimSlot(env, slot, user) {",
+        '  if (await env.DB.prepare("SELECT user FROM bookings WHERE slot = ?").bind(slot).first()) return false;',
+        `  await env.DB.prepare("${between}").bind(slot).run();`,
+        '  await env.DB.prepare("INSERT INTO bookings (slot, user) VALUES (?, ?)").bind(slot, user).run();',
+        "  return true;",
+        "}",
+      ].join("\n"),
+    );
+    const facts = ofKind((await buildCodeSnapshot(repo, settings, NOW)).facts, "d1.check-then-act");
+    expect(facts.filter((f) => f.write_loc.line === 4).map((f) => f.mitigations)).toEqual([expected]);
+  });
+
+  it("reads UNIQUE and PRIMARY KEY only as constraints, not as words in a string or in a column's name", async () => {
+    await put(
+      "migrations/0002_bookings.sql",
+      "CREATE TABLE bookings (id INTEGER PRIMARY KEY, \"unique\" TEXT, slot TEXT NOT NULL DEFAULT 'UNIQUE', kind TEXT CHECK (kind IN ('unique', 'shared')), user TEXT);\n",
+    );
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.unique_constraints).toEqual([]);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  // Wrangler applies `migrations_dir/*.sql`, never a sub-directory, in the order of the files' leading numbers.
+  it("replays only the files Wrangler applies, in its order", async () => {
+    await put("migrations/1_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT);\n");
+    await put("migrations/2_unique.sql", "CREATE UNIQUE INDEX bookings_slot ON bookings (slot);\n");
+    await put("migrations/10_drop.sql", "DROP INDEX bookings_slot;\n");
+    await put("migrations/drafts/3_unique.sql", "CREATE UNIQUE INDEX bookings_slot_again ON bookings (slot);\n");
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.files.map((f) => f.path)).not.toContain("migrations/drafts/3_unique.sql");
+    expect(s.unique_constraints).toEqual([]);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+    await rm(join(repo, "migrations/10_drop.sql"));
+    expect(await mitigations()).toEqual([["unique_constraint"]]);
+  });
+
+  it("reads no constraint for a binding whose migrations_pattern names other files, and says so", async () => {
+    await put(
+      "wrangler.jsonc",
+      JSON.stringify({
+        name: "booking-api",
+        main: "src/index.ts",
+        d1_databases: [{ binding: "DB", database_name: "bookings", database_id: "00000000-0000-4000-8000-0000000000d1", migrations_dir: "migrations", migrations_pattern: "migrations/*/migration.sql" }],
+      }),
+    );
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT);\n");
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+    expect(s.scope.not_examined).toContainEqual({ item: "migrations/*/migration.sql", reason: "other" });
+  });
+
+  // The rebuild that drops the UNIQUE is too large to read: the replayed history is not the table's.
+  it("gives no unique_constraint from a history it could not read whole", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT);\n");
+    await put(
+      "migrations/0003_rebuild.sql",
+      `-- ${"x".repeat(1024 * 1024)}\nCREATE TABLE new_bookings (slot TEXT, user TEXT);\nDROP TABLE bookings;\nALTER TABLE new_bookings RENAME TO bookings;\n`,
+    );
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.scope.not_examined).toContainEqual({ item: "migrations/0003_rebuild.sql", reason: "too_large" });
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+  });
+
+  // Index names are schema-wide: IF NOT EXISTS on a name already taken creates nothing.
+  it.each([
+    ["a unique index", "CREATE UNIQUE INDEX idx ON bookings (user);", []],
+    ["a plain index", "CREATE INDEX idx ON bookings (user);", []],
+    ["an index dropped since", "CREATE INDEX idx ON bookings (user);\nDROP INDEX idx;", ["unique_constraint"]],
+  ])("reads CREATE UNIQUE INDEX IF NOT EXISTS over %s of that name", async (_, first, expected) => {
+    await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT, user TEXT);\n${first}\n`);
+    await put("migrations/0003_unique.sql", "CREATE UNIQUE INDEX IF NOT EXISTS idx ON bookings (slot);\n");
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([expected]);
+  });
+
+  // A trigger body holds only INSERT, UPDATE, DELETE and SELECT: split on `;`, none of it changes a table or index.
+  it("replays a trigger's body as no change to tables or constraints", async () => {
+    await put(
+      "migrations/0002_bookings.sql",
+      "CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT UNIQUE, user TEXT);\nCREATE TABLE log (x TEXT);\nCREATE TRIGGER bookings_log AFTER INSERT ON bookings BEGIN INSERT INTO log (x) VALUES (NEW.slot); DELETE FROM log WHERE x IS NULL; END;\n",
+    );
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.unique_constraints).toEqual([{ table: "bookings", columns: ["slot"] }]);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([["unique_constraint"]]);
+  });
+
+  // A spread in the D1 entry may set migrations_dir or migrations_pattern: the default directory is not its history.
+  it("reads no migrations for a D1 binding whose entry a spread may set them in", async () => {
+    await rm(join(repo, "wrangler.jsonc"));
+    await put(
+      "cloudflare.config.ts",
+      [
+        'const base = { migrations_dir: "db/migrations" };',
+        "export default {",
+        '  name: "booking-api",',
+        '  main: "src/index.ts",',
+        '  d1_databases: [{ ...base, binding: "DB", database_id: "00000000-0000-4000-8000-0000000000d1" }],',
+        "};",
+      ].join("\n"),
+    );
+    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
+    await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
+    // The unknown is in the scope, through the config's unresolved key.
+    expect(s.scope.not_examined).toContainEqual({ item: "cloudflare.config.ts#d1_databases", reason: "other" });
+  });
+
+  // Later keys win: a spread before a literal d1_databases cannot change it, so its migrations are read.
+  it("reads the migrations of a literal d1_databases written after a spread of the whole config", async () => {
+    await rm(join(repo, "wrangler.jsonc"));
+    await put(
+      "cloudflare.config.ts",
+      [
+        'const base = { compatibility_date: "2026-01-01" };',
+        "export default {",
+        "  ...base,",
+        '  name: "booking-api",',
+        '  main: "src/index.ts",',
+        '  d1_databases: [{ binding: "DB", database_id: "00000000-0000-4000-8000-0000000000d1", migrations_dir: "migrations" }],',
+        "};",
+      ].join("\n"),
+    );
+    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
+    await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["unique_constraint"]]);
+  });
+
+  it("reports a default migrations directory it cannot read, and says nothing of a missing one", async () => {
+    await put("wrangler.jsonc", JSON.stringify({ name: "booking-api", main: "src/index.ts", d1_databases: [{ binding: "DB", database_name: "bookings", database_id: "00000000-0000-4000-8000-0000000000d1" }] }));
+    await rm(join(repo, "migrations"), { recursive: true });
+    expect((await buildCodeSnapshot(repo, settings, NOW)).scope.not_examined.map((n) => n.item)).not.toContain("migrations");
+    await put("migrations", "not a directory\n");
+    expect((await buildCodeSnapshot(repo, settings, NOW)).scope.not_examined).toContainEqual({ item: "migrations", reason: "other" });
   });
 
   // INSERT OR IGNORE / DO NOTHING skips a duplicate only when a UNIQUE or PRIMARY KEY makes it conflict; without one

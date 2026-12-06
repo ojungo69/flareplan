@@ -57,6 +57,13 @@ describe("collectSecretNames", () => {
     expect(JSON.stringify(names)).not.toContain(CANARY);
   });
 
+  // dotenv lets a quoted value span lines (a PEM key): a `NAME=` inside it is part of the value, not a name.
+  it("reads no names from the lines of a quoted multi-line value", async () => {
+    await put(".dev.vars.example", 'PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nFOO=bar\n-----END PRIVATE KEY-----"\nSINGLE=\'a\nBAR=b\'\nNEXT=\n');
+    const names = await collectSecretNames(repo, new Set(["KV"]));
+    expect(names.map((n) => n.name)).toEqual(["NEXT", "PRIVATE_KEY", "SESSION_SECRET", "SINGLE"]);
+  });
+
   // Review Focus 1: another Worker's `interface Env` is that Worker's secrets, not this one's.
   it("skips the declaration files of a sub-directory that holds its own Worker config", async () => {
     await put("wrangler.jsonc", "{}");

@@ -8,7 +8,7 @@ import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
-import { classifySql, type Constraint, equalityColumns, insertColumns, migratedTables, SQL_FACT_MAX } from "./sql.ts";
+import { classifySql, type Constraint, insertColumns, migratedTables, ownsConflict, SQL_FACT_MAX } from "./sql.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -20,6 +20,15 @@ const MAX_MIGRATION_FILES = 500;
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const bindingsOf = (config: ProjectConfig | null): Binding[] => config?.environments.flatMap((e) => e.bindings) ?? [];
+
+/** The order Wrangler applies migrations in (compareMigrationPaths): by the number before a file's first `_`, numbered files first, then by name. */
+function byMigration(a: string, b: string): number {
+  const x = Number.parseInt(posix.basename(a).split("_")[0] ?? "", 10);
+  const y = Number.parseInt(posix.basename(b).split("_")[0] ?? "", 10);
+  if (Number.isFinite(x) && Number.isFinite(y) && x !== y) return x - y;
+  if (Number.isFinite(x) !== Number.isFinite(y)) return Number.isFinite(x) ? -1 : 1;
+  return byText(a, b);
+}
 
 /** Name → kind over every environment; a name declared with two kinds is left out, so it counts as untyped. */
 function bindingKinds(config: ProjectConfig | null): BindingKinds {
@@ -35,29 +44,40 @@ function notExaminedReason(r: ParsedFile): NotExamined[number]["reason"] {
 }
 
 /**
- * Constraints from each D1 binding's `migrations_dir/*.sql` (spec §8.1): the UNIQUE ones for the snapshot's list,
- * and every UNIQUE and PRIMARY KEY by binding name for the per-fact mitigation, since a table of one database says
- * nothing about another's.
+ * Constraints from each D1 binding's migrations, the `migrations_dir/*.sql` Wrangler applies (spec §8.1): the UNIQUE
+ * ones for the snapshot's list, and every UNIQUE and PRIMARY KEY by binding name for the per-fact mitigation, since a
+ * table of one database says nothing about another's.
  */
 async function readMigrations(repo: string, config: ProjectConfig | null, configDir: string, notExamined: NotExamined) {
   const files: { path: string; digest: Digest }[] = [];
   const constraints: Constraint[] = [];
   const explicitDirs = new Map<string, boolean>();
-  const dirsOf = new Map<string, Set<string>>();
-  for (const b of bindingsOf(config)) {
-    if (b.type !== "d1") continue;
-    const dir = posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR));
-    explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
-    dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
+  // null: the binding's migration files are not known, so it gets no constraint.
+  const dirsOf = new Map<string, Set<string | null>>();
+  for (const e of config?.environments ?? []) {
+    // A spread or computed part in d1_databases may set migrations_dir or migrations_pattern. One around the whole config
+    // ("*") cannot: a d1_databases written after it is kept whole, and one written before it is cleared.
+    const hidden = e.unresolved.some((u) => u.key === "d1_databases");
+    for (const b of e.bindings) {
+      if (b.type !== "d1") continue;
+      // shortcut: a migrations_pattern glob is not matched, so its binding gets no constraint; match it if that hides real ones.
+      if (b.migrations_pattern) notExamined.push({ item: posix.join(configDir, b.migrations_pattern), reason: "other" });
+      const dir = hidden || b.migrations_pattern ? null : posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR));
+      if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
+      dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
+    }
   }
-  const inDir = new Map<string, Unique[]>();
+  const inDir = new Map<string | null, Constraint[]>();
   // The tables of each directory listed and read whole whose history it shows whole: their constraints are all known.
-  const tablesIn = new Map<string, Set<string>>();
+  const tablesIn = new Map<string | null, Set<string>>();
   for (const [dir, explicit] of [...explicitDirs].sort(([a], [b]) => byText(a, b))) {
     const found: NotExamined = [];
-    const paths = await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES);
-    // The default directory may simply not exist; a configured one that is missing is reported.
-    notExamined.push(...found.filter((f) => explicit || f.item !== dir));
+    // Wrangler applies `migrations_dir/*.sql`: a sub-directory is never read.
+    // shortcut: a symlink in the directory (Wrangler skips it) or a name that cannot be keyed is reported and leaves
+    // the history not whole, so the directory gives no constraint; tell them apart if that hides real ones.
+    const paths = (await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES, () => true)).sort(byMigration);
+    // The default directory may simply not exist; one that cannot be read, or a configured one that is missing, is reported.
+    notExamined.push(...found.filter((f) => explicit || f.item !== dir || f.reason !== "not_configured"));
     const texts: string[] = [];
     let whole = found.length === 0 && paths.length > 0;
     for (const path of paths) {
@@ -69,11 +89,14 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       files.push({ path, digest: digestText(text) });
       texts.push(text);
     }
-    // Replayed in the order the files run (listed by name), so a later file's rename or drop applies to earlier ones.
+    // Replayed in the order the files run, so a later file's rename or drop applies to earlier ones.
     const tables = migratedTables(texts);
     const here = [...tables.values()].flatMap((t) => t.constraints);
-    if (whole) tablesIn.set(dir, new Set([...tables].flatMap(([name, t]) => (t.whole ? [name] : []))));
-    inDir.set(dir, here);
+    // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
+    if (whole) {
+      tablesIn.set(dir, new Set([...tables].flatMap(([name, t]) => (t.whole ? [name] : []))));
+      inDir.set(dir, here);
+    }
     constraints.push(...here);
   }
   // Primary keys stay out of the list: nearly every table has one, and the schema field means UNIQUE (spec §8.1).
@@ -89,14 +112,15 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
 
 /**
  * A check-then-act gains `unique_constraint` when a UNIQUE or PRIMARY KEY of its own database covers only columns
- * that the SELECT pinned with `=` and the INSERT supplies: the second INSERT of those values then fails instead of
- * booking twice. An INSERT that overwrites or silently skips on conflict gains nothing, and neither does SQL cut
- * at the fact's length cap, whose end is not seen. An INSERT OR IGNORE / DO NOTHING skips a row only when some UNIQUE
- * or PRIMARY KEY makes it conflict: when the migrations read whole show the table's whole history (see migratedTables)
- * and leave it no constraint that the INSERT supplies, every racer inserts and sees `changes` 1, so the checks that
- * rest on a conflict go.
+ * that the SELECT pinned with `=` and the INSERT sets to that same value (`same_value_columns`): the second INSERT of
+ * that key then fails instead of booking twice. An INSERT that overwrites or silently skips on conflict gains nothing,
+ * and neither does one that names no conflict handling against a constraint with its own ON CONFLICT REPLACE or
+ * IGNORE, nor SQL cut at the fact's length cap, whose end is not seen. An INSERT OR IGNORE / DO NOTHING skips a row
+ * only when some UNIQUE or PRIMARY KEY makes it conflict: when the migrations read whole show the table's whole
+ * history (see migratedTables) and leave it no constraint that the INSERT supplies, every racer inserts and sees
+ * `changes` 1, so the checks that rest on a conflict go.
  */
-function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Unique[]>, tables: Map<string, Set<string>>): CodeFact[] {
+function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constraint[]>, tables: Map<string, Set<string>>): CodeFact[] {
   const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`;
   const statements = new Map(facts.flatMap((f) => (f.kind === "d1.statement" ? [[at(f.loc), f] as const] : [])));
   return facts.map((fact) => {
@@ -108,15 +132,15 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Unique[]
     const shape = classifySql(write.sql);
     const supplied = insertColumns(write.sql);
     const constraints = (byBinding.get(f.binding) ?? []).filter((c) => c.table.toLowerCase() === f.table.toLowerCase());
-    const gives = (c: Unique) => supplied === "all" || (supplied !== null && c.columns.every((col) => supplied.includes(col)));
+    const gives = (c: Constraint) => supplied === "all" || (supplied !== null && c.columns.every((col) => supplied.includes(col)));
     const known = tables.get(f.binding)?.has(f.table.toLowerCase()) ?? false;
     if (shape.ignoresDuplicate && !shape.conditional && known && supplied !== null && !constraints.some(gives)) {
       f = { ...f, mitigations: f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict") };
     }
     if (shape.onConflict && !(shape.ignoresDuplicate && write.checks_changes)) return f;
-    const pinned = equalityColumns(check.sql);
-    if (pinned === null || supplied === null) return f;
-    if (!constraints.some((c) => gives(c) && c.columns.every((col) => pinned.includes(col)))) return f;
+    const same = f.same_value_columns ?? [];
+    const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql);
+    if (!constraints.some((c) => fails(c) && c.columns.every((col) => same.includes(col)))) return f;
     const kept = f.mitigations;
     return { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
   });
