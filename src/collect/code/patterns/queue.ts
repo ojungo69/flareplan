@@ -211,7 +211,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       const method = memberName(callee);
       // `handle.call(this, m)` and `handle.apply(this, list)` run `handle`.
       const via = method === "call" || method === "apply" ? fnRef(callee.object) : null;
-      if (via) return { fn: via, given: method === "call" ? givenFor(via, args.slice(1), 0, false) : new Set() };
+      if (via) {
+        // `apply` passes the elements of an array literal; any other list gives the parameters nothing known.
+        const list = method === "apply" && args[1] ? unwrap(args[1]) : null;
+        const passed = method === "call" ? args.slice(1) : list?.type === "ArrayExpression" && list.elements.every(Boolean) ? list.elements : [];
+        return { fn: via, given: givenFor(via, passed, 0, false) };
+      }
       if (callee.type === "Identifier") {
         // A function declared in here is among these nodes; a local holding anything else is not followed.
         const local = locals.get(callee.name);
@@ -245,6 +250,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       for (const arg of n.type === "TaggedTemplateExpression" ? [] : n.arguments) {
         const cb = callbackOf(arg);
         if (cb) follow(cb, at ?? n.start);
+        // Any other value from code not examined (an import, a member of one, an undeclared name) may be a function
+        // the call runs: `map(deliver)`, `then(mail.send)`, `setTimeout(deliver, 0, m)`. Calls whose effect is
+        // counted (fetch, a binding's write) take data, not callbacks.
+        else if (!effectOf.has(n)) {
+          const a = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
+          if ((a.type === "Identifier" || a.type === "MemberExpression") && !isKnown(a)) partial = true;
+        }
       }
     }
   };

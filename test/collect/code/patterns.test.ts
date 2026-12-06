@@ -361,6 +361,23 @@ describe("queue consumer", () => {
     expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
   });
 
+  // A function from code not examined, handed to a call that runs it: the call is seen, what it runs is not.
+  it.each([
+    ["map(importedFn)", "await Promise.all(batch.messages.map(deliver));"],
+    ["forEach(importedFn)", "batch.messages.forEach(deliver);"],
+    [".then(importedFn)", "for (const m of batch.messages) await Promise.resolve(m).then(deliver);"],
+    ["setTimeout(importedFn, 0, m)", "for (const m of batch.messages) setTimeout(deliver, 0, m);"],
+    ["Reflect.apply(importedFn, null, [m])", "for (const m of batch.messages) Reflect.apply(deliver, null, [m]);"],
+    ["new Promise(importedFn)", "await new Promise(deliver);"],
+    ["map(ns.fn)", "await Promise.all(batch.messages.map(mail.send));"],
+    ["forEach(undeclared)", "batch.messages.forEach(handler);"],
+    ["a spread of imported functions", "for (const m of batch.messages) Reflect.apply(...handlers);"],
+  ])("reports a consumer that hands messages to code it does not examine: %s", (_, body) => {
+    const r = scan(`import { deliver, handlers } from "./deliver";\nimport * as mail from "./mail";\nexport default { async queue(batch, env) { ${body} } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: false });
+    expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
+  });
+
   it("does not report what it can see: globals, the batch and its messages, a response, and locals built from them", () => {
     const r = scan(
       `export default {
