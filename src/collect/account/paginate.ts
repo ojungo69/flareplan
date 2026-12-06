@@ -50,8 +50,9 @@ export async function paginate(
       if (fetched > 0) return done("partial", r.reason, r.errorCodes);
       return done(r.kind, r.kind === "denied" ? `requires ${spec.requiredPermission}` : r.reason, r.errorCodes);
     }
-    // A page is counted only when cf echoes its number: if cf ignored --page, every answer would be page 1 again.
-    if (page !== undefined && r.info.page !== page) return done("partial", r.info.page === undefined ? "page_unconfirmed" : "cursor_repeat");
+    // A page is counted only when cf echoes its number: if cf ignored --page, every answer would be page 1 again. That
+    // drift comes back on every run, unlike a repeated R2 cursor, so it has its own reason.
+    if (page !== undefined && r.info.page !== page) return done("partial", r.info.page === undefined ? "page_unconfirmed" : "page_mismatch");
     fetched++;
     raw += r.items.length;
     for (const x of r.items) {

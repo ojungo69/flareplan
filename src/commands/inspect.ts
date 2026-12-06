@@ -1,54 +1,101 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { ALLOWLIST } from "../collect/account/allowlist.ts";
 import { cfTransport } from "../collect/account/cf.ts";
-import { profileOf, resolveAccountTarget, targetLabel, unconfirmedLabelAction } from "../collect/account/identity.ts";
+import {
+  confirmableLabels,
+  confirmAccountLabel,
+  envsElsewhere,
+  labelAction,
+  profileOf,
+  resolveAccountTarget,
+  targetLabel,
+  unconfirmedLabelAction,
+} from "../collect/account/identity.ts";
 import { takeAccountSnapshot } from "../collect/account/inventory.ts";
+import { listingAction } from "../collect/account/listing.ts";
 import { clearAccountSnapshot, saveAccountSnapshot } from "../collect/account/store.ts";
 import type { Transport } from "../collect/account/transport.ts";
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
-import { FlareplanError } from "../core/errors.ts";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
 import type { StateRoot } from "../core/paths.ts";
-import { loadRegistry } from "../core/registry.ts";
+import { loadRegistry, saveRegistry } from "../core/registry.ts";
 import { type AccountSnapshot, OpName } from "../core/schema/account.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
+import { Key } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
+import { requireTty } from "../protocol/human.ts";
 import { type CommandContext, type Command, type Known, runCommand, stateRootFor } from "./context.ts";
+
+/** `confirmed`: whether --confirm-label wrote registry.json, and whether it re-pointed a label mapped to another account. */
+type AccountRun = { confirmed: null | "new" | "replaced" } & ({ action: Action } | { snapshot: AccountSnapshot; unconfirmed: Action | null });
 
 /**
  * Resolves the target account and takes its snapshot; returns an Action instead when the user must act first.
  * Only a confirmed account's snapshot is saved, and none older survives the run: `check` reads the latest
- * snapshot as the project's account (spec §8.2, §14).
+ * snapshot as the project's account (spec §8.2, §14). With `confirmLabel` (human-only, checked by the caller),
+ * registry.json first records that label for the single account its cf_profile reaches; the run then goes on.
  */
-async function inspectAccount(root: StateRoot, m: Model, ctx: CommandContext, known: Known): Promise<{ snapshot: AccountSnapshot; unconfirmed: Action | null } | Action> {
+async function inspectAccount(root: StateRoot, m: Model, ctx: CommandContext, known: Known, confirmLabel: string | null): Promise<AccountRun> {
   // First, so a refused, failed or unconfirmed run cannot leave another account's snapshot behind.
   await clearAccountSnapshot(root);
-  const label = targetLabel(m.settings);
   // cf reads cloudflare.config.ts and .env from its working directory, so it runs in a fresh empty one.
   const cwd = await mkdtemp(join(root.privateDir, "cf-"));
   try {
-    const cf = cfTransport(ctx.exec, { profile: profileOf(m.settings, label), cwd });
-    // Every raw ID is redacted from output as soon as it is held, on every path (spec §14).
-    const t: Transport = {
-      ...cf,
-      async whoami() {
-        const identity = await cf.whoami();
-        known.accountIds.push(...identity.accounts.map((a) => a.id));
-        return identity;
-      },
+    const transport = (profile: string | null): Transport => {
+      const cf = cfTransport(ctx.exec, { profile, cwd });
+      return {
+        ...cf,
+        // Every raw ID is redacted from output as soon as it is held, on every path (spec §14).
+        async whoami() {
+          const identity = await cf.whoami();
+          known.accountIds.push(...identity.accounts.map((a) => a.id));
+          return identity;
+        },
+      };
     };
+    let confirmed: AccountRun["confirmed"] = null;
+    if (confirmLabel !== null) {
+      // The label's own cf_profile reaches the account, so confirming needs no default environment.
+      const identity = await transport(profileOf(m.settings, confirmLabel)).whoami();
+      // shortcut: read-modify-write without a lock, read only after cf answered to keep the window small; a registry
+      // write by init in between is lost. Upgrade when src/core/registry.ts has a locked update (spec §6.7).
+      const before = await loadRegistry();
+      const next = confirmAccountLabel(m.settings, m.config, confirmLabel, identity, before);
+      if (!("accounts" in next)) return { confirmed, action: next };
+      await saveRegistry(next);
+      const hash = next.accounts.find((a) => a.label === confirmLabel)?.hash;
+      // registry.json labels serve every project on this machine: re-pointing one changes it for the others too.
+      confirmed = before.accounts.some((a) => a.label === confirmLabel && a.hash !== hash) ? "replaced" : "new";
+    }
+    // Settings that name no single account to read stop here, before cf runs without a --profile (spec §8.2).
+    const blocked = labelAction(m.settings);
+    if (blocked) return { confirmed, action: blocked };
+    const t = transport(profileOf(m.settings, targetLabel(m.settings)));
     const target = resolveAccountTarget(m.settings, m.config, await t.whoami(), await loadRegistry());
-    if (!("accountId" in target)) return target;
+    if (!("accountId" in target)) return { confirmed, action: target };
     const snapshot = await takeAccountSnapshot(t, target, OpName.options, ctx.now);
     // An unconfirmed label is shown, not saved: check would read the snapshot as the settings' account.
     const unconfirmed = unconfirmedLabelAction(m.settings, snapshot.account.label);
     if (unconfirmed === null) await saveAccountSnapshot(root, snapshot);
-    return { snapshot, unconfirmed };
+    return { confirmed, snapshot, unconfirmed };
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+}
+
+/** --confirm-label takes only a label flareplan.yaml gives a cf_profile: the account confirmed is the one that profile reaches. */
+function checkConfirmable(m: Model, label: string): void {
+  const labels = confirmableLabels(m.settings);
+  if (labels.includes(label)) return;
+  throw new FlareplanError("E_VALIDATION", {
+    path: "--confirm-label",
+    expected: "a label that flareplan.yaml gives a cf_profile (accounts.<label>.cf_profile)",
+    got: Key.safeParse(label).success ? label : "not_a_key",
+    allowed: labels,
+    did_you_mean: didYouMean(label, labels),
+  });
 }
 
 const codeSummary = (c: CodeSnapshot) => `code snapshot ${c.id}: ${c.files.length} files, ${c.facts.length} facts, ${c.scope.not_examined.length} not examined`;
@@ -58,9 +105,9 @@ const RETRY = ["inspect", "--account"];
 const MAX_NAMES_PER_TYPE = 50;
 
 /**
- * A denied listing names its permission right away (spec §8.2). Output cf prints in a shape FlarePlan does not
- * read is the user's to resolve, since re-running inspect prints it again; an operation cf has no command for
- * needs nobody.
+ * A denied listing names its permission right away (spec §8.2). A listing that re-running cannot complete (cf
+ * output drift, FlarePlan's page limit) is the user's and a transient failure the agent's, as in check (listing.ts);
+ * an operation cf has no command for needs nobody.
  */
 function listingActions(s: AccountSnapshot): Action[] {
   if (!s.identity_consistent) {
@@ -77,25 +124,13 @@ function listingActions(s: AccountSnapshot): Action[] {
     ];
   }
   return s.operations.flatMap((o): Action[] => {
-    const doneWhen = `${o.op} is listed completely`;
-    if (o.status === "denied") {
-      const { requiredPermission: permission, fact } = ALLOWLIST[o.op];
-      const params = { op: o.op, permission, ...(fact === null ? {} : { fact }) };
-      return [makeAction(`inspect:account:${o.op}`, { kind: "grant_permission", actor: "user", template: "listing_denied", params, argv: RETRY, doneWhen })];
-    }
-    if (o.status === "unsupported") {
-      if (o.reason === "no_cf_command") return [];
-      const params = { op: o.op, ...(o.reason === null ? {} : { reason: o.reason }), ...(s.cf_version === null ? {} : { cf_version: s.cf_version }) };
-      const drift = `${doneWhen}: cf prints it in a shape FlarePlan reads (a cf version FlarePlan supports)`;
-      return [makeAction(`inspect:account:${o.op}`, { kind: "ask_user", actor: "user", template: "cf_output_unrecognized", params, argv: RETRY, doneWhen: drift })];
-    }
-    if (o.status !== "partial" && o.status !== "error") return [];
-    const params = { op: o.op, status: o.status, ...(o.reason === null ? {} : { reason: o.reason }) };
-    return [makeAction(`inspect:account:${o.op}`, { kind: "refresh_snapshot", actor: "agent", template: "listing_incomplete", params, argv: RETRY, doneWhen })];
+    if (o.status === "unsupported" && o.reason === "no_cf_command") return [];
+    const action = listingAction(o, `inspect:account:${o.op}`, s.cf_version);
+    return action ? [action] : [];
   });
 }
 
-function accountParts(s: AccountSnapshot, unconfirmed: Action | null): { result: unknown; untrusted: Untrusted[]; summary: string; actions: Action[] } {
+function accountParts(s: AccountSnapshot, unconfirmed: Action | null, elsewhere: string[]): { result: unknown; untrusted: Untrusted[]; summary: string; actions: Action[] } {
   const { resources, ...rest } = s;
   const counts: Record<string, number> = {};
   const shown = resources.filter((r) => (counts[r.type] = (counts[r.type] ?? 0) + 1) <= MAX_NAMES_PER_TYPE);
@@ -103,31 +138,47 @@ function accountParts(s: AccountSnapshot, unconfirmed: Action | null): { result:
   // Counts come first: the envelope clips the summary at 300 characters.
   const names = shown.length < resources.length ? `, ${shown.length} of ${resources.length} names shown` : "";
   const saved = unconfirmed === null ? "" : ", not saved until the account is confirmed";
+  // One snapshot stands for one account; check reports the environments on other accounts as unknown.
+  const others = elsewhere.length > 0 ? `, ${elsewhere.length} environment(s) on other accounts not inspected` : "";
   return {
     // Resource names and titles come from the account, so they are untrusted text, not part of the result (spec §13.2).
-    result: { ...rest, resource_counts: counts },
+    result: { ...rest, resource_counts: counts, ...(elsewhere.length > 0 ? { environments_not_inspected: elsewhere } : {}) },
     untrusted: shown.map((r) => ({
       source: `account snapshot ${s.id}`,
       provenance: "observed",
       text: [r.type, ...Object.entries(r).flatMap(([k, v]) => (k !== "type" && typeof v === "string" ? [`${k}=${v}`] : []))].join(" "),
     })),
-    summary: `account snapshot ${s.id} (${s.account.label}${saved}): ${s.operations.length - incomplete.length} of ${s.operations.length} listings complete${names}${incomplete.length > 0 ? `; ${incomplete.join(", ")}` : ""}`,
+    summary: `account snapshot ${s.id} (${s.account.label}${saved}): ${s.operations.length - incomplete.length} of ${s.operations.length} listings complete${names}${others}${incomplete.length > 0 ? `; ${incomplete.join(", ")}` : ""}`,
     actions: [...(unconfirmed === null ? [] : [unconfirmed]), ...listingActions(s)],
   };
 }
 
-/** flareplan inspect [--account]: takes the code snapshot; with --account also reads the account through cf and saves it. */
+/**
+ * flareplan inspect [--account [--confirm-label <label>]]: takes the code snapshot; with --account also reads the
+ * account through cf and saves it. --confirm-label is human-only (spec §13.1): it records the label's account in
+ * registry.json, which nothing else writes (plan, wave-2 pinned decisions).
+ */
 export const inspect: Command = (argv, ctx) =>
-  runCommand(ctx, "inspect", argv, { account: "boolean" }, async ({ flags, positionals, known }) => {
+  runCommand(ctx, "inspect", argv, { account: "boolean", "confirm-label": "string" }, async ({ flags, positionals, known }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ") });
+    const confirmLabel = typeof flags["confirm-label"] === "string" ? flags["confirm-label"] : null;
+    if (confirmLabel !== null) {
+      // Before anything is read or written, so an agent's run changes nothing.
+      requireTty("inspect --account --confirm-label");
+      if (flags.account !== true) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "--confirm-label with --account", got: "--confirm-label" });
+    }
     const root = await stateRootFor(flags, ctx);
     const m = await loadModel(root, { now: ctx.now, account: null });
     const code = codeSummary(m.code);
     if (flags.account !== true) return { parts: { results: [m.code], actions: [], errors: [], summary: code } };
-    const account = await inspectAccount(root, m, ctx, known);
-    if (!("snapshot" in account)) {
-      return { parts: { results: [m.code], actions: [account], errors: [], summary: `${code}; account snapshot not taken` } };
+    if (confirmLabel !== null) checkConfirmable(m, confirmLabel);
+    const run = await inspectAccount(root, m, ctx, known, confirmLabel);
+    const confirmed = run.confirmed === null ? "" : `; account label ${confirmLabel} confirmed in registry.json${run.confirmed === "replaced" ? ", replacing the account it mapped before" : ""}`;
+    if ("action" in run) {
+      return { parts: { results: [m.code], actions: [run.action], errors: [], summary: `${code}${confirmed}; account snapshot not taken` } };
     }
-    const a = accountParts(account.snapshot, account.unconfirmed);
-    return { parts: { results: [m.code, a.result], actions: a.actions, errors: [], untrusted: a.untrusted, summary: `${code}; ${a.summary}` } };
+    // An unconfirmed snapshot stands for no environment yet, so only a saved one names the others.
+    const elsewhere = run.unconfirmed === null ? envsElsewhere(m.settings, m.config, run.snapshot.account) : [];
+    const a = accountParts(run.snapshot, run.unconfirmed, elsewhere);
+    return { parts: { results: [m.code, a.result], actions: a.actions, errors: [], untrusted: a.untrusted, summary: `${code}${confirmed}; ${a.summary}` } };
   });

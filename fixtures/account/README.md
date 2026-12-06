@@ -31,7 +31,7 @@ FlarePlan reports:
 
 - **A real 403.** The `forbidden-kv` stderr is synthetic. If cf reports a 403 without an auth API code (10000,
   9109) or a `status 403` / `HTTP 403` text, the listing reads as `error` (`exit_nonzero`) instead of `denied`,
-  and the missing permission is not named.
+  `inspect` asks the user (`cf_call_failed`), and the missing permission is not named.
 - **A second R2 page.** The `--cursor` flag name is assumed (`src/collect/account/allowlist.ts`); no recording
   has more than one page of buckets.
 - **An empty listing.** No recording shows what cf prints for an account with none of a resource. If it prints

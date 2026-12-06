@@ -137,10 +137,18 @@ describe("paginate strict completeness", () => {
   });
 
   it("a page number that does not advance is partial, and the repeated page is dropped", async () => {
+    // cf ignored --page: a drift that comes back on every run, unlike a repeated R2 cursor (cursor_repeat).
     const { t } = pages(() => ({ kind: "ok", items: kv(100), info: { page: 1, per_page: 100, total_pages: 3 } }));
     const { items, coverage } = await paginate(t, "kv.namespaces.list", P);
-    expect(coverage).toMatchObject({ status: "partial", reason: "cursor_repeat", pages_fetched: 1 });
+    expect(coverage).toMatchObject({ status: "partial", reason: "page_mismatch", pages_fetched: 1 });
     expect(items).toHaveLength(100);
+  });
+
+  it("a first page echoed with another number is partial with nothing kept", async () => {
+    const { t } = pages(() => ({ kind: "ok", items: kv(100), info: { page: 2, per_page: 100, total_pages: 3 } }));
+    const { items, coverage } = await paginate(t, "kv.namespaces.list", P);
+    expect(coverage).toMatchObject({ status: "partial", reason: "page_mismatch", pages_fetched: 0 });
+    expect(items).toEqual([]);
   });
 
   it("a page whose number cf does not echo is partial: it may repeat page 1", async () => {

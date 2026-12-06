@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -214,6 +214,7 @@ describe("inspect", () => {
     expect(env.state).toBe("blocked_on_human");
     // Shown, never saved: check must not read another login's account as `main` (spec §8.2, §14).
     expect(env.summary).toMatch(/not saved/);
+    expect(env.summary).not.toMatch(/not inspected/);
     await expectCheckWithoutAccount();
   });
 
@@ -231,9 +232,15 @@ describe("inspect", () => {
   });
 
   it.each([
-    ["a banner on stdout", (r: Run) => ({ ...r, stdout: `Update available!\n${r.stdout}` }), "unparseable_stdout"],
-    ["a notice line besides result_info", (r: Run) => ({ ...r, stderr: `\u25b2 [WARNING] cf 1.0.1 is available\n${r.stderr}` }), "unexpected_stderr"],
-  ])("cf output drift (%s) is never complete: the user gets an action for each listing", async (_name, drift, reason) => {
+    ["a banner on stdout", (r: Run) => ({ ...r, stdout: `Update available!\n${r.stdout}` }), "unsupported", "unparseable_stdout", "cf_output_unrecognized"],
+    ["a notice line besides result_info", (r: Run) => ({ ...r, stderr: `\u25b2 [WARNING] cf 1.0.1 is available\n${r.stderr}` }), "unsupported", "unexpected_stderr", "cf_output_unrecognized"],
+    // A renamed flag: cf exits 2 with its own usage text and no API code. A failed network call looks the same.
+    ["a refused flag", (_r: Run) => ({ stdout: "", stderr: "Error: unknown flag: --per-page\n", code: 2, signal: null }), "error", "exit_nonzero", "cf_call_failed"],
+    // cf stops echoing the page number, so no page can be confirmed.
+    ["result_info without the page", (r: Run) => ({ ...r, stderr: r.stderr.replace(/"page":\s*\d+,?/, "") }), "partial", "page_unconfirmed", "cf_output_unrecognized"],
+    // cf answers another page than the one asked for: it ignored --page (probe p1 of the review).
+    ["result_info with another page", (r: Run) => ({ ...r, stderr: r.stderr.replace(/"page":\s*\d+/, '"page": 7') }), "partial", "page_mismatch", "cf_output_unrecognized"],
+  ])("cf output drift (%s) is never complete: the user gets an action for each listing", async (_name, drift, status, reason, template) => {
     // Re-running inspect cannot fix drift, so the action is the user's, not a refresh for the agent (review focus 5).
     const replay = replayExec(FIXTURE("account/basic"));
     const exec: ExecFn = async (file, args, opts) => {
@@ -244,17 +251,282 @@ describe("inspect", () => {
     const { exit, env } = await run("inspect", ["--account"], exec);
     expect(exit).toBe(4);
     expect(env).toMatchObject({ state: "needs_input", done: false });
-    // Worker settings have no cf command at all, which is no drift and needs nobody.
+    // Worker settings have no cf command at all, which is no drift and needs nobody. R2 pages by cursor, so it
+    // never reads a page number.
+    const affected = status === "partial" ? LISTED_IN_ORDER.filter((op) => op !== "r2.buckets.list") : LISTED_IN_ORDER;
     expect(env.actions).toEqual(
-      LISTED_IN_ORDER.map((op) =>
-        expect.objectContaining({ kind: "ask_user", actor: "user", blocking: [], why: { template: "cf_output_unrecognized", params: { op, reason, cf_version: "1.0.1" } } }),
+      affected.map((op) =>
+        expect.objectContaining({ kind: "ask_user", actor: "user", blocking: [], why: { template, params: { op, status, reason, cf_version: "1.0.1" } } }),
       ),
     );
+    expect(env.actions.some((a) => a.actor === "agent")).toBe(false);
+    // cf's own error text is never printed.
+    expect(JSON.stringify(env)).not.toContain("unknown flag");
   });
 
   it("a fixture transport replays the same recordings as cf", async () => {
     const t = fixtureTransport(FIXTURE("account/two-accounts"));
     expect(t.kind).toBe("fixture");
     expect((await t.whoami()).accounts).toHaveLength(2);
+  });
+
+  const settingsFile = () => join(repo, ".flareplan/flareplan.yaml");
+  const editSettings = async (from: string, to: string) => writeFile(settingsFile(), (await readFile(settingsFile(), "utf8")).replace(from, to));
+  const dropAccountId = async () => {
+    const config = join(repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace(/^\s*"account_id":.*\n/m, ""));
+  };
+  const PER_ENV = "environments:\n  staging: { account: main, deployed: true }\n  production: { account: prod, deployed: true, production: true }\naccounts:\n  main: { cf_profile: default }\n  prod: { cf_profile: prod }\n";
+
+  it.each([["with"], ["without"]])("several labels and no default environment (%s account_id): asks first, runs no cf, saves nothing", async (withId) => {
+    // The major of the wave-1 review: cf ran without --profile and the only account it reached was saved (§8.2, §14).
+    await writeFile(settingsFile(), `project: booking-app\nconfig: wrangler.jsonc\n${PER_ENV}`);
+    if (withId === "without") await dropAccountId();
+    const calls: string[][] = [];
+    const replay = replayExec(FIXTURE("account/basic"));
+    const { exit, env } = await run("inspect", ["--account"], async (file, args, opts) => (calls.push(args), replay(file, args, opts)));
+    expect(exit).toBe(4);
+    expect(env.actions).toEqual([
+      expect.objectContaining({ kind: "confirm_account", actor: "user", blocking: ["account"], why: { template: "account_per_environment_ambiguous", params: { count: 2, labels: "main, prod" } } }),
+    ]);
+    expect(env.state).toBe("blocked_on_human");
+    expect(calls).toEqual([]);
+    expect(accountResult(env)).toBeUndefined();
+    await expectCheckWithoutAccount();
+  });
+
+  const ACCOUNTS_ONLY = "project: booking-app\nconfig: wrangler.jsonc\naccounts:\n  main: { cf_profile: default }\n";
+
+  it("one label under accounts and no environments: cf runs with its cf_profile, and the only account is not saved unconfirmed", async () => {
+    // The review's major (probe p2): with no environment naming a label, cf ran without the cf_profile flareplan.yaml names.
+    await writeFile(settingsFile(), ACCOUNTS_ONLY);
+    await dropAccountId();
+    const calls: string[][] = [];
+    const replay = replayExec(FIXTURE("account/basic"));
+    const { exit, env } = await run("inspect", ["--account"], async (file, args, opts) => (calls.push(args), replay(file, args, opts)));
+    expect(exit).toBe(4);
+    const cf = calls.filter((c) => c[0] !== "--version");
+    expect(cf.length).toBeGreaterThan(1);
+    for (const c of cf) expect(c.slice(-2), c.join(" ")).toEqual(["--profile", "default"]);
+    expect(env.actions).toEqual([
+      expect.objectContaining({
+        kind: "confirm_account",
+        why: { template: "account_label_unconfirmed", params: { label: "unlabeled", expected: "main" } },
+        do: { argv: ["flareplan", "inspect", "--account", "--confirm-label", "main"] },
+      }),
+    ]);
+    await expectCheckWithoutAccount();
+  });
+
+  it("two labels under accounts and no environments: asks first, runs no cf, saves nothing", async () => {
+    await writeFile(settingsFile(), `${ACCOUNTS_ONLY}  prod: { cf_profile: prod }\n`);
+    const calls: string[][] = [];
+    const { exit, env } = await run("inspect", ["--account"], async (_f, args) => (calls.push(args), { stdout: "", stderr: "", code: 1, signal: null }));
+    expect(exit).toBe(4);
+    expect(env.actions).toEqual([
+      expect.objectContaining({ kind: "confirm_account", actor: "user", blocking: ["account"], why: { template: "account_label_ambiguous", params: { count: 2, labels: "main, prod" } } }),
+    ]);
+    expect(env.state).toBe("blocked_on_human");
+    expect(calls).toEqual([]);
+    await expectCheckWithoutAccount();
+  });
+
+  it("a non-literal accountId in cloudflare.config.ts is never resolved to the only account", async () => {
+    // spec §8.1: the config is parsed, never run, and a value that is not a literal is unknown.
+    await writeFile(join(repo, "cloudflare.config.ts"), 'export default defineConfig({ name: "booking-api", accountId: process.env.ACCOUNT, main: "src/index.ts" });\n');
+    await editSettings("config: wrangler.jsonc", "config: cloudflare.config.ts");
+    const calls: string[][] = [];
+    const replay = replayExec(FIXTURE("account/basic"));
+    const { exit, env } = await run("inspect", ["--account"], async (file, args, opts) => (calls.push(args), replay(file, args, opts)));
+    expect(exit).toBe(4);
+    expect(env.actions).toEqual([
+      expect.objectContaining({ kind: "confirm_account", why: expect.objectContaining({ template: "config_account_unreadable", params: { count: 1, label: "main" } }), do: { argv: ["flareplan", "inspect", "--account", "--confirm-label", "main"] } }),
+    ]);
+    // The sign-in was checked, nothing was listed or saved.
+    expect(calls).toEqual([["auth", "whoami", "--profile", "default"]]);
+    expect(accountResult(env)).toBeUndefined();
+    expect(existsSync(await snapshotFile())).toBe(false);
+  });
+
+  it("names the environments on other accounts as not inspected", async () => {
+    await editSettings("  default: { account: main, deployed: true }\n", "  default: { account: main, deployed: true }\n  production: { account: prod, deployed: true, production: true }\n");
+    const { exit, env } = await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")));
+    expect(exit).toBe(0);
+    expect(accountResult(env)).toMatchObject({ account: { label: "main" }, environments_not_inspected: ["production"] });
+    expect(env.summary).toMatch(/1 environment\(s\) on other accounts not inspected/);
+  });
+
+  describe("after the settings or the config change, check does not read the saved snapshot as the account", () => {
+    beforeEach(async () => {
+      expect((await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")))).exit).toBe(0);
+      expect(existsSync(await snapshotFile())).toBe(true);
+    });
+
+    async function expectAccountUnconfirmed() {
+      const check = await run("check", [], async () => {
+        throw new Error("check never runs cf");
+      });
+      const results = (check.env.results as CheckResult[]).filter((r) => r.rule === "account.resource-exists");
+      // One unknown for the environment, with the user's confirm_account, and no resource compared.
+      expect(results).toEqual([
+        expect.objectContaining({ subject: "default.account", status: "unknown", actions: [expect.objectContaining({ kind: "confirm_account", actor: "user", why: expect.objectContaining({ template: "account_mismatch" }) })] }),
+      ]);
+      expect(check.exit).toBe(4);
+    }
+
+    it("the settings now label the default environment's account differently", async () => {
+      await editSettings("default: { account: main", "default: { account: other");
+      await expectAccountUnconfirmed();
+    });
+
+    it("the Wrangler config now names another account_id", async () => {
+      const config = join(repo, "wrangler.jsonc");
+      await writeFile(config, (await readFile(config, "utf8")).replace(ACCOUNT_ID, "0000000000000000000000000000ffff"));
+      await expectAccountUnconfirmed();
+    });
+
+    it("and with neither changed, check compares the resources", async () => {
+      const check = await run("check", [], async () => {
+        throw new Error("check never runs cf");
+      });
+      expect(check.env.results).toContainEqual(expect.objectContaining({ rule: "account.resource-exists", subject: "default.BOOKINGS", status: "pass" }));
+    });
+  });
+
+  describe("inspect --account --confirm-label (human-only)", () => {
+    const stdin = process.stdin as { isTTY?: boolean };
+    const savedTty = Object.getOwnPropertyDescriptor(stdin, "isTTY");
+    const setTty = (value: boolean) => Object.defineProperty(stdin, "isTTY", { value, configurable: true, writable: true });
+    const registryFile = () => join(process.env.FLAREPLAN_HOME!, "registry.json");
+
+    afterEach(() => {
+      if (savedTty) Object.defineProperty(stdin, "isTTY", savedTty);
+      else delete stdin.isTTY;
+    });
+
+    it("refuses without a terminal and changes nothing, not even an earlier snapshot", async () => {
+      expect((await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")))).exit).toBe(0);
+      setTty(false);
+      const calls: string[][] = [];
+      const { exit, env } = await run("inspect", ["--account", "--confirm-label", "main"], async (_f, args) => (calls.push(args), { stdout: "", stderr: "", code: 1, signal: null }));
+      expect(exit).toBe(2);
+      expect(env.errors).toEqual([expect.objectContaining({ code: "E_NEEDS_TTY" })]);
+      expect(calls).toEqual([]);
+      expect(existsSync(registryFile())).toBe(false);
+      expect(existsSync(await snapshotFile())).toBe(true);
+    });
+
+    it("takes only a label that flareplan.yaml gives a cf_profile, and only with --account", async () => {
+      setTty(true);
+      const never: ExecFn = async () => {
+        throw new Error("no cf call for a refused label");
+      };
+      const unknown = await run("inspect", ["--account", "--confirm-label", "mian"], never);
+      expect(unknown.exit).toBe(2);
+      expect(unknown.env.errors).toEqual([expect.objectContaining({ code: "E_VALIDATION", path: "--confirm-label", allowed: ["main"], did_you_mean: ["main"] })]);
+      const noAccount = await run("inspect", ["--confirm-label", "main"], never);
+      expect(noAccount.env.errors).toEqual([expect.objectContaining({ code: "E_VALIDATION", expected: "--confirm-label with --account" })]);
+      expect(existsSync(registryFile())).toBe(false);
+    });
+
+    it("confirms a label without a default environment, then still asks which account to read", async () => {
+      await writeFile(settingsFile(), `project: booking-app\nconfig: wrangler.jsonc\n${PER_ENV}`);
+      setTty(true);
+      const calls: string[][] = [];
+      const replay = replayExec(FIXTURE("account/basic"));
+      const { exit, env } = await run("inspect", ["--account", "--confirm-label", "main"], async (file, args, opts) => (calls.push(args), replay(file, args, opts)));
+      expect(exit).toBe(4);
+      // Only the label's own profile ran, once; nothing was listed.
+      expect(calls).toEqual([["auth", "whoami", "--profile", "default"]]);
+      expect(JSON.parse(await readFile(registryFile(), "utf8")).accounts).toEqual([{ label: "main", hash: digestText(ACCOUNT_ID) }]);
+      expect(env.summary).toMatch(/account label main confirmed in registry\.json; account snapshot not taken/);
+      expect(env.actions).toEqual([expect.objectContaining({ why: expect.objectContaining({ template: "account_per_environment_ambiguous" }) })]);
+    });
+
+    it("records the label for the single account its cf_profile reaches, then snapshots it under that label", async () => {
+      // Without account_id, only registry.json can tie `main` to an account (spec §6.6, §8.2).
+      await dropAccountId();
+      expect((await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")))).env.actions[0]).toMatchObject({
+        why: { template: "account_label_unconfirmed" },
+        do: { argv: ["flareplan", "inspect", "--account", "--confirm-label", "main"] },
+      });
+      setTty(true);
+      const confirmed = await run("inspect", ["--account", "--confirm-label", "main"], replayExec(FIXTURE("account/basic")));
+      expect(confirmed.exit).toBe(0);
+      expect(confirmed.env.summary).toMatch(/account label main confirmed in registry\.json/);
+      expect(confirmed.env.summary).not.toMatch(/replacing/);
+      expect(accountResult(confirmed.env)?.account).toEqual({ label: "main", hash: digestText(ACCOUNT_ID) });
+      const registry = await readFile(registryFile(), "utf8");
+      expect(JSON.parse(registry)).toEqual({ version: 1, projects: [], accounts: [{ label: "main", hash: digestText(ACCOUNT_ID) }] });
+      expect(registry).not.toContain(ACCOUNT_ID);
+      for (const s of NEVER) expect(confirmed.out, s).not.toContain(s);
+      // From now on a plain inspect resolves `main` through registry.json, and check reads its snapshot.
+      setTty(false);
+      const again = await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")));
+      expect(again.exit).toBe(0);
+      expect(accountResult(again.env)?.account.label).toBe("main");
+      const check = await run("check", [], async () => {
+        throw new Error("check never runs cf");
+      });
+      expect(check.env.results).toContainEqual(expect.objectContaining({ rule: "account.resource-exists", subject: "default.BOOKINGS", status: "pass" }));
+    });
+
+    it("says when a confirm re-points a label that registry.json mapped to another account", async () => {
+      // Labels in registry.json serve every project on this machine, so another project may have mapped `main`.
+      await dropAccountId();
+      await mkdir(process.env.FLAREPLAN_HOME!, { recursive: true });
+      await writeFile(registryFile(), JSON.stringify({ version: 1, projects: [], accounts: [{ label: "main", hash: digestText("0000000000000000000000000000ffff") }] }));
+      setTty(true);
+      const confirmed = await run("inspect", ["--account", "--confirm-label", "main"], replayExec(FIXTURE("account/basic")));
+      expect(confirmed.exit).toBe(0);
+      expect(confirmed.env.summary).toMatch(/account label main confirmed in registry\.json, replacing the account it mapped before/);
+      expect(JSON.parse(await readFile(registryFile(), "utf8")).accounts).toEqual([{ label: "main", hash: digestText(ACCOUNT_ID) }]);
+    });
+
+    it("a literal accountId in cloudflare.config.ts, which FlarePlan cannot compare yet, stops check, inspect and a confirm", async () => {
+      // The review's blocker (probes p4, p5): cf's documented account field is left unhashed by the config reader, so
+      // the account a label's cf_profile reached passed as the project's although the config names another (§0, §14).
+      const cfConfig = (accountId: string) =>
+        `export default { name: "booking-api", main: "src/index.ts",${accountId} kv_namespaces: [{ binding: "BOOKINGS", id: "0000000000000000000000000000000a" }] };\n`;
+      await writeFile(join(repo, "cloudflare.config.ts"), cfConfig(""));
+      await editSettings("config: wrangler.jsonc", "config: cloudflare.config.ts");
+      setTty(true);
+      expect((await run("inspect", ["--account", "--confirm-label", "main"], replayExec(FIXTURE("account/basic")))).exit).toBe(0);
+      const check = async () => {
+        const c = await run("check", [], async () => {
+          throw new Error("check never runs cf");
+        });
+        return { exit: c.exit, results: (c.env.results as CheckResult[]).filter((r) => r.rule === "account.resource-exists") };
+      };
+      expect((await check()).results).toContainEqual(expect.objectContaining({ subject: "default.BOOKINGS", status: "pass" }));
+      // Edited after the last inspect: the config now names an account that nothing can be compared with.
+      await writeFile(join(repo, "cloudflare.config.ts"), cfConfig(' accountId: "0000000000000000000000000000ffff",'));
+      const after = await check();
+      expect(after.results).toEqual([
+        expect.objectContaining({
+          subject: "default.account",
+          status: "unknown",
+          actions: [expect.objectContaining({ kind: "confirm_account", actor: "user", why: expect.objectContaining({ template: "config_account_unmapped" }) })],
+        }),
+      ]);
+      expect(after.exit).toBe(4);
+      // inspect saves nothing and offers no --confirm-label: the label's earlier mapping cannot stand for that account.
+      setTty(false);
+      const inspect = await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")));
+      expect(inspect.exit).toBe(4);
+      expect(inspect.env.actions).toEqual([
+        expect.objectContaining({ kind: "confirm_account", why: expect.objectContaining({ template: "config_account_unmapped" }), do: { argv: ["flareplan", "inspect", "--account"] } }),
+      ]);
+      expect(existsSync(await snapshotFile())).toBe(false);
+      // A person's confirm is refused as well, and registry.json is left as it was.
+      const registry = await readFile(registryFile(), "utf8");
+      setTty(true);
+      const confirm = await run("inspect", ["--account", "--confirm-label", "main"], replayExec(FIXTURE("account/basic")));
+      expect(confirm.exit).toBe(4);
+      expect(confirm.env.actions).toEqual([expect.objectContaining({ why: expect.objectContaining({ template: "config_account_unmapped" }) })]);
+      expect(confirm.env.summary).not.toMatch(/confirmed in registry/);
+      expect(await readFile(registryFile(), "utf8")).toBe(registry);
+      for (const r of [after, inspect, confirm].map((x) => JSON.stringify(x))) expect(r).not.toContain("0000000000000000000000000000ffff");
+    });
   });
 });
