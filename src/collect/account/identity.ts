@@ -42,8 +42,9 @@ const userAction = (kind: "ask_user" | "confirm_account" | "grant_permission", t
 const invalidLabel = () =>
   userAction("confirm_account", "account_label_invalid", {}, "flareplan.yaml names the default environment's account with a key: lowercase letters and digits joined by single hyphens, at most 60 characters");
 
-// cf runs in an empty directory outside the repository with a minimal environment (cf.ts), so only --profile picks
-// a profile: a `cf auth activate` binding on the repository, which the user's own cf may use there, does not apply.
+// cf runs in an empty directory outside the repository with a minimal environment (cf.ts). Without --profile it
+// uses its default profile or one bound to a parent of that directory (such as the home directory), never a
+// `cf auth activate` binding on the repository, which the user's own cf may use there.
 const withProfileHint = (doneWhen: string, profile: string | null) =>
   profile === null ? `${doneWhen}; FlarePlan runs cf outside the repository, so a profile bound to it with cf auth activate is not used: name the profile as accounts.<label>.cf_profile in flareplan.yaml` : doneWhen;
 
