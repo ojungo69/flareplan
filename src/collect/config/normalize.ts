@@ -21,6 +21,9 @@ const OTHER_BINDING_KEYS: Record<string, "binding" | "name"> = Object.fromEntrie
   ...["unsafe_hello_world", "vectorize", "version_metadata", "vpc_networks", "vpc_services", "worker_loaders", "workflows"].map((k) => [k, "binding"]),
   ...["ratelimits", "send_email"].map((k) => [k, "name"]),
 ]);
+// Kinds whose binding name is optional in Wrangler's schema: an entry without one declares no binding (static
+// assets only, for example), so it is not an unreadable entry. A test checks this set against the vendored schema.
+export const NAME_OPTIONAL_KEYS: ReadonlySet<string> = new Set(["assets", "images"]);
 // Legacy service-worker bindings: a map from binding name to a path or value. Only the names are kept.
 const NAME_MAP_KEYS = ["wasm_modules", "text_blobs", "data_blobs"];
 /** Every key whose entries declare a binding; exported for the schema coverage test. */
@@ -50,7 +53,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved): Binding[] {
     for (const b of list) {
       const name = str(b[nameKey]);
       if (name) out.push(make(b, name));
-      else unresolved.push({ key, reason: "an entry has no literal binding name" });
+      else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) unresolved.push({ key, reason: "an entry has no literal binding name" });
     }
   };
   const remote = (b: Obj) => b.remote === true;

@@ -5,14 +5,15 @@ import type { Rule } from "./types.ts";
 
 export const queuesBatchRedelivery: Rule = {
   id: "queues.batch-redelivery",
-  version: 2,
+  version: 3,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["queues"],
   sources: ["SF-queues-batch-retry-whole", "SF-queues-at-least-once"],
   limitations: [
     "A consumer is flagged when it has side effects and no per-message ack(); the scanner does not prove the effects sit in a message loop.",
-    "A consumer the scanner could not follow whole, with no side effects seen, is unknown whatever acks it shows: its effects are not known.",
+    "A consumer that acks inside its message loop is not flagged; the scanner does not prove every path acks.",
+    "A consumer the scanner could not follow whole, with no side effects seen and no per-message ack, is unknown: its effects are not known.",
     "Static analysis alone never gives pass: only a passing batch-failure test does.",
   ],
   reads: ["code", "decisions"],
@@ -20,10 +21,11 @@ export const queuesBatchRedelivery: Rule = {
     const scope = codeScope(m);
     return m.code.facts.flatMap((f) => {
       if (f.kind !== "queue.consumer") return [];
-      // An empty list is "none" only from a consumer followed whole (pinned for wave 2); an ack in the part that was
-      // followed says nothing about the effects of the part that was not.
+      // Spec §9.3: the hazard is side effects with no per-message ack(). With an ack in the loop the condition fails
+      // whatever the effects are. Without one, an empty list is "none" only from a consumer followed whole.
+      if (f.per_message_ack) return [];
       const hidden = f.side_effects.length === 0 && f.complete !== true;
-      if (!hidden && (f.side_effects.length === 0 || f.per_message_ack)) return [];
+      if (!hidden && f.side_effects.length === 0) return [];
       return [
         withProof(queuesBatchRedelivery, m, {
           kind: "batch-partial-failure",

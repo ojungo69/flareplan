@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../../../src/core/canonical.ts";
 import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts";
-import { BINDING_KEYS } from "../../../src/collect/config/normalize.ts";
+import { BINDING_KEYS, NAME_OPTIONAL_KEYS } from "../../../src/collect/config/normalize.ts";
 import { buildTable, wranglerVersionFromNotice } from "../../../scripts/wrangler-keys.ts";
 
 const at = (p: string) => new URL(`../../../${p}`, import.meta.url);
@@ -60,5 +60,22 @@ describe("wrangler inheritance table", () => {
       .concat(["send_email", "ratelimits", "workflows"]);
     expect(declaring.length).toBeGreaterThan(20);
     expect(declaring.filter((k) => !BINDING_KEYS.includes(k))).toEqual([]);
+  });
+
+  it("NAME_OPTIONAL_KEYS lists exactly the binding kinds whose schema does not require the name", () => {
+    type Def = { $ref?: string; anyOf?: Def[]; type?: string; items?: Def; properties?: Record<string, Def>; required?: string[] };
+    const defs = (JSON.parse(readFileSync(at("vendor/wrangler/config-schema.json"), "utf8")) as { definitions: Record<string, Def> }).definitions;
+    const entry = (x: Def | undefined): Def | undefined => {
+      const d = x?.$ref ? defs[x.$ref.split("/").pop() as string] : x;
+      if (!d) return undefined;
+      if (d.anyOf) return entry(d.anyOf[0]);
+      return d.type === "array" ? entry(d.items) : d;
+    };
+    const optional = Object.entries(defs.RawConfig?.properties ?? {})
+      .map(([k, v]) => [k, entry(v)] as const)
+      .filter(([, d]) => d?.properties?.binding !== undefined && !(d.required ?? []).includes("binding"))
+      .map(([k]) => k)
+      .sort();
+    expect(optional).toEqual([...NAME_OPTIONAL_KEYS].sort());
   });
 });

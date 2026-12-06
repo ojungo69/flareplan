@@ -108,7 +108,6 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     ["no complete field (an older record)", {}],
     ["complete: false and a message id read", { complete: false, dedup_signals: ["message_id_check" as const] }],
     ["complete: false and an Idempotency-Key header", { complete: false, dedup_signals: ["idempotency_header" as const] }],
-    ["complete: false and a per-message ack", { complete: false, per_message_ack: true }],
   ])("are unknown with an action, never silent, for a consumer with no side effects seen and %s", (_, over) => {
     const m = heuristicModel("notify-queue");
     const facts = m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [], ...over } : f));
@@ -120,6 +119,14 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
       expect(rs[0]?.message).toContain("could not follow");
       expect(rs[0]?.actions.map((a) => a.kind)).toEqual(["run_obligation"]);
     }
+  });
+
+  it("a per-message ack takes a partly followed consumer out of batch-redelivery (spec §9.3), not out of idempotency", () => {
+    const m = heuristicModel("notify-queue");
+    const facts = m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [], complete: false, per_message_ack: true } : f));
+    const acked = { ...m, code: { ...m.code, facts } };
+    expect(only(queuesBatchRedelivery, acked)).toEqual([]);
+    expect(only(queuesIdempotency, acked)).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
   });
 
   it("is unknown for a consumer that hands the message id to imported code, from the scanner's own fact", () => {

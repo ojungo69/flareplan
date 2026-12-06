@@ -139,6 +139,17 @@ describe("normalizeConfig", () => {
     expect(env(j, "default").account_id_hash).toBe(digestText("0000000000000000000000000000a001"));
   });
 
+  it("an assets block without a binding name declares no binding and is not unresolved", () => {
+    const plain = norm(readJsonc('{"name":"w","assets":{"directory":"./public"}}'));
+    expect(env(plain, "default").unresolved).toEqual([]);
+    expect(env(plain, "default").bindings).toEqual([]);
+    const named = norm(readJsonc('{"name":"w","assets":{"directory":"./public","binding":"ASSETS"}}'));
+    expect(env(named, "default").bindings).toEqual([expect.objectContaining({ type: "other", name: "ASSETS", config_key: "assets" })]);
+    // A name that is present but not a literal string is still unreadable.
+    const odd = norm(readJsonc('{"name":"w","assets":{"directory":"./public","binding":42}}'));
+    expect(env(odd, "default").unresolved).toEqual([{ key: "assets", reason: expect.any(String) }]);
+  });
+
   it("a named environment does not inherit KV bindings and nothing is unresolved for them", () => {
     const c = norm(readJsonc('{"name":"w","kv_namespaces":[{"binding":"B","id":"0000000000000000000000000000000a"}],"env":{"staging":{}}}'));
     expect(env(c, "default").bindings).toHaveLength(1);
