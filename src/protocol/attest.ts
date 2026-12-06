@@ -393,6 +393,7 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
 
 function baseEnv(): Record<string, string> {
   // vitest outside CI writes a missing snapshot and passes the assertion: a pass on a value the run wrote itself.
+  // UPDATE_SNAPSHOT=none makes it fail instead, unless the user's vitest config sets `update`, which wins over it.
   const env: Record<string, string> = { NO_COLOR: "1", UPDATE_SNAPSHOT: "none" };
   for (const k of PASS_THROUGH) {
     const v = process.env[k];

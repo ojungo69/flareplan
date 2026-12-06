@@ -253,7 +253,9 @@ export async function reviewProposal(
   const obligations = await obligationsOf(root, p, id);
   const ledger = await openLedger(root);
   const current = await ledger.read("Decision", id);
-  const deps = depsOf(p, model, obligations, current?.deps);
+  // Only a write that accepts the current inputs (--rebase, an update) keeps a skipped file's old digest: a plain
+  // re-review of the same proposal is still refused, naming the file that could not be examined.
+  const deps = depsOf(p, model, obligations, opts.rebase || existing ? current?.deps : undefined);
   const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   // An update keeps its decision's key: the key names the decision's one ADR, so another decision's key would take
   // over that one's ADR, and a new key would leave the old ADR behind at an older revision.

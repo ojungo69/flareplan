@@ -129,6 +129,8 @@ export async function writeFileAtomic(path: string, data: string, mode = 0o644):
 /**
  * Creates `path` with `data` only if nothing is there, as one step: a complete temp file is hard-linked into place,
  * so a reader sees no file or all of it. False when the path exists (a link included; it is never followed).
+ * shortcut: needs hard links (a filesystem without them fails loudly), and a crash between link and unlink leaves the
+ * file with a second name, which oneName reads refuse until the temp file is removed; add a fallback if either shows up.
  */
 export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
