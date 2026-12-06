@@ -187,12 +187,14 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     const table = s.shape.table;
     if ((s.shape.op !== "insert" && s.shape.op !== "update") || table === null) continue;
     // A SELECT on the same table that runs before the write in the same function: two requests can both pass the
-    // check. Each run counts, since a statement prepared once can run before the check and again after it.
+    // check. Each run counts, since a statement prepared once can run before the check and again after it. Two run by
+    // one batch() run in the order they are listed, taken here as the order they are prepared.
     const runs = runsOf(s);
     const last = runs.at(-1)!.node.start;
     let read: D1Stmt | null = null;
     for (const r of reads.get(unitOf(s.fn)) ?? []) {
-      const before = r.binding === s.binding && r.shape.table?.toLowerCase() === table.toLowerCase() && firstRun(r) < last;
+      const runsFirst = firstRun(r) < last || (firstRun(r) === last && r.call.start < s.call.start);
+      const before = r.binding === s.binding && r.shape.table?.toLowerCase() === table.toLowerCase() && runsFirst;
       if (before && (read === null || firstRun(r) > firstRun(read))) read = r;
     }
     if (!read) continue;

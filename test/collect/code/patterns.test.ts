@@ -461,6 +461,8 @@ describe("queue consumer", () => {
     ["a same-file handler that calls an import", "function handle(m) { return deliver(m); }", "await Promise.all(batch.messages.map(handle));"],
     ["a handler picked and called at once", "function handlerFor(t) { return deliver; }", "for (const m of batch.messages) await handlerFor(m.body.type)(m);"],
     ["a handler picked, kept and called", "function handlerFor(t) { return deliver; }", "for (const m of batch.messages) { const h = handlerFor(m.body.type); await h(m); }"],
+    // Followed once, from its first call: the second call's import is not what that visit saw.
+    ["an import given to a same-file runner already followed", "function run(f, m) { return f(m); }\nfunction ack(m) { m.ack(); }", "for (const m of batch.messages) { run(ack, m); run(deliver, m); }"],
   ])("reports a consumer that reaches %s", (_, top, body) => {
     const r = scan(`import { deliver, mailer } from "./deliver";\nconst URL = "https://hooks.example.invalid";\n${top}\nexport default { async queue(batch, env) { ${body} } };`, {
       OUT: "queue_producer",
@@ -769,6 +771,13 @@ describe("D1", () => {
     expect(ofKind(facts, "d1.check-then-act")).toEqual([
       expect.objectContaining({ table: "slots", select_loc: expect.objectContaining({ line: 4 }), write_loc: expect.objectContaining({ line: 3 }), mitigations: [] }),
     ]);
+  });
+
+  // batch() runs its statements in order and is no mitigation (spec §9.3): a SELECT listed before a write still pairs.
+  it("pairs a SELECT and a write run by the same batch()", () => {
+    const { facts } = d1(`
+      await env.DB.batch([env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot), env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user)]);`);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => [f.table, f.mitigations])).toEqual([["slots", []]]);
   });
 
   it("takes a changes check as a mitigation only when the runs after the check are checked", () => {
