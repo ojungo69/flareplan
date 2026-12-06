@@ -110,7 +110,14 @@ describe("resolveAccountTarget", () => {
     expect(a).toMatchObject({ kind: "confirm_account", why: { template: "account_label_unconfirmed", params: { label: "unlabeled", expected: "main" } } });
     expect(a.done_when).toMatch(/account_id/);
     expect(unconfirmedLabelAction(mapped, labelOf(mapped, configWith(A)))).toBeNull();
-    expect(action(unconfirmedLabelAction(bare, labelOf(bare, null))).why.params).toEqual({ label: "unlabeled" });
+    // Settings that name no label claim no account: nothing to confirm, and inspect does not block.
+    expect(unconfirmedLabelAction(bare, labelOf(bare, null))).toBeNull();
+  });
+
+  it("refuses a settings label spelled like the unconfirmed label, which would pass for a confirmed one", () => {
+    const reserved: ProjectSettings = { ...mapped, environments: { default: { account: "unlabeled", deployed: true } } };
+    expect(action(resolveAccountTarget(reserved, null, one, noRegistry))).toMatchObject({ kind: "confirm_account", why: { template: "account_label_reserved" } });
+    expect(action(resolveAccountTarget(reserved, configWith(A), one, noRegistry))).toMatchObject({ why: { template: "account_label_reserved" } });
   });
 
   it("an unconfirmed sign-in is a user action; FlarePlan never runs an auth command itself", () => {

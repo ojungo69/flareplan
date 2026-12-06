@@ -159,10 +159,11 @@ describe("inspect", () => {
     expect((await run("inspect", ["--account"], exec)).exit).toBe(0);
     expect(calls.length).toBeGreaterThan(3);
     const cwds = [...new Set(calls.map((c) => c.opts.cwd))];
-    expect(cwds).toHaveLength(1);
-    expect(dirname(cwds[0]!)).toBe(privateDir);
-    expect(relative(repo, cwds[0]!).startsWith("..")).toBe(true);
-    expect(existsSync(cwds[0]!)).toBe(false);
+    expect(cwds).toEqual([expect.any(String)]);
+    const cwd = cwds[0]!;
+    expect(dirname(cwd)).toBe(privateDir);
+    expect(relative(repo, cwd).startsWith("..")).toBe(true);
+    expect(existsSync(cwd)).toBe(false);
     for (const { args, opts, entries } of calls) {
       expect(entries, args.join(" ")).toEqual([]);
       const listing = !["auth", "--version"].includes(args[0]!);

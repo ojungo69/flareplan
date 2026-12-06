@@ -38,15 +38,16 @@ const userAction = (kind: "ask_user" | "confirm_account" | "grant_permission", t
 /**
  * A confirm_account Action when a snapshot's label is not the one flareplan.yaml gives the default environment:
  * the snapshot cannot stand for that account, so account checks stay unknown until the user confirms it.
+ * Settings that name no label claim no account, so there is nothing to confirm.
  */
 export function unconfirmedLabelAction(settings: ProjectSettings, label: string): Action | null {
   const expected = targetLabel(settings);
-  if (label === expected) return null;
+  if (expected === null || label === expected) return null;
   return userAction(
     "confirm_account",
     "account_label_unconfirmed",
-    { label, ...(expected === null ? {} : { expected }) },
-    "flareplan.yaml labels the default environment's account and the Wrangler config's account_id names it",
+    { label, expected },
+    "the Wrangler config's account_id names the account flareplan.yaml labels for the default environment",
   );
 }
 
@@ -59,6 +60,8 @@ export function unconfirmedLabelAction(settings: ProjectSettings, label: string)
 export function resolveAccountTarget(settings: ProjectSettings, config: ProjectConfig | null, identity: Identity, registry: Registry): AccountTarget | Action {
   const label = targetLabel(settings);
   const profile = profileOf(settings, label);
+  // An unconfirmed account carries this label, so a settings label spelled the same would pass for confirmed.
+  if (label === UNLABELED) return userAction("confirm_account", "account_label_reserved", { label }, `flareplan.yaml labels accounts with a name other than "${UNLABELED}"`);
   if (!identity.authenticated) {
     return userAction(
       "grant_permission",
