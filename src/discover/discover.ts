@@ -11,7 +11,10 @@ type Catalog = Model["catalog"];
 
 const PRE_GA = new Set(["beta", "private-beta"]);
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
-const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) => claim.fact_ids.every((id) => facts.get(id)?.freshness === "current");
+const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) => claim.fact_ids.every((id) => {
+  const fact = facts.get(id);
+  return fact?.freshness === "current" && !fact.set_aside;
+});
 const provides = (p: Product, capability: string, facts: Model["facts"]) => p.capabilities.some((c) => c.capability === capability && currentEvidence(c, facts));
 
 // Wrangler config keys for products that have no typed Binding variant; the config reader reports them as "other".

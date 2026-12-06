@@ -87,6 +87,8 @@ export const ObligationRun = z.object({
   max_seconds: z.number().nonnegative().nullable().optional(),
   /** The passed test reached the matching propagation assertion. Earlier declaration-only runs lack this. */
   bound_checked: z.literal(true).optional(),
+  /** How the bound was checked. Earlier matcher-based runs lack this. */
+  bound_check: z.literal("native_comparison").optional(),
   /**
    * What the user let the run reach with --allow-remote: binding names and, for a level-2 or level-3 obligation, the
    * obligation itself. Empty when FlarePlan saw nothing that needs it; a test's own cf or fetch call is not visible to

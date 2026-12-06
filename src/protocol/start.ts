@@ -1,12 +1,12 @@
 import { stringify } from "yaml";
 import { makeAction } from "../core/actions.ts";
 import { sha256Hex } from "../core/canonical.ts";
-import { loadModel } from "../core/engine.ts";
+import { loadModel, loadRequirements } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { makeId } from "../core/ids.ts";
 import type { StateRoot } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
-import type { DiscoverResult } from "../core/schema/model.ts";
+import type { DiscoverResult, Model } from "../core/schema/model.ts";
 import { readYaml } from "../core/schema/parse.ts";
 import { discover, guessCapabilities } from "../discover/discover.ts";
 import { ensureInitialized } from "./init.ts";
@@ -95,15 +95,26 @@ export async function start(root: StateRoot, text: string, now: string): Promise
     throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "the requirement in 1 to 2000 characters", got: `${statement.length} characters` });
   }
   await ensureInitialized(root, { now });
-  return withEditLock(root, () => startLocked(root, statement, now));
+  const draft = await withEditLock(root, () => draftRequirement(root, statement));
+  const m = await loadModel(root, { now });
+  return withEditLock(root, () => finishStart(root, statement, draft, m, now));
 }
 
-async function startLocked(root: StateRoot, statement: string, now: string): Promise<StartResult> {
-  const { key, created } = await draftRequirement(root, statement);
-  const m = await loadModel(root, { now });
+async function finishStart(root: StateRoot, statement: string, { key, created }: { key: string; created: boolean }, m: Model, now: string): Promise<StartResult> {
   const id = makeId("REQ", key);
-  const req = m.requirements.find((r) => r.id === id);
-  if (!req) throw new FlareplanError("E_INTERNAL", { expected: "the drafted requirement", got: id });
+  // A requirement edit can finish during the scan. Use the latest draft and verify the key still belongs to this request.
+  const req = (await loadRequirements(root, m.catalog)).find((r) => r.id === id);
+  if (req?.input.statement !== statement) {
+    throw new FlareplanError("E_REVISION_CONFLICT", {
+      path: requirementFile(key),
+      expected: "the requirement still exists with the statement given to start",
+      got: "changed_or_missing",
+      fix: makeAction(`${id}:start-draft-changed`, {
+        kind: "resolve_conflict", actor: "agent", blocking: [id], template: "start_draft_changed",
+        argv: ["start", "<requirement>"], doneWhen: "start drafts or reuses a requirement for the original statement and returns its proposal",
+      }),
+    });
+  }
   const found = discover(req, m);
   // The file lists them, but until the agent confirms or changes them they are the lexicon's guess.
   const result: DiscoverResult = { ...found, capabilities_source: await capabilitiesSource(root, req) };

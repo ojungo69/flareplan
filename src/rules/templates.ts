@@ -30,7 +30,6 @@ export function obligationFile(kind: ObligationKind, subject: string): string {
 // Every template fails until the agent fills it in: a skeleton that passed would be a fake proof (spec §9.5).
 // Placeholders are JSON literals, so no value from the repository can break out of a string.
 const HEADER = [
-  'import { describe, expect, it } from "vitest";',
   "",
   "// FlarePlan obligation template. Replace every TODO, then register this file as the test of an obligation.",
   "// Negative control: with FLAREPLAN_NEGATIVE_CONTROL=1 the setup must use a deliberately wrong implementation",
@@ -90,7 +89,7 @@ const BODY: Record<ObligationKind, string[]> = {
     '  it("measures how long a flag change takes to be seen from another location", async () => {',
     "    // TODO: write the flag, then poll from a second location until the new value shows. Run it against the real service, not a mock.",
     "    const seconds: number = notFilledIn();",
-    "    if (MAX_SECONDS !== null) expect(seconds).toBeLessThanOrEqual(MAX_SECONDS);",
+    "    if (MAX_SECONDS !== null && !(typeof seconds === 'number' && seconds >= 0 && seconds <= MAX_SECONDS)) throw new Error('propagation exceeded the limit or the measurement was invalid');",
     "  });",
     "});",
   ],
@@ -101,7 +100,8 @@ export function obligationTemplate(kind: ObligationKind, params: TemplateParams)
   if (!SUBJECT_RE.test(params.subject)) throw new FlareplanError("E_VALIDATION", { expected: "a code fact key", got: "invalid subject" });
   const max = params.maxSeconds;
   if (max !== undefined && max !== null && !Number.isFinite(max)) throw new FlareplanError("E_VALIDATION", { expected: "a finite number of seconds or null", got: "invalid maxSeconds" });
-  const content = [...HEADER, ...BODY[kind], ""]
+  const imports = kind === "propagation-measure" ? 'import { describe, it } from "vitest";' : 'import { describe, expect, it } from "vitest";';
+  const content = [imports, ...HEADER, ...BODY[kind], ""]
     .join("\n")
     // One pass with a replacer function: a string replacement would read `$'` or `$&` in the subject as a pattern, and a second pass would rewrite a placeholder spelled inside the subject.
     .replace(/\{\{(subject|maxSeconds)\}\}/g, (_, k: string) => (k === "subject" ? JSON.stringify(params.subject) : JSON.stringify(max ?? null)));

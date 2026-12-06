@@ -359,6 +359,20 @@ describe("review of a scaffolded proposal", () => {
 });
 
 describe("what a reconsider-when watches is a dependency too", () => {
+  it("does not report an unchanged glob when main leaves matching files unscanned", async () => {
+    const glob = "scripts/**/*.ts";
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: glob }));
+    const first = await t.run(["review", FILE]);
+    const id = decisionOf(first.env).id;
+    await mkdir(join(t.repo, "scripts"), { recursive: true });
+    await writeFile(join(t.repo, "scripts/unimported.ts"), "export const value = 1;\n");
+    const { env } = await t.run(["explain", id], T2);
+    expect(env.results[0]).toMatchObject({ reconsider_when: expect.arrayContaining([expect.objectContaining({
+      predicate: { code_changed: glob }, status: "not_evaluated",
+    })]) });
+    expect(env.actions).toContainEqual(expect.objectContaining({ why: expect.objectContaining({ template: "code_watch_entrypoint_scan" }) }));
+  });
+
   it("still fires for an edited registered test outside the source scan", async () => {
     const testFile = "test/winner.test.ts";
     await mkdir(join(t.repo, "test"), { recursive: true });

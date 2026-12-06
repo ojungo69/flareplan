@@ -1,13 +1,19 @@
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { buildCodeSnapshot } from "../../src/collect/code/snapshot.ts";
 import { answerRequirement, capabilitiesSource } from "../../src/protocol/requirements.ts";
 import { keyFromText, type StartResult, start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const JA = "同じ予約枠に同時に要求が来ても、確定するのは 1 件だけにする。";
 const EN = "When two customers try to book the same table at the same moment, exactly one of them may get it.";
+
+vi.mock(import("../../src/collect/code/snapshot.ts"), async (original) => {
+  const scan = await original();
+  return { ...scan, buildCodeSnapshot: vi.fn(scan.buildCodeSnapshot) };
+});
 
 let t: TempRepo;
 beforeEach(async () => {
@@ -238,6 +244,27 @@ describe("keyFromText", () => {
 });
 
 describe("start in a shared state root", () => {
+  it("lets requirement edits finish during the scan and uses the updated requirement", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const scan = await vi.importActual<typeof import("../../src/collect/code/snapshot.ts")>("../../src/collect/code/snapshot.ts");
+    vi.mocked(buildCodeSnapshot).mockImplementationOnce(async (...args) => {
+      const snapshot = await scan.buildCodeSnapshot(...args);
+      entered.resolve();
+      await release.promise;
+      return snapshot;
+    });
+    const starting = start(t.root, EN, T1);
+    await entered.promise;
+    const answer = answerRequirement(t.root, "REQ-two-customers-try-book-same", "Q-capabilities", "key-value");
+    const editFinished = await Promise.race([
+      answer.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 400)),
+    ]).finally(release.resolve);
+    const [result] = await Promise.all([starting, answer]);
+    expect(editFinished).toBe(true);
+    expect(result.discover).toMatchObject({ capabilities: ["key-value"], capabilities_source: "declared" });
+  });
   it("keeps the guess where another checkout sees it: a different privateDir still reads the capabilities as guessed", async () => {
     const r = await start(t.root, EN, T1);
     const req = { id: r.requirement, input: { key: r.requirement.slice(4), capabilities: ["single-winner"] } } as never;

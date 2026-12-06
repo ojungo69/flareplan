@@ -105,9 +105,9 @@ const testChanged = (m: Model, o: Obligation) => {
 };
 
 // A test written for a longer limit than the requirement's says nothing about the requirement's, and a declared limit
-// counts only when attest found the test asserting it (bound_checked).
+// counts only when attest found the test enforcing it with the template's native comparison.
 const coversLimit = (run: NonNullable<Obligation["last_run"]>, limit?: number) =>
-  limit === undefined || (run.bound_checked === true && typeof run.max_seconds === "number" && run.max_seconds <= limit);
+  limit === undefined || (run.bound_checked === true && run.bound_check === "native_comparison" && typeof run.max_seconds === "number" && run.max_seconds <= limit);
 
 /** The state of the proof obligation for (kind, subject): the most telling one among the selected candidates' obligations. */
 function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?: number): Proof {

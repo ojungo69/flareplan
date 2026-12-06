@@ -3,16 +3,27 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
 import type { ExecFn } from "../../src/core/io.ts";
+import { makeId } from "../../src/core/ids.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import type { EnvConfig } from "../../src/core/schema/config.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult, Decision } from "../../src/core/schema/records.ts";
 import { readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
+import { kvFlagPropagation } from "../../src/rules/kv-flag-propagation.ts";
 import { obligationFile, obligationKey, obligationTemplate } from "../../src/rules/templates.ts";
+import { heuristicModel, withProof } from "../rules/heuristic-model.ts";
 import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig, writeVitestReport } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
+
+it("does not use an older matcher-based attestation to verify a numeric propagation requirement", () => {
+  const m = heuristicModel("clean-flag");
+  const code = { ...m.code, files: [...m.code.files, { path: "src/flags.ts", digest: `sha256:${"7".repeat(64)}` as const }] };
+  const legacy = withProof({ ...m, code }, { kind: "propagation-measure", subject: "kv.flag-read:src/flags.ts#isKilled", maxSeconds: 120, boundChecked: false });
+  legacy.decisions[0]!.obligations[0]!.last_run!.bound_checked = true;
+  expect(kvFlagPropagation.evaluate(legacy)).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+});
 
 describe("what attest records is what the heuristic rules read as a proof", () => {
   // A D1 check-then-act linked to a single-winner requirement: d1.check-then-act fails until a strong, current proof.
@@ -287,11 +298,12 @@ describe("flareplan attest", () => {
     await writeUserConfig(s);
     const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
     const line = "const MAX_SECONDS: number | null = 30;";
-    const bound = "if (MAX_SECONDS !== null) expect(seconds).toBeLessThanOrEqual(MAX_SECONDS);";
+    const bound = content.split("\n").find((line) => line.includes("if (MAX_SECONDS !== null"))!.trim();
+    const differentLimit = bound.replace("seconds <= MAX_SECONDS", "seconds <= 60");
     const invalid: Record<string, string> = {
-      unused: content.replace(bound, "expect(seconds).toBeLessThanOrEqual(60);"),
-      comment: content.replace(line, `/*\n${line}\n*/`).replace(bound, "expect(seconds).toBeLessThanOrEqual(60);"),
-      "template string": content.replace(line, `const note = \`\n${line}\n\`;`).replace(bound, "expect(seconds).toBeLessThanOrEqual(60);"),
+      unused: content.replace(bound, differentLimit),
+      comment: content.replace(line, `/*\n${line}\n*/`).replace(bound, differentLimit),
+      "template string": content.replace(line, `const note = \`\n${line}\n\`;`).replace(bound, differentLimit),
       unreachable: content.replace(bound, `if (seconds < 60) return;\n    ${bound}`),
     };
     const { obligation } = await seedDecision(s, { file, testText: invalid[state]!.replace("const seconds: number = notFilledIn();", "const seconds = 20;") });
@@ -313,7 +325,70 @@ describe("flareplan attest", () => {
     const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
     const { obligation } = await seedDecision(s, { file, testText: content.replace("const seconds: number = notFilledIn();", "const seconds = NEGATIVE_CONTROL ? 60 : 20;") });
     const { env } = await run(s, ["attest", obligation.id], propagationReport);
-    expect(env.results[0]).toMatchObject({ obligation: { strength: "strong", last_run: { max_seconds: 30 } } });
+    expect(env.results[0]).toMatchObject({ obligation: { strength: "strong", last_run: { max_seconds: 30, bound_check: "native_comparison" } } });
+  });
+
+  it("recognizes a top-level polling helper in the passing propagation template", async () => {
+    await writeUserConfig(s);
+    const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
+    const testText = content
+      .replace('describe("obligation:', 'async function poll() { return NEGATIVE_CONTROL ? 60 : 20; }\ndescribe("obligation:')
+      .replace("const seconds: number = notFilledIn();", "const seconds = await poll();");
+    const { obligation } = await seedDecision(s, { file, testText });
+    const { env } = await run(s, ["attest", obligation.id], propagationReport);
+    expect(env.results[0]).toMatchObject({ obligation: { last_run: { max_seconds: 30, bound_checked: true } } });
+  });
+
+  it("does not derive a propagation bound from an extensible matcher", async () => {
+    await writeUserConfig(s);
+    const { file } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
+    const testText = [
+      'import { expect, it } from "vitest";',
+      "const MAX_SECONDS = 30;",
+      `it(${JSON.stringify(propagationTitle)}, () => {`,
+      "  const seconds = 20;",
+      "  expect.extend({});",
+      "  expect(seconds).toBeLessThanOrEqual(MAX_SECONDS);",
+      "});",
+    ].join("\n");
+    const { obligation } = await seedDecision(s, { file, testText });
+    const { env } = await run(s, ["attest", obligation.id], propagationReport);
+    expect((env.results[0] as { obligation: { last_run: unknown } }).obligation.last_run).not.toHaveProperty("bound_checked");
+  });
+
+  it("does not use a passing title from another suite to credit a skipped propagation test", async () => {
+    await writeUserConfig(s);
+    const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
+    const testText = content.replace("  it(", "  it.skip(") + `\ndescribe("other suite", () => it(${JSON.stringify(propagationTitle)}, () => expect(true).toBe(true)));\n`;
+    const { obligation } = await seedDecision(s, { file, testText });
+    const exec: ExecFn = async (_file, args, opts) => {
+      const control = opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1";
+      await writeVitestReport(args, [{ name: join(opts.cwd!, file), statuses: ["skipped", control ? "failed" : "passed"], title: propagationTitle }]);
+      return vitestOutput("", "", control);
+    };
+    const { env } = await run(s, ["attest", obligation.id], exec);
+    expect((env.results[0] as { obligation: { last_run: unknown } }).obligation.last_run).not.toHaveProperty("bound_checked");
+  });
+
+  it("offers a Vitest registration action when Node passes without establishing the required propagation bound", async () => {
+    const subject = "kv.flag-read:src/flags.ts#read";
+    const req = join(s.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    const original = await readFile(req, "utf8");
+    await writeFile(req, original.replace("max_propagation_seconds: null", "max_propagation_seconds: 80")
+      .replace(/  code: .*\n/, `  code: ["${subject}"]\n`));
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s, {
+      runner: "node-test", file: "test/pass.test.mjs",
+      obligation: { id: makeId("OBL", obligationKey("propagation-measure", subject), "seed") },
+    });
+    const { env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "node-pass", control: "node-fail" }));
+    expect(env.errors).toEqual([]);
+    expect(env.results[0]).toMatchObject({ obligation: { status: "passed", last_run: expect.not.objectContaining({ bound_checked: true }) } });
+    expect(env.actions).toContainEqual(expect.objectContaining({
+      why: expect.objectContaining({ template: "attest_propagation_bound_unverified" }),
+      do: { argv: ["flareplan", "review", "<proposal.json>"] },
+      done_when: expect.stringContaining("Vitest"),
+    }));
   });
 
   it.each([[], ["--"]])("passes Node reporter options before the file and option terminator (%j)", async (...tail: string[]) => {
