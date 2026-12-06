@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { cost } from "../../src/commands/cost.ts";
 import { flareplanHome } from "../../src/core/paths.ts";
+import { MetricId } from "../../src/core/schema/inputs.ts";
 
 interface Env {
   state: string;
@@ -27,6 +28,12 @@ const run = async (cwd: string, argv: string[]) => {
 const usageYaml = (plan: string, req: number) => {
   const s = `{ workers.requests: ${req} }`;
   return `version: 1\nplan: ${plan}\nprovenance: estimated\nscenarios:\n  low: ${s}\n  mid: ${s}\n  high: ${s}\n`;
+};
+
+const allUsage = (omittedMid?: string) => {
+  const all = Object.fromEntries(MetricId.options.map((metric) => [metric, 0]));
+  const mid = Object.fromEntries(Object.entries(all).filter(([metric]) => metric !== omittedMid));
+  return JSON.stringify({ version: 1, plan: "paid", provenance: "estimated", scenarios: { low: all, mid, high: all } });
 };
 
 async function repo(base: string, name: string, usage: string | null): Promise<string> {
@@ -57,7 +64,7 @@ describe("cost command", () => {
       { repo: c, project: "c", account_label: "other" },
     ]);
     const { exit, env } = await run(a, ["--account"]);
-    expect(exit).toBe(0);
+    expect(exit).toBe(4); // Projects and unregistered Workers still have unknown usage.
     const mid = env.results.find((r) => r.scenario === "mid");
     expect(mid?.base[0]).toMatchObject({ metric: "workers.requests", usage: 12_000_000, billable: 2_000_000 });
     expect(mid?.notes.join(" ")).toContain("not registered");
@@ -79,7 +86,9 @@ describe("cost command", () => {
     ]);
     const { exit, env } = await run(a, ["--account"]);
     expect(exit).toBe(4);
-    expect(env.actions).toHaveLength(1);
+    expect(env.actions).toContainEqual(expect.objectContaining({
+      why: { template: "cost.usage_missing", params: { project_index: 2 } },
+    }));
     expect(env.results[0]?.notes.join(" ")).toContain("no usage.yaml");
   });
 
@@ -110,6 +119,39 @@ describe("cost command", () => {
 });
 
 describe("cost command: what the result states", () => {
+  it("reports scenario-specific missing usage even when another project supplies that metric", async () => {
+    const a = await repo(base, "a", allUsage());
+    const b = await repo(base, "b", allUsage("workers.requests"));
+    await writeFile(join(a, ".flareplan", "inputs", "unregistered-usage.yaml"), allUsage());
+    await register([
+      { repo: a, project: "a", account_label: "main" },
+      { repo: b, project: "b", account_label: "main" },
+    ]);
+    const { exit, env } = await run(a, ["--account"]);
+    expect(env.results).toMatchObject([
+      { scenario: "low", total_complete: true },
+      { scenario: "mid", total_complete: false, uncomputed: [] },
+      { scenario: "high", total_complete: true },
+    ]);
+    expect(exit).toBe(4);
+    expect(env.actions).toEqual(expect.arrayContaining([expect.objectContaining({
+      why: { template: "cost.usage_metrics_missing", params: { project_index: 2, scenario: "mid", metrics: "workers.requests" } },
+    })]));
+  });
+
+  it("cannot complete an account total until the usage of unregistered Workers is provided", async () => {
+    const a = await repo(base, "a", allUsage());
+    await register([{ repo: a, project: "a", account_label: "main" }]);
+    const { exit, env } = await run(a, ["--account"]);
+    expect(env.results).toMatchObject([{ total_complete: false }, { total_complete: false }, { total_complete: false }]);
+    expect(exit).toBe(4);
+    expect(env.actions).toContainEqual(expect.objectContaining({
+      why: { template: "cost.unregistered_usage_missing", params: {} },
+    }));
+    await writeFile(join(a, ".flareplan", "inputs", "unregistered-usage.yaml"), allUsage());
+    expect((await run(a, ["--account"])).env.results).toMatchObject([{ total_complete: true }, { total_complete: true }, { total_complete: true }]);
+  });
+
   it("labels the total as covering priced metrics only, and a default plan as assumed", async () => {
     const a = await repo(base, "a", usageYaml("paid", 6_000_000));
     const r = (await run(a, [])).env.results[0] as unknown as Record<string, unknown>;

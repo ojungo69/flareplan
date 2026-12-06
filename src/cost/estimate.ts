@@ -30,6 +30,9 @@ export interface CostEstimate {
 const DAYS = 30;
 const ALL = MetricId.options;
 
+export const missingUsageMetrics = (usage: UsageInput, scenario: Scenario) =>
+  ALL.filter((metric) => !Object.hasOwn(usage.scenarios[scenario], metric));
+
 const sumUsage = (inputs: readonly UsageInput[], scenario: Scenario): Map<MetricId, number> => {
   const m = new Map<MetricId, number>();
   for (const u of inputs) for (const [k, v] of Object.entries(u.scenarios[scenario] ?? {})) m.set(k as MetricId, (m.get(k as MetricId) ?? 0) + (v as number));

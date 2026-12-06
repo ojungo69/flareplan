@@ -34,6 +34,21 @@ describe("toPlainText", () => {
 });
 
 describe("splitSections", () => {
+  it("preserves literal comment markers inside fences and finds the heading after them", () => {
+    const page = '~~~js\nconst marker = "<!--";\n~~~\n# Limits\n100 requests\n<!-- footer -->';
+    const sections = splitSections(page);
+    expect(sections[0]?.text).toContain('const marker = "<!--";');
+    expect(findQuote(page, "100 requests")).toMatchObject({ found: true, section: "Limits" });
+    expect(findQuote(page, "footer").found).toBe(false);
+  });
+
+  it("matches literal comment pairs in fenced examples but hides HTML comments outside them", () => {
+    const page = '# Example\n~~~html\n<!-- literal example -->\n~~~\n<!--\n# hidden heading\n-->\n# Limits\n100 requests';
+    expect(splitSections(page).map((s) => s.heading)).toEqual(["", "Example", "Limits"]);
+    expect(findQuote(page, "literal example")).toMatchObject({ found: true, section: "Example" });
+    expect(findQuote(page, "hidden heading").found).toBe(false);
+  });
+
   it("splits on ATX headings and ignores # lines inside code fences", () => {
     const sections = splitSections("intro\n# Title\ntext\n```sh\n# not a heading\n```\n## Sub `x` ##\nmore");
     expect(sections.map((s) => [s.heading, s.level])).toEqual([

@@ -1,8 +1,10 @@
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import * as z from "zod";
-import { sha256Hex } from "../core/canonical.ts";
+import { makeAction } from "../core/actions.ts";
+import { type Digest, digestText, sha256Hex } from "../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { acquireLock } from "../core/lock.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import { DecId, Digest as DigestSchema, IsoDateTime, SfId } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -35,32 +37,107 @@ export const Suppression = SuppressionBase.refine((s) => s.decision !== undefine
 );
 export type Suppression = z.infer<typeof SuppressionBase>;
 const MAX_BYTES = 1024 * 1024;
-const SEAL = "suppressions.sha256";
 const Store = z.object({ suppressions: z.array(Suppression) });
+const Seal = z.strictObject({ current: DigestSchema.nullable(), pending: DigestSchema.optional() });
 
-export async function readSuppressions(root: StateRoot): Promise<Suppression[]> {
-  let text: string;
+async function readOptional(path: string, cap: number): Promise<string | null> {
   try {
-    text = await readFileCapped(await safePath(root.root, FILE), MAX_BYTES);
+    return await readFileCapped(path, cap);
   } catch (e) {
-    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return [];
+    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
     throw e;
   }
-  // The seal sits in the per-user private dir and is written only by `suppress add` (a terminal), so a hand-edited file is refused, not trusted.
-  let seal = "";
-  try {
-    seal = (await readFileCapped(await safePath(root.privateDir, SEAL), 128)).trim();
-  } catch {
-    // missing: refused below
-  }
-  if (seal !== sha256Hex(text)) throw new FlareplanError("E_VALIDATION", { path: FILE, expected: "the file as `flareplan suppress add` wrote it", got: "edited_by_hand" });
+}
+
+export function suppressionRecovery() {
+  return makeAction("suppressions", {
+    kind: "resolve_conflict", actor: "user", blocking: [FILE], template: "changes.suppressions-invalid", argv: [],
+    options: [
+      "For an unconfirmed file, preview it at your terminal with flareplan suppress migrate, using the same repository and state directory. Confirm the digest only after reviewing the entries.",
+      "If the file or its private seal is damaged, restore the matching files from a trusted copy or remove the damaged files to leave notifications enabled.",
+    ],
+    doneWhen: "the suppression file is locally confirmed or removed",
+  });
+}
+
+const invalid = (expected: string, got: string) => new FlareplanError("E_VALIDATION", { path: FILE, expected, got, fix: suppressionRecovery() });
+
+function parseStore(text: string): Suppression[] {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw new FlareplanError("E_VALIDATION", { path: FILE, expected: "JSON", got: "invalid_json" });
+    throw invalid("JSON", "invalid_json");
   }
-  return parseInput(Store, value, FILE).suppressions;
+  const result = Store.safeParse(value);
+  if (!result.success) throw invalid("suppressions with valid targets, conditions and expiration dates", "bad_schema");
+  return result.data.suppressions;
+}
+
+async function withStore<T>(root: StateRoot, use: (store: { path: string; sealPath: string; text: string | null; current: Digest | null }) => Promise<T>): Promise<T> {
+  const name = `suppressions-${sha256Hex(root.root)}`;
+  const lock = `${name}.lock`;
+  const release = await acquireLock(await safePath(root.privateDir, lock), 5_000, lock);
+  try {
+    const path = await safePath(root.root, FILE);
+    const sealPath = await safePath(root.privateDir, `${name}.seal.json`);
+    const text = await readOptional(path, MAX_BYTES);
+    const raw = await readOptional(sealPath, 512);
+    let seal: z.infer<typeof Seal> = { current: null };
+    if (raw !== null) {
+      try {
+        seal = Seal.parse(JSON.parse(raw));
+      } catch {
+        throw invalid("a readable private suppression seal", "bad_seal");
+      }
+    }
+    // An interrupted rename leaves either the old authorized body or the pending authorized body.
+    // Settle on the one present. A failed seal cleanup still leaves a verifiable body.
+    let current = seal.current;
+    if (seal.pending !== undefined) {
+      const actual = text === null ? null : digestText(text);
+      if (actual === null || actual === current || actual === seal.pending) {
+        if (actual === seal.pending) current = seal.pending;
+        await writeSeal(sealPath, { current }).catch(() => {});
+      }
+    }
+    return await use({ path, sealPath, text, current });
+  } finally {
+    await release();
+  }
+}
+
+const writeSeal = (path: string, seal: z.infer<typeof Seal>) => writeFileAtomic(path, JSON.stringify(seal), 0o600);
+
+function readSealed(text: string | null, current: string | null): Suppression[] {
+  if (text === null) return [];
+  if (digestText(text) !== current) {
+    throw current === null
+      ? invalid("a locally confirmed suppression file; review it with `flareplan suppress migrate`", "unsealed")
+      : invalid("the file last confirmed by `flareplan suppress`", "edited_by_hand");
+  }
+  return parseStore(text);
+}
+
+export async function readSuppressions(root: StateRoot): Promise<Suppression[]> {
+  return withStore(root, async ({ text, current }) => readSealed(text, current));
+}
+
+/** A terminal can preview an unsealed file and authorize the exact text it reviewed. */
+export async function migrateSuppressions(root: StateRoot, now: string, confirm?: string): Promise<{ digest: string; entries: Suppression[]; sealed: boolean }> {
+  return withStore(root, async ({ sealPath, text, current }) => {
+    if (text === null) throw new FlareplanError("E_NOT_FOUND", { path: FILE, expected: "an unsealed suppressions file" });
+    const digest = digestText(text);
+    const entries = parseStore(text);
+    if (confirm !== undefined && confirm !== digest) throw invalid("the digest shown by `flareplan suppress migrate`", "digest_changed");
+    if (current === digest) return { digest, entries, sealed: true };
+    if (entries.some((entry) => Date.parse(entry.created_at) > Date.parse(now))) {
+      throw invalid("suppression entries created no later than the review", "future_creation");
+    }
+    if (confirm === undefined) return { digest, entries, sealed: false };
+    await writeSeal(sealPath, { current: digest });
+    return { digest, entries, sealed: true };
+  });
 }
 
 export interface SuppressInput {
@@ -103,15 +180,17 @@ export async function addSuppression(root: StateRoot, input: SuppressInput, m: M
   };
   const s = parseInput(Suppression, { id: `sup-${sha256Hex(JSON.stringify(body)).slice(0, 12)}`, ...body }, FILE);
   // Expired entries are dropped here, so the file stays under the read cap.
-  const all = (await readSuppressions(root)).filter((x) => day(now) <= x.expires_at);
-  if (!all.some((x) => x.id === s.id)) {
-    const text = `${JSON.stringify({ _generated: "GENERATED by flareplan; do not edit. Change via flareplan suppress add.", suppressions: [...all, s] }, null, 2)}\n`;
-    if (Buffer.byteLength(text) > MAX_BYTES) throw bad("suppressions.json", `under ${MAX_BYTES} bytes`, "too_large");
-    const path = await safePath(root.root, FILE);
+  await withStore(root, async ({ path, sealPath, text, current }) => {
+    const all = readSealed(text, current).filter((x) => today <= x.expires_at);
+    if (all.some((x) => x.id === s.id)) return;
+    const next = `${JSON.stringify({ _generated: "GENERATED by flareplan; do not edit. Change via flareplan suppress add.", suppressions: [...all, s] }, null, 2)}\n`;
+    if (Buffer.byteLength(next) > MAX_BYTES) throw bad("suppressions.json", `under ${MAX_BYTES} bytes`, "too_large");
     await mkdir(dirname(path), { recursive: true });
-    await writeFileAtomic(path, text);
-    await writeFileAtomic(await safePath(root.privateDir, SEAL), sha256Hex(text), 0o600);
-  }
+    const pending = digestText(next);
+    await writeSeal(sealPath, { current: text === null ? null : current, pending });
+    await writeFileAtomic(path, next);
+    await writeSeal(sealPath, { current: pending });
+  });
   return s;
 }
 

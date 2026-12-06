@@ -1,20 +1,45 @@
-import { addSuppression } from "../changes/suppress.ts";
+import { addSuppression, migrateSuppressions } from "../changes/suppress.ts";
+import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
+const HIDDEN = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 
-/** flareplan suppress add: human-only (spec §12, §13.1). A reason and a 90-day-or-less end are required; nothing is permanent. */
+/** Both writing and reauthorizing suppressions require a terminal (spec §12, §13.1). */
 export const suppress: Command = (argv, ctx) =>
-  runCommand(ctx, "suppress", argv, { decision: "string", fact: "string", reason: "string", until: "string", "until-fact-changes": "boolean" }, async ({ flags, positionals }) => {
-    if (positionals.length !== 1 || positionals[0] !== "add") {
-      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "suppress add --decision DEC-… --reason <text> --until YYYY-MM-DD", got: positionals.join(" ").slice(0, 80), allowed: ["add"] });
+  runCommand(ctx, "suppress", argv, { decision: "string", fact: "string", reason: "string", until: "string", "until-fact-changes": "boolean", "confirm-digest": "string" }, async ({ flags, positionals }) => {
+    const [verb] = positionals;
+    if (positionals.length !== 1 || (verb !== "add" && verb !== "migrate")) {
+      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "suppress add or suppress migrate", allowed: ["add", "migrate"] });
     }
-    requireTty("suppress add");
+    requireTty(`suppress ${verb}`);
+    const confirm = str(flags["confirm-digest"]);
+    if (verb === "add" && confirm !== undefined) throw new FlareplanError("E_VALIDATION", { path: "--confirm-digest", expected: "suppress migrate" });
+    if (verb === "migrate" && ["decision", "fact", "reason", "until", "until-fact-changes"].some((flag) => flags[flag] !== undefined)) {
+      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "suppress migrate [--confirm-digest <digest>]" });
+    }
     const root = await stateRootFor(flags, ctx);
-    const model = await loadModel(root, { now: ctx.now });
+    if (verb === "migrate") {
+      const { digest, entries, sealed } = await migrateSuppressions(root, ctx.now, confirm);
+      const results = [{ sealed, digest, entries: entries.length }];
+      if (sealed) return { parts: { results, actions: [], errors: [], summary: `locally confirmed suppressions: ${entries.length}` } };
+      const scope = ["repo", "state-dir"].flatMap((flag) => typeof flags[flag] === "string" ? [`--${flag}=${flags[flag]}`] : []);
+      const actions = [makeAction("suppressions.confirm", {
+        kind: "resolve_conflict", actor: "user", blocking: ["suppressions.json"], template: "suppress.confirm_migration",
+        argv: ["suppress", "migrate", "--confirm-digest", digest, ...scope],
+        doneWhen: "the user has reviewed these entries and confirmed this digest at a terminal",
+      })];
+      const untrusted = entries.flatMap((entry, i) => {
+        const visible = JSON.stringify(entry).replace(HIDDEN, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+        return (visible.match(/.{1,140}/gu) ?? []).map((text) => ({ source: `suppressions.json entry ${i + 1}`, provenance: "observed" as const, text }));
+      });
+      return { parts: { results, actions, errors: [], untrusted, summary: `review ${entries.length} suppression entries before confirming their digest` } };
+    }
+    const model = await loadModel(root, { now: ctx.now, account: null });
     const s = await addSuppression(
       root,
       { decision: str(flags.decision), fact: str(flags.fact), reason: str(flags.reason), until: str(flags.until), untilFactChanges: flags["until-fact-changes"] === true },
