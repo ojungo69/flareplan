@@ -37,7 +37,9 @@ const decision = (over: Partial<Decision> = {}): Decision =>
     ...over,
   }) as unknown as Decision;
 
-const model = (over: Partial<Model> = {}, f = fact("new")): Model =>
+// The watched fact's quote left its page (sync marked it stale): the change that fires fact_changed (spec §8.3).
+const stale = (context: string): SourceFact => ({ ...fact(context), freshness: "stale" }) as unknown as SourceFact;
+const model = (over: Partial<Model> = {}, f = stale("new")): Model =>
   ({
     now: NOW,
     catalog: { products: [{ id: "kv", status: { value: "beta", fact_ids: [] } }, { id: "mystery", status: { value: "unknown", fact_ids: [] } }], capabilities: [] },
@@ -181,10 +183,17 @@ describe("computeImpacts", () => {
     expect(r.suppressionsInvalid).toBe(true);
     expect(r.open).toHaveLength(1);
   });
-  it("a context-only fact change still fires fact_changed (pinned; spec 8.3 deviation awaits the coordinator)", () => {
+  it("a context-only fact change does not fire fact_changed; a stale or conflicting fact does (spec §8.3)", () => {
     const dec = decision();
-    const cur = { ...dec.deps, facts: { [FACT]: factDigest({ ...fact("old"), context_digest: d("other") } as SourceFact) } };
-    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, model())).toBe("fired");
+    const moved = { ...fact("old"), context_digest: d("other") } as SourceFact;
+    const cur = { ...dec.deps, facts: { [FACT]: factDigest(moved) } };
+    const withFact = (freshness: string) => model({}, { ...moved, freshness } as unknown as SourceFact);
+    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, withFact("current"))).toBe("not_fired");
+    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, withFact("stale"))).toBe("fired");
+    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, withFact("conflict"))).toBe("fired");
+    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, withFact("unavailable"))).toBe("not_evaluated");
+    // An unchanged digest stays not_fired whatever the freshness.
+    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, dec.deps, withFact("stale"))).toBe("not_fired");
   });
 });
 

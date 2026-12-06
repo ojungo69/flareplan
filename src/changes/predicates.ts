@@ -28,7 +28,18 @@ function codeMatches(glob: string, deps: DecisionDeps): string[] {
 }
 
 export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: DecisionDeps, m: Model): PredicateStatus {
-  if ("fact_changed" in p) return compare(prev.facts[p.fact_changed], cur.facts[p.fact_changed]);
+  if ("fact_changed" in p) {
+    const s = compare(prev.facts[p.fact_changed], cur.facts[p.fact_changed]);
+    if (s !== "fired") return s;
+    // A fact ID binds its URL and quote (src/collect/sources/facts.ts), so a changed digest under one ID means the
+    // context around the quote moved or the quote left the page. Spec §8.3: a context-only change keeps the fact
+    // current with needs_review and does not notify (impact.ts still records it silently); a fact that went stale
+    // or into conflict fires; an unreachable page proves nothing either way.
+    const f = m.facts.get(p.fact_changed);
+    if (f?.freshness === "current") return "not_fired";
+    if (f?.freshness === "unavailable") return "not_evaluated";
+    return "fired";
+  }
   if ("requirement_changed" in p) return compare(prev.requirements[p.requirement_changed], cur.requirements[p.requirement_changed]);
   if ("code_changed" in p) {
     // Only files the decision recorded have a baseline; a glob that matches none of them cannot be judged.
