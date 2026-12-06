@@ -1,41 +1,46 @@
-import { realpath } from "node:fs/promises";
+import { mkdir, readdir, realpath } from "node:fs/promises";
 import { basename, relative, sep } from "node:path";
-import { actionsOf } from "../core/actions.ts";
+import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
-import { didYouMean, FlareplanError } from "../core/errors.ts";
-import { makeId } from "../core/ids.ts";
+import { FlareplanError } from "../core/errors.ts";
+import { KEY_RE, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
-import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
+import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action, ErrorInfo } from "../core/schema/actions.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
-import { parseInput } from "../core/schema/parse.ts";
 import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/schema/records.ts";
+import { type MadrLang, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
+import { codeFile, currentBase, factDigest, type ProposalBase, readBase, validateProposal, writeBase } from "./proposal.ts";
 
 const MAX_PROPOSAL_BYTES = 1024 * 1024;
 const MAX_TEST_BYTES = 1024 * 1024;
 
 const inside = (path: string, dir: string) => path === dir || path.startsWith(dir + sep);
 
-/** Reads the proposal only from inside the repo or the state root, and never a secrets file (spec §8.1). */
-async function readProposal(root: StateRoot, file: string): Promise<{ value: unknown; rel: string }> {
+/**
+ * Reads agent-written JSON (a proposal, judgments) only from inside the repo or the state root, and never a secrets
+ * file (spec §8.1). `arg` names the file for a follow-up command: relative to the repo when it is inside it.
+ */
+export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string }> {
   if (/^\.(?:dev\.vars|env)(?:\.|$)/.test(basename(file))) {
-    throw new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected: "a proposal JSON file", got: "secrets_file" });
+    throw new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected, got: "secrets_file" });
   }
   let real: string;
   try {
     real = await realpath(file);
   } catch {
-    throw new FlareplanError("E_NOT_FOUND", { path: file, expected: "a proposal JSON file" });
+    throw new FlareplanError("E_NOT_FOUND", { path: file, expected });
   }
   if (!inside(real, root.repo) && !inside(real, root.root)) {
     throw new FlareplanError("E_OUT_OF_ROOT", { path: file, expected: "a file inside the repository or the state root" });
   }
   const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
+  const arg = inside(real, root.repo) ? relative(root.repo, real) : real;
   try {
-    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES)), rel };
+    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES)), rel, arg };
   } catch (e) {
     if (e instanceof FlareplanError) throw e;
     throw new FlareplanError("E_VALIDATION", { path: rel, expected: "JSON", got: "invalid_json" });
@@ -85,10 +90,9 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): Decision
   for (const ev of p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence))) {
     if ("fact" in ev) {
       const f = m.facts.get(ev.fact);
-      // A fact "changes" when its quote or context changes (spec §7.1), not when its review state does.
-      if (f) facts[ev.fact] = digest({ quote: f.quote_digest, context: f.context_digest });
+      if (f) facts[ev.fact] = factDigest(f);
     } else if ("code" in ev && codeKeys.has(ev.code)) {
-      const d = files.get(ev.code.slice(ev.code.indexOf(":") + 1, ev.code.lastIndexOf("#")));
+      const d = files.get(codeFile(ev.code));
       if (d) code[ev.code] = d;
     }
   }
@@ -110,27 +114,79 @@ export function decisionInputsDigest(proposalDigest: Digest, deps: DecisionDeps)
 }
 
 /**
- * Validates a proposal, records it as a Decision and checks the result. Idempotent: the same proposal over the
- * same inputs writes nothing new. A new decision expects no record; an update must name the revision it is based on.
+ * The cited facts and files that changed since the scaffold's base (spec §6.7): one error per fact or file, naming
+ * it and what changed. Deps the proposal does not cite, and cited ones the base does not hold, are not compared.
+ */
+function changesSince(base: ProposalBase, p: ProposalInput, m: Model): ErrorInfo[] {
+  const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
+  const out = new Map<string, ErrorInfo>();
+  for (const ev of p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence))) {
+    if ("fact" in ev && Object.hasOwn(base.facts, ev.fact)) {
+      const was = base.facts[ev.fact]!;
+      const f = m.facts.get(ev.fact);
+      const got = !f ? "removed" : f.quote_digest !== was.quote ? "quote_changed" : f.context_digest !== was.context ? "context_changed" : null;
+      if (got) out.set(ev.fact, { code: "E_REVISION_CONFLICT", path: ev.fact, expected: "the fact as it was when the proposal was scaffolded", got });
+    } else if ("code" in ev && Object.hasOwn(base.code, ev.code)) {
+      const file = codeFile(ev.code);
+      const now = files.get(file);
+      if (now !== base.code[ev.code]) out.set(file, { code: "E_REVISION_CONFLICT", path: file, expected: "the file as it was when the proposal was scaffolded", got: now ? "content_changed" : "removed" });
+    }
+  }
+  return [...out.values()];
+}
+
+/** One ADR per decision key: an existing adr/<YYYYMMDD>-<key>.md keeps its name, so a later update does not add a second file. */
+export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: MadrLang, results: readonly CheckResult[]): Promise<string> {
+  const dir = await safePath(root.root, "adr");
+  await mkdir(dir, { recursive: true });
+  const own = new RegExp(`^\\d{8}-${d.key}\\.md$`); // keys are [a-z0-9-], safe in a pattern
+  const name = (await readdir(dir)).sort().find((n) => own.test(n)) ?? `${d.updated_at.slice(0, 10).replaceAll("-", "")}-${d.key}.md`;
+  const rel = `adr/${name}`;
+  const path = await safePath(root.root, rel);
+  const text = renderMadr(d, m, lang, results);
+  const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
+  if (old !== text) await writeFileAtomic(path, text);
+  return rel;
+}
+
+/**
+ * Validates a proposal, records it as a Decision, checks the result and writes the ADR. Idempotent: the same proposal
+ * over the same inputs writes nothing new. A new decision expects no record; an update must name the revision it is
+ * based on. A proposal from `proposal new` is refused when a fact or file its claims cite changed since the scaffold,
+ * unless `rebase` accepts the current inputs (which then become the new base).
  */
 export async function reviewProposal(
   root: StateRoot,
   file: string,
-  opts: { now: string },
-): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[] }> {
-  const { value, rel } = await readProposal(root, file);
-  const p = parseInput(ProposalInput, value, rel);
+  opts: { now: string; rebase?: boolean; lang?: MadrLang },
+): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; adr: string }> {
+  const { value, arg } = await readAgentJson(root, file, "a proposal JSON file");
   const model = await loadModel(root, { now: opts.now });
-  const known = model.requirements.map((r) => r.id);
-  const problems: ErrorInfo[] = p.requirements.flatMap((id, i) =>
-    known.includes(id) ? [] : [{ code: "E_VALIDATION" as const, path: `/requirements/${i}`, expected: "an existing requirement ID", got: id, allowed: known, did_you_mean: didYouMean(id, known) }],
-  );
-  const { existing, expect_revision: expectRevision } = p.decision;
-  if (existing && !expectRevision) {
-    problems.push({ code: "E_VALIDATION", path: "/decision/expect_revision", expected: "the revision of the decision this update is based on", got: "missing" });
-  }
-  const [first, ...rest] = problems;
+  const [first, ...rest] = validateProposal(value, model);
   if (first) throw new FlareplanError(first.code, first, rest);
+  const p = ProposalInput.parse(value);
+  const { existing, expect_revision: expectRevision } = p.decision;
+
+  // The base is keyed by the scaffold's file name (inputs/proposals/<key>.json); a hand-written proposal has none.
+  const key = basename(file, ".json");
+  const hasKey = KEY_RE.test(key);
+  if (hasKey && !opts.rebase) {
+    const base = await readBase(root, key);
+    const [change, ...more] = base ? changesSince(base, p, model) : [];
+    if (change) {
+      const fix = makeAction(`${key}:rebase`, {
+        kind: "resolve_conflict",
+        actor: "agent",
+        blocking: existing ? [existing] : [],
+        template: "proposal_inputs_changed",
+        params: { proposal: key, changed: 1 + more.length },
+        argv: ["review", arg, "--rebase"],
+        doneWhen: `proposal ${key} is reviewed against the current facts and code`,
+      });
+      const { code: _code, ...info } = change;
+      throw new FlareplanError("E_REVISION_CONFLICT", { ...info, fix }, more);
+    }
+  }
 
   const proposalDigest = digest(p);
   const id = existing ?? makeId("DEC", p.decision.key, proposalDigest);
@@ -164,7 +220,17 @@ export async function reviewProposal(
     };
     decision = await ledger.write("Decision", content, { expectRevision: existing ? expectRevision! : null, actor: "agent", now: opts.now });
   }
-  const decisions = [...model.decisions.filter((d) => d.id !== decision.id), decision];
-  const results = await runChecks({ ...model, decisions }, ALL_RULES, fileCheckCache(root));
-  return { decision, results, actions: actionsOf(results) };
+  if (hasKey && opts.rebase) {
+    const cited = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
+    const now = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, model);
+    await writeBase(root, key, { version: 1, requirement: p.requirements[0]!, created_at: opts.now, ...now });
+  }
+  return { decision, ...(await checkAndWriteAdr(root, model, decision, opts.lang ?? "en")) };
+}
+
+/** Checks the model with this decision in it and writes the decision's ADR from the same results. */
+export async function checkAndWriteAdr(root: StateRoot, model: Model, decision: Decision, lang: MadrLang): Promise<{ results: CheckResult[]; actions: Action[]; adr: string }> {
+  const m = { ...model, decisions: [...model.decisions.filter((d) => d.id !== decision.id), decision] };
+  const results = await runChecks(m, ALL_RULES, fileCheckCache(root));
+  return { results, actions: actionsOf(results), adr: await writeAdr(root, decision, m, lang, results) };
 }

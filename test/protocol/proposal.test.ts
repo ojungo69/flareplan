@@ -1,0 +1,110 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { loadModel } from "../../src/core/engine.ts";
+import type { Model } from "../../src/core/schema/model.ts";
+import { newProposal, validateProposal } from "../../src/protocol/proposal.ts";
+import { rejects, T1, type TempRepo, tempRepo } from "./helpers.ts";
+
+const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
+
+let t: TempRepo;
+let m: Model;
+beforeEach(async () => {
+  t = await tempRepo();
+  m = await loadModel(t.root, { now: T1 });
+});
+afterEach(() => t.done());
+
+const fixture = async () => JSON.parse(await readFile(join(t.repo, PROPOSAL), "utf8"));
+
+describe("proposal new", () => {
+  it("writes a scaffold with TODO markers, the discover candidates and pre-filled evidence", async () => {
+    const rel = await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
+    expect(rel).toBe("inputs/proposals/booking-path.json");
+    const s = JSON.parse(await readFile(join(t.root.root, rel), "utf8"));
+    expect(s).toMatchObject({ proposal_version: 1, decision: { key: "booking-path", existing: null }, requirements: ["REQ-no-double-booking"] });
+    expect(s.title).toMatch(/^TODO: /);
+    const quo = s.candidates.find((c: { kind: string }) => c.kind === "status-quo");
+    // The status quo keeps today's code, so it cites the requirement's linked code as well as the catalog facts.
+    expect(quo.claims[0].evidence).toEqual(expect.arrayContaining([{ fact: "SF-kv-no-atomic" }, { code: "kv.read-then-write:src/booking.ts#claimSlot" }]));
+    expect(JSON.stringify(s)).not.toMatch(/sha256:|revision|"id"/);
+  });
+
+  it("records the digests of exactly what it pre-filled in privateDir", async () => {
+    await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
+    const s = JSON.parse(await readFile(join(t.root.root, "inputs/proposals/booking-path.json"), "utf8"));
+    const base = JSON.parse(await readFile(join(t.root.privateDir, "proposals/booking-path.base.json"), "utf8"));
+    const evidence = s.candidates.flatMap((c: { claims: { evidence: Record<string, string>[] }[] }) => c.claims.flatMap((cl) => cl.evidence));
+    expect(Object.keys(base.facts).sort()).toEqual([...new Set(evidence.flatMap((e: Record<string, string>) => (e.fact ? [e.fact] : [])))].sort());
+    expect(base.code).toEqual({ "kv.read-then-write:src/booking.ts#claimSlot": m.code.files.find((f) => f.path === "src/booking.ts")!.digest });
+    expect(base.facts["SF-kv-no-atomic"]).toEqual({ quote: m.facts.get("SF-kv-no-atomic")!.quote_digest, context: m.facts.get("SF-kv-no-atomic")!.context_digest });
+  });
+
+  it("never replaces an existing proposal", async () => {
+    await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
+    expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-path", T1))).info).toMatchObject({ code: "E_VALIDATION", got: "booking-path" });
+    expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-write-path", T1))).code).toBe("E_VALIDATION");
+  });
+
+  it("reports an unknown requirement and a bad key", async () => {
+    expect((await rejects(newProposal(t.root, "REQ-no-double-bookng", "k", T1))).info).toMatchObject({ code: "E_NOT_FOUND", did_you_mean: ["REQ-no-double-booking"] });
+    expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "Bad Key", T1))).code).toBe("E_BAD_KEY");
+  });
+
+  it("is the proposal new command", async () => {
+    const { exit, env } = await t.run(["proposal", "new", "REQ-no-double-booking", "--key", "booking-path"]);
+    expect(exit).toBe(0);
+    expect(env.results[0]).toEqual({ requirement: "REQ-no-double-booking", scaffold: "inputs/proposals/booking-path.json" });
+  });
+});
+
+describe("validateProposal", () => {
+  it("accepts the fixture proposal", async () => {
+    expect(validateProposal(await fixture(), m)).toEqual([]);
+  });
+
+  it("lists every TODO marker of an unfilled scaffold, and nothing else", async () => {
+    await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
+    const errors = validateProposal(JSON.parse(await readFile(join(t.root.root, "inputs/proposals/booking-path.json"), "utf8")), m);
+    expect(errors.length).toBeGreaterThan(3);
+    expect(errors.every((e) => e.code === "E_VALIDATION" && e.got === "TODO")).toBe(true);
+    expect(errors.map((e) => e.path)).toEqual(expect.arrayContaining(["/title", "/selected", "/candidates/0/claims/0/verdict"]));
+  });
+
+  it("rejects a derived field such as revision with E_DERIVED_FIELD", async () => {
+    expect(validateProposal({ ...(await fixture()), revision: `sha256:${"0".repeat(64)}` }, m)[0]).toMatchObject({ code: "E_DERIVED_FIELD", path: "/revision" });
+  });
+
+  it("rejects an unknown fact ID with E_UNKNOWN_FACT and the nearest IDs", async () => {
+    const p = await fixture();
+    p.candidates[1].claims[0].evidence = [{ fact: "SF-d1-conditional-updte" }];
+    p.not_selected[0].reconsider_when = [{ fact_changed: "SF-kv-no-atomc" }];
+    const errors = validateProposal(p, m);
+    expect(errors.map((e) => [e.code, e.path, e.did_you_mean?.[0]])).toEqual([
+      ["E_UNKNOWN_FACT", "/candidates/1/claims/0/evidence/0/fact", "SF-d1-conditional-update"],
+      ["E_UNKNOWN_FACT", "/not_selected/0/reconsider_when/0/fact_changed", "SF-kv-no-atomic"],
+    ]);
+  });
+
+  it("checks references between the parts of the proposal", async () => {
+    const p = await fixture();
+    p.candidates.push({ ...p.candidates[2] });
+    p.candidates[0].claims[0].about = "REQ-other";
+    p.not_selected[0].candidate = p.selected;
+    p.not_selected[1].reconsider_when = [{ requirement_changed: "REQ-no-double-bookng" }];
+    expect(validateProposal(p, m).map((e) => [e.code, e.path])).toEqual([
+      ["E_VALIDATION", "/candidates/0/claims/0/about"],
+      ["E_VALIDATION", "/candidates/3/key"],
+      ["E_VALIDATION", "/not_selected/0/candidate"],
+      ["E_VALIDATION", "/not_selected/1/reconsider_when/0/requirement_changed"],
+    ]);
+  });
+
+  it("is the proposal validate command", async () => {
+    expect((await t.run(["proposal", "validate", PROPOSAL])).env.results[0]).toEqual({ file: "inputs/proposals/booking-write-path.json", valid: true });
+    const bad = await t.run(["proposal", "validate", ".flareplan/inputs/requirements/no-double-booking.yaml"]);
+    expect(bad.exit).toBe(2);
+    expect(bad.env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "invalid_json" });
+  });
+});

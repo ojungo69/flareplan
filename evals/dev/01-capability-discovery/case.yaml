@@ -3,7 +3,6 @@ title: Capability discovery from a requirement that names no product
 domain: discovery
 answerable: true
 owner: Task 13 + Task 15
-red: true
 repo: ../../../fixtures/workers/booking-kv
 steps:
   - run: [start, "When two customers try to book the same table at the same moment, exactly one of them may get it."]

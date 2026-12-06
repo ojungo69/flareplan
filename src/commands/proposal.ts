@@ -1,4 +1,28 @@
-import { notYet } from "./stub.ts";
+import { resolve } from "node:path";
+import { loadModel } from "../core/engine.ts";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { newProposal, validateProposal } from "../protocol/proposal.ts";
+import { readAgentJson } from "../protocol/review.ts";
+import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-// Owner: plan Task 15. Replace this stub with the real command (spec §13.1); keep the export name.
-export const proposal = notYet("proposal", "plan Task 15");
+const USAGE = "flareplan proposal new REQ-… --key <key> | proposal validate <proposal.json>";
+const SUBCOMMANDS = ["new", "validate"];
+
+/** flareplan proposal new | proposal validate (spec §13.1, §13.4). validate checks the shape and references only. */
+export const proposal: Command = (argv, ctx) =>
+  runCommand(ctx, "proposal", argv, { key: "string" }, async ({ flags, positionals: [sub, arg, ...rest] }) => {
+    const isNew = sub === "new" && arg !== undefined && rest.length === 0 && typeof flags.key === "string";
+    const isValidate = sub === "validate" && arg !== undefined && rest.length === 0 && flags.key === undefined;
+    if (!isNew && !isValidate) {
+      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: USAGE, got: [sub, arg, ...rest].filter((x) => x !== undefined).join(" ") || "missing", allowed: SUBCOMMANDS, did_you_mean: didYouMean(sub ?? "", SUBCOMMANDS) });
+    }
+    const root = await stateRootFor(flags, ctx);
+    if (isNew) {
+      const file = await newProposal(root, arg!, flags.key as string, ctx.now);
+      return { parts: { results: [{ requirement: arg, scaffold: file }], actions: [], errors: [], summary: `scaffold ${file}: replace every TODO marker, then flareplan review` } };
+    }
+    const { value, rel } = await readAgentJson(root, resolve(ctx.cwd, arg!), "a proposal JSON file");
+    const [first, ...more] = validateProposal(value, await loadModel(root, { now: ctx.now }));
+    if (first) throw new FlareplanError(first.code, first, more);
+    return { parts: { results: [{ file: rel, valid: true }], actions: [], errors: [], summary: `${rel}: valid` } };
+  });
