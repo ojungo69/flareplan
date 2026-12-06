@@ -1,0 +1,82 @@
+import { makeAction } from "../core/actions.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { CheckResult } from "../core/schema/records.ts";
+import { configScope, factRefs } from "./heuristic-support.ts";
+import { result, type Rule } from "./types.ts";
+
+export const doClassDeclaration: Rule = {
+  id: "do.class-declaration",
+  version: 1,
+  kind: "heuristic",
+  maturity: "draft",
+  products: ["durable-objects"],
+  sources: ["SF-do-exports-migrations-exclusive", "SF-do-exports-replaces-migrations", "SF-do-legacy-migrations-still-work"],
+  limitations: [
+    "Draft: a fail here does not count toward --strict.",
+    "Bindings with a script_name point at another Worker's class and are not checked.",
+    "Each environment's own declaration is read as the config reader reports it, without re-applying inheritance.",
+    "A migrations-only declaration is reported as not_applicable with severity info: it is legacy but still works, and a heuristic rule cannot pass.",
+  ],
+  reads: ["config", "code"],
+  evaluate(m: Model): CheckResult[] {
+    const rule = doClassDeclaration;
+    const scope = configScope(m);
+    const out: CheckResult[] = [];
+    const classes = new Set(m.code.facts.flatMap((f) => (f.kind === "do.class" ? [f.class_name] : [])));
+    for (const env of m.config?.environments ?? []) {
+      for (const b of env.bindings) {
+        if (b.type !== "durable_object" || b.script_name !== null) continue;
+        const subject = `${env.name}.${b.name}`;
+        const inExports = env.do.exports.some((e) => e.class_name === b.class_name);
+        const inMigrations = env.do.migrations.some((mg) => mg.classes.includes(b.class_name));
+        const evidence = [{ type: "config" as const, file: m.config!.file, path: "durable_objects.bindings" }];
+        const base = { subject, freshness: "current" as const, provenance: "documented" as const, scope };
+        if (inExports && inMigrations) {
+          out.push(
+            result(rule, {
+              ...base,
+              status: "fail",
+              severity: "high",
+              message: `${b.class_name} is declared in both exports and migrations. The two are mutually exclusive.`,
+              evidence: [...evidence, ...factRefs("SF-do-exports-migrations-exclusive")],
+              actions: [],
+            }),
+          );
+        } else if (inMigrations) {
+          out.push(
+            result(rule, {
+              ...base,
+              status: "not_applicable",
+              severity: "info",
+              message: `${b.class_name} is declared only in migrations. This is the legacy way and still works; exports replaces it.`,
+              evidence: [...evidence, ...factRefs("SF-do-exports-replaces-migrations", "SF-do-legacy-migrations-still-work")],
+              actions: [],
+            }),
+          );
+        } else if (!inExports || !classes.has(b.class_name)) {
+          out.push(
+            result(rule, {
+              ...base,
+              status: "unknown",
+              provenance: "inferred",
+              severity: "medium",
+              message: inExports ? `${b.class_name} is declared in exports, but the examined code has no class with that name.` : `${b.class_name} has no declaration in exports or migrations.`,
+              evidence,
+              actions: [
+                makeAction(`${rule.id}:${subject}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "do_class_undeclared",
+                  params: { binding: b.name, env: env.name },
+                  argv: ["check"],
+                  doneWhen: `${b.class_name} is declared in exports and found in the code, or the binding is confirmed to belong to another Worker`,
+                }),
+              ],
+            }),
+          );
+        }
+      }
+    }
+    return out;
+  },
+};

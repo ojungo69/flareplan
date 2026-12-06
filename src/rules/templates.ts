@@ -1,0 +1,102 @@
+import { sha256Hex } from "../core/canonical.ts";
+import { FlareplanError } from "../core/errors.ts";
+
+export type ObligationKind = "concurrent-claims" | "duplicate-delivery" | "batch-partial-failure" | "propagation-measure";
+
+export interface TemplateParams {
+  /** The code fact key the obligation is about, e.g. "kv.read-then-write:src/booking.ts#claimSlot". */
+  subject: string;
+  /** Required by propagation-measure: the requirement's limit in seconds, or null when it has none. */
+  maxSeconds?: number | null;
+}
+
+const SUBJECT_RE = /^[a-z0-9.-]+:[^#\s]+#[A-Za-z0-9_$<>~.-]+$/;
+
+/** Short stable ID of a subject, so two subjects whose slugs collide still get different files and keys. */
+function tag(subject: string): string {
+  return sha256Hex(subject).slice(0, 4);
+}
+
+/** The obligation key the template suggests. An obligation whose ID starts with OBL-<key>- is recognized as this proof. */
+export function obligationKey(kind: ObligationKind, subject: string): string {
+  return `${kind}-${tag(subject)}`;
+}
+
+export function obligationFile(kind: ObligationKind, subject: string): string {
+  const slug = subject.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 40);
+  return `flareplan-tests/${kind}-${slug}-${tag(subject)}.test.ts`;
+}
+
+// Every template fails until the agent fills it in: a skeleton that passed would be a fake proof (spec §9.5).
+// Placeholders are JSON literals, so no value from the repository can break out of a string.
+const HEADER = [
+  'import { describe, expect, it } from "vitest";',
+  "",
+  "// FlarePlan obligation template. Replace every TODO, then register this file as the test of an obligation.",
+  "// Negative control: with FLAREPLAN_NEGATIVE_CONTROL=1 the setup must use a deliberately wrong implementation",
+  "// so that this test FAILS. A test that also passes against the wrong implementation proves nothing.",
+  'const NEGATIVE_CONTROL = process.env.FLAREPLAN_NEGATIVE_CONTROL === "1"; // use it in the TODO setup',
+  "const SUBJECT: string = {{subject}};",
+  "const notFilledIn = (): never => {",
+  '  throw new Error("flareplan template: not filled in");',
+  "};",
+  "",
+];
+
+const BODY: Record<ObligationKind, string[]> = {
+  "concurrent-claims": [
+    "const CONCURRENCY = 20;",
+    "",
+    'describe("obligation: " + SUBJECT, () => {',
+    '  it("lets exactly one of many concurrent claims for the same slot win", async () => {',
+    "    // TODO: build the real implementation (the wrong one when NEGATIVE_CONTROL is true) and start CONCURRENCY claims at once.",
+    "    const results: boolean[] = await Promise.all(Array.from({ length: CONCURRENCY }, async () => notFilledIn()));",
+    "    expect(results.filter(Boolean)).toHaveLength(1);",
+    "  });",
+    "});",
+  ],
+  "duplicate-delivery": [
+    'describe("obligation: " + SUBJECT, () => {',
+    '  it("has the same effect when the same message is delivered twice", async () => {',
+    "    // TODO: call the consumer twice with a batch holding the same message (the wrong implementation when NEGATIVE_CONTROL is true).",
+    "    const effectsAfterFirst: number = notFilledIn();",
+    "    const effectsAfterSecond: number = notFilledIn();",
+    "    expect(effectsAfterSecond).toBe(effectsAfterFirst);",
+    "  });",
+    "});",
+  ],
+  "batch-partial-failure": [
+    'describe("obligation: " + SUBJECT, () => {',
+    '  it("acks the messages that worked and retries only the one that failed", async () => {',
+    "    // TODO: run the consumer on a batch where one message fails (the wrong implementation when NEGATIVE_CONTROL is true).",
+    "    const retried: string[] = notFilledIn();",
+    "    const acked: string[] = notFilledIn();",
+    "    expect(retried).toHaveLength(1);",
+    "    expect(acked.length).toBeGreaterThan(0);",
+    "  });",
+    "});",
+  ],
+  "propagation-measure": [
+    "const MAX_SECONDS: number | null = {{maxSeconds}};",
+    "",
+    'describe("obligation: " + SUBJECT, () => {',
+    '  it("measures how long a flag change takes to be seen from another location", async () => {',
+    "    // TODO: write the flag, then poll from a second location until the new value shows. Run it against the real service, not a mock.",
+    "    const seconds: number = notFilledIn();",
+    "    if (MAX_SECONDS !== null) expect(seconds).toBeLessThanOrEqual(MAX_SECONDS);",
+    "  });",
+    "});",
+  ],
+};
+
+/** A test-file skeleton for a proof obligation (spec §9.3). It never passes as written. */
+export function obligationTemplate(kind: ObligationKind, params: TemplateParams): { file: string; content: string } {
+  if (!SUBJECT_RE.test(params.subject)) throw new FlareplanError("E_VALIDATION", { expected: "a code fact key", got: "invalid subject" });
+  const max = params.maxSeconds;
+  if (max !== undefined && max !== null && !Number.isFinite(max)) throw new FlareplanError("E_VALIDATION", { expected: "a finite number of seconds or null", got: "invalid maxSeconds" });
+  const content = [...HEADER, ...BODY[kind], ""]
+    .join("\n")
+    .replaceAll("{{subject}}", JSON.stringify(params.subject))
+    .replaceAll("{{maxSeconds}}", JSON.stringify(max ?? null));
+  return { file: obligationFile(kind, params.subject), content };
+}

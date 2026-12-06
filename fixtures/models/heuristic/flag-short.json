@@ -1,0 +1,47 @@
+{
+  "requirements": [
+    {
+      "key": "kill-switch",
+      "title": "example kill-switch",
+      "statement": "example statement",
+      "priority": "must",
+      "capabilities": [
+        "feature-flag"
+      ],
+      "semantics": {
+        "max_propagation_seconds": 30
+      },
+      "links": {
+        "code": [
+          "kv.flag-read:src/flags.ts#isKilled"
+        ]
+      }
+    }
+  ],
+  "facts": [
+    {
+      "kind": "kv.flag-read",
+      "key": "kv.flag-read:src/flags.ts#isKilled",
+      "binding": "FLAGS",
+      "key_expr": "kill",
+      "fn": "isKilled",
+      "cache_ms_var": "KILL_SWITCH_CACHE_MS",
+      "loc": {
+        "file": "src/flags.ts",
+        "line": 4,
+        "column": 2
+      }
+    }
+  ],
+  "env": {
+    "bindings": [
+      {
+        "type": "var",
+        "name": "KILL_SWITCH_CACHE_MS",
+        "kept_value": "30000",
+        "value_type": "string",
+        "length": 5
+      }
+    ]
+  }
+}
