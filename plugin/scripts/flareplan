@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs the FlarePlan CLI of the checkout this plugin lives in, by absolute path (no npx, no PATH lookup).
-# Uses the built dist/cli.js when present, else the TypeScript source (Node >= 22.12 strips the types).
+# The TypeScript source wins when present (Node strips the types), so a stale dist/ build is never run by accident;
+# dist/cli.js is used only by a copy that ships without src/.
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 2
-if [ -f "$root/dist/cli.js" ]; then exec node "$root/dist/cli.js" "$@"; fi
-exec node "$root/src/cli.ts" "$@"
+if [ -f "$root/src/cli.ts" ]; then exec node "$root/src/cli.ts" "$@"; fi
+exec node "$root/dist/cli.js" "$@"
