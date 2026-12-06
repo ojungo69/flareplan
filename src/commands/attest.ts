@@ -28,11 +28,13 @@ export const attest: Command = (argv, ctx) =>
     const label = testLabel(o);
     const control =
       run.negative_control === "failed_as_expected" ? "negative control failed as expected" : `negative control ${run.negative_control}${out.control_reason ? ` (${out.control_reason})` : ""}`;
-    const head = o.status === "passed" ? `passed, ${o.strength}` : `failed (${out.reason})`;
+    const head = o.status === "passed" ? `passed, ${o.strength}`
+      : o.status === "open" ? "inconclusive (the file Vitest ran could not be identified)"
+      : `failed (${out.reason})`;
     return {
       parts: {
         results: [{ obligation: o, decision: { id: out.decision.id, revision: out.decision.revision }, reason: out.reason, control_reason: out.control_reason, test_label: label, ran_here: true, adr }],
-        actions: followUp(out.decision, o, out.reason),
+        actions: followUp(out),
         errors: [],
         summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}${run.remote_allowed?.length ? `; ran with --allow-remote ${run.remote_allowed.join(",")}` : ""}`,
         failed: o.status === "failed",

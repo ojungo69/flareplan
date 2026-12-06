@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import { dirname, posix } from "node:path";
+import { dirname, isAbsolute, posix, resolve } from "node:path";
 import { BINDING_KEYS } from "../collect/config/normalize.ts";
 import { parsePathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
@@ -42,16 +42,22 @@ export const isSecretsFile = (path: string): boolean => SECRETS_FILE.test(posix.
  */
 export const hasGlob = (path: string): boolean => /[*?[\]{}\\]|[@!+]\(/.test(path);
 
-const RUN_REASONS = ["killed", "summary_unreadable", "test_files_mismatch", "zero_tests", "tests_failed"] as const;
+const RUN_REASONS = ["killed", "summary_unreadable", "test_files_mismatch", "test_file_unidentified", "vitest_project_root_unknown", "zero_tests", "tests_failed"] as const;
 export type RunReason = (typeof RUN_REASONS)[number];
+
+type UnidentifiedFileReason = "test_file_unidentified" | "vitest_project_root_unknown";
+type FileReason = UnidentifiedFileReason | "test_files_mismatch";
+
+const unidentifiedFile = (reason: string | null): reason is UnidentifiedFileReason =>
+  reason === "test_file_unidentified" || reason === "vitest_project_root_unknown";
 
 export interface AttestOutcome {
   decision: Decision;
   obligation: Obligation;
-  /** Why the run failed; null when it passed. */
+  /** Why the run failed or gave no verdict; null when it passed. */
   reason: RunReason | null;
   /** Why the negative control proves nothing; null when it failed as expected. */
-  control_reason: RunReason | "passed" | "no_negative_control" | "main_run_failed" | null;
+  control_reason: RunReason | "passed" | "no_negative_control" | "main_run_failed" | "main_run_inconclusive" | null;
 }
 
 /** E_REMOTE_BINDING with the resources the run would reach; their names are untrusted text (spec §13.2). */
@@ -137,13 +143,27 @@ export function readSummary(stdout: string, file: string, format: SummaryFormat)
 }
 
 /**
- * The files vitest's result lines name: ` ✓ [|project| ]<file> (2 tests)` per file, or ` ✓ <file>[:line] > <test>` per
- * test (verbose). vitest runs every included file whose path contains its argument, so this, not "Test Files 1", shows
- * which file ran. A test can print such a line too, so every line counts, not only one naming the registered file.
+ * Vitest prints paths relative to the root in its RUN banner. A project badge changes the base to the project's
+ * root, which the banner does not give. Check every file or verbose result line: the test can print one too.
  */
-function vitestFiles(stdout: string): string[] {
-  const line = /^ [✓❯×↓] (?:\|[^|]+\| )?(.+?)(?::\d+)? (?:\(\d+ tests?[ )]|> )/;
-  return [...new Set(stdout.replace(ANSI, "").split(/\r?\n/).flatMap((l) => l.match(line)?.[1] ?? []))];
+function vitestFileReason(stdout: string, cwd: string, file: string, summary: Summary): FileReason | null {
+  const lines = stdout.replace(ANSI, "").split(/\r?\n/);
+  const banner = /^ RUN  v\S+ (.+)$/;
+  const bannerAt = lines.findIndex((line) => banner.test(line));
+  const root = lines[bannerAt]?.match(banner)?.[1];
+  const resultLine = /^ [✓❯×↓] (.+?)(?::\d+)? (?:\(\d+ tests?[ )]|> )/;
+  const results = lines.flatMap((line, index) => {
+    const name = line.match(resultLine)?.[1];
+    return name === undefined ? [] : [{ name, index }];
+  });
+  // In the NO_COLOR output a badge starts with "|" even when the project name itself contains a pipe.
+  if (results.some(({ name }) => name.startsWith("|"))) return "vitest_project_root_unknown";
+  if (summary.files !== 1) return "test_files_mismatch";
+  if (!root || !isAbsolute(root) || results.length === 0 || results[0]!.index < bannerAt) {
+    return summary.counted === 0 ? null : "test_file_unidentified";
+  }
+  const registered = resolve(cwd, file);
+  return results.some(({ name }) => resolve(root, name) !== registered) ? "test_files_mismatch" : null;
 }
 
 // --- one run ----------------------------------------------------------------------------------------------------
@@ -152,11 +172,8 @@ interface RunOutcome {
   exit: number;
   killed: boolean;
   summary: Summary | null;
-  /**
-   * The files vitest's result lines name; null for node, whose output names none: it runs the path given, which
-   * checkArgv keeps free of glob characters so that it names that one file.
-   */
-  ran: string[] | null;
+  /** Node runs the literal file given (checkArgv excludes globs). Vitest's file identity comes from its output. */
+  fileReason: FileReason | null;
   outputDigest: Digest;
 }
 
@@ -174,27 +191,24 @@ async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string
     exit: r.code ?? -1,
     killed,
     summary,
-    ran: summary && summary.files !== null ? vitestFiles(r.stdout) : null,
+    fileReason: summary && summary.files !== null ? vitestFileReason(r.stdout, cwd, file, summary) : null,
     // Only a hash of the redacted output is kept, never the output itself.
     outputDigest: digestText(redactOutput(`${r.stdout}\n${r.stderr}`, { accountIds: [] })),
   };
 }
 
-function judge(o: RunOutcome, file: string): RunReason | null {
+function judge(o: RunOutcome): RunReason | null {
   if (o.killed) return "killed";
   if (!o.summary) return "summary_unreadable";
-  // vitest prints the path relative to its root, normalized.
-  if (o.summary.files !== null && (o.summary.files !== 1 || o.ran!.some((f) => f !== posix.normalize(file)))) return "test_files_mismatch";
+  if (o.fileReason !== null) return o.fileReason;
   if (o.summary.counted === 0) return "zero_tests";
   if (o.exit !== 0 || o.summary.failed > 0) return "tests_failed";
-  // Tests passed, but no line names their file (a reporter such as dot): which file passed is unknown.
-  if (o.ran?.length === 0) return "summary_unreadable";
   return null;
 }
 
 /** A control counts only when a counted test failed: a crash or a non-zero exit alone proves nothing (spec §9.5). */
-function controlOf(o: RunOutcome, file: string): { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } {
-  const reason = judge(o, file);
+function controlOf(o: RunOutcome): { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } {
+  const reason = judge(o);
   if (reason === "tests_failed" && o.summary!.failed >= 1) return { result: "failed_as_expected", reason: null };
   if (reason === null) return { result: "passed_unexpectedly", reason: "passed" };
   return { result: "not_run", reason };
@@ -483,7 +497,8 @@ export async function localRuns(root: StateRoot, runs: readonly Digest[]): Promi
 const runnerParam = (runner: string) => (/^[A-Za-z0-9_.-]{1,60}$/.test(runner) ? runner : "<runner>");
 
 /** What to do after a run that gave no verdict on the code; running it again as it is helps only after a timeout. */
-export function followUp(d: Decision, o: Obligation, reason: RunReason | null): Action[] {
+export function followUp({ decision: d, obligation: o, reason: mainReason, control_reason: controlReason }: AttestOutcome): Action[] {
+  const reason = mainReason ?? (unidentifiedFile(controlReason) || controlReason === "test_files_mismatch" ? controlReason : null);
   if (reason === "killed") {
     return [makeAction(`attest:${o.id}:killed`, { kind: "run_obligation", actor: "agent", blocking: [d.id], template: "attest_killed", argv: ["attest", o.id], doneWhen: `${o.id} has a run that finished within 300 s` })];
   }
@@ -500,6 +515,20 @@ export function followUp(d: Decision, o: Obligation, reason: RunReason | null): 
       }),
     ];
   }
+  if (unidentifiedFile(reason)) {
+    return [
+      makeAction(`attest:${o.id}:${reason}`, {
+        kind: "ask_user",
+        actor: "user",
+        blocking: [o.id],
+        template: `attest_${reason}`,
+        argv: ["attest", o.id],
+        doneWhen: reason === "vitest_project_root_unknown"
+          ? "config.json under FLAREPLAN_HOME gives this obligation a vitest run runner with --config pointing to a standalone config that includes the registered file, without test.projects or test.name, and attest identifies the file that ran"
+          : "config.json under FLAREPLAN_HOME gives this obligation a vitest run runner with --reporter=default, and attest reads its absolute RUN root and identifies the file that ran",
+      }),
+    ];
+  }
   if (reason === "test_files_mismatch") {
     return [
       makeAction(`attest:${o.id}:files`, {
@@ -509,7 +538,7 @@ export function followUp(d: Decision, o: Obligation, reason: RunReason | null): 
         template: "attest_test_files_mismatch",
         params: { existing: d.id, expect_revision: d.revision },
         argv: ["review", "<proposal.json>"],
-        doneWhen: `${o.id} names a test file path that vitest matches to that one file only`,
+        doneWhen: `${o.id} runs only the registered file. Adjust the test path in review or the Vitest runner configuration in config.json so that it selects that file alone.`,
       }),
     ];
   }
@@ -575,17 +604,19 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   const main = await runOnce(opts.exec, argv, env, root.repo, o.test.file, o.test.runner);
   // The record is for the registered digest: a file the run (or anyone) rewrote meanwhile is another test.
   await registeredTest(root, d, o);
-  const reason = judge(main, o.test.file);
+  const reason = judge(main);
+  const inconclusive = unidentifiedFile(reason);
+  const status = reason === null ? "passed" : inconclusive ? "open" : "failed";
   let control: { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } = {
     result: "not_run",
-    reason: reason !== null ? "main_run_failed" : "no_negative_control",
+    reason: status === "passed" ? "no_negative_control" : inconclusive ? "main_run_inconclusive" : "main_run_failed",
   };
   let controlDigest: Digest | null = null;
   if (reason === null && o.negative_control) {
     // FlarePlan's own switch goes last, so the overlay cannot turn it off.
     const ran = await runOnce(opts.exec, argv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root.repo, o.test.file, o.test.runner);
     await registeredTest(root, d, o);
-    control = controlOf(ran, o.test.file);
+    control = controlOf(ran);
     controlDigest = ran.outputDigest;
   }
 
@@ -601,12 +632,12 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   const outputDigest = digest({ main: main.outputDigest, control: controlDigest });
   const codeDigest = depsDigest(m, d);
   const declared = declaredMaxSeconds(testText);
-  const counted = main.summary?.counted ?? 0;
+  const counted = main.fileReason === null ? (main.summary?.counted ?? 0) : 0;
   const run: ObligationRun = {
     run: digest({ obligation: o.id, inputs: inputsDigest, at: opts.now, output: outputDigest, exit: main.exit, counted, control: control.result }),
     at: opts.now,
     exit_code: main.exit,
-    tests_counted: reason === "test_files_mismatch" ? 0 : counted,
+    tests_counted: counted,
     output_digest: outputDigest,
     inputs_digest: inputsDigest,
     negative_control: control.result,
@@ -615,8 +646,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     ...(declared !== undefined ? { max_seconds: declared } : {}),
     remote_allowed: remote,
   };
-  const status = reason === null ? "passed" : "failed";
-  const strength = status === "failed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";
+  const strength = status !== "passed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";
   const obligation: Obligation = { ...o, status, last_run: run, strength };
 
   // This machine's record first: a revision conflict on the ledger must not lose the fact that it ran here.
