@@ -1,8 +1,10 @@
 import { fileCheckCache, loadModel, loadSettings, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { redactOutput } from "../core/redact.ts";
 import { renderReportHtml } from "../report/html.ts";
 import { buildReport, renderReportMarkdown } from "../report/report.ts";
 import { ALL_RULES } from "../rules/index.ts";
+import type { Untrusted } from "../core/schema/actions.ts";
 import { type Command, langOf, runCommand, stateRootFor } from "./context.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
 
@@ -13,7 +15,7 @@ const FORMATS = ["md", "json", "html"];
  * runs no new account or network call, so it exits 0 whatever the results say (use check for exit codes).
  */
 export const report: Command = (argv, ctx) =>
-  runCommand(ctx, "report", argv, { format: "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "report", argv, { format: "string" }, async ({ flags, positionals, known }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ") });
     const format = typeof flags.format === "string" ? flags.format : "md";
     if (!FORMATS.includes(format)) {
@@ -29,9 +31,11 @@ export const report: Command = (argv, ctx) =>
     // The settings file is separate from the ledger and usually still readable; if not, the name stays unknown.
     const settings = model?.settings ?? (await loadSettings(root).catch(() => null));
     const doc = buildReport(model ?? { settings: { project: settings?.project ?? "unknown" }, decisions: [], now: ctx.now }, [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])], lang, model !== null, format === "html");
-    const markdown = format === "md" ? renderReportMarkdown(doc) : format === "html" ? renderReportHtml(doc) : null;
+    // The HTML carries documentation text (quotes, headings): list it in untrusted[] like review does (spec §13.2).
+    const untrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
+    const markdown = format === "md" ? renderReportMarkdown(doc) : format === "html" ? renderReportHtml(doc, (t) => redactOutput(t, known)) : null;
     return {
-      parts: { results: [{ report: { format, lang, content: markdown ?? doc } }], actions: [], errors: [], summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results` },
+      parts: { results: [{ report: { format, lang, content: markdown ?? doc } }], actions: [], errors: [], untrusted, summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results` },
       render: () => markdown ?? JSON.stringify(doc, null, 2),
     };
   });

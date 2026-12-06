@@ -1,38 +1,45 @@
 import { checkUrl } from "../collect/sources/fetcher.ts";
 import type { CheckResult } from "../core/schema/records.ts";
+import { resultsAbout } from "./madr.ts";
 import { LABELS, type ReportDocument } from "./report.ts";
 
 // The HTML report (spec §17): one static file, no script, no external resource. Every string goes through esc().
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 
 const EXTRA = {
-  en: { facts: "Cited facts", proof: "Proof obligations", graph: "Dependency graph", source: "Source", quote: "Quote", test: "Test", strength: "Strength", code: "Code", general: "Other check results", none: "-" },
-  ja: { facts: "引用した事実", proof: "証明義務", graph: "依存のグラフ", source: "出所", quote: "引用", test: "テスト", strength: "強さ", code: "コード", general: "その他の検査の結果", none: "-" },
+  en: { facts: "Cited facts", proof: "Proof obligations", graph: "Dependency graph", source: "Source", quote: "Quote", test: "Test", strength: "Strength", code: "Code", general: "Other check results", none: "-", missing: "not found", optionNote: "not the selected option", option: "Option", label: "Test label", needsReview: "needs review", suspicious: "suspicious content" },
+  ja: { facts: "引用した事実", proof: "証明義務", graph: "依存のグラフ", source: "出所", quote: "引用", test: "テスト", strength: "強さ", code: "コード", general: "その他の検査の結果", none: "-", missing: "見つからない", optionNote: "選ばなかった案", option: "案", label: "テストの区分", needsReview: "要レビュー", suspicious: "疑わしい内容" },
 } as const;
 
-/** The only escaper. Controls and bidi marks become spaces; newlines survive for pre-wrap blocks. */
-const esc = (s: string): string =>
-  s
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g, " ")
+/** The only escaper, made once per render. `redact` runs first so a marker such as <redacted> comes out as text, not a tag. Controls and bidi marks (incl. U+061C) become spaces; newlines survive for pre-wrap blocks. */
+const makeEsc = (redact: (s: string) => string) => (s: string): string =>
+  redact(s)
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+type Esc = (s: string) => string;
 
-/** A link only when the URL passes the docs fetcher's gates (https, allowed host, default port, no userinfo); else text. */
-function link(raw: string): string {
+/** A link only when the URL passes the docs fetcher's gates (https, allowed host, default port, no userinfo) and has no query; else text. */
+function link(raw: string, esc: Esc): string {
   try {
     const u = checkUrl(raw);
+    if (u.search !== "") return esc(raw);
     return `<a href="${esc(u.href)}" rel="noopener noreferrer">${esc(raw)}</a>`;
   } catch {
     return esc(raw);
   }
 }
 
-const short = (s: string, n = 36) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+// By code point, so a surrogate pair is never cut in two.
+const short = (s: string, n = 36) => {
+  const cps = [...s];
+  return cps.length > n ? `${cps.slice(0, n - 1).join("")}…` : s;
+};
 
-function graph(title: string, cols: { label: string; items: string[] }[]): string {
+function graph(title: string, cols: { label: string; items: string[] }[], esc: Esc): string {
   const rowH = 22;
   const colX = [260, 560, 860];
   const rows = Math.max(1, ...cols.map((c) => c.items.length));
@@ -51,7 +58,9 @@ function graph(title: string, cols: { label: string; items: string[] }[]): strin
   return out.join("");
 }
 
-export function renderReportHtml(doc: ReportDocument): string {
+/** `redact` is the output redaction of the command (account IDs, tokens); it runs inside esc(), before escaping. */
+export function renderReportHtml(doc: ReportDocument, redact: (s: string) => string = (s) => s): string {
+  const esc = makeEsc(redact);
   const t = LABELS[doc.lang];
   const x = EXTRA[doc.lang];
   const resultsTable = (rs: readonly CheckResult[]) =>
@@ -67,14 +76,14 @@ export function renderReportHtml(doc: ReportDocument): string {
 
   const decisions = doc.decisions.map((d) => {
     const dd = detail?.by_decision[d.id];
-    const mine = doc.results.filter((r) => r.subject.includes(d.id));
+    const mine = resultsAbout(d.id, new Set(dd?.subjects ?? [d.id]), doc.results);
     for (const r of mine) owned.add(r);
     const reqs = d.requirements.map((id) => reqTitle.get(id));
     const o = d.obligations;
     const parts = [
       `<section><h3>${esc(d.title)} <small>(${esc(d.id)})</small></h3>`,
       `<ul><li>${esc(t.status)}: ${esc(d.status)}</li><li>${esc(t.review)}: ${esc(d.review)}</li><li>${esc(t.selected)}: ${esc(d.selected)}</li><li>${esc(t.revision)}: ${esc(d.revision)}</li></ul>`,
-      `<h4>${esc(t.requirements)}</h4><ul>${d.requirements.map((id, i) => `<li>${esc(id)}${reqs[i] ? `: ${esc(reqs[i]!.title)}` : ""}</li>`).join("")}</ul>`,
+      `<h4>${esc(t.requirements)}</h4><ul>${d.requirements.map((id, i) => `<li>${esc(id)}: ${reqs[i] ? esc(reqs[i]!.title) : esc(x.missing)}</li>`).join("")}</ul>`,
     ];
     if (d.context !== "") parts.push(`<h4>${esc(t.context)}</h4><blockquote>${esc(d.context)}</blockquote>`);
     if (d.drivers.length > 0) parts.push(`<h4>${esc(t.drivers)}</h4><ul>${d.drivers.map((v) => `<li>${esc(v)}</li>`).join("")}</ul>`);
@@ -82,21 +91,23 @@ export function renderReportHtml(doc: ReportDocument): string {
     if (d.not_selected.length > 0) parts.push(`<h4>${esc(t.notSelected)}</h4><ul>${d.not_selected.map((n) => `<li>${esc(n.candidate)} (${esc(n.state)}): ${esc(n.reason)}</li>`).join("")}</ul>`);
     parts.push(`<h4>${esc(t.obligations)}</h4><p>open ${o.open}, passed ${o.passed}, failed ${o.failed}, waived ${o.waived}</p>`);
     if (dd && dd.proof.length > 0) {
-      parts.push(`<table><tr><th>ID</th><th>${esc(x.proof)}</th><th>${esc(t.status)}</th><th>${esc(x.strength)}</th><th>${esc(x.test)}</th></tr>${dd.proof.map((p) => `<tr>${[p.id, p.statement, p.status, p.strength, p.test].map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table>`);
+      parts.push(`<table><tr><th>ID</th><th>${esc(x.proof)}</th><th>${esc(t.status)}</th><th>${esc(x.strength)}</th><th>${esc(x.test)}</th><th>${esc(x.label)}</th><th>${esc(x.option)}</th></tr>${dd.proof.map((p) => `<tr>${[p.id, p.statement, p.status, p.strength, p.test, p.label, p.candidate === d.selected ? p.candidate : `${p.candidate} (${x.optionNote})`].map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table>`);
     }
     if (dd && dd.facts.length > 0) {
       parts.push(`<h4>${esc(x.facts)}</h4><ul>${dd.facts.map((id) => {
         const f = factById.get(id);
-        return f ? `<li>${esc(id)} (${esc(f.freshness)}) ${esc(x.source)}: ${link(f.url)}, ${esc(f.section)}<blockquote>${esc(f.quote)}</blockquote></li>` : `<li>${esc(id)}</li>`;
+        const marks = f ? [f.needs_review ? x.needsReview : "", f.suspicious_content ? x.suspicious : ""].filter((m) => m !== "").map((m) => ` <strong>[${esc(m)}]</strong>`).join("") : "";
+        return f ? `<li>${esc(id)} (${esc(f.freshness)})${marks} ${esc(x.source)}: ${link(f.url, esc)}, ${esc(f.section)}<blockquote>${esc(f.quote)}</blockquote></li>` : `<li>${esc(id)}: ${esc(x.missing)}</li>`;
       }).join("")}</ul>`);
     }
+    if (dd && dd.code.length > 0) parts.push(`<h4>${esc(x.code)}</h4><ul>${dd.code.map((k) => `<li>${esc(k)}</li>`).join("")}</ul>`);
     parts.push(`<h4>${esc(t.results)}</h4>${resultsTable(mine)}`);
     if (dd) {
       parts.push(`<h4>${esc(x.graph)}</h4>`, graph(d.title, [
         { label: t.requirements, items: d.requirements.map((id) => reqTitle.get(id)?.key ?? id) },
         { label: x.facts, items: dd.facts },
         { label: x.code, items: dd.code },
-      ]));
+      ], esc));
     }
     parts.push("</section>");
     return parts.join("");
@@ -116,7 +127,7 @@ export function renderReportHtml(doc: ReportDocument): string {
 
   return [
     "<!doctype html>",
-    `<html lang="${doc.lang}"><head><meta charset="utf-8">`,
+    `<html lang="${esc(doc.lang)}"><head><meta charset="utf-8">`,
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
     `<title>${esc(t.title)}: ${esc(doc.project)}</title>`,
     "<style>body{font-family:sans-serif;max-width:1200px;margin:1em auto;padding:0 1em}table{border-collapse:collapse;margin:.5em 0}th,td{border:1px solid #999;padding:2px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}blockquote{margin:.3em 0;padding-left:.8em;border-left:3px solid #bbb;white-space:pre-wrap;overflow-wrap:anywhere}section{border-top:2px solid #ccc;margin-top:1em}svg{max-width:100%;height:auto}</style>",

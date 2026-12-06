@@ -69,6 +69,30 @@ describe("report", { timeout: 30_000 }, () => {
     expect(bad.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "pdf", allowed: ["md", "json", "html"] });
   });
 
+  it("html: a result about the decision's requirement or code sits in its section", async () => {
+    const html = (await sb.run(["report", "--format", "html"])).out;
+    const section = html.slice(html.indexOf("<section>"), html.indexOf("</section>"));
+    expect(section).toContain("kv.atomic-requirement");
+    expect(section).toContain("kv.read-then-write:src/booking.ts#claimSlot");
+  });
+
+  it("html: redaction markers come out as text, not as tags", async () => {
+    const req = join(sb.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    await writeFile(req, (await readFile(req, "utf8")).replace(/^title: .*$/m, "title: double booking Bearer abc123def456"));
+    const html = (await sb.run(["report", "--format", "html"])).out;
+    expect(html).toContain("Bearer &lt;redacted&gt;");
+    expect(html).not.toContain("<redacted>");
+  });
+
+  it("html with --json lists the cited quotes and headings in untrusted[]", async () => {
+    const r = await sb.run(["report", "--format", "html", "--json"]);
+    const content = reportOf(r).content as string;
+    expect(r.env?.untrusted.length).toBeGreaterThan(0);
+    const texts = r.env!.untrusted.map((u) => u.text);
+    expect(texts.some((t) => content.includes(t.slice(0, 40)))).toBe(true);
+    expect(r.env!.untrusted.every((u) => u.provenance === "documented" && u.source.startsWith("SF-"))).toBe(true);
+  });
+
   it("lists a hand-edited ledger record as a result, and names an unreadable one instead of failing", async () => {
     const dir = join(sb.repo, ".flareplan/ledger/decisions");
     const [file] = (await readdir(dir)).filter((n) => n.endsWith(".json"));

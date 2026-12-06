@@ -1,5 +1,7 @@
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
+import { testLabel } from "../protocol/attest.ts";
+import { decisionSubjects } from "./madr.ts";
 
 export type ReportLang = "en" | "ja";
 
@@ -34,8 +36,9 @@ export interface ReportDocument {
 export interface ReportDetail {
   requirements: { id: string; key: string; title: string }[];
   /** Page text: untrusted, shown escaped and only ever as a quote. */
-  facts: { id: string; url: string; section: string; quote: string; freshness: string }[];
-  by_decision: Record<string, { facts: string[]; code: string[]; proof: { id: string; statement: string; status: string; strength: string; test: string }[] }>;
+  facts: { id: string; url: string; section: string; quote: string; freshness: string; needs_review: boolean; suspicious_content: boolean }[];
+  /** `subjects`: what a check result can be about for this decision (see decisionSubjects); `proof.candidate` is the option the test belongs to. */
+  by_decision: Record<string, { facts: string[]; code: string[]; subjects: string[]; proof: { id: string; statement: string; status: string; strength: string; test: string; label: string; candidate: string }[] }>;
 }
 
 /** `model` may be a stub when the ledger could not be loaded: then only the check results are reported. */
@@ -81,7 +84,7 @@ export function buildReport(
     requirements: (model.requirements ?? []).map((r) => ({ id: r.id, key: r.input.key, title: r.input.title })),
     facts: cited.flatMap((id) => {
       const f = facts.get(id);
-      return f ? [{ id, url: f.url, section: f.section, quote: f.quote, freshness: f.freshness }] : [];
+      return f ? [{ id, url: f.url, section: f.section, quote: f.quote, freshness: f.freshness, needs_review: f.needs_review, suspicious_content: f.suspicious_content }] : [];
     }),
     by_decision: Object.fromEntries(
       model.decisions.map((d) => [
@@ -89,7 +92,8 @@ export function buildReport(
         {
           facts: Object.keys(d.deps.facts),
           code: Object.keys(d.deps.code),
-          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
+          subjects: [...decisionSubjects(d, model.requirements ?? [])],
+          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, label: testLabel(o), candidate: o.candidate, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
         },
       ]),
     ),

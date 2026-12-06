@@ -106,15 +106,24 @@ export function madrLangOf(text: string): MadrLang | null {
   return end < 0 ? null : ((/^ {2}lang: (en|ja)$/m.exec(text.slice(0, end))?.[1] as MadrLang | undefined) ?? null);
 }
 
+/** The names a check result can be about for this decision: its ID, its requirements, the code it cites or its requirements link. */
+export function decisionSubjects(d: Pick<Decision, "id" | "requirements" | "candidates" | "judgments">, requirements: readonly Pick<Model["requirements"][number], "id" | "input">[]): Set<string> {
+  const refs = [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)];
+  const codeKeys = refs.flatMap((e) => ("code" in e ? [e.code] : []));
+  return new Set([d.id, ...d.requirements, ...codeKeys, ...d.requirements.flatMap((id) => requirements.find((x) => x.id === id)?.input.links?.code ?? [])]);
+}
+
+/** Results about a decision (shared by the MADR and HTML views): an exact subject match, or an action that blocks it. */
+export const resultsAbout = (id: string, subjects: ReadonlySet<string>, results: readonly CheckResult[]): CheckResult[] =>
+  results.filter((r) => subjects.has(r.subject) || r.actions.some((a) => a.blocking.includes(id)));
+
 export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: readonly CheckResult[]): string {
   const t = LABELS[lang];
   const reqs = d.requirements.map((id) => ({ id, r: m.requirements.find((x) => x.id === id) }));
   const refs = [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)];
   const facts = uniq(refs.flatMap((e) => ("fact" in e ? [e.fact] : [])));
   const codeKeys = uniq(refs.flatMap((e) => ("code" in e ? [e.code] : [])));
-  // Results about this decision: its own ID, its requirements, the code it cites or links, or an action it waits on.
-  const subjects = new Set([d.id, ...d.requirements, ...codeKeys, ...reqs.flatMap(({ r }) => r?.input.links?.code ?? [])]);
-  const mine = results?.filter((r) => subjects.has(r.subject) || r.actions.some((a) => a.blocking.includes(d.id)));
+  const mine = results && resultsAbout(d.id, decisionSubjects(d, m.requirements), results);
   const front = {
     status: d.status,
     date: d.updated_at.slice(0, 10),
