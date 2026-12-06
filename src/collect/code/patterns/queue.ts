@@ -497,8 +497,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (obj?.type === "ThisExpression") return rewritten("this") ? null : (methods.get(method!) ?? null);
       if (obj?.type !== "Identifier" || resolve(obj) || rewritten(obj.name)) return null;
       const holder = topLevel(program, obj.name);
-      // An object that code outside this scope may change (`register(svc)`) may hold other methods by then.
-      return (holder?.type === "ObjectExpression" && !changedOutside(obj.name) ? methodsOf(holder.properties, functions).get(method!) : undefined) ?? null;
+      // An object that code outside this scope may change (`register(svc)`), or whose own methods set this member
+      // (`init() { this.send = deliver; }`), may hold another method by then.
+      const reset = !!holder && (writes.members.get("this") ?? []).some((w) => within(w.at, holder) && (w.key === null || w.key === method));
+      return (holder?.type === "ObjectExpression" && !reset && !changedOutside(obj.name) ? methodsOf(holder.properties, functions).get(method!) : undefined) ?? null;
     };
     /**
      * Parameters of `fn` that get known values: `args[i]` goes to parameter `i + skip`, the ones before are known

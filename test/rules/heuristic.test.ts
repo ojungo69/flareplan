@@ -186,6 +186,7 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     ["an exported table, which another module may fill", "export const handlers = new Map();", 'for (const m of batch.messages) await handlers.get("k").run(m);'],
     ["thenables a module-level push keeps, awaited together", 'import { deliver } from "./deliver";\nconst hooks = [];\nhooks.push({ then: (r) => deliver(r) });', "for (const m of batch.messages) await Promise.all(hooks);"],
     ["a same-file function run through call() on a top-level alias", 'import { deliver } from "./deliver";\nasync function handle(m) { await deliver(m); }\nconst h = handle;', "for (const m of batch.messages) await h.call(null, m);"],
+    ["a method its object's own method replaces at module level", 'import { deliver } from "./deliver";\nconst svc = { send(m) { console.log(m.body); }, init() { this.send = deliver; } };\nsvc.init();', "for (const m of batch.messages) svc.send(m);"],
   ])("are unknown, from the scanner's own fact, for a consumer that calls %s", (_, top, body) => {
     const text = `const URL = "https://hooks.example.invalid";\n${top}\nexport default { async queue(batch, env) { ${body} } };`;
     const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
