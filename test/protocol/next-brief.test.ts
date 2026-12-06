@@ -75,4 +75,14 @@ describe("briefText", () => {
       "flareplan next --json gives the command for each.",
     ]);
   });
+
+  it("names at most a few blocked records and counts the rest, however many there are", () => {
+    const ids = Array.from({ length: 300 }, (_, i) => `OBL-p${i}-1a2b3c4d`);
+    const a = makeAction("big", { kind: "run_obligation", actor: "agent", blocking: ids, template: "obligation_open", argv: ["attest", "OBL-x"], doneWhen: "d" });
+    const out = briefText({ agent: [a], user: [], counts: ["1 for the agent"], repoArg: " --repo ../.." });
+    expect(out).toContain(`blocks ${ids.slice(0, 5).join(" ")} and 295 more`);
+    expect(out).not.toContain(ids[5]!);
+    expect(out.length).toBeLessThan(600);
+    expect(out).toContain("flareplan next --json --repo ../.. gives the command for each.");
+  });
 });

@@ -84,9 +84,10 @@ export async function validateCase(caseDir: string, c: DevCase, seedIds: Readonl
     if (!e.basis && !e.spec) problems.push(`expect[${i}]: cite a basis fact or a spec section`);
     if (e.step !== undefined && !(c.steps[e.step - 1] && "run" in c.steps[e.step - 1]!)) problems.push(`expect[${i}]: step ${e.step} is not a run step`);
   }
-  // Account recordings (fixtures/account/*) belong to Task 9, so only files that exist today are checked.
-  const files = [c.repo, c.overlay, c.home, ...Object.values(c.repos ?? {}), ...Object.values(c.fetch ?? {})];
+  // A misspelled account path would make replayExec fail, and the case would silently test a "cf failed" run.
+  const files = [c.repo, c.overlay, c.home, c.account, ...Object.values(c.repos ?? {}), ...Object.values(c.fetch ?? {})];
   for (const s of c.steps) {
+    if ("account" in s) files.push(s.account);
     if ("write" in s) files.push(s.write.from);
     if ("serve" in s) files.push(...Object.values(s.serve));
   }
