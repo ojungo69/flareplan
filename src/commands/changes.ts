@@ -45,13 +45,13 @@ export const changes: Command = (argv, ctx) =>
         blocking: [i.id, i.decision],
         template: "changes.triage",
         params: { impact: i.id, decision: i.decision },
-        argv: ["change", "triage", i.id],
+        argv: ["change", "triage", i.id, "--verdict", `<${VERDICTS.join("|")}>`],
         options: [...VERDICTS],
         doneWhen: "the impact is triaged",
       }),
     );
     if (suppressionsInvalid) {
-      actions.push(makeAction("suppressions", { kind: "resolve_conflict", actor: "user", template: "changes.suppressions-invalid", argv: ["changes"], doneWhen: "suppressions.json is valid JSON again, or removed" }));
+      actions.push(makeAction("suppressions", { kind: "resolve_conflict", actor: "user", template: "changes.suppressions-invalid", argv: ["changes"], doneWhen: "suppressions.json is valid again, or removed" }));
     }
     if (state.status === "unavailable") {
       actions.push(makeAction("directory", { kind: "fetch_source", actor: "agent", template: "changes.directory-unavailable", params: { reason: state.reason }, argv: ["changes"], doneWhen: "directory.status is ok" }));
@@ -64,7 +64,7 @@ export const changes: Command = (argv, ctx) =>
         actions,
         errors: [],
         untrusted,
-        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}. Note: the Directory diff is against the catalog, not a stored snapshot; suppressions.json is an unsigned file.`,
+        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}. Note: the Directory diff is against the catalog, not a stored snapshot; suppressions.json is sealed by a digest in the private state dir; a hand-edited file is refused.`,
       },
     };
   });

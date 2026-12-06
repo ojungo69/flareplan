@@ -12,7 +12,10 @@ export interface DirectoryEntry {
 
 // Entries read "[**D1** A short description](https://developers.cloudflare.com/d1/)"; some carry a stray letter
 // before the bold name ("[A**Account** ..."). Only links on the docs host count.
-const ENTRY = /\[[^\]*]{0,3}\*\*([^*\]]+)\*\*[^\]]*\]\((https:\/\/developers\.cloudflare\.com\/[^)\s]*)\)/g;
+// Every span has a bound: an open-ended one rescans to the end of the page at each `[**` start of a malformed page (quadratic).
+const ENTRY = /\[[^\]*]{0,3}\*\*([^*\]]{1,200})\*\*[^\]]{0,400}\]\((https:\/\/developers\.cloudflare\.com\/[^)\s]{0,500})\)/g;
+
+const SLUG = /^[a-z0-9][a-z0-9._-]{0,99}(?:\/[a-z0-9][a-z0-9._-]{0,99}){0,5}$/;
 
 /**
  * The products the Docs directory page lists. External text: names are cleaned and clipped, and callers keep them
@@ -26,7 +29,8 @@ export function parseDirectory(md: string): DirectoryEntry[] {
     const url = m[2]!.replace(HIDDEN, "").split(/[?#]/)[0]!;
     const slug = url.slice(HOST.length).replace(/^\/+|\/+$/g, "");
     const name = m[1]!.replace(HIDDEN, "").replace(/\s+/g, " ").trim().slice(0, 100);
-    if (slug === "" || name === "" || seen.has(slug)) continue;
+    // Slugs reach results[] and Action arguments: only the plain docs-path grammar passes, nothing else from the page.
+    if (!SLUG.test(slug) || name === "" || seen.has(slug)) continue;
     seen.add(slug);
     out.push({ slug, name, url: `${HOST}/${slug}/` });
   }

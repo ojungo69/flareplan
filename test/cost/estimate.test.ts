@@ -88,3 +88,13 @@ describe("catalog/prices.json", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 });
+
+describe("estimateAccountCost: base and candidate limits", () => {
+  it("limits_exceeded is about the usage given; a limit only the candidate crosses is listed apart", () => {
+    const base = usage("free", { "workers.requests": 2_000_000 });
+    const candidate = usage("free", { "workers.requests": 2_000_000 });
+    const e = est("free", [base], { candidate });
+    expect(e.limits_exceeded).toEqual([]);
+    expect(e.candidate_limits_exceeded).toEqual([{ metric: "workers.requests", period: "day" }]);
+  });
+});

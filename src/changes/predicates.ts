@@ -30,15 +30,16 @@ function codeMatches(glob: string, deps: DecisionDeps): string[] {
 export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: DecisionDeps, m: Model): PredicateStatus {
   if ("fact_changed" in p) {
     const s = compare(prev.facts[p.fact_changed], cur.facts[p.fact_changed]);
-    if (s !== "fired") return s;
+    if (s === "not_evaluated") return s;
     // A fact ID binds its URL and quote (src/collect/sources/facts.ts), so a changed digest under one ID means the
     // context around the quote moved or the quote left the page. Spec §8.3: a context-only change keeps the fact
-    // current with needs_review and does not notify (impact.ts still records it silently); a fact that went stale
-    // or into conflict fires; an unreachable page proves nothing either way.
+    // current with needs_review and does not notify (impact.ts still records it silently). Freshness comes first,
+    // because a fact that went stale or into conflict keeps its digests: an unreachable page proves nothing either
+    // way, and a stale or conflicting fact fires.
     const f = m.facts.get(p.fact_changed);
-    if (f?.freshness === "current") return "not_fired";
     if (f?.freshness === "unavailable") return "not_evaluated";
-    return "fired";
+    if (f && f.freshness !== "current") return "fired";
+    return f ? "not_fired" : s;
   }
   if ("requirement_changed" in p) return compare(prev.requirements[p.requirement_changed], cur.requirements[p.requirement_changed]);
   if ("code_changed" in p) {

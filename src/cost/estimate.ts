@@ -19,7 +19,10 @@ export interface CostEstimate {
   base: CostLine[];
   with_candidate: CostLine[] | null;
   incremental: number | null;
+  /** What the usage given exceeds on its own. */
   limits_exceeded: { metric: MetricId; period: string }[];
+  /** What only the candidate's added usage pushes over a limit; empty without a candidate. */
+  candidate_limits_exceeded: { metric: MetricId; period: string }[];
   uncomputed: MetricId[];
   notes: string[];
 }
@@ -91,13 +94,12 @@ export function estimateAccountCost(input: {
     if (n > 0 && n < input.projects.length) notes.push(`${m} is given by ${n} of ${input.projects.length} projects; the others are not counted as 0`);
   }
 
-  const exceeded = [...base.exceeded, ...(withC?.exceeded ?? [])];
-  const limits_exceeded = exceeded.filter((e, i) => exceeded.findIndex((x) => x.metric === e.metric && x.period === e.period) === i);
+  const candidate_limits_exceeded = (withC?.exceeded ?? []).filter((e) => !base.exceeded.some((x) => x.metric === e.metric && x.period === e.period));
   // The increase is only a number when every metric the candidate touches has a price.
   const candidateMetrics = input.candidate ? Object.keys(input.candidate.scenarios[scenario] ?? {}) : [];
   const incremental =
     withC && plan === "paid" && candidateMetrics.every((m) => !unpriced.has(m as MetricId)) ? total(withC.lines) - total(base.lines) : null;
-  return { base: base.lines, with_candidate: withC?.lines ?? null, incremental, limits_exceeded, uncomputed, notes };
+  return { base: base.lines, with_candidate: withC?.lines ?? null, incremental, limits_exceeded: base.exceeded, candidate_limits_exceeded, uncomputed, notes };
 }
 
 export { total as totalOf };

@@ -39,15 +39,17 @@ export function environmentsDiffer(m: Model): boolean {
   return sets.some((s) => !sameSet(s, sets[0]!));
 }
 
-/** Catalog products used in every environment, plus those the code facts show. A staging-only binding is not status quo. */
+/**
+ * Catalog products used in every environment. The code facts add a product only when no environment list rules it out:
+ * code that calls a binding declared in staging alone is not status quo for production. Without a readable config the
+ * code facts are all there is.
+ */
 export function productsInUse(m: Model): string[] {
   const sets = (m.config?.environments ?? []).map(envProducts);
   const used = new Set<string>(sets.length === 0 ? [] : [...sets[0]!].filter((x) => sets.every((s) => s.has(x))));
   for (const f of m.code.facts) {
-    if (f.kind.startsWith("kv.")) used.add("kv");
-    else if (f.kind.startsWith("d1.")) used.add("d1");
-    else if (f.kind.startsWith("queue.")) used.add("queues");
-    else if (f.kind === "do.class") used.add("durable-objects");
+    const product = f.kind.startsWith("kv.") ? "kv" : f.kind.startsWith("d1.") ? "d1" : f.kind.startsWith("queue.") ? "queues" : f.kind === "do.class" ? "durable-objects" : undefined;
+    if (product && sets.every((s) => s.has(product))) used.add(product);
   }
   return m.catalog.products.map((p) => p.id).filter((id) => used.has(id));
 }
@@ -63,6 +65,8 @@ interface Mode {
   incomplete?: boolean;
   /** An external system's capabilities are not in the catalog, so what it gives is unverified. */
   external?: boolean;
+  /** A claim whose facts are not all current in here is no longer established. */
+  facts?: Model["facts"];
 }
 
 function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: string[], needed: string[], mode: Mode = {}): Candidate {
@@ -71,8 +75,10 @@ function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: 
   for (const capability of needed) {
     const claims = chosen.flatMap((p) => p.capabilities.filter((c) => c.capability === capability));
     if (claims.length > 0) {
+      // A claim whose facts went stale, into conflict or away is no longer established; a claim without facts has none to lose.
+      const current = claims.filter((c) => c.fact_ids.every((id) => mode.facts === undefined || mode.facts.get(id)?.freshness === "current"));
       // A claim that rests only on a product still in beta is not confirmed for production use.
-      const preGa = claims.every((c) => PRE_GA.has(chosen.find((p) => p.id === c.product)?.status.value ?? ""));
+      const preGa = current.length === 0 || current.every((c) => PRE_GA.has(chosen.find((p) => p.id === c.product)?.status.value ?? ""));
       const statusFacts = preGa ? claims.flatMap((c) => chosen.find((p) => p.id === c.product)?.status.fact_ids ?? []) : [];
       (preGa ? out.unverified : out.satisfies).push(capability);
       out.facts.push({ capability, fact_ids: uniq([...claims.flatMap((c) => c.fact_ids), ...statusFacts]) });
@@ -81,8 +87,10 @@ function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: 
       const gaps = chosen.flatMap((p) => (p.gaps ?? []).filter((g) => g.capability === capability));
       const gapFacts = uniq(gaps.flatMap((g) => g.fact_ids));
       out.facts.push({ capability, fact_ids: gapFacts });
-      // "Missing" is a negative claim: it needs a documented gap. No claim and no gap only means the catalog is silent.
-      (mode.incomplete || mode.external || gapFacts.length === 0 ? out.unverified : out.missing).push(capability);
+      // "Missing" is a negative claim: it needs a documented gap in every chosen product. A product the catalog is silent
+      // about (Hyperdrive's external database, say) may give the capability, so one product's gap is not enough.
+      const everyProductGap = chosen.length > 0 && chosen.every((p) => (p.gaps ?? []).some((g) => g.capability === capability));
+      (mode.incomplete || mode.external || !everyProductGap ? out.unverified : out.missing).push(capability);
     }
   }
   return out;
@@ -108,12 +116,14 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   const inUse = productsInUse(m);
   // A partly scanned repo (code.scope.not_examined) or environments that bind different products cannot prove an absence.
   const inventoryComplete = m.config !== null && m.config.dynamic.length === 0 && m.config.environments.every((e) => e.unresolved.length === 0) && m.code.scope.not_examined.length === 0 && !environmentsDiffer(m);
-  const statusQuo = candidate(catalog, "status-quo", "status-quo", inUse, capabilities, { incomplete: !inventoryComplete });
+  const mode: Mode = { incomplete: !inventoryComplete, facts: m.facts };
+  const statusQuo = candidate(catalog, "status-quo", "status-quo", inUse, capabilities, mode);
   const candidates: Candidate[] = [statusQuo];
 
-  // What no product in use provides. Planning does not need a documented gap, but it stays quiet when the inventory is partial.
+  // What no product in use provides. Planning needs no documented gap, and a partial inventory does not stop it: the
+  // alternatives stay on the list, and the candidates' own `unverified` says the inventory was partial.
   const inUseProducts = catalog.products.filter((p) => inUse.includes(p.id));
-  const lacking = inventoryComplete ? capabilities.filter((c) => !inUseProducts.some((p) => provides(p, c))) : [];
+  const lacking = capabilities.filter((c) => !inUseProducts.some((p) => provides(p, c)));
 
   const rank = (p: Product) => (PRE_GA.has(p.status.value) ? 1 : 0);
   // Greedy cover of what the status quo lacks: the product that closes most of it, GA before beta, then catalog order.
@@ -132,17 +142,17 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   };
 
   const minimal = plan();
-  candidates.push(candidate(catalog, "minimal-change", "minimal-change", [...inUse, ...minimal], capabilities, { incomplete: !inventoryComplete }));
+  candidates.push(candidate(catalog, "minimal-change", "minimal-change", [...inUse, ...minimal], capabilities, mode));
   const first = score(lacking);
   const top = Math.max(0, ...first.map((x) => x.n));
   for (const { p } of first.filter((x) => x.n === top && x.p.id !== minimal[0])) {
-    candidates.push(candidate(catalog, `add-${p.id}`, "new-service", [...inUse, ...plan(p)], capabilities, { incomplete: !inventoryComplete }));
+    candidates.push(candidate(catalog, `add-${p.id}`, "new-service", [...inUse, ...plan(p)], capabilities, mode));
   }
 
   const { source_of_truth, external_writers } = req.input.semantics;
   if (source_of_truth === "external" || (external_writers ?? []).length > 0) {
     const extra = source_of_truth === "external" ? ["hyperdrive"] : [];
-    candidates.push(candidate(catalog, "keep-external", "keep-external", [...inUse, ...extra], capabilities, { external: true }));
+    candidates.push(candidate(catalog, "keep-external", "keep-external", [...inUse, ...extra], capabilities, { external: true, facts: m.facts }));
   }
 
   return DiscoverResult.parse({ capabilities, capabilities_source: declared ? "declared" : "guessed", candidates, unclassified_products: unclassifiedProducts(directory, catalog) });

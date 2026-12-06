@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { addFact, disagreeing, listFacts, markConflicts, QuoteNotFoundError, refreshFact, resolveConflict, syncFacts, topicOf } from "../../../src/collect/sources/facts.ts";
+import { addFact, disagreeing, listFacts, loadSeedFacts, markConflicts, QuoteNotFoundError, refreshFact, resolveConflict, reviewFact, syncFacts, topicOf } from "../../../src/collect/sources/facts.ts";
 import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 import { FlareplanError } from "../../../src/core/errors.ts";
@@ -623,5 +623,103 @@ describe("refreshFact", () => {
     const fact = await add();
     expect(refreshFact(fact, KV, T1)).toEqual({ ...fact, fetched_at: T1 });
     expect(refreshFact(fact, { reason: "timeout" }, T1)).toEqual({ ...fact, freshness: "unavailable" });
+  });
+});
+
+describe("sync: passes and fetching", () => {
+  const counted = (pages: Record<string, string>) => {
+    const urls: string[] = [];
+    const inner = fixtureFetcher(pages);
+    const f: Fetcher = (u) => {
+      urls.push(u.href);
+      return inner(u);
+    };
+    return { f, urls };
+  };
+  it("a pass after a revision clash fetches the pages again instead of reusing the older observation", async () => {
+    await add();
+    const { f, urls } = counted({ [KV_URL]: doc("kv-how.changed.md") });
+    let times = 1;
+    const racing: Ledger = {
+      ...ledger,
+      write: (async (...args: Parameters<Ledger["write"]>) => {
+        if (times-- > 0) await add({}, undefined, T1);
+        return ledger.write(...args);
+      }) as Ledger["write"],
+    };
+    await syncFacts(racing, f, T2);
+    expect(urls.filter((u) => u === KV_URL)).toHaveLength(2);
+  });
+  it("distinct pages are fetched together, at most four at a time", async () => {
+    const seeds = loadSeedFacts();
+    const urls = [...new Set(seeds.map((x) => x.url))].slice(0, 6);
+    for (const u of urls) {
+      const { kind: _k, schema_version: _s, revision: _r, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = seeds.find((x) => x.url === u)!;
+      await ledger.write("SourceFact", content, { expectRevision: null, actor: "flareplan", now: T0 });
+    }
+    let live = 0;
+    let peak = 0;
+    const f: Fetcher = async (u) => {
+      live++;
+      peak = Math.max(peak, live);
+      await new Promise((r) => setTimeout(r, 15));
+      live--;
+      return { status: 404, contentType: "text/plain", body: "", finalUrl: u.href };
+    };
+    await syncFacts(ledger, f, T1);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("a renamed heading", () => {
+  const PAGE = (h: string) => `# Page\n\n## ${h}\n\nThe limit is 5 per day.\n`;
+  it("is followed by an added fact when the sentence around the quote is unchanged, and not by a seed's curated label", async () => {
+    const fact = await add({ quote: "The limit is 5 per day." }, fixtureFetcher({ [KV_URL]: PAGE("Limits") }));
+    expect(fact.section).toBe("Limits");
+    const renamed = PAGE("Account limits");
+    expect(refreshFact(fact, renamed, T1).section).toBe("Account limits");
+    expect(refreshFact({ ...fact, origin: "seed" } as SourceFact, renamed, T1).section).toBe("Limits");
+  });
+});
+
+describe("resolveConflict under a concurrent resolve", () => {
+  const LIMITS_URL = "https://developers.cloudflare.com/workers/platform/limits/";
+  const SKILL_URL = "https://raw.githubusercontent.com/cloudflare/skills/000000000000000000000000000000000000a001/skills/cloudflare/SKILL.md";
+  const pages = fixtureFetcher({ [LIMITS_URL]: doc("raw/pricing-limits--workers-limits.md"), [SKILL_URL]: "# Cloudflare\n\n## Limits\n\n- Workers Free plan: 10,000 requests per day\n" });
+  it("never sets both sides of a conflict aside: the second resolve is refused", async () => {
+    const a = await add({ url: SKILL_URL, key: "workers-free-daily-requests", quote: "Workers Free plan: 10,000 requests per day", claim: "10,000." }, pages, T0);
+    const b = await add({ url: LIMITS_URL, key: "workers-free-daily-requests", quote: "Accounts on the Workers Free plan have a daily request limit of 100,000 requests", claim: "100,000." }, pages, T1);
+    let rival = true;
+    // The other person's resolve completes after this one has read the ledger, before it writes.
+    const wrapped: Ledger = {
+      ...ledger,
+      list: (async (...args: Parameters<Ledger["list"]>) => {
+        const out = await ledger.list(...args);
+        if (rival && args[0] === "SourceFact") {
+          rival = false;
+          await resolveConflict(ledger, b.id, "the docs are authoritative", T2);
+        }
+        return out;
+      }) as Ledger["list"],
+    };
+    await expect(resolveConflict(wrapped, a.id, "the skill is authoritative", T3)).rejects.toMatchObject({ code: expect.stringMatching(/E_VALIDATION|E_REVISION_CONFLICT/) });
+    const after = await listFacts(ledger);
+    expect(after.find((f) => f.id === b.id)?.set_aside).toBeUndefined();
+    expect(after.find((f) => f.id === a.id)?.set_aside).toMatchObject({ kept: b.id });
+  });
+});
+
+describe("reviewFact", () => {
+  it("clears needs_review and marks the fact reviewed, once; sync keeps it cleared", async () => {
+    const fact = await add();
+    await syncFacts(ledger, fixtureFetcher({ [KV_URL]: doc("kv-how.changed.md") }), T1);
+    expect((await ledger.read("SourceFact", fact.id))?.needs_review).toBe(true);
+    const done = await reviewFact(ledger, fact.id, T2);
+    expect(done).toMatchObject({ needs_review: false, review: "reviewed", updated_by: "human" });
+    expect(await reviewFact(ledger, fact.id, T3)).toMatchObject({ revision: done.revision });
+    await syncFacts(ledger, fixtureFetcher({ [KV_URL]: doc("kv-how.changed.md") }), T3);
+    expect((await ledger.read("SourceFact", fact.id))?.needs_review).toBe(false);
+    await expect(reviewFact(ledger, "SF-nope-0000", T3)).rejects.toMatchObject({ code: "E_UNKNOWN_FACT" });
   });
 });

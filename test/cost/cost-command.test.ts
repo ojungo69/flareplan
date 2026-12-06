@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -106,5 +106,33 @@ describe("cost command", () => {
     const a = await repo(base, "a", usageYaml("free", 4_000_000));
     const { env } = await run(a, []);
     expect(env.results[0]?.limits_exceeded).toEqual([{ metric: "workers.requests", period: "day" }]);
+  });
+});
+
+describe("cost command: what the result states", () => {
+  it("labels the total as covering priced metrics only, and a default plan as assumed", async () => {
+    const a = await repo(base, "a", usageYaml("paid", 6_000_000));
+    const r = (await run(a, [])).env.results[0] as unknown as Record<string, unknown>;
+    expect(r).toMatchObject({ total_scope: "priced_metrics_only", total_complete: false, plan_basis: "usage.yaml" });
+    const none = await repo(base, "none", null);
+    const d = (await run(none, [])).env.results[0] as unknown as Record<string, unknown> & { notes: string[] };
+    expect(d).toMatchObject({ plan: "paid", plan_basis: "assumed_paid" });
+    expect(d.notes.join(" ")).toContain("plan assumed to be paid");
+  });
+  it("another registered project whose .flareplan is a symlink out of it is refused, not read", async () => {
+    const a = await repo(base, "a", usageYaml("paid", 1));
+    const outside = join(base, "outside");
+    await mkdir(join(outside, "inputs"), { recursive: true });
+    await writeFile(join(outside, "inputs", "usage.yaml"), usageYaml("paid", 5));
+    const b = join(base, "b");
+    await mkdir(b, { recursive: true });
+    await symlink(outside, join(b, ".flareplan"));
+    await register([
+      { repo: a, project: "a", account_label: "main" },
+      { repo: b, project: "b", account_label: "main" },
+    ]);
+    const { exit, env } = await run(a, ["--account"]);
+    expect(exit).not.toBe(0);
+    expect(env.errors.length).toBeGreaterThan(0);
   });
 });

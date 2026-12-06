@@ -56,3 +56,15 @@ describe("unclassifiedProducts", () => {
     expect(unclassifiedProducts(fake, catalog)).toEqual([{ slug: "d1-clone", name: "D1" }]);
   });
 });
+
+describe("parseDirectory on hostile pages", () => {
+  it("a malformed page of unclosed '[**' starts is read in linear time (160 KB took 9 s when quadratic)", () => {
+    const t = Date.now();
+    expect(parseDirectory("[**a".repeat(40_000))).toEqual([]);
+    expect(Date.now() - t).toBeLessThan(2000);
+  });
+  it("a slug outside the plain docs-path grammar never passes, whatever its characters", () => {
+    const md = ["Up", "x;rm", "x%2e", "ok/sub-1"].map((p, i) => `[**N${i}** x](https://developers.cloudflare.com/${p}/)`).join("\n");
+    expect(parseDirectory(md).map((e) => e.slug)).toEqual(["ok/sub-1"]);
+  });
+});
