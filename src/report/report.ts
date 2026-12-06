@@ -1,3 +1,4 @@
+import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
 import { testLabel } from "../protocol/attest.ts";
@@ -112,6 +113,7 @@ export const LABELS = {
     generated: "Generated",
     decisions: "Decisions",
     none: "No decisions recorded yet.",
+    badDecisionId: "No decisions could be shown. See the ledger check results below.",
     notLoaded: "The ledger could not be read: decisions and rule results are not shown. See the check results below.",
     status: "Status",
     review: "Review",
@@ -133,6 +135,7 @@ export const LABELS = {
     generated: "生成日時",
     decisions: "判断",
     none: "記録された判断はまだありません。",
+    badDecisionId: "表示できる判断がありません。下の台帳の検査結果を見てください。",
     notLoaded: "台帳を読めませんでした。判断とルールの結果は表示していません。下の検査の結果を見てください。",
     status: "状態",
     review: "レビュー",
@@ -151,20 +154,28 @@ export const LABELS = {
   },
 } as const;
 
-/** Controls and zero-width or bidi marks become spaces, so redaction and escaping see the text a reader sees (newlines survive). */
-export const normalize = (s: string): string => s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ");
+export function decisionListNotice(doc: ReportDocument): string | null {
+  const t = LABELS[doc.lang];
+  if (!doc.ledger_loaded) return t.notLoaded;
+  if (doc.decisions.length > 0) return null;
+  return doc.results.some((r) => r.rule === "ledger.bad_id" && r.subject.startsWith("ledger/decisions/")) ? t.badDecisionId : t.none;
+}
+
+const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+
+/** Replace hidden characters with spaces so redaction sees token separators. Keep line feeds in quoted text. */
+export const normalize = (s: string): string => s.replace(UNSAFE, (c) => c === "\n" ? c : " ");
 
 /**
- * Records hold agent-written text: every value is normalized, redacted, then escaped with md() (no HTML, links, headings
- * or table breaks), in that order, so md() never rewrites a secret before the redaction sees it.
+ * Record text is normalized, redacted, then escaped with md(). This order keeps Markdown escapes out of redaction.
  */
 export function renderReportMarkdown(doc: ReportDocument, redact: (s: string) => string = (s) => s): string {
   const line = (s: string) => md(redact(normalize(s)));
   const quote = (s: string) => redact(normalize(s.replace(/\r\n?/g, "\n"))).split("\n").map((l) => `> ${md(l)}`).join("\n");
   const t = LABELS[doc.lang];
   const out = [`# ${t.title}: ${line(doc.project)}`, "", `${t.generated}: ${doc.generated_at}`, "", `## ${t.decisions}`, ""];
-  if (!doc.ledger_loaded) out.push(t.notLoaded, "");
-  else if (doc.decisions.length === 0) out.push(t.none, "");
+  const notice = decisionListNotice(doc);
+  if (notice) out.push(notice, "");
   for (const d of doc.decisions) {
     out.push(`### ${line(d.title)} (${d.id})`, "");
     out.push(`- ${t.status}: ${d.status}`, `- ${t.review}: ${d.review}`, `- ${t.selected}: ${line(d.selected)}`, `- ${t.revision}: ${d.revision}`);

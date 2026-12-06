@@ -2,12 +2,14 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { digest } from "../../src/core/canonical.ts";
 import { FlareplanError } from "../../src/core/errors.ts";
 import { GENERATED, openLedger, type RecordContent } from "../../src/core/ledger.ts";
+import { acquireLock } from "../../src/core/lock.ts";
+import { buildEnvelope, printEnvelope } from "../../src/core/output.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import { LedgerEvent, SourceFact } from "../../src/core/schema/records.ts";
 
@@ -98,6 +100,18 @@ describe("ledger write and read", () => {
     expect((await ledger.list("SourceFact")).map((r) => r.id)).toEqual(["SF-a-fact", "SF-z-fact"]);
     expect(await ledger.list("Decision")).toEqual([]);
   });
+
+  it("rejects a mismatched record by ID without treating its file as available for a new write", async () => {
+    const ledger = await openLedger(root);
+    const written = await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    const file = join(root.ledger, "facts", `${written.id}.json`);
+    await writeFile(file, JSON.stringify({ ...written, id: "SF-edited-id" }));
+    expect(await ledger.list("SourceFact")).toEqual([]);
+    await expect(ledger.read("SourceFact", written.id)).rejects.toMatchObject({ info: { got: "bad_id" } });
+    await expect(ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW })).rejects.toMatchObject({ info: { got: "bad_id" } });
+    expect(JSON.parse(await readFile(file, "utf8")).id).toBe("SF-edited-id");
+    expect(await ledger.verify()).toEqual([{ id: written.id, file: `ledger/facts/${written.id}.json`, problem: "bad_id" }]);
+  });
 });
 
 describe("revision conflicts", () => {
@@ -179,6 +193,35 @@ describe("lock", () => {
     const ledger = await openLedger(root, { lockWaitMs: 200 });
     expect(await codeOf(ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW }))).toBe("E_LOCKED");
     expect(await readFile(join(root.ledger, ".lock"), "utf8")).toBe(held);
+  });
+
+  it.each([
+    ["default ledger", false, "ledger/.lock", "ledger/.lock", "ledger/.lock", "state root"],
+    ["ledger under the home", true, "custom-state-directory/ledger/.lock", "ledger/.lock", "ledger/.lock", "state root"],
+    ["private requirement lock", true, "state/example/requirements/.edit.lock", "requirements/.edit.lock", "state/example/requirements/.edit.lock", "FLAREPLAN_HOME"],
+  ])("gives a conditional recovery action for the %s", async (_name, inHome, file, label, rel, scope) => {
+    const lock = join(inHome ? root.home : root.root, file);
+    await mkdir(dirname(lock), { recursive: true });
+    const held = JSON.stringify({ pid: process.pid, at: NOW, extra: "field-that-should-not-be-printed" });
+    await writeFile(lock, held);
+    const err = await acquireLock(lock, 0, label).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(FlareplanError);
+    const { info } = err as FlareplanError;
+    expect(info).toMatchObject({ code: "E_LOCKED", path: rel, fix: { kind: "resolve_conflict", actor: "user", why: { params: { pid: process.pid, since: NOW } } } });
+    const { envelope, exitCode } = buildEnvelope("review", { results: [], actions: [], errors: [info], summary: "E_LOCKED" });
+    expect(exitCode).toBe(3);
+    for (const format of ["text", "json"] as const) {
+      const out = printEnvelope(envelope, format);
+      expect(out.includes(base)).toBe(false);
+      expect(out.includes("custom-state-directory")).toBe(false);
+      expect(out.includes("field-that-should-not-be-printed")).toBe(false);
+      expect(out).toContain(rel);
+      expect(out).toContain(scope);
+      expect(out).toContain(String(process.pid));
+      expect(out).toContain(NOW);
+      expect(out).toMatch(/if no FlarePlan process .*delete/i);
+    }
+    expect(await readFile(lock, "utf8")).toBe(held);
   });
 });
 

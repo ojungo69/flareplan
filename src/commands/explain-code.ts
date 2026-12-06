@@ -37,8 +37,8 @@ const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
     ja: { meaning: "パスが状態の保存場所やリポジトリの外を指しているか、.. を含んでいます。", fix: ".flareplan/inputs/proposals/<key>.json のように、リポジトリの中のパスを使ってください。" },
   },
   E_LOCKED: {
-    en: { meaning: "Another FlarePlan process holds the ledger lock and did not release it in time (exit code 3). A lock whose process is dead, or that is older than 60 seconds, is taken over automatically.", fix: "Wait and run the command again. If it persists, check for a running flareplan process." },
-    ja: { meaning: "別の FlarePlan のプロセスが台帳のロックを持っていて、時間内に解放されませんでした（終了コード 3）。プロセスが終了したロック、または 60 秒より古いロックは、自動で引き継ぎます。", fix: "少し待って、もう一度実行してください。続くときは、動いている flareplan のプロセスを確かめてください。" },
+    en: { meaning: "FlarePlan could not acquire a lock in time (exit code 3). A lock naming a live PID stays in place regardless of age, even if the OS has reused the PID.", fix: "Check the PID and file named by the error. If no FlarePlan process with that PID is running and the file still contains the same lock, delete that file and retry. Otherwise wait and retry." },
+    ja: { meaning: "FlarePlan が時間内にロックを取得できませんでした（終了コード 3）。記録された PID のプロセスが動作中なら、OS が PID を再利用した場合も、経過時間にかかわらずロックは残ります。", fix: "エラーに表示された PID とファイルを確認してください。その PID の FlarePlan が動いておらず、ファイルが同じロックのままなら、そのファイルを削除して再実行してください。それ以外は、解放を待って再実行してください。" },
   },
   E_NOT_FOUND: {
     en: { meaning: "A file or record that the command needs does not exist.", fix: "Check the name. Run init first if the state root is missing." },

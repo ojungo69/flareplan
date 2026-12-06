@@ -120,6 +120,19 @@ describe("report", { timeout: 30_000 }, () => {
     }
   });
 
+  it("redacts a Bearer value before JSON escapes the control character that separates it", async () => {
+    const dir = join(sb.repo, ".flareplan/ledger/decisions");
+    const file = join(dir, (await readdir(dir)).find((name) => name.endsWith(".json"))!);
+    const decision = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify({ ...decision, context: "auth: Bearer\u0001example123value end" }));
+    for (const flags of [[], ["--json"]]) {
+      const out = await sb.run(["report", "--format", "json", ...flags]);
+      const doc = (out.env ? reportOf(out).content : JSON.parse(out.out)) as { decisions: { context: string }[] };
+      expect.soft(out.out.includes("example123value")).toBe(false);
+      expect.soft(doc.decisions[0]?.context).toBe("auth: Bearer <redacted> end");
+    }
+  });
+
   it("bidi overrides and zero-width characters in record text never reach the Markdown", () => {
     const doc = { schema_version: 1, generated_at: "x", lang: "en", project: "p\u202ex", ledger_loaded: true, decisions: [], results: [] };
     const md = renderReportMarkdown(doc as never);
@@ -135,6 +148,13 @@ describe("report", { timeout: 30_000 }, () => {
 });
 
 describe("explain-code", { timeout: 30_000 }, () => {
+  it("explains that a lock naming a live PID needs manual recovery if the PID has been reused", () => {
+    expect(EXPLANATIONS.E_LOCKED.en.meaning).toMatch(/live PID/i);
+    expect(EXPLANATIONS.E_LOCKED.en.fix).toMatch(/if no FlarePlan process .*delete/i);
+    expect(EXPLANATIONS.E_LOCKED.ja.meaning).toContain("PID");
+    expect(EXPLANATIONS.E_LOCKED.ja.fix).toContain("削除");
+  });
+
   it("has an English and a Japanese explanation for every error code", () => {
     expect(Object.keys(EXPLANATIONS).sort()).toEqual([...ERROR_CODES].sort());
     for (const code of ERROR_CODES) {

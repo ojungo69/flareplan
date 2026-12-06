@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BOOKING_KV, PROPOSAL, sandbox, type Sandbox } from "./helpers.ts";
@@ -45,5 +45,43 @@ describe("report --format html through main()", { timeout: 60_000 }, () => {
     const s = section(html);
     expect(s).toContain("ledger.out_of_band_edit");
     expect(s).toContain("hand-edited");
+  });
+
+  it("redacts both cited quotes before preparing untrusted text for JSON", async () => {
+    const review = await sb.run(["review", PROPOSAL, "--json"]);
+    expect(review.env?.errors).toEqual([]);
+    const bearer = "Mx7Qv2Tz9Nk4Rp6Jb1Dc8Ws3Gh5Lf0Ua2Ee4Yo6K";
+    const seeds = JSON.parse(await readFile(new URL("../../catalog/facts.seed.json", import.meta.url), "utf8")) as { id: string }[];
+    const dir = join(sb.repo, ".flareplan/ledger/facts");
+    await mkdir(dir, { recursive: true });
+    for (const [id, quote] of [
+      ["SF-kv-no-atomic", `${"a".repeat(260)} ${TOKEN} tail`],
+      ["SF-kv-last-write-wins", `auth: Bearer\u200b${bearer} end`],
+    ] as const) {
+      const seed = seeds.find((f) => f.id === id);
+      expect(seed).toBeDefined();
+      await writeFile(join(dir, `${id}.json`), JSON.stringify({ ...seed, quote }));
+    }
+    const { exit, out, env } = await sb.run(["report", "--format", "html", "--json"]);
+    expect(exit).toBe(0);
+    expect(env?.untrusted).toEqual(expect.arrayContaining([
+      expect.objectContaining({ source: "SF-kv-no-atomic", text: expect.stringContaining("a".repeat(260)) }),
+      expect.objectContaining({ source: "SF-kv-last-write-wins", text: expect.stringContaining("auth: Bearer") }),
+    ]));
+    for (const token of [TOKEN, bearer]) expect.soft(out.includes(token.slice(0, 30))).toBe(false);
+  });
+
+  it("reports a mismatched file ID without showing the edited decision or claiming the ledger is empty", async () => {
+    await sb.run(["review", PROPOSAL, "--json"]);
+    await edit(await recordFile("decisions"), (rec) => {
+      rec.id = "DEC-edited-id";
+      rec.review = "reviewed";
+      rec.context = "edited context with a mismatched ID";
+    });
+    const html = (await sb.run(["report", "--format", "html"])).out;
+    expect(html).toContain("ledger.bad_id");
+    expect(html).not.toContain("DEC-edited-id");
+    expect(html).not.toContain("edited context with a mismatched ID");
+    expect(html).not.toContain("No decisions recorded yet.");
   });
 });

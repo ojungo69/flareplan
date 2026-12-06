@@ -1,7 +1,7 @@
 import { checkUrl } from "../collect/sources/fetcher.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { resultsAbout } from "./madr.ts";
-import { LABELS, normalize, type ReportDocument } from "./report.ts";
+import { decisionListNotice, LABELS, normalize, type ReportDocument } from "./report.ts";
 
 // The HTML report (spec §17): one static file, no script, no external resource. Every string goes through esc().
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
@@ -118,11 +118,12 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
     return parts.join("");
   });
 
+  const notice = decisionListNotice(doc);
   const body = [
     `<h1>${esc(t.title)}: ${esc(doc.project)}</h1>`,
     `<p>${esc(t.generated)}: ${esc(doc.generated_at)}</p>`,
     `<h2>${esc(t.decisions)}</h2>`,
-    !doc.ledger_loaded ? `<p>${esc(t.notLoaded)}</p>` : doc.decisions.length === 0 ? `<p>${esc(t.none)}</p>` : "",
+    notice ? `<p>${esc(notice)}</p>` : "",
     ...decisions,
     `<h2>${esc(doc.decisions.length > 0 ? x.general : t.results)}</h2>`,
     resultsTable(doc.results.filter((r) => !owned.has(r))),
