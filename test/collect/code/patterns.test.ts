@@ -607,6 +607,24 @@ describe("queue consumer", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: signals, complete: true });
   });
 
+  // The claim's `changes` decides only through the variable that still holds its result, or one copy of it.
+  it.each([
+    ["a result variable set again by another run", "let r = await claim.bind(m.body.id).run(); r = await env.DB.prepare('UPDATE stats SET n = n + 1').run(); if (r.meta.changes === 0) continue;", []],
+    ["a result variable declared again", "var r = await claim.bind(m.body.id).run(); var r = await env.DB.prepare('UPDATE stats SET n = n + 1').run(); if (r.meta.changes === 0) continue;", []],
+    ["changes copied to a const", "const r = await claim.bind(m.body.id).run(); const n = r.meta.changes; if (n === 0) continue;", ["dedup_key_before_effect", "on_conflict"]],
+    ["a test of changes kept in a const", "const r = await claim.bind(m.body.id).run(); const dup = r.meta.changes === 0; if (dup) continue;", ["dedup_key_before_effect", "on_conflict"]],
+  ])("reads a claim's check through %s", (_, body, signals) => {
+    const r = scan(
+      `const URL = "https://hooks.example.invalid";
+      export default { async queue(batch, env) {
+        const claim = env.DB.prepare("INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING");
+        for (const m of batch.messages) { ${body} await fetch(URL); m.ack(); }
+      } };`,
+      { DB: "d1" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: signals, complete: true });
+  });
+
   // Arguments of a binding's calls, of a D1 statement's, of console and of global conversions and constructors are
   // data: an imported constant there runs no code, so the claim still comes before anything not examined.
   const DEDUP = "INSERT INTO sent (id, status) VALUES (?, ?) ON CONFLICT DO NOTHING";
@@ -1013,6 +1031,66 @@ describe("D1", () => {
     expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
   });
 
+  describe("where a run's result decides something", () => {
+    const claim = (rest: string) =>
+      ofKind(d1(`if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first()) return false;\n${rest}`).facts, "d1.check-then-act").map((f) => f.mitigations);
+    const insert = 'env.DB.prepare("INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user)';
+    const returning = 'env.DB.prepare("INSERT OR IGNORE INTO slots (id, booked_by) VALUES (?, ?) RETURNING id").bind(slot, user)';
+    const won = ["checks_changes", "on_conflict"];
+    const row = ["checks_changes", "returning", "on_conflict"];
+    const stats = 'await env.DB.prepare("UPDATE stats SET n = n + 1").run()';
+
+    // The read must see this run's result, not a later run's kept in the same variable.
+    it("credits a changes check only while the variable still holds that run's result", () => {
+      expect(claim(`let r = await ${insert}.run(); r = ${stats}; if (r.meta.changes === 0) return false; return true;`)).toEqual([[]]);
+      expect(claim(`var r = await ${insert}.run(); var r = ${stats}; if (r.meta.changes === 0) return false; return true;`)).toEqual([[]]);
+      expect(claim(`let r = await ${insert}.run(); if (r.meta.changes === 0) return false; return true;`)).toEqual([won]);
+    });
+
+    it("follows changes, or a test of it, kept once in a variable that is never set again", () => {
+      expect(claim(`const r = await ${insert}.run(); const n = r.meta.changes; if (n === 0) return false; return true;`)).toEqual([won]);
+      expect(claim(`const r = await ${insert}.run(); const { changes } = r.meta; if (changes === 0) return false; return true;`)).toEqual([won]);
+      expect(claim(`const r = await ${insert}.run(); const ok = r.meta.changes === 1; if (!ok) return false; return true;`)).toEqual([won]);
+      expect(claim(`const r = await ${insert}.run(); let n = r.meta.changes; n = 1; if (n === 0) return false; return true;`)).toEqual([[]]);
+    });
+
+    // A comparison or `||` passes the value on; only where that value goes decides.
+    it("counts a comparison or a logical only where its own value decides something", () => {
+      expect(claim(`const r = await ${insert}.run(); console.log("won", r.meta.changes > 0); return true;`)).toEqual([[]]);
+      expect(claim(`const r = await ${insert}.run(); console.log(r.meta.changes || "none"); return true;`)).toEqual([[]]);
+      expect(claim(`const r = await ${insert}.run(); const ok = r.meta.changes === 1; return true;`)).toEqual([[]]);
+      expect(claim(`const r = await ${insert}.run(); r.meta.changes === 0 && fail(); return true;`)).toEqual([won]);
+    });
+
+    it("credits a RETURNING row only where the row, or a member of it, decides something", () => {
+      expect(claim(`const r = await ${returning}.first(); return true;`)).toEqual([[]]);
+      expect(claim(`console.log(await ${returning}.first()); return true;`)).toEqual([[]]);
+      expect(claim(`const r = await ${returning}.first(); console.log(r.id); return true;`)).toEqual([[]]);
+      expect(claim(`const r = await ${returning}.first(); return r !== null;`)).toEqual([row]);
+      expect(claim(`const r = await ${returning}.first(); if (r?.id) return true; return false;`)).toEqual([row]);
+      expect(claim(`if (!(await ${returning}.first())?.id) return false; return true;`)).toEqual([row]);
+      expect(claim(`return await ${returning}.first();`)).toEqual([row]);
+    });
+
+    // An array is always truthy: only its length or first row tells whether a row came back.
+    it("credits the RETURNING rows of .all() where their length or first row decides something", () => {
+      expect(claim(`const { results } = await ${returning}.all(); if (results.length === 0) return false; return true;`)).toEqual([row]);
+      expect(claim(`const r = await ${returning}.all(); return r.results[0]?.id !== undefined;`)).toEqual([row]);
+      expect(claim(`return (await ${returning}.all()).results.length > 0;`)).toEqual([row]);
+      expect(claim(`const { results } = await ${returning}.all(); if (results) return true; return false;`)).toEqual([[]]);
+      expect(claim(`const { results } = await ${returning}.all(); return true;`)).toEqual([[]]);
+    });
+  });
+
+  // A variable set again may hold another statement at each read: its runs are not the first statement's.
+  it("gives a statement kept in a variable set again no runs through that variable", () => {
+    const pairs = (body: string) => ofKind(d1(body).facts, "d1.check-then-act");
+    const runs = (decl: string, again: string) =>
+      `${decl} s = env.DB.prepare("INSERT INTO slots (id) VALUES (?)");\nawait s.bind(slot).run();\n${again} = env.DB.prepare("SELECT 1 FROM slots WHERE id = ?");\nreturn await s.bind(slot).first();`;
+    expect(pairs(runs("let", "s"))).toEqual([]);
+    expect(pairs(runs("var", "var s"))).toEqual([]);
+  });
+
   it("keeps two same-named statements of one function apart when different blocks declare them", () => {
     const { facts } = d1(`
       { const s = env.DB.prepare("UPDATE seats SET n = n - 1 WHERE id = 1"); await s.run(); }
@@ -1055,6 +1133,21 @@ describe("D1", () => {
     expect(same(`for (var key of [slot, user]) ${check("key")}\n${write("key")}`)).toEqual([[]]);
     expect(same(`for (const s of [slot, user]) { var key = s; ${check("key")} }\n${write("key")}`)).toEqual([[]]);
     expect(same(`const key = slot;\n${check("key")}\n${write("key")}`)).toEqual([["id"]]);
+  });
+
+  // `const alias = body` names the same object: a member set through either name changes both.
+  it("takes a member set through another name for its object as set again", () => {
+    const same = (between: string) =>
+      ofKind(
+        d1(`const body = JSON.parse(user); const alias = body;
+        if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(body.slot).first()) return false;
+        ${between}
+        await env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(body.slot, user).run();`).facts,
+        "d1.check-then-act",
+      ).map((f) => f.same_value_columns ?? []);
+    expect(same("alias.slot = crypto.randomUUID();")).toEqual([[]]);
+    expect(same("let other; other = alias; other.slot = crypto.randomUUID();")).toEqual([[]]);
+    expect(same("console.log(alias.slot);")).toEqual([["id"]]);
   });
 });
 

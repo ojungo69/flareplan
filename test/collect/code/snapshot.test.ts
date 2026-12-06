@@ -251,6 +251,29 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(await mitigations()).toEqual([[]]);
   });
 
+  // Two requests both pass the check, then each clears the key before its INSERT: the second deletes the first one's
+  // row, both INSERTs succeed, and the UNIQUE never fires.
+  it.each([
+    ["a DELETE of the key", "DELETE FROM bookings WHERE slot = ?", []],
+    ["an UPDATE that sets the key's column", "UPDATE bookings SET slot = NULL WHERE slot = ?", []],
+    ["an UPDATE of another column", "UPDATE bookings SET user = NULL WHERE slot = ?", ["unique_constraint"]],
+  ])("counts unique_constraint with %s between the check and the INSERT only when the key stays", async (_, between, expected) => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT);\n");
+    await put(
+      "src/booking.ts",
+      [
+        "export async function claimSlot(env, slot, user) {",
+        '  if (await env.DB.prepare("SELECT user FROM bookings WHERE slot = ?").bind(slot).first()) return false;',
+        `  await env.DB.prepare("${between}").bind(slot).run();`,
+        '  await env.DB.prepare("INSERT INTO bookings (slot, user) VALUES (?, ?)").bind(slot, user).run();',
+        "  return true;",
+        "}",
+      ].join("\n"),
+    );
+    const facts = ofKind((await buildCodeSnapshot(repo, settings, NOW)).facts, "d1.check-then-act");
+    expect(facts.filter((f) => f.write_loc.line === 4).map((f) => f.mitigations)).toEqual([expected]);
+  });
+
   it("reads UNIQUE and PRIMARY KEY only as constraints, not as words in a string or in a column's name", async () => {
     await put(
       "migrations/0002_bookings.sql",
@@ -350,6 +373,26 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
     // The unknown is in the scope, through the config's unresolved key.
     expect(s.scope.not_examined).toContainEqual({ item: "cloudflare.config.ts#d1_databases", reason: "other" });
+  });
+
+  // Later keys win: a spread before a literal d1_databases cannot change it, so its migrations are read.
+  it("reads the migrations of a literal d1_databases written after a spread of the whole config", async () => {
+    await rm(join(repo, "wrangler.jsonc"));
+    await put(
+      "cloudflare.config.ts",
+      [
+        'const base = { compatibility_date: "2026-01-01" };',
+        "export default {",
+        "  ...base,",
+        '  name: "booking-api",',
+        '  main: "src/index.ts",',
+        '  d1_databases: [{ binding: "DB", database_id: "00000000-0000-4000-8000-0000000000d1", migrations_dir: "migrations" }],',
+        "};",
+      ].join("\n"),
+    );
+    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
+    await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["unique_constraint"]]);
   });
 
   it("reports a default migrations directory it cannot read, and says nothing of a missing one", async () => {

@@ -55,8 +55,9 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   // null: the binding's migration files are not known, so it gets no constraint.
   const dirsOf = new Map<string, Set<string | null>>();
   for (const e of config?.environments ?? []) {
-    // A spread or computed part in d1_databases may set migrations_dir or migrations_pattern.
-    const hidden = e.unresolved.some((u) => u.key === "d1_databases" || u.key === "*");
+    // A spread or computed part in d1_databases may set migrations_dir or migrations_pattern. One around the whole config
+    // ("*") cannot: a d1_databases written after it is kept whole, and one written before it is cleared.
+    const hidden = e.unresolved.some((u) => u.key === "d1_databases");
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
       // shortcut: a migrations_pattern glob is not matched, so its binding gets no constraint; match it if that hides real ones.

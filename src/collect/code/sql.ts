@@ -81,6 +81,9 @@ function setColumns(s: string): Set<string> {
   return new Set(splitTop(set).flatMap((a) => [...mentioned(a.split("=")[0] ?? "")]));
 }
 
+/** The columns an UPDATE sets, lower case. */
+export const updatedColumns = (sql: string): Set<string> => setColumns(strip(sql));
+
 /**
  * The value the WHERE pins each column to with `col = ?N` or `col = <number>`, by lower-case name, when its tests are
  * joined by AND only. A column compared with anything else (another column, an expression, a string) is not pinned

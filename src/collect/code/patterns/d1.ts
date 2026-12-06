@@ -20,7 +20,7 @@ import {
   unitOf,
   unwrap,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, SQL_FACT_MAX, type SqlShape } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, SQL_FACT_MAX, type SqlShape, updatedColumns } from "../sql.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
 // D1 methods that run no SQL of their own here (batch runs prepared statements, seen where they are prepared).
@@ -45,21 +45,26 @@ export interface D1Stmt extends BindingCall {
 /** Where a statement runs; one whose runs are not seen (handed to other code) runs where it is prepared. */
 const runsOf = (s: D1Stmt): D1Stmt["runs"] => (s.runs.length > 0 ? s.runs : [{ node: s.call, at: s.call.start, checked: false, args: null }]);
 
-/** The variables an assignment target or a declaration pattern names: `x`, the root of `x.y[z]`, each one in a pattern. */
-function rootsOf(t: N | null | undefined): N[] {
+/**
+ * The variables an assignment target or a declaration pattern names: `x`, the root of `x.y[z]` (none when `members` is
+ * false: that sets a member, not the variable), each one in a pattern.
+ */
+function rootsOf(t: N | null | undefined, members = true): N[] {
   const e = t ? unwrap(t) : null;
   if (e?.type === "Identifier") return [e];
-  if (e?.type === "MemberExpression") return rootsOf(e.object);
-  if (e?.type === "AssignmentPattern") return rootsOf(e.left);
-  if (e?.type === "RestElement") return rootsOf(e.argument);
-  if (e?.type === "ArrayPattern") return e.elements.flatMap(rootsOf);
-  if (e?.type === "ObjectPattern") return e.properties.flatMap((q: N) => rootsOf(q.type === "RestElement" ? q.argument : q.value));
+  if (e?.type === "MemberExpression") return members ? rootsOf(e.object) : [];
+  if (e?.type === "AssignmentPattern") return rootsOf(e.left, members);
+  if (e?.type === "RestElement") return rootsOf(e.argument, members);
+  if (e?.type === "ArrayPattern") return e.elements.flatMap((x: N | null) => rootsOf(x, members));
+  if (e?.type === "ObjectPattern") return e.properties.flatMap((q: N) => rootsOf(q.type === "RestElement" ? q.argument : q.value, members));
   return [];
 }
 
 interface Variables {
   /** The variable a name means where it stands, as `<scope node index>\0<name>`; null when the file does not declare it. */
   keyOf(id: N): string | null;
+  /** Whether the variable keeps the value it is declared with: never assigned, declared again, or a `var` in a loop. */
+  fixed(key: string): boolean;
   /** What a `.bind()` argument holds, the same string wherever it holds the same value; null when not known. */
   valueOf(arg: N): string | null;
 }
@@ -80,6 +85,8 @@ function variables(ctx: Ctx): Variables {
     }
   };
   const targets: N[] = [];
+  // `const a = x` and `a = x`: two names for one object, so a member set through either is set for both.
+  const aliases: [N, N][] = [];
   for (const n of ctx.nodes) {
     if (n.type === "VariableDeclarator") {
       const decl = ctx.parent.get(n)!;
@@ -88,14 +95,17 @@ function variables(ctx: Ctx): Variables {
       let looped = false;
       for (let p = ctx.parent.get(decl); decl.kind === "var" && p && p !== scope; p = ctx.parent.get(p)) looped ||= LOOPS.has(p.type);
       declare(scope, rootsOf(n.id), looped);
+      if (n.id.type === "Identifier" && n.init && unwrap(n.init).type === "Identifier") aliases.push([n.id, unwrap(n.init)]);
     } else if (n.type === "CatchClause") declare(n, rootsOf(n.param));
     else if (/^Import(?:Default|Namespace)?Specifier$/.test(n.type)) declare(program, [n.local]);
     else if (n.type === "ClassDeclaration" && n.id) declare(declaredIn(n, ctx), [n.id]);
-    else if (n.type === "AssignmentExpression") targets.push(n.left);
-    else if (n.type === "UpdateExpression") targets.push(n.argument);
+    else if (n.type === "AssignmentExpression") {
+      targets.push(n.left);
+      if (unwrap(n.right).type === "Identifier") for (const l of rootsOf(n.left)) aliases.push([l, unwrap(n.right)]);
+    } else if (n.type === "UpdateExpression") targets.push(n.argument);
     else if ((n.type === "ForInStatement" || n.type === "ForOfStatement") && n.left.type !== "VariableDeclaration") targets.push(n.left);
     if (isFunction(n)) {
-      declare(n, n.params.flatMap(rootsOf));
+      declare(n, n.params.flatMap((p: N) => rootsOf(p)));
       if (n.id) declare(n.type === "FunctionDeclaration" ? declaredIn(n, ctx) : n, [n.id]);
     }
   }
@@ -103,12 +113,34 @@ function variables(ctx: Ctx): Variables {
     for (let p = ctx.parent.get(id); p; p = ctx.parent.get(p)) if (declared.get(p)?.has(id.name)) return `${ctx.index.get(p)}\0${id.name}`;
     return null;
   };
-  // Set anywhere in the file (`x = …`, `x.y = …`, `x++`, `for (x of …)`): it may hold another value at each read.
-  const changing = new Set([...targets.flatMap(rootsOf).flatMap((r) => keyOf(r) ?? []), ...redeclared]);
+  const keysOf = (ids: N[]) => ids.flatMap((id) => keyOf(id) ?? []);
+  const bound = new Set(targets.flatMap((t) => rootsOf(t, false)));
+  const rebound = new Set([...keysOf([...bound]), ...redeclared]);
+  // A member set (`x.y = …`, `x.n++`), through the variable or through another name for its object.
+  const membersSet = new Set(keysOf(targets.flatMap((t) => rootsOf(t)).filter((id) => !bound.has(id))));
+  const near = new Map<string, string[]>();
+  for (const [a, b] of aliases) {
+    const [x, y] = [keyOf(a), keyOf(b)];
+    if (x === null || y === null) continue;
+    (near.get(x) ?? near.set(x, []).get(x)!).push(y);
+    (near.get(y) ?? near.set(y, []).get(y)!).push(x);
+  }
+  const queue = [...membersSet];
+  for (const k of queue) {
+    for (const m of near.get(k) ?? []) {
+      if (membersSet.has(m)) continue;
+      membersSet.add(m);
+      queue.push(m);
+    }
+  }
+  // Set anywhere in the file (`x = …`, `x++`, `for (x of …)`, a member of it): it may hold another value at each read.
+  const changing = new Set([...rebound, ...membersSet]);
   return {
     keyOf,
-    // shortcut: a member is taken as fixed unless the file assigns to its variable; a method call that mutates it
-    // (Object.assign) is not seen. Track calls on the variable if that hides a changed key.
+    fixed: (key) => !rebound.has(key),
+    // shortcut: a member is taken as fixed unless the file sets it through its variable or another name for its object;
+    // a call given the object (`Object.assign(x, …)`, `f(x)`) may set it unseen, which errs toward silence. Count such
+    // calls as setting it if that hides a changed key.
     valueOf(arg) {
       const a = unwrap(arg);
       if (a.type === "Literal" && ["string", "number", "boolean"].includes(typeof a.value)) return `=${JSON.stringify(a.value)}`;
@@ -125,20 +157,71 @@ function variables(ctx: Ctx): Variables {
 }
 
 const COMPARISONS = new Set(["===", "!==", "==", "!=", "<", "<=", ">", ">="]);
+const TESTS = new Set(["IfStatement", "ConditionalExpression", "WhileStatement", "DoWhileStatement", "ForStatement"]);
 
-/** Whether the value at `n` decides something: a test, a comparison, `&&` or `||`, or what a function returns. */
-function decides(n: N, ctx: Ctx): boolean {
+/** What reading a run's result needs: the file, the nodes of the function unit the statement is in, and its variables. */
+interface Reads {
+  ctx: Ctx;
+  unit: N[];
+  vars: Variables;
+}
+
+/**
+ * Whether the value at `n` decides something: it reaches the test of an if, a ternary or a loop, a switch, a return or
+ * an arrow's body, or the left side of `&&` or `||` run as a statement. It passes on through awaits, `!`, comparisons,
+ * logical operators, a ternary's branches and member reads (`row.id`), and through a variable it is kept in (see kept).
+ * shortcut: a call decides nothing here, so `assert(n === 1)` is no check, and neither is a copy made by assignment
+ * (`ok = n === 1`); follow them if real code checks that way.
+ */
+function decides(n: N, r: Reads, hops: number): boolean {
   let cur = n;
-  for (let p = ctx.parent.get(cur); p; cur = p, p = ctx.parent.get(p)) {
-    // The value passes on through these, negated or not.
-    const passes = p.type === "AwaitExpression" || unwrap(p) !== p || (p.type === "UnaryExpression" && p.operator === "!") || (p.type === "LogicalExpression" && p.operator === "??");
-    if (passes || (p.type === "ConditionalExpression" && p.test !== cur)) continue;
-    if (p.type === "LogicalExpression" || p.type === "ReturnStatement") return true;
-    if (p.type === "BinaryExpression") return COMPARISONS.has(p.operator);
-    if (["IfStatement", "ConditionalExpression", "WhileStatement", "DoWhileStatement", "ForStatement"].includes(p.type)) return p.test === cur;
-    return (p.type === "SwitchStatement" && p.discriminant === cur) || (p.type === "ArrowFunctionExpression" && p.body === cur);
+  for (let p = r.ctx.parent.get(cur); p; cur = p, p = r.ctx.parent.get(p)) {
+    const passes =
+      p.type === "AwaitExpression" ||
+      unwrap(p) !== p ||
+      (p.type === "UnaryExpression" && p.operator === "!") ||
+      (p.type === "BinaryExpression" && COMPARISONS.has(p.operator)) ||
+      (p.type === "MemberExpression" && p.object === cur) ||
+      (p.type === "ConditionalExpression" && p.test !== cur);
+    if (passes) continue;
+    if (p.type === "LogicalExpression") {
+      // Run as a statement, its left side decides whether the right one runs; elsewhere the value passes on.
+      if (p.left === cur && p.operator !== "??" && r.ctx.parent.get(p)?.type === "ExpressionStatement") return true;
+      continue;
+    }
+    if (p.type === "VariableDeclarator" && p.init === cur) return kept(p.id, [], r, hops);
+    if (TESTS.has(p.type)) return p.test === cur;
+    return p.type === "ReturnStatement" || (p.type === "SwitchStatement" && p.discriminant === cur) || (p.type === "ArrowFunctionExpression" && p.body === cur);
   }
   return false;
+}
+
+/**
+ * Whether reading `path` off the value at `n` decides something (see decides). Each step lists the member names it may
+ * take; the value may be kept in a variable or a pattern on the way (see kept).
+ */
+function reaches(n: N, path: string[][], r: Reads, hops: number): boolean {
+  if (path.length === 0) return decides(n, r, hops);
+  const { cur, parent } = outerOf(n, r.ctx);
+  if (parent?.type === "MemberExpression" && parent.object === cur) return path[0]!.includes(memberName(parent) ?? "") && reaches(parent, path.slice(1), r, hops);
+  return parent?.type === "VariableDeclarator" && parent.init === cur && kept(parent.id, path, r, hops);
+}
+
+/**
+ * The same for a value a declaration keeps: in a pattern that takes the path's members (`const { meta: { changes } }`),
+ * or in a variable never set again, read where the rest of the path decides something. `hops` bounds the variables
+ * followed to two, as in `const r = await stmt.run(); const n = r.meta.changes; if (n === 0) …`.
+ * shortcut: a variable set again counts no read, even one made before it is set again; read it by flow if real code
+ * checks that way.
+ */
+function kept(target: N, path: string[][], r: Reads, hops: number): boolean {
+  if (target.type === "AssignmentPattern") return kept(target.left, path, r, hops);
+  if (target.type === "ObjectPattern") {
+    return path.length > 0 && target.properties.some((p: N) => p.type === "Property" && path[0]!.includes(keyName(p.key, p.computed) ?? "") && kept(p.value, path.slice(1), r, hops));
+  }
+  const key = target.type === "Identifier" && hops > 0 ? r.vars.keyOf(target) : null;
+  if (key === null || !r.vars.fixed(key)) return false;
+  return r.unit.some((n) => n !== target && n.type === "Identifier" && n.name === target.name && r.vars.keyOf(n) === key && reaches(n, path, r, hops - 1));
 }
 
 /** The `.bind()` arguments nearest `from` on its chain, down to the prepare call; null when the chain has none. */
@@ -177,51 +260,20 @@ function storedAs(prepare: N, ctx: Ctx): { id: N; top: N } | null {
   return parent?.type === "VariableDeclarator" && parent.init === top && parent.id.type === "Identifier" ? { id: parent.id, top: cur } : null;
 }
 
-const rootOf = (m: N): N => {
-  let e = m;
-  while (e.type === "MemberExpression") e = unwrap(e.object);
-  return e;
-};
+// What tells whether a run changed a row: its `meta.changes`, and the rows a RETURNING gives back. `.first()` gives
+// the row or null; `.all()` gives an array, always truthy, so only its length or first row tells. Without RETURNING,
+// `.first()` on a write yields nothing that tells whether a row changed.
+// shortcut: the rows of `.raw()` never count; add them here if real code checks that way.
+const CHANGES = [["meta"], ["changes"]];
+const ROWS = new Map<string, string[][]>([
+  ["first", []],
+  ["all", [["results"], ["length", "0"]]],
+]);
 
-/** Whether the variable `id` declares is read where it decides something: `id.meta.changes` and `id.changes`, or `id` itself. */
-function decidedBy(id: N, ctx: Ctx, unit: N[], vars: Variables, member: boolean): boolean {
-  const key = vars.keyOf(id);
-  return unit.some((n) => {
-    const read = member ? (n.type === "MemberExpression" && memberName(n) === "changes" ? rootOf(n) : null) : n;
-    return n !== id && read?.type === "Identifier" && read.name === id.name && vars.keyOf(read) === key && decides(n, ctx);
-  });
-}
-
-/**
- * Whether a statement's result is checked: `meta.changes` read where it decides something, or the row of `… RETURNING`
- * `.first()` used (spec §8.1).
- * shortcut: `changes` copied to a variable first (`const n = r.meta.changes; if (n === 0)`) is not followed, so that
- * run counts as unchecked; follow the copy if real code checks that way.
- */
-function resultChecked(exec: N, ctx: Ctx, unit: N[], returning: boolean, vars: Variables): boolean {
-  const method = memberName(unwrap(exec.callee));
-  const { cur, parent } = outerOf(exec, ctx);
-  if (!parent) return false;
-  if (parent.type === "MemberExpression" && parent.object === cur) {
-    for (let m: N | undefined = parent; m?.type === "MemberExpression"; m = ctx.parent.get(m)) if (memberName(m) === "changes") return decides(m, ctx);
-  }
-  if (parent.type === "VariableDeclarator" && parent.init === cur) {
-    if (parent.id.type === "Identifier" && decidedBy(parent.id, ctx, unit, vars, true)) return true;
-    if (parent.id.type === "ObjectPattern") {
-      for (const p of parent.id.properties) {
-        if (p.type !== "Property" || keyName(p.key, p.computed) !== "meta") continue;
-        if (p.value.type === "Identifier" && decidedBy(p.value, ctx, unit, vars, true)) return true;
-        for (const q of p.value.type === "ObjectPattern" ? p.value.properties : []) {
-          const local = q.type === "Property" && keyName(q.key, q.computed) === "changes" ? rootsOf(q.value)[0] : undefined;
-          if (local && decidedBy(local, ctx, unit, vars, false)) return true;
-        }
-      }
-    }
-  }
-  // Without RETURNING, `.first()` on a write yields nothing that tells whether a row changed.
-  // shortcut: a RETURNING row counts as read wherever `.first()` is kept, even if never read, and rows from `.all()`
-  // never count; check their reads with decides() if that misjudges real code.
-  return returning && method === "first" && parent.type !== "ExpressionStatement";
+/** Whether a statement's result is checked: what tells whether the run changed a row is read where it decides something (spec §8.1). */
+function resultChecked(exec: N, r: Reads, returning: boolean): boolean {
+  const rows = returning ? ROWS.get(memberName(unwrap(exec.callee)) ?? "") : undefined;
+  return reaches(exec, CHANGES, r, 2) || (rows !== undefined && reaches(exec, rows, r, 2));
 }
 
 /** `<D1 binding>.prepare(<literal SQL>)` statements; a non-literal SQL string is a spot not examined. */
@@ -263,9 +315,13 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     const sql = literalString(c.call.arguments[0]);
     if (sql === null) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
     const unitFn = unitOf(c.fn);
-    const held = storedAs(c.call, ctx);
+    let held = storedAs(c.call, ctx);
     const heldKey = held && vars.keyOf(held.id);
-    const keys: (N | string)[] = heldKey ? [c.call, heldKey] : [c.call];
+    // A variable set again may hold another statement at each read, so none of its runs counts as this one's.
+    // shortcut: such a statement then runs where it is prepared (see runsOf) and its result counts as unchecked; follow
+    // the variable by flow if that misplaces real checks.
+    if (heldKey && !vars.fixed(heldKey)) held = null;
+    const keys: (N | string)[] = held && heldKey ? [c.call, heldKey] : [c.call];
     const shape = classifySql(sql ?? "");
     const unit = () => {
       if (!units.has(unitFn.node)) units.set(unitFn.node, unitFn.node ? nodesWithin(ctx, unitFn.node) : ctx.nodes);
@@ -279,7 +335,7 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     const runs = [
       ...keys
         .flatMap((k) => execs.get(k) ?? [])
-        .map((e) => ({ node: e, at: e.start, checked: shape.op !== "select" && resultChecked(e, ctx, unit(), shape.returning, vars), args: argsOf(unwrap(e.callee).object) })),
+        .map((e) => ({ node: e, at: e.start, checked: shape.op !== "select" && resultChecked(e, { ctx, unit: unit(), vars }, shape.returning), args: argsOf(unwrap(e.callee).object) })),
       // A batch's results are not read per statement here, so a batch run is never a checked one.
       ...keys.flatMap((k) => batches.get(k) ?? []).map((item) => ({ node: batchOf.get(item)!, at: item.start, checked: false, args: argsOf(item) })),
     ].sort((a, b) => a.at - b.at);
@@ -290,13 +346,15 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
 
 export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
   const drafts: Draft[] = [];
-  // The literal SELECTs of each function: a check-then-act pairs a write with one that runs before it there.
+  // The literal SELECTs of each function: a check-then-act pairs a write with one that runs before it there. And its
+  // literal DELETEs and UPDATEs, which may clear the key between the two.
   const reads = new Map<Fn, D1Stmt[]>();
+  const clears = new Map<Fn, D1Stmt[]>();
   for (const r of stmts) {
-    if (r.sql === null || r.shape.op !== "select") continue;
+    const into = r.sql === null ? null : r.shape.op === "select" ? reads : r.shape.op === "delete" || r.shape.op === "update" ? clears : null;
+    if (!into) continue;
     const unit = unitOf(r.fn);
-    if (!reads.has(unit)) reads.set(unit, []);
-    reads.get(unit)!.push(r);
+    (into.get(unit) ?? into.set(unit, []).get(unit)!).push(r);
   }
   const firstRun = (s: D1Stmt) => runsOf(s)[0]!.at;
   for (const s of stmts) {
@@ -348,7 +406,19 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       if (conditional && s.shape.returning && checked) mitigations.push("returning");
       if (s.shape.ignoresDuplicate && checked) mitigations.push("on_conflict");
     }
-    const same = s.shape.op === "insert" ? sameValues(read, s, after) : [];
+    const pinned = s.shape.op === "insert" ? sameValues(read, s, after) : [];
+    // A DELETE, or an UPDATE that sets a pinned column, run between the check and the INSERT lets a second request clear
+    // the first one's row: both INSERTs then succeed and no UNIQUE fires.
+    // shortcut: a clear by code not followed here (a helper, SQL that is not a literal) is not seen, which errs toward
+    // silence; read helpers if real code clears keys that way.
+    const cleared = pinned.length > 0 && (clears.get(unitOf(s.fn)) ?? []).some(
+      (t) =>
+        t.binding === s.binding &&
+        t.shape.table?.toLowerCase() === table.toLowerCase() &&
+        (t.shape.op === "delete" || pinned.some((c) => updatedColumns(t.sql ?? "").has(c))) &&
+        runsOf(t).some((x) => x.at > after && x.at < last),
+    );
+    const same = cleared ? [] : pinned;
     drafts.push({
       symbol: fn,
       at: s.call.start,
