@@ -45,3 +45,12 @@ export class FlareplanError extends Error {
     this.infos = [this.info, ...more];
   }
 }
+
+export const EXIT = { complete: 0, fail: 1, usage: 2, conflict: 3, needs: 4, internal: 5 } as const;
+
+/** Exit code for a command that stops on this error. E_LOCKED counts as a conflict: another writer holds the ledger. */
+export function exitCodeFor(code: ErrorCode): number {
+  if (code === "E_INTERNAL") return EXIT.internal;
+  if (code === "E_REVISION_CONFLICT" || code === "E_LOCKED") return EXIT.conflict;
+  return EXIT.usage;
+}

@@ -1,0 +1,163 @@
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { chmod, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { sha256Hex } from "./canonical.ts";
+import { FlareplanError } from "./errors.ts";
+
+export interface StateRoot {
+  repo: string;
+  root: string;
+  ledger: string;
+  inputs: string;
+  adr: string;
+  privateDir: string;
+  home: string;
+}
+
+export function flareplanHome(): string {
+  const env = process.env.FLAREPLAN_HOME;
+  return env ? resolve(env) : join(homedir(), ".flareplan");
+}
+
+function errno(e: unknown): string | undefined {
+  return (e as NodeJS.ErrnoException | null)?.code;
+}
+
+// Realpath of the deepest existing ancestor plus the missing tail, so nothing is created before validation.
+async function realpathLoose(p: string): Promise<string> {
+  const tail: string[] = [];
+  let cur = resolve(p);
+  for (;;) {
+    try {
+      return join(await realpath(cur), ...tail);
+    } catch (e) {
+      if (errno(e) !== "ENOENT") throw e;
+      // Only a dangling symlink exists for lstat but not for realpath; following it later could write anywhere.
+      if (await lstat(cur).then(() => true, () => false)) {
+        throw new FlareplanError("E_SYMLINK", { path: cur, got: "dangling_symlink" });
+      }
+      const parent = dirname(cur);
+      if (parent === cur) throw e;
+      tail.unshift(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+export async function resolveStateRoot(opts: { repo: string; stateDir?: string }): Promise<StateRoot> {
+  let repo: string;
+  try {
+    repo = await realpath(opts.repo);
+  } catch {
+    throw new FlareplanError("E_NOT_FOUND", { path: opts.repo, expected: "an existing repository directory" });
+  }
+  const home = await realpathLoose(flareplanHome());
+  const inRepo = join(repo, ".flareplan");
+  const root = await realpathLoose(opts.stateDir ?? inRepo);
+  if (root !== inRepo && !root.startsWith(home + sep)) {
+    throw new FlareplanError("E_STATE_ROOT", { path: root, expected: `${inRepo} or a directory under ${home}` });
+  }
+  const privateDir = await safePath(home, join("state", sha256Hex(repo).slice(0, 16)));
+  await mkdir(privateDir, { recursive: true, mode: 0o700 });
+  // A pre-existing directory may have looser permissions; snapshots there hold raw account IDs.
+  await chmod(privateDir, 0o700);
+  return { repo, root, ledger: join(root, "ledger"), inputs: join(root, "inputs"), adr: join(root, "adr"), privateDir, home };
+}
+
+/** Joins `rel` under `root` after rejecting escapes; every existing component must be a real directory (or the final file). */
+export async function safePath(root: string, rel: string): Promise<string> {
+  const parts = rel.split("/").filter((p) => p !== "" && p !== ".");
+  if (rel.includes("\0") || isAbsolute(rel) || parts.includes("..")) {
+    throw new FlareplanError("E_OUT_OF_ROOT", { got: rel, expected: "a relative path inside the state root" });
+  }
+  let cur = root;
+  for (const [i, part] of parts.entries()) {
+    cur = join(cur, part);
+    let st;
+    try {
+      st = await lstat(cur);
+    } catch (e) {
+      if (errno(e) === "ENOENT") break;
+      throw e;
+    }
+    const last = i === parts.length - 1;
+    if (st.isSymbolicLink() || !(st.isDirectory() || (last && st.isFile()))) {
+      const got = st.isSymbolicLink() ? "symlink" : "not_a_regular_file_or_directory";
+      throw new FlareplanError("E_SYMLINK", { path: parts.slice(0, i + 1).join("/"), got });
+    }
+  }
+  return join(root, ...parts);
+}
+
+async function refuseNonFile(path: string): Promise<void> {
+  let st;
+  try {
+    st = await lstat(path);
+  } catch (e) {
+    if (errno(e) === "ENOENT") return;
+    throw e;
+  }
+  if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: st.isSymbolicLink() ? "symlink" : "not_a_regular_file" });
+}
+
+/** Temp file in the same directory, then rename. The final path must be absent or a regular file, never a symlink. */
+export async function writeFileAtomic(path: string, data: string, mode = 0o644): Promise<void> {
+  await refuseNonFile(path);
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+  try {
+    const fh = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+    try {
+      await fh.writeFile(data, "utf8");
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
+}
+
+/** Appends `line` plus a newline if it lacks one. */
+export async function appendFileSafe(path: string, line: string): Promise<void> {
+  let fh;
+  try {
+    // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it.
+    const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    fh = await open(path, flags, 0o644);
+  } catch (e) {
+    if (errno(e) === "ELOOP") throw new FlareplanError("E_SYMLINK", { path, got: "symlink" });
+    throw e;
+  }
+  try {
+    if (!(await fh.stat()).isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
+    await fh.writeFile(line.endsWith("\n") ? line : `${line}\n`, "utf8");
+  } finally {
+    await fh.close();
+  }
+}
+
+export async function readFileCapped(path: string, maxBytes: number): Promise<string> {
+  let fh;
+  try {
+    // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it.
+    fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (e) {
+    if (errno(e) === "ENOENT") throw new FlareplanError("E_NOT_FOUND", { path });
+    throw e;
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
+    const tooLarge = () => new FlareplanError("E_VALIDATION", { path, expected: `at most ${maxBytes} bytes`, got: "too_large" });
+    if (st.size > maxBytes) throw tooLarge();
+    const buf = await fh.readFile();
+    if (buf.length > maxBytes) throw tooLarge();
+    return buf.toString("utf8");
+  } finally {
+    await fh.close();
+  }
+}
