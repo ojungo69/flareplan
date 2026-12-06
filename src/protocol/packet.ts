@@ -99,10 +99,13 @@ export function findPacket(m: Model, packet: string): { d: Decision; c: Decision
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 const quoted = (f: SourceFact, q: string) => norm(q) !== "" && (norm(f.quote).includes(norm(q)) || norm(f.context).includes(norm(q)));
 
-/** FlarePlan's verdict on the agent's judgment, recorded beside it: the agent's own verdict is never rewritten. */
-function acceptance(j: Judgment, c: DecisionCandidate, m: Model): { accepted: boolean; reason: string | null } {
+/**
+ * FlarePlan's verdict on the agent's judgment, recorded beside it: the agent's own verdict is never rewritten.
+ * explain computes it again against the current facts; a fact gone since then reads as not current.
+ */
+export function acceptance(j: Judgment, c: DecisionCandidate, m: Model): { accepted: boolean; reason: string | null } {
   const facts = j.evidence.flatMap((e) => ("fact" in e ? [{ id: e.fact, quote: e.quote_used }] : []));
-  const stale = facts.find((e) => m.facts.get(e.id)!.freshness !== "current");
+  const stale = facts.find((e) => m.facts.get(e.id)?.freshness !== "current");
   if (stale) return { accepted: false, reason: `fact_not_current:${stale.id}` };
   const misquoted = facts.find((e) => e.quote !== undefined && !quoted(m.facts.get(e.id)!, e.quote));
   if (misquoted) return { accepted: false, reason: `quote_not_in_fact:${misquoted.id}` };
