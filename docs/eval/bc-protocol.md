@@ -113,3 +113,21 @@ FlarePlan tree `a612fc178a51`, `claude` 2.1.337, `codex` 0.174.0, `cf` 1.0.0-rc.
   3. The audit counts each run's tool calls that name FlarePlan. A pilot passes only if every C run has at least
      one. In the sealed set a C run without one stays valid (whether the solver uses the tool is part of what C
      measures) and is reported.
+
+### Pilot 2 (2026-12-06 17:49 UTC)
+
+FlarePlan tree `bfeb85100e72`; prompt sha256: B `28f0f385…`, C's added section (template) `543eca92…`.
+
+- Passed: 6 of 6 arm runs valid with no audit hit, every C run called FlarePlan (11, 9 and 7 tool calls), 12 of 12
+  judge runs parsed with the same items in all four runs of each task, and aggregation ran.
+- Outcomes: p1 tie (must_find 4 of 4 for both arms), p2 tie (2 of 2 for both), p3 tie (2 of 3 for both). No
+  must_not_claim item was at yes for either arm and there were no splits. Both arms found almost every required
+  item, so the pilot tasks sit at a ceiling and say little about the difference between arms.
+- Per arm run: B took 0.5 to 0.8 minutes and $0.26 to $0.34; C took 0.5 to 1.1 minutes and $0.28 to $0.41.
+
+### Sealed run
+
+Runs once, with a FlarePlan clone frozen at the commit that adds this entry. FlarePlan changes since pilot 2's tree:
+the IF-B2 follow-up merge (code-review fixes to the code scanner and to remote flags that cannot be read), two
+evaluation reports and one test comment. Nothing was changed because of a held-out task, and no sealed file was
+opened.
