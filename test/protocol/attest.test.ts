@@ -327,6 +327,25 @@ describe("flareplan attest", () => {
     ]);
   });
 
+  it("a vitest run whose one file is not the registered one is a mismatch: vitest matches its argument as a substring", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const f = obligation.test.file;
+    // A copy under test/ contains the registered path, so vitest runs it alone and reports "Test Files  1 passed (1)".
+    const copy = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail", ran: `test/${f}` }, calls));
+    expect(copy.env.results[0]).toMatchObject({ obligation: { status: "failed", strength: "none" }, reason: "test_files_mismatch" });
+    expect(calls).toHaveLength(1);
+    const out = (stdout: string): ExecFn => async () => ({ stdout: `${stdout}\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n`, stderr: "", code: 0, signal: null });
+    // A line the test prints naming the registered file does not hide the line of the file that ran.
+    expect((await run(s, ["attest", obligation.id], out(` ✓ ${f} (2 tests) 1ms\n ✓ test/${f} (2 tests) 2ms`))).env.results[0]).toMatchObject({ reason: "test_files_mismatch" });
+    // No line names a file (the dot reporter in the runner's argv): which file ran cannot be read.
+    expect((await run(s, ["attest", obligation.id], out(""))).env.results[0]).toMatchObject({ reason: "summary_unreadable" });
+    // The registered file under a project name, or named test by test by the verbose reporter, is the registered run.
+    for (const lines of [` ✓ |unit| ${f} (2 tests) 2ms`, ` ✓ ${f} > one winner 1ms\n ✓ ${f}:3 > two 0ms`]) {
+      expect((await run(s, ["attest", obligation.id], out(lines))).env.results[0]).toMatchObject({ obligation: { status: "passed" }, reason: null });
+    }
+  });
+
   it("rejects echo-style args, eval flags and pipes, and runs nothing", async () => {
     await writeUserConfig(s);
     const cases = [["-e", "console.log('ok')"], ["--eval=process.exit(0)"], ["|", "echo", "ok"], ["x.test.ts|echo ok"]];
@@ -561,9 +580,9 @@ describe("flareplan attest", () => {
       expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "test.args" });
     }
     expect(calls).toHaveLength(0);
-    const { obligation } = await seedDecision(s, { args: ["--reporter=dot", "--no-file-parallelism"], key: "args-ok" });
+    const { obligation } = await seedDecision(s, { args: ["--reporter=tree", "--no-file-parallelism"], key: "args-ok" });
     expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
-    expect(calls[0]!.args.slice(-2)).toEqual(["--reporter=dot", "--no-file-parallelism"]);
+    expect(calls[0]!.args.slice(-2)).toEqual(["--reporter=tree", "--no-file-parallelism"]);
   });
 
   it("only options that leave the registered run as it is may follow the file", async () => {
@@ -587,6 +606,8 @@ describe("flareplan attest", () => {
       // A built-in reporter whose output carries no summary FlarePlan reads, or that writes files.
       "--reporter=json",
       "--reporter=blob",
+      // Prints no file path, so whether the registered file ran cannot be read.
+      "--reporter=dot",
       // Retries or filters change what a pass means.
       "--retry=3",
       "--testNamePattern=winner",

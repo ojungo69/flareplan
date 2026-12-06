@@ -129,12 +129,24 @@ export function readSummary(stdout: string, file: string): Summary | null {
   return (v && n ? (v.at > n.at ? v : n) : (v ?? n))?.summary ?? null;
 }
 
+/**
+ * The files vitest's result lines name: ` ✓ [|project| ]<file> (2 tests)` per file, or ` ✓ <file>[:line] > <test>` per
+ * test (verbose). vitest runs every included file whose path contains its argument, so this, not "Test Files 1", shows
+ * which file ran. A test can print such a line too, so every line counts, not only one naming the registered file.
+ */
+function vitestFiles(stdout: string): string[] {
+  const line = /^ [✓❯×↓] (?:\|[^|]+\| )?(.+?)(?::\d+)? (?:\(\d+ tests?[ )]|> )/;
+  return [...new Set(stdout.replace(ANSI, "").split(/\r?\n/).flatMap((l) => l.match(line)?.[1] ?? []))];
+}
+
 // --- one run ----------------------------------------------------------------------------------------------------
 
 interface RunOutcome {
   exit: number;
   killed: boolean;
   summary: Summary | null;
+  /** The files vitest's result lines name; null when the summary is node's, which runs exactly the file given. */
+  ran: string[] | null;
   outputDigest: Digest;
 }
 
@@ -147,27 +159,32 @@ async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string
     throw new FlareplanError("E_NOT_FOUND", { path: `config.json#runners.${runner}`, expected: "a runner program that starts", got: "spawn_failed" });
   }
   const killed = r.code === null;
+  const summary = killed ? null : readSummary(r.stdout, file);
   return {
     exit: r.code ?? -1,
     killed,
-    summary: killed ? null : readSummary(r.stdout, file),
+    summary,
+    ran: summary && summary.files !== null ? vitestFiles(r.stdout) : null,
     // Only a hash of the redacted output is kept, never the output itself.
     outputDigest: digestText(redactOutput(`${r.stdout}\n${r.stderr}`, { accountIds: [] })),
   };
 }
 
-function judge(o: RunOutcome): RunReason | null {
+function judge(o: RunOutcome, file: string): RunReason | null {
   if (o.killed) return "killed";
   if (!o.summary) return "summary_unreadable";
-  if (o.summary.files !== null && o.summary.files !== 1) return "test_files_mismatch";
+  // vitest prints the path relative to its root, normalized.
+  if (o.summary.files !== null && (o.summary.files !== 1 || o.ran!.some((f) => f !== posix.normalize(file)))) return "test_files_mismatch";
   if (o.summary.counted === 0) return "zero_tests";
   if (o.exit !== 0 || o.summary.failed > 0) return "tests_failed";
+  // Tests passed, but no line names their file (a reporter such as dot): which file passed is unknown.
+  if (o.ran?.length === 0) return "summary_unreadable";
   return null;
 }
 
 /** A control counts only when a counted test failed: a crash or a non-zero exit alone proves nothing (spec §9.5). */
-function controlOf(o: RunOutcome): { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } {
-  const reason = judge(o);
+function controlOf(o: RunOutcome, file: string): { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } {
+  const reason = judge(o, file);
   if (reason === "tests_failed" && o.summary!.failed >= 1) return { result: "failed_as_expected", reason: null };
   if (reason === null) return { result: "passed_unexpectedly", reason: "passed" };
   return { result: "not_run", reason };
@@ -196,17 +213,18 @@ function checkArgv(argv: readonly string[], file: string): void {
 /**
  * What a record may add after the file. Another word there is another test file to node --test and another filter
  * to vitest, so a test nobody registered would count toward the pass (spec §9.5). Of the options, only these leave
- * the registered run as it is: a built-in reporter whose summary FlarePlan reads, --no-file-parallelism, and
- * --remote (refused below unless allowed). Others pick other files or another config (--root, --dir, --config,
- * --project), load a module that can print the summary (another reporter, setup files, --import), rewrite files
- * (-u) or retry and filter tests: those go in the runner's argv in config.json, which the user writes.
+ * the registered run as it is: a built-in reporter whose summary and file lines FlarePlan reads (dot names no file),
+ * --no-file-parallelism, and --remote (refused below unless allowed). Others pick other files or another config
+ * (--root, --dir, --config, --project), load a module that can print the summary (another reporter, setup files,
+ * --import), rewrite files (-u) or retry and filter tests: those go in the runner's argv in config.json, which the
+ * user writes.
  */
-const TEST_ARG = /^--(?:reporter=(?:default|verbose|dot|tree)|test-reporter=(?:spec|tap)|no-file-parallelism|remote)$/;
+const TEST_ARG = /^--(?:reporter=(?:default|verbose|tree)|test-reporter=(?:spec|tap)|no-file-parallelism|remote)$/;
 
 function checkTestArgs(args: readonly string[]): void {
   for (const a of args) {
     if (!TEST_ARG.test(a)) {
-      throw notAllowed(a, "after the test file only --reporter=default|verbose|dot|tree, --test-reporter=spec|tap, --no-file-parallelism or --remote; other options go in the runner's argv in config.json", "test.args");
+      throw notAllowed(a, "after the test file only --reporter=default|verbose|tree, --test-reporter=spec|tap, --no-file-parallelism or --remote; other options go in the runner's argv in config.json", "test.args");
     }
   }
 }
@@ -532,7 +550,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
 
   const env = baseEnv();
   const main = await runOnce(opts.exec, argv, env, root.repo, o.test.file, o.test.runner);
-  const reason = judge(main);
+  const reason = judge(main, o.test.file);
   let control: { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } = {
     result: "not_run",
     reason: reason !== null ? "main_run_failed" : "no_negative_control",
@@ -541,7 +559,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   if (reason === null && o.negative_control) {
     // FlarePlan's own switch goes last, so the overlay cannot turn it off.
     const ran = await runOnce(opts.exec, argv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root.repo, o.test.file, o.test.runner);
-    control = controlOf(ran);
+    control = controlOf(ran, o.test.file);
     controlDigest = ran.outputDigest;
   }
 

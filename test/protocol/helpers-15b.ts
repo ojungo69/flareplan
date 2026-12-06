@@ -152,13 +152,18 @@ export const EXIT: Record<string, number | null> = {
 
 export const runnerOutput = (name: string) => readFile(fixture(`attest/runner-output/${name}.txt`), "utf8");
 
-/** A fake ExecFn: the main run prints `main`, the negative-control run (FLAREPLAN_NEGATIVE_CONTROL=1) prints `control`. */
-export function fakeRunner(outputs: { main: string; control?: string; killed?: boolean }, calls: ExecCall[] = []): ExecFn {
+/**
+ * A fake ExecFn: the main run prints `main`, the negative-control run (FLAREPLAN_NEGATIVE_CONTROL=1) prints `control`.
+ * A runner names the file it ran, so the recording's own path becomes the test file it was given, or `ran`.
+ */
+export function fakeRunner(outputs: { main: string; control?: string; killed?: boolean; ran?: string }, calls: ExecCall[] = []): ExecFn {
   return async (file, args, opts) => {
     calls.push({ file, args, env: opts.env, cwd: opts.cwd, timeoutMs: opts.timeoutMs });
     if (outputs.killed) return { stdout: "", stderr: "", code: null, signal: "SIGTERM" };
     const name = opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1" ? (outputs.control ?? outputs.main) : outputs.main;
-    return { stdout: await runnerOutput(name), stderr: "", code: EXIT[name] ?? 1, signal: null };
+    const ran = outputs.ran ?? args.find((a) => /\.test\.[cm]?[jt]s$/.test(a));
+    const stdout = await runnerOutput(name);
+    return { stdout: ran === undefined ? stdout : stdout.replace(/\btest\/[a-z-]+\.test\.(?:ts|mjs)\b/g, ran), stderr: "", code: EXIT[name] ?? 1, signal: null };
   };
 }
 
