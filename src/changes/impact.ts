@@ -22,11 +22,11 @@ interface Planned {
 const clip = (s: string, n = 600) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** The recorded and current digest of what a predicate watches, for ChangeImpact.before/after. */
-function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], m: Model): { before: Digest | null; after: Digest | null } {
+function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], m: Model, exactPath = false): { before: Digest | null; after: Digest | null } {
   if ("fact_changed" in p) return { before: prev.facts[p.fact_changed] ?? null, after: cur.facts[p.fact_changed] ?? null };
   if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
   if ("code_changed" in p) {
-    const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([k]) => matchesGlob(pathOfCodeDep(k), p.code_changed)).sort());
+    const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([k]) => (exactPath ? pathOfCodeDep(k) === p.code_changed : matchesGlob(pathOfCodeDep(k), p.code_changed))).sort());
     return { before: digest(pick(prev)), after: digest(pick(cur)) };
   }
   if ("product_status" in p) {
@@ -52,23 +52,29 @@ async function readStatuses(root: StateRoot): Promise<Record<string, string> | n
   }
 }
 
-/** Last status per rule and subject, kept in the private state dir so a status change can be told from "unchanged" (spec §7 step 5). */
-async function statusChanges(root: StateRoot, results: readonly CheckResult[]): Promise<Map<string, { rule: string; from: string; to: string; after: Digest }[]>> {
+interface StatusChange { rule: string; from: string; to: string; after: Digest }
+
+/**
+ * Last status per rule and subject, kept in the private state dir so a status change can be told from "unchanged" (spec §7 step 5).
+ * Reads only: the caller saves the new baseline after the impacts are written, so a failed run keeps the old one and the retry sees the change again.
+ */
+async function statusChanges(root: StateRoot, results: readonly CheckResult[]): Promise<{ changed: Map<string, StatusChange[]>; save: () => Promise<void> }> {
   const prev = await readStatuses(root);
   const next: Record<string, string> = {};
-  const changed = new Map<string, { rule: string; from: string; to: string; after: Digest }[]>();
+  const changed = new Map<string, StatusChange[]>();
   for (const r of results) {
     const k = statusKey(r.rule, r.subject);
     next[k] = r.status;
     const from = prev?.[k];
     if (from !== undefined && from !== r.status) changed.set(r.subject, [...(changed.get(r.subject) ?? []), { rule: r.rule, from, to: r.status, after: r.inputs_digest }]);
   }
-  if (JSON.stringify(prev) !== JSON.stringify(next)) {
+  const save = async () => {
+    if (JSON.stringify(prev) === JSON.stringify(next)) return;
     const path = await safePath(root.privateDir, STATUS_FILE);
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFileAtomic(path, JSON.stringify(next), 0o600);
-  }
-  return changed;
+  };
+  return { changed, save };
 }
 
 function verifyWith(d: Decision, p: ChangeImpact["trigger"], id: string, notify: boolean): string[] {
@@ -104,7 +110,8 @@ export async function notifyingImpacts(root: StateRoot, m: Model, now: string): 
  */
 export async function computeImpacts(root: StateRoot, m: Model, now: string, results?: readonly CheckResult[]): Promise<ChangeImpact[]> {
   const ledger = await openLedger(root);
-  const statusChanged = results ? await statusChanges(root, results) : new Map();
+  const status = results ? await statusChanges(root, results) : null;
+  const statusChanged = status?.changed ?? new Map<string, StatusChange[]>();
   const written: ChangeImpact[] = [];
   for (const d of m.decisions) {
     if (d.status === "superseded" || d.status === "deprecated") continue;
@@ -122,26 +129,30 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
     // Changed inputs that no fired predicate covers are still recorded, without notifying.
     const silent = (trigger: Predicate) => {
       const key = canonicalize(trigger);
-      if (!planned.has(key)) planned.set(key, { trigger, ...digestsOf(trigger, d.deps, cur, m), reasons: [d.context], notify: false });
+      if (!planned.has(key)) planned.set(key, { trigger, ...digestsOf(trigger, d.deps, cur, m, true), reasons: [d.context], notify: false });
     };
     // A rule result whose status differs from the last run notifies, even when no predicate watches it (spec §7 step 5, §12).
-    // A result is attached to a decision when its subject is that decision or one of the facts it recorded.
-    for (const subject of [d.id, ...Object.keys(d.deps.facts)]) {
+    // A result is attached to a decision the way the MADR does (report/madr.ts): its own ID, its facts, requirements and
+    // code, and the code its requirements link. The trigger has no subject field, so the subject goes into the key and the ID salt.
+    const reqCode = d.requirements.flatMap((id) => m.requirements.find((r) => r.id === id)?.input.links?.code ?? []);
+    for (const subject of new Set([d.id, ...Object.keys(d.deps.facts), ...d.requirements, ...Object.keys(d.deps.code), ...reqCode])) {
       for (const c of statusChanged.get(subject) ?? []) {
         const trigger = { rule_status_changed: { rule: c.rule, from: c.from, to: c.to } } as ChangeImpact["trigger"];
-        planned.set(canonicalize(trigger), { trigger, before: null, after: c.after, reasons: [d.context], notify: true });
+        planned.set(`${canonicalize(trigger)}\0${subject}`, { trigger, before: null, after: c.after, reasons: [d.context], notify: true });
       }
     }
     for (const id of Object.keys(d.deps.facts)) if (d.deps.facts[id] !== cur.facts[id]) silent({ fact_changed: id });
     for (const id of Object.keys(d.deps.requirements)) if (d.deps.requirements[id] !== cur.requirements[id]) silent({ requirement_changed: id });
+    const fired = [...planned.values()];
     const changedPaths = new Set(Object.keys(d.deps.code).filter((k) => d.deps.code[k] !== cur.code[k]).map(pathOfCodeDep));
     for (const path of changedPaths) {
-      const covered = [...planned.values()].some((x) => "code_changed" in x.trigger && matchesGlob(path, x.trigger.code_changed));
+      const covered = fired.some((x) => "code_changed" in x.trigger && matchesGlob(path, x.trigger.code_changed));
       if (!covered) silent({ code_changed: path });
     }
 
     for (const [key, pl] of planned) {
-      const salt = `${d.id}\0${key}\0${pl.before}\0${pl.after}`;
+      // A silent record never shares an ID with the notifying one for the same change, or the notice would be skipped.
+      const salt = `${d.id}\0${key}\0${pl.before}\0${pl.after}${pl.notify ? "" : "\0silent"}`;
       const id = makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
       if (await ledger.read("ChangeImpact", id)) continue;
       const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
@@ -167,5 +178,6 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
       );
     }
   }
+  await status?.save();
   return written;
 }

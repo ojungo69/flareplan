@@ -31,6 +31,7 @@ const decision = (over: Partial<Decision> = {}): Decision =>
     status: "accepted",
     title: "t",
     context: "chosen because D1 is atomic",
+    requirements: [],
     obligations: [],
     deps: deps({ facts: { [FACT]: factDigest(fact("old")) } }),
     not_selected: [{ candidate: "status-quo", state: "rejected", reason: "単一の勝者を保証できない。", reconsider_when: [{ fact_changed: FACT }] }],
@@ -55,7 +56,7 @@ describe("evaluatePredicate", () => {
   const m = model();
   const prev = deps({ facts: { [FACT]: d("a") }, requirements: { "REQ-x": d("r") }, code: { "src/a.ts": d("1"), "kv.read:src/b.ts#f": d("2") } });
   it("fact and requirement changes", () => {
-    expect(evaluatePredicate({ fact_changed: FACT }, prev, deps({ facts: { [FACT]: d("a") } }), m)).toBe("not_fired");
+    expect(evaluatePredicate({ fact_changed: FACT }, prev, deps({ facts: { [FACT]: d("a") } }), model({}, fact("old")))).toBe("not_fired");
     expect(evaluatePredicate({ fact_changed: FACT }, prev, deps({ facts: { [FACT]: d("b") } }), m)).toBe("fired");
     // a fact that vanished is a change, never "unchanged"
     expect(evaluatePredicate({ fact_changed: FACT }, prev, deps(), m)).toBe("fired");
@@ -192,8 +193,85 @@ describe("computeImpacts", () => {
     expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, withFact("stale"))).toBe("fired");
     expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, withFact("conflict"))).toBe("fired");
     expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, cur, withFact("unavailable"))).toBe("not_evaluated");
-    // An unchanged digest stays not_fired whatever the freshness.
-    expect(evaluatePredicate({ fact_changed: FACT }, dec.deps, dec.deps, withFact("stale"))).toBe("not_fired");
+    // Freshness is judged before the digests: a conflict or a stale fact fires with unchanged digests, an unreachable page is not_evaluated.
+    const same = (freshness: string) => evaluatePredicate({ fact_changed: FACT }, dec.deps, dec.deps, model({}, { ...fact("old"), freshness } as unknown as SourceFact));
+    expect(same("current")).toBe("not_fired");
+    expect(same("conflict")).toBe("fired");
+    expect(same("stale")).toBe("fired");
+    expect(same("unavailable")).toBe("not_evaluated");
+  });
+});
+
+describe("computeImpacts: attribution, baseline and IDs", () => {
+  const result = (status: string, subject: string) =>
+    ({ rule: "d1.check-then-act", rule_version: 1, rule_kind: "heuristic", subject, status, inputs_digest: d(status) }) as unknown as CheckResult;
+  const CODE = "kv.read:src/b.ts#f";
+  const noWatch = { not_selected: [] } as Partial<Decision>;
+  it("a status change of a result about the decision's code key or requirement notifies, once per subject", async () => {
+    const dec = decision({ ...noWatch, deps: deps({ code: { [CODE]: d("c") } }), requirements: ["REQ-x"] } as Partial<Decision>);
+    const m = model({ decisions: [dec], code: { files: [{ path: "src/b.ts", digest: d("c") }], facts: [{ key: CODE }] } } as unknown as Partial<Model>, fact("old"));
+    await computeImpacts(root, m, NOW, [result("pass", CODE), result("pass", "REQ-x")]);
+    const imps = (await computeImpacts(root, m, NOW, [result("fail", CODE), result("fail", "REQ-x")])).filter((i) => "rule_status_changed" in i.trigger);
+    expect(imps).toHaveLength(2);
+    expect(imps.every((i) => i.notify)).toBe(true);
+  });
+  it("a failed run keeps the old rule-status baseline, so the retry still reports the change", async () => {
+    const m = model({}, fact("old"));
+    await computeImpacts(root, m, NOW, [result("pass", "DEC-booking-1234")]);
+    const broken = { ...decision(), deps: undefined } as unknown as Decision;
+    await expect(computeImpacts(root, model({ decisions: [broken, decision()] }, fact("old")), NOW, [result("fail", "DEC-booking-1234")])).rejects.toThrow();
+    const again = await computeImpacts(root, m, NOW, [result("fail", "DEC-booking-1234")]);
+    expect(again.filter((i) => "rule_status_changed" in i.trigger)).toHaveLength(1);
+  });
+  it("a notice for a fact that goes into conflict is not lost to the silent record of its earlier context-only change", async () => {
+    const withFact = (freshness: string) => model({}, { ...fact("new"), freshness } as unknown as SourceFact);
+    const [quiet] = await computeImpacts(root, withFact("current"), NOW);
+    expect(quiet).toMatchObject({ notify: false });
+    const [loud] = await computeImpacts(root, withFact("conflict"), NOW);
+    expect(loud).toMatchObject({ notify: true, trigger: { fact_changed: FACT } });
+    expect(loud!.id).not.toBe(quiet!.id);
+  });
+  it("a silent record for a file whose name has glob syntax keeps before and after apart, and is not covered by a sibling's match", async () => {
+    const odd = "src/routes/[id].ts";
+    const dec = decision({ ...noWatch, deps: deps({ code: { [odd]: d("1") } }) } as Partial<Decision>);
+    const m = (digestOfFile: string) => model({ decisions: [dec], code: { files: [{ path: odd, digest: d(digestOfFile) }], facts: [] } } as unknown as Partial<Model>, fact("old"));
+    const [first] = await computeImpacts(root, m("2"), NOW);
+    expect(first!.before).not.toBe(first!.after);
+    const [second] = await computeImpacts(root, m("3"), NOW);
+    expect(second!.id).not.toBe(first!.id);
+  });
+  it("changes lists the triage Action with a --verdict placeholder", async () => {
+    await computeImpacts(root, model(), NOW);
+    const { c, out } = ctx();
+    await changes(["--repo", join(base, "repo"), "--json"], c);
+    const triage = JSON.parse(out()).actions.find((a: { kind: string }) => a.kind === "triage_change");
+    expect(triage.do.argv).toContain("--verdict");
+  });
+});
+
+describe("suppressions: stored file", () => {
+  const m = model();
+  const input = { decision: "DEC-booking-1234", reason: "r", until: "2026-12-20" };
+  it("refuses a file edited by hand, one without a decision or fact, and one past the 90-day cap", async () => {
+    await addSuppression(root, input, m, NOW);
+    const path = join(root.root, "suppressions.json");
+    const list = JSON.parse(await readFile(path, "utf8")).suppressions as Record<string, unknown>[];
+    await writeFile(path, JSON.stringify({ suppressions: [{ ...list[0], expires_at: "2026-12-21" }] }));
+    await expect(readSuppressions(root)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    await expect(addSuppression(root, input, m, NOW)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    expect((await notifyingImpacts(root, m, NOW)).suppressionsInvalid).toBe(true);
+  });
+  it("the schema itself rejects an entry that names nothing or ends past the cap", async () => {
+    const { Suppression } = await import("../../src/changes/suppress.ts");
+    const base0 = { id: "sup-0123456789ab", reason: "r", created_at: NOW, expires_at: "2026-12-20" };
+    expect(Suppression.safeParse(base0).success).toBe(false);
+    expect(Suppression.safeParse({ ...base0, decision: "DEC-booking-1234", expires_at: "2099-01-01" }).success).toBe(false);
+    expect(Suppression.safeParse({ ...base0, decision: "DEC-booking-1234" }).success).toBe(true);
+  });
+  it("drops expired entries when it writes", async () => {
+    await addSuppression(root, input, m, NOW);
+    await addSuppression(root, { ...input, reason: "later", until: "2027-01-20" }, m, "2027-01-10T00:00:00.000Z");
+    expect((await readSuppressions(root)).map((s) => s.reason)).toEqual(["later"]);
   });
 });
 
