@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, isEnvRoot, keyName, literalString, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, isEnvRoot, keyName, literalString, memberName, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -59,7 +59,8 @@ const stringish = (t: N | null | undefined): boolean =>
   t.type === "TSAnyKeyword" ||
   t.type === "TSUnknownKeyword" ||
   (t.type === "TSLiteralType" && typeof t.literal?.value === "string") ||
-  (t.type === "TSUnionType" && t.types.some(stringish));
+  // `string | undefined`, and a branded string: `string & { __brand: "secret" }`.
+  ((t.type === "TSUnionType" || t.type === "TSIntersectionType") && t.types.some(stringish));
 
 /** Members of `interface Env` / `type Env = {…}` that can hold a string: the secret candidates of spec §8.1. */
 function envMembers(ctx: Ctx): string[] {
@@ -133,7 +134,7 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
       const own = ctx.fnOf.get(local)!;
       const lost = n.arguments.some((a: N, i: number) => {
         const p = local.params[i]?.type === "AssignmentPattern" ? local.params[i].left : local.params[i];
-        const seen = p?.type === "Identifier" ? p.name === "env" || own.envNames.has(p.name) : p?.type === "ObjectPattern" && ctx.envPatterns.has(p);
+        const seen = p?.type === "Identifier" ? isEnvRoot(p, own) : p?.type === "ObjectPattern" && ctx.envPatterns.has(p);
         return a.type !== "SpreadElement" && isEnvRoot(a, fn) && !seen;
       });
       if (lost) notes.push({ item: spot(ctx, n), reason: "other" });
@@ -146,6 +147,25 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
       isEnvRoot(a.type === "SpreadElement" ? a.argument : a, fn) ||
       (unwrap(a).type === "ObjectExpression" && unwrap(a).properties.some((p: N) => p.type === "Property" && isEnvRoot(p.value, fn)));
     if (n.arguments.some(holdsEnv)) notes.push({ item: spot(ctx, n), reason: "other" });
+  }
+}
+
+/**
+ * A binding the config declares, read off anything not taken for the env (`e.DB` or `{ DB }` in `book(e)` called as
+ * `book(env)` from another file, see ast.ts envTyped; `this.e.DB` in a class that keeps the env under another name):
+ * its calls give no facts here, so where it is read is reported. `process.env` and `import.meta.env` hold no bindings.
+ */
+function bindingsOffOther(ctx: Ctx, notes: NotExamined): void {
+  const watched = (name: string | null) => name !== null && WATCHED.has(ctx.kinds.get(name) ?? "");
+  for (const n of ctx.nodes) {
+    const written = ctx.parent.get(n)?.type === "AssignmentExpression" && ctx.parent.get(n)!.left === n;
+    if (n.type === "MemberExpression" && !written && watched(memberName(n)) && !isEnvRoot(n.object, ctx.fnOf.get(n)!)) {
+      let root = unwrap(n.object);
+      while (root.type === "MemberExpression") root = unwrap(root.object);
+      if (root.type !== "MetaProperty" && !(root.type === "Identifier" && root.name === "process")) notes.push({ item: spot(ctx, n), reason: "other" });
+    }
+    if (n.type !== "ObjectPattern" || ctx.envPatterns.has(n)) continue;
+    for (const p of n.properties) if (p.type === "Property" && watched(keyName(p.key, p.computed))) notes.push({ item: spot(ctx, p), reason: "other" });
   }
 }
 
@@ -175,6 +195,7 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
     const stmts = d1Statements(ctx, notes);
     handedOff(ctx, notes);
     envHandedOff(ctx, notes);
+    bindingsOffOther(ctx, notes);
     untypedBindings(ctx, notes);
     const drafts = [
       ...envUseDrafts(ctx, uses),

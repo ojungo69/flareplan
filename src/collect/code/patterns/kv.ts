@@ -1,4 +1,21 @@
-import { type BindingCall, bindingCall, type Ctx, type Draft, type Fn, locAt, type N, nodesWithin, outerOf, sourceOf, unitName, unitOf, unwrap } from "../ast.ts";
+import {
+  type BindingCall,
+  bindingCall,
+  boundNames,
+  type Ctx,
+  type Draft,
+  type Fn,
+  locAt,
+  memberName,
+  type N,
+  nodesWithin,
+  outerOf,
+  sourceOf,
+  unitName,
+  unitOf,
+  unwrap,
+  within,
+} from "../ast.ts";
 import type { EnvUse } from "./env-use.ts";
 
 export const KV_METHODS = new Set(["get", "put", "delete", "list", "getWithMetadata"]);
@@ -24,6 +41,58 @@ export function kvOps(ctx: Ctx): KvOp[] {
   return out;
 }
 
+const COMPARE = new Set(["<", "<=", ">", ">="]);
+
+/** `Date.now()`, `performance.now()`, `new Date()`: the clock a cached value's age or expiry is read from. */
+function isClock(n: N): boolean {
+  if (n.type !== "CallExpression" && n.type !== "NewExpression") return false;
+  const callee = unwrap(n.callee);
+  if (n.type === "NewExpression") return callee.type === "Identifier" && callee.name === "Date";
+  const base = callee.type === "MemberExpression" ? unwrap(callee.object) : null;
+  return memberName(callee) === "now" && base?.type === "Identifier" && (base.name === "Date" || base.name === "performance");
+}
+
+/**
+ * Follows values back to what they are made from: the nodes of `roots`; for each name read there, the values written
+ * to it in `scope` or at the top level (declared, destructured or assigned); for each call of a same-file function,
+ * that function. Names are matched by name, so a same-named variable elsewhere in `scope` counts too.
+ */
+function sources(ctx: Ctx, scope: N | null): (roots: N[]) => N[] {
+  const written = new Map<string, N[]>();
+  const write = (name: string, value: N) => written.set(name, [...(written.get(name) ?? []), value]);
+  const tops = ctx.nodes[0]!.body.flatMap((s: N) => {
+    const d = s.type === "ExportNamedDeclaration" && s.declaration ? s.declaration : s;
+    return d.type === "VariableDeclaration" ? d.declarations : [];
+  });
+  const near = scope ? nodesWithin(ctx, scope) : [];
+  for (const n of [...tops, ...near]) {
+    if (n.type === "VariableDeclarator" && n.init) for (const name of boundNames(n.id)) write(name, n.init);
+    else if (n.type === "AssignmentExpression" && n.left.type === "Identifier") write(n.left.name, n.right);
+  }
+  // A name destructured (`const { KILL_SWITCH_CACHE_MS: ttl } = env`, a handler's `{ … }` parameter) also comes from
+  // its property, where env-use.ts places the read of the var.
+  for (const p of [...tops.map((d: N) => d.id), ...near].flatMap((x: N) => (x.type === "ObjectPattern" ? x.properties : []))) {
+    if (p.type === "Property") for (const name of boundNames(p.value)) write(name, p);
+  }
+  return (roots) => {
+    const out = new Set<N>();
+    const stack = [...roots];
+    while (stack.length > 0) {
+      const x = stack.pop()!;
+      if (out.has(x)) continue;
+      out.add(x);
+      for (const n of nodesWithin(ctx, x)) {
+        const p = ctx.parent.get(n);
+        if (n.type === "Identifier" && !(p?.type === "MemberExpression" && p.property === n && !p.computed)) stack.push(...(written.get(n.name) ?? []));
+        const callee = n.type === "CallExpression" ? unwrap(n.callee) : null;
+        const target = callee?.type === "Identifier" && !ctx.imported.has(callee.name) ? ctx.functions.get(callee.name) : undefined;
+        if (target) stack.push(target);
+      }
+    }
+    return [...out];
+  };
+}
+
 /** The name a call's result is stored under: `const killed = await env.FLAGS.get(…)`. */
 function receiver(call: N, ctx: Ctx): string | null {
   const { cur, parent: p } = outerOf(call, ctx);
@@ -34,8 +103,31 @@ function receiver(call: N, ctx: Ctx): string | null {
 
 const isRead = (o: KvOp) => o.op === "get" || o.op === "getWithMetadata";
 
+/**
+ * Per function: what a node's value is made from (see sources), as whether it reaches the clock and which of `vars`
+ * it reads, worked out once per node; and the comparisons in the function. A flag read then looks these up, so many
+ * reads after many comparisons stay linear (Review Focus 2). Reach from several nodes is the union of each one's.
+ */
+function reachIn(ctx: Ctx, scope: N | null, vars: EnvUse[]) {
+  const from = sources(ctx, scope);
+  const memo = new Map<N, { clock: boolean; vars: EnvUse[] }>();
+  const reached = (root: N) => {
+    let r = memo.get(root);
+    if (!r) {
+      const made = from([root]);
+      r = { clock: made.some((x) => nodesWithin(ctx, x).some(isClock)), vars: vars.filter((u) => made.some((x) => within(u.at, x))) };
+      memo.set(root, r);
+    }
+    return r;
+  };
+  const comparisons = scope ? nodesWithin(ctx, scope).filter((n) => n.type === "BinaryExpression" && COMPARE.has(n.operator)) : [];
+  return { reached, comparisons };
+}
+
 export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
   const drafts: Draft[] = [];
+  const cacheVars = uses.filter((u) => CACHE_VAR.test(u.binding));
+  const units = new Map<N | null, ReturnType<typeof reachIn>>();
   for (const [i, o] of ops.entries()) {
     const unit = unitOf(o.fn);
     const fn = unitName(o.fn);
@@ -56,31 +148,23 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       }
     }
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
-      // The function's own var first, then one read by a same-file function it calls directly (a `cacheMs(env)`
-      // helper), else one read by code outside every function; an unrelated function's TTL says nothing here. The
-      // anonymous callbacks at module level (Hono routes) all make up `<module>`: for a read in one, the callback that
-      // holds it stands for its function, so a sibling route's var never counts.
+      // A var counts only where it sets how long the flag is cached: in the read's options (`cacheTtl`), or compared
+      // with the clock before the read in the read's function (an in-memory cache's age or expiry), directly, through
+      // names written there or at the top level, or through a same-file function called there (a `cacheMs(env)`
+      // helper). A timeout or a session TTL the function also reads says nothing here. The anonymous callbacks at
+      // module level (Hono routes) all make up `<module>`: for a read in one, the callback that holds it stands for its
+      // function, so a sibling route's var never counts.
+      // shortcut: a timeout compared with the clock before the read in the same function still counts; tell a cache's
+      // check from a deadline by what it guards if flag reads come with such timeouts.
       const module = ctx.fnOf.get(ctx.nodes[0]!)!;
       let own = unit;
       if (!unit.node) for (let f: Fn | null = o.fn; f && f !== module; f = f.parent) own = f;
-      const inOwn = (fn: Fn) => {
-        for (let f: Fn | null = fn; f; f = f.parent) if (f === own) return true;
-        return false;
-      };
-      const cacheIn = (match: (fn: Fn) => boolean) => uses.find((u) => match(u.fn) && CACHE_VAR.test(u.binding));
-      const cacheInCallee = () => {
-        if (!own.node) return undefined;
-        for (const n of nodesWithin(ctx, own.node)) {
-          if (n.type !== "CallExpression") continue;
-          const callee = unwrap(n.callee);
-          if (callee.type !== "Identifier" || ctx.imported.has(callee.name)) continue;
-          const target = ctx.functions.get(callee.name);
-          const hit = target ? uses.find((u) => unitOf(u.fn).node === target && CACHE_VAR.test(u.binding)) : undefined;
-          if (hit) return hit;
-        }
-        return undefined;
-      };
-      const cache = cacheIn((fn) => (unit.node ? unitOf(fn) === unit : own !== module && inOwn(fn))) ?? cacheInCallee() ?? cacheIn((fn) => fn === module);
+      let reach = units.get(own.node);
+      if (!reach) units.set(own.node, (reach = reachIn(ctx, own.node, cacheVars)));
+      const { reached, comparisons } = reach;
+      const clocked = comparisons.filter((n) => n.end <= o.call.start && reached(n).clock);
+      const fed = new Set([...o.call.arguments.slice(1), ...clocked].flatMap((n: N) => reached(n).vars));
+      const cache = uses.find((u) => fed.has(u));
       drafts.push({
         symbol: fn,
         at: o.call.start,
