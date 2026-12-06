@@ -579,10 +579,12 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   }
   // Weak: message IDs change when a producer sends the same notice twice (spec §8.1).
   if (loops.some((l) => inLoop(l, (n, v) => n.type === "MemberExpression" && memberName(n) === "id" && isIdent(n.object, v)))) signals.add("message_id_check");
-  // An ack counts only in a loop that reaches an effect (by where the effect runs, so helpers count): acks in a loop
-  // of their own, after the effects, leave one failure free to send the whole batch again (spec §9.3).
+  // An ack counts only in a loop that reaches an effect (by where the effect runs, so helpers count) or a call that was
+  // not followed (its effects are unknown but run in that loop): acks in a loop of their own, after the effects, leave
+  // one failure free to send the whole batch again (spec §9.3).
   const isAck = (n: N, v: string) => n.type === "CallExpression" && memberName(unwrap(n.callee)) === "ack" && isIdent(unwrap(n.callee).object, v);
-  const acks = loops.some((l) => effects.some((x) => x.at >= l.body.start && x.at < l.body.end) && inLoop(l, isAck));
+  const inBody = (l: { body: N }, at: number) => at >= l.body.start && at < l.body.end;
+  const acks = loops.some((l) => (effects.some((x) => inBody(l, x.at)) || unseen.some((u) => inBody(l, u))) && inLoop(l, isAck));
   return [
     {
       symbol: fn,

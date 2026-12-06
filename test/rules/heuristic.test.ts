@@ -139,17 +139,20 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
   });
 
   // The scanner's own fact for a handler kept in an object it does not follow from there, fed to both rules.
+  // With an ack in the loop that runs the unfollowed call, batch-redelivery's condition fails (spec §9.3); idempotency
+  // still asks.
   it.each([
-    ["an options object handed to a same-file runner", "function processBatch(batch, opts) { for (const m of batch.messages) opts.onMessage(m); }", "processBatch(batch, { onMessage: handle });"],
-    ["a list of handlers mapped over", "const CHANNELS = [handle];", "for (const m of batch.messages) { await Promise.all(CHANNELS.map((send) => send(m))); m.ack(); }"],
-    ["a local holding a conditional, one side an import", "", "const h = env.FAST ? deliver : handle; batch.messages.forEach(h);"],
-  ])("are both unknown, from the scanner's own fact, for a consumer that reaches %s", (_, top, body) => {
+    ["an options object handed to a same-file runner", "function processBatch(batch, opts) { for (const m of batch.messages) opts.onMessage(m); }", "processBatch(batch, { onMessage: handle });", false],
+    ["a list of handlers mapped over", "const CHANNELS = [handle];", "for (const m of batch.messages) { await Promise.all(CHANNELS.map((send) => send(m))); m.ack(); }", true],
+    ["a local holding a conditional, one side an import", "", "const h = env.FAST ? deliver : handle; batch.messages.forEach(h);", false],
+  ])("are unknown, from the scanner's own fact, for a consumer that reaches %s", (_, top, body, acked) => {
     const text = `import { deliver } from "./deliver";\nasync function handle(m) { await deliver(m); }\n${top}\nexport default { async queue(batch, env) { ${body} } };`;
     const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
-    expect(fact).toMatchObject({ key: Q, side_effects: [], complete: false });
+    expect(fact).toMatchObject({ key: Q, side_effects: [], complete: false, per_message_ack: acked });
     const m = heuristicModel("notify-queue");
     const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
-    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+    if (acked) expect(only(queuesBatchRedelivery, hidden)).toEqual([]);
+    for (const rule of acked ? [queuesIdempotency] : [queuesBatchRedelivery, queuesIdempotency]) {
       const rs = only(rule, hidden);
       expect(rs, rule.id).toMatchObject([{ subject: Q, status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
       expect(rs[0]?.message, rule.id).toContain("could not follow");

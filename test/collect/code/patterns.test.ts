@@ -1085,3 +1085,13 @@ describe("handlers, classes, imports, keys", () => {
     expect(r.envMembers).toEqual(["A", "B", "C", "E"]);
   });
 });
+
+describe("per-message ack with effects the scanner could not follow", () => {
+  const consumer = (body: string) => analyzeFile({ path: "src/index.ts", text: `import { send } from "./send";\nexport default { async queue(batch, env) { ${body} } };`, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+  it("counts an ack in the loop that calls an imported helper", () => {
+    expect(consumer("for (const m of batch.messages) { try { await send(m.body); m.ack(); } catch { m.retry(); } }")).toMatchObject({ side_effects: [], complete: false, per_message_ack: true });
+  });
+  it("does not count acks in a loop of their own after the processing loop", () => {
+    expect(consumer("for (const m of batch.messages) await send(m.body); for (const m of batch.messages) m.ack();")).toMatchObject({ complete: false, per_message_ack: false });
+  });
+});
