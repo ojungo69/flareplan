@@ -121,6 +121,36 @@ describe("doctor", { timeout: 30_000 }, () => {
     expect(checks(r.env?.results).map((c) => c.subject)).toContain("<home>/registry.json");
   });
 
+  it("checks the private home's mode even when this repository is not initialized", async () => {
+    const empty = await sandbox(null);
+    try {
+      await empty.run(["doctor", "--json"]); // creates the private home
+      await chmod(join(empty.base, "home"), 0o755);
+      const r = await empty.run(["doctor", "--json"]);
+      expect(checks(r.env?.results).map((c) => c.subject)).toContain("<home>");
+      expect(r.env?.actions.map((a) => a.do.argv.join(" "))).toContain("flareplan init");
+    } finally {
+      await empty.cleanup();
+    }
+  });
+
+  it("checks the mode bits of a --state-dir under the private home", async () => {
+    const dir = join(sb.base, "home/x");
+    await sb.run(["init", "--state-dir", dir, "--json"]);
+    await chmod(join(dir, "ledger"), 0o755);
+    const r = await sb.run(["doctor", "--state-dir", dir, "--json"]);
+    expect(checks(r.env?.results).map((c) => c.subject)).toContain("ledger");
+  });
+
+  it("walks the check cache with its own entry budget and checks its modes", async () => {
+    await sb.run(["init", "--json"]);
+    const root = await resolveStateRoot({ repo: sb.repo });
+    await mkdir(join(root.privateDir, "checks/some.rule"), { recursive: true });
+    await writeFile(join(root.privateDir, "checks/some.rule/aa.json"), "[]", { mode: 0o644 });
+    const r = await sb.run(["doctor", "--json"]);
+    expect(checks(r.env?.results).map((c) => c.subject)).toContain(`<home>/${root.privateDir.slice(join(sb.base, "home").length + 1)}/checks/some.rule/aa.json`);
+  });
+
   it("flags an in-repo state root that is a link into the private home", async () => {
     await mkdir(join(sb.base, "home/linked"), { recursive: true });
     await rm(join(sb.repo, ".flareplan"), { recursive: true });

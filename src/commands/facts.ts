@@ -1,4 +1,4 @@
-import { listFacts, resolveConflict } from "../collect/sources/facts.ts";
+import { listFacts, resolveConflict, reviewFact } from "../collect/sources/facts.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
@@ -6,10 +6,10 @@ import type { SourceFact } from "../core/schema/records.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-// flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id> --reason <why>
+// flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id> --reason <why> | facts review <SF-id>
 // Seed facts overlaid by their ledger copies, plus added facts: the same set check and review read.
 
-const SUBCOMMANDS = ["list", "show", "search", "resolve"];
+const SUBCOMMANDS = ["list", "show", "search", "resolve", "review"];
 
 function summaryOf(facts: SourceFact[]): string {
   const n = (p: (f: SourceFact) => boolean) => facts.filter(p).length;
@@ -24,15 +24,23 @@ export const facts: Command = (argv, ctx) =>
       (sub === "list" && args.length === 0) ||
       (sub === "show" && args.length === 1) ||
       (sub === "search" && args.length > 0) ||
-      (sub === "resolve" && args.length === 1 && reason !== undefined);
+      (sub === "resolve" && args.length === 1 && reason !== undefined) ||
+      (sub === "review" && args.length === 1);
     if (!usable || (sub !== "resolve" && reason !== undefined)) {
       throw new FlareplanError("E_VALIDATION", {
         path: "argv",
-        expected: "flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id to keep> --reason <why>",
+        expected: "flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id to keep> --reason <why> | facts review <SF-id>",
         got: [sub, ...args].join(" ") || "missing",
         allowed: SUBCOMMANDS,
         did_you_mean: didYouMean(sub ?? "", SUBCOMMANDS),
       });
+    }
+    if (sub === "review") {
+      const id = assertId(args[0]!, "SF");
+      // Only a person's review clears needs_review: the agent that synced the fact must not clear its own flag.
+      requireTty("facts review");
+      const fact = await reviewFact(await openLedger(await stateRootFor(flags, ctx)), id, ctx.now);
+      return { parts: { results: [fact], actions: [], errors: [], summary: `${fact.id}: reviewed, needs_review cleared` } };
     }
     if (sub === "resolve") {
       const id = assertId(args[0]!, "SF");

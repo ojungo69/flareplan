@@ -263,6 +263,24 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
 }
 
 /**
+ * `facts review`, a person's acknowledgement that a changed sentence around a quote is still right: the only thing that
+ * clears `needs_review` (a sync or a re-add only sets it). The command allows it only at a terminal.
+ */
+export async function reviewFact(ledger: Ledger, id: string, now: string): Promise<SourceFact> {
+  const all = await listFacts(ledger);
+  const before = all.find((f) => f.id === id);
+  if (!before) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: id, did_you_mean: didYouMean(id, all.map((f) => f.id)) });
+  if (!before.needs_review) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact that needs review", got: "not_flagged" });
+  await withOneRetry(async () => {
+    const { facts, rev } = await factState(ledger);
+    const f = facts.find((x) => x.id === id);
+    if (!f?.needs_review) return;
+    await ledger.write("SourceFact", contentOf({ ...f, needs_review: false }), { expectRevision: rev.get(id) ?? null, actor: "human", now });
+  });
+  return (await listFacts(ledger)).find((f) => f.id === id)!;
+}
+
+/**
  * `facts resolve`, a person's choice in a conflict (spec §8.3; the command allows it only at a terminal): keeps
  * `keepId` and sets aside every fact of its topic that disagrees with it, recording when, why and for which fact.
  * Set-aside facts are stale from then on and no longer count; a later fact that disagrees opens a new conflict.

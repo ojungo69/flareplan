@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { mkdir, readdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import * as z from "zod";
 import { loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
@@ -63,6 +63,16 @@ export async function runChecks(m: Model, rules: readonly Rule[], cache: CheckCa
 }
 
 const RULE_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+// Each edit makes a new digest; only the latest few of a rule can be hit again, so older files are removed on put.
+const KEEP_PER_RULE = 20;
+
+async function pruneCache(dir: string, keep: string): Promise<void> {
+  const names = (await readdir(dir)).filter((n) => n.endsWith(".json") && n !== keep);
+  if (names.length < KEEP_PER_RULE) return;
+  const aged = await Promise.all(names.map(async (n) => ({ n, t: (await stat(`${dir}/${n}`).catch(() => null))?.mtimeMs ?? 0 })));
+  aged.sort((a, b) => b.t - a.t);
+  for (const { n } of aged.slice(KEEP_PER_RULE - 1)) await unlink(`${dir}/${n}`).catch(() => {});
+}
 
 /** privateDir/checks/<rule>/<digest-hex>.json: outside the repo, so a planted cache file cannot skip a check (spec §6.1). */
 export function fileCheckCache(root: StateRoot): CheckCache {
@@ -89,6 +99,7 @@ export function fileCheckCache(root: StateRoot): CheckCache {
       const path = await safePath(root.privateDir, rel(rule, d));
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
       await writeFileAtomic(path, JSON.stringify(results), 0o600);
+      await pruneCache(dirname(path), basename(path)).catch(() => {}); // a failed prune only leaves old files
     },
   };
 }

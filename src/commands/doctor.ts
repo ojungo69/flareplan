@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { actionsOf, makeAction, NOT_INITIALIZED } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { FlareplanError } from "../core/errors.ts";
@@ -121,7 +121,7 @@ async function canRead(path: string): Promise<boolean> {
 }
 
 /** lstat every entry; a symlink or special file is reported and never followed. `private` also checks the mode bits. */
-export async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivate: boolean, skip: string | null = null, limits = { entries: MAX_ENTRIES, depth: MAX_DEPTH }): Promise<void> {
+export async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivate: boolean, skip: string | readonly string[] | null = null, limits = { entries: MAX_ENTRIES, depth: MAX_DEPTH }): Promise<void> {
   let names: string[];
   try {
     names = (await readdir(dir)).sort();
@@ -147,7 +147,7 @@ export async function walk(dir: string, rel: string, depth: number, acc: Walk, i
     if (st.isSymbolicLink()) acc.problems.push({ problem: "symlink", path });
     else if (!st.isDirectory() && !st.isFile()) acc.problems.push({ problem: "special_file", path });
     else if (isPrivate && (st.mode & 0o077) !== 0) acc.problems.push({ problem: "permissions", path });
-    if (st.isDirectory() && full !== skip) {
+    if (st.isDirectory() && !(typeof skip === "string" ? full === skip : skip?.includes(full))) {
       if (depth < limits.depth) await walk(full, path, depth + 1, acc, isPrivate, skip, limits);
       else acc.problems.push({ problem: "depth_limit", path });
     }
@@ -184,15 +184,29 @@ export const doctor: Command = (argv, ctx) =>
       if (top === null) initialized = false;
       else {
         const acc: Walk = { problems: [], entries: 0 };
-        await walk(root.root, "", 0, acc, false);
-        // The private home holds raw account IDs in snapshots, so its mode bits matter (spec §6.1).
-        const priv: Walk = { problems: [], entries: 0 };
-        await walk(root.home, "", 0, priv, true, root.root); // the state root has its own pass above
-        const homeMode = (await lstat(root.home)).mode & 0o077;
-        if (homeMode !== 0) priv.problems.push({ problem: "permissions", path: "." });
-        found.push(...acc.problems, ...(await ledgerProblems(root)), ...priv.problems.map((p) => ({ ...p, path: p.path === "." ? "<home>" : `<home>/${p.path}` })));
-        entries = acc.entries + priv.entries;
+        // A --state-dir under the private home holds the same raw account IDs, so it gets the mode check too.
+        await walk(root.root, "", 0, acc, root.root.startsWith(root.home + sep));
+        found.push(...acc.problems, ...(await ledgerProblems(root)));
+        entries += acc.entries;
       }
+      // The private home holds raw account IDs in snapshots, so its mode bits matter (spec §6.1). It is walked
+      // whether or not the state root exists yet: another project's snapshots live there too.
+      const priv: Walk = { problems: [], entries: 0 };
+      // The check cache and the attest records grow with every edit; each gets its own entry budget so they cannot hide snapshots/.
+      const bulk = ["checks", "attest"].map((d) => join(root.privateDir, d));
+      await walk(root.home, "", 0, priv, true, [root.root, ...bulk]); // the state root has its own pass above
+      for (const dir of bulk) {
+        // A link here was already reported by the walk above; never follow it.
+        if (!(await lstat(dir).catch(() => null))?.isDirectory()) continue;
+        const sub: Walk = { problems: [], entries: 0 };
+        await walk(dir, dir.slice(root.home.length + 1), 0, sub, true);
+        priv.problems.push(...sub.problems);
+        priv.entries += sub.entries;
+      }
+      const homeMode = ((await lstat(root.home).catch(() => null))?.mode ?? 0) & 0o077;
+      if (homeMode !== 0) priv.problems.push({ problem: "permissions", path: "." });
+      found.push(...priv.problems.map((p) => ({ ...p, path: p.path === "." ? "<home>" : `<home>/${p.path}` })));
+      entries += priv.entries;
     }
     const results = found.map((f) => problemResult(f.problem, f.path));
     const actions = [...actionsOf(results), ...(initialized ? [] : [NOT_INITIALIZED])];

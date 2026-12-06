@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { actionsOf, makeAction } from "../../src/core/actions.ts";
+import { type ActionSpec, actionsOf, makeAction } from "../../src/core/actions.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
 
 const result = (...actions: ReturnType<typeof makeAction>[]) => ({ actions }) as unknown as CheckResult;
-const spec = { kind: "fetch_source", actor: "agent", template: "t", argv: ["sources", "sync"], doneWhen: "synced" } as const;
+const spec: ActionSpec = { kind: "fetch_source", actor: "agent", template: "t", argv: ["sources", "sync"], doneWhen: "synced" };
 
 describe("actionsOf", () => {
   it("unites the blocking lists of results that share one Action ID", () => {
