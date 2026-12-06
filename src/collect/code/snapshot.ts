@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
 import { type CodeFact, CodeSnapshot, D1Mitigation } from "../../core/schema/code.ts";
-import type { Scope } from "../../core/schema/common.ts";
+import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { Binding, ProjectConfig } from "../../core/schema/config.ts";
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
@@ -165,7 +165,9 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   // that names a declaration file is read twice; it is listed once.
   const read = [...new Map(files.map((f) => [f.path, f])).values()].sort((a, b) => byText(a.path, b.path));
   // The schema caps a scope item at 300 characters: a long path is cut here, once, so it can never fail the snapshot.
-  const skipped = notExamined.map((n) => ({ item: n.item.slice(0, 300), reason: n.reason }));
+  // An unsafe character of an external name is shown as \u{XXXX}, so scope text never holds an invisible one.
+  const visible = (t: string) => t.replace(new RegExp(`[${UNSAFE_CHARS}]`, "gu"), (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
+  const skipped = notExamined.map((n) => ({ item: visible(n.item).slice(0, 300), reason: n.reason }));
   const scope = {
     examined: read.flatMap((f) => (unparsed.has(f.path) ? [] : [f.path])),
     not_examined: [...new Map(skipped.map((n) => [`${n.item}\0${n.reason}`, n])).values()].sort((a, b) => byText(`${a.item}\0${a.reason}`, `${b.item}\0${b.reason}`)),

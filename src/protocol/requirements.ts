@@ -17,6 +17,7 @@ import { RequirementInput } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
 import type { Requirement } from "../core/schema/records.ts";
 import { loadCatalog } from "../discover/catalog.ts";
+import { ATOMIC_CAPS } from "../rules/heuristic-support.ts";
 import { factProduct } from "../discover/discover.ts";
 
 const MAX_INPUT_BYTES = 256 * 1024;
@@ -29,6 +30,8 @@ const PRIORITIES = ["must", "should", "could"];
 type Drafted = "capabilities" | "priority";
 // Beside the requirement, in the shared state root: every checkout of it sees what is still a guess. loadRequirements reads only *.yaml.
 const guessFile = (key: string, field: Drafted) => `inputs/requirements/${key}.${field}.guess.json`;
+// Where earlier versions of start kept a draft (per machine); still read, so such a draft is not shown as confirmed.
+const legacyGuessFile = (key: string, field: Drafted) => `requirements/${key}.${field}.guess.json`;
 
 interface Question {
   key: string;
@@ -102,14 +105,20 @@ function priorityAction(req: Requirement): Action {
 
 const MAX_LINK_OPTIONS = 25;
 /**
- * The fact kinds a rule reads through links.code (kv-atomic-requirement, d1-check-then-act, kv-flag-propagation):
- * listed first, so the cap never cuts them. Linking any other key (kv.op, d1.statement, handler, ...) makes no rule
- * compare code with the requirement, and a requirement linked to one stops being offered the judged ones.
+ * The fact kinds a rule compares with THIS requirement through links.code, by the rules' own predicates
+ * (kv-atomic-requirement and d1-check-then-act: an ATOMIC_CAPS capability; kv-flag-propagation: a numeric limit):
+ * listed first, so the cap never cuts them. Linking any other key makes no rule compare code with the requirement.
  */
-const JUDGED_KINDS: ReadonlySet<string> = new Set(["kv.read-then-write", "d1.check-then-act", "kv.flag-read"]);
+function judgedKinds(req: Requirement): ReadonlySet<string> {
+  const kinds: string[] = [];
+  if (req.input.capabilities.some((c) => ATOMIC_CAPS.has(c))) kinds.push("kv.read-then-write", "d1.check-then-act");
+  // kv-flag-propagation judges a numeric limit; an unanswered Q-max-propagation-seconds is one that may become it.
+  const max = req.input.semantics.max_propagation_seconds;
+  if (typeof max === "number" || (max === undefined && QUESTIONS.find((q) => q.key === "max-propagation-seconds")!.capabilities.some((c) => req.input.capabilities.includes(c)))) kinds.push("kv.flag-read");
+  return new Set(kinds);
+}
 /** `path#symbol` of a code key, without its `~n` suffix: the same place under another kind. */
 const placeOf = (key: string) => key.slice(key.indexOf(":") + 1).replace(/~\d+$/, "");
-const pathOf = (key: string) => key.slice(key.indexOf(":") + 1, key.indexOf("#"));
 
 /**
  * Asks the agent to link a requirement to the code it is about, so the rules that compare code with a requirement
@@ -117,7 +126,7 @@ const pathOf = (key: string) => key.slice(key.indexOf(":") + 1, key.indexOf("#")
  * or as documented gaps: KV's tie to single-winner is a gap), else every fact but env.use; the judged kinds first
  * (params.judged counts them; a raw key of a place that has a judged fact is left out), then sorted, capped, the rest
  * counted. A scan that did not examine everything (or failed: code null) never says "none found" and never says a
- * linked key is gone unless the file it names was read. Nothing in a complete snapshot: says so and lists no key.
+ * linked key is gone: only a complete scan does. Nothing in a complete snapshot: says so and lists no key.
  */
 export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts" | "scope" | "config"> | null): Action | null {
   const linked = req.input.links?.code ?? [];
@@ -126,8 +135,8 @@ export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts
   const missing = linked.length > 0 && code !== null && !linked.some((k) => known.has(k));
   if (linked.length > 0 && !missing) return null;
   const partial = code !== null && (code.config === null || code.scope.not_examined.length > 0);
-  // Gone only where the file was read; a file the scan could not examine says nothing about its keys.
-  const stale = missing && (!partial || linked.some((k) => code!.scope.examined.includes(pathOf(k))));
+  // Gone only when nothing was left unexamined: a note anywhere (a call into a helper, a renamed binding, the caller's file) can hide the key.
+  const stale = missing && !partial;
   const base = { kind: "link_code" as const, actor: "agent" as const, blocking: [req.id], argv: ["req", "link", req.id, "--code", "<code key>"], doneWhen: `requirement ${req.id} links to the code it is about` };
   if (!code) return makeAction(`${req.id}:link-code`, { ...base, template: "requirement_unlinked_scan_failed", params: { requirement: req.id } });
   const products = new Set(
@@ -137,6 +146,7 @@ export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts
   );
   const byProduct = code.facts.filter((f) => products.has(factProduct(f.kind) ?? ""));
   const pool = byProduct.length > 0 ? byProduct : code.facts.filter((f) => f.kind !== "env.use");
+  const JUDGED_KINDS = judgedKinds(req);
   const rank = (f: { kind: string }) => (JUDGED_KINDS.has(f.kind) ? 0 : 1);
   const judgedPlaces = new Set(pool.filter((f) => JUDGED_KINDS.has(f.kind)).map((f) => placeOf(f.key)));
   const candidates = pool.filter((f) => JUDGED_KINDS.has(f.kind) || !judgedPlaces.has(placeOf(f.key)));
@@ -183,13 +193,16 @@ export async function writeGuess(root: StateRoot, key: string, field: Drafted, v
 
 /** The draft of one field: undefined when there is none (never drafted, or confirmed), null when it cannot be read. */
 async function readGuess(root: StateRoot, key: string, field: Drafted): Promise<unknown> {
-  let text: string;
-  try {
-    text = await readFileCapped(await safePath(root.root, guessFile(key, field)), 64 * 1024);
-  } catch (e) {
-    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return undefined;
-    throw e;
+  let text: string | undefined;
+  for (const [base, rel] of [[root.root, guessFile(key, field)], [root.privateDir, legacyGuessFile(key, field)]] as const) {
+    try {
+      text = await readFileCapped(await safePath(base, rel), 64 * 1024);
+      break;
+    } catch (e) {
+      if (!(e instanceof FlareplanError && e.code === "E_NOT_FOUND")) throw e;
+    }
   }
+  if (text === undefined) return undefined;
   try {
     return JSON.parse(text);
   } catch {
@@ -332,6 +345,7 @@ export async function answerRequirement(root: StateRoot, req: string, question: 
     const r = await editRequirement(root, req, [field], () => answer);
     // After the write, so a failed write leaves the draft unconfirmed.
     await rm(await safePath(root.root, guessFile(r.input.key, field)), { force: true });
+    await rm(await safePath(root.privateDir, legacyGuessFile(r.input.key, field)), { force: true });
     return r;
   }
   const ids = [...QUESTIONS.map((q) => `Q-${q.key}`), PRIORITY, CAPABILITIES];

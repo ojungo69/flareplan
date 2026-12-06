@@ -57,7 +57,8 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    Action that `start`, `req` and `next` return lists the candidate keys in its `options` (the code of the products
    the requirement's capabilities point to, including products that document a gap for them such as KV for
    single-winner, else all code facts but `env.use`; `params.more` counts the keys cut off). The keys the rules
-   compare with a requirement come first (`kv.read-then-write`, `d1.check-then-act`, `kv.flag-read`;
+   compare with this requirement come first (`kv.read-then-write` and `d1.check-then-act` for a requirement with
+   `single-winner` or `atomic-conditional-write`; `kv.flag-read` for one with a `max_propagation_seconds` limit;
    `params.judged` counts them): linking any other key (`kv.op`, `d1.statement`, `handler`, ...) makes no rule
    compare the code with the requirement, so pick a judged key when there is one for the code the requirement is
    about. A rule that asks for the same link may show its own narrower list in `check`; `next` shows the full one.
@@ -66,9 +67,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    `flareplan inspect --json`, do not conclude that no code exists. Even `params.scan: "complete"` and the plain
    "no candidate" template only mean that no file the scanner followed was left unexamined: imports of packages
    (including workspace packages) are not followed, so code that lives only in a package is not listed.
-   `requirement_link_stale` means the file of the linked key was read and the key is not in it: link the key that
-   replaced it. `requirement_link_unverified` means the linked key is not in the snapshot but its file was not
-   examined: it does not say the key is gone; fix what `inspect` reports, then check again. The Action goes away once
+   `requirement_link_stale` means a complete scan has no such key: link the key that replaced it (the file may be
+   gone). `requirement_link_unverified` means the linked key is not in the snapshot but the scan did not
+   examine everything: it does not say the key is gone; fix what `inspect` reports, then check again. The Action goes away once
    a linked key is in the snapshot. `flareplan inspect --json` lists every key.
 3. See the candidates, always including keeping the current setup: `flareplan discover REQ-<key> --json`.
    Each candidate lists the capabilities it meets, misses or leaves unverified, with fact IDs. There is no score.

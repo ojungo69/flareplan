@@ -84,7 +84,7 @@ describe("walkSources limits and key safety", () => {
     for (const n of ["a", "b", "c", "d", "e"]) await put(`src/${n}.ts`, "export {};\n");
     const w = await walkSources(repo, null, { ...WALK_LIMITS, maxFiles: 2 });
     expect(w.files.map((f) => f.path)).toEqual(["src/a.ts", "src/b.ts"]);
-    expect(w.notExamined).toEqual([{ item: "src/c.ts", reason: "too_large" }]);
+    expect(w.notExamined).toEqual([{ item: "src/c.ts and later files: file cap 2 reached", reason: "too_large" }]);
   });
 
   it("holds a bounded amount of source text and reports the file past it", async () => {
@@ -101,6 +101,9 @@ describe("walkSources limits and key safety", () => {
     ["a backtick", "src/x`y.ts"],
     ["a Unicode tag character", "src/x\u{E0041}y.ts"],
     ["a soft hyphen", "src/x\u00ADy.ts"],
+    ["variation selectors", "src/pay\u{E0100}\u{E0101}\uFE0F.ts"],
+    ["a Hangul filler", "src/pay\u3164.ts"],
+    ["a combining grapheme joiner", "src/pay\u034F.ts"],
   ])("does not key a file whose name holds %s", async (_label, name) => {
     await put("src/index.ts", "export {};\n");
     await put(name, "export {};\n");

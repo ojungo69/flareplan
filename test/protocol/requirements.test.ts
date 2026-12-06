@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -149,6 +149,21 @@ describe("editRequirement", () => {
 });
 
 describe("req answer Q-priority", () => {
+  it("still reads a draft an earlier start kept in the private dir, and ends it on answer", async () => {
+    const moved = async (field: string, from: string, to: string) => {
+      const name = `two-customers-try-book-same.${field}.guess.json`;
+      await mkdir(join(to, ".."), { recursive: true });
+      await rename(join(from, name), join(to, name));
+    };
+    for (const f of ["priority", "capabilities"]) await moved(f, join(t.root.root, "inputs/requirements"), join(t.root.privateDir, "requirements"));
+    const r = await answerRequirement(t.root, REQ, "Q-slot-model", "fixed");
+    const templates = (await openQuestions(t.root, r)).map((q) => q.why.template);
+    expect(templates).toContain("requirement_priority_guessed");
+    expect(templates).toContain("requirement_capabilities_guessed");
+    const kept = await answerRequirement(t.root, REQ, "Q-priority", "must");
+    expect((await openQuestions(t.root, kept)).map((q) => q.why.template)).not.toContain("requirement_priority_guessed");
+  });
+
   it("records the priority the user gives and stops asking", async () => {
     const r = await answerRequirement(t.root, REQ, "Q-priority", "should");
     expect(parseYaml(await readFile(file(), "utf8")).priority).toBe("should");
@@ -305,14 +320,38 @@ describe("link_code action", () => {
     expect(linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f", "d1.statement:x"]), snap(facts))).toBeNull();
   });
 
-  it("does not call a linked key gone when its file was not examined, and does once its file was read", () => {
+  it.each([
+    ["a whole file not examined", [{ item: "src/booking.ts", reason: "unsupported_syntax" }], ["src/booking.ts"]],
+    ["a call the scan could not follow, in an examined file", [{ item: "src/booking.ts:14", reason: "other" }], ["src/booking.ts"]],
+    ["a binding of unknown kind, in an examined file", [{ item: "src/booking.ts#BOOKINGS", reason: "unknown_binding_kind" }], ["src/booking.ts"]],
+    ["a note in the caller of the file", [{ item: "src/index.ts:19", reason: "other" }], ["src/booking.ts", "src/index.ts"]],
+  ])("never calls a linked key gone on a partial scan: %s", (_label, notExamined, examined) => {
     const linked = ["kv.read-then-write:src/booking.ts#claimSlot"];
     const facts = [{ kind: "handler", key: "handler:src/index.ts#fetch" }];
-    const partial = (examined: string[]) => ({ facts, scope: { examined, not_examined: [{ item: "src/booking.ts", reason: "unsupported_syntax" }] }, config: {} }) as never;
-    const unverified = linkCodeAction(REQ_OF(["single-winner"], linked), partial([]));
-    expect(unverified?.why.template).toBe("requirement_link_unverified");
-    expect(unverified?.why.params).toMatchObject({ scan: "partial" });
-    expect(linkCodeAction(REQ_OF(["single-winner"], linked), partial(["src/booking.ts"]))?.why.template).toBe("requirement_link_stale");
+    const a = linkCodeAction(REQ_OF(["single-winner"], linked), { facts, scope: { examined, not_examined: notExamined }, config: {} } as never);
+    expect(a?.why.template).toBe("requirement_link_unverified");
+    expect(a?.why.params).toMatchObject({ scan: "partial" });
+  });
+
+  it("calls a linked key gone only on a complete scan", () => {
+    const a = linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/booking.ts#claimSlot"]), snap([{ kind: "handler", key: "handler:src/index.ts#fetch" }]));
+    expect(a?.why.template).toBe("requirement_link_stale");
+  });
+
+  it("lists, as judged, only the kinds a rule compares with this requirement", () => {
+    const facts = [
+      { kind: "kv.flag-read", key: "kv.flag-read:src/booking.ts#bookingOpen" },
+      { kind: "kv.op", key: "kv.op:src/booking.ts#bookingOpen" },
+      { kind: "kv.read-then-write", key: "kv.read-then-write:src/booking.ts#claimSlot" },
+    ];
+    const single = linkCodeAction(REQ_OF(["single-winner", "atomic-conditional-write"]), snap(facts));
+    // The flag read is listed (it is code of the product) but is not counted as judged, and does not lead.
+    expect(single?.options?.[0]).toBe("kv.read-then-write:src/booking.ts#claimSlot");
+    expect(single?.why.params).toMatchObject({ judged: 1 });
+    const flagReq = { id: REQ, digest: "x", file: "x", input: { capabilities: ["key-value"], semantics: { max_propagation_seconds: 30 } } } as never;
+    const f = linkCodeAction(flagReq, snap(facts));
+    expect(f?.options?.[0]).toBe("kv.flag-read:src/booking.ts#bookingOpen");
+    expect(f?.why.params).toMatchObject({ judged: 1 });
   });
 
   it("lists the link-judged kinds first with their count, and leaves out a raw key of a place that has one", () => {

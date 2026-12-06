@@ -94,7 +94,7 @@ export async function listFiles(
       else if (e.isFile() && accept(e.name)) {
         if (out.length >= max) {
           // One entry for the rest: the walk stops here, so a huge tree cannot grow the scope without bound.
-          notExamined.push({ item: path, reason: "too_large" });
+          notExamined.push({ item: `${path} and later files: file cap ${max} reached`, reason: "too_large" });
           capped = true;
           return;
         } else if (!KEYABLE(path)) notExamined.push({ item: path.slice(0, 300), reason: "other" });
