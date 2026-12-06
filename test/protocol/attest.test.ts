@@ -801,6 +801,21 @@ describe("flareplan attest", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("refuses a recorded test path with glob characters: node --test reads it as a glob and runs another file", async () => {
+    await writeUserConfig(s);
+    // `node --test 'flareplan-tests/x[1].test.mjs'` runs flareplan-tests/x1.test.mjs beside it, never the registered file.
+    await mkdir(join(s.repo, "flareplan-tests"), { recursive: true });
+    await writeFile(join(s.repo, "flareplan-tests/x1.test.mjs"), 'import { test } from "node:test";\ntest("another test", () => {});\n');
+    const failing = 'import { test } from "node:test";\nimport assert from "node:assert";\ntest("registered", () => assert.strictEqual(1, 2));\n';
+    for (const [i, file] of ["flareplan-tests/x[1].test.mjs", "flareplan-tests/x?.test.mjs", "flareplan-tests/x*.test.mjs", "flareplan-tests/x{1,2}.test.mjs", "flareplan-tests/@(x1).test.mjs", "flareplan-tests/x\\1.test.mjs"].entries()) {
+      const { obligation } = await seedDecision(s, { runner: "node-test", file, testText: failing, key: `glob-${i}` });
+      const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "node-pass", control: "node-fail" }, calls));
+      expect(exit, file).toBe(2);
+      expect(env.errors[0], file).toMatchObject({ code: "E_NOT_ALLOWED", path: "test.file" });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
   it("leaves a person's waiver alone", async () => {
     await writeUserConfig(s);
     const { decision, obligation } = await seedDecision(s, { obligation: { status: "waived" } });

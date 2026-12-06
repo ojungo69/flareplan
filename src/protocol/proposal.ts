@@ -13,6 +13,7 @@ import type { DiscoverResult, Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
 import type { Requirement, SourceFact } from "../core/schema/records.ts";
 import { discover } from "../discover/discover.ts";
+import { hasGlob } from "./attest.ts";
 
 export const proposalFile = (key: string) => `inputs/proposals/${key}.json`;
 const baseFile = (key: string) => `proposals/${key}.base.json`;
@@ -198,6 +199,11 @@ export function validateProposal(p: unknown, m: Model): ErrorInfo[] {
     const obligationKeys = (c.obligations ?? []).map((o) => o.key);
     for (const [j, k] of obligationKeys.entries()) {
       if (obligationKeys.indexOf(k) !== j) problems.push({ code: "E_VALIDATION", path: `/candidates/${i}/obligations/${j}/key`, expected: "a key no other obligation of this candidate uses", got: k });
+    }
+    for (const [j, o] of (c.obligations ?? []).entries()) {
+      if (hasGlob(o.test.file)) {
+        problems.push({ code: "E_VALIDATION", path: `/candidates/${i}/obligations/${j}/test/file`, expected: "a test file path without glob characters: node --test reads it as a glob and runs other files", got: o.test.file });
+      }
     }
     for (const [j, cl] of c.claims.entries()) {
       if (!input.requirements.includes(cl.about)) {

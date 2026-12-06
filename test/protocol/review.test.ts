@@ -133,6 +133,17 @@ describe("review of a scaffolded proposal", () => {
     }
   });
 
+  it("refuses an obligation test path with glob characters: node --test would run another file", async () => {
+    await mkdir(join(t.repo, "test"));
+    await writeFile(join(t.repo, "test/x[1].test.mjs"), 'import { test } from "node:test";\ntest("registered", () => {});\n');
+    await writeFile(join(t.repo, "test/x1.test.mjs"), 'import { test } from "node:test";\ntest("another", () => {});\n');
+    await withObligation("test/x[1].test.mjs");
+    const { exit, env } = await t.run(["review", FILE]);
+    expect(exit).toBe(2);
+    expect(env.errors).toEqual([expect.objectContaining({ code: "E_VALIDATION", path: "/candidates/1/obligations/0/test/file", got: "test/x[1].test.mjs" })]);
+    expect(await decisions()).toEqual([]);
+  });
+
   it("follows its own fix after the decision is recorded: --rebase updates that decision", async () => {
     const first = await t.run(["review", FILE]);
     expect(first.exit).toBe(4);

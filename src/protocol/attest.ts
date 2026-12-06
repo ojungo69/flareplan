@@ -34,6 +34,13 @@ const SECRETS_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
 // s, so `.DEV.VARS` and `.dev.varſ` open `.dev.vars` too: the name is compared after NFKC and lower case.
 export const isSecretsFile = (path: string): boolean => SECRETS_FILE.test(posix.basename(posix.normalize(path)).normalize("NFKC").toLowerCase());
 
+/**
+ * node --test reads its argument as a glob: `x[1].test.mjs` runs `x1.test.mjs`, never the registered file, and node's
+ * output names no file to catch it. So a test path holds none of the characters its glob reads (`(` only after an
+ * extglob mark).
+ */
+export const hasGlob = (path: string): boolean => /[*?[\]{}\\]|[@!+]\(/.test(path);
+
 const RUN_REASONS = ["killed", "summary_unreadable", "test_files_mismatch", "zero_tests", "tests_failed"] as const;
 export type RunReason = (typeof RUN_REASONS)[number];
 
@@ -74,7 +81,7 @@ export interface Summary {
   /** Tests that ran (passed or failed); skipped and todo tests do not count. */
   counted: number;
   failed: number;
-  /** Test files vitest ran; null for runners that run exactly the file given. */
+  /** Test files vitest ran; null for node, which runs the file given (a path without glob characters, see hasGlob). */
   files: number | null;
 }
 
@@ -144,7 +151,10 @@ interface RunOutcome {
   exit: number;
   killed: boolean;
   summary: Summary | null;
-  /** The files vitest's result lines name; null when the summary is node's, which runs exactly the file given. */
+  /**
+   * The files vitest's result lines name; null for node, whose output names none: it runs the path given, which
+   * checkArgv keeps free of glob characters so that it names that one file.
+   */
   ran: string[] | null;
   outputDigest: Digest;
 }
@@ -207,6 +217,8 @@ function checkArgv(argv: readonly string[], file: string): void {
   }
   if (file.startsWith("-")) throw notAllowed(file, "a test file path that is not an option", "test.file");
   if (isSecretsFile(file)) throw notAllowed("secrets_file", "a test file, never .dev.vars or .env*", "test.file");
+  // A record made before review refused such paths is refused here too.
+  if (hasGlob(file)) throw notAllowed(file, "a test file path without glob characters: node --test reads it as a glob and runs other files", "test.file");
 }
 
 /**
