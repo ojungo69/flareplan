@@ -9,6 +9,7 @@ export const Binding = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("d1"),
     name: z.string(),
+    /** null when the config leaves it out (Wrangler finds the database by name); "" when it is not stated literally. */
     database_id: z.string().nullable(),
     database_name: z.string().nullable(),
     migrations_dir: z.string().nullable(),
@@ -23,7 +24,13 @@ export const Binding = z.discriminatedUnion("type", [
     remote: Remote,
   }),
   z.object({ type: z.literal("queue_producer"), name: z.string(), queue: z.string() }),
-  z.object({ type: z.literal("durable_object"), name: z.string(), class_name: z.string(), script_name: z.string().nullable() }),
+  z.object({
+    type: z.literal("durable_object"),
+    name: z.string(),
+    class_name: z.string(),
+    /** null when the config leaves it out (the class is this Worker's); "" when it is not stated literally. */
+    script_name: z.string().nullable(),
+  }),
   z.object({ type: z.literal("service"), name: z.string(), service: z.string() }),
   z.object({
     type: z.literal("var"),

@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { analyzeConfig } from "../../src/collect/code/config-literal.ts";
+import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
+import { normalizeConfig } from "../../src/collect/config/normalize.ts";
+import { digestText } from "../../src/core/canonical.ts";
 import { actionsOf } from "../../src/core/actions.ts";
 import { type CheckCache, runChecks } from "../../src/core/engine.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
@@ -163,6 +167,24 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
     const results = run({ config });
     expect(results.filter((r) => r.status === "fail")).toEqual([]);
     expect(results.filter((r) => r.status === "not_applicable").map((r) => r.subject)).toEqual(["default.NOTIFY (queue_producer)", "default.SLOTS (durable_object)", "default.queue-consumer (queue)"]);
+  });
+
+  // In cloudflare.config.ts, a spread in the entry may set the database_id or script_name that decides what to look up.
+  it("does not look up a D1 database or Durable Object whose ID or script a spread may set", () => {
+    const fromConfigTs = (text: string) => {
+      const p = analyzeConfig({ path: "cloudflare.config.ts", text });
+      return ProjectConfig.parse(normalizeConfig({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare.config.ts", "cloudflare-config-ts", loadInheritanceTable(), digestText(text)));
+    };
+    const c = fromConfigTs(`const doBase = { script_name: "other-worker" };
+const dbBase = { database_id: "00000000-0000-0000-0000-000000000001" };
+export default {
+  name: "example-worker",
+  durable_objects: { bindings: [{ ...doBase, name: "SLOTS", class_name: "OtherClass" }] },
+  d1_databases: [{ ...dbBase, binding: "DB", database_name: "local-name" }],
+};`);
+    const results = run({ config: c });
+    expect(results.filter((r) => r.status === "fail")).toEqual([]);
+    expect(results.filter((r) => r.status === "not_applicable").map((r) => r.subject)).toEqual(["default.DB (d1)", "default.SLOTS (durable_object)"]);
   });
 
   it("does not look an R2 bucket up in a listing of another jurisdiction", () => {

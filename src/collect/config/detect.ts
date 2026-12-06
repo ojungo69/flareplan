@@ -4,7 +4,8 @@ import { safePath } from "../../core/paths.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
 
 export const CONFIG_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml", "cloudflare.config.ts"];
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", "coverage"]);
+// Installed dependencies and build output: they hold no Worker config of the project's own, and a large one would use up MAX_DIRS.
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", "coverage", "out", "target", "vendor", "venv", "python_modules"]);
 const MAX_DIRS = 2000;
 
 type Format = ProjectConfig["format"];

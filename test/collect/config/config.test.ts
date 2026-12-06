@@ -100,6 +100,15 @@ describe("detectConfig", () => {
     expect(d.candidates).toEqual(["wrangler.toml", "apps/a/b/c/wrangler.toml"]);
   });
 
+  it("does not walk build and dependency trees that hold no Worker config, so a large one leaves the scan complete", async () => {
+    await writeFile(join(repo, "wrangler.toml"), "");
+    // More directories than the scan lists, under Rust's build output (and a Python Worker's vendored packages).
+    for (let i = 0; i < 45; i++) await mkdir(join(repo, `target/debug/incremental/c${i}`, ...Array.from({ length: 50 }, (_, j) => `d${j}`)), { recursive: true });
+    await mkdir(join(repo, "python_modules/pkg"), { recursive: true });
+    await writeFile(join(repo, "python_modules/pkg/wrangler.toml"), "");
+    expect(await detectConfig(repo)).toEqual({ chosen: { format: "wrangler-toml", file: "wrangler.toml" }, candidates: ["wrangler.toml"] });
+  });
+
   it("an unreadable repository root makes the scan incomplete instead of failing", async () => {
     await writeFile(join(repo, "wrangler.toml"), "");
     await chmod(repo, 0o300);
@@ -237,6 +246,18 @@ describe("normalizeConfig", () => {
     const p = analyzeConfig({ path: "cloudflare.config.ts", text: 'const s = {};\nexport default { r2_buckets: [{ ...s, binding: "C", bucket_name: "c" }] };' });
     const spread = norm({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare-config-ts");
     expect(env(spread, "default").bindings).toMatchObject([{ type: "r2", name: "C", bucket_name: "c", jurisdiction: null }]);
+  });
+
+  it("d1 and durable objects: an ID or script a spread may set is not known, never left out", () => {
+    const literal = norm(readJsonc('{"d1_databases":[{"binding":"DB","database_name":"db"}],"durable_objects":{"bindings":[{"name":"S","class_name":"Slot"}]}}'));
+    expect(env(literal, "default").bindings).toMatchObject([{ database_id: null }, { script_name: null }]);
+    const p = analyzeConfig({
+      path: "cloudflare.config.ts",
+      text: 'const s = {};\nexport default { d1_databases: [{ ...s, binding: "DB", database_name: "db" }], durable_objects: { bindings: [{ ...s, name: "S", class_name: "Slot" }] } };',
+    });
+    const spread = norm({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare-config-ts");
+    // "": the spread may set database_id (which then decides the database) or script_name (another Worker's class).
+    expect(env(spread, "default").bindings).toMatchObject([{ database_id: "", database_name: "db" }, { class_name: "Slot", script_name: "" }]);
   });
 
   it("vars: digit-only values of non-secret names are kept, secret-looking names never", () => {

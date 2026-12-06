@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { analyzeConfig } from "../../src/collect/code/config-literal.ts";
+import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
+import { normalizeConfig } from "../../src/collect/config/normalize.ts";
+import { digestText } from "../../src/core/canonical.ts";
 import { InheritanceTable, ProjectConfig } from "../../src/core/schema/config.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
@@ -6,6 +10,11 @@ import { bindingDeclaredVsUsed } from "../../src/rules/binding-declared-vs-used.
 import { account, codeUsing, model, settings, withBindings, withEnv, withOp, withoutResources } from "./deterministic-model.ts";
 
 const run = (m: Model, subject: string) => bindingDeclaredVsUsed.evaluate(m).find((r) => r.subject === subject);
+/** A cloudflare.config.ts read by the parser child's own reader and normalized with the catalog's inheritance table. */
+const fromConfigTs = (text: string) => {
+  const p = analyzeConfig({ path: "cloudflare.config.ts", text });
+  return ProjectConfig.parse(normalizeConfig({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare.config.ts", "cloudflare-config-ts", loadInheritanceTable(), digestText(text)));
+};
 const mappedWithout = (env: string) => ProjectSettings.parse({ ...settings, environments: Object.fromEntries(Object.entries(settings.environments!).filter(([k]) => k !== env)) });
 const noKv = withBindings("staging", []);
 
@@ -14,9 +23,20 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     expect(run(model({ code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS")).toMatchObject({ status: "pass", severity: "info" });
   });
 
-  it("1: passes a binding that the inheritance table says the environment inherits", () => {
-    const inheritance = InheritanceTable.parse({ wrangler_version: "x", schema_sha256: "x", keys: { kv_namespaces: { status: "inherited", sources: [] } } });
-    expect(run(model({ config: noKv, inheritance, code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS")).toMatchObject({ status: "pass" });
+  // assets is inherited (catalog/wrangler-keys.json): the config reader gives an environment that inherits it for
+  // certain the top level's binding.
+  it("1: passes a binding that the environment inherits from the top level", () => {
+    const c = fromConfigTs('export default { name: "example-worker", assets: { binding: "ASSETS" }, env: { staging: {} } };');
+    expect(run(model({ config: c, code: codeUsing(["ASSETS"]) }), "staging.ASSETS")).toMatchObject({ status: "pass" });
+  });
+
+  it("1: does not pass an inherited binding that the environment overrides, or may override with a spread", () => {
+    const deployed = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true, production: false } } });
+    const m = (text: string) => model({ config: fromConfigTs(text), settings: deployed, inheritance: loadInheritanceTable(), code: codeUsing(["ASSETS"]) });
+    const overrides = m('export default { name: "example-worker", assets: { binding: "ASSETS" }, env: { staging: { assets: { binding: "STATIC" } } } };');
+    expect(run(overrides, "staging.ASSETS")).toMatchObject({ status: "fail" });
+    const spread = m('const base = { assets: { binding: "STATIC" } };\nexport default { name: "example-worker", assets: { binding: "ASSETS" }, env: { staging: { ...base } } };');
+    expect(run(spread, "staging.ASSETS")).toMatchObject({ status: "unknown", actions: [{ why: { template: "config_unresolved" } }] });
   });
 
   it("2: fails a top-level binding that a deployed environment does not inherit", () => {

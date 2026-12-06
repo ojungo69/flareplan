@@ -47,7 +47,8 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
         add(b.id ? { subject, op: "kv.namespaces.list", type: "kv_namespace", matches: (r) => r.type === "kv_namespace" && r.id === b.id, configPath } : null, label);
         break;
       case "d1":
-        add(b.database_id || b.database_name ? { subject, op: "d1.databases.list", type: "d1_database", matches: (r) => r.type === "d1_database" && (b.database_id ? r.id === b.database_id : r.name === b.database_name), configPath } : null, label);
+        // An ID the config does not state ("") may be set, and it, not the name, decides the database.
+        add(b.database_id !== "" && (b.database_id || b.database_name) ? { subject, op: "d1.databases.list", type: "d1_database", matches: (r) => r.type === "d1_database" && (b.database_id ? r.id === b.database_id : r.name === b.database_name), configPath } : null, label);
         break;
       case "r2": {
         const known = !!b.bucket_name && b.jurisdiction !== null;
@@ -59,7 +60,8 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
         add(queue(b.queue, subject, configPath), label);
         break;
       case "durable_object": {
-        // Declared in this worker unless script_name says otherwise; a DO class exists only once the worker is deployed.
+        // Declared in this worker unless script_name says otherwise ("": not stated, so not known); a DO class exists only
+        // once the worker is deployed.
         const script = b.script_name ?? env.worker_name;
         if (!script || !b.class_name || deployed !== true) skipped.push(label);
         else wanted.push({ subject, op: "do.namespaces.list", type: "do_namespace", matches: (r) => r.type === "do_namespace" && r.class === b.class_name && r.script === script, configPath });
@@ -92,14 +94,14 @@ function unresolvedHow(env: string, label: string): string {
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 4,
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
   sources: ["SF-api-kv-list", "SF-api-d1-list", "SF-api-r2-cursor", "SF-api-queues-list", "SF-api-do-list", "SF-api-workers-scripts-list", "SF-cf-pagination-total-pages", "SF-cf-pagination-cursor"],
   limitations: [
     "Absence is concluded only from a listing that was complete, and only for the account the environment maps to.",
-    "A binding without an ID or name in the config, a Durable Object of an environment that is not known to be deployed, a worker whose name was inferred, and an R2 bucket outside the jurisdiction the listing covers (cf lists the default one) are not checked.",
+    "A binding whose ID, name or script the config does not state literally, a Durable Object of an environment that is not known to be deployed, a worker whose name was inferred, and an R2 bucket outside the jurisdiction the listing covers (cf lists the default one) are not checked.",
     "Service bindings are not looked up.",
   ],
   reads: ["config", "account", "settings"],

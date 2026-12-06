@@ -63,8 +63,8 @@ export const MUTATIONS: Mutation[] = [
     id: "binding-env-scope-ignored",
     what: "binding.declared-vs-used treats top-level bindings as inherited by every named environment (env scoping ignored)",
     file: "src/rules/binding-declared-vs-used.ts",
-    find: '        if (own || (fromTop && inheritanceStatus(m, fromTop) === "inherited")) {',
-    replace: "        if (own || fromTop) {",
+    find: "        const own = env.bindings.find((b) => b.name === name);",
+    replace: "        const own = [...env.bindings, ...top.bindings].find((b) => b.name === name);",
     killers: ["test/rules/binding-declared-vs-used.test.ts"],
   },
   {

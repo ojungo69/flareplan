@@ -1,4 +1,4 @@
-import { REMOTE_KEYS } from "../collect/config/normalize.ts";
+import { DYNAMIC_REASON, REMOTE_KEYS } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -11,7 +11,7 @@ const askUser = (subject: string, template: string, params: Record<string, strin
 
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
-  version: 4,
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -19,7 +19,7 @@ export const bindingRemoteToProd: Rule = {
   limitations: [
     "Production is only what environments.<name>.production says in flareplan.yaml; names such as production or prod never decide a result.",
     "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config (an R2 bucket within its jurisdiction); a remote binding of any other kind is unknown outside production.",
-    "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind are written literally.",
+    "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind are written literally, and a name (an R2 bucket, a D1 database without an ID) is on an account known to be the same as or other than that of each environment that names it too.",
     "A service binding's remote flag is not read: only a services entry that is not written literally is asked about.",
   ],
   reads: ["config", "settings"],
@@ -29,8 +29,8 @@ export const bindingRemoteToProd: Rule = {
     const mapping = m.settings.environments;
     const prodEnvs = new Set(Object.entries(mapping ?? {}).filter(([, e]) => e.production === true).map(([name]) => name));
     const prodInConfig = config.environments.filter((e) => prodEnvs.has(e.name));
-    const resourceKey = resourceKeys(config);
-    const prodResources = new Set(prodInConfig.flatMap((e) => e.bindings.map(resourceKey)));
+    const resourceKey = resourceKeys(config, m.settings);
+    const prodResources = new Set(prodInConfig.flatMap((e) => e.bindings.map((b) => resourceKey(b, e))));
     // Passing needs both sides: some production is named and its resources are readable, and this environment is said not to be production.
     const prodKnown = prodEnvs.size > 0 && prodInConfig.length === prodEnvs.size;
     const scope = { examined: [config.file, "flareplan.yaml"], not_examined: [] };
@@ -57,14 +57,14 @@ export const bindingRemoteToProd: Rule = {
           );
           return;
         }
-        const key = resourceKey(b);
+        const key = resourceKey(b, env);
         const inProd = prodEnvs.has(env.name);
         // The config alone proves sharing, so it fails even when the environment is missing from the mapping.
         const sharesProd = !inProd && key !== null && prodResources.has(key);
         // "No production resource is the same one" needs this binding's resource and every production one of its kind
         // read literally: not behind a spread or a non-literal part, and each with an id or name.
         const top = configKeyOf(b).split(".")[0];
-        const prodUnread = prodInConfig.some((e) => e.unresolved.some((u) => u.key === "*" || u.key === top) || e.bindings.some((x) => x.type === b.type && resourceKey(x) === null));
+        const prodUnread = prodInConfig.some((e) => e.unresolved.some((u) => u.key === "*" || u.key === top) || e.bindings.some((x) => x.type === b.type && resourceKey(x, e) === null));
         if (inProd || sharesProd) {
           out.push(
             result(bindingRemoteToProd, {
@@ -99,15 +99,16 @@ export const bindingRemoteToProd: Rule = {
             }),
           );
         } else if (key === null || prodUnread) {
-          // A resource on either side is not written literally (a spread or a non-literal id): it may be production's.
-          // This result asks about the binding's own entry, so the loop below does not ask about its key again.
+          // A resource on either side is not written literally (a spread or a non-literal id), or is a name on an account
+          // that may or may not be another environment's: it may be production's. This result asks about the binding's
+          // own entry, so the loop below does not ask about its key again.
           if (key === null) unread.add(configKeyOf(b));
           out.push(
             result(bindingRemoteToProd, {
               ...base,
               status: "unknown",
               severity: "critical",
-              message: `${subject} is remote, and the config does not name it or a production resource of its kind literally, so whether a local run writes to a production resource is not known.`.slice(0, 500),
+              message: `${subject} is remote, and the config does not name it or a production resource of its kind literally, or names it as another environment does without saying whether the two are on one account, so whether a local run writes to a production resource is not known.`.slice(0, 500),
               actions: [
                 makeAction(`binding.remote-to-prod:${subject}`, {
                   kind: "ask_user",
@@ -115,7 +116,7 @@ export const bindingRemoteToProd: Rule = {
                   template: "remote_binding_resource_unknown",
                   params: { env: env.name },
                   argv: ["check"],
-                  doneWhen: `the config names the resources of this remote binding and of every production environment literally`,
+                  doneWhen: `the config names the resources of this remote binding and of every production environment literally; where two environments name one R2 bucket, or one D1 database without database_id, account_id in the config or one account label in flareplan.yaml says whether they are on one account`,
                 }),
               ],
             }),
@@ -146,9 +147,12 @@ export const bindingRemoteToProd: Rule = {
       // An entry with no literal name never becomes a binding, a spread over the whole environment may add any, and a
       // spread or computed name in the env map (`env`, listed in the default environment) may add whole environments:
       // what the config does not show may be remote and use a production resource. A key a binding above asks about is
-      // not asked again. A service binding may be remote too (its flag is not kept, so only an unread entry is seen).
+      // not asked again when spreads in its entries are all that is unread there: such an entry with a literal name is a
+      // binding, asked about above or local for certain. A service binding may be remote too (its flag is not kept, so
+      // only an unread entry is seen).
       for (const key of new Set(env.unresolved.map((u) => u.key))) {
-        if ((key !== "*" && key !== "env" && key !== "services" && !REMOTE_KEYS.has(key)) || unread.has(key)) continue;
+        if (key !== "*" && key !== "env" && key !== "services" && !REMOTE_KEYS.has(key)) continue;
+        if (unread.has(key) && env.unresolved.every((u) => u.key !== key || u.reason === DYNAMIC_REASON)) continue;
         const subject = `${env.name}.${key}`;
         const part = key === "*" ? `the ${env.name} environment` : key === "env" ? "the env map" : `${key} in the ${env.name} environment`;
         out.push(

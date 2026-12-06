@@ -41,7 +41,8 @@ export const REMOTE_KEYS: ReadonlySet<string> = new Set([
   ...["send_email", "stream", "vectorize", "vpc_networks", "vpc_services"],
 ]);
 
-const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
+/** The reason a key cleared by a non-literal part is unresolved; exported so a rule can tell it from the others. */
+export const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
 
 function varBinding(name: string, value: unknown): Binding {
   const kept = !SECRET_NAME.test(name) && (typeof value === "string" || typeof value === "number") && /^\d+$/.test(String(value));
@@ -80,11 +81,14 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
   // Left out, `remote` is false (Wrangler's default). In a cleared entry of a kind that can be remote, it is not known
   // unless written after the spread.
   const remote = (b: Obj, key: string) => (Object.hasOwn(b, "remote") ? b.remote === true : cleared.has(b) && REMOTE_KEYS.has(key) ? null : false);
+  // An optional ID or script left out is null; "" when the config does not state it literally: a value that is not a
+  // string, or one a spread in a cleared entry may set because it is not written after the spread.
+  const optional = (b: Obj, key: string) => (Object.hasOwn(b, key) ? (str(b[key]) ?? "") : cleared.has(b) ? "" : null);
   each("kv_namespaces", list("kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
   each("d1_databases", list("d1_databases", v.d1_databases), "binding", (b, name) => ({
     type: "d1",
     name,
-    database_id: str(b.database_id),
+    database_id: optional(b, "database_id"),
     database_name: str(b.database_name),
     migrations_dir: str(b.migrations_dir),
     remote: remote(b, "d1_databases"),
@@ -100,7 +104,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     type: "durable_object",
     name,
     class_name: str(b.class_name) ?? "",
-    script_name: str(b.script_name),
+    script_name: optional(b, "script_name"),
   }));
   each("services", list("services", v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "" }));
   for (const [key, nameKey] of Object.entries(OTHER_BINDING_KEYS)) {

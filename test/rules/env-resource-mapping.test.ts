@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { digestText } from "../../src/core/canonical.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { actionsOf } from "../../src/core/actions.ts";
 import { envResourceMapping } from "../../src/rules/env-resource-mapping.ts";
@@ -63,6 +64,43 @@ describe("env.resource-mapping (spec §9.2)", () => {
     expect(run({ config: pair([d1("app", U1)], [d1("app", null)]) })).toMatchObject([{ status: "fail", subject: "D1:DB@default+staging" }]);
     // Two IDs: two databases, whatever name the config gives them.
     expect(run({ config: pair([d1("app", U1)], [d1("app", "00000000-0000-0000-0000-0000000000a2")]) })).toEqual([]);
+  });
+
+  // A D1 database name and an R2 bucket name are unique only within one account.
+  describe("names on two accounts", () => {
+    const U1 = "00000000-0000-0000-0000-0000000000a1";
+    const [A, B] = [digestText("account-a"), digestText("account-b")];
+    /** pair() with each environment's literal account_id (as its hash), and the flareplan.yaml label of staging. */
+    const on = (d: Binding[], s: Binding[], accounts: [string | null, string | null]) =>
+      ProjectConfig.parse({ ...pair(d, s), environments: pair(d, s).environments.map((e) => (e.name === "default" ? { ...e, account_id_hash: accounts[0] } : e.name === "staging" ? { ...e, account_id_hash: accounts[1] } : e)) });
+    const stagingOn = (account: string | null) => {
+      const { staging, ...rest } = settings.environments!;
+      return ProjectSettings.parse({ ...settings, environments: account === null ? rest : { ...rest, staging: { ...staging!, account } } });
+    };
+
+    it("does not take a database or bucket on another account for the one of that name", () => {
+      expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, B]) })).toEqual([]);
+      expect(run({ config: on([d1("app", null)], [d1("app", null)], [A, B]) })).toEqual([]);
+      expect(run({ config: on([r2("default")], [r2("default")], [A, B]) })).toEqual([]);
+    });
+
+    it("takes them for one resource on one account, by account_id or by one label", () => {
+      expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, A]) })).toMatchObject([{ status: "fail", subject: "D1:DB@default+staging" }]);
+      expect(run({ config: on([d1("app", null)], [d1("app", null)], [A, A]) })).toMatchObject([{ status: "fail" }]);
+      expect(run({ config: on([r2("default")], [r2("default")], [null, null]) })).toMatchObject([{ status: "fail" }]);
+      // An environment without account_id whose label another environment's account_id carries is on that account.
+      expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, null]) })).toMatchObject([{ status: "fail" }]);
+    });
+
+    it("compares nothing by name when an environment's account is not known", () => {
+      // staging has no account_id and no label; under another label, it may or may not be on default's account.
+      for (const s of [stagingOn(null), stagingOn("other")]) {
+        expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, null]), settings: s })).toEqual([]);
+        expect(run({ config: on([r2("default")], [r2("default")], [null, null]), settings: s })).toEqual([]);
+      }
+      // A database ID is the same database on any account.
+      expect(run({ config: on([d1("app", U1)], [d1(null, U1)], [A, B]), settings: stagingOn(null) })).toMatchObject([{ status: "fail" }]);
+    });
   });
 
   it("tells R2 buckets of the same name apart by jurisdiction", () => {

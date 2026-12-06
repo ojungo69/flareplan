@@ -81,7 +81,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 4,
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -144,18 +144,18 @@ export const bindingDeclaredVsUsed: Rule = {
             scope: { ...scope, not_examined: [...scope.not_examined, ...unreadable.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: "unsupported_syntax" as const }))] },
             actions: [ask("config_unresolved", `${name} is declared in a literal part of the config`)],
           });
-        // ① Declared in the environment itself, or inherited from the top level.
+        // ① Declared in the environment. The config reader gives an environment the top-level bindings it inherits for
+        // certain, so a top-level one missing here is one it overrides with its own key, or may override (a spread).
         const own = env.bindings.find((b) => b.name === name);
         const fromTop = isTop ? undefined : top.bindings.find((b) => b.name === name);
-        if (own || (fromTop && inheritanceStatus(m, fromTop) === "inherited")) {
-          const b = (own ?? fromTop)!;
+        if (own) {
           out.push(
             result(rule, {
               ...base,
               status: "pass",
               severity: "info",
-              message: `${name} is used in code and ${own ? "declared in" : "inherited by"} the ${env.name} environment.`,
-              evidence: [...codeRefs, { type: "config", file: config.file, path: configKeyOf(b) }],
+              message: `${name} is used in code and declared in the ${env.name} environment.`,
+              evidence: [...codeRefs, { type: "config", file: config.file, path: configKeyOf(own) }],
               actions: [],
             }),
           );
@@ -167,8 +167,9 @@ export const bindingDeclaredVsUsed: Rule = {
           out.push(result(rule, { ...base, status: "pass", severity: "info", message: `${name} is used in code and listed as a required secret of the ${env.name} environment.`, evidence: codeRefs, actions: [] }));
           continue;
         }
-        // ② Declared at the top level only, and the key is not inherited (or not known to be). An environment whose own
-        // keys could not all be read (a spread, a non-literal part) may declare it there.
+        // ② Declared at the top level only, and not inherited: the key is not inheritable (or not known to be), or the
+        // environment sets it itself. An environment whose own keys could not all be read (a spread, a non-literal part)
+        // may declare it there.
         if (fromTop) {
           const hidden = env.unresolved.filter((u) => u.key === "*" || u.key === configKeyOf(fromTop).split(".")[0]).map((u) => u.key);
           if (hidden.length > 0) {

@@ -112,6 +112,26 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     expect(run(model({ config: remoteBesideProd(d1("00000000-0000-0000-0000-0000000000a2", true), d1(U1, false)) }))).toMatchObject([{ status: "pass" }]);
   });
 
+  it("does not take a D1 database of one name on another account for production's", () => {
+    const c = fromConfigTs(`export default {
+  name: "example-app",
+  account_id: "account-a",
+  d1_databases: [{ binding: "DB", database_name: "app", database_id: "00000000-0000-0000-0000-0000000000a1" }],
+  env: { staging: { account_id: "account-b", d1_databases: [{ binding: "DB", database_name: "app", remote: true }] } },
+};`);
+    const s = ProjectSettings.parse({ ...settings, environments: { default: { account: "main", deployed: true, production: true }, staging: { account: "other", deployed: false, production: false } } });
+    expect(run(model({ config: c, settings: s }))).toMatchObject([{ subject: "staging.DB", status: "pass" }]);
+  });
+
+  it("is unknown, never fail or pass, for a D1 name on an account not known to be production's or another", () => {
+    const d1 = (database_id: string | null, remote: boolean) => ({ type: "d1" as const, name: "DB", database_id, database_name: "app", migrations_dir: null, remote });
+    // staging's label is not production's, and no account_id says whether the two labels are one account.
+    const other = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "other", deployed: false, production: false } } });
+    const [r] = run(model({ settings: other, config: remoteBesideProd(d1(null, true), d1("00000000-0000-0000-0000-0000000000a1", false)) }));
+    expect(r).toMatchObject({ subject: "staging.DB", status: "unknown", severity: "critical", actions: [{ why: { template: "remote_binding_resource_unknown" } }] });
+    expect(r?.actions[0]?.done_when).toContain("account_id");
+  });
+
   it("does not take R2 buckets of one name in two jurisdictions for one resource", () => {
     const r2 = (jurisdiction: string | null, remote: boolean) => ({ type: "r2" as const, name: "FILES", bucket_name: "assets", jurisdiction, remote });
     expect(run(model({ config: remoteBesideProd(r2("eu", true), r2("default", false)) }))).toMatchObject([{ status: "pass" }]);
@@ -164,6 +184,26 @@ export default {
   it("asks once about an entry whose resource the spread hides, though its remote flag is written after it", () => {
     const c = configOf('{ ...shared, binding: "BOOKINGS", remote: true }');
     expect(run(model({ config: c }))).toMatchObject([{ subject: "staging.BOOKINGS", status: "unknown", actions: [{ why: { template: "remote_binding_resource_unknown" } }] }]);
+  });
+
+  it("still asks about another entry of the same list that never became a binding", () => {
+    const c = configOf('{ ...shared, binding: "BOOKINGS", remote: true }, { ...shared }');
+    expect(run(model({ config: c })).map((r) => [r.subject, r.status, r.actions[0]?.why.template])).toEqual([
+      ["staging.BOOKINGS", "unknown", "remote_binding_resource_unknown"],
+      ["staging.kv_namespaces", "unknown", "remote_binding_unread"],
+    ]);
+  });
+
+  it("asks about a D1 entry whose database_id a spread may set, though its name and remote flag are written after it", () => {
+    const c = fromConfigTs(`const prodDb = { database_name: "prod-db", database_id: "00000000-0000-0000-0000-0000000000a1" };
+export default {
+  name: "example-app",
+  env: {
+    staging: { d1_databases: [{ ...prodDb, binding: "DB", database_name: "staging-db", remote: true }] },
+    production: { d1_databases: [{ binding: "DB", database_name: "prod-db", database_id: "00000000-0000-0000-0000-0000000000a1" }] },
+  },
+};`);
+    expect(run(model({ config: c }))).toMatchObject([{ subject: "staging.DB", status: "unknown", severity: "critical", actions: [{ why: { template: "remote_binding_resource_unknown" } }] }]);
   });
 
   it("asks about a service binding entry with a spread, which may be remote and call production's Worker", () => {
