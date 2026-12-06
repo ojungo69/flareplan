@@ -58,6 +58,9 @@ describe("env.use", () => {
   it.each([
     ["a parameter", 'export async function book(e, slot) {\n  return e.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n'],
     ["a destructured parameter", 'export async function book({ DB }, slot) {\n  return DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n'],
+    ["a field of a class that keeps the env under another name", 'export class Booking { constructor(e) { this.e = e; }\n  book(slot) { return this.e.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run(); } }\n'],
+    ["a parameter property", 'export class Booking { constructor(private readonly bindings: Bindings) {}\n  book(slot) { return this.bindings.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run(); } }\n'],
+    ["a member of a parameter", 'export async function book(opts, slot) {\n  return opts.env2.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n'],
   ])("reports a configured binding read off %s it does not take for the env", (_, text) => {
     const r = scan(text, { DB: "d1" }, "src/book.ts");
     expect(ofKind(r.facts, "d1.statement")).toEqual([]);
@@ -67,6 +70,16 @@ describe("env.use", () => {
   it("does not report a binding read off the env, or a member that names no binding", () => {
     const r = scan('export async function book(env, slot, row) {\n  console.log(row.name, row.slot);\n  return env.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n', { DB: "d1" });
     expect(ofKind(r.facts, "d1.statement")).toHaveLength(1);
+    expect(r.notExamined).toEqual([]);
+  });
+
+  it.each([
+    ["this.env", 'export class Booking { constructor(env) { this.env = env; }\n  book(slot) { return this.env.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run(); } }\n'],
+    ["c.env", 'app.post("/b", (c) => c.env.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(1).run());\n'],
+    ["a deeper .env", 'export async function book(x, slot) {\n  return x.ctx.env.DB.prepare("INSERT INTO b (slot) VALUES (?)").bind(slot).run();\n}\n'],
+    ["process.env and import.meta.env, which hold no bindings", 'export function f() {\n  return [process.env.DB, import.meta.env.DB];\n}\n'],
+  ])("does not report a binding read off %s", (_, text) => {
+    const r = scan(text, { DB: "d1" });
     expect(r.notExamined).toEqual([]);
   });
 

@@ -151,14 +151,19 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
 }
 
 /**
- * A binding the config declares, read off a name not taken for the env (`e.DB` or `{ DB }` in `book(e)` called as
- * `book(env)` from another file, see ast.ts envTyped): its calls give no facts here, so where it is read is reported.
+ * A binding the config declares, read off anything not taken for the env (`e.DB` or `{ DB }` in `book(e)` called as
+ * `book(env)` from another file, see ast.ts envTyped; `this.e.DB` in a class that keeps the env under another name):
+ * its calls give no facts here, so where it is read is reported. `process.env` and `import.meta.env` hold no bindings.
  */
 function bindingsOffOther(ctx: Ctx, notes: NotExamined): void {
   const watched = (name: string | null) => name !== null && WATCHED.has(ctx.kinds.get(name) ?? "");
   for (const n of ctx.nodes) {
-    const base = n.type === "MemberExpression" ? unwrap(n.object) : null;
-    if (base?.type === "Identifier" && watched(memberName(n)) && !isEnvRoot(base, ctx.fnOf.get(n)!)) notes.push({ item: spot(ctx, n), reason: "other" });
+    const written = ctx.parent.get(n)?.type === "AssignmentExpression" && ctx.parent.get(n)!.left === n;
+    if (n.type === "MemberExpression" && !written && watched(memberName(n)) && !isEnvRoot(n.object, ctx.fnOf.get(n)!)) {
+      let root = unwrap(n.object);
+      while (root.type === "MemberExpression") root = unwrap(root.object);
+      if (root.type !== "MetaProperty" && !(root.type === "Identifier" && root.name === "process")) notes.push({ item: spot(ctx, n), reason: "other" });
+    }
     if (n.type !== "ObjectPattern" || ctx.envPatterns.has(n)) continue;
     for (const p of n.properties) if (p.type === "Property" && watched(keyName(p.key, p.computed))) notes.push({ item: spot(ctx, p), reason: "other" });
   }
