@@ -96,8 +96,8 @@ code edits whether or not a notice appeared.
 
 ## Only a person may do these
 
-They require a terminal and refuse to run from an agent's shell. When an Action needs one, ask the user to run
-it in their own terminal:
+They refuse to run without a terminal. That check only deters: never run them through a pseudo-terminal
+(`script`, `expect`, `tmux`) to get past it. When an Action needs one, ask the user to run it in their own terminal:
 `flareplan decision review DEC-…`, `flareplan obligation waive OBL-… --reason …`, `flareplan suppress add …`,
 `flareplan trust`, `flareplan inspect --account --confirm-label <label>`.
 

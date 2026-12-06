@@ -69,8 +69,8 @@ const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
     ja: { meaning: "FlarePlan が許していない操作です。読み取り専用の許可リストにない cf のコマンド、.dev.vars のような秘密のファイル、リポジトリの外の入力などです。", fix: "許可された操作を使ってください。FlarePlan は秘密のファイルを読まず、ほかの cf のコマンドも実行しません。" },
   },
   E_NEEDS_TTY: {
-    en: { meaning: "This operation needs a person at a terminal (decision review, obligation waive, suppress add, trust, confirming an account label). It cannot run from an agent.", fix: "Ask the user to run the printed command in their own terminal." },
-    ja: { meaning: "この操作は、端末の前にいる人が必要です（decision review、obligation waive、suppress add、trust、アカウントのラベルの確認）。エージェントからは実行できません。", fix: "表示されたコマンドを、ユーザー自身の端末で実行してもらってください。" },
+    en: { meaning: "This operation needs a person at a terminal (decision review, obligation waive, suppress add, trust, confirming an account label), so it refuses to run without one. That stops an agent's shell as it is, but a pseudo-terminal (script, expect, tmux) passes the check: it deters, it does not guarantee that a person ran it.", fix: "Ask the user to run the printed command in their own terminal. An agent must never wrap it in a pseudo-terminal." },
+    ja: { meaning: "この操作は、端末の前にいる人が必要です（decision review、obligation waive、suppress add、trust、アカウントのラベルの確認）。端末が無ければ実行を断ります。エージェントのシェルはそのままでは止まりますが、疑似端末（script、expect、tmux）を使えば通れます。抑止であって、人が実行したことの保証ではありません。", fix: "表示されたコマンドを、ユーザー自身の端末で実行してもらってください。エージェントは、疑似端末で包んで実行してはいけません。" },
   },
   E_REMOTE_BINDING: {
     en: { meaning: "attest refused to run a test because it could read or write real Cloudflare resources: a binding has remote: true, the test arguments contain --remote, or the obligation is level 2 or 3 (an integration test in a real environment, which can reach Cloudflare through cf, wrangler or fetch). The error lists them.", fix: "Set remote to false for the test's environment. If touching the real resource is intended, run attest again with --allow-remote naming each listed binding and, for a level-2 or level-3 obligation, its OBL ID." },

@@ -527,7 +527,7 @@ interface Rule {
 | `decision review DEC`、`obligation waive OBL --reason`、`suppress add`、`trust` | 人の判断が要る操作 | 人だけ |
 | `mcp [--allow-account] [--allow-network]` | MCP サーバー（stdio） | クライアント |
 
-- **人だけの操作**: 端末（TTY）での確認を求める。TTY が無ければ、拒否して「ターミナルで実行してください」と返す（Claude Code の Bash からは実行できない）。エージェントが `next` でこれらを求めることはあるが、その Action の `actor` は `user` になる。
+- **人だけの操作**: 端末（TTY）での確認を求める。TTY が無ければ、拒否して「ターミナルで実行してください」と返す（Claude Code の Bash からは、そのままでは実行できない。ただし疑似端末（`script` など）を使えば通れるので、これは抑止であって保証ではない。エージェントは疑似端末で包まない）。エージェントが `next` でこれらを求めることはあるが、その Action の `actor` は `user` になる。
 - **どの `next` の種類も、ちょうど一つの動詞に対応する。**
 
 ### 13.2 応答の形と終了コード
