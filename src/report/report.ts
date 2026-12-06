@@ -27,11 +27,26 @@ export interface ReportDocument {
     obligations: Record<Decision["obligations"][number]["status"], number>;
   }[];
   results: CheckResult[];
+  /** Only for the HTML view (spec §17): requirement titles, cited facts and proof details. Absent from the md and json reports. */
+  detail?: ReportDetail;
+}
+
+export interface ReportDetail {
+  requirements: { id: string; key: string; title: string }[];
+  /** Page text: untrusted, shown escaped and only ever as a quote. */
+  facts: { id: string; url: string; section: string; quote: string; freshness: string }[];
+  by_decision: Record<string, { facts: string[]; code: string[]; proof: { id: string; statement: string; status: string; strength: string; test: string }[] }>;
 }
 
 /** `model` may be a stub when the ledger could not be loaded: then only the check results are reported. */
-export function buildReport(model: Pick<Model, "decisions" | "now"> & { settings: { project: string } }, results: readonly CheckResult[], lang: ReportLang, ledgerLoaded = true): ReportDocument {
-  return {
+export function buildReport(
+  model: Pick<Model, "decisions" | "now"> & { settings: { project: string } } & Partial<Pick<Model, "requirements" | "facts">>,
+  results: readonly CheckResult[],
+  lang: ReportLang,
+  ledgerLoaded = true,
+  withDetail = false,
+): ReportDocument {
+  const doc: ReportDocument = {
     schema_version: 1,
     generated_at: model.now,
     lang,
@@ -59,9 +74,30 @@ export function buildReport(model: Pick<Model, "decisions" | "now"> & { settings
     })),
     results: [...results],
   };
+  if (!withDetail) return doc;
+  const facts = model.facts ?? new Map();
+  const cited = [...new Set(model.decisions.flatMap((d) => Object.keys(d.deps.facts)))];
+  doc.detail = {
+    requirements: (model.requirements ?? []).map((r) => ({ id: r.id, key: r.input.key, title: r.input.title })),
+    facts: cited.flatMap((id) => {
+      const f = facts.get(id);
+      return f ? [{ id, url: f.url, section: f.section, quote: f.quote, freshness: f.freshness }] : [];
+    }),
+    by_decision: Object.fromEntries(
+      model.decisions.map((d) => [
+        d.id,
+        {
+          facts: Object.keys(d.deps.facts),
+          code: Object.keys(d.deps.code),
+          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
+        },
+      ]),
+    ),
+  };
+  return doc;
 }
 
-const LABELS = {
+export const LABELS = {
   en: {
     title: "FlarePlan report",
     generated: "Generated",

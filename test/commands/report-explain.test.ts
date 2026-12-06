@@ -54,12 +54,19 @@ describe("report", { timeout: 30_000 }, () => {
     }
   });
 
-  it("text mode prints the Markdown itself; html is refused with the allowed formats", async () => {
+  it("text mode prints the Markdown itself; html is one inert file; other formats are refused with the allowed ones", async () => {
     const text = await sb.run(["report"]);
     expect(text.out.startsWith("# FlarePlan report: booking-app")).toBe(true);
-    const html = await sb.run(["report", "--format", "html", "--json"]);
-    expect(html.exit).toBe(2);
-    expect(html.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "html", allowed: ["md", "json"] });
+    const html = await sb.run(["report", "--format", "html"]);
+    expect(html.exit).toBe(0);
+    expect(html.out.startsWith("<!doctype html>")).toBe(true);
+    expect(html.out).toContain("Content-Security-Policy");
+    expect(html.out.toLowerCase()).not.toContain("<script");
+    expect(html.out).toContain("<svg");
+    expect(html.out).toContain("Cited facts");
+    const bad = await sb.run(["report", "--format", "pdf", "--json"]);
+    expect(bad.exit).toBe(2);
+    expect(bad.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "pdf", allowed: ["md", "json", "html"] });
   });
 
   it("lists a hand-edited ledger record as a result, and names an unreadable one instead of failing", async () => {
