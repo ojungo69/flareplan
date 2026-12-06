@@ -38,9 +38,12 @@ export const ErrorCode = z.enum(ERROR_CODES);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
 /**
- * `path` is an RFC 6901 JSON pointer into the input ("" = the whole document). When a position map is
- * available it is followed by " (<file>:<line>:<col>)"; a YAML syntax error has only the parenthesized part.
- * `got` carries the offending value or a short reason code such as "too_large" or "missing".
+ * `path` is one of:
+ * - for an invalid value inside an input: an RFC 6901 JSON pointer ("" = the whole document), followed by
+ *   " (<file>:<line>:<col>)" only when parseInput was given a position map;
+ * - for a YAML syntax error: only "(<file>:<line>:<col>)";
+ * - for a whole-file or filesystem problem (ledger record, state root, symlink): the file path.
+ * `got` carries the offending value or a short reason code such as "too_large", "missing" or "bad_schema".
  */
 export const ErrorInfo = z.object({
   code: ErrorCode,

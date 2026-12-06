@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import { buildEnvelope, printEnvelope, VERSION } from "../../src/core/output.ts";
+import { type Action, Envelope, type ErrorInfo } from "../../src/core/schema/actions.ts";
+
+const action = (actor: Action["actor"], blocking: string[] = []): Action => ({
+  id: "ACT-test-0001",
+  kind: actor === "user" ? "ask_user" : "link_code",
+  actor,
+  blocking,
+  why: { template: "t", params: {} },
+  do: { argv: ["flareplan", "next"] },
+  done_when: "done",
+  attempts: 0,
+});
+const parts = (over: Partial<Parameters<typeof buildEnvelope>[1]> = {}) => ({ results: [], actions: [], errors: [], summary: "s", ...over });
+const err = (code: ErrorInfo["code"], fix?: Action): ErrorInfo => (fix ? { code, fix } : { code });
+
+describe("buildEnvelope state matrix", () => {
+  it.each([
+    ["no actions", parts(), {}, "complete", 0],
+    ["agent action", parts({ actions: [action("agent")] }), {}, "needs_input", 4],
+    ["user blocking action", parts({ actions: [action("user", ["DEC-a-0000"])] }), {}, "blocked_on_human", 4],
+    ["user non-blocking action", parts({ actions: [action("user")] }), {}, "needs_input", 4],
+    ["allowNeeds", parts({ actions: [action("agent")] }), { allowNeeds: true }, "needs_input", 0],
+    ["counted fail", parts({ failed: true }), {}, "complete", 1],
+    ["counted fail with actions", parts({ failed: true, actions: [action("agent")] }), {}, "needs_input", 4],
+    ["counted fail with actions, allowNeeds", parts({ failed: true, actions: [action("agent")] }), { allowNeeds: true }, "needs_input", 1],
+    ["validation error", parts({ errors: [err("E_VALIDATION")] }), {}, "failed", 2],
+    ["validation error with a fix", parts({ errors: [err("E_VALIDATION", action("agent"))] }), {}, "needs_input", 2],
+    ["revision conflict", parts({ errors: [err("E_VALIDATION"), err("E_REVISION_CONFLICT")] }), {}, "failed", 3],
+    ["lock held", parts({ errors: [err("E_LOCKED")] }), {}, "failed", 3],
+    ["internal error", parts({ errors: [err("E_REVISION_CONFLICT"), err("E_INTERNAL")], actions: [action("agent")] }), {}, "failed", 5],
+  ] as const)("%s", (_name, p, opts, state, exitCode) => {
+    const r = buildEnvelope("check", p, opts);
+    expect(r.envelope.state).toBe(state);
+    expect(r.exitCode).toBe(exitCode);
+    expect(r.envelope.done).toBe(state === "complete");
+    expect(r.envelope.ok).toBe(state !== "failed" || exitCode !== 5);
+    expect(Envelope.safeParse(r.envelope).success).toBe(true);
+  });
+
+  it("fills the fixed fields", () => {
+    const { envelope } = buildEnvelope("review", parts({ results: [1] }));
+    expect(envelope).toMatchObject({ flareplan: VERSION, schema_version: 1, command: "review", results: [1], untrusted: [] });
+  });
+});
+
+describe("buildEnvelope sanitizing", () => {
+  it("strips control, bidi and zero-width characters from untrusted text and clips lengths", () => {
+    const { envelope } = buildEnvelope(
+      "sources",
+      parts({
+        summary: "y".repeat(400),
+        untrusted: [{ source: "s".repeat(250), provenance: "documented", text: `a\u0000b‮c​d⁦e\nf${"z".repeat(400)}` }],
+      }),
+    );
+    expect(envelope.summary).toHaveLength(300);
+    expect(envelope.untrusted[0]!.source).toHaveLength(200);
+    expect(envelope.untrusted[0]!.text.startsWith("abcde f")).toBe(true);
+    expect(envelope.untrusted[0]!.text).toHaveLength(300);
+    expect(Envelope.safeParse(envelope).success).toBe(true);
+  });
+
+  it("never splits a surrogate pair when clipping", () => {
+    const { envelope } = buildEnvelope("x", parts({ summary: `${"a".repeat(299)}\u{1F600}` }));
+    expect(envelope.summary).toBe("a".repeat(299));
+  });
+});
+
+describe("printEnvelope", () => {
+  const known = { accountIds: ["0123456789abcdef0123456789abcdef"] };
+
+  it("prints JSON that round-trips, with redaction applied", () => {
+    const { envelope } = buildEnvelope("check", parts({ summary: "account 0123456789abcdef0123456789abcdef: Bearer abc.def.ghi" }));
+    const out = printEnvelope(envelope, "json", known);
+    expect(out).not.toContain("0123456789abcdef0123456789abcdef");
+    expect(out).not.toContain("abc.def.ghi");
+    expect(JSON.parse(out).summary).toBe("account <account>: Bearer <redacted>");
+  });
+
+  it("prints text with the state, the actions and the errors", () => {
+    const { envelope } = buildEnvelope("check", parts({ actions: [action("agent")], errors: [{ code: "E_VALIDATION", path: "/title", got: "missing" }] }));
+    const out = printEnvelope(envelope, "text");
+    expect(out).toContain("check: needs_input - s");
+    expect(out).toContain("flareplan next");
+    expect(out).toContain("E_VALIDATION at /title");
+  });
+});

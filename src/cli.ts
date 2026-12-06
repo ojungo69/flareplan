@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-const VERSION = "0.1.0";
+import { VERSION } from "./core/output.ts";
 
 async function main(argv: string[]): Promise<number> {
   if (argv.includes("--version")) {
