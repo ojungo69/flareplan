@@ -7,7 +7,9 @@ import { listFiles, PARSE_TIMEOUT_MS, readInside, WALK_LIMITS } from "./walk.ts"
 
 const EXAMPLE = ".dev.vars.example";
 const DECLARATION = /\.d\.[cm]?ts$/;
-const NAME_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+// One entry per match, its value included: a quoted value may span lines (dotenv allows it), and a `NAME=` on one of
+// those lines is part of the value, not a name.
+const ENTRY = /^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=[ \t]*(?:'(?:\\'|[^'])*'|"(?:\\"|[^"])*"|`(?:\\`|[^`])*`|.*)/gm;
 const MAX_DECLARATION_FILES = 200;
 
 /**
@@ -35,10 +37,7 @@ export async function collectSecretNames(
   // An absent example file is normal; any other failure is reported.
   notExamined.push(...missing.filter((m) => m.reason !== "not_configured"));
   if (text !== null) read.push({ path: example, digest: digestText(text), parsed: true });
-  for (const line of text?.split("\n") ?? []) {
-    const name = NAME_LINE.exec(line)?.[1];
-    if (name) add(name, example);
-  }
+  for (const m of text?.matchAll(ENTRY) ?? []) add(m[1]!, example);
   // A sub-directory with its own Wrangler or cf config is another Worker: its `interface Env` names its secrets.
   const otherWorker = (names: string[]) => CONFIG_NAMES.some((c) => names.includes(c));
   const paths = await listFiles(repo, dir, (n) => DECLARATION.test(n), notExamined, MAX_DECLARATION_FILES, otherWorker);
