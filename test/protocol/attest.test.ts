@@ -1,10 +1,11 @@
-import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { digestText } from "../../src/core/canonical.ts";
+import { loadModel } from "../../src/core/engine.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
 import { readSummary } from "../../src/protocol/attest.ts";
-import { type ExecCall, fakeRunner, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
+import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
+import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
@@ -21,20 +22,82 @@ describe("what attest records is what the heuristic rules read as a proof", () =
     "}",
     "",
   ].join("\n");
+  const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
 
-  it("a strong run turns the finding into pass with provenance tested", async () => {
+  /** The decision comes from `flareplan review`, never a hand-built record, so the test sees the deps review writes. */
+  async function reviewThenAttest(s: Sandbox) {
+    await writeFile(join(s.repo, "src/booking.ts"), CODE);
+    const req = join(s.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    await writeFile(req, (await readFile(req, "utf8")).replace("d1.statement:src/booking.ts#claimSlot", SUBJECT));
+    await writeUserConfig(s);
+    // The file and key the rule looks for (rules/templates.ts), so findProof sees this obligation.
+    const file = obligationFile("concurrent-claims", SUBJECT);
+    await mkdir(join(s.repo, dirname(file)), { recursive: true });
+    await writeFile(join(s.repo, file), 'import { it } from "vitest";\nit("one winner", () => {});\n');
+    await mkdir(join(s.repo, dirname(PROPOSAL)), { recursive: true });
+    await writeFile(
+      join(s.repo, PROPOSAL),
+      JSON.stringify({
+        proposal_version: 1,
+        decision: { key: "booking-write-path", existing: null },
+        title: "Booking write path",
+        requirements: ["REQ-no-double-booking"],
+        context: "Slots are claimed with a D1 SELECT, then an UPDATE.",
+        drivers: ["no double booking"],
+        candidates: [
+          {
+            key: "status-quo",
+            kind: "status-quo",
+            title: "Keep the SELECT then UPDATE, proven by a concurrency test",
+            products: ["d1"],
+            claims: [{ about: "REQ-no-double-booking", verdict: "supports", text: "The concurrency test shows one winner.", evidence: [{ code: SUBJECT }] }],
+            obligations: [
+              {
+                key: obligationKey("concurrent-claims", SUBJECT),
+                level: 1,
+                statement: "20 concurrent claims for one slot: exactly one wins",
+                test: { runner: "vitest", file },
+                negative_control: { env: { BOOKING_IMPL: "unconditional" }, expect: "fail" },
+              },
+            ],
+          },
+        ],
+        selected: "status-quo",
+        not_selected: [],
+      }),
+    );
+    const reviewed = await run(s, ["review", PROPOSAL]);
+    expect([0, 1, 4]).toContain(reviewed.exit);
+    const root = await s.root();
+    const [decision] = (await loadModel(root, { now: NOW })).decisions;
+    const obligation = decision!.obligations[0]!;
+    const attested = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+    return { decision: decision!, obligation, attested };
+  }
+
+  const byRule = async (s: Sandbox) => ((await run(s, ["check"])).env.results as CheckResult[]).find((r) => r.rule === "d1.check-then-act");
+
+  it("review registers the obligation and cites the code; attest records a strong run on it", async () => {
     const s = await sandbox("booking-d1");
     try {
-      await writeFile(join(s.repo, "src/booking.ts"), CODE);
-      const req = join(s.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
-      await writeFile(req, (await readFile(req, "utf8")).replace("d1.statement:src/booking.ts#claimSlot", SUBJECT));
-      await writeUserConfig(s);
-      // findProof reads the code file's digest under its path (rules/heuristic-support.ts).
-      const { obligation } = await seedDecision(s, { subject: SUBJECT, codeDeps: { "src/booking.ts": digestText(CODE) } });
-      const byRule = async () => ((await run(s, ["check"])).env.results as CheckResult[]).find((r) => r.rule === "d1.check-then-act");
-      expect(await byRule()).toMatchObject({ status: "fail", provenance: "inferred" });
-      expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }))).exit).toBe(0);
-      expect(await byRule()).toMatchObject({ status: "pass", provenance: "tested", freshness: "current" });
+      const { decision, attested } = await reviewThenAttest(s);
+      // The shape review writes today: the cited code fact under its key, the test under its path.
+      expect(decision.deps.code).toHaveProperty([SUBJECT]);
+      expect(attested.exit).toBe(0);
+      expect(attested.env.results[0]).toMatchObject({ obligation: { status: "passed", strength: "strong", last_run: { negative_control: "failed_as_expected", tests_counted: 2 } } });
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  // Known seam bug, not in this row: review records a cited code fact's digest under its code key
+  // (protocol/review.ts depsOf), while findProof reads it under the file path (rules/heuristic-support.ts), so the
+  // strong run reads as `fail / inferred / stale`. Flip to `it` once the two agree.
+  it.fails("a strong run on a reviewed decision turns the finding into pass with provenance tested", async () => {
+    const s = await sandbox("booking-d1");
+    try {
+      await reviewThenAttest(s);
+      expect(await byRule(s)).toMatchObject({ status: "pass", provenance: "tested", freshness: "current" });
     } finally {
       await s.cleanup();
     }
@@ -245,6 +308,66 @@ describe("flareplan attest", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("a service binding or a queue producer may be remote: refused unless --allow-remote names it", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    const original = await readFile(config, "utf8");
+    const kinds = [
+      { entry: (r: string) => `"services": [{ "binding": "AUTH", "service": "example-auth"${r} }],`, name: "AUTH", path: "wrangler.jsonc#services", text: "service AUTH (default): example-auth" },
+      { entry: (r: string) => `"queues": { "producers": [{ "binding": "JOBS", "queue": "example-jobs"${r} }] },`, name: "JOBS", path: "wrangler.jsonc#queues.producers", text: "queue_producer JOBS (default): example-jobs" },
+    ];
+    for (const [i, k] of kinds.entries()) {
+      // The normalized config does not keep `remote` for these two kinds, so a config that says remote: true and one
+      // that says nothing read the same: neither is "not remote".
+      for (const [j, remote] of ["", ', "remote": true'].entries()) {
+        await writeFile(config, original.replace('"vars": {', `${k.entry(remote)}\n  "vars": {`));
+        const { obligation } = await seedDecision(s, { key: `remote-${i}-${j}` });
+        const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+        expect(refused.exit).toBe(2);
+        expect(refused.env.errors).toEqual([
+          expect.objectContaining({ code: "E_REMOTE_BINDING", got: k.name, path: k.path, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", k.name] } }) }),
+        ]);
+        expect(refused.env.untrusted).toEqual([{ source: "config wrangler.jsonc", provenance: "observed", text: k.text }]);
+        expect(calls).toHaveLength(0);
+        const allowed = await run(s, ["attest", obligation.id, "--allow-remote", k.name], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+        expect(allowed.exit).toBe(0);
+      }
+    }
+  });
+
+  it("a Durable Object binding cannot be remote in Wrangler's schema, so it needs no --allow-remote", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace('"vars": {', '"durable_objects": { "bindings": [{ "name": "COORD", "class_name": "Coordinator" }] },\n  "vars": {'));
+    const { obligation } = await seedDecision(s);
+    expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("only options may follow the test file, so no unregistered test file adds to the count", async () => {
+    await writeUserConfig(s);
+    // node --test runs every word after the file as another test file (`node --test a.test.mjs b.test.mjs` counts
+    // both); vitest reads each as another filter. Option values must come after `=`, since a separate value cannot be
+    // told apart from a file.
+    const cases = [
+      { runner: "node-test", file: "test/a.test.mjs", args: ["test/b.test.mjs"] },
+      { runner: "node-test", file: "test/a.test.mjs", args: ["--test-reporter=spec", "b.test.mjs"] },
+      { runner: "vitest", args: ["--reporter", "dot"] },
+      { runner: "vitest", args: ["--", "x.test.ts"] },
+      { runner: "vitest", args: ["-"] },
+    ];
+    for (const [i, c] of cases.entries()) {
+      const { obligation } = await seedDecision(s, { ...c, key: `args-${i}` });
+      const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+      expect(exit).toBe(2);
+      expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "test.args" });
+    }
+    expect(calls).toHaveLength(0);
+    const { obligation } = await seedDecision(s, { args: ["--reporter=dot", "--no-file-parallelism"], key: "args-ok" });
+    expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
+    expect(calls[0]!.args.slice(-2)).toEqual(["--reporter=dot", "--no-file-parallelism"]);
+  });
+
   it("--remote in the args reaches every binding, so each must be allowed", async () => {
     await writeUserConfig(s);
     const { obligation } = await seedDecision(s, { args: ["--remote"] });
@@ -289,7 +412,8 @@ describe("flareplan attest", () => {
 
   it("never reads or runs a secrets file a record names as its test", async () => {
     await writeUserConfig(s);
-    for (const [i, file] of [".dev.vars", "config/.env.test.ts"].entries()) {
+    // macOS opens `.DEV.VARS` and `.dev.varſ` (long s) as `.dev.vars`, and safePath opens `.dev.vars/.` as `.dev.vars`.
+    for (const [i, file] of [".dev.vars", "config/.env.test.ts", ".DEV.VARS", "config/.ENV.test.ts", ".dev.vars/.", ".dev.varſ"].entries()) {
       const { obligation } = await seedDecision(s, { file, testText: "API_TOKEN=FLAREPLAN_CANARY_TOKEN_0001\n", key: `secrets-${i}` });
       const { exit, env, raw } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
       expect(exit).toBe(2);

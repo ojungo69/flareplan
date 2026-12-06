@@ -58,13 +58,19 @@ describe("explainDecision", () => {
 
   it("never reads a secrets file a record names as a dependency", async () => {
     await writeFile(join(s.repo, ".dev.vars"), "API_TOKEN=FLAREPLAN_CANARY_TOKEN_0001\n");
-    const { decision } = await seedDecision(s, { codeDeps: { ".dev.vars": `sha256:${"1".repeat(64)}` } });
+    await mkdir(join(s.repo, "config"), { recursive: true });
+    await writeFile(join(s.repo, "config/.env.test.ts"), "API_TOKEN=FLAREPLAN_CANARY_TOKEN_0001\n");
+    // macOS opens `.DEV.VARS` and `.dev.varſ` (long s) as `.dev.vars`, and safePath opens `.dev.vars/.` as `.dev.vars`.
+    const named = [".dev.vars", ".DEV.VARS", ".dev.vars/.", ".dev.varſ", "config/.ENV.test.ts"];
+    const key = "kv.read-then-write:.DEV.VARS#claimSlot";
+    const fake = `sha256:${"1".repeat(64)}` as const;
+    const { decision } = await seedDecision(s, { codeDeps: Object.fromEntries([...named, key].map((k) => [k, fake])) });
     const root = await s.root();
     const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
     const d = m.decisions.find((x) => x.id === decision.id)!;
     const files = await depFiles(root, d, m);
-    expect(files.has(".dev.vars")).toBe(false);
-    expect(currentDeps(d, m, files).code).not.toHaveProperty(".dev.vars");
+    for (const path of [...named, ".DEV.VARS"]) expect(files.has(path), path).toBe(false);
+    for (const k of [...named, key]) expect(currentDeps(d, m, files).code).not.toHaveProperty([k]);
   });
 
   it("says whether the last run happened on this machine", async () => {

@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { dirname, posix } from "node:path";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
@@ -27,7 +27,10 @@ const PASS_THROUGH = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ"] as const
 export const NEGATIVE_CONTROL_VAR = "FLAREPLAN_NEGATIVE_CONTROL";
 
 /** .dev.vars and .env* hold secrets: never read, hashed or run, whatever a record names (spec §8.1). */
-export const isSecretsFile = (path: string): boolean => /^\.(?:dev\.vars|env)(?:\.|$)/.test(basename(path));
+const SECRETS_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
+// The last part is the one safePath opens (`.dev.vars/.` opens `.dev.vars`). macOS volumes ignore case and fold ſ to
+// s, so `.DEV.VARS` and `.dev.varſ` open `.dev.vars` too: the name is compared after NFKC and lower case.
+export const isSecretsFile = (path: string): boolean => SECRETS_FILE.test(posix.basename(posix.normalize(path)).normalize("NFKC").toLowerCase());
 
 export type RunReason = "killed" | "summary_unreadable" | "test_files_mismatch" | "zero_tests" | "tests_failed";
 
@@ -180,6 +183,17 @@ function checkArgv(argv: readonly string[], file: string): void {
   if (isSecretsFile(file)) throw notAllowed("secrets_file", "a test file, never .dev.vars or .env*", "test.file");
 }
 
+/**
+ * After the file, node --test runs every other word as another test file and vitest takes it as another filter, so
+ * a test nobody registered would count toward the pass (spec §9.5). Only options may follow; a value goes after `=`,
+ * since a separate value cannot be told apart from a file.
+ */
+function checkTestArgs(args: readonly string[]): void {
+  for (const a of args) {
+    if (!a.startsWith("-") || a === "-" || a === "--") throw notAllowed(a, "options only, with values after = (--reporter=dot): never another file, - or --", "test.args");
+  }
+}
+
 function checkControlEnv(env: Record<string, string>): void {
   for (const name of Object.keys(env)) {
     if (!ENV_NAME.test(name) || CREDENTIAL_NAME.test(name) || RUNNER_NAME.test(name)) {
@@ -207,9 +221,20 @@ function resourceOf(b: Binding): string {
   }
 }
 
+// Wrangler's schema lets services and queue producers be remote, but their normalized form does not keep the flag:
+// unknown is refused like remote, never read as "not remote". Once the form carries `remote`, the flag decides.
+const REMOTE_UNKNOWN: ReadonlySet<Binding["type"]> = new Set(["service", "queue_producer"]);
+
+/** Whether a run would reach a real resource through this binding; null when it would not. */
+function reachOf(b: Binding, flag: boolean): "remote" | "remote_unknown" | null {
+  if (("remote" in b && b.remote === true) || (flag && b.type !== "var")) return "remote";
+  return !("remote" in b) && REMOTE_UNKNOWN.has(b.type) ? "remote_unknown" : null;
+}
+
 /**
- * The bindings a run would reach on real resources: every `remote: true` one, and with `--remote` every binding
- * (spec §9.5). A config FlarePlan cannot read is not "no remote bindings", so it refuses too.
+ * The bindings a run would reach on real resources: every `remote: true` one, every one that may be remote, and
+ * with `--remote` every binding (spec §9.5). A config FlarePlan cannot read is not "no remote bindings", so it
+ * refuses too.
  */
 export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string): RemoteBindingRefusal | null {
   const config = m.config;
@@ -228,7 +253,10 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   // unknown keys, so this matters only when the user's Wrangler is newer than the vendored schema.
   const flag = argv.some((a) => a === "--remote" || a.startsWith("--remote="));
   const touched = config.environments.flatMap((env) =>
-    env.bindings.flatMap((b) => ((("remote" in b && b.remote) || (flag && b.type !== "var")) ? [{ env: env.name, b, name: b.name ?? configKeyOf(b) }] : [])),
+    env.bindings.flatMap((b) => {
+      const reach = reachOf(b, flag);
+      return reach ? [{ env: env.name, b, reach, name: b.name ?? configKeyOf(b) }] : [];
+    }),
   );
   if (flag && touched.length === 0) {
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "test.args", expected: "no --remote: the config names no binding it would reach", got: "--remote" }], []);
@@ -236,21 +264,26 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   const missing = touched.filter((t) => !allow.has(t.name));
   if (missing.length === 0) return null;
   // Binding names come from the repository: only identifier-shaped ones enter the Action.
-  const names = [...new Set(missing.map((t) => (IDENT.test(t.name) ? t.name : "<binding>")))];
+  const safe = (name: string) => (IDENT.test(name) ? name : "<binding>");
+  const names = [...new Set(missing.map((t) => safe(t.name)))];
+  const unknown = [...new Set(missing.filter((t) => t.reach === "remote_unknown").map((t) => safe(t.name)))];
   const fix = makeAction(`attest:${obligation}:remote`, {
     kind: "ask_user",
     actor: "user",
     blocking: [obligation],
-    template: "attest_remote_binding",
-    params: { bindings: names.join(",") },
+    template: unknown.length === names.length ? "attest_remote_unknown" : "attest_remote_binding",
+    params: { bindings: names.join(","), ...(unknown.length > 0 ? { remote_unknown: unknown.join(",") } : {}) },
     argv: ["attest", obligation, "--allow-remote", names.join(",")],
     doneWhen: "the user decided whether this test may read and write these real resources",
   });
   const infos = missing.map((t, i): ErrorInfo => ({
     code: "E_REMOTE_BINDING",
     path: `${config.file}#${t.env === "default" ? "" : `env.${t.env}.`}${configKeyOf(t.b)}`.slice(0, 300),
-    expected: "--allow-remote <binding> to let the test reach this real resource",
-    got: IDENT.test(t.name) ? t.name : "<binding>",
+    expected:
+      t.reach === "remote"
+        ? "--allow-remote <binding> to let the test reach this real resource"
+        : "--allow-remote <binding>: Wrangler can make this binding remote and FlarePlan cannot tell, so the test may reach the real resource",
+    got: safe(t.name),
     ...(i === 0 ? { fix } : {}),
   }));
   const untrusted = missing.map((t): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text: `${t.b.type} ${t.name} (${t.env}): ${resourceOf(t.b)}` }));
@@ -344,6 +377,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   }
   const argv = [...runner, o.test.file, ...o.test.args];
   checkArgv(argv, o.test.file);
+  checkTestArgs(o.test.args);
   const overlay = o.negative_control?.env ?? {};
   checkControlEnv(overlay);
   const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id);
