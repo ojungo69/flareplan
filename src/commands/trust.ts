@@ -11,7 +11,7 @@ const MAX_SETTINGS_BYTES = 256 * 1024;
 /** registry.ts reads config.json with the same cap. */
 const MAX_CONFIG_BYTES = 1024 * 1024;
 
-async function settingsDigest(root: StateRoot): Promise<Digest> {
+async function settingsDigest(root: Pick<StateRoot, "root">): Promise<Digest> {
   return digestText(await readFileCapped(await safePath(root.root, "flareplan.yaml"), MAX_SETTINGS_BYTES));
 }
 
@@ -31,8 +31,11 @@ export async function trustRepo(root: StateRoot): Promise<{ repo: string; settin
   return entry;
 }
 
-/** For hooks (spec §13.6): trusted only while flareplan.yaml still has the digest recorded by `trust`, like direnv. */
-export async function isTrusted(root: StateRoot): Promise<boolean> {
+/**
+ * For hooks (spec §13.6): trusted only while flareplan.yaml still has the digest recorded by `trust`, like direnv.
+ * Takes only the paths, so a hook can ask before resolveStateRoot creates anything for an untrusted repository.
+ */
+export async function isTrusted(root: Pick<StateRoot, "repo" | "root">): Promise<boolean> {
   const entry = (await loadUserConfig())?.trusted.find((t) => t.repo === root.repo);
   if (!entry) return false;
   try {

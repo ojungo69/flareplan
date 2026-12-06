@@ -81,6 +81,19 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
 needs. Never report such a resource as missing. FlarePlan never runs an auth command: if `cf` is not signed in,
 ask the user to sign in.
 
+## Hooks
+
+In a repository a person trusted with `flareplan trust`, the plugin's hooks add two kinds of context:
+
+- At session start, lines beginning `FlarePlan next:`: the open items as IDs and template names (see
+  `flareplan next --brief`). Run `flareplan next --json` for each item's command.
+- After an Edit or Write, `FlarePlan: the file just edited is a recorded input of DEC-…`. Run
+  `flareplan check --json` before you finish, and report what it finds.
+
+Silence from the hooks proves nothing. They say nothing in an untrusted repository, after `flareplan.yaml` changed,
+on any error, after an edit made through Bash, or when they run out of time. Run `flareplan check --json` after
+code edits whether or not a notice appeared.
+
 ## Only a person may do these
 
 They require a terminal and refuse to run from an agent's shell. When an Action needs one, ask the user to run

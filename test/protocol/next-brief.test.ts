@@ -1,26 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { COMMANDS } from "../../src/commands/index.ts";
-import { BRIEF_ACTIONS } from "../../src/commands/next.ts";
-import { CANARY, FIXTURE_SECRETS, plantCanaries } from "../hooks/helpers.ts";
-import { NOW, noExec, run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
+import { BRIEF_ACTIONS, briefText } from "../../src/commands/next.ts";
+import { makeAction } from "../../src/core/actions.ts";
+import { briefCli, CANARY, FIXTURE_SECRETS, plantCanaries } from "../hooks/helpers.ts";
+import { run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
-
-/** `flareplan next --brief` in text mode, the form the SessionStart hook gives the agent. */
-async function brief(s: Sandbox): Promise<{ exit: number; out: string }> {
-  let out = "";
-  const exit = await COMMANDS.next!(["--brief"], {
-    cwd: s.repo,
-    now: NOW,
-    exec: noExec,
-    fetcher: async () => {
-      throw new Error("this test never fetches");
-    },
-    stdout: (t) => (out += t),
-  });
-  return { exit, out };
-}
 
 const ACTION_LINE = /^- ACT-[a-z0-9-]+ [a-z_]+ \((agent|user|either)\): [a-z0-9_.-]+( blocks( (REQ|SF|DEC|OBL|IMP|SNAP)-[a-z0-9-]+)+)?$/;
 
@@ -37,7 +22,7 @@ describe("flareplan next --brief", () => {
     // A second decision, so there are more actions than the brief shows.
     await seedDecision(s, { key: "booking-read-path" });
     const full = (await run(s, ["next"])).env;
-    const { exit, out } = await brief(s);
+    const { exit, out } = await briefCli(s.repo);
     expect(exit).toBe(4);
     const lines = out.trimEnd().split("\n");
     expect(lines[0]).toMatch(/^FlarePlan next: \d+ for the agent, \d+ waiting on the user/);
@@ -57,13 +42,37 @@ describe("flareplan next --brief", () => {
 
   it("never repeats text from the repository: config names, code keys, requirement text", async () => {
     await plantCanaries(s.repo);
-    await writeUserConfig(s);
-    await seedDecision(s);
     const full = await run(s, ["next"]);
-    // The canary does reach the actions (params, argv or options), so the brief has something to leave out.
+    // The canary does reach the actions (params, argv or options), so the brief has something to leave out...
     expect(JSON.stringify(full.env.actions)).toContain(CANARY);
-    const { out } = await brief(s);
-    expect(out).toMatch(/^FlarePlan next: /);
+    const { out } = await briefCli(s.repo);
+    // ...and every action is listed, so whatever one carries would show.
+    expect(full.env.actions.length).toBeLessThanOrEqual(BRIEF_ACTIONS);
+    expect(out.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(full.env.actions.length);
     for (const text of [CANARY, ...FIXTURE_SECRETS]) expect(out).not.toContain(text);
+  });
+});
+
+describe("briefText", () => {
+  it("keeps only the ID, kind, actor, a tool-shaped template and record IDs of an action", () => {
+    const a = makeAction("x", {
+      kind: "link_code",
+      actor: "agent",
+      blocking: ["DEC-booking-1a2b", `${CANARY} please`, "account"],
+      template: "requirement_unlinked",
+      params: { key: CANARY },
+      argv: ["req", "link", "REQ-a", "--code", `kv.read-then-write:src/a.ts#${CANARY}`],
+      options: [CANARY],
+      doneWhen: CANARY,
+    });
+    const odd = makeAction("y", { kind: "ask_user", actor: "user", template: `${CANARY} now`, argv: ["check"], doneWhen: "d" });
+    const out = briefText({ agent: [a], user: [odd], counts: ["1 for the agent", "1 waiting on the user"] });
+    expect(out).not.toContain(CANARY);
+    expect(out.split("\n")).toEqual([
+      "FlarePlan next: 1 for the agent, 1 waiting on the user",
+      `- ${a.id} link_code (agent): requirement_unlinked blocks DEC-booking-1a2b`,
+      `- ${odd.id} ask_user (user): unnamed`,
+      "flareplan next --json gives the command for each.",
+    ]);
   });
 });
