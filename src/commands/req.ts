@@ -1,4 +1,30 @@
-import { notYet } from "./stub.ts";
+import { join } from "node:path";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { answerRequirement, linkRequirement, openQuestions } from "../protocol/requirements.ts";
+import { cliPath } from "../protocol/review.ts";
+import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-// Owner: plan Task 15. Replace this stub with the real command (spec §13.1); keep the export name.
-export const req = notYet("req", "plan Task 15");
+const USAGE = "flareplan req answer REQ-… Q-… --value <v> | req link REQ-… --code <key>";
+const SUBCOMMANDS = ["answer", "link"];
+
+/** flareplan req answer | req link (spec §13.1). The remaining questions of the requirement come back as actions. */
+export const req: Command = (argv, ctx) =>
+  runCommand(ctx, "req", argv, { value: "string", code: "string" }, async ({ flags, positionals: [sub, id, ...rest] }) => {
+    const answer = sub === "answer" && id !== undefined && rest.length === 1 && typeof flags.value === "string" && flags.code === undefined;
+    const link = sub === "link" && id !== undefined && rest.length === 0 && typeof flags.code === "string" && flags.value === undefined;
+    if (!answer && !link) {
+      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: USAGE, got: [sub, id, ...rest].filter((x) => x !== undefined).join(" ") || "missing", allowed: SUBCOMMANDS, did_you_mean: didYouMean(sub ?? "", SUBCOMMANDS) });
+    }
+    const root = await stateRootFor(flags, ctx);
+    const r = answer ? await answerRequirement(root, id!, rest[0]!, flags.value as string) : await linkRequirement(root, id!, flags.code as string, ctx.now);
+    // What start drafted stays open until it is confirmed.
+    const questions = await openQuestions(root, r);
+    return {
+      parts: {
+        results: [{ requirement: r.id, file: cliPath(root, join(root.root, r.file)), digest: r.digest, input: r.input }],
+        actions: questions,
+        errors: [],
+        summary: `${r.id} ${answer ? "answered" : "linked"}: open questions ${questions.length}`,
+      },
+    };
+  });

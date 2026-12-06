@@ -1,0 +1,198 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
+import { answerRequirement, linkRequirement, openQuestions, requirementQuestions } from "../../src/protocol/requirements.ts";
+import { start } from "../../src/protocol/start.ts";
+import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
+
+const EN = "When two customers try to book the same table at the same moment, exactly one of them may get it.";
+const REQ = "REQ-two-customers-try-book-same";
+const CODE = "kv.read-then-write:src/booking.ts#claimSlot";
+
+let t: TempRepo;
+beforeEach(async () => {
+  t = await tempRepo();
+  await start(t.root, EN, T1);
+});
+afterEach(() => t.done());
+
+const file = () => join(t.root.root, "inputs/requirements/two-customers-try-book-same.yaml");
+
+describe("req answer", () => {
+  it("records the answer in the file, keeps its comments and stops asking", async () => {
+    const r = await answerRequirement(t.root, REQ, "Q-slot-model", "fixed");
+    expect(r).toMatchObject({ id: REQ, file: "inputs/requirements/two-customers-try-book-same.yaml", input: { semantics: { slot_model: "fixed" } } });
+    const text = await readFile(file(), "utf8");
+    expect(text.startsWith("# Drafted by flareplan start.")).toBe(true);
+    expect(text).toContain("slot_model: fixed");
+    expect(requirementQuestions(r).map((q) => q.why.params.field)).not.toContain("slot_model");
+  });
+
+  it.each([
+    ["Q-external-writers", "google-calendar, crm", { external_writers: ["google-calendar", "crm"] }],
+    ["Q-external-writers", "none", { external_writers: [] }],
+    ["Q-max-propagation-seconds", "30", { max_propagation_seconds: 30 }],
+    ["Q-max-propagation-seconds", "none", { max_propagation_seconds: null }],
+    ["Q-no-message-loss", "true", { no_message_loss: true }],
+    ["Q-source-of-truth", "d1", { source_of_truth: "d1" }],
+  ])("parses %s = %s", async (q, value, semantics) => {
+    expect((await answerRequirement(t.root, REQ, q, value)).input.semantics).toMatchObject(semantics);
+  });
+
+  it("names the questions it knows when the question is unknown", async () => {
+    const e = await rejects(answerRequirement(t.root, REQ, "Q-slot-modle", "fixed"));
+    expect(e.info).toMatchObject({ code: "E_VALIDATION", path: "argv", got: "Q-slot-modle", did_you_mean: ["Q-slot-model"] });
+  });
+
+  it.each([
+    ["Q-slot-model", "fixd", { allowed: ["fixed", "arbitrary-overlap", "unknown"], did_you_mean: ["fixed"] }],
+    ["Q-max-propagation-seconds", "-1", { expected: "a number of seconds, or none" }],
+    ["Q-max-propagation-seconds", "soon", { expected: "a number of seconds, or none" }],
+  ])("refuses %s = %s without touching the file", async (q, value, info) => {
+    const before = await readFile(file(), "utf8");
+    expect((await rejects(answerRequirement(t.root, REQ, q, value))).info).toMatchObject({ code: "E_VALIDATION", path: "--value", ...info });
+    expect(await readFile(file(), "utf8")).toBe(before);
+  });
+
+  it("reports an unknown requirement with the nearest IDs", async () => {
+    const e = await rejects(answerRequirement(t.root, "REQ-two-customers-try-book-sme", "Q-slot-model", "fixed"));
+    expect(e.info).toMatchObject({ code: "E_NOT_FOUND", did_you_mean: [REQ] });
+  });
+
+  it("refuses an edit that would leave the file invalid", async () => {
+    await writeFile(file(), (await readFile(file(), "utf8")).replace("priority: must", "priority: mustt"));
+    expect((await rejects(answerRequirement(t.root, REQ, "Q-slot-model", "fixed"))).info).toMatchObject({ code: "E_VALIDATION", path: expect.stringContaining("/priority") });
+  });
+
+  it("is the req answer command, which returns the questions still open", async () => {
+    const { exit, env } = await t.run(["req", "answer", REQ, "Q-slot-model", "--value", "fixed"]);
+    expect(exit).toBe(4);
+    expect(env.results[0]).toMatchObject({ requirement: REQ, input: { semantics: { slot_model: "fixed" } } });
+    // The capabilities start guessed are still open too, until the agent confirms them.
+    expect(env.actions.map((a) => a.why.params.field ?? a.why.template)).toEqual(["source_of_truth", "external_writers", "requirement_priority_guessed", "requirement_capabilities_guessed"]);
+    expect((await t.run(["req", "answr", REQ, "Q-slot-model", "--value", "fixed"])).env.errors[0]).toMatchObject({ code: "E_VALIDATION", did_you_mean: ["answer"] });
+  });
+
+  it.each(["semantics:", "semantics: null", "semantics: []", "semantics: 5", "links: &a {}\nsemantics: *a"])(
+    "reports %j in the file as an input error at its line, and leaves the file alone",
+    async (line) => {
+      await writeFile(file(), (await readFile(file(), "utf8")).replace("semantics: {}", line));
+      const before = await readFile(file(), "utf8");
+      const { exit, env } = await t.run(["req", "answer", REQ, "Q-slot-model", "--value", "fixed"]);
+      expect(exit).toBe(2);
+      expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: expect.stringMatching(/^\/semantics \(inputs\/requirements\/two-customers-try-book-same\.yaml:\d+:\d+\)$/) });
+      expect(await readFile(file(), "utf8")).toBe(before);
+    },
+  );
+});
+
+describe("parallel edits (Review Focus 3)", () => {
+  it("wait for each other, so every answer and link lands", async () => {
+    await Promise.all([
+      answerRequirement(t.root, REQ, "Q-slot-model", "fixed"),
+      answerRequirement(t.root, REQ, "Q-source-of-truth", "d1"),
+      answerRequirement(t.root, REQ, "Q-external-writers", "none"),
+      linkRequirement(t.root, REQ, CODE, T1),
+    ]);
+    const input = parseYaml(await readFile(file(), "utf8"));
+    expect(input.semantics).toEqual({ slot_model: "fixed", source_of_truth: "d1", external_writers: [] });
+    expect(input.links).toEqual({ code: [CODE] });
+  });
+
+  it.each([
+    ["older than 60 s", () => ({ pid: process.pid, at: Date.now() - 120_000 })],
+    ["whose process is gone", () => ({ pid: spawnSync(process.execPath, ["-e", ""]).pid, at: Date.now() })],
+  ])("take over a lock %s", async (_label, holder) => {
+    const lock = join(t.root.privateDir, "requirements/.edit.lock");
+    await mkdir(dirname(lock), { recursive: true });
+    await writeFile(lock, JSON.stringify(holder()));
+    expect((await answerRequirement(t.root, REQ, "Q-slot-model", "fixed")).input.semantics.slot_model).toBe("fixed");
+    await expect(stat(lock)).rejects.toThrow();
+  });
+});
+
+describe("req answer Q-priority", () => {
+  it("records the priority the user gives and stops asking", async () => {
+    const r = await answerRequirement(t.root, REQ, "Q-priority", "should");
+    expect(parseYaml(await readFile(file(), "utf8")).priority).toBe("should");
+    expect((await openQuestions(t.root, r)).map((q) => q.why.template)).not.toContain("requirement_priority_guessed");
+  });
+
+  it("asks until the user confirms the drafted must, by answer or by an edit", async () => {
+    const drafted = await answerRequirement(t.root, REQ, "Q-slot-model", "fixed");
+    expect(await openQuestions(t.root, drafted)).toContainEqual(
+      expect.objectContaining({
+        kind: "ask_user",
+        actor: "user",
+        blocking: [REQ],
+        why: { template: "requirement_priority_guessed", params: { requirement: REQ, priority: "must" } },
+        do: { argv: ["flareplan", "req", "answer", REQ, "Q-priority", "--value", "<must|should|could>"] },
+        options: ["must", "should", "could"],
+      }),
+    );
+    const kept = await answerRequirement(t.root, REQ, "Q-priority", "must");
+    expect((await openQuestions(t.root, kept)).map((q) => q.why.template)).not.toContain("requirement_priority_guessed");
+  });
+
+  it("counts a hand edit of the priority as the user's", async () => {
+    await writeFile(file(), (await readFile(file(), "utf8")).replace("priority: must", "priority: could"));
+    const r = await answerRequirement(t.root, REQ, "Q-slot-model", "fixed");
+    expect((await openQuestions(t.root, r)).map((q) => q.why.template)).not.toContain("requirement_priority_guessed");
+  });
+
+  it("refuses a priority that is not must, should or could", async () => {
+    const before = await readFile(file(), "utf8");
+    expect((await rejects(answerRequirement(t.root, REQ, "Q-priority", "mus"))).info).toMatchObject({ code: "E_VALIDATION", path: "--value", allowed: ["must", "should", "could"], did_you_mean: ["must"] });
+    expect(await readFile(file(), "utf8")).toBe(before);
+  });
+});
+
+describe("req answer Q-capabilities", () => {
+  it("writes the capabilities the agent confirms", async () => {
+    const r = await answerRequirement(t.root, REQ, "Q-capabilities", "single-winner, atomic-conditional-write");
+    expect(r.input.capabilities).toEqual(["single-winner", "atomic-conditional-write"]);
+    expect(parseYaml(await readFile(file(), "utf8")).capabilities).toEqual(["single-winner", "atomic-conditional-write"]);
+    const { exit, env } = await t.run(["req", "answer", REQ, "Q-capabilities", "--value", "single-winner"]);
+    expect(exit).toBe(4);
+    expect(env.actions.map((a) => a.why.template)).not.toContain("requirement_capabilities_guessed");
+  });
+
+  it.each([
+    ["single-winer", { got: "single-winer", did_you_mean: ["single-winner"] }],
+    ["none", { got: "none" }],
+    [" , ", { got: "none" }],
+  ])("refuses %j without touching the file", async (value, info) => {
+    const before = await readFile(file(), "utf8");
+    expect((await rejects(answerRequirement(t.root, REQ, "Q-capabilities", value))).info).toMatchObject({ code: "E_VALIDATION", path: "--value", ...info });
+    expect(await readFile(file(), "utf8")).toBe(before);
+  });
+});
+
+describe("req link", () => {
+  it("refuses a code key that is not in the current snapshot and suggests the nearest", async () => {
+    const e = await rejects(linkRequirement(t.root, REQ, "kv.read-then-write:src/booking.ts#claimSlt", T1));
+    expect(e.info).toMatchObject({ code: "E_VALIDATION", path: "--code", did_you_mean: ["kv.read-then-write:src/booking.ts#claimSlot"] });
+  });
+
+  it("refuses a malformed key", async () => {
+    expect((await rejects(linkRequirement(t.root, REQ, "claimSlot", T1))).info).toMatchObject({ code: "E_VALIDATION", path: "--code" });
+  });
+
+  it("links a key once", async () => {
+    const key = "kv.read-then-write:src/booking.ts#claimSlot";
+    await linkRequirement(t.root, REQ, key, T1);
+    const r = await linkRequirement(t.root, REQ, key, T1);
+    expect(r.input.links?.code).toEqual([key]);
+    const { env } = await t.run(["req", "link", REQ, "--code", key]);
+    expect(env.results[0]).toMatchObject({ input: { links: { code: [key] } } });
+  });
+
+  it.each(["semantics: {}\nlinks: 5", "semantics: {}\nlinks: { code: claimSlot }", "semantics: &s {}\nlinks: *s"])("reports %j in the file as an input error at its line", async (text) => {
+    await writeFile(file(), (await readFile(file(), "utf8")).replace("semantics: {}", text));
+    const { exit, env } = await t.run(["req", "link", REQ, "--code", "kv.read-then-write:src/booking.ts#claimSlot"]);
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: expect.stringMatching(/^\/links(\/code)? \(inputs\/requirements\/two-customers-try-book-same\.yaml:\d+:\d+\)$/) });
+  });
+});

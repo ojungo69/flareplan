@@ -1,0 +1,216 @@
+import { mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
+import * as z from "zod";
+import { type Digest, digest } from "../core/canonical.ts";
+import { loadModel } from "../core/engine.ts";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { assertId, assertKey } from "../core/ids.ts";
+import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import type { ErrorInfo } from "../core/schema/actions.ts";
+import { Digest as DigestSchema, IsoDateTime, ReqId, SfId } from "../core/schema/common.ts";
+import { ProposalInput } from "../core/schema/inputs.ts";
+import type { DiscoverResult, Model } from "../core/schema/model.ts";
+import { parseInput } from "../core/schema/parse.ts";
+import type { Requirement, SourceFact } from "../core/schema/records.ts";
+import { discover } from "../discover/discover.ts";
+import { readInputOrNull, writeInput } from "./requirements.ts";
+
+export const proposalFile = (key: string) => `inputs/proposals/${key}.json`;
+const baseFile = (key: string) => `proposals/${key}.base.json`;
+
+const TODO = (hint: string) => `TODO: ${hint}`;
+const uniq = <T>(xs: T[]) => [...new Set(xs)];
+
+/** A fact "changes" when its quote or its context changes (spec §7.1), not when its review state does. */
+export const factDigests = (f: SourceFact) => ({ quote: f.quote_digest, context: f.context_digest });
+export const factDigest = (f: SourceFact): Digest => digest(factDigests(f));
+/** The file part of `<kind>:<path>#<symbol>`. */
+export const codeFile = (key: string) => key.slice(key.indexOf(":") + 1, key.lastIndexOf("#"));
+
+/**
+ * What a scaffold was based on (spec §6.7), kept in privateDir and never in the input file the agent edits:
+ * the quote and context digests of each pre-filled fact and the file digest behind each pre-filled code key.
+ */
+export const ProposalBase = z.strictObject({
+  version: z.literal(1),
+  requirement: ReqId,
+  created_at: IsoDateTime,
+  facts: z.record(SfId, z.strictObject({ quote: DigestSchema, context: DigestSchema })),
+  code: z.record(z.string(), DigestSchema),
+});
+export type ProposalBase = z.infer<typeof ProposalBase>;
+
+export async function readBase(root: StateRoot, key: string): Promise<ProposalBase | null> {
+  const path = await safePath(root.privateDir, baseFile(key));
+  let text: string;
+  try {
+    text = await readFileCapped(path, 1024 * 1024);
+  } catch (e) {
+    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
+    throw e;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = null;
+  }
+  const r = ProposalBase.safeParse(value);
+  // An unreadable base cannot show what changed, so it is never read as "nothing changed".
+  if (!r.success) throw new FlareplanError("E_VALIDATION", { path: `state/${baseFile(key)}`, expected: "the base recorded by flareplan proposal new (review --rebase replaces it)", got: "bad_schema" });
+  return r.data;
+}
+
+export async function writeBase(root: StateRoot, key: string, base: ProposalBase): Promise<void> {
+  const path = await safePath(root.privateDir, baseFile(key));
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFileAtomic(path, `${JSON.stringify(base, null, 2)}\n`, 0o600);
+}
+
+/** Whether the code scan skipped this file, or a directory above it: its digest is then unknown, never absent. */
+export const notExamined = (m: Model, file: string) => m.code.scope.not_examined.some(({ item }) => file === item || file.startsWith(`${item}/`));
+
+/**
+ * The current digests of these facts and code keys; what no longer exists is left out. A file the scan skipped keeps
+ * its digest from `keep`, so a later change to it is still seen.
+ */
+export function currentBase(ids: { facts: Iterable<string>; code: Iterable<string> }, m: Model, keep?: ProposalBase | null): Pick<ProposalBase, "facts" | "code"> {
+  const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
+  const codeKeys = new Set(m.code.facts.map((f) => f.key));
+  const facts: ProposalBase["facts"] = {};
+  const code: ProposalBase["code"] = {};
+  for (const id of ids.facts) {
+    const f = m.facts.get(id);
+    if (f) facts[id] = factDigests(f);
+  }
+  for (const key of ids.code) {
+    const d = files.get(codeFile(key));
+    const kept = keep?.code[key];
+    if (d && codeKeys.has(key)) code[key] = d;
+    else if (kept && notExamined(m, codeFile(key))) code[key] = kept;
+  }
+  return { facts, code };
+}
+
+function scaffoldOf(req: Requirement, found: DiscoverResult, m: Model, key: string) {
+  const codeKeys = new Set(m.code.facts.map((f) => f.key));
+  const linked = (req.input.links?.code ?? []).filter((k) => codeKeys.has(k));
+  return {
+    proposal_version: 1,
+    decision: { key, existing: null },
+    title: TODO("a short title for this decision"),
+    requirements: [req.id],
+    context: TODO("the problem and the current design, in a few sentences"),
+    drivers: [TODO("what matters most when choosing")],
+    candidates: found.candidates.map((c) => ({
+      key: c.key,
+      kind: c.kind,
+      title: TODO("one line that names this option"),
+      products: c.products,
+      claims: [
+        {
+          about: req.id,
+          verdict: TODO("supports | contradicts | insufficient"),
+          text: TODO("why, citing the evidence below; remove evidence that does not apply"),
+          evidence: [
+            ...uniq(c.facts.flatMap((f) => f.fact_ids))
+              .filter((id) => m.facts.has(id))
+              .map((fact) => ({ fact })),
+            // The linked code is today's design, which only the status quo keeps as is.
+            ...(c.kind === "status-quo" ? linked.map((code) => ({ code })) : []),
+          ],
+        },
+      ],
+    })),
+    selected: TODO("the key of the candidate you choose"),
+    not_selected: [{ candidate: TODO("the key of a candidate you do not choose"), state: TODO("rejected | deferred"), reason: TODO("why not"), reconsider_when: [] }],
+  };
+}
+
+/** Writes inputs/proposals/<key>.json with TODO markers and its base; refuses to replace an existing proposal. */
+export async function writeScaffold(root: StateRoot, m: Model, req: Requirement, found: DiscoverResult, key: string, now: string): Promise<string> {
+  assertKey(key);
+  const rel = proposalFile(key);
+  if ((await readInputOrNull(root, rel)) !== null) {
+    throw new FlareplanError("E_VALIDATION", { path: rel, expected: "a proposal key that is not taken (edit the existing file instead)", got: key });
+  }
+  const scaffold = scaffoldOf(req, found, m, key);
+  const cited = scaffold.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
+  const base = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, m);
+  await writeBase(root, key, { version: 1, requirement: req.id, created_at: now, ...base });
+  await writeInput(root, rel, `${JSON.stringify(scaffold, null, 2)}\n`);
+  return rel;
+}
+
+/** flareplan proposal new REQ --key <key> (spec §13.1). */
+export async function newProposal(root: StateRoot, req: string, key: string, now: string): Promise<string> {
+  assertId(req, "REQ");
+  assertKey(key);
+  const m = await loadModel(root, { now });
+  const r = m.requirements.find((x) => x.id === req);
+  if (!r) {
+    const ids = m.requirements.map((x) => x.id);
+    throw new FlareplanError("E_NOT_FOUND", { path: req, expected: "an existing requirement ID", allowed: ids, did_you_mean: didYouMean(req, ids) });
+  }
+  return writeScaffold(root, m, r, discover(r, m), key, now);
+}
+
+function todoMarkers(v: unknown, path = ""): ErrorInfo[] {
+  // Only the scaffold's own marker: text such as "TODO list storage" is the agent's.
+  if (typeof v === "string") return v.startsWith(TODO("")) ? [{ code: "E_VALIDATION", path, expected: "your text in place of the TODO marker", got: "TODO" }] : [];
+  if (v === null || typeof v !== "object") return [];
+  return Object.entries(v).flatMap(([k, x]) => todoMarkers(x, `${path}/${k.replaceAll("~", "~0").replaceAll("/", "~1")}`));
+}
+
+/**
+ * Every problem in a proposal, in order: TODO markers left from the scaffold (alone, since the rest is not written
+ * yet), then the schema (derived fields are E_DERIVED_FIELD), then references to the model. Unknown fact IDs are
+ * E_UNKNOWN_FACT (spec §13.4); other unresolved references are left to the evidence.integrity rule.
+ */
+export function validateProposal(p: unknown, m: Model): ErrorInfo[] {
+  const todos = todoMarkers(p);
+  if (todos.length > 0) return todos;
+  let input: ProposalInput;
+  try {
+    input = parseInput(ProposalInput, p, "proposal");
+  } catch (e) {
+    if (e instanceof FlareplanError) return [...e.infos];
+    throw e;
+  }
+  const problems: ErrorInfo[] = [];
+  const reqs = m.requirements.map((r) => r.id);
+  for (const [i, id] of input.requirements.entries()) {
+    if (!reqs.includes(id)) problems.push({ code: "E_VALIDATION", path: `/requirements/${i}`, expected: "an existing requirement ID", got: id, allowed: reqs, did_you_mean: didYouMean(id, reqs) });
+  }
+  const { existing, expect_revision } = input.decision;
+  if (existing && !expect_revision) {
+    problems.push({ code: "E_VALIDATION", path: "/decision/expect_revision", expected: "the revision of the decision this update is based on", got: "missing" });
+  }
+  const factIds = [...m.facts.keys()];
+  const fact = (id: string, path: string) => {
+    if (!m.facts.has(id)) problems.push({ code: "E_UNKNOWN_FACT", path, expected: "a fact flareplan knows (add new evidence with flareplan sources add)", got: id, did_you_mean: didYouMean(id, factIds) });
+  };
+  const keys = input.candidates.map((c) => c.key);
+  for (const [i, c] of input.candidates.entries()) {
+    if (keys.indexOf(c.key) !== i) problems.push({ code: "E_VALIDATION", path: `/candidates/${i}/key`, expected: "a key no other candidate uses", got: c.key });
+    for (const [j, cl] of c.claims.entries()) {
+      if (!input.requirements.includes(cl.about)) {
+        problems.push({ code: "E_VALIDATION", path: `/candidates/${i}/claims/${j}/about`, expected: "one of the proposal's requirements", got: cl.about, allowed: input.requirements });
+      }
+      for (const [k, ev] of cl.evidence.entries()) if ("fact" in ev) fact(ev.fact, `/candidates/${i}/claims/${j}/evidence/${k}/fact`);
+    }
+  }
+  const others = keys.filter((k) => k !== input.selected);
+  for (const [i, n] of input.not_selected.entries()) {
+    if (!others.includes(n.candidate)) problems.push({ code: "E_VALIDATION", path: `/not_selected/${i}/candidate`, expected: "the key of a candidate that is not selected", got: n.candidate, allowed: others });
+    for (const [j, pr] of n.reconsider_when.entries()) {
+      const at = `/not_selected/${i}/reconsider_when/${j}`;
+      if ("fact_changed" in pr) fact(pr.fact_changed, `${at}/fact_changed`);
+      // A predicate about a requirement that does not exist could never fire.
+      if ("requirement_changed" in pr && !reqs.includes(pr.requirement_changed)) {
+        problems.push({ code: "E_VALIDATION", path: `${at}/requirement_changed`, expected: "an existing requirement ID", got: pr.requirement_changed, did_you_mean: didYouMean(pr.requirement_changed, reqs) });
+      }
+    }
+  }
+  return problems;
+}

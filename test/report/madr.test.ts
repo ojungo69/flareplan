@@ -1,0 +1,116 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
+import { digest } from "../../src/core/canonical.ts";
+import { GENERATED } from "../../src/core/ledger.ts";
+import type { Model } from "../../src/core/schema/model.ts";
+import { CheckResult, Decision, SourceFact } from "../../src/core/schema/records.ts";
+import { renderMadr } from "../../src/report/madr.ts";
+
+const json = (rel: string) => JSON.parse(readFileSync(new URL(`../../fixtures/${rel}`, import.meta.url), "utf8"));
+const decision = (): Decision => Decision.parse(json("schema/Decision.json"));
+const fact = SourceFact.parse(json("schema/SourceFact.json"));
+const requirementInput = json("schema/RequirementInput.json");
+
+function model(d: Decision): Model {
+  const req = { id: d.requirements[0]!, digest: digest(requirementInput), input: { ...requirementInput, assumptions: ["slots are 15 minutes"] }, file: "inputs/requirements/x.yaml" };
+  return { requirements: [req], facts: new Map([[fact.id, fact]]) } as unknown as Model;
+}
+
+/** Splits a rendered ADR into its front matter (parsed) and its Markdown body. */
+function split(text: string): { front: Record<string, unknown>; body: string } {
+  expect(text.startsWith("---\n")).toBe(true);
+  const end = text.indexOf("\n---\n", 4);
+  expect(end).toBeGreaterThan(0);
+  return { front: parseYaml(text.slice(4, end)), body: text.slice(end + 5) };
+}
+
+const headings = (body: string) => body.split("\n").filter((l) => /^#{1,3} /.test(l));
+
+const MADR = [
+  "## Context and Problem Statement",
+  "## Decision Drivers",
+  "## Considered Options",
+  "## Decision Outcome",
+  "### Consequences",
+  "### Confirmation",
+  "## Pros and Cons of the Options",
+  "## More Information",
+];
+
+describe("renderMadr", () => {
+  it("follows the MADR 4 heading order, with one Pros and Cons subsection per option", () => {
+    const d = decision();
+    const { body } = split(renderMadr(d, model(d), "en", []));
+    const h = headings(body);
+    expect(h[0]).toBe(`# ${d.title}`);
+    expect(h.filter((x) => MADR.includes(x))).toEqual(MADR);
+    const pros = h.indexOf("## Pros and Cons of the Options");
+    expect(h.slice(pros + 1, h.indexOf("## More Information"))).toEqual(d.candidates.map((c) => `### ${c.title}`));
+  });
+
+  it("has MADR front matter, the GENERATED mark on top and a flareplan block", () => {
+    const d = decision();
+    const result = CheckResult.parse({ ...json("schema/CheckResult.json"), subject: d.id });
+    const text = renderMadr(d, model(d), "en", [result]);
+    expect(text.split("\n")[1]).toBe(`# ${GENERATED}`);
+    const { front } = split(text);
+    expect(front).toMatchObject({
+      status: d.status,
+      date: d.updated_at.slice(0, 10),
+      flareplan: {
+        schema_version: 1,
+        id: d.id,
+        revision: d.revision,
+        inputs_digest: d.inputs_digest,
+        review: d.review,
+        requirements: d.requirements,
+        assumptions: ["slots are 15 minutes"],
+        results: [{ rule: result.rule, subject: d.id, status: result.status, freshness: result.freshness, provenance: result.provenance, severity: result.severity }],
+      },
+    });
+  });
+
+  it("puts machine-checked results under Confirmation, each axis in its own column", () => {
+    const d = decision();
+    const result = CheckResult.parse({ ...json("schema/CheckResult.json"), subject: d.id });
+    const { body } = split(renderMadr(d, model(d), "en", [result]));
+    const confirmation = body.slice(body.indexOf("### Confirmation"), body.indexOf("## Pros and Cons"));
+    expect(confirmation).toContain("| Rule | Subject | Status | Freshness | Provenance | Severity |");
+    expect(confirmation).toContain(`| ${result.rule} | ${d.id} | ${result.status} | ${result.freshness} | ${result.provenance} | ${result.severity} |`);
+  });
+
+  it("says not checked when it has no results, never that nothing failed", () => {
+    const d = decision();
+    const text = renderMadr(d, model(d), "en");
+    expect(split(text).front).toMatchObject({ flareplan: { results: "not_checked" } });
+    expect(text).toContain("Not checked when this file was written");
+  });
+
+  it("keeps record text from adding headings, raw HTML or links", () => {
+    const d = { ...decision(), context: "Intro\n## Decision Drivers\n<script>alert(1)</script> [x](https://evil.example/)", title: "# Title" };
+    const text = renderMadr(d, model(d), "en", []);
+    const { body } = split(text);
+    expect(headings(body).filter((x) => x === "## Decision Drivers")).toHaveLength(1);
+    expect(headings(body)[0]).toBe("# \\# Title");
+    expect(body).not.toContain("<script>");
+    // Escaped brackets: Markdown renders them as text, not as a link.
+    expect(body).toContain("\\[x\\](https://evil.example/)");
+  });
+
+  it.each(["~~~ see the old design", "```js", "___"])("keeps record text %j from opening a code block or a rule", (context) => {
+    const d = { ...decision(), context, drivers: [context] };
+    const lines = split(renderMadr(d, model(d), "en", [])).body.split("\n");
+    expect(lines.filter((l) => /^(- )?(`{3}|~{3}|_{3})/.test(l))).toEqual([]);
+    expect(lines).toContain(`\\${context}`);
+  });
+
+  it("writes Japanese labels for --lang ja and keeps the MADR headings", () => {
+    const d = decision();
+    const text = renderMadr(d, model(d), "ja", []);
+    const { body } = split(text);
+    expect(headings(body).filter((x) => MADR.includes(x))).toEqual(MADR);
+    expect(body).toContain("選んだ案");
+    expect(body).toContain(d.title);
+  });
+});
