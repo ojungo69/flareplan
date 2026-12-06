@@ -404,7 +404,7 @@ function baseEnv(): Record<string, string> {
 async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Promise<void> {
   let text: string;
   try {
-    text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES);
+    text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES, { oneName: true });
   } catch (e) {
     if (!(e instanceof FlareplanError)) throw e;
     throw new FlareplanError(e.code, { path: o.test.file, expected: "the registered test file, inside the repository", got: e.code === "E_NOT_FOUND" ? "missing" : "unreadable" });

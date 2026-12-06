@@ -13,6 +13,7 @@ import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/schema/records.ts";
 import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
+import { isSecretsFile } from "./attest.ts";
 import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, readBase, validateProposal, writeBase } from "./proposal.ts";
 
 const MAX_PROPOSAL_BYTES = 1024 * 1024;
@@ -22,9 +23,6 @@ const inside = (path: string, dir: string) => path === dir || path.startsWith(di
 
 /** How output names a file for the next command: relative to the repo (the CLI's default cwd) when inside it, else absolute. */
 export const cliPath = (root: StateRoot, path: string) => (inside(path, root.repo) ? relative(root.repo, path) : path);
-
-// .dev.vars and .env* hold secret values: never opened (spec §8.1). Lower case, since macOS opens .DEV.VARS as .dev.vars.
-const isSecretsFile = (path: string) => /^\.(?:dev\.vars|env)(?:\.|$)/.test(basename(path).toLowerCase());
 
 /**
  * Reads agent-written JSON (a proposal, judgments) only from inside the repo or the state root, and never a secrets
@@ -46,7 +44,7 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
   const arg = cliPath(root, real);
   try {
-    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES)), rel, arg };
+    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES, { oneName: true })), rel, arg };
   } catch (e) {
     if (e instanceof FlareplanError) throw e;
     throw new FlareplanError("E_VALIDATION", { path: rel, expected: "JSON", got: "invalid_json" });
@@ -69,7 +67,7 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
       if (isSecretsFile(o.test.file)) throw secrets();
       const path = await safePath(root.repo, o.test.file).catch(missing);
       if (isSecretsFile(await realpath(path).catch(() => path))) throw secrets();
-      const text = await readFileCapped(path, MAX_TEST_BYTES).catch(missing);
+      const text = await readFileCapped(path, MAX_TEST_BYTES, { oneName: true }).catch(missing);
       out.push({
         id: makeId("OBL", o.key, `${decisionId}\0${c.key}`),
         candidate: c.key,

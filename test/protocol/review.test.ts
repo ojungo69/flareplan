@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, link, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { accountDigest } from "../../src/collect/account/inventory.ts";
@@ -299,5 +299,37 @@ describe("secrets files (spec §8.1)", () => {
     expect(exit).toBe(2);
     expect(env.errors).toEqual([expect.objectContaining({ code: "E_NOT_ALLOWED", got: "secrets_file" })]);
     expect(out).not.toContain(SECRET);
+  });
+
+  it.each([
+    ["review", ["review", "j.json"]],
+    ["review --judgments", ["review", "--judgments", "j.json"]],
+    ["proposal validate", ["proposal", "validate", "j.json"]],
+  ])("%s refuses agent JSON that is a hard link: its own name and realpath pass every check", async (_label, argv) => {
+    await writeFile(join(t.repo, ".dev.vars"), JSON.stringify(SECRET));
+    await link(join(t.repo, ".dev.vars"), join(t.repo, "j.json"));
+    const { exit, env, out } = await t.run(argv);
+    expect(exit).toBe(2);
+    expect(env.errors).toEqual([expect.objectContaining({ code: "E_NOT_ALLOWED", got: "hard_link" })]);
+    expect(out).not.toContain(SECRET);
+  });
+
+  it("refuses an obligation test that is a hard link, so a second name cannot rename a secrets file", async () => {
+    await writeFile(join(t.repo, ".dev.vars"), `API_TOKEN=${SECRET}\n`);
+    await mkdir(join(t.repo, "test"));
+    await link(join(t.repo, ".dev.vars"), join(t.repo, "test/booking.test.ts"));
+    await withObligation("test/booking.test.ts");
+    const { exit, env, out } = await t.run(["review", FILE]);
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "/candidates/1/obligations/0/test/file" });
+    expect(out).not.toContain(digestText(`API_TOKEN=${SECRET}\n`));
+    expect(await decisions()).toEqual([]);
+  });
+
+  it("refuses a secrets file by the name given, in any spelling macOS opens as it, before looking for it", async () => {
+    // ſ (long s) folds to s: `.dev.varſ` opens `.dev.vars` on a case-folding volume.
+    const { exit, env } = await t.run(["review", ".dev.varſ"]);
+    expect(exit).toBe(2);
+    expect(env.errors).toEqual([expect.objectContaining({ code: "E_NOT_ALLOWED", got: "secrets_file" })]);
   });
 });
