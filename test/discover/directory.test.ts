@@ -28,6 +28,12 @@ describe("parseDirectory", () => {
     expect(parseDirectory(md)).toEqual([{ slug: "bad", name: "BadName", url: "https://developers.cloudflare.com/bad/" }]);
   });
 
+  it("keeps tag characters and soft hyphens out of names, and invisible characters out of slugs", () => {
+    const tag = String.fromCodePoint(0xe0041);
+    const md = `[**Ag${tag}ent­ Lee** x](https://developers.cloudflare.com/agent-lee​${tag}‮/)`;
+    expect(parseDirectory(md)).toEqual([{ slug: "agent-lee", name: "Agent Lee", url: "https://developers.cloudflare.com/agent-lee/" }]);
+  });
+
   it("returns nothing for a page without entries", () => {
     expect(parseDirectory("# Docs directory\n\nNo folders found")).toEqual([]);
   });

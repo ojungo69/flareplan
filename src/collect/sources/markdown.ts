@@ -3,18 +3,33 @@
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: " " };
 
+// From each `<!--` to the first `-->` after it. A scan, not a pattern: a pattern pays its whole window again at
+// every unclosed `<!--`, tens of seconds on a 5 MB page of them.
+function dropComments(md: string): string {
+  let out = "";
+  let from = 0;
+  for (let open = md.indexOf("<!--"); open >= 0; open = md.indexOf("<!--", from)) {
+    const close = md.indexOf("-->", open + 4);
+    if (close < 0) break;
+    out += md.slice(from, open);
+    from = close + 3;
+  }
+  return out + md.slice(from);
+}
+
 /**
  * What a reader sees: no link targets, emphasis, code marks, footnote markers, HTML tags, escapes or entities.
  * Every span pattern has a length bound: an unbounded one is quadratic on a 5 MB page full of unclosed `[` or `**`.
+ * A link opens at an unescaped `[`, and its text cannot hold `[`, so each `[` of a run (`[[[`, `\[\[\[`) fails at
+ * once instead of scanning its window; the inner link of `[a [b](u)` still matches, and stray brackets go below.
  */
 export function toPlainText(md: string): string {
   return (
-    md
-      .replace(/<!--[\s\S]{0,2000}?-->/g, "")
+    dropComments(md)
       .replace(/<sup\b[^<>]{0,100}>[^<]{0,100}<\/sup>/gi, "")
       // [text](url "title") and ![alt](url): keep the text; URLs may hold one level of parentheses.
-      .replace(/!?\[((?:\\.|[^\\\]\n]){0,300})\]\((?:[^()\s]|\([^()\s]{0,300}\)){0,1000}(?:\s+"[^"\n]{0,300}")?\)/g, "$1")
-      .replace(/\[((?:\\.|[^\\\]\n]){0,300})\]\[[^\]\n]{0,100}\]/g, "$1")
+      .replace(/(?<!\\)!?\[((?:\\.|[^\\[\]\n]){0,300})\]\((?:[^()\s]|\([^()\s]{0,300}\)){0,1000}(?:\s+"[^"\n]{0,300}")?\)/g, "$1")
+      .replace(/(?<!\\)\[((?:\\.|[^\\[\]\n]){0,300})\]\[[^\]\n]{0,100}\]/g, "$1")
       // Tags only: <YOUR_ACCOUNT_ID> and <https://...> are not tags and stay. A line break stays a space.
       .replace(/<br\s*\/?>/gi, " ")
       .replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, "")

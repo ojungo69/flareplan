@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { findQuote, pageSentences, splitSections, toPlainText } from "../../../src/collect/sources/markdown.ts";
+import { isSuspicious } from "../../../src/collect/sources/suspicious.ts";
 
 const doc = (rel: string) => readFileSync(fileURLToPath(new URL(`../../../fixtures/docs/${rel}`, import.meta.url)), "utf8");
 const KV = doc("raw/consistency-semantics--kv-how.md");
@@ -108,6 +109,26 @@ describe("adversarial pages", () => {
     const started = performance.now();
     expect(findQuote(page, "not there").found).toBe(false);
     expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  // At the 5 MB fetch cap these runs once cost 10 to 25 s each in the matcher and the detector together: every `[`,
+  // `![`, `<!--` or `\[` of the run scanned its whole window again. Now each costs well under a second.
+  it("splits and checks a 5 MB page of unclosed openers in a few seconds at most", { timeout: 120_000 }, () => {
+    const cap = 5 * 1024 * 1024;
+    const started = performance.now();
+    for (const unit of ["[", "![", "<!--", "\\["]) {
+      const page = unit.repeat(Math.floor(cap / unit.length));
+      expect(findQuote(page, "not there").found).toBe(false);
+      expect(isSuspicious(page)).toBe(false);
+    }
+    expect(performance.now() - started).toBeLessThan(15_000);
+  });
+
+  it("drops a comment up to its first closing mark, whatever its length, and keeps text after an unclosed one", () => {
+    expect(toPlainText(`a <!-- ${"x".repeat(5000)} --> b <!-- c -->d`)).toBe("a b d");
+    expect(toPlainText("a <!-- b <!-- c --> d")).toBe("a d");
+    expect(toPlainText("a <!-- b")).toBe("a <!-- b");
+    expect(toPlainText("\\[x](y) and [z](w)")).toBe("[x(y) and z");
   });
 
   // 300k sentence ends in one paragraph (1.2 MB) once overflowed the call stack when the context was cut.

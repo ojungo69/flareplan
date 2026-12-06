@@ -212,6 +212,39 @@ describe("addFact", () => {
     expect(second.id).toBe(first.id);
     expect(second).toMatchObject({ parent_revision: first.revision, fetched_at: T1 });
   });
+
+  it("a re-add keeps the review marks: a needs_review stays set, and a changed sentence sets it", async () => {
+    const CHANGED = fixtureFetcher({ [KV_URL]: doc("kv-how.changed.md") });
+    // The sentence around the quote changed since the add: a re-add records the new one and marks it.
+    const first = await add();
+    expect(await add({}, CHANGED, T1)).toMatchObject({ id: first.id, needs_review: true, context: expect.not.stringContaining("KV is not ideal") });
+    // The mark survives re-adds against that page and against the first one.
+    expect(await add({}, CHANGED, T2)).toMatchObject({ needs_review: true });
+    expect(await add({}, undefined, T3)).toMatchObject({ needs_review: true });
+    // A person's review is the fact's, not the agent's to reset.
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = (await ledger.read("SourceFact", first.id))!;
+    await ledger.write("SourceFact", { ...content, review: "reviewed" }, { expectRevision: revision, actor: "human", now: T3 });
+    expect(await add({}, undefined, T3)).toMatchObject({ review: "reviewed", needs_review: true });
+  });
+
+  it("refuses a re-add that changes the claim or applies_to of a recorded fact, and writes nothing", async () => {
+    const first = await add({ appliesTo: "all plans" });
+    for (const [over, got] of [
+      [{ claim: "KV is ideal now.", appliesTo: "all plans" }, "changed_claim"],
+      [{ appliesTo: "Workers Paid" }, "changed_applies_to"],
+      [{}, "changed_applies_to"],
+    ] as const) {
+      let err: unknown;
+      try {
+        await add(over, undefined, T1);
+      } catch (e) {
+        err = e;
+      }
+      expect((err as FlareplanError).info, got).toMatchObject({ code: "E_VALIDATION", got, fix: { kind: "retry_with_quote", actor: "agent" } });
+      expect(JSON.stringify((err as FlareplanError).infos)).not.toContain("ideal");
+    }
+    expect(await ledger.read("SourceFact", first.id)).toEqual(first);
+  });
 });
 
 describe("conflicts", () => {
