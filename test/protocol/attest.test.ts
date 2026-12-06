@@ -268,11 +268,11 @@ describe("flareplan attest", () => {
 
   it("a test file changed since it was registered must be registered again", async () => {
     await writeUserConfig(s);
-    const { obligation } = await seedDecision(s);
+    const { decision, obligation } = await seedDecision(s);
     await writeFile(join(s.repo, obligation.test.file), 'import { it } from "vitest";\nit("always passes", () => {});\n');
     const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
     expect(exit).toBe(3);
-    expect(env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: obligation.test.file, expected: obligation.test.file_digest, fix: { kind: "resolve_conflict", do: { argv: ["flareplan", "review", "<proposal.json>"] } } });
+    expect(env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: obligation.test.file, expected: obligation.test.file_digest, fix: { kind: "resolve_conflict", why: { params: { existing: decision.id, expect_revision: decision.revision } }, do: { argv: ["flareplan", "review", "<proposal.json>"] } } });
     expect(calls).toHaveLength(0);
   });
 
@@ -285,6 +285,29 @@ describe("flareplan attest", () => {
       expect(res.env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "negative_control.env" });
     }
     expect(calls).toHaveLength(0);
+  });
+
+  it("never reads or runs a secrets file a record names as its test", async () => {
+    await writeUserConfig(s);
+    for (const [i, file] of [".dev.vars", "config/.env.test.ts"].entries()) {
+      const { obligation } = await seedDecision(s, { file, testText: "API_TOKEN=FLAREPLAN_CANARY_TOKEN_0001\n", key: `secrets-${i}` });
+      const { exit, env, raw } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+      expect(exit).toBe(2);
+      expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "test.file", got: "secrets_file" });
+      // Refused before the file is opened, so not even its digest is printed.
+      expect(raw).not.toContain("sha256:");
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("leaves a person's waiver alone", async () => {
+    await writeUserConfig(s);
+    const { decision, obligation } = await seedDecision(s, { obligation: { status: "waived" } });
+    const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", got: "waived" });
+    expect(calls).toHaveLength(0);
+    expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
   });
 
   it("an unknown obligation is not found, with near IDs", async () => {

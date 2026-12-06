@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
@@ -25,6 +25,9 @@ const MAX_TEST_BYTES = 1024 * 1024;
 const PASS_THROUGH = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ"] as const;
 /** Set in the negative-control run; the obligation templates switch to the wrong implementation on it. */
 export const NEGATIVE_CONTROL_VAR = "FLAREPLAN_NEGATIVE_CONTROL";
+
+/** .dev.vars and .env* hold secrets: never read, hashed or run, whatever a record names (spec §8.1). */
+export const isSecretsFile = (path: string): boolean => /^\.(?:dev\.vars|env)(?:\.|$)/.test(basename(path));
 
 export type RunReason = "killed" | "summary_unreadable" | "test_files_mismatch" | "zero_tests" | "tests_failed";
 
@@ -174,6 +177,7 @@ function checkArgv(argv: readonly string[], file: string): void {
     if (FORBIDDEN_ARG.test(a) || a.includes("|")) throw notAllowed(a, "a registered test run: no -c, -e, --eval or pipes");
   }
   if (file.startsWith("-")) throw notAllowed(file, "a test file path that is not an option", "test.file");
+  if (isSecretsFile(file)) throw notAllowed("secrets_file", "a test file, never .dev.vars or .env*", "test.file");
 }
 
 function checkControlEnv(env: Record<string, string>): void {
@@ -282,8 +286,10 @@ async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Prom
         actor: "agent",
         blocking: [d.id],
         template: "attest_test_changed",
+        // An update of a recorded decision names it and the revision it is based on (spec §6.7).
+        params: { existing: d.id, expect_revision: d.revision },
         argv: ["review", "<proposal.json>"],
-        doneWhen: `${o.id} records the current digest of ${o.test.file}`,
+        doneWhen: `the proposal names decision.existing ${d.id} with expect_revision, and the decision records the current digest of ${o.test.file}`,
       }),
     });
   }
@@ -311,6 +317,8 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   assertId(obligationId, "OBL");
   const m = await loadModel(root, { now: opts.now });
   const { d, o } = findObligation(m.decisions, obligationId);
+  // A person's waiver is not undone by an agent's run; re-proposing the obligation through review opens it again.
+  if (o.status === "waived") throw notAllowed("waived", "an obligation that a person has not waived", o.id);
 
   const config = await loadUserConfig();
   const runners = config?.runners ?? {};

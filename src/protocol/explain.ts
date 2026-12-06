@@ -7,7 +7,7 @@ import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Decision, DecisionDeps, Obligation } from "../core/schema/records.ts";
 import { ALL_RULES } from "../rules/index.ts";
-import { testLabel } from "./attest.ts";
+import { isSecretsFile, testLabel } from "./attest.ts";
 
 // flareplan explain DEC: why the decision was made, whether its reconsider-when conditions fired, and what is
 // still unproven. It reads only; nothing here is a new judgement.
@@ -48,7 +48,8 @@ export async function depFiles(root: StateRoot, d: Decision, m: Model): Promise<
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   for (const key of Object.keys(d.deps.code)) {
     const path = depFile(key);
-    if (files.has(path)) continue;
+    // A record naming a secrets file never makes FlarePlan read it; left out, it reads as changed.
+    if (files.has(path) || isSecretsFile(path)) continue;
     try {
       files.set(path, digestText(await readFileCapped(await safePath(root.repo, path), MAX_DEP_BYTES)));
     } catch (e) {

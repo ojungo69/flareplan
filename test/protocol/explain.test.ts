@@ -56,6 +56,17 @@ describe("explainDecision", () => {
     expect(cur.code[obligation.test.file]).not.toBe(d.deps.code[obligation.test.file]);
   });
 
+  it("never reads a secrets file a record names as a dependency", async () => {
+    await writeFile(join(s.repo, ".dev.vars"), "API_TOKEN=FLAREPLAN_CANARY_TOKEN_0001\n");
+    const { decision } = await seedDecision(s, { codeDeps: { ".dev.vars": `sha256:${"1".repeat(64)}` } });
+    const root = await s.root();
+    const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+    const d = m.decisions.find((x) => x.id === decision.id)!;
+    const files = await depFiles(root, d, m);
+    expect(files.has(".dev.vars")).toBe(false);
+    expect(currentDeps(d, m, files).code).not.toHaveProperty(".dev.vars");
+  });
+
   it("says whether the last run happened on this machine", async () => {
     await writeUserConfig(s);
     const { decision, obligation } = await seedDecision(s);
