@@ -664,6 +664,16 @@ describe("queue consumer", () => {
     expect(r.notExamined).toEqual([]);
   });
 
+  // Controls for calls made outside the consumer (test/rules/heuristic.test.ts): a factory the consumer calls itself is
+  // followed, and a global built at module level from data alone stays known.
+  it("follows a client a same-file factory makes inside the consumer, and keeps a module-level TextEncoder known", () => {
+    const factory = 'function createClient(u) { return { post: (b) => fetch(u, { method: "POST", body: b }) }; }';
+    const inside = scan(`${factory}\nexport default { async queue(batch, env) { const webhook = createClient("https://hooks.example.invalid"); for (const m of batch.messages) await webhook.post(m.body); } };`);
+    expect(ofKind(inside.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: true });
+    const encoder = scan("const enc = new TextEncoder();\nexport default { async queue(batch, env) { for (const m of batch.messages) { await env.Q.send(enc.encode(m.body)); m.ack(); } } };", { Q: "queue_producer" });
+    expect(ofKind(encoder.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, complete: true });
+  });
+
   it("counts exec() in a consumer as a D1 write, and reports its SQL as not examined", () => {
     const r = scan('export default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.exec("INSERT INTO log VALUES (1)"); m.ack(); } } };', {
       DB: "d1",

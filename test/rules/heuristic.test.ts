@@ -159,6 +159,31 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     }
   });
 
+  // A call made outside the consumer is never visited: neither the function it runs nor what it is given. A client
+  // built at module level, by a same-file factory or by a global, therefore hides code the scan did not read.
+  it.each([
+    [
+      "a client a same-file factory makes at module level",
+      'function createClient(u: string) { return { post: (b: unknown) => fetch(u, { method: "POST", body: JSON.stringify(b) }) }; }\nconst webhook = createClient(URL);',
+      "for (const msg of batch.messages) await webhook.post(msg.body);",
+    ],
+    ["a sender a module-level factory returns, mapped over the messages", 'const makeSender = (u) => (b) => fetch(u, { method: "POST", body: b });\nconst send = makeSender(URL);', "await Promise.all(batch.messages.map(send));"],
+    ["a handler a module-level factory returns, wrapping an import", 'import { deliver } from "./deliver";\nconst make = () => (m) => deliver(m);\nconst handle = make();', "batch.messages.forEach(handle);"],
+    ["a client frozen at module level", 'const webhook = Object.freeze({ post: (b) => fetch(URL, { method: "POST", body: b }) });', "for (const msg of batch.messages) await webhook.post(msg.body);"],
+    ["a client kept in a Map built at module level", 'const clients = new Map([["hook", { post: (b) => fetch(URL, { method: "POST", body: b }) }]]);', 'for (const msg of batch.messages) await clients.get("hook").post(msg.body);'],
+  ])("are unknown, from the scanner's own fact, for a consumer that calls %s", (_, top, body) => {
+    const text = `const URL = "https://hooks.example.invalid";\n${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, side_effects: [], complete: false, per_message_ack: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      const rs = only(rule, hidden);
+      expect(rs, rule.id).toMatchObject([{ subject: Q, status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
+      expect(rs[0]?.message, rule.id).toContain("could not follow");
+    }
+  });
+
   it("silences only the idempotency finding when a dedup key is written before the effects", () => {
     const m = heuristicModel("notify-queue");
     const dedup = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, dedup_signals: ["dedup_key_before_effect" as const, "message_id_check" as const] } : f)) } };

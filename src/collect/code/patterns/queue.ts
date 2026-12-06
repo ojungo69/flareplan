@@ -266,10 +266,15 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       }
       if (e.type === "MemberExpression") return isKnown(e.object, depth + 1);
       if (CALLS.has(e.type)) {
-        // A call gives what its function returns: a same-file function's result is read in that function.
+        // A call outside this scope (`const client = createClient(url)` at module level) is never visited: neither the
+        // function it runs nor what it is given. Its value is known only from a seen call that is given no code.
+        const inside = within(e, f);
         const t = targetOf(e, depth + 1);
         if (t === null) return false;
-        if (t !== "seen") return returnsPlain(t, depth + 1);
+        // A call gives what its function returns: a same-file function's result is read in that function.
+        if (t !== "seen") return inside && returnsPlain(t, depth + 1);
+        const args: N[] = e.type === "TaggedTemplateExpression" ? e.quasi.expressions : e.arguments;
+        if (!inside && !args.every((a) => stored(a, depth + 1))) return false;
         // A function declared or written in place here is among these nodes: its result is read in this scope.
         const callee = e.type === "CallExpression" ? unwrap(e.callee) : null;
         const local = callee?.type === "Identifier" ? locals.get(callee.name) : callee;
