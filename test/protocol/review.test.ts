@@ -3,13 +3,16 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { accountDigest } from "../../src/collect/account/inventory.ts";
 import { saveAccountSnapshot } from "../../src/collect/account/store.ts";
-import { digestText } from "../../src/core/canonical.ts";
+import { digest, digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { makeId } from "../../src/core/ids.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { AccountSnapshot } from "../../src/core/schema/account.ts";
+import { ProposalInput } from "../../src/core/schema/inputs.ts";
+import { explainDecision } from "../../src/protocol/explain.ts";
 import { buildPacket } from "../../src/protocol/packet.ts";
 import { newProposal } from "../../src/protocol/proposal.ts";
+import { decisionInputsDigest } from "../../src/protocol/review.ts";
 import { T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const FILE = ".flareplan/inputs/proposals/booking-path.json";
@@ -232,6 +235,39 @@ describe("review of a scaffolded proposal", () => {
     await rm(join(t.repo, "src/booking.ts"));
     await writeFile(join(t.repo, "src/booking.ts"), `${original}\n// changed while it was not examined\n`);
     expect((await t.run(["review", FILE])).env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: "src/booking.ts", got: "content_changed" });
+  });
+});
+
+describe("what a reconsider-when watches is a dependency too", () => {
+  it("records a baseline for a watched fact no claim cites and a watched requirement the proposal does not answer", async () => {
+    const req = join(t.repo, ".flareplan/inputs/requirements");
+    await writeFile(join(req, "audit-log.yaml"), (await readFile(join(req, "no-double-booking.yaml"), "utf8")).replace("key: no-double-booking", "key: audit-log"));
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ fact_changed: "SF-api-d1-list" }, { requirement_changed: "REQ-audit-log" }));
+    const { exit } = await t.run(["review", FILE]);
+    expect([0, 1, 4]).toContain(exit);
+    const m = await loadModel(t.root, { now: T1 });
+    const d = m.decisions[0]!;
+    expect(Object.keys(d.deps.facts)).toContain("SF-api-d1-list");
+    expect(Object.keys(d.deps.requirements)).toContain("REQ-audit-log");
+    // With a baseline, explain can judge both: unchanged, not "not evaluated" forever.
+    const watched = explainDecision(d, m).reconsider_when.filter((r) => JSON.stringify(r.predicate).match(/SF-api-d1-list|REQ-audit-log/));
+    expect(watched.map((r) => r.status)).toEqual(["not_fired", "not_fired"]);
+  });
+
+  it("a decision recorded without that baseline is refused on the same proposal, naming it as added, until --rebase", async () => {
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ fact_changed: "SF-api-d1-list" }));
+    await t.run(["review", FILE]);
+    // What an older FlarePlan recorded: the same proposal, without the watched fact in deps.
+    const d = (await loadModel(t.root, { now: T1 })).decisions[0]!;
+    const { "SF-api-d1-list": _watched, ...facts } = d.deps.facts;
+    const deps = { ...d.deps, facts };
+    const p = ProposalInput.parse(JSON.parse(await readFile(join(t.repo, FILE), "utf8")));
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
+    await (await openLedger(t.root)).write("Decision", { ...content, deps, inputs_digest: decisionInputsDigest(digest(p), deps) }, { expectRevision: revision, actor: "agent", now: T1 });
+    const refused = await t.run(["review", FILE]);
+    expect(refused.env.errors).toEqual([expect.objectContaining({ code: "E_REVISION_CONFLICT", path: "SF-api-d1-list", got: "added", fix: expect.objectContaining({ do: { argv: expect.arrayContaining(["--rebase"]) } }) })]);
+    expect([0, 1, 4]).toContain((await t.run(["review", FILE, "--rebase"])).exit);
+    expect(Object.keys((await loadModel(t.root, { now: T1 })).decisions[0]!.deps.facts)).toContain("SF-api-d1-list");
   });
 });
 

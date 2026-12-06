@@ -86,8 +86,9 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
 }
 
 /**
- * Records only the inputs the proposal actually cites (spec §6.7): the account snapshot only when a claim cites an
- * observation, so a later `inspect --account` does not change a decision that never read the account. Unknown
+ * Records only the inputs the proposal actually cites or watches (spec §6.7): the account snapshot only when a claim
+ * cites an observation, so a later `inspect --account` does not change a decision that never read the account; and
+ * each fact and requirement a reconsider-when watches, since without a baseline it could never fire. Unknown
  * references are left to evidence.integrity.
  */
 function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): DecisionDeps {
@@ -96,9 +97,14 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[]): Decision
   const requirements: Record<string, Digest> = {};
   const facts: Record<string, Digest> = {};
   const code: Record<string, Digest> = {};
-  for (const id of p.requirements) {
+  const watched = p.not_selected.flatMap((n) => n.reconsider_when);
+  for (const id of [...p.requirements, ...watched.flatMap((w) => ("requirement_changed" in w ? [w.requirement_changed] : []))]) {
     const r = m.requirements.find((x) => x.id === id);
     if (r) requirements[id] = r.digest;
+  }
+  for (const id of watched.flatMap((w) => ("fact_changed" in w ? [w.fact_changed] : []))) {
+    const f = m.facts.get(id);
+    if (f) facts[id] = factDigest(f);
   }
   const evidence = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
   for (const ev of evidence) {
