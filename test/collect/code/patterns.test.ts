@@ -1267,6 +1267,17 @@ describe("kv.flag-read cache time only from a var that feeds the flag's cache", 
     expect(flag(`export async function readSwitch(env) { ${body} }`)).toMatchObject({ cache_ms_var: null });
   });
 
+  it.each([
+    ["destructured from the env into the read's options", 'export async function readSwitch(env) { const { FLAGS, KILL_SWITCH_CACHE_MS } = env; return FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 }); }'],
+    ["in a handler's env pattern, into the read's options", 'export default { async fetch(req, { FLAGS, KILL_SWITCH_CACHE_MS }) { return new Response(await FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 })); } };'],
+    [
+      "destructured under another name, compared with the clock",
+      'let cached = null;\nexport async function readSwitch(env) { const { KILL_SWITCH_CACHE_MS: ttl } = env; if (cached && Date.now() - cached.at < Number(ttl)) return cached.v; const v = await env.FLAGS.get("kill-switch"); cached = { at: Date.now(), v }; return v; }',
+    ],
+  ])("takes a var %s", (_, text) => {
+    expect(flag(text)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
+  });
+
   it("takes the var an in-memory cache's expiry is made from, compared with the clock before the read", () => {
     const text = `let cached = null;
       export async function readSwitch(env) {

@@ -1,4 +1,21 @@
-import { type BindingCall, bindingCall, type Ctx, type Draft, type Fn, locAt, memberName, type N, nodesWithin, outerOf, sourceOf, unitName, unitOf, unwrap, within } from "../ast.ts";
+import {
+  type BindingCall,
+  bindingCall,
+  boundNames,
+  type Ctx,
+  type Draft,
+  type Fn,
+  locAt,
+  memberName,
+  type N,
+  nodesWithin,
+  outerOf,
+  sourceOf,
+  unitName,
+  unitOf,
+  unwrap,
+  within,
+} from "../ast.ts";
 import type { EnvUse } from "./env-use.ts";
 
 export const KV_METHODS = new Set(["get", "put", "delete", "list", "getWithMetadata"]);
@@ -37,21 +54,25 @@ function isClock(n: N): boolean {
 
 /**
  * Follows values back to what they are made from: the nodes of `roots`; for each name read there, the values written
- * to it in `scope` or at the top level (declared or assigned); for each call of a same-file function, that function.
- * Names are matched by name, so a same-named variable elsewhere in `scope` counts too.
+ * to it in `scope` or at the top level (declared, destructured or assigned); for each call of a same-file function,
+ * that function. Names are matched by name, so a same-named variable elsewhere in `scope` counts too.
  */
 function sources(ctx: Ctx, scope: N | null): (roots: N[]) => N[] {
   const written = new Map<string, N[]>();
+  const write = (name: string, value: N) => written.set(name, [...(written.get(name) ?? []), value]);
   const tops = ctx.nodes[0]!.body.flatMap((s: N) => {
     const d = s.type === "ExportNamedDeclaration" && s.declaration ? s.declaration : s;
     return d.type === "VariableDeclaration" ? d.declarations : [];
   });
-  for (const n of [...tops, ...(scope ? nodesWithin(ctx, scope) : [])]) {
-    const [name, value] =
-      n.type === "VariableDeclarator" && n.id.type === "Identifier" ? [n.id.name, n.init]
-      : n.type === "AssignmentExpression" && n.left.type === "Identifier" ? [n.left.name, n.right]
-      : [null, null];
-    if (name !== null && value) written.set(name, [...(written.get(name) ?? []), value]);
+  const near = scope ? nodesWithin(ctx, scope) : [];
+  for (const n of [...tops, ...near]) {
+    if (n.type === "VariableDeclarator" && n.init) for (const name of boundNames(n.id)) write(name, n.init);
+    else if (n.type === "AssignmentExpression" && n.left.type === "Identifier") write(n.left.name, n.right);
+  }
+  // A name destructured (`const { KILL_SWITCH_CACHE_MS: ttl } = env`, a handler's `{ … }` parameter) also comes from
+  // its property, where env-use.ts places the read of the var.
+  for (const p of [...tops.map((d: N) => d.id), ...near].flatMap((x: N) => (x.type === "ObjectPattern" ? x.properties : []))) {
+    if (p.type === "Property") for (const name of boundNames(p.value)) write(name, p);
   }
   return (roots) => {
     const out = new Set<N>();
