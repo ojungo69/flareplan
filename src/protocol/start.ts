@@ -11,7 +11,7 @@ import { readYaml } from "../core/schema/parse.ts";
 import { discover, guessCapabilities } from "../discover/discover.ts";
 import { ensureInitialized } from "./init.ts";
 import { proposalFile, writeScaffold } from "./proposal.ts";
-import { capabilitiesSource, openQuestions, readInputOrNull, requirementFile, writeGuess, writeInput } from "./requirements.ts";
+import { capabilitiesSource, openQuestions, readInputOrNull, requirementFile, withEditLock, writeGuess, writeInput } from "./requirements.ts";
 
 const STOP = new Set(["a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "if", "in", "is", "it", "its", "may", "must", "of", "on", "or", "should", "so", "that", "the", "them", "then", "they", "this", "to", "we", "when", "will", "with"]);
 
@@ -38,24 +38,42 @@ const HEADER = [
   "# flareplan req answer <REQ> Q-priority --value <must|should|could>. Then answer the open questions the same way.",
 ].join("\n");
 
-/** Reuses the requirement whose statement is this text, else writes a new draft under a free key. */
+/** Whether a proposal file under this key exists and is not (provably) about this requirement: its scaffold must not be handed to another one. */
+async function proposalIsForeign(root: StateRoot, key: string): Promise<boolean> {
+  const text = await readInputOrNull(root, proposalFile(key));
+  if (text === null) return false;
+  try {
+    const reqs = (JSON.parse(text) as { requirements?: unknown } | null)?.requirements;
+    return !(Array.isArray(reqs) && reqs.includes(makeId("REQ", key)));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Reuses the requirement whose statement is this text, else writes a new draft under a free key: no requirement file
+ * and no other requirement's proposal under it. One at a time, so two starts cannot take the same key.
+ */
 async function draftRequirement(root: StateRoot, statement: string): Promise<{ key: string; created: boolean }> {
   const base = keyFromText(statement);
-  for (const key of [base, `${base}-${sha256Hex(statement).slice(0, 4)}`]) {
-    const rel = requirementFile(key);
-    const existing = await readInputOrNull(root, rel);
-    if (existing === null) {
-      const capabilities = [...new Set(guessCapabilities(statement).map((g) => g.capability))];
-      const draft = { key, title: titleOf(statement), statement, priority: "must", capabilities, semantics: {} };
-      // The drafts first: a requirement file without them would read as declared.
-      await writeGuess(root, key, "capabilities", capabilities);
-      await writeGuess(root, key, "priority", draft.priority);
-      await writeInput(root, rel, `${HEADER}\n${stringify(draft, { lineWidth: 0 })}`);
-      return { key, created: true };
+  return withEditLock(root, async () => {
+    for (const key of [base, `${base}-${sha256Hex(statement).slice(0, 4)}`]) {
+      const rel = requirementFile(key);
+      const existing = await readInputOrNull(root, rel);
+      if (existing === null) {
+        if (await proposalIsForeign(root, key)) continue;
+        const capabilities = [...new Set(guessCapabilities(statement).map((g) => g.capability))];
+        const draft = { key, title: titleOf(statement), statement, priority: "must", capabilities, semantics: {} };
+        // The drafts first: a requirement file without them would read as declared.
+        await writeGuess(root, key, "capabilities", capabilities);
+        await writeGuess(root, key, "priority", draft.priority);
+        await writeInput(root, rel, `${HEADER}\n${stringify(draft, { lineWidth: 0 })}`);
+        return { key, created: true };
+      }
+      if ((readYaml(existing, rel).value as { statement?: unknown } | null)?.statement === statement) return { key, created: false };
     }
-    if ((readYaml(existing, rel).value as { statement?: unknown } | null)?.statement === statement) return { key, created: false };
-  }
-  throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a requirement whose key is free", got: base });
+    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a requirement whose key is free", got: base });
+  });
 }
 
 export interface StartResult {

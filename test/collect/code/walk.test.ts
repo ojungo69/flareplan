@@ -78,3 +78,40 @@ describe("walkSources", () => {
     expect(w.notExamined.map((n) => n.reason)).toEqual(["other", "other"]);
   });
 });
+
+describe("walkSources limits and key safety", () => {
+  it("stops listing at the file cap and reports the rest once", async () => {
+    for (const n of ["a", "b", "c", "d", "e"]) await put(`src/${n}.ts`, "export {};\n");
+    const w = await walkSources(repo, null, { ...WALK_LIMITS, maxFiles: 2 });
+    expect(w.files.map((f) => f.path)).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(w.notExamined).toEqual([{ item: "src/c.ts", reason: "too_large" }]);
+  });
+
+  it("holds a bounded amount of source text and reports the file past it", async () => {
+    await put("src/index.ts", 'import "./a";\nimport "./b";\n');
+    await put("src/a.ts", `export const a = "${"x".repeat(40)}";\n`);
+    await put("src/b.ts", `export const b = "${"y".repeat(40)}";\n`);
+    const w = await walkSources(repo, "src/index.ts", { ...WALK_LIMITS, maxTotalChars: 100 });
+    expect(w.files.map((f) => f.path)).toEqual(["src/index.ts", "src/a.ts"]);
+    expect(w.notExamined).toEqual([{ item: "src/b.ts", reason: "too_large" }]);
+  });
+
+  it.each([
+    ["a quote", "src/x'y.ts"],
+    ["a backtick", "src/x`y.ts"],
+    ["a Unicode tag character", "src/x\u{E0041}y.ts"],
+    ["a soft hyphen", "src/x\u00ADy.ts"],
+  ])("does not key a file whose name holds %s", async (_label, name) => {
+    await put("src/index.ts", "export {};\n");
+    await put(name, "export {};\n");
+    const w = await walkSources(repo, null, WALK_LIMITS);
+    expect(w.files.map((f) => f.path)).toEqual(["src/index.ts"]);
+    expect(w.notExamined).toEqual([{ item: name, reason: "other" }]);
+  });
+
+  it("still keys route-style names", async () => {
+    await put("src/users.$id.tsx", "export {};\n");
+    await put("src/[slug].ts", "export {};\n");
+    expect((await walkSources(repo, null, WALK_LIMITS)).files.map((f) => f.path)).toEqual(["src/[slug].ts", "src/users.$id.tsx"]);
+  });
+});

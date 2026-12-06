@@ -86,3 +86,20 @@ describe("printEnvelope", () => {
     expect(out).toContain("E_VALIDATION at /title");
   });
 });
+
+describe("printEnvelope text mode", () => {
+  it("strips control, bidi and tag characters from every field it echoes", () => {
+    const evil = "\u001b[31mred\u202Eevil\u{E0041}";
+    const fix = { ...action("agent"), do: { argv: ["flareplan", "req", `a${evil}`] } };
+    const { envelope } = buildEnvelope("c\u001b", parts({ summary: evil, actions: [{ ...action("agent"), do: { argv: ["flareplan", evil] } }], errors: [{ code: "E_VALIDATION", path: evil, expected: evil, got: evil, fix }] }));
+    const out = printEnvelope(envelope, "text");
+    expect(out).toContain("red");
+    expect(out).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202e\u{E0000}-\u{E007F}]/u);
+  });
+
+  it("prints the fix of an error as a next step", () => {
+    const fix = { ...action("agent"), do: { argv: ["flareplan", "review", "<proposal.json>"] } };
+    const { envelope } = buildEnvelope("attest", parts({ errors: [{ code: "E_REVISION_CONFLICT", fix }] }));
+    expect(printEnvelope(envelope, "text")).toContain("next (agent): flareplan review <proposal.json>");
+  });
+});

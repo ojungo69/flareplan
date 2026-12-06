@@ -198,9 +198,13 @@ describe("nextActions link_code", () => {
   it("stops once a key is linked", () => {
     expect(plan(req(["d1.statement:x"]))).toEqual([]);
   });
-  it("leaves it to a rule that already asks for this requirement", () => {
+  it("keeps its own blocking list with the count, and drops a rule's narrower link_code for the same requirement", () => {
     const rule = act("rule-link", { kind: "link_code", argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
-    expect(plan(req(), [res({ status: "unknown", actions: [rule] })]).map((a) => a.id)).toEqual([rule.id]);
+    const other = act("rule-link-b", { kind: "link_code", argv: ["req", "link", "REQ-b", "--code", "<code-key>"] });
+    const got = plan(req(), [res({ status: "unknown", actions: [rule, other] })]);
+    expect(got.map((a) => a.id)).not.toContain(rule.id);
+    expect(got).toContainEqual(expect.objectContaining({ blocking: ["REQ-a"], why: expect.objectContaining({ params: expect.objectContaining({ candidates: 1 }) }) }));
+    expect(got.map((a) => a.id)).toContain(other.id);
   });
 });
 
@@ -249,10 +253,18 @@ describe("attempts", () => {
     const link = act("link", { kind: "link_code", argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
     const refresh = act("refresh", { kind: "refresh_snapshot", argv: ["inspect", "--account"] });
     const pending = new Set([link.id, refresh.id]);
-    const after = (n: number) => model({ requirements: [{ id: "REQ-a", digest: `sha256:${String(n).repeat(64)}` }], account: { id: `SNAP-example-${n}` } } as unknown as Partial<Model>);
+    const after = (n: number) => model({ requirements: [{ id: "REQ-a", digest: `sha256:${String(n).repeat(64)}`, input: { links: { code: [`k${n}`] } } }], account: { id: `SNAP-example-${n}` } } as unknown as Partial<Model>);
     for (let n = 1; n <= STUCK_AFTER + 1; n++) {
       expect((await countAttempts(root, after(n), [link, refresh], pending)).map((a) => a.attempts)).toEqual([n - 1, n - 1]);
     }
+  });
+
+  it("counts a link attempt only when the links change, not any other edit of the requirement", async () => {
+    const root = await s.root();
+    const link = act("link", { kind: "link_code", argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
+    const pending = new Set([link.id]);
+    const after = (n: number) => model({ requirements: [{ id: "REQ-a", digest: `sha256:${String(n).repeat(64)}`, input: { title: `t${n}` } }] } as unknown as Partial<Model>);
+    for (let n = 1; n <= STUCK_AFTER + 2; n++) expect((await countAttempts(root, after(n), [link], pending))[0]!.attempts).toBe(0);
   });
 
   it("never counts what FlarePlan cannot see the agent run, nor what waits on the user", async () => {

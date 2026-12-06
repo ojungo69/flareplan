@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -102,14 +102,49 @@ describe("parallel edits (Review Focus 3)", () => {
   });
 
   it.each([
-    ["older than 60 s", () => ({ pid: process.pid, at: Date.now() - 120_000 })],
-    ["whose process is gone", () => ({ pid: spawnSync(process.execPath, ["-e", ""]).pid, at: Date.now() })],
+    ["older than 60 s", () => ({ pid: process.pid, at: new Date(Date.now() - 120_000).toISOString() })],
+    ["whose process is gone", () => ({ pid: spawnSync(process.execPath, ["-e", ""]).pid, at: new Date().toISOString() })],
   ])("take over a lock %s", async (_label, holder) => {
     const lock = join(t.root.privateDir, "requirements/.edit.lock");
     await mkdir(dirname(lock), { recursive: true });
     await writeFile(lock, JSON.stringify(holder()));
     expect((await answerRequirement(t.root, REQ, "Q-slot-model", "fixed")).input.semantics.slot_model).toBe("fixed");
     await expect(stat(lock)).rejects.toThrow();
+  });
+});
+
+describe("stale edit lock taken over by parallel edits", () => {
+  it("lets exactly one waiter take over, so no answer is lost", async () => {
+    const lock = join(t.root.privateDir, "requirements/.edit.lock");
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const qs = [["Q-slot-model", "fixed"], ["Q-source-of-truth", "d1"], ["Q-external-writers", "none"], ["Q-max-propagation-seconds", "30"]] as const;
+    const orig = await readFile(file(), "utf8");
+    for (let trial = 0; trial < 12; trial++) {
+      await mkdir(dirname(lock), { recursive: true });
+      await writeFile(lock, JSON.stringify({ pid: dead, at: new Date().toISOString() }));
+      await writeFile(file(), orig);
+      await Promise.all(qs.map(([q, v]) => answerRequirement(t.root, REQ, q, v)));
+      expect(Object.keys(parseYaml(await readFile(file(), "utf8")).semantics).sort()).toEqual(["external_writers", "max_propagation_seconds", "slot_model", "source_of_truth"]);
+    }
+  });
+});
+
+describe("editRequirement", () => {
+  it("leaves the file untouched (bytes and mtime) when a link is already there", async () => {
+    const text = (await readFile(file(), "utf8")).replace("semantics: {}", `semantics: {}\nlinks:\n  code: [${CODE}]`);
+    await writeFile(file(), text);
+    const old = new Date("2020-01-01T00:00:00Z");
+    await utimes(file(), old, old);
+    await linkRequirement(t.root, REQ, CODE, T1);
+    expect(await readFile(file(), "utf8")).toBe(text);
+    expect((await stat(file())).mtimeMs).toBe(old.getTime());
+  });
+
+  it("refuses an answer that would make the file bigger than every read allows", async () => {
+    const before = await readFile(file(), "utf8");
+    const e = await rejects(answerRequirement(t.root, REQ, "Q-external-writers", Array.from({ length: 150_000 }, () => "a").join(",")));
+    expect(e.info).toMatchObject({ code: "E_VALIDATION", got: "too_large" });
+    expect(await readFile(file(), "utf8")).toBe(before);
   });
 });
 
@@ -268,6 +303,29 @@ describe("link_code action", () => {
     expect(stale?.why.template).toBe("requirement_link_stale");
     expect(stale?.options).toEqual(["d1.statement:x"]);
     expect(linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f", "d1.statement:x"]), snap(facts))).toBeNull();
+  });
+
+  it("does not call a linked key gone when its file was not examined, and does once its file was read", () => {
+    const linked = ["kv.read-then-write:src/booking.ts#claimSlot"];
+    const facts = [{ kind: "handler", key: "handler:src/index.ts#fetch" }];
+    const partial = (examined: string[]) => ({ facts, scope: { examined, not_examined: [{ item: "src/booking.ts", reason: "unsupported_syntax" }] }, config: {} }) as never;
+    const unverified = linkCodeAction(REQ_OF(["single-winner"], linked), partial([]));
+    expect(unverified?.why.template).toBe("requirement_link_unverified");
+    expect(unverified?.why.params).toMatchObject({ scan: "partial" });
+    expect(linkCodeAction(REQ_OF(["single-winner"], linked), partial(["src/booking.ts"]))?.why.template).toBe("requirement_link_stale");
+  });
+
+  it("lists the link-judged kinds first with their count, and leaves out a raw key of a place that has one", () => {
+    const facts = [
+      { kind: "kv.op", key: "kv.op:src/booking.ts#claimSlot" },
+      { kind: "kv.op", key: "kv.op:src/booking.ts#claimSlot~2" },
+      { kind: "kv.read-then-write", key: "kv.read-then-write:src/booking.ts#claimSlot" },
+      { kind: "kv.op", key: "kv.op:src/other.ts#read" },
+      { kind: "queue.consumer", key: "queue.consumer:src/q.ts#consume" },
+    ];
+    const a = linkCodeAction(REQ_OF(["single-winner"]), snap(facts));
+    expect(a?.options).toEqual(["kv.read-then-write:src/booking.ts#claimSlot", "kv.op:src/other.ts#read"]);
+    expect(a?.why.params).toMatchObject({ judged: 1, candidates: 2 });
   });
 
   it("without a snapshot (the scan failed) still asks, lists nothing and says why", () => {

@@ -38,10 +38,9 @@ export interface NextOptions {
 function recordActions(m: Model, results: readonly CheckResult[], impacts: readonly ChangeImpact[]): Action[] {
   const asked = new Set(actionsOf(results).flatMap((a) => (a.do.argv[1] === "attest" ? [a.do.argv[2]] : [])));
   const out: Action[] = [];
-  // A rule that already asks to link this requirement (with its own, narrower candidates) is not asked twice.
-  const linking = new Set(actionsOf(results).flatMap((a) => (a.do.argv[1] === "req" && a.do.argv[2] === "link" ? [a.do.argv[3]] : [])));
+  // This one blocks the requirement and carries the whole list; nextActions drops a rule's own link_code for it.
   for (const r of m.requirements) {
-    const link = linking.has(r.id) ? null : linkCodeAction(r, m.code);
+    const link = linkCodeAction(r, m.code);
     if (link) out.push(link);
   }
   for (const d of m.decisions) {
@@ -146,7 +145,10 @@ export function nextActions(m: Model, results: readonly CheckResult[], opts: Nex
   const impacts = opts.impacts ?? [];
   // attest refuses a waived obligation, so a rule's request to run one would be a dead end: a person's waiver stands.
   const waived = new Set(m.decisions.flatMap((d) => d.obligations.filter((o) => o.status === "waived").map((o) => o.id)));
-  const refused = (a: Action) => a.do.argv[1] === "attest" && waived.has(a.do.argv[2] ?? "");
+  // A rule's own link_code (narrower, blocking nothing) gives way to the requirement's: asking twice is noise.
+  const linking = new Set(m.requirements.filter((r) => linkCodeAction(r, m.code) !== null).map((r) => r.id));
+  const refused = (a: Action) =>
+    (a.do.argv[1] === "attest" && waived.has(a.do.argv[2] ?? "")) || (a.kind === "link_code" && a.blocking.length === 0 && a.do.argv[1] === "req" && a.do.argv[2] === "link" && linking.has(a.do.argv[3] ?? ""));
   const seen = new Set<string>();
   const all = ranked([...actionsOf(results), ...recordActions(m, results, impacts)], results).filter((a) => !refused(a) && !seen.has(a.id) && seen.add(a.id));
   const related = opts.for === undefined ? null : relatedTo(m, opts.for, impacts);
@@ -206,7 +208,11 @@ function traceOf(m: Model, a: Action): string | null {
   const [, verb, sub, id] = a.do.argv;
   if (verb === "attest") return m.decisions.flatMap((d) => d.obligations).find((o) => o.id === sub)?.last_run?.run ?? null;
   if (verb === "review") return m.decisions.find((d) => d.id === a.why.params.existing)?.inputs_digest ?? null;
-  if (verb === "req") return m.requirements.find((r) => r.id === id)?.digest ?? null;
+  // A link is attempted by changing the links, not by any other edit of the requirement.
+  if (verb === "req") {
+    const req = m.requirements.find((r) => r.id === id);
+    return req === undefined ? null : sub === "link" ? JSON.stringify(req.input.links?.code ?? []) : req.digest;
+  }
   return verb === "inspect" && sub === "--account" ? (m.account?.id ?? null) : null;
 }
 

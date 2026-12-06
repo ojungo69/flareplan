@@ -1,8 +1,8 @@
-import { cp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { answerRequirement } from "../../src/protocol/requirements.ts";
+import { answerRequirement, capabilitiesSource } from "../../src/protocol/requirements.ts";
 import { keyFromText, type StartResult, start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
@@ -158,7 +158,7 @@ describe("start", () => {
 
 describe("guessed capabilities (spec §10: the agent confirms them)", () => {
   const confirmations = (r: StartResult) => r.questions.filter((q) => q.why.template === "requirement_capabilities_guessed");
-  const guessFile = (key: string) => join(t.root.privateDir, `requirements/${key}.capabilities.guess.json`);
+  const guessFile = (key: string) => join(t.root.root, `inputs/requirements/${key}.capabilities.guess.json`);
 
   it("stay guessed across runs, with an Action that names the confirming step", async () => {
     const first = await start(t.root, EN, T1);
@@ -172,9 +172,9 @@ describe("guessed capabilities (spec §10: the agent confirms them)", () => {
         options: expect.arrayContaining(["single-winner", "atomic-conditional-write", "at-least-once-delivery"]),
       }),
     ]);
-    // The guess is kept apart from the file the agent edits.
+    // The guess is kept beside the requirement, apart from the file the agent edits.
     const key = first.requirement.slice(4);
-    expect((await stat(guessFile(key))).mode & 0o777).toBe(0o600);
+    expect((await stat(guessFile(key))).isFile()).toBe(true);
     expect(JSON.parse(await readFile(guessFile(key), "utf8"))).toEqual(["single-winner"]);
 
     const again = await start(t.root, EN, T1);
@@ -215,5 +215,33 @@ describe("keyFromText", () => {
     expect(keyFromText(JA)).toMatch(/^req-[0-9a-f]{8}$/);
     expect(keyFromText(JA)).toBe(keyFromText(JA));
     expect(keyFromText("D1 で予約を確定する")).toMatch(/^req-[0-9a-f]{8}$/);
+  });
+});
+
+describe("start in a shared state root", () => {
+  it("keeps the guess where another checkout sees it: a different privateDir still reads the capabilities as guessed", async () => {
+    const r = await start(t.root, EN, T1);
+    const req = { id: r.requirement, input: { key: r.requirement.slice(4), capabilities: ["single-winner"] } } as never;
+    expect(await capabilitiesSource({ ...t.root, privateDir: join(t.base, "other-machine") }, req)).toBe("guessed");
+  });
+
+  it("gives two concurrent starts with the same first words two requirements, each with its own statement", async () => {
+    const a = `${EN} Variant A`;
+    const b = `${EN} Variant B`;
+    const [ra, rb] = await Promise.all([start(t.root, a, T1), start(t.root, b, T1)]);
+    expect(ra.requirement).not.toBe(rb.requirement);
+    expect(parseYaml(await read(ra.requirementFile)).statement).toBe(a);
+    expect(parseYaml(await read(rb.requirementFile)).statement).toBe(b);
+  });
+
+  it("does not hand another requirement's proposal over as this one's scaffold", async () => {
+    const proposal = "inputs/proposals/two-customers-try-book-same.json";
+    await mkdir(join(t.root.root, "inputs/proposals"), { recursive: true });
+    await writeFile(join(t.root.root, proposal), JSON.stringify({ requirements: ["REQ-a"], decision: { key: "two-customers-try-book-same" } }));
+    const r = await start(t.root, EN, T1);
+    expect(r.requirement).not.toBe("REQ-two-customers-try-book-same");
+    expect(r.scaffold).not.toBe(proposal);
+    expect(JSON.parse(await read(r.scaffold)).requirements).toEqual([r.requirement]);
+    expect(JSON.parse(await read(proposal)).requirements).toEqual(["REQ-a"]);
   });
 });
