@@ -724,6 +724,15 @@ describe("D1", () => {
     expect(ofKind(facts, "d1.check-then-act")[0]?.mitigations).toEqual(["conditional_where", "checks_changes"]);
   });
 
+  it("an IS NULL test on a column the UPDATE does not set is not a conditional write", () => {
+    const { facts } = d1(`
+      const row = await env.DB.prepare("SELECT booked_by FROM slots WHERE id = ?").bind(slot).first();
+      if (row?.booked_by) return false;
+      await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE id = ? AND deleted_at IS NULL").bind(user, slot).run();
+      return true;`);
+    expect(ofKind(facts, "d1.check-then-act")[0]?.mitigations).toEqual([]);
+  });
+
   it("batch() is not a mitigation", () => {
     const { facts } = d1(`
       const row = await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
