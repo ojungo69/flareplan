@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../../../src/core/canonical.ts";
 import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts";
+import { BINDING_KEYS } from "../../../src/collect/config/normalize.ts";
 import { buildTable, wranglerVersionFromNotice } from "../../../scripts/wrangler-keys.ts";
 
 const at = (p: string) => new URL(`../../../${p}`, import.meta.url);
@@ -41,5 +42,23 @@ describe("wrangler inheritance table", () => {
 
   it("refuses a NOTICE without a version", () => {
     expect(() => wranglerVersionFromNotice("no version here")).toThrow();
+  });
+
+  it("every schema key whose entries declare a binding is read by normalizeConfig", () => {
+    type Def = { $ref?: string; anyOf?: Def[]; type?: string; items?: Def; properties?: Record<string, Def> };
+    const defs = (JSON.parse(readFileSync(at("vendor/wrangler/config-schema.json"), "utf8")) as { definitions: Record<string, Def> }).definitions;
+    const props = (x: Def | undefined): string[] => {
+      const d = x?.$ref ? defs[x.$ref.split("/").pop() as string] : x;
+      if (!d) return [];
+      if (d.anyOf) return d.anyOf.flatMap(props);
+      return d.type === "array" ? props(d.items) : Object.keys(d.properties ?? {});
+    };
+    const declaring = Object.entries(defs.RawConfig?.properties ?? {})
+      .filter(([, v]) => props(v).some((p) => p === "binding"))
+      .map(([k]) => k)
+      // `name`-keyed kinds, not found by the `binding` property above.
+      .concat(["send_email", "ratelimits", "workflows"]);
+    expect(declaring.length).toBeGreaterThan(20);
+    expect(declaring.filter((k) => !BINDING_KEYS.includes(k))).toEqual([]);
   });
 });

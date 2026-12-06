@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,26 +46,44 @@ describe("detectConfig", () => {
     expect((await detectConfig(repo)).chosen).toEqual({ format: "wrangler-jsonc", file: "wrangler.jsonc" });
   });
 
-  it("looks into sub-directories only when the root has none; two nested configs are not picked; node_modules and symlinks are skipped", async () => {
+  it("sub-directory configs are candidates and are never chosen silently; node_modules and symlinks are skipped", async () => {
     await mkdir(join(repo, "apps/a"), { recursive: true });
     await mkdir(join(repo, "apps/b"), { recursive: true });
     await mkdir(join(repo, "node_modules/x"), { recursive: true });
     await writeFile(join(repo, "node_modules/x/wrangler.jsonc"), "{}");
     await symlink(join(repo, "apps/a"), join(repo, "apps/link"));
     await writeFile(join(repo, "apps/a/wrangler.jsonc"), "{}");
-    let d = await detectConfig(repo);
-    expect(d.chosen).toEqual({ format: "wrangler-jsonc", file: "apps/a/wrangler.jsonc" });
-    await writeFile(join(repo, "apps/b/wrangler.toml"), "");
-    d = await detectConfig(repo);
+    // One candidate in the whole scan is unambiguous.
+    expect((await detectConfig(repo)).chosen).toEqual({ format: "wrangler-jsonc", file: "apps/a/wrangler.jsonc" });
+    await mkdir(join(repo, "pkgs/x/y"), { recursive: true });
+    await writeFile(join(repo, "pkgs/x/y/wrangler.toml"), "");
+    const d = await detectConfig(repo);
     expect(d.chosen).toBeNull();
-    expect(d.candidates).toEqual(["apps/a/wrangler.jsonc", "apps/b/wrangler.toml"]);
+    expect(d.candidates).toEqual(["apps/a/wrangler.jsonc", "pkgs/x/y/wrangler.toml"]);
   });
 
-  it("a config at the root hides nested ones", async () => {
+  it("a root config does not hide a nested one", async () => {
     await mkdir(join(repo, "apps/a"), { recursive: true });
     await writeFile(join(repo, "apps/a/wrangler.jsonc"), "{}");
     await writeFile(join(repo, "wrangler.jsonc"), "{}");
-    expect((await detectConfig(repo)).candidates).toEqual(["wrangler.jsonc"]);
+    const d = await detectConfig(repo);
+    expect(d.chosen).toBeNull();
+    expect(d.candidates).toEqual(["wrangler.jsonc", "apps/a/wrangler.jsonc"]);
+    expect((await detectConfig(repo, "wrangler.jsonc")).chosen?.file).toBe("wrangler.jsonc");
+  });
+
+  it("an unreadable sub-directory makes the scan incomplete, so nothing is chosen", async () => {
+    await mkdir(join(repo, "locked"));
+    await writeFile(join(repo, "wrangler.jsonc"), "{}");
+    await chmod(join(repo, "locked"), 0o000);
+    try {
+      const d = await detectConfig(repo);
+      // Skipped when the test runs as a user that can read anything.
+      if (process.getuid?.() !== 0) expect(d.chosen).toBeNull();
+      expect(d.candidates).toEqual(["wrangler.jsonc"]);
+    } finally {
+      await chmod(join(repo, "locked"), 0o755);
+    }
   });
 
   it("an unknown extension in the setting is not chosen", async () => {
@@ -184,6 +202,15 @@ describe("normalizeConfig", () => {
     expect(env(c, "default").queue_consumers).toEqual([{ queue: "q", max_retries: 3, dead_letter_queue: "dlq" }]);
   });
 
+  it("name-keyed kinds, assets, unsafe bindings and legacy module maps are read; top-level-only ones reach named environments", () => {
+    const c = norm(readJsonc('{"assets":{"binding":"A","directory":"d"},"send_email":[{"name":"M"}],"ratelimits":[{"name":"R"}],"workflows":[{"name":"w","binding":"W","class_name":"X"}],"unsafe":{"bindings":[{"name":"U","type":"x","secret":"CANARY"}]},"wasm_modules":{"WM":"./a.wasm"},"env":{"s":{}}}'));
+    const names = (n: string) => env(c, n).bindings.map((b) => `${b.type === "other" ? b.config_key : b.type}:${b.name}`).sort();
+    expect(names("default")).toEqual(["assets:A", "ratelimits:R", "send_email:M", "unsafe:U", "wasm_modules:WM", "workflows:W"]);
+    // The schema notes no non-inheritance for assets, so it is inherited; wasm_modules is top-level-only and applies to every environment.
+    expect(names("s")).toEqual(["assets:A", "wasm_modules:WM"]);
+    expect(JSON.stringify(c)).not.toContain("CANARY");
+  });
+
   it("a binding without a literal name is unresolved, not dropped silently", () => {
     const c = norm(readJsonc('{"kv_namespaces":[{"id":"1"}]}'));
     expect(env(c, "default").bindings).toEqual([]);
@@ -230,6 +257,29 @@ describe("cloudflare.config.ts through the parser child", () => {
   it("a top-level spread of one key makes named environments unresolved for an inheritable key", () => {
     const c = norm({ value: { name: "w", triggers: {}, env: { staging: {} } }, lineOf: () => null, errors: [], dynamic: [{ path: "triggers.crons", line: 2 }] }, "cloudflare-config-ts");
     expect(env(c, "staging").unresolved).toEqual([{ key: "triggers", reason: expect.any(String) }]);
+  });
+
+  it("a spread inside one entry empties that entry; a spread inside one environment spares the others", async () => {
+    vi.mocked(runConfigParser).mockResolvedValue(
+      parsed({
+        value: { name: "w", kv_namespaces: [{ binding: "A", id: "1" }, { binding: "B", id: "2" }], env: { staging: { kv_namespaces: [{ binding: "A", id: "3" }] }, production: { kv_namespaces: [{ binding: "A", id: "4" }] } } },
+        dynamic: [{ path: "kv_namespaces[0]", line: 3 }, { path: "env.staging", line: 8 }],
+      }),
+    );
+    const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
+    expect(env(c, "default").bindings.map((b) => b.name)).toEqual(["B"]);
+    expect(env(c, "default").unresolved).toEqual([{ key: "kv_namespaces", reason: expect.any(String) }, { key: "kv_namespaces", reason: expect.any(String) }]);
+    expect(env(c, "staging").bindings).toEqual([]);
+    expect(env(c, "staging").unresolved).toEqual([{ key: "*", reason: expect.any(String) }]);
+    expect(env(c, "production").bindings).toHaveLength(1);
+    expect(c.environments.map((e) => e.name)).toEqual(["default", "staging", "production"]);
+  });
+
+  it("a spread among the environments makes the environment list unknown", async () => {
+    vi.mocked(runConfigParser).mockResolvedValue(parsed({ value: { name: "w", env: { staging: {} } }, dynamic: [{ path: "env", line: 4 }] }));
+    const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
+    expect(c.environments.map((e) => e.name)).toEqual(["default"]);
+    expect(env(c, "default").unresolved).toEqual([{ key: "env", reason: expect.any(String) }]);
   });
 
   it("a throw or ok:false is not examined with a reason, never guessed", async () => {

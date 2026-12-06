@@ -13,11 +13,20 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is st
 const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|AUTH/i;
 
 // Binding kinds without a dedicated Binding variant: only the name, the config key and `remote` are kept, never
-// other values (spec §8.1 allow-list).
-const OTHER_BINDING_KEYS = [
-  "ai", "ai_search", "ai_search_namespaces", "agent_memory", "analytics", "analytics_engine_datasets", "artifacts", "browser", "dispatch_namespaces",
-  "flagship", "hyperdrive", "images", "media", "mtls_certificates", "pipelines", "ratelimits", "realtimekit", "secrets_store_secrets", "send_email",
-  "stream", "unsafe_hello_world", "vectorize", "version_metadata", "vpc_networks", "vpc_services", "worker_loaders", "workflows",
+// other values (spec §8.1 allow-list). The value is the property that names the binding. A test checks this list
+// against the vendored schema so a new binding kind cannot silently turn "declared" into "absent".
+const OTHER_BINDING_KEYS: Record<string, "binding" | "name"> = Object.fromEntries([
+  ...["ai", "ai_search", "ai_search_namespaces", "agent_memory", "analytics", "analytics_engine_datasets", "artifacts", "assets", "browser", "dispatch_namespaces"].map((k) => [k, "binding"]),
+  ...["flagship", "hyperdrive", "images", "k2", "media", "mtls_certificates", "oidc_tokens", "pipelines", "realtimekit", "secrets_store_secrets", "stream"].map((k) => [k, "binding"]),
+  ...["unsafe_hello_world", "vectorize", "version_metadata", "vpc_networks", "vpc_services", "worker_loaders", "workflows"].map((k) => [k, "binding"]),
+  ...["ratelimits", "send_email"].map((k) => [k, "name"]),
+]);
+// Legacy service-worker bindings: a map from binding name to a path or value. Only the names are kept.
+const NAME_MAP_KEYS = ["wasm_modules", "text_blobs", "data_blobs"];
+/** Every key whose entries declare a binding; exported for the schema coverage test. */
+export const BINDING_KEYS: string[] = [
+  "kv_namespaces", "d1_databases", "r2_buckets", "queues", "durable_objects", "services", "unsafe", "vars",
+  ...Object.keys(OTHER_BINDING_KEYS), ...NAME_MAP_KEYS,
 ];
 
 const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
@@ -65,12 +74,14 @@ function bindingsOf(v: Obj, unresolved: Unresolved): Binding[] {
     script_name: str(b.script_name),
   }));
   each("services", objs(v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "" }));
-  for (const key of OTHER_BINDING_KEYS) {
+  for (const [key, nameKey] of Object.entries(OTHER_BINDING_KEYS)) {
     const raw = v[key];
     if (raw === undefined) continue;
     // A single object (ai, browser, ...) or a list of them.
-    each(key, isObj(raw) ? [raw] : objs(raw), "binding", (b, name) => ({ type: "other", name, config_key: key, remote: remote(b) }));
+    each(key, isObj(raw) ? [raw] : objs(raw), nameKey, (b, name) => ({ type: "other", name, config_key: key, remote: remote(b) }));
   }
+  each("unsafe", objs((isObj(v.unsafe) ? v.unsafe : {}).bindings), "name", (b, name) => ({ type: "other", name, config_key: "unsafe", remote: false }));
+  for (const key of NAME_MAP_KEYS) for (const name of Object.keys(isObj(v[key]) ? (v[key] as Obj) : {})) out.push({ type: "other", name, config_key: key, remote: false });
   for (const [name, value] of Object.entries(isObj(v.vars) ? v.vars : {})) out.push(varBinding(name, value));
   return out;
 }
@@ -104,11 +115,25 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved): EnvConfi
   };
 }
 
-/** Walks `path` in `root` and empties the object found there: all of its keys are unknown once one value is not a literal. */
-function emptyObjectAt(root: Obj, path: (string | number)[]): void {
+function valueAt(root: Obj, path: (string | number)[]): unknown {
   let cur: unknown = root;
   for (const seg of path) cur = isObj(cur) ? cur[seg] : Array.isArray(cur) && typeof seg === "number" ? cur[seg] : undefined;
-  if (isObj(cur)) for (const k of Object.keys(cur)) delete cur[k];
+  return cur;
+}
+
+/**
+ * Empties the container a non-literal part belongs to: all of its keys are unknown once one value is not a literal.
+ * Convention for `dynamic` paths (Task 8 pins it): a path that resolves to an object or array in the literal value is
+ * the container holding a spread or computed part (`""` is the root, `kv_namespaces[0]` an entry); otherwise the path
+ * is a non-literal value and its parent is the container. Returns the container's path.
+ */
+function emptyContainer(root: Obj, path: (string | number)[]): (string | number)[] {
+  const here = valueAt(root, path);
+  const container = isObj(here) || Array.isArray(here) ? path : path.slice(0, -1);
+  const target = container === path ? here : valueAt(root, container);
+  if (Array.isArray(target)) target.length = 0;
+  else if (isObj(target)) for (const k of Object.keys(target)) delete target[k];
+  return container;
 }
 
 /**
@@ -124,11 +149,10 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
   const lost = new Map<string | null, Set<string>>();
   const lose = (scope: string | null, key: string) => lost.set(scope, (lost.get(scope) ?? new Set()).add(key));
   for (const d of read.dynamic) {
-    const parent = parsePathKey(d.path).slice(0, -1);
+    const parent = emptyContainer(root, parsePathKey(d.path));
     const inEnv = parent[0] === "env" && typeof parent[1] === "string";
     const rel = inEnv ? parent.slice(2) : parent;
     const scope = inEnv ? (parent[1] as string) : null;
-    emptyObjectAt(root, parent);
     lose(scope, typeof rel[0] === "string" ? rel[0] : "*");
   }
 
@@ -145,7 +169,8 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
       // `name` is never copied: an environment without its own name deploys as <top name>-<env> (env-worker-name).
       if (key === "env" || key === "$schema" || key === "*" || key === "name" || key in own) continue;
       const s = status(key);
-      if (s === "inherited" && Object.hasOwn(root, key)) effective[key] = root[key];
+      // Top-level-only keys apply to the Worker as a whole and so to every environment (env-top-level-only).
+      if ((s === "inherited" || s === "top_level_only") && Object.hasOwn(root, key)) effective[key] = root[key];
       if (lostTop.has(key) && (s === "inherited" || s === "unknown")) unresolved.push({ key, reason: DYNAMIC_REASON });
       else if (s === "unknown") unresolved.push({ key, reason: table.keys[key] ? "inheritance of this key is unknown" : "key is not in the inheritance table" });
     }
