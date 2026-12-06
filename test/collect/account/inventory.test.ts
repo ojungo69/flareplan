@@ -7,7 +7,7 @@ import { fixtureTransport } from "../../../src/collect/account/fixture.ts";
 import { takeAccountSnapshot } from "../../../src/collect/account/inventory.ts";
 import { loadLatestAccountSnapshot, saveAccountSnapshot } from "../../../src/collect/account/store.ts";
 import type { Identity, Transport } from "../../../src/collect/account/transport.ts";
-import { digest, digestText } from "../../../src/core/canonical.ts";
+import { digestText } from "../../../src/core/canonical.ts";
 import { resolveStateRoot, type StateRoot } from "../../../src/core/paths.ts";
 import { AccountSnapshot, OpName } from "../../../src/core/schema/account.ts";
 
@@ -38,13 +38,20 @@ describe("takeAccountSnapshot", () => {
     expect(snap).toMatchObject({ transport: "fixture", cf_version: null, profile: "default", identity_consistent: true, taken_at: NOW });
     expect(snap.account).toEqual({ label: "main", hash: digestText(A) });
     expect(snap.id).toMatch(/^SNAP-account-[0-9a-f]{4}$/);
-    const { id: _id, digest: d, ...body } = snap;
-    expect(d).toBe(digest(body));
     const text = JSON.stringify(snap);
     for (const s of [A, "example-account", "user@example.invalid", "scopes"]) expect(text).not.toContain(s);
     expect(snap.operations.map((o) => [o.op, o.status])).toEqual(OpName.options.map((op) => [op, op === "workers.settings" ? "unsupported" : "complete"]));
     expect(snap.resources).toContainEqual({ type: "kv_namespace", id: "0000000000000000000000000000000a", title: "example-title-bookings" });
     expect(snap.resources).toContainEqual({ type: "worker", name: "booking-api", compatibility_date: null });
+  });
+
+  it("an unchanged account keeps its digest and ID at another time, so rule results stay reusable", async () => {
+    const take = (now: string) => takeAccountSnapshot(fixtureTransport(BASIC, { profile: "default" }), target, OpName.options, now);
+    const [first, later] = [await take(NOW), await take("2026-12-07T09:30:00.000Z")];
+    expect(later.taken_at).not.toBe(first.taken_at);
+    expect([later.id, later.digest]).toEqual([first.id, first.digest]);
+    const other = await takeAccountSnapshot(fixtureTransport(BASIC, { profile: "default" }), { ...target, label: "other" }, OpName.options, NOW);
+    expect(other.digest).not.toBe(first.digest);
   });
 
   it("an identity that changes during listing skips every operation and keeps no resources", async () => {
@@ -92,11 +99,17 @@ describe("account snapshot store", () => {
   it("keeps the latest snapshot in the private state directory, readable by the owner only", async () => {
     const first = await snapshot();
     await saveAccountSnapshot(root, first);
-    const second = { ...first, taken_at: "2026-12-06T13:00:00.000Z" };
-    const { id: _i, digest: _d, ...body } = second;
-    await saveAccountSnapshot(root, { ...second, digest: digest(body) });
+    await saveAccountSnapshot(root, { ...first, taken_at: "2026-12-06T13:00:00.000Z" });
     expect(await loadLatestAccountSnapshot(root)).toMatchObject({ taken_at: "2026-12-06T13:00:00.000Z" });
     expect((await stat(file())).mode & 0o777).toBe(0o600);
+  });
+
+  it("refuses to save a snapshot whose digest does not match, so whatever saves also loads", async () => {
+    const s = await snapshot();
+    const placeholder = `sha256:${"0".repeat(64)}` as const;
+    await expect(saveAccountSnapshot(root, { ...s, digest: placeholder })).rejects.toMatchObject({ code: "E_VALIDATION", info: { got: "bad_digest" } });
+    await expect(saveAccountSnapshot(root, { ...s, resources: [] })).rejects.toMatchObject({ info: { got: "bad_digest" } });
+    expect(await loadLatestAccountSnapshot(root)).toBeNull();
   });
 
   it("refuses a snapshot edited outside FlarePlan instead of trusting it", async () => {

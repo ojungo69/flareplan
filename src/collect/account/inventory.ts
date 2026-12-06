@@ -1,9 +1,18 @@
-import { digest, digestText } from "../../core/canonical.ts";
+import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
 import { AccountSnapshot, type OpCoverage, type OpName, type Resource } from "../../core/schema/account.ts";
 import type { AccountTarget } from "./identity.ts";
 import { paginate } from "./paginate.ts";
 import type { Identity, Transport } from "./transport.ts";
+
+/**
+ * What was observed, not when or how fast: an unchanged account keeps its digest and ID, so the rules that read
+ * it are reused (the engine keys reuse on this digest, and the clock alone must not block reuse).
+ */
+export function accountDigest(s: Omit<AccountSnapshot, "id" | "digest">): Digest {
+  const { taken_at: _at, operations, ...rest } = s;
+  return digest({ ...rest, operations: operations.map(({ duration_ms: _ms, ...o }) => o) });
+}
 
 const reaches = (i: Identity, accountId: string) => i.authenticated && i.accounts.some((a) => a.id === accountId);
 const sameAccounts = (a: Identity, b: Identity) =>
@@ -43,6 +52,6 @@ export async function takeAccountSnapshot(t: Transport, target: AccountTarget, o
     operations,
     resources,
   };
-  const d = digest(body);
+  const d = accountDigest(body);
   return AccountSnapshot.parse({ ...body, id: makeId("SNAP", "account", d), digest: d });
 }

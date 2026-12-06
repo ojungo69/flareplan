@@ -9,7 +9,6 @@ import { fixtureTransport, replayExec } from "../../../src/collect/account/fixtu
 import { COMMANDS } from "../../../src/commands/index.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 import type { ExecFn } from "../../../src/core/io.ts";
-import { loadRegistry } from "../../../src/core/registry.ts";
 import { AccountSnapshot, type OpCoverage } from "../../../src/core/schema/account.ts";
 import { Envelope } from "../../../src/core/schema/actions.ts";
 
@@ -105,7 +104,7 @@ describe("inspect", () => {
     expect(calls).toEqual([]);
   });
 
-  it("saves the snapshot that check then reads, and registers the account label and hash", async () => {
+  it("saves the snapshot that check then reads", async () => {
     const inspect = await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")));
     expect(inspect.exit).toBe(0);
     expect(accountResult(inspect.env)?.resource_counts).toMatchObject({ worker: 21, kv_namespace: 12 });
@@ -113,9 +112,6 @@ describe("inspect", () => {
       throw new Error("check never runs cf");
     });
     expect(check.env.results).toContainEqual(expect.objectContaining({ rule: "snapshot.coverage", subject: "kv.namespaces.list", status: "pass" }));
-    const registry = await loadRegistry();
-    expect(registry.accounts).toEqual([{ label: "main", hash: digestText(ACCOUNT_ID) }]);
-    expect(registry.projects).toEqual([{ repo, project: "booking-app", account_label: "main" }]);
     for (const s of NEVER) expect(inspect.out + check.out).not.toContain(s);
   });
 

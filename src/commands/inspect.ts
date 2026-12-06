@@ -6,26 +6,15 @@ import { takeAccountSnapshot } from "../collect/account/inventory.ts";
 import { saveAccountSnapshot } from "../collect/account/store.ts";
 import type { Transport } from "../collect/account/transport.ts";
 import { makeAction } from "../core/actions.ts";
-import type { Digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import type { StateRoot } from "../core/paths.ts";
-import { loadRegistry, saveRegistry } from "../core/registry.ts";
+import { loadRegistry } from "../core/registry.ts";
 import { type AccountSnapshot, OpName } from "../core/schema/account.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
 import type { Model } from "../core/schema/model.ts";
 import { type CommandContext, type Command, type Known, runCommand, stateRootFor } from "./context.ts";
-
-/** Keeps the repo's account in registry.json (label and hash only), so later runs map the label without the config. */
-async function register(repo: string, project: string, label: string, hash: Digest): Promise<void> {
-  const reg = await loadRegistry();
-  await saveRegistry({
-    ...reg,
-    accounts: reg.accounts.some((a) => a.label === label) ? reg.accounts : [...reg.accounts, { label, hash }],
-    projects: [...reg.projects.filter((p) => p.repo !== repo), { repo, project, account_label: label }],
-  });
-}
 
 /** Resolves the target account and takes its snapshot; returns an Action instead when the user must act first. */
 async function inspectAccount(root: StateRoot, m: Model, ctx: CommandContext, known: Known): Promise<AccountSnapshot | Action> {
@@ -47,8 +36,6 @@ async function inspectAccount(root: StateRoot, m: Model, ctx: CommandContext, kn
     if (!("accountId" in target)) return target;
     const snapshot = await takeAccountSnapshot(t, target, OpName.options, ctx.now);
     await saveAccountSnapshot(root, snapshot);
-    // Only a label flareplan.yaml names is registered; "unlabeled" or a label read from the registry adds nothing.
-    if (snapshot.identity_consistent && label !== null) await register(root.repo, m.settings.project, label, snapshot.account.hash);
     return snapshot;
   } finally {
     await rm(cwd, { recursive: true, force: true });
