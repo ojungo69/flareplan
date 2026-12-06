@@ -226,6 +226,19 @@ describe("lock", () => {
 });
 
 describe("events", () => {
+  it("rejects an oversized event before publishing its record", async () => {
+    const ledger = await openLedger(root);
+    const now = `2026-12-06T06:00:00.${"0".repeat(64 * 1024)}Z`;
+    expect(LedgerEvent.shape.at.safeParse(now).success).toBe(true);
+    const rejection = await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now }).then(() => null, (e: unknown) => e);
+    expect(rejection).toMatchObject({
+      code: "E_VALIDATION",
+      info: { path: "ledger/events.jsonl", got: "too_large" },
+    });
+    expect(await ledger.read("SourceFact", "SF-kv-no-atomic")).toBeNull();
+    expect(await ledger.events()).toEqual([]);
+  });
+
   it("appends one line per write", async () => {
     const ledger = await openLedger(root);
     const first = await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
@@ -241,6 +254,32 @@ describe("events", () => {
 });
 
 describe("verify", () => {
+  it("reports an unsafe record as bad_schema and keeps checking other records", async () => {
+    const ledger = await openLedger(root);
+    const facts = join(root.ledger, "facts");
+    await mkdir(facts, { recursive: true });
+    await symlink("SF-z-broken.json", join(facts, "SF-a-link.json"));
+    await writeFile(join(facts, "SF-z-broken.json"), "{ not json");
+    expect(await ledger.verify()).toEqual([
+      { id: "SF-a-link", file: "ledger/facts/SF-a-link.json", problem: "bad_schema" },
+      { id: "SF-z-broken", file: "ledger/facts/SF-z-broken.json", problem: "bad_schema" },
+    ]);
+  });
+
+  it("checks event coverage when the ledger directory cannot be written", async () => {
+    const ledger = await openLedger(root);
+    const written = await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    await chmod(root.ledger, 0o555);
+    try {
+      expect(await ledger.verify()).toEqual([]);
+      await writeFile(join(root.ledger, "events.jsonl"), "");
+      expect(await ledger.verify()).toEqual([{ id: written.id, file: `ledger/facts/${written.id}.json`, problem: "missing_event" }]);
+      expect(await readdir(root.ledger)).not.toContain(".lock");
+    } finally {
+      await chmod(root.ledger, 0o755);
+    }
+  });
+
   it("waits for the writer between publishing a record and appending its event", async () => {
     const ledger = await openLedger(root);
     const written = await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });

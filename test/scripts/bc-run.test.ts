@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ const RUN = fileURLToPath(new URL("../../evals/bc/run.py", import.meta.url));
 /** Calls a function of evals/bc/run.py (stdlib only, run with -I as the script itself is) and returns its JSON result. */
 function py(expr: string, data: unknown = null, env: Record<string, string> = {}): unknown {
   const code = `import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location("bc_run", sys.argv[1])\nm = importlib.util.module_from_spec(spec)\nD = json.loads(sys.argv[2])\nspec.loader.exec_module(m)\nprint(json.dumps(${expr}))`;
-  const r = spawnSync("python3", ["-I", "-c", code, RUN, JSON.stringify(data)], { encoding: "utf8", env: { ...process.env, ...env } });
+  const r = spawnSync("python3", ["-I", "-B", "-c", code, RUN, JSON.stringify(data)], { encoding: "utf8", env: { ...process.env, ...env } });
   if (r.status !== 0) throw new Error(r.stderr);
   return JSON.parse(r.stdout);
 }
@@ -83,6 +83,50 @@ describe("evals/bc/run.py", () => {
       await writeFile(join(ref, f), "second");
       expect(conditions()).not.toEqual(before);
     }
+  });
+
+  it.each([
+    ["ARM_MODEL", "different-model"],
+    ["ARM_BUDGET_USD", "1"],
+    ["DISALLOWED", ["Bash"]],
+    ["ARM_TIMEOUT_S", 10],
+  ])("invalidates both arms when the solver's %s changes", (setting, replacement) => {
+    const read = 'm.conditions(m.Path(D[0]), m.Path(D[0]), "p1", arm, "prompt")["solver_config"]';
+    const fingerprints = (expr: string) => py(`[${expr} for arm in ("B", "C")]`, [dir, setting, replacement]);
+    const before = fingerprints(read) as string[];
+    expect(fingerprints(read)).toEqual(before);
+    const after = fingerprints(`setattr(m, D[1], D[2]) or ${read}`) as string[];
+    expect(after[0]).not.toBe(before[0]);
+    expect(after[1]).not.toBe(before[1]);
+  });
+
+  it("fingerprints arm C's installed dependencies, including pnpm links to optional native bindings", async () => {
+    const root = join(dir, "frozen");
+    const modules = join(root, "node_modules");
+    const store = join(modules, ".pnpm", "parser@1.0.0", "node_modules");
+    const parser = join(store, "parser");
+    const native = join(modules, ".pnpm", "binding@1.0.0", "node_modules", "binding");
+    await mkdir(root);
+    await writeFile(join(root, "package.json"), JSON.stringify({ dependencies: { parser: "1.0.0" } }));
+    const conditions = (arm: "B" | "C") => py('m.conditions(m.Path(D[0]), m.Path(D[0]), "p1", D[1], "prompt")', [root, arm]);
+    const baseB = conditions("B");
+    const missing = conditions("C");
+    await mkdir(parser, { recursive: true });
+    await mkdir(native, { recursive: true });
+    await writeFile(join(parser, "package.json"), JSON.stringify({ optionalDependencies: { binding: "1.0.0" } }));
+    await writeFile(join(native, "package.json"), "{}");
+    const binary = join(native, "binding.node");
+    await writeFile(binary, "first");
+    await symlink(".pnpm/parser@1.0.0/node_modules/parser", join(modules, "parser"));
+    await symlink("../../binding@1.0.0/node_modules/binding", join(store, "binding"));
+    const installed = conditions("C");
+    expect(installed).not.toEqual(missing);
+    expect(conditions("C")).toEqual(installed);
+    await writeFile(binary, "second");
+    expect(conditions("C")).not.toEqual(installed);
+    expect(conditions("B")).toEqual(baseB);
+    await rm(join(modules, "parser"));
+    expect(conditions("C")).toEqual(missing);
   });
 
   it("refuses to judge arms recorded under other conditions, and resolves a relative --frozen", async () => {

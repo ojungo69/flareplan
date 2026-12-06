@@ -1,4 +1,4 @@
-import { cp, readFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BRIEF_ACTIONS, briefText } from "../../src/commands/next.ts";
@@ -55,6 +55,15 @@ describe("flareplan next --brief", () => {
     expect(out).toContain("flareplan next --json --state-dir='../home/alternate space'\\''s'");
   });
 
+  it("points to a JSON plan with the same requirement and limit", async () => {
+    const req = "REQ-no-double-booking";
+    let out = "";
+    await COMMANDS.next!(["--brief", "--for", req, "--limit", "1"], {
+      cwd: s.repo, now: NOW, exec: noExec, fetcher: async () => { throw new Error("offline"); }, stdout: (t) => { out += t; },
+    });
+    expect(out).toContain(`flareplan next --json --for='${req}' --limit='1'`);
+  });
+
   it("records attempt traces only for the agent actions printed in brief text", async () => {
     await writeUserConfig(s);
     await seedDecision(s);
@@ -68,6 +77,40 @@ describe("flareplan next --brief", () => {
     await briefCli(s.repo);
     const traces = JSON.parse(await readFile(join(root.privateDir, "next/attempts.json"), "utf8"));
     expect(Object.keys(traces)).toEqual(ordered.slice(0, BRIEF_ACTIONS).filter((a) => a.actor !== "user").map((a) => a.id));
+  });
+
+  it("counts already-stuck actions beyond the brief without updating their traces", async () => {
+    for (let i = 0; i < BRIEF_ACTIONS + 2; i++) await seedDecision(s, { key: `booking-${i}` });
+    const root = await s.root();
+    const { plan } = await planNext(root, NOW);
+    const hidden = plan.agent.slice(BRIEF_ACTIONS).find((a) => a.do.argv[1] === "attest")!;
+    expect(hidden).toBeDefined();
+    const stored = { n: 3, trace: "older-run" };
+    const dir = join(root.privateDir, "next");
+    const attempts = join(dir, "attempts.json");
+    await mkdir(dir);
+    await writeFile(attempts, JSON.stringify({ [hidden.id]: stored }));
+
+    const { out } = await briefCli(s.repo);
+    expect(out).not.toContain(hidden.id);
+    expect(out.split("\n")[0]).toContain("1 stuck after 3+ attempts");
+    expect(JSON.parse(await readFile(attempts, "utf8"))[hidden.id]).toEqual(stored);
+  });
+
+  it("counts test templates for the filtered plan beyond the brief", async () => {
+    // The open obligations block decisions and rank above the missing template for claimSlot.
+    for (let i = 0; i < BRIEF_ACTIONS; i++) {
+      await seedDecision(s, { key: `booking-${i}`, subject: "kv.read-then-write:src/booking.ts#otherClaim" });
+    }
+
+    let out = "";
+    await COMMANDS.next!(["--brief", "--for", "REQ-no-double-booking"], {
+      cwd: s.repo, now: NOW, exec: noExec, fetcher: async () => { throw new Error("offline"); }, stdout: (t) => { out += t; },
+    });
+    const actions = out.split("\n").filter((line) => line.startsWith("- "));
+    expect(actions).toHaveLength(BRIEF_ACTIONS);
+    expect(actions.every((line) => line.includes("obligation_not_run"))).toBe(true);
+    expect(out.split("\n")[0]).toContain("1 test templates");
   });
 
   it("never repeats text from the repository: config names, code keys, requirement text", async () => {

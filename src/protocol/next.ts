@@ -221,10 +221,17 @@ function traceOf(m: Model, a: Action): string | null {
  * the agent acted and the action is still there (spec §13.3). Listing an action again is no attempt. A verb that
  * leaves no trace, a run that failed before writing anything, and an action for the user (not the agent's to retry)
  * stay at 0. Counts of actions that are no longer pending are dropped, so a resolved action starts over. Kept in
- * privateDir, outside the repository.
+ * privateDir, outside the repository. Actions beyond the display limit report their saved counts and keep their
+ * previous traces.
  */
 // shortcut: two attempts between two listings count once; read the runs under privateDir/attest if that hides a loop.
-export async function countAttempts(root: StateRoot, m: Model, shown: readonly Action[], pending: ReadonlySet<string>): Promise<Action[]> {
+export async function countAttempts(
+  root: StateRoot,
+  m: Model,
+  ordered: readonly Action[],
+  pending: ReadonlySet<string>,
+  displayLimit = Number.POSITIVE_INFINITY,
+): Promise<Action[]> {
   const path = await safePath(root.privateDir, ATTEMPTS);
   let text: string | null = null;
   try {
@@ -241,10 +248,11 @@ export async function countAttempts(root: StateRoot, m: Model, shown: readonly A
   }
   const counts: z.infer<typeof Attempts> = {};
   for (const [id, c] of Object.entries(prev)) if (pending.has(id)) counts[id] = c;
-  const out = shown.map((a) => {
+  const out = ordered.map((a, index) => {
     if (a.actor === "user") return a;
-    const trace = traceOf(m, a);
     const before = prev[a.id];
+    if (index >= displayLimit) return { ...a, attempts: before?.n ?? 0 };
+    const trace = traceOf(m, a);
     const n = before === undefined ? 0 : before.n + (trace !== null && trace !== before.trace ? 1 : 0);
     counts[a.id] = { n, trace };
     return { ...a, attempts: n };
