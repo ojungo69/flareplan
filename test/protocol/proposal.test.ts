@@ -132,6 +132,15 @@ describe("validateProposal", () => {
     ]);
   });
 
+  it("rejects a code_changed glob whose matching can take time without bound, and keeps the usual ones", async () => {
+    const p = await fixture();
+    const globs = ["src/{a,b}.ts", "src/{1..99999999}.ts", "*a*a*a*a*b", "src/+(a).ts", "src/**/*.ts", "**/handlers/**/*.test.ts", "src/*/x?[ab]*.ts"];
+    p.not_selected[0].reconsider_when = globs.map((code_changed) => ({ code_changed }));
+    expect(validateProposal(p, m).map((e) => [e.code, e.path, e.got])).toEqual(
+      globs.slice(0, 4).map((g, j) => ["E_VALIDATION", `/not_selected/0/reconsider_when/${j}/code_changed`, g]),
+    );
+  });
+
   it("is the proposal validate command", async () => {
     expect((await t.run(["proposal", "validate", PROPOSAL])).env.results[0]).toEqual({ file: "inputs/proposals/booking-write-path.json", valid: true });
     const bad = await t.run(["proposal", "validate", ".flareplan/inputs/requirements/no-double-booking.yaml"]);

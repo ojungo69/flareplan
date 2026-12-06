@@ -220,6 +220,11 @@ export function validateProposal(p: unknown, m: Model): ErrorInfo[] {
     for (const [j, pr] of n.reconsider_when.entries()) {
       const at = `/not_selected/${i}/reconsider_when/${j}`;
       if ("fact_changed" in pr) fact(pr.fact_changed, `${at}/fact_changed`);
+      // Matching such a glob can take time without bound (braces expand; extglobs and many `*` backtrack), and review,
+      // explain, check and changes all match it against every scanned file.
+      if ("code_changed" in pr && (/[{}]|[@!+*?]\(/.test(pr.code_changed) || pr.code_changed.replaceAll("**", "").split("*").length > 4)) {
+        problems.push({ code: "E_VALIDATION", path: `${at}/code_changed`, expected: "a glob with at most three * besides **, and no braces or extglobs: split it into several code_changed", got: pr.code_changed });
+      }
       // A predicate about a requirement that does not exist could never fire.
       if ("requirement_changed" in pr && !reqs.includes(pr.requirement_changed)) {
         problems.push({ code: "E_VALIDATION", path: `${at}/requirement_changed`, expected: "an existing requirement ID", got: pr.requirement_changed, did_you_mean: didYouMean(pr.requirement_changed, reqs) });

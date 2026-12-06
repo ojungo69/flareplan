@@ -1,6 +1,7 @@
 import { appendFile, link, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { computeImpacts } from "../../src/changes/impact.ts";
 import { accountDigest } from "../../src/collect/account/inventory.ts";
 import { saveAccountSnapshot } from "../../src/collect/account/store.ts";
 import { digest, digestText } from "../../src/core/canonical.ts";
@@ -342,20 +343,42 @@ describe("what a reconsider-when watches is a dependency too", () => {
     expect(watched.map((r) => r.status)).toEqual(["not_fired", "not_fired"]);
   });
 
-  it("a decision recorded without that baseline is refused on the same proposal, naming it as added, until --rebase", async () => {
-    await editProposal((p) => p.not_selected[0].reconsider_when.push({ fact_changed: "SF-api-d1-list" }));
+  it("records a baseline for each scanned file a watched code_changed glob matches, so an edit to an uncited one fires", async () => {
+    // src/index.ts is scanned, but no claim cites it (they cite src/booking.ts).
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "src/index.ts" }));
+    expect([0, 1, 4]).toContain((await t.run(["review", FILE])).exit);
+    const status = (m: Awaited<ReturnType<typeof loadModel>>) => explainDecision(m.decisions[0]!, m).reconsider_when.find((r) => "code_changed" in r.predicate)?.status;
+    const m = await loadModel(t.root, { now: T1 });
+    expect(Object.keys(m.decisions[0]!.deps.code)).toContain("src/index.ts");
+    expect(status(m)).toBe("not_fired");
+    await appendFile(join(t.repo, "src/index.ts"), "\n// edited after the review\n");
+    const later = await loadModel(t.root, { now: T2 });
+    expect(status(later)).toBe("fired");
+    expect(await computeImpacts(t.root, later, T2)).toContainEqual(expect.objectContaining({ trigger: { code_changed: "src/index.ts" } }));
+  });
+
+  it("a decision an older FlarePlan recorded without those baselines stays as it is: what it did not record is no change", async () => {
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ fact_changed: "SF-api-d1-list" }, { code_changed: "src/index.ts" }));
     await t.run(["review", FILE]);
-    // What an older FlarePlan recorded: the same proposal, without the watched fact in deps.
+    // What an older FlarePlan recorded: the same proposal, without the watched fact and file in deps.
     const d = (await loadModel(t.root, { now: T1 })).decisions[0]!;
-    const { "SF-api-d1-list": _watched, ...facts } = d.deps.facts;
-    const deps = { ...d.deps, facts };
+    const { "SF-api-d1-list": _fact, ...facts } = d.deps.facts;
+    const { "src/index.ts": _file, ...code } = d.deps.code;
+    const deps = { ...d.deps, facts, code };
     const p = ProposalInput.parse(JSON.parse(await readFile(join(t.repo, FILE), "utf8")));
     const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
-    await (await openLedger(t.root)).write("Decision", { ...content, deps, inputs_digest: decisionInputsDigest(digest(p), deps) }, { expectRevision: revision, actor: "agent", now: T1 });
-    const refused = await t.run(["review", FILE]);
-    expect(refused.env.errors).toEqual([expect.objectContaining({ code: "E_REVISION_CONFLICT", path: "SF-api-d1-list", got: "added", fix: expect.objectContaining({ do: { argv: expect.arrayContaining(["--rebase"]) } }) })]);
-    expect([0, 1, 4]).toContain((await t.run(["review", FILE, "--rebase"])).exit);
-    expect(Object.keys((await loadModel(t.root, { now: T1 })).decisions[0]!.deps.facts)).toContain("SF-api-d1-list");
+    const old = await (await openLedger(t.root)).write("Decision", { ...content, deps, inputs_digest: decisionInputsDigest(digest(p), deps) }, { expectRevision: revision, actor: "agent", now: T1 });
+    // Not refused, and not rewritten: a rewrite would start the decision over (review and judgments gone).
+    const again = await t.run(["review", FILE], T2);
+    expect(again.env.errors).toEqual([]);
+    expect(decisionOf(again.env).revision).toBe(old.revision);
+    // Without a baseline, explain says the watched fact cannot be judged, never that it did not change.
+    const m = await loadModel(t.root, { now: T2 });
+    expect(explainDecision(m.decisions[0]!, m).reconsider_when.filter((r) => "fact_changed" in r.predicate && r.predicate.fact_changed === "SF-api-d1-list").map((r) => r.status)).toEqual(["not_evaluated"]);
+    // A real change is still refused, and only it is named.
+    const req = join(t.root.root, "inputs/requirements/no-double-booking.yaml");
+    await writeFile(req, (await readFile(req, "utf8")).replace("title: 同じ枠の二重予約を防ぐ", "title: 同じ枠の二重予約を確実に防ぐ"));
+    expect((await t.run(["review", FILE], T2)).env.errors).toEqual([expect.objectContaining({ code: "E_REVISION_CONFLICT", path: "REQ-no-double-booking", got: "changed" })]);
   });
 });
 

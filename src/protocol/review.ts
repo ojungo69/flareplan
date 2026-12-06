@@ -1,5 +1,5 @@
 import { mkdir, readdir, realpath } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
+import { basename, join, matchesGlob, relative, sep } from "node:path";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
@@ -88,9 +88,8 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
 }
 
 /**
- * Records only the inputs the proposal actually cites or watches (spec §6.7): the account snapshot only when a claim
- * cites an observation, so a later `inspect --account` does not change a decision that never read the account; and
- * each fact and requirement a reconsider-when watches, since without a baseline it could never fire. Unknown
+ * Records only the inputs the proposal actually cites (spec §6.7): the account snapshot only when a claim cites an
+ * observation, so a later `inspect --account` does not change a decision that never read the account. Unknown
  * references are left to evidence.integrity. A cited file the scan skipped keeps its digest from `keep` (the record's
  * deps), as currentBase does, so the decision still depends on it and a later change to it is still seen.
  */
@@ -100,14 +99,9 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: De
   const requirements: Record<string, Digest> = {};
   const facts: Record<string, Digest> = {};
   const code: Record<string, Digest> = {};
-  const watched = p.not_selected.flatMap((n) => n.reconsider_when);
-  for (const id of [...p.requirements, ...watched.flatMap((w) => ("requirement_changed" in w ? [w.requirement_changed] : []))]) {
+  for (const id of p.requirements) {
     const r = m.requirements.find((x) => x.id === id);
     if (r) requirements[id] = r.digest;
-  }
-  for (const id of watched.flatMap((w) => ("fact_changed" in w ? [w.fact_changed] : []))) {
-    const f = m.facts.get(id);
-    if (f) facts[id] = factDigest(f);
   }
   const evidence = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
   for (const ev of evidence) {
@@ -122,6 +116,36 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: De
   for (const o of obligations) code[o.test.file] = o.test.file_digest;
   const snapshot = evidence.some((ev) => "observation" in ev) ? (m.account?.id ?? null) : null;
   return { requirements, facts, code, snapshot, rules: Object.fromEntries(ALL_RULES.map((r) => [r.id, r.version])) };
+}
+
+/**
+ * The cited deps plus a baseline for each input a reconsider-when watches, without which it could never fire (spec
+ * §7.1): the fact, the requirement, and each scanned file a code_changed glob matches, under its path as
+ * changes/predicates.ts reads it. A watched file the scan does not have stays without one, so it reads not evaluated.
+ */
+function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps): DecisionDeps {
+  const deps = { ...cited, requirements: { ...cited.requirements }, facts: { ...cited.facts }, code: { ...cited.code } };
+  for (const w of p.not_selected.flatMap((n) => n.reconsider_when)) {
+    if ("requirement_changed" in w) {
+      const r = m.requirements.find((x) => x.id === w.requirement_changed);
+      if (r) deps.requirements[r.id] = r.digest;
+    } else if ("fact_changed" in w) {
+      const f = m.facts.get(w.fact_changed);
+      if (f) deps.facts[f.id] = factDigest(f);
+    } else if ("code_changed" in w) {
+      for (const f of m.code.files) if (!Object.hasOwn(deps.code, f.path) && matchesGlob(f.path, w.code_changed)) deps.code[f.path] = f.digest;
+    }
+  }
+  return deps;
+}
+
+/**
+ * `now` as a record made by `was`'s FlarePlan would hold it: an older one did not keep what only a reconsider-when
+ * watches, so a watched input `was` lacks is left out, as a newer rule set is. Cited inputs are always compared.
+ */
+function asRecorded(was: DecisionDeps, now: DecisionDeps, cited: DecisionDeps): DecisionDeps {
+  const keep = (part: "requirements" | "facts" | "code") => Object.fromEntries(Object.entries(now[part]).filter(([k]) => Object.hasOwn(cited[part], k) || Object.hasOwn(was[part], k)));
+  return { ...now, requirements: keep("requirements"), facts: keep("facts"), code: keep("code"), rules: was.rules };
 }
 
 /** Decision.inputs_digest: a Merkle hash over the proposal and every recorded dependency (spec §6.3). */
@@ -256,7 +280,8 @@ export async function reviewProposal(
   const current = await ledger.read("Decision", id);
   // Only a write that accepts the current inputs (--rebase, an update) keeps a skipped file's old digest: a plain
   // re-review of the same proposal is still refused, naming the file that could not be examined.
-  const deps = depsOf(p, model, obligations, opts.rebase || existing ? current?.deps : undefined);
+  const cited = depsOf(p, model, obligations, opts.rebase || existing ? current?.deps : undefined);
+  const deps = withWatched(p, model, cited);
   const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   // An update keeps its decision's key: the key names the decision's one ADR, so another decision's key would take
   // over that one's ADR, and a new key would leave the old ADR behind at an older revision.
@@ -286,14 +311,14 @@ export async function reviewProposal(
   }
   let decision: Decision;
   // The proposal and what it cites are unchanged. A newer rule set alone is not a reason to refuse or rewrite:
-  // check evaluates the current rules anyway.
-  if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, { ...deps, rules: current.deps.rules })) {
+  // check evaluates the current rules anyway. Nor is a watched input an older FlarePlan did not record.
+  if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, asRecorded(current.deps, deps, cited))) {
     decision = current;
   } else {
     // This same proposal was recorded before (its digest is part of the record's inputs digest) and an input changed:
     // refused, or with --rebase recorded again from the record's current revision, starting over as any update does.
     const own = current && !existing && decisionInputsDigest(proposalDigest, current.deps) === current.inputs_digest ? current : null;
-    if (own && !opts.rebase) throw refuse(depsChanges(own.deps, deps, model), [id], "decision_inputs_changed", { decision: id });
+    if (own && !opts.rebase) throw refuse(depsChanges(own.deps, asRecorded(own.deps, deps, cited), model), [id], "decision_inputs_changed", { decision: id });
     const content: RecordContent<"Decision"> = {
       id,
       key: p.decision.key,
