@@ -36,8 +36,9 @@ function usage(sub: string | undefined, positionals: string[], flags: Flags): vo
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
 
 /**
- * FlarePlan never picks a side of a conflict (spec §8.3), so each topic in conflict waits on a person. The action
- * points at the search that lists every fact of the topic; no verb records the person's choice yet.
+ * FlarePlan never picks a side of a conflict (spec §8.3), so each topic in conflict waits on a person, who keeps one
+ * of its conflict facts with `facts resolve` at a terminal. That holds after the outdated page is fixed too: its old
+ * quote, now stale, still disagrees until the person sets it aside.
  */
 function conflictActions(facts: readonly SourceFact[]): Action[] {
   const byTopic = new Map<string, string[]>();
@@ -49,7 +50,8 @@ function conflictActions(facts: readonly SourceFact[]): Action[] {
       blocking: ids,
       template: "facts_disagree",
       params: { facts: ids.join(" ") },
-      argv: ["facts", "search", topic],
+      argv: ["facts", "resolve", "<fact to keep>", "--reason", "<why>"],
+      options: ids,
       doneWhen: `no fact on ${topic} is in conflict`,
     }),
   );
@@ -97,13 +99,14 @@ export const sources: Command = (argv, ctx) =>
       const peers = disagreeing(all, fact);
       const conflict = peers.length > 0 ? `; in conflict with ${peers.map((p) => `${p.id} (${p.freshness})`).join(", ")}` : "";
       const suspicious = fact.suspicious_content ? "; the page holds instruction-like text (suspicious_content)" : "";
+      const aside = fact.set_aside ? `; set aside for ${fact.set_aside.kept}` : "";
       return {
         parts: {
           results: [fact, ...peers],
           actions: conflictActions(all.filter((f) => topicOf(f) === topicOf(fact))),
           errors: [],
           // The peer list goes last: the summary is clipped at 300 characters, and results name every peer.
-          summary: `${fact.id}: ${fact.freshness}${suspicious}; ${NUMBERS_ONLY}${conflict}`,
+          summary: `${fact.id}: ${fact.freshness}${aside}${suspicious}; ${NUMBERS_ONLY}${conflict}`,
         },
       };
     } catch (e) {

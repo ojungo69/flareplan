@@ -3,18 +3,33 @@
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: " " };
 
+// From each `<!--` to the first `-->` after it. A scan, not a pattern: a pattern pays its whole window again at
+// every unclosed `<!--`, tens of seconds on a 5 MB page of them.
+function dropComments(md: string): string {
+  let out = "";
+  let from = 0;
+  for (let open = md.indexOf("<!--"); open >= 0; open = md.indexOf("<!--", from)) {
+    const close = md.indexOf("-->", open + 4);
+    if (close < 0) break;
+    out += md.slice(from, open);
+    from = close + 3;
+  }
+  return out + md.slice(from);
+}
+
 /**
  * What a reader sees: no link targets, emphasis, code marks, footnote markers, HTML tags, escapes or entities.
  * Every span pattern has a length bound: an unbounded one is quadratic on a 5 MB page full of unclosed `[` or `**`.
+ * A link opens at an unescaped `[`, and its text cannot hold `[`, so each `[` of a run (`[[[`, `\[\[\[`) fails at
+ * once instead of scanning its window; the inner link of `[a [b](u)` still matches, and stray brackets go below.
  */
 export function toPlainText(md: string): string {
   return (
-    md
-      .replace(/<!--[\s\S]{0,2000}?-->/g, "")
+    dropComments(md)
       .replace(/<sup\b[^<>]{0,100}>[^<]{0,100}<\/sup>/gi, "")
       // [text](url "title") and ![alt](url): keep the text; URLs may hold one level of parentheses.
-      .replace(/!?\[((?:\\.|[^\\\]\n]){0,300})\]\((?:[^()\s]|\([^()\s]{0,300}\)){0,1000}(?:\s+"[^"\n]{0,300}")?\)/g, "$1")
-      .replace(/\[((?:\\.|[^\\\]\n]){0,300})\]\[[^\]\n]{0,100}\]/g, "$1")
+      .replace(/(?<!\\)!?\[((?:\\.|[^\\[\]\n]){0,300})\]\((?:[^()\s]|\([^()\s]{0,300}\)){0,1000}(?:\s+"[^"\n]{0,300}")?\)/g, "$1")
+      .replace(/(?<!\\)\[((?:\\.|[^\\[\]\n]){0,300})\]\[[^\]\n]{0,100}\]/g, "$1")
       // Tags only: <YOUR_ACCOUNT_ID> and <https://...> are not tags and stay. A line break stays a space.
       .replace(/<br\s*\/?>/gi, " ")
       .replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, "")
@@ -67,14 +82,14 @@ export function splitSections(md: string): Section[] {
 }
 
 // One paragraph, list item or table row, projected and whitespace-normalized. Quotes never span two units.
-interface Unit {
+export interface Unit {
   heading: string;
   text: string;
   row: boolean;
 }
 
-
-function units(md: string): Unit[] {
+/** The units quotes are matched in: split a page once, then match each of its facts with matchQuote. */
+export function pageUnits(md: string): Unit[] {
   const out: Unit[] = [];
   for (const s of splitSections(md)) {
     let buf: string[] = [];
@@ -84,8 +99,9 @@ function units(md: string): Unit[] {
     };
     // A heading can be quoted too; like a row, it is its own whole context.
     push(s.heading, true);
+    // An empty block yields no unit; skipping its projection saves seconds on a 5 MB page of one-line sections.
     const flush = () => {
-      push(buf.join("\n"), false);
+      if (buf.length > 0) push(buf.join("\n"), false);
       buf = [];
     };
     for (const line of s.text.split("\n")) {
@@ -141,7 +157,7 @@ function sentencesOf(u: Unit): string[] {
 
 /** Every sentence (or table row) of a page with its section heading, in page order. */
 export function pageSentences(md: string): { heading: string; text: string }[] {
-  return units(md).flatMap((u) => sentencesOf(u).map((text) => ({ heading: u.heading, text })));
+  return pageUnits(md).flatMap((u) => sentencesOf(u).map((text) => ({ heading: u.heading, text })));
 }
 
 export interface Nearest {
@@ -172,13 +188,20 @@ function similarity(a: Set<string>, b: Set<string>): number {
  * sentences: page text, which callers must treat as untrusted.
  */
 export function findQuote(md: string, quote: string): QuoteMatch {
-  const q = projectQuote(quote);
-  const all = units(md);
+  return matchQuote(pageUnits(md), projectQuote(quote), true);
+}
+
+/**
+ * findQuote for a quote already projected, such as the text `sources add` stores: projecting it again can change it
+ * (`\*all\*` → `*all*` → `all`). The nearest sentences read the whole page, so they are computed only on request.
+ */
+export function matchQuote(all: readonly Unit[], q: string, withNearest = false): QuoteMatch {
   if (q === "") return { found: false, section: null, context: null, nearest: [] };
   for (const u of all) {
     const at = u.text.indexOf(q);
     if (at >= 0) return { found: true, section: clip(u.heading, SECTION_MAX), context: contextOf(u, at, at + q.length), nearest: [] };
   }
+  if (!withNearest) return { found: false, section: null, context: null, nearest: [] };
   const target = trigrams(q);
   const nearest = all
     .flatMap((u) => sentencesOf(u).map((snippet) => ({ heading: u.heading, snippet })))

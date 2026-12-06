@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { findQuote, pageSentences, splitSections, toPlainText } from "../../../src/collect/sources/markdown.ts";
+import { isSuspicious } from "../../../src/collect/sources/suspicious.ts";
 
 const doc = (rel: string) => readFileSync(fileURLToPath(new URL(`../../../fixtures/docs/${rel}`, import.meta.url)), "utf8");
 const KV = doc("raw/consistency-semantics--kv-how.md");
@@ -108,6 +109,34 @@ describe("adversarial pages", () => {
     const started = performance.now();
     expect(findQuote(page, "not there").found).toBe(false);
     expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  // At the 5 MB fetch cap the wave-1 code (aa6b28d) spent 11 to 19 s of CPU on each opener run in the matcher and the
+  // detector together: every `[`, `![`, `<!--` or `\[` of the run scanned its whole window again. They now take under
+  // 0.7 s each. The 1.3 million one-line sections of the last run took 5.4 s there and about 3.3 s now (up to 4 s inside
+  // the full suite), so its budget catches only a slowdown of about 2 times or more. Each run has its own budget, so one
+  // run slowing down fails even when the others stay fast. It counts this process's CPU time, not the clock: other
+  // processes on a loaded machine stretch the clock many times over.
+  it.each<[string, number]>([
+    ["[", 2_000],
+    ["![", 2_000],
+    ["<!--", 2_000],
+    ["\\[", 2_000],
+    ["# a\n", 8_000],
+  ])("splits and checks a 5 MB page of %j in under %i ms of CPU", { timeout: 120_000 }, (unit, budget) => {
+    const page = unit.repeat(Math.floor((5 * 1024 * 1024) / unit.length));
+    const before = process.cpuUsage();
+    expect(findQuote(page, "not there").found).toBe(false);
+    expect(isSuspicious(page)).toBe(false);
+    const { user, system } = process.cpuUsage(before);
+    expect((user + system) / 1000).toBeLessThan(budget);
+  });
+
+  it("drops a comment up to its first closing mark, whatever its length, and keeps text after an unclosed one", () => {
+    expect(toPlainText(`a <!-- ${"x".repeat(5000)} --> b <!-- c -->d`)).toBe("a b d");
+    expect(toPlainText("a <!-- b <!-- c --> d")).toBe("a d");
+    expect(toPlainText("a <!-- b")).toBe("a <!-- b");
+    expect(toPlainText("\\[x](y) and [z](w)")).toBe("[x(y) and z");
   });
 
   // 300k sentence ends in one paragraph (1.2 MB) once overflowed the call stack when the context was cut.

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import * as z from "zod";
 import { makeAction } from "../../core/actions.ts";
 import { canonicalize, type Digest, digestText } from "../../core/canonical.ts";
-import { FlareplanError } from "../../core/errors.ts";
+import { didYouMean, FlareplanError } from "../../core/errors.ts";
 import { makeId } from "../../core/ids.ts";
 import type { Fetcher } from "../../core/io.ts";
 import type { Ledger, RecordContent } from "../../core/ledger.ts";
@@ -10,7 +10,7 @@ import { type Freshness, Key } from "../../core/schema/common.ts";
 import { parseInput } from "../../core/schema/parse.ts";
 import { type Decision, SourceFact } from "../../core/schema/records.ts";
 import { fetchPage } from "./fetcher.ts";
-import { findQuote, HIDDEN, type Nearest } from "./markdown.ts";
+import { HIDDEN, matchQuote, type Nearest, pageUnits, projectQuote, type Unit } from "./markdown.ts";
 import { isSuspicious } from "./suspicious.ts";
 
 // Fact intake and freshness (spec §8.3). A fact enters only after FlarePlan fetched its page from an allowed host and
@@ -59,17 +59,30 @@ const numbersOf = (quote: string) => new Set((quote.match(/\d[\d,]*(?:\.\d+)?/g)
 const within = (a: Set<string>, b: Set<string>) => [...a].every((n) => b.has(n));
 const clashes = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 && !within(a, b) && !within(b, a);
 
-type Voice = Pick<SourceFact, "id" | "origin" | "quote" | "url">;
+type Voice = Pick<SourceFact, "id" | "origin" | "quote" | "url" | "freshness" | "set_aside">;
+
+/**
+ * The text that was matched against the page: an added fact holds the projection it was verified as; a seed quote is
+ * the research's Markdown, verified as its projection. Projecting stored text again can change it (`\*all\*`).
+ */
+const verifiedText = (f: Pick<SourceFact, "origin" | "quote">) => (f.origin === "added" ? f.quote : projectQuote(f.quote));
 
 /**
  * The other facts of `fact`'s topic whose quotes disagree with its own. A stale or unavailable peer still disagrees:
- * its last verified quote stands. The one exception is a stale peer from `fact`'s own page: that page replaced the
- * peer's quote, which is an update, not a disagreement.
+ * its last verified quote stands, whatever its page states now. Two exceptions. A fact a person set aside (`facts
+ * resolve`) is no longer a voice. A stale peer from `fact`'s own page was replaced by that page: an update, not a
+ * disagreement. A peer from another page never is, so no new fact ends a conflict between two pages.
  */
-export function disagreeing<T extends Voice & Pick<SourceFact, "freshness">>(facts: readonly T[], fact: Voice): T[] {
-  const mine = numbersOf(fact.quote);
+export function disagreeing<T extends Voice>(facts: readonly T[], fact: Omit<Voice, "freshness">): T[] {
+  if (fact.set_aside) return [];
+  const mine = numbersOf(verifiedText(fact));
   return facts.filter(
-    (o) => o.id !== fact.id && topicOf(o) === topicOf(fact) && !(o.freshness === "stale" && o.url === fact.url) && clashes(mine, numbersOf(o.quote)),
+    (o) =>
+      o.id !== fact.id &&
+      topicOf(o) === topicOf(fact) &&
+      !o.set_aside &&
+      !(o.freshness === "stale" && o.url === fact.url) &&
+      clashes(mine, numbersOf(verifiedText(o))),
   );
 }
 
@@ -77,14 +90,16 @@ export function disagreeing<T extends Voice & Pick<SourceFact, "freshness">>(fac
  * Facts on one topic whose quotes state numbers that neither contains are in conflict (spec §8.3). Both stay recorded
  * with their own fetched_at, and FlarePlan never picks one. A conflict is never resolved automatically: a stale or
  * unavailable fact keeps its own freshness, but its last verified quote still disagrees with the other pages, so
- * neither a quote leaving its page nor a failed fetch turns the other side current. Only a page's own update ends
- * it: once the old quote is stale, a fact of the page's new sentence no longer disagrees with it (see disagreeing).
- * Returns the freshness of every fact of the topic; only current and conflict facts change.
+ * neither a quote leaving its page, nor a failed fetch, nor a new sentence of that page turns the other side current.
+ * A person ends it with `facts resolve`, which sets the other side aside; a set-aside fact is stale whatever its page
+ * says. Within one page, a quote the page replaced (stale) no longer disagrees with that page's other facts.
+ * Returns the freshness of every fact of the topic.
  */
-export function markConflicts(facts: readonly (Voice & Pick<SourceFact, "freshness">)[], topicKey: string): Map<string, Freshness> {
+export function markConflicts(facts: readonly Voice[], topicKey: string): Map<string, Freshness> {
   const mine = facts.filter((f) => topicOf(f) === topicKey);
   return new Map(
     mine.map((f) => {
+      if (f.set_aside) return [f.id, "stale"];
       if (f.freshness === "stale" || f.freshness === "unavailable") return [f.id, f.freshness];
       return [f.id, disagreeing(mine, f).length > 0 ? "conflict" : "current"];
     }),
@@ -174,9 +189,10 @@ export class QuoteNotFoundError extends FlareplanError {
 export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: string): Promise<SourceFact> {
   const p = parseInput(AddInput, input, "argv");
   const { url, body } = await fetchPage(f, p.url);
-  // Invisible characters match nothing a reader sees (findQuote drops them), so the record does not keep them either.
-  const quote = p.quote.replace(HIDDEN, "");
-  const hit = findQuote(body, quote);
+  // Only the text matched against the page is kept. The projection drops Markdown and HTML (comments, <sup>, link
+  // targets and titles, tag attributes) and invisible characters: none of that was verified, so none is stored.
+  const quote = projectQuote(p.quote);
+  const hit = matchQuote(pageUnits(body), quote, true);
   if (!hit.found) throw new QuoteNotFoundError(url.href, p.key, hit.nearest);
   const { facts, rev } = await factState(ledger);
   const id = makeId("SF", p.key, `${url.href}\0${quote}`);
@@ -197,6 +213,26 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
       }),
     });
   }
+  // A re-add verifies the quote again; it never rewrites what decisions cite the fact for. The fix re-runs it with the
+  // recorded values: another key would file the same quote again as a new topic, which only a new claim calls for.
+  const appliesTo = p.appliesTo ?? "unspecified";
+  if (taken && (taken.claim !== p.claim || taken.applies_to !== appliesTo)) {
+    const field = taken.claim !== p.claim ? "claim" : "applies_to";
+    const show = `facts show ${id}`;
+    throw new FlareplanError("E_VALIDATION", {
+      path: field === "claim" ? "/claim" : "/appliesTo",
+      expected: `the ${field} recorded for ${id} (${show}): a recorded fact keeps it, and a new claim takes another key`,
+      got: `changed_${field}`,
+      fix: makeAction(`sources.add:${p.key}:changed`, {
+        kind: "retry_with_quote",
+        actor: "agent",
+        template: "fact_claim_changed",
+        params: { key: p.key, fact: id },
+        argv: ["sources", "add", url.href, "--key", p.key, "--quote", "<the same quote>", "--claim", `<the claim that ${show} prints>`, "--applies-to", `<the applies_to that ${show} prints>`],
+        doneWhen: `${id} is verified again with its recorded claim and applies_to`,
+      }),
+    });
+  }
   const fact: RecordContent<"SourceFact"> = {
     id,
     url: url.href,
@@ -204,15 +240,18 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
     quote,
     context: hit.context,
     claim: p.claim,
-    applies_to: p.appliesTo ?? "unspecified",
+    applies_to: appliesTo,
     fetched_at: now,
     context_digest: digestText(hit.context),
     quote_digest: digestText(quote),
     freshness: "current",
-    needs_review: false,
+    // As in sync: a changed sentence around the quote waits for the next full review, and only a review clears it.
+    needs_review: taken !== undefined && (taken.needs_review || taken.context_digest !== digestText(hit.context)),
     suspicious_content: isSuspicious(body),
-    review: "unreviewed",
+    review: taken?.review ?? "unreviewed",
     origin: "added",
+    // Re-adding a quote a person set aside never revives it.
+    ...(taken?.set_aside ? { set_aside: taken.set_aside } : {}),
   };
   const topic = topicOf(fact);
   const freshness = markConflicts([...facts.filter((x) => x.id !== id), fact], topic).get(id)!;
@@ -224,6 +263,39 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
 }
 
 /**
+ * `facts resolve`, a person's choice in a conflict (spec §8.3; the command allows it only at a terminal): keeps
+ * `keepId` and sets aside every fact of its topic that disagrees with it, recording when, why and for which fact.
+ * Set-aside facts are stale from then on and no longer count; a later fact that disagrees opens a new conflict.
+ */
+export async function resolveConflict(ledger: Ledger, keepId: string, reason: string, now: string): Promise<{ kept: SourceFact; setAside: SourceFact[] }> {
+  const why = reason.replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  if (why === "" || why.length > 300) {
+    throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why the kept fact is right, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
+  }
+  const before = await listFacts(ledger);
+  const keep = before.find((f) => f.id === keepId);
+  if (!keep) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: keepId, did_you_mean: didYouMean(keepId, before.map((f) => f.id)) });
+  if (keep.set_aside || (keep.freshness !== "current" && keep.freshness !== "conflict")) {
+    const got = keep.set_aside ? "set_aside" : keep.freshness;
+    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact whose quote was on its page at the last fetch, not set aside", got });
+  }
+  // The person decided on the facts that disagreed when they looked; one added since is not set aside unseen.
+  const losers = new Set(disagreeing(before, keep).map((f) => f.id));
+  if (losers.size === 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact that another fact disagrees with", got: "no_conflict" });
+  await withOneRetry(async () => {
+    const { facts, rev } = await factState(ledger);
+    for (const f of facts) {
+      if (!losers.has(f.id) || f.set_aside) continue;
+      const set_aside = { at: now, kept: keep.id, reason: why };
+      await ledger.write("SourceFact", contentOf({ ...f, freshness: "stale", set_aside }), { expectRevision: rev.get(f.id) ?? null, actor: "human", now });
+    }
+  });
+  await remark(ledger, new Set([topicOf(keep)]), now);
+  const after = await listFacts(ledger);
+  return { kept: after.find((f) => f.id === keep.id)!, setAside: after.filter((f) => losers.has(f.id)) };
+}
+
+/**
  * One fact against a fresh fetch of its page, before conflicts are marked: same context → current; quote kept but its
  * context changed → current and needs_review; quote gone → stale with an empty context, so the context digest (and
  * every decision dependency digest on this fact) changes; no page → unavailable, fetched_at kept. `suspicious` is the
@@ -231,8 +303,12 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
  */
 export function refreshFact(fact: SourceFact, page: string | { reason: string }, now: string, suspicious?: boolean): SourceFact {
   if (typeof page !== "string") return { ...fact, freshness: "unavailable" };
-  const suspicious_content = suspicious ?? isSuspicious(page);
-  const hit = findQuote(page, fact.quote);
+  return refreshOn(fact, pageUnits(page), suspicious ?? isSuspicious(page), now);
+}
+
+// refreshFact on a page already split, so that each page is split once however many facts cite it.
+function refreshOn(fact: SourceFact, page: readonly Unit[], suspicious_content: boolean, now: string): SourceFact {
+  const hit = matchQuote(page, verifiedText(fact));
   if (!hit.found) return { ...fact, freshness: "stale", context: "", context_digest: digestText(""), suspicious_content, fetched_at: now };
   const context_digest = digestText(hit.context);
   if (context_digest === fact.context_digest) return { ...fact, freshness: "current", suspicious_content, fetched_at: now };
@@ -263,20 +339,29 @@ export interface SyncRow {
   reason?: string;
 }
 
-type Page = string | { reason: string };
+// A fetched page, split and checked for injected instructions once; or why it could not be read.
+type Page = { units: Unit[]; suspicious: boolean } | { reason: string };
 
 /**
  * `sources sync`: re-fetches the page of every ledger fact and of every seed fact a decision cites (each URL once),
  * then re-marks conflicts on the topics involved. Writes only records that changed.
  */
 export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promise<SyncRow[]> {
-  // Fetched once per URL, also when a revision clash makes the pass below run again from a fresh read.
+  // Each page (up to 5 MB) is fetched, split and checked once, however many facts cite it, also when a revision
+  // clash makes the pass below run again from a fresh read.
   const pages = new Map<string, Promise<Page>>();
   const pageOf = (url: string): Promise<Page> => {
     let page = pages.get(url);
     if (page === undefined) {
       page = fetchPage(f, url).then(
-        (p) => p.body,
+        ({ body }) => {
+          try {
+            return { units: pageUnits(body), suspicious: isSuspicious(body) };
+          } catch {
+            // A page the matcher cannot take is unreadable, never the end of the run. No error text is kept.
+            return { reason: "unreadable_page" };
+          }
+        },
         (e: unknown) => {
           if (e instanceof FlareplanError) return { reason: e.info.got ?? e.code };
           throw e;
@@ -286,8 +371,6 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     }
     return page;
   };
-  // The detector reads a whole page (up to 5 MB): once per page, not once per fact on it.
-  const flagged = new Map<string, boolean>();
   const written = new Set<string>();
   return withOneRetry(async () => {
     const { facts, rev } = await factState(ledger);
@@ -296,18 +379,15 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     const next = new Map(facts.map((x) => [x.id, x]));
     const reasons = new Map<string, string>();
     for (const fact of targets) {
-      let page = await pageOf(fact.url);
-      let after: SourceFact;
+      const page = await pageOf(fact.url);
+      let after: SourceFact | undefined;
       try {
-        if (typeof page === "string" && !flagged.has(fact.url)) flagged.set(fact.url, isSuspicious(page));
-        after = refreshFact(fact, page, now, flagged.get(fact.url));
+        if (!("reason" in page)) after = refreshOn(fact, page.units, page.suspicious, now);
       } catch {
-        // A page the matcher cannot take is unreadable for this fact, never the end of the run. No error text is kept.
-        page = { reason: "unreadable_page" };
-        after = refreshFact(fact, page, now);
+        // Same for a quote the matcher cannot take: this fact is unreadable, the run goes on.
       }
-      if (typeof page !== "string") reasons.set(fact.id, page.reason);
-      next.set(fact.id, after);
+      if (after === undefined) reasons.set(fact.id, "reason" in page ? page.reason : "unreadable_page");
+      next.set(fact.id, after ?? { ...fact, freshness: "unavailable" });
     }
     for (const topic of new Set(targets.map(topicOf))) {
       for (const [id, freshness] of markConflicts([...next.values()], topic)) next.set(id, { ...next.get(id)!, freshness });

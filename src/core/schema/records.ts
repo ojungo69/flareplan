@@ -57,6 +57,8 @@ export const SourceFact = RecordEnvelope.extend({
   suspicious_content: z.boolean(),
   review: z.enum(["unreviewed", "reviewed"]),
   origin: z.enum(["seed", "added"]),
+  /** A person's resolution of a conflict (`facts resolve`, spec §8.3): this fact lost to `kept` and no longer counts. */
+  set_aside: z.object({ at: IsoDateTime, kept: SfId, reason: z.string().min(1).max(300) }).optional(),
 });
 export type SourceFact = z.infer<typeof SourceFact>;
 

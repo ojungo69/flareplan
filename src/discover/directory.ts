@@ -1,3 +1,5 @@
+import { HIDDEN } from "../collect/sources/markdown.ts";
+
 export const DIRECTORY_URL = "https://developers.cloudflare.com/directory/";
 const HOST = "https://developers.cloudflare.com";
 
@@ -11,8 +13,6 @@ export interface DirectoryEntry {
 // Entries read "[**D1** A short description](https://developers.cloudflare.com/d1/)"; some carry a stray letter
 // before the bold name ("[A**Account** ..."). Only links on the docs host count.
 const ENTRY = /\[[^\]*]{0,3}\*\*([^*\]]+)\*\*[^\]]*\]\((https:\/\/developers\.cloudflare\.com\/[^)\s]*)\)/g;
-// C0/C1 controls and bidi/zero-width characters never belong in a product name.
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/g;
 
 /**
  * The products the Docs directory page lists. External text: names are cleaned and clipped, and callers keep them
@@ -22,9 +22,10 @@ export function parseDirectory(md: string): DirectoryEntry[] {
   const seen = new Set<string>();
   const out: DirectoryEntry[] = [];
   for (const m of md.matchAll(ENTRY)) {
-    const url = m[2]!.split(/[?#]/)[0]!;
+    // Controls, bidi, zero-width, soft-hyphen and tag characters never belong in a slug or a product name.
+    const url = m[2]!.replace(HIDDEN, "").split(/[?#]/)[0]!;
     const slug = url.slice(HOST.length).replace(/^\/+|\/+$/g, "");
-    const name = m[1]!.replace(UNSAFE, "").trim().slice(0, 100);
+    const name = m[1]!.replace(HIDDEN, "").replace(/\s+/g, " ").trim().slice(0, 100);
     if (slug === "" || name === "" || seen.has(slug)) continue;
     seen.add(slug);
     out.push({ slug, name, url: `${HOST}/${slug}/` });

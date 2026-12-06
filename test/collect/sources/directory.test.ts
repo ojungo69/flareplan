@@ -20,6 +20,12 @@ describe("parseDirectory", () => {
     expect(entries.find((e) => e.name === "1.1.1.1")?.slug).toBe("1.1.1.1");
   });
 
+  it("keeps control, bidi, zero-width, soft-hyphen and tag characters out of names, slugs and URLs", () => {
+    const tag = String.fromCodePoint(0xe0041);
+    const line = `[**Ag${tag}ent­  Lee‮\u0007** x](https://developers.cloudflare.com/agent-lee​${tag}/)`;
+    expect(parseDirectory(line)).toEqual([{ slug: "agent-lee", name: "Agent Lee", url: "https://developers.cloudflare.com/agent-lee/" }]);
+  });
+
   it("ignores links that are not product entries on developers.cloudflare.com", () => {
     expect(parseDirectory("[Skip to content](#main-content)\n\n[**Evil** x](https://evil.example/x/)\n")).toEqual([]);
   });

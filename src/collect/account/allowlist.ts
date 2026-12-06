@@ -31,10 +31,10 @@ export const ALLOWLIST: Record<OpName, OpSpec> = {
   "workers.list": {
     argv: (p) => ["workers", "list", ...pageArgs(p)],
     pagination: "page",
-    // cf reads GET /accounts/{id}/workers/workers (its items carry deployed_on and references); no seed fact quotes
-    // that endpoint's permissions yet, though its API reference accepts this one.
+    // cf reads GET /accounts/{id}/workers/workers (its items carry deployed_on and references), whose API reference
+    // accepts this permission; not /workers/scripts.
     requiredPermission: "Workers Scripts Read",
-    fact: null,
+    fact: "SF-api-workers-list-perms",
     mapItem: (x) => {
       const name = str(obj(x)?.name);
       return name === null ? null : { type: "worker", name, compatibility_date: str(obj(x)?.compatibility_date) };
@@ -90,9 +90,8 @@ export const ALLOWLIST: Record<OpName, OpSpec> = {
   "do.namespaces.list": {
     argv: (p) => ["durable-objects", "namespaces", "list", ...pageArgs(p)],
     pagination: "page",
-    // No seed fact yet: the API reference's "Accepted Permissions" for this listing include it (reported as missing).
     requiredPermission: "Workers Scripts Read",
-    fact: null,
+    fact: "SF-api-do-perms",
     mapItem: (x) => {
       const [id, name] = [str(obj(x)?.id), str(obj(x)?.name)];
       return id === null || name === null ? null : { type: "do_namespace", id, name, class: str(obj(x)?.class), script: str(obj(x)?.script) };

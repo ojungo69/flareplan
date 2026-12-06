@@ -9,16 +9,18 @@ import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
 import { type Ledger, openLedger } from "../../../src/core/ledger.ts";
 import { resolveStateRoot } from "../../../src/core/paths.ts";
 
-// A page carrying this marker makes the quote matcher throw, the way a 300k-sentence paragraph once overflowed the
+// A page carrying this marker makes the page splitter throw, the way a 300k-sentence paragraph once overflowed the
 // stack. The matcher itself no longer has a known input that throws, so the throw is injected.
-const { UNREADABLE } = vi.hoisted(() => ({ UNREADABLE: "<!-- flareplan-test: matcher throws on this page -->" }));
+// It also counts the splits, which cost a full pass over each page.
+const { UNREADABLE, splits } = vi.hoisted(() => ({ UNREADABLE: "<!-- flareplan-test: matcher throws on this page -->", splits: { runs: 0 } }));
 vi.mock("../../../src/collect/sources/markdown.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../src/collect/sources/markdown.ts")>();
   return {
     ...real,
-    findQuote: (md: string, quote: string) => {
+    pageUnits: (md: string) => {
+      splits.runs++;
       if (md.includes(UNREADABLE)) throw new RangeError("Maximum call stack size exceeded");
-      return real.findQuote(md, quote);
+      return real.pageUnits(md);
     },
   };
 });
@@ -75,13 +77,15 @@ describe("syncFacts on a page the matcher cannot read", () => {
 });
 
 describe("syncFacts on a page that several facts cite", () => {
-  it("runs the suspicious-content detector once for the page, not once per fact", async () => {
+  it("splits the page and runs the suspicious-content detector once for it, not once per fact", async () => {
     const add = (key: string, quote: string) => addFact(ledger, fixtureFetcher(PAGES), { url: KV_URL, key, quote, claim: "A claim." }, "2026-12-06T12:00:00.000Z");
     await add("kv-atomic-guidance", "values must be read and written in a single transaction");
     await add("kv-atomic-operations", "KV is not ideal for applications where you need support for atomic operations");
+    await add("kv-durable-objects", "If you need stronger consistency guarantees, consider using Durable Objects.");
     detector.runs = 0;
+    splits.runs = 0;
     const rows = await syncFacts(ledger, fixtureFetcher(PAGES), "2026-12-06T12:01:00.000Z");
-    expect(rows.map((r) => r.freshness)).toEqual(["current", "current"]);
-    expect(detector.runs).toBe(1);
+    expect(rows.map((r) => r.freshness)).toEqual(["current", "current", "current"]);
+    expect([detector.runs, splits.runs]).toEqual([1, 1]);
   });
 });
