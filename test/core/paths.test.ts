@@ -179,6 +179,17 @@ describe("readFileCapped", () => {
     expect((err as FlareplanError).info).toMatchObject({ code: "E_VALIDATION", got: "too_large" });
   });
 
+  it("reads a file of exactly the cap", async () => {
+    await writeFile(join(outside, "edge.txt"), "x".repeat(100));
+    expect(await readFileCapped(join(outside, "edge.txt"), 100)).toBe("x".repeat(100));
+  });
+
+  it("refuses a final-component symlink (O_NOFOLLOW) as E_SYMLINK", async () => {
+    await writeFile(join(outside, "target.txt"), "secret");
+    await symlink(join(outside, "target.txt"), join(outside, "link.txt"));
+    expect(await codeOf(readFileCapped(join(outside, "link.txt"), 100))).toBe("E_SYMLINK");
+  });
+
   it("reports a missing file as E_NOT_FOUND", async () => {
     expect(await codeOf(readFileCapped(join(outside, "missing.txt"), 100))).toBe("E_NOT_FOUND");
   });

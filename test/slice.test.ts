@@ -83,7 +83,7 @@ describe("vertical slice on booking-kv", () => {
     expect(env?.state).toBe("needs_input");
     const d = await readDecision();
     expect(d).toMatchObject({ kind: "Decision", key: "booking-write-path", status: "proposed", review: "draft", updated_by: "agent", parent_revision: null });
-    expect(d.id).toMatch(/^DEC-booking-write-path-[0-9a-f]{4}$/);
+    expect(d.id).toMatch(/^DEC-booking-write-path-[0-9a-f]{8}$/);
     expect(d.inputs_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(Object.keys(d.deps.requirements)).toEqual(["REQ-no-double-booking"]);
     expect(Object.keys(d.deps.facts).sort()).toEqual(["SF-d1-conditional-update", "SF-kv-last-write-wins", "SF-kv-no-atomic"]);

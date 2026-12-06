@@ -83,7 +83,7 @@ describe("addFact", () => {
       origin: "added",
       updated_by: "agent",
     });
-    expect(fact.id).toMatch(/^SF-kv-atomic-guidance-[0-9a-f]{4}$/);
+    expect(fact.id).toMatch(/^SF-kv-atomic-guidance-[0-9a-f]{8}$/);
     expect(fact.quote_digest).toBe(digestText(PART));
     expect(fact.context_digest).toBe(digestText(fact.context));
     expect(await ledger.read("SourceFact", fact.id)).toEqual(fact);
@@ -453,63 +453,63 @@ describe("conflicts", () => {
       url,
     });
     const facts = [
-      f("SF-limit-a1b2", "10,000 requests per day"),
-      f("SF-limit-c3d4", "100,000 requests per day"),
-      f("SF-limit-e5f6", "a daily request limit"),
-      f("SF-limit-0a0b", "1,000 requests per day", "stale"),
-      f("SF-other-1234", "1 request"),
+      f("SF-limit-a1b2a1b2", "10,000 requests per day"),
+      f("SF-limit-c3d4c3d4", "100,000 requests per day"),
+      f("SF-limit-e5f6e5f6", "a daily request limit"),
+      f("SF-limit-0a0b0a0b", "1,000 requests per day", "stale"),
+      f("SF-other-12341234", "1 request"),
     ];
     expect(topicOf(facts[0]!)).toBe("limit");
     expect(topicOf({ id: "SF-kv-no-atomic", origin: "seed" })).toBe("kv-no-atomic");
     expect(Object.fromEntries(markConflicts(facts, "limit"))).toEqual({
-      "SF-limit-a1b2": "conflict",
-      "SF-limit-c3d4": "conflict",
-      "SF-limit-e5f6": "current",
-      "SF-limit-0a0b": "stale",
+      "SF-limit-a1b2a1b2": "conflict",
+      "SF-limit-c3d4c3d4": "conflict",
+      "SF-limit-e5f6e5f6": "current",
+      "SF-limit-0a0b0a0b": "stale",
     });
     // Stale and unavailable facts keep their freshness, and each still disagrees on its own.
-    expect(Object.fromEntries(markConflicts([f("SF-y-0001", "10 ms"), f("SF-y-0002", "50 ms", "unavailable"), f("SF-y-0003", "30 ms", "stale")], "y"))).toEqual({
-      "SF-y-0001": "conflict",
-      "SF-y-0002": "unavailable",
-      "SF-y-0003": "stale",
+    expect(Object.fromEntries(markConflicts([f("SF-y-00010001", "10 ms"), f("SF-y-00020002", "50 ms", "unavailable"), f("SF-y-00030003", "30 ms", "stale")], "y"))).toEqual({
+      "SF-y-00010001": "conflict",
+      "SF-y-00020002": "unavailable",
+      "SF-y-00030003": "stale",
     });
-    expect(Object.fromEntries(markConflicts([f("SF-z-0001", "10 ms"), f("SF-z-0002", "30 ms", "stale")], "z"))).toEqual({ "SF-z-0001": "conflict", "SF-z-0002": "stale" });
-    expect(Object.fromEntries(markConflicts([f("SF-w-0001", "10 ms"), f("SF-w-0002", "30 ms", "unavailable")], "w"))).toEqual({ "SF-w-0001": "conflict", "SF-w-0002": "unavailable" });
+    expect(Object.fromEntries(markConflicts([f("SF-z-00010001", "10 ms"), f("SF-z-00020002", "30 ms", "stale")], "z"))).toEqual({ "SF-z-00010001": "conflict", "SF-z-00020002": "stale" });
+    expect(Object.fromEntries(markConflicts([f("SF-w-00010001", "10 ms"), f("SF-w-00020002", "30 ms", "unavailable")], "w"))).toEqual({ "SF-w-00010001": "conflict", "SF-w-00020002": "unavailable" });
     // A stale quote of the fact's own page was replaced by that page: an update, not a disagreement. An unavailable
     // peer of the same page is not known to be replaced, so it still disagrees.
     const page = "https://developers.cloudflare.com/queues/platform/limits/";
-    expect(Object.fromEntries(markConflicts([f("SF-v-0001", "10 consumers", "stale", page), f("SF-v-0002", "20 consumers", "current", page)], "v"))).toEqual({
-      "SF-v-0001": "stale",
-      "SF-v-0002": "current",
+    expect(Object.fromEntries(markConflicts([f("SF-v-00010001", "10 consumers", "stale", page), f("SF-v-00020002", "20 consumers", "current", page)], "v"))).toEqual({
+      "SF-v-00010001": "stale",
+      "SF-v-00020002": "current",
     });
-    expect(Object.fromEntries(markConflicts([f("SF-u-0001", "10 consumers", "unavailable", page), f("SF-u-0002", "20 consumers", "current", page)], "u"))).toEqual({
-      "SF-u-0001": "unavailable",
-      "SF-u-0002": "conflict",
+    expect(Object.fromEntries(markConflicts([f("SF-u-00010001", "10 consumers", "unavailable", page), f("SF-u-00020002", "20 consumers", "current", page)], "u"))).toEqual({
+      "SF-u-00010001": "unavailable",
+      "SF-u-00020002": "conflict",
     });
     // Agreeing numbers, or one quote adding detail to another, are not a conflict.
-    expect(Object.fromEntries(markConflicts([f("SF-x-0001", "100,000/day"), f("SF-x-0002", "100000 requests, reset at 0 UTC")], "x"))).toEqual({
-      "SF-x-0001": "current",
-      "SF-x-0002": "current",
+    expect(Object.fromEntries(markConflicts([f("SF-x-00010001", "100,000/day"), f("SF-x-00020002", "100000 requests, reset at 0 UTC")], "x"))).toEqual({
+      "SF-x-00010001": "current",
+      "SF-x-00020002": "current",
     });
     // A stale quote of another page still disagrees, whatever that page states now: no new fact of that page, agreeing,
     // disagreeing, numberless or stale, ends the conflict. Only a person does (facts resolve).
     const skill = "https://raw.githubusercontent.com/cloudflare/skills/x/SKILL.md";
     const docs = "https://developers.cloudflare.com/workers/platform/limits/";
-    const old = f("SF-t-0001", "10,000 a day", "stale", skill);
-    const ref = f("SF-t-0002", "100,000 a day", "conflict", docs);
-    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "100,000 a day", "current", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "conflict", "SF-t-0003": "current" });
-    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "50,000 a day", "conflict", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "conflict", "SF-t-0003": "conflict" });
-    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "a daily limit", "current", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "conflict", "SF-t-0003": "current" });
-    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-0003", "100,000 a day", "stale", skill)], "t"))).toEqual({ "SF-t-0001": "stale", "SF-t-0002": "conflict", "SF-t-0003": "stale" });
+    const old = f("SF-t-00010001", "10,000 a day", "stale", skill);
+    const ref = f("SF-t-00020002", "100,000 a day", "conflict", docs);
+    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-00030003", "100,000 a day", "current", skill)], "t"))).toEqual({ "SF-t-00010001": "stale", "SF-t-00020002": "conflict", "SF-t-00030003": "current" });
+    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-00030003", "50,000 a day", "conflict", skill)], "t"))).toEqual({ "SF-t-00010001": "stale", "SF-t-00020002": "conflict", "SF-t-00030003": "conflict" });
+    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-00030003", "a daily limit", "current", skill)], "t"))).toEqual({ "SF-t-00010001": "stale", "SF-t-00020002": "conflict", "SF-t-00030003": "current" });
+    expect(Object.fromEntries(markConflicts([old, ref, f("SF-t-00030003", "100,000 a day", "stale", skill)], "t"))).toEqual({ "SF-t-00010001": "stale", "SF-t-00020002": "conflict", "SF-t-00030003": "stale" });
     // A fact a person set aside is stale whatever its page says, and no longer a voice.
-    const aside = { ...f("SF-s-0001", "10,000 a day", "current", skill), set_aside: { at: T0, kept: "SF-s-0002", reason: "Docs win." } };
-    expect(Object.fromEntries(markConflicts([aside, f("SF-s-0002", "100,000 a day", "conflict", docs)], "s"))).toEqual({ "SF-s-0001": "stale", "SF-s-0002": "current" });
-    expect(disagreeing([aside, f("SF-s-0002", "100,000 a day", "current", docs)], aside)).toEqual([]);
+    const aside = { ...f("SF-s-00010001", "10,000 a day", "current", skill), set_aside: { at: T0, kept: "SF-s-00020002", reason: "Docs win." } };
+    expect(Object.fromEntries(markConflicts([aside, f("SF-s-00020002", "100,000 a day", "conflict", docs)], "s"))).toEqual({ "SF-s-00010001": "stale", "SF-s-00020002": "current" });
+    expect(disagreeing([aside, f("SF-s-00020002", "100,000 a day", "current", docs)], aside)).toEqual([]);
     // Only verified text states numbers. A seed quote is the research's Markdown, verified as its projection, so a list
     // number the projection drops is none; an added quote was stored as verified, so its "3." is page text.
     const seed = { id: "SF-r", origin: "seed" as const, quote: "1. The `CLOUDFLARE_ACCOUNT_ID` environment variable.", freshness: "current" as const, url: docs };
-    expect(Object.fromEntries(markConflicts([seed, f("SF-r-0001", "Step 2 sets the account.")], "r"))).toEqual({ "SF-r": "current", "SF-r-0001": "current" });
-    expect(Object.fromEntries(markConflicts([f("SF-q-0001", "3. Retry."), f("SF-q-0002", "Retry 5 times.")], "q"))).toEqual({ "SF-q-0001": "conflict", "SF-q-0002": "conflict" });
+    expect(Object.fromEntries(markConflicts([seed, f("SF-r-00010001", "Step 2 sets the account.")], "r"))).toEqual({ "SF-r": "current", "SF-r-00010001": "current" });
+    expect(Object.fromEntries(markConflicts([f("SF-q-00010001", "3. Retry."), f("SF-q-00020002", "Retry 5 times.")], "q"))).toEqual({ "SF-q-00010001": "conflict", "SF-q-00020002": "conflict" });
   });
 
   it("SourceFact takes an optional set_aside with a time, the kept fact and a reason", async () => {

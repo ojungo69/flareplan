@@ -44,11 +44,11 @@ describe("assertKey", () => {
 });
 
 describe("makeId", () => {
-  it("adds a 4-hex suffix derived from key and salt", () => {
+  it("adds an 8-hex suffix derived from key and salt", () => {
     // Reference value from `printf 'booking-write-path\0s1' | shasum -a 256`.
-    expect(makeId("DEC", "booking-write-path", "s1")).toBe("DEC-booking-write-path-73b2");
-    expect(makeId("DEC", "booking-write-path", "s1")).toMatch(/^DEC-booking-write-path-[0-9a-f]{4}$/);
-    expect(makeId("DEC", "booking-write-path", "s2")).toBe("DEC-booking-write-path-d01d");
+    expect(makeId("DEC", "booking-write-path", "s1")).toBe("DEC-booking-write-path-73b2ed39");
+    expect(makeId("DEC", "booking-write-path", "s1")).toMatch(/^DEC-booking-write-path-[0-9a-f]{8}$/);
+    expect(makeId("DEC", "booking-write-path", "s2")).toBe("DEC-booking-write-path-d01d8a30");
   });
 
   it("is deterministic for the same salt", () => {

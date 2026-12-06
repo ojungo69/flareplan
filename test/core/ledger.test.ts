@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -156,6 +156,22 @@ describe("lock", () => {
     await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
   });
 
+  it("never takes a lock over by age while its owner is alive", async () => {
+    await mkdir(root.ledger, { recursive: true });
+    const held = JSON.stringify({ pid: process.pid, at: "2026-01-01T00:00:00.000Z" });
+    await writeFile(join(root.ledger, ".lock"), held);
+    const ledger = await openLedger(root, { lockWaitMs: 200 });
+    expect(await codeOf(ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW }))).toBe("E_LOCKED");
+    expect(await readFile(join(root.ledger, ".lock"), "utf8")).toBe(held);
+  });
+
+  it("takes over a lock with no pid once it is older than 60 s", async () => {
+    await mkdir(root.ledger, { recursive: true });
+    await writeFile(join(root.ledger, ".lock"), JSON.stringify({ at: "2026-01-01T00:00:00.000Z" }));
+    const ledger = await openLedger(root, { lockWaitMs: 200 });
+    await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+  });
+
   it("gives up with E_LOCKED while a live process holds a fresh lock", async () => {
     await mkdir(root.ledger, { recursive: true });
     const held = JSON.stringify({ pid: process.pid, at: new Date().toISOString() });
@@ -182,6 +198,18 @@ describe("events", () => {
 });
 
 describe("verify", () => {
+  it("reports a record whose event was never appended as missing_event", async () => {
+    const ledger = await openLedger(root);
+    await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    expect(await ledger.verify()).toEqual([]);
+    await chmod(join(root.ledger, "events.jsonl"), 0o444);
+    // The record is renamed into place, then the append fails: the write throws and the record has already changed.
+    const first = await ledger.read("SourceFact", "SF-kv-no-atomic");
+    await expect(ledger.write("SourceFact", fact({ needs_review: true }), { expectRevision: first!.revision, actor: "agent", now: LATER })).rejects.toThrow();
+    await chmod(join(root.ledger, "events.jsonl"), 0o644);
+    expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "missing_event" }]);
+  });
+
   it("reports a hand-edited record as out_of_band_edit", async () => {
     const ledger = await openLedger(root);
     await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });

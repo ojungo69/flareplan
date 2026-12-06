@@ -39,6 +39,7 @@ const MESSAGES: Record<Problem, string> = {
   out_of_band_edit: "This ledger file was edited outside FlarePlan: its content no longer matches its revision. Restore it from git, or re-run review to write it again.",
   bad_schema: "This ledger file is not a valid FlarePlan record. Restore it from git.",
   bad_id: "This ledger file name is not a valid record ID, or does not match its content. Remove or rename it.",
+  missing_event: "This ledger record has no matching entry in events.jsonl: a write was interrupted after the record changed. Restore the record from git.",
 };
 const SEVERITY: Record<Problem, CheckResult["severity"]> = {
   symlink: "high",
@@ -52,9 +53,10 @@ const SEVERITY: Record<Problem, CheckResult["severity"]> = {
   out_of_band_edit: "high",
   bad_schema: "high",
   bad_id: "medium",
+  missing_event: "high",
 };
 const NOT_LOOKED_AT: Partial<Record<Problem, "other" | "too_deep" | "too_large">> = { unreadable: "other", depth_limit: "too_deep", too_many_entries: "too_large" };
-const LEDGER: ReadonlySet<Problem> = new Set(["out_of_band_edit", "bad_schema", "bad_id"]);
+const LEDGER: ReadonlySet<Problem> = new Set(["out_of_band_edit", "bad_schema", "bad_id", "missing_event"]);
 
 // A file name is external text: no control or bidi characters, and bounded.
 const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/g, "?").slice(0, 300);

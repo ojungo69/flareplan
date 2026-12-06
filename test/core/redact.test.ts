@@ -18,6 +18,10 @@ describe("redactOutput", () => {
     ["a JWT", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl"],
     ["an sk- key", "sk-ant-api03-abcdefghijklmnopqrstuvwx"],
     ["a 40-char API token", "Ab3dEfGh1jKlMnOpQrStUvWxYz0123456789_-Aa"],
+    ["a 40-char API token with no digit", "AbcdEfGhijKlMnOpQrStUvWxYzAbcdEfGhijKlMn"],
+    ["a cfut_ token with its checksum", `cfut_${"Ab3dEfGh1j".repeat(4)}0a1b2c3d`],
+    ["a cfk_ key", `cfk_${"Ab3dEfGh1j".repeat(4)}`],
+    ["a legacy 37-hex global key", "0123456789abcdef0123456789abcdef01234"],
   ])("redacts %s", (_name, secret) => {
     const out = redactOutput(`value: ${secret}.`, { accountIds: [] });
     expect(out).toBe("value: <redacted>.");
