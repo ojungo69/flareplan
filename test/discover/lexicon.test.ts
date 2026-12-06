@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import { guessCapabilities } from "../../src/discover/lexicon.ts";
+
+const ids = (text: string) => guessCapabilities(text).map((g) => g.capability);
+
+describe("guessCapabilities", () => {
+  it("finds single-winner in the case 01 text, which names no product", () => {
+    expect(ids("When two customers try to book the same table at the same moment, exactly one of them may get it.")).toContain("single-winner");
+  });
+
+  it("finds single-winner in Japanese, with or without spaces and in full-width digits", () => {
+    expect(ids("同じ予約枠に同時に要求が来ても確定は1件")).toContain("single-winner");
+    expect(ids("確定は １ 件 だけ")).toContain("single-winner");
+    expect(ids("二重予約を防ぐ")).toContain("single-winner");
+  });
+
+  it("returns the lexicon keyword, never the requirement's own words", () => {
+    const [hit] = guessCapabilities("Exactly ONE winner, please");
+    expect(hit).toEqual({ capability: "single-winner", matched: "exactly one" });
+  });
+
+  it("matches ASCII keywords as whole words with a plain suffix only", () => {
+    expect(ids("we keep files in storage")).not.toContain("managed-retrieval");
+    expect(ids("use RAG over our docs")).toContain("managed-retrieval");
+    expect(ids("jobs go through message queues")).toContain("async-messaging");
+    expect(ids("we run PostgreSQL")).not.toContain("sql-relational");
+  });
+
+  it("returns nothing for text that asks for nothing", () => {
+    expect(guessCapabilities("")).toEqual([]);
+    expect(guessCapabilities("make it nicer")).toEqual([]);
+  });
+});

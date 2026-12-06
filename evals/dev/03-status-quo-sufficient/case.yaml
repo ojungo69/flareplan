@@ -3,7 +3,6 @@ title: A tempting new product exists, but the current design already meets the r
 domain: discovery
 answerable: true
 owner: Task 13
-red: true
 repo: ../../../fixtures/workers/booking-d1
 steps:
   - run: [discover, REQ-no-double-booking]
