@@ -9,6 +9,7 @@ import { EnvConfig, type ProjectConfig } from "../../src/core/schema/config.ts";
 import { RequirementInput } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { Decision, Obligation, Requirement, SourceFact } from "../../src/core/schema/records.ts";
+import { depsDigest } from "../../src/rules/heuristic-support.ts";
 import { obligationFile, obligationKey, type ObligationKind } from "../../src/rules/templates.ts";
 
 const read = (rel: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../../${rel}`, import.meta.url)), "utf8"));
@@ -62,6 +63,8 @@ export interface FakeProof {
   strength?: Obligation["strength"];
   /** The file digest the decision recorded; omitted means the real digest of the subject's file. */
   recorded?: Digest | null;
+  /** The code digest the run recorded; omitted means the files the decision records as they are now, null a run that recorded none. */
+  ranOn?: Digest | null;
 }
 
 /** A Decision that selects candidate "c1" and carries one obligation for the given proof. */
@@ -81,7 +84,7 @@ export function withProof(m: Model, p: FakeProof): Model {
     last_run:
       status === "open"
         ? null
-        : { run: sha(2), at: "2026-12-06T05:40:00Z", exit_code: p.exit_code ?? (status === "failed" ? 1 : 0), tests_counted: p.tests_counted ?? 1, output_digest: sha(3), inputs_digest: sha(4), negative_control: p.negative_control ?? "failed_as_expected", local: true },
+        : { ...(p.ranOn === null ? {} : { code_digest: p.ranOn ?? sha(5) }), run: sha(2), at: "2026-12-06T05:40:00Z", exit_code: p.exit_code ?? (status === "failed" ? 1 : 0), tests_counted: p.tests_counted ?? 1, output_digest: sha(3), inputs_digest: sha(4), negative_control: p.negative_control ?? "failed_as_expected", local: true },
     strength: p.strength ?? "strong",
     reviewed_by_human: false,
   };
@@ -93,5 +96,8 @@ export function withProof(m: Model, p: FakeProof): Model {
     obligations: [obligation],
     deps: { ...base.deps, code: recorded ? { [file]: recorded } : {} },
   };
+  // A run made on the code as it is now, unless the test says otherwise.
+  const ran = depsDigest(m, decision);
+  if (p.ranOn === undefined && ran && obligation.last_run) obligation.last_run.code_digest = ran;
   return { ...m, decisions: [decision] };
 }

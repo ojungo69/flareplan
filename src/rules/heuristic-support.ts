@@ -1,4 +1,5 @@
 import { makeAction } from "../core/actions.ts";
+import { type Digest, digest } from "../core/canonical.ts";
 import type { Action } from "../core/schema/actions.ts";
 import type { EvidenceRef, Scope } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -32,7 +33,7 @@ type Proof =
   | { s: "none" }
   | { s: "open" | "weak"; d: Decision; o: Obligation }
   /** `failed`: how the run on the earlier code ended, so the note does not call a failure a pass. */
-  | { s: "stale"; d: Decision; o: Obligation; failed: boolean }
+  | { s: "stale"; d: Decision; o: Obligation; failed: boolean; /** the decision no longer records the code or test as they are: attest cannot clear it, a review can */ rereview: boolean }
   | { s: "passed" | "failed"; d: Decision; o: Obligation; run: NonNullable<Obligation["last_run"]> };
 
 const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
@@ -47,6 +48,29 @@ function recordedFileDigest(d: Decision, subject: string, codeFile: string): str
   if (code[codeFile] !== undefined) return code[codeFile];
   return Object.entries(code).find(([k]) => k.includes(":") && k.includes("#") && fileOfKey(k) === codeFile)?.[1];
 }
+
+/**
+ * The content of every file the decision's recorded code deps name, as the code scan sees it now (undefined when one
+ * is gone or was not scanned). attest records it on the run, and findProof compares it, so a run counts only for the
+ * code it ran on: reverting a file to the recorded version does not bring back a run made on another one.
+ */
+export function depsDigest(m: Model, d: Decision): Digest | undefined {
+  const files = new Map<string, Digest>();
+  for (const k of Object.keys(d.deps.code)) {
+    const isKey = k.includes(":") && k.includes("#");
+    const path = isKey ? fileOfKey(k) : k;
+    const now = m.code.files.find((f) => f.path === path)?.digest;
+    if (now !== undefined) files.set(path, now);
+    else if (isKey) return undefined; // a cited code file is gone or was not scanned; a plain path outside the scan (a registered test) cannot be seen here
+  }
+  return digest([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** The test file is in the scan and differs from the one the obligation registered. */
+const testChanged = (m: Model, o: Obligation) => {
+  const now = m.code.files.find((f) => f.path === o.test.file)?.digest;
+  return now !== undefined && now !== o.test.file_digest;
+};
 
 /** The state of the proof obligation for (kind, subject): the most telling one among the selected candidates' obligations. */
 function findProof(m: Model, kind: ObligationKind, subject: string): Proof {
@@ -63,8 +87,10 @@ function findProof(m: Model, kind: ObligationKind, subject: string): Proof {
       const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
       if (!run || !(failed || passed)) found.push({ s: "open", d, o });
-      // A run counts only for the code it ran on: the decision must record this file's digest and it must still match.
-      else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now) found.push({ s: "stale", d, o, failed: !!failed });
+      // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
+      // the run must be of the files the decision records, and the registered test must be the one now in the repository.
+      else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, failed: !!failed, rereview: true });
+      else if (run.code_digest === undefined || run.code_digest !== depsDigest(m, d)) found.push({ s: "stale", d, o, failed: !!failed, rereview: false });
       else if (failed) found.push({ s: "failed", d, o, run });
       else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
       else found.push({ s: "weak", d, o });
@@ -116,6 +142,18 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       argv: ["attest", p.o.id],
       doneWhen: `${p.o.id} has a current passing run whose negative control fails as expected`,
     });
+  // A stale proof whose decision records other code or another test is cleared by a review that records the current
+  // ones; running the test again would only be stale again.
+  const rereview = (p: Extract<Proof, { s: "stale" }>) =>
+    makeAction(`${rule.id}:${f.subject}`, {
+      kind: "resolve_conflict",
+      actor: "agent",
+      blocking: [p.d.id],
+      template: "obligation_stale_decision",
+      params: { existing: p.d.id, expect_revision: p.d.revision },
+      argv: ["review", "<proposal.json>"],
+      doneWhen: `the proposal names decision.existing ${p.d.id} with expect_revision, and the decision records the current digest of ${fileOfKey(f.subject)}`,
+    });
   if (proof.s === "passed" && f.canPass !== false) {
     return result(rule, {
       ...base,
@@ -152,7 +190,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
         ]
       : proof.s === "passed"
         ? [] // canPass is false: the finding stands, and the test adds nothing to act on.
-        : [attest(proof, proof.s === "open" ? "obligation_not_run" : proof.s === "weak" ? "obligation_weak" : "obligation_stale")];
+        : [proof.s === "stale" && proof.rereview ? rereview(proof) : attest(proof, proof.s === "open" ? "obligation_not_run" : proof.s === "weak" ? "obligation_weak" : "obligation_stale")];
   const note =
     proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
     : proof.s === "stale" ? ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`

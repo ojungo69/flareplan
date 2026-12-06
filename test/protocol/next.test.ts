@@ -9,7 +9,8 @@ import type { Model } from "../../src/core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, Obligation } from "../../src/core/schema/records.ts";
 import { countAttempts, nextActions, STUCK_AFTER } from "../../src/protocol/next.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
-import { fakeRunner, run, type Sandbox, sandbox, seedDecision, withTty, writeUserConfig } from "./helpers-15b.ts";
+import { digestText } from "../../src/core/canonical.ts";
+import { fakeRunner, KV_SUBJECT, run, type Sandbox, sandbox, seedDecision, withTty, writeUserConfig } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
@@ -266,7 +267,8 @@ describe("flareplan next", () => {
 
   it("returns ranked actions whose verbs are registered; an action is stuck only after attest runs that left it pending", async () => {
     await writeUserConfig(s);
-    const { decision: d, obligation } = await seedDecision(s);
+    // The decision records the file as it is, so the failing run below counts for it (a run on other code is stale, and a review clears that).
+    const { decision: d, obligation } = await seedDecision(s, { codeDeps: { [KV_SUBJECT]: digestText(await readFile(join(s.repo, "src/booking.ts"), "utf8")) } });
     // Listing an action is not an attempt.
     for (let i = 0; i <= STUCK_AFTER; i++) await run(s, ["next"]);
     let last = await run(s, ["next"]);

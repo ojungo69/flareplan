@@ -78,6 +78,8 @@ export const ObligationRun = z.object({
   inputs_digest: Digest,
   negative_control: z.enum(["failed_as_expected", "passed_unexpectedly", "not_run"]),
   local: z.boolean(),
+  /** The content of every file the decision's recorded code deps name, when the test ran; a run without it is not tied to any code. */
+  code_digest: Digest.optional(),
 });
 export type ObligationRun = z.infer<typeof ObligationRun>;
 

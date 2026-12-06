@@ -562,8 +562,28 @@ describe("a heuristic rule passes only with a tested proof", () => {
     const [r] = await run(m, [queuesIdempotency]);
     expect(r).toMatchObject({ freshness: "stale" });
     expect(r?.message).toContain("A test passed on an earlier version of this code.");
-    expect(r?.actions[0]?.do.argv[0]).toBe("flareplan");
-    expect(r?.actions[0]?.do.argv[1]).toBe("attest");
+    // The decision records other code: running the test again would be stale again, so the Action is a review.
+    expect(r?.actions[0]).toMatchObject({ kind: "resolve_conflict", do: { argv: ["flareplan", "review", "<proposal.json>"] } });
+  });
+
+  it("does not count a run made on other code, even when the file is back to the recorded version", async () => {
+    const other = `sha256:${"8".repeat(64)}` as const;
+    for (const over of [{ ranOn: other }, { ranOn: null }]) {
+      const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, ...over });
+      const [r] = await run(m, [queuesIdempotency]);
+      expect(r).toMatchObject({ status: "unknown", freshness: "stale", provenance: "inferred" });
+      expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]); // the recorded digest matches: running it again clears this
+    }
+  });
+
+  it("does not count a run once the registered test file in the scan has changed", async () => {
+    const m0 = heuristicModel("notify-queue");
+    const m1 = withProof(m0, { kind: "duplicate-delivery", subject: Q });
+    const file = m1.decisions[0]!.obligations[0]!.test.file;
+    const m = { ...m1, code: { ...m1.code, files: [...m1.code.files, { path: file, digest: `sha256:${"6".repeat(64)}` as const }] } };
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r).toMatchObject({ status: "unknown", freshness: "stale" });
+    expect(r?.actions[0]).toMatchObject({ kind: "resolve_conflict" });
   });
 
   it("says on a pass what the test showed, never the hazard as if present", async () => {
@@ -579,7 +599,7 @@ describe("a heuristic rule passes only with a tested proof", () => {
     expect(r).toMatchObject({ status: "unknown", freshness: "stale", provenance: "inferred" });
     expect(r?.message).toContain("A test failed on an earlier version of this code.");
     expect(r?.message).not.toContain("passed");
-    expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]);
+    expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "review"]);
   });
 
   it("lets a failing obligation outrank a passing one for the same code", async () => {
