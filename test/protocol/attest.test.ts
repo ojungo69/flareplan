@@ -7,7 +7,7 @@ import { openLedger } from "../../src/core/ledger.ts";
 import type { EnvConfig } from "../../src/core/schema/config.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult, Decision } from "../../src/core/schema/records.ts";
-import { readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
+import { declaredMaxSeconds, readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
 import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
 
@@ -88,7 +88,7 @@ describe("what attest records is what the heuristic rules read as a proof", () =
       // The shape review writes today: the cited code fact under its key, the test under its path.
       expect(decision.deps.code).toHaveProperty([SUBJECT]);
       expect(attested.exit).toBe(0);
-      expect(attested.env.results[0]).toMatchObject({ obligation: { status: "passed", strength: "strong", last_run: { negative_control: "failed_as_expected", tests_counted: 2 } } });
+      expect(attested.env.results[0]).toMatchObject({ obligation: { status: "passed", strength: "strong", last_run: { negative_control: "failed_as_expected", tests_counted: 2, code_digest: expect.stringMatching(/^sha256:/) } } });
       // The ADR review wrote is rewritten from the attested revision: it no longer shows the obligation open.
       const out = attested.env.results[0] as { adr: string; decision: { revision: string } };
       const adr = await readFile(join((await s.root()).root, out.adr), "utf8");
@@ -109,6 +109,15 @@ describe("what attest records is what the heuristic rules read as a proof", () =
     } finally {
       await s.cleanup();
     }
+  });
+});
+
+describe("declaredMaxSeconds", () => {
+  it("reads the limit the template declares, null for none, and undefined for a file without the line", () => {
+    expect(declaredMaxSeconds("const MAX_SECONDS: number | null = 30;\n")).toBe(30);
+    expect(declaredMaxSeconds("x\nconst MAX_SECONDS: number | null = 1.5;\n")).toBe(1.5);
+    expect(declaredMaxSeconds("const MAX_SECONDS: number | null = null;\n")).toBeNull();
+    expect(declaredMaxSeconds("// const MAX_SECONDS = 30;\nconst other = 1;\n")).toBeUndefined();
   });
 });
 

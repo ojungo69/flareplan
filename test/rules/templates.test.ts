@@ -23,6 +23,24 @@ describe("obligationTemplate", () => {
     expect(obligationTemplate("propagation-measure", { subject: SUBJECT }).content).toContain("MAX_SECONDS: number | null = null;");
   });
 
+  it("puts a subject with $ patterns into its literal as written", () => {
+    const subject = "kv.op:src/a$'b$&c.ts#f$g$$";
+    const { content } = obligationTemplate("duplicate-delivery", { subject });
+    expect(content).toContain(`const SUBJECT: string = ${JSON.stringify(subject)};`);
+    expect(content.match(/const SUBJECT/g)).toHaveLength(1);
+    expect(content).not.toContain("{{");
+  });
+
+  it("makes the duplicate-delivery template require that the effect happened", () => {
+    expect(obligationTemplate("duplicate-delivery", { subject: SUBJECT }).content).toContain("expect(effectsAfterFirst).toBeGreaterThan(0);");
+  });
+
+  it("makes the batch template check which message was retried and which were acked", () => {
+    const { content } = obligationTemplate("batch-partial-failure", { subject: SUBJECT });
+    expect(content).toContain("expect(retried).toEqual([failed]);");
+    expect(content).toContain("batch.filter((id) => id !== failed)");
+  });
+
   it("refuses a subject that is not a code fact key, so no text can leave its string literal", () => {
     expect(() => obligationTemplate("concurrent-claims", { subject: 'x:a#b"; process.exit(1); //' })).toThrow();
     expect(() => obligationTemplate("concurrent-claims", { subject: "not a key" })).toThrow();
@@ -48,5 +66,12 @@ describe("obligationTemplate", () => {
   it("accepts a code key whose path is not ASCII", () => {
     const subject = "queue.consumer:src/予約.ts#queue";
     expect(obligationTemplate("duplicate-delivery", { subject }).file).toMatch(/^flareplan-tests\/duplicate-delivery-[a-z0-9-]+\.test\.ts$/);
+  });
+
+  it("writes a subject that holds a placeholder as given", () => {
+    const subject = "queue.consumer:src/{{maxSeconds}}.ts#queue";
+    const { content } = obligationTemplate("propagation-measure", { subject, maxSeconds: 30 });
+    expect(content).toContain(`const SUBJECT: string = ${JSON.stringify(subject)};`);
+    expect(content).toContain("MAX_SECONDS: number | null = 30;");
   });
 });

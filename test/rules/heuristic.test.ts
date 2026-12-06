@@ -60,6 +60,26 @@ describe("kv.atomic-requirement", () => {
     expect(only(kvAtomicRequirement, linked)).toEqual([]);
   });
 
+  it("is unknown with a link_code action when one code link no longer matches, even if another link is still known", () => {
+    const m = heuristicModel("kv-booking-unlinked");
+    const other = { ...m, code: { ...m.code, facts: [...m.code.facts, { kind: "handler" as const, key: "handler:src/index.ts#fetch", handler: "fetch" as const, loc: { file: "src/index.ts", line: 1, column: 0 } }] } };
+    const stale = { ...other, requirements: other.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code: ["handler:src/index.ts#fetch", "kv.read-then-write:src/booking.ts#renamedAway"] } } })) };
+    expect(only(kvAtomicRequirement, stale)).toMatchObject([{ status: "unknown", actions: [{ kind: "link_code", options: [RTW] }] }]);
+    // A link into a file the scan skipped is not known to be gone.
+    // The requirement is not judged, but it is not silent either: the link may be the read-then-write itself.
+    const skipped = { ...stale, code: { ...stale.code, scope: { ...stale.code.scope, not_examined: [{ item: "src/booking.ts", reason: "unsupported_syntax" as const }] } } };
+    expect(only(kvAtomicRequirement, skipped)).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user", done_when: expect.stringContaining("src/booking.ts") }] }]);
+  });
+
+  it("a dangling link does not outlive the link the action asks for", () => {
+    const m = heuristicModel("kv-booking-unlinked");
+    const withLinks = (code: string[]) => ({ ...m, requirements: m.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code } } })) });
+    const dangling = "kv.read-then-write:src/booking.ts#renamedAway";
+    expect(only(kvAtomicRequirement, withLinks([dangling]))).toMatchObject([{ status: "unknown", actions: [{ kind: "link_code" }] }]);
+    // The agent followed the action: `req link` only appends, so the dangling key stays next to the new one.
+    expect(only(kvAtomicRequirement, withLinks([dangling, RTW]))).toMatchObject([{ subject: RTW, status: "fail" }]);
+  });
+
   it("gives one result per linked code key, citing every requirement that links it", () => {
     const m = heuristicModel("kv-booking-linked");
     const req = m.requirements[0]!;
@@ -74,6 +94,32 @@ describe("kv.atomic-requirement", () => {
   it("keeps the fail even when a test passes: the finding rests on a documented limit", () => {
     const m = withProof(heuristicModel("kv-booking-linked"), { kind: "concurrent-claims", subject: RTW });
     expect(only(kvAtomicRequirement, m)[0]).toMatchObject({ status: "fail" });
+  });
+});
+
+const flagWithProof = (name: string, over: Partial<Parameters<typeof withProof>[1]>) => {
+  const m = heuristicModel(name);
+  return withProof({ ...m, code: { ...m.code, files: [...m.code.files, { path: "src/flags.ts", digest: `sha256:${"7".repeat(64)}` }] } }, { kind: "propagation-measure", subject: FL, ...over });
+};
+
+describe("kv.flag-propagation proofs", () => {
+  it("keeps the fail that rests on the documented limit, even when a strong test passes", () => {
+    expect(only(kvFlagPropagation, flagWithProof("flag-short", { maxSeconds: 120 }))[0]).toMatchObject({ status: "fail", provenance: "inferred" });
+  });
+
+  it("keeps the fail for a test that declares the requirement's own limit or a shorter one (only canPass holds it)", () => {
+    for (const maxSeconds of [30, 20]) {
+      expect(only(kvFlagPropagation, flagWithProof("flag-short", { maxSeconds }))[0]).toMatchObject({ status: "fail", provenance: "inferred" });
+    }
+  });
+
+  it("passes only for a test that declares a limit at most the requirement's", () => {
+    expect(only(kvFlagPropagation, flagWithProof("clean-flag", { maxSeconds: 120 }))[0]).toMatchObject({ status: "pass", provenance: "tested" });
+    for (const maxSeconds of [900, null, undefined]) {
+      const [r] = only(kvFlagPropagation, flagWithProof("clean-flag", { maxSeconds }));
+      expect(r).toMatchObject({ status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation", do: { argv: ["flareplan", "next", "--for", expect.any(String)] } }] });
+      expect(r?.message).toContain("does not declare a limit as short");
+    }
   });
 });
 
@@ -469,7 +515,39 @@ describe("do.class-declaration (draft)", () => {
     const env = m.config!.environments[0]!;
     const external = { ...m, config: { ...m.config!, environments: [{ ...env, bindings: env.bindings.map((b) => (b.type === "durable_object" ? { ...b, script_name: "other-worker" } : b)) }] } };
     expect(only(doClassDeclaration, external)).toEqual([]);
-    expect(only(doClassDeclaration, heuristicModel("clean-do"))).toEqual([]);
+  });
+
+  it("says a class declared in exports and found in the code was checked, as info and never a pass", () => {
+    expect(only(doClassDeclaration, heuristicModel("clean-do"))).toMatchObject([{ status: "not_applicable", severity: "info", actions: [] }]);
+  });
+
+  // migrations behind a spread may declare the class too; declared in both is a conflict.
+  it.each(["migrations", "*"])("is unknown for an exports declaration when %s could not be read", (key) => {
+    const m = heuristicModel("clean-do");
+    const env = { ...m.config!.environments[0]!, unresolved: [{ key, reason: "dynamic" }] };
+    expect(only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user" }] }]);
+  });
+
+  it.each([
+    [["migrations"], "migrations"],
+    [["*"], "exports and migrations"],
+    [["exports", "migrations"], "exports and migrations"],
+  ])("does not say no declaration exists when %j could not be read", (keys, named) => {
+    const m = heuristicModel("do-undeclared");
+    const env = { ...m.config!.environments[0]!, unresolved: keys.map((key) => ({ key, reason: "dynamic" })) };
+    const [r] = only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } });
+    expect(r).toMatchObject({ status: "unknown" });
+    expect(r?.message).toContain(`${named} could not be read`);
+    expect(r?.message).not.toContain("has no declaration");
+  });
+
+  it("does not say no declaration exists when exports could not be read", () => {
+    const m = heuristicModel("do-undeclared");
+    const env = { ...m.config!.environments[0]!, unresolved: [{ key: "exports", reason: "dynamic" }] };
+    const [r] = only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } });
+    expect(r).toMatchObject({ status: "unknown" });
+    expect(r?.message).toContain("could not be read");
+    expect(r?.message).not.toContain("has no declaration");
   });
 });
 
@@ -504,6 +582,25 @@ describe("queues.consumer-dlq (draft)", () => {
   });
 });
 
+describe("queues.consumer-dlq: a dead letter queue that also receives normal messages", () => {
+  const withProducer = (into: string) => {
+    const m = heuristicModel("clean-queue-worker");
+    const env = m.config!.environments[0]!;
+    const dlq = env.queue_consumers.find((c) => env.queue_consumers.some((o) => o.dead_letter_queue === c.queue))!.queue;
+    const producer = { type: "queue_producer" as const, name: "OUT", queue: into === "dlq" ? dlq : "unrelated" };
+    return { m, dlq, model: { ...m, config: { ...m.config!, environments: [{ ...env, bindings: [...env.bindings, producer] }] } } };
+  };
+
+  it("still asks its consumer for a DLQ when a producer binding sends it messages", () => {
+    const { model, dlq } = withProducer("dlq");
+    expect(only(queuesConsumerDlq, model)).toMatchObject([{ subject: `default.${dlq}`, status: "unknown" }]);
+  });
+
+  it("keeps exempting the consumer of a DLQ nothing produces into", () => {
+    expect(only(queuesConsumerDlq, withProducer("other").model)).toEqual([]);
+  });
+});
+
 describe("a heuristic rule passes only with a tested proof", () => {
   const POSITIVE = ["kv-booking-linked", "kv-booking-unlinked", "notify-queue", "d1-race-linked", "d1-race-unlinked", "flag-short", "do-both", "do-migrations-only", "do-undeclared"];
 
@@ -535,9 +632,7 @@ describe("a heuristic rule passes only with a tested proof", () => {
   it("passes the d1 and flag rules the same way, and passes batch-redelivery with its own template kind", async () => {
     const d1 = withProof(heuristicModel("d1-race-unlinked"), { kind: "concurrent-claims", subject: D1 });
     expect((await run(d1, [d1CheckThenAct]))[0]).toMatchObject({ status: "pass", provenance: "tested" });
-    const flag0 = heuristicModel("flag-short");
-    const flag = withProof({ ...flag0, code: { ...flag0.code, files: [...flag0.code.files, { path: "src/flags.ts", digest: `sha256:${"7".repeat(64)}` }] } }, { kind: "propagation-measure", subject: FL });
-    expect((await run(flag, [kvFlagPropagation]))[0]).toMatchObject({ status: "pass", provenance: "tested" });
+    expect((await run(flagWithProof("clean-flag", { maxSeconds: 120 }), [kvFlagPropagation]))[0]).toMatchObject({ status: "pass", provenance: "tested" });
     const q = withProof(heuristicModel("notify-queue"), { kind: "batch-partial-failure", subject: Q });
     expect((await run(q, [queuesBatchRedelivery]))[0]).toMatchObject({ status: "pass" });
   });
@@ -562,8 +657,57 @@ describe("a heuristic rule passes only with a tested proof", () => {
     const [r] = await run(m, [queuesIdempotency]);
     expect(r).toMatchObject({ freshness: "stale" });
     expect(r?.message).toContain("A test passed on an earlier version of this code.");
-    expect(r?.actions[0]?.do.argv[0]).toBe("flareplan");
-    expect(r?.actions[0]?.do.argv[1]).toBe("attest");
+    // The decision records other code: running the test again would be stale again, so the Action is a review.
+    expect(r?.actions[0]).toMatchObject({ kind: "resolve_conflict", do: { argv: ["flareplan", "review", "<proposal.json>"] } });
+  });
+
+  it("does not count a run made on other code, even when the file is back to the recorded version", async () => {
+    const other = `sha256:${"8".repeat(64)}` as const;
+    for (const over of [{ ranOn: other }, { ranOn: null }]) {
+      const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, ...over });
+      const [r] = await run(m, [queuesIdempotency]);
+      expect(r).toMatchObject({ status: "unknown", freshness: "stale", provenance: "inferred" });
+      expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]); // the recorded digest matches: running it again clears this
+    }
+  });
+
+  it("does not count a run once a scanned file the decision does not cite has changed", async () => {
+    const m1 = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
+    const ran = m1.code.files.find((f) => f.path === "src/booking.ts") ?? m1.code.files[0]!;
+    const m = { ...m1, code: { ...m1.code, files: [...m1.code.files.filter((f) => f !== ran), { ...ran, digest: `sha256:${"b".repeat(64)}` as const }] } };
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r).toMatchObject({ status: "unknown", freshness: "stale" });
+    expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]); // the decision records what it should: running again clears it
+  });
+
+  it("asks for a review, however many re-runs, when a file the decision cites is gone", async () => {
+    const other = "env.use:src/gone.ts#OTHER";
+    for (const over of [{}, { ranOn: null }]) {
+      const m1 = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, ...over });
+      const d = m1.decisions[0]!;
+      const m = { ...m1, decisions: [{ ...d, deps: { ...d.deps, code: { ...d.deps.code, [other]: `sha256:${"a".repeat(64)}` as const } } }] };
+      const [r] = await run(m, [queuesIdempotency]);
+      expect(r).toMatchObject({ status: "unknown", freshness: "stale" });
+      expect(r?.actions[0]).toMatchObject({ kind: "resolve_conflict", do: { argv: ["flareplan", "review", "<proposal.json>"] } });
+    }
+  });
+
+  it("names the test file in the review's done_when when the registered test changed", async () => {
+    const m1 = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
+    const file = m1.decisions[0]!.obligations[0]!.test.file;
+    const m = { ...m1, code: { ...m1.code, files: [...m1.code.files, { path: file, digest: `sha256:${"6".repeat(64)}` as const }] } };
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r?.actions[0]?.done_when).toContain(file);
+  });
+
+  it("does not count a run once the registered test file in the scan has changed", async () => {
+    const m0 = heuristicModel("notify-queue");
+    const m1 = withProof(m0, { kind: "duplicate-delivery", subject: Q });
+    const file = m1.decisions[0]!.obligations[0]!.test.file;
+    const m = { ...m1, code: { ...m1.code, files: [...m1.code.files, { path: file, digest: `sha256:${"6".repeat(64)}` as const }] } };
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r).toMatchObject({ status: "unknown", freshness: "stale" });
+    expect(r?.actions[0]).toMatchObject({ kind: "resolve_conflict" });
   });
 
   it("says on a pass what the test showed, never the hazard as if present", async () => {
@@ -579,7 +723,7 @@ describe("a heuristic rule passes only with a tested proof", () => {
     expect(r).toMatchObject({ status: "unknown", freshness: "stale", provenance: "inferred" });
     expect(r?.message).toContain("A test failed on an earlier version of this code.");
     expect(r?.message).not.toContain("passed");
-    expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]);
+    expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "review"]);
   });
 
   it("lets a failing obligation outrank a passing one for the same code", async () => {

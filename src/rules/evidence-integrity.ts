@@ -2,26 +2,54 @@ import { makeAction } from "../core/actions.ts";
 import { ID_MAX } from "../core/ids.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
+import type { Action } from "../core/schema/actions.ts";
+import type { OpName } from "../core/schema/account.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
+import { notExaminedFile } from "./heuristic-support.ts";
+import { coverageAction } from "./snapshot-coverage.ts";
 import { result, type Rule } from "./types.ts";
+
+// The scaffold of a proposal lives at inputs/proposals/<key>.json (protocol/proposal.ts proposalFile).
+const proposalFile = (key: string) => `inputs/proposals/${key}.json`;
 
 type Ref = { fact: string } | { code: string } | { observation: string };
 
 // Claim observations are written `<SNAP id>:<resource type>/<id or name>`; the ID part follows the ID grammar.
-const OBSERVATION = /^(SNAP-[a-z0-9]+(?:-[a-z0-9]+){0,7}):([a-z_]+)\/(.+)$/;
+const OBSERVATION = /^(SNAP-[a-z0-9]+(?:-[a-z0-9]+){0,7}):([a-z0-9_]+)\/(.+)$/;
 
 function refsOf(d: Decision): Ref[] {
   return [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)];
 }
 
-/** Only the current snapshot's contents are kept, so an observation naming another snapshot cannot be checked. */
-function observation(m: Model, text: string): "found" | "absent" | "unchecked" {
+/** The listing that fills each resource type, and the fields that identify one (what `inspect` prints for it). */
+const TYPES: Record<string, { op: OpName; ids: string[] }> = {
+  worker: { op: "workers.list", ids: ["name"] },
+  worker_bindings: { op: "workers.settings", ids: ["worker"] },
+  kv_namespace: { op: "kv.namespaces.list", ids: ["id", "title"] },
+  d1_database: { op: "d1.databases.list", ids: ["id", "name"] },
+  r2_bucket: { op: "r2.buckets.list", ids: ["name"] },
+  queue: { op: "queues.list", ids: ["id", "name"] },
+  do_namespace: { op: "do.namespaces.list", ids: ["id", "name"] },
+};
+
+type Seen = { state: "found" | "absent" } | { state: "other_snapshot" } | { state: "partial"; action: Action };
+
+/**
+ * Only the current snapshot's contents are kept, so an observation naming another snapshot cannot be checked. Absent
+ * from the cited snapshot counts only when that snapshot's listing for the type was complete (spec §8.2); a resource
+ * the listing did show is found whatever its status.
+ */
+function observation(m: Model, text: string): Seen {
   const o = OBSERVATION.exec(text);
-  if (!o) return "absent"; // it cannot name anything
+  const t = o && Object.hasOwn(TYPES, o[2]!) ? TYPES[o[2]!] : undefined; // `constructor` and `__proto__` are not types
+  if (!o || !t) return { state: "absent" }; // it cannot name anything
   const account = m.account;
-  if (!account || account.id !== o[1]) return "unchecked";
-  const [, , type, name] = o;
-  return account.resources.some((r) => r.type === type && Object.values(r).some((v) => v === name)) ? "found" : "absent";
+  if (!account || account.id !== o[1]) return { state: "other_snapshot" };
+  const found = account.resources.some((r) => r.type === o[2] && t.ids.some((k) => (r as Record<string, unknown>)[k] === o[3]));
+  if (found) return { state: "found" };
+  const ops = account.operations.filter((c) => c.op === t.op);
+  const incomplete = ops.find((c) => c.status !== "complete");
+  return ops.length > 0 && !incomplete ? { state: "absent" } : { state: "partial", action: coverageAction(t.op, incomplete, account.cf_version) };
 }
 
 function toEvidence(ref: Ref): EvidenceRef[] {
@@ -33,13 +61,16 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
-  version: 2,
+  version: 4,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
   sources: [],
   limitations: [
     "An observation is checked only against the current account snapshot; one that names another snapshot, or any when none is loaded, is unknown, never fail.",
+    "An observation of a resource the snapshot lacks fails only when that listing was complete; a denied, partial or skipped listing is unknown.",
+    "A listing covers only its target (an R2 listing is the default jurisdiction), so a bucket of another jurisdiction cited as absent fails here though it may exist; and a worker_bindings observation is always unknown, because the Workers settings listing is not collected.",
+    "A code key whose file the code scan could not examine is unknown, never fail.",
   ],
   reads: ["decisions", "facts", "code", "account"],
   evaluate(m: Model): CheckResult[] {
@@ -48,19 +79,27 @@ export const evidenceIntegrity: Rule = {
       const refs = refsOf(d);
       const missing: string[] = [];
       const notCurrent: string[] = [];
-      let unobserved = 0;
+      let otherSnapshot = 0; // cites a snapshot that is not the one loaded, or none is
+      const partial: Action[] = []; // the cited snapshot's listing for the type was not complete
+      const notScanned: string[] = [];
       for (const ref of refs) {
         if ("fact" in ref) {
           const f = m.facts.get(ref.fact);
           if (!f) missing.push(ref.fact);
           else if (f.freshness !== "current") notCurrent.push(ref.fact);
         } else if ("code" in ref) {
-          if (!codeKeys.has(ref.code)) missing.push(ref.code);
+          if (!codeKeys.has(ref.code)) {
+            // A file the scan skipped says nothing about its keys: unknown, never absent.
+            const file = notExaminedFile(m, ref.code);
+            if (file === null) missing.push(ref.code);
+            else notScanned.push(file);
+          }
         } else {
           // Absent from the very snapshot the claim cites means the claim names a resource that is not there.
           const seen = observation(m, ref.observation);
-          if (seen === "absent") missing.push(ref.observation);
-          else if (seen === "unchecked") unobserved++;
+          if (seen.state === "absent") missing.push(ref.observation);
+          else if (seen.state === "other_snapshot") otherSnapshot++;
+          else if (seen.state === "partial") partial.push(seen.action);
         }
       }
       const base = {
@@ -111,16 +150,44 @@ export const evidenceIntegrity: Rule = {
             doneWhen: `${id} is current`,
           }),
         ),
-        ...(unobserved > 0
+        ...[...new Map(partial.map((a) => [a.id, a])).values()],
+        ...(notScanned.length > 0
+          ? [
+              makeAction(`evidence.integrity:${d.id}:unexamined`, {
+                kind: "ask_user",
+                actor: "user",
+                blocking: [d.id],
+                template: "code_not_examined",
+                params: { decision: d.id, count: notScanned.length },
+                argv: ["check"],
+                doneWhen: `${[...new Set(notScanned)].slice(0, 3).join(", ")} is examined by the code scan`.slice(0, 300),
+              }),
+            ]
+          : []),
+        // The cited snapshot was replaced by a newer one (its ID follows its content), so inspecting again cannot bring it back.
+        ...(otherSnapshot > 0 && m.account
+          ? [
+              makeAction(`evidence.integrity:${d.id}:recite`, {
+                kind: "resolve_conflict",
+                actor: "agent",
+                blocking: [d.id],
+                template: "observation_other_snapshot",
+                params: { existing: d.id, expect_revision: d.revision, count: otherSnapshot },
+                argv: ["review", "<proposal.json>", "--rebase"],
+                doneWhen: `the proposal cites observations of ${m.account.id} and names decision.existing ${d.id} with expect_revision`,
+              }),
+            ]
+          : []),
+        ...(otherSnapshot > 0 && !m.account
           ? [
               makeAction(`evidence.integrity:${d.id}:observation`, {
                 kind: "refresh_snapshot",
                 actor: "agent",
                 blocking: [d.id],
                 template: "observation_unverified",
-                params: { decision: d.id, count: unobserved },
+                params: { decision: d.id, count: otherSnapshot },
                 argv: ["inspect", "--account"],
-                doneWhen: "every observation the decision cites is in the current account snapshot",
+                doneWhen: "an account snapshot is loaded",
               }),
             ]
           : []),
@@ -130,7 +197,7 @@ export const evidenceIntegrity: Rule = {
           ...base,
           status: "unknown",
           severity: "high",
-          message: `${notCurrent.length} cited facts are not current and ${unobserved} observations are not in the current account snapshot.`,
+          message: `${notCurrent.length} cited facts are not current, ${otherSnapshot + partial.length} observations cannot be checked against the account snapshot and ${notScanned.length} code keys are in files the scan did not examine.`,
           actions,
         });
       }

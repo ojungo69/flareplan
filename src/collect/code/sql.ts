@@ -87,7 +87,8 @@ export function classifySql(sql: string): SqlShape {
   const where = whereOf(s);
   const testsNull = /\bIS\s+(?:NOT\s+)?NULL\b/i.test(where);
   const conditional =
-    (op === "update" && (testsNull || [...setColumns(s)].some((c) => mentioned(where).has(c)))) ||
+    // An IS NULL test guards a claim only on a column the UPDATE itself sets, and that case is the column test below.
+    (op === "update" && [...setColumns(s)].some((c) => mentioned(where).has(c))) ||
     (op === "delete" && testsNull) ||
     (op === "insert" && /\bWHERE\s+NOT\s+EXISTS\b/i.test(s));
   return {

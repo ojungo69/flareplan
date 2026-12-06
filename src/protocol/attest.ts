@@ -17,6 +17,7 @@ import type { Binding } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Decision, Obligation, ObligationRun } from "../core/schema/records.ts";
 import { configKeyOf, configUnreadableAction } from "../rules/binding-declared-vs-used.ts";
+import { depsDigest } from "../rules/heuristic-support.ts";
 
 // flareplan attest (spec §9.5): runs one registered test, never a command string. CLI only: the MCP server must
 // never expose it, so it cannot route around the agent's own Bash permissions.
@@ -355,7 +356,7 @@ function baseEnv(): Record<string, string> {
   return env;
 }
 
-async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Promise<void> {
+async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Promise<string> {
   let text: string;
   try {
     text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES);
@@ -382,6 +383,13 @@ async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Prom
       }),
     });
   }
+  return text;
+}
+
+/** The limit a propagation-measure test declares (`const MAX_SECONDS: number | null = 30;`, rules/templates.ts); undefined when the file has no such line. */
+export function declaredMaxSeconds(text: string): number | null | undefined {
+  const v = /^const MAX_SECONDS\s*(?::[^=]+)?=\s*(null|\d+(?:\.\d+)?)\s*;/m.exec(text)?.[1];
+  return v === undefined ? undefined : v === "null" ? null : Number(v);
 }
 
 /** privateDir/attest/<run>.json: this machine ran it (spec §9.5). Counts and hashes only. */
@@ -500,7 +508,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   checkControlEnv(overlay);
   const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id);
   if (refusal) throw refusal;
-  await registeredTest(root, d, o);
+  const testText = await registeredTest(root, d, o);
 
   const env = baseEnv();
   const main = await runOnce(opts.exec, argv, env, root.repo, o.test.file, o.test.runner);
@@ -526,6 +534,8 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     code: m.code.digest,
   });
   const outputDigest = digest({ main: main.outputDigest, control: controlDigest });
+  const codeDigest = depsDigest(m, d);
+  const declared = declaredMaxSeconds(testText);
   const counted = main.summary?.counted ?? 0;
   const run: ObligationRun = {
     run: digest({ obligation: o.id, inputs: inputsDigest, at: opts.now, output: outputDigest, exit: main.exit, counted, control: control.result }),
@@ -536,6 +546,8 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     inputs_digest: inputsDigest,
     negative_control: control.result,
     local: true,
+    ...(codeDigest ? { code_digest: codeDigest } : {}),
+    ...(declared !== undefined ? { max_seconds: declared } : {}),
   };
   const status = reason === null ? "passed" : "failed";
   const strength = status === "failed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";

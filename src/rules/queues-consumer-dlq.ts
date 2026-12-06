@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 1,
+  version: 2,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -14,6 +14,7 @@ export const queuesConsumerDlq: Rule = {
   limitations: [
     "Draft: a finding here does not count toward --strict.",
     "The result is always unknown, never fail: whether losing a message matters is the requirement's call, and the rule cannot tell which requirement belongs to which queue.",
+    "The consumer of a queue that is another queue's dead letter queue is exempt, unless a producer binding of the same environment also sends it messages.",
     "Severity is high when any requirement says no_message_loss, otherwise low.",
   ],
   reads: ["config", "requirements"],
@@ -26,8 +27,10 @@ export const queuesConsumerDlq: Rule = {
     const out: CheckResult[] = [];
     for (const env of m.config.environments) {
       for (const c of env.queue_consumers) {
-        // The consumer of a dead letter queue is the last stop for failed messages; it is not asked for a DLQ of its own.
-        if (env.queue_consumers.some((o) => o.dead_letter_queue === c.queue)) continue;
+        // The consumer of a dead letter queue is the last stop for failed messages; it is not asked for a DLQ of its own,
+        // unless a producer binding also sends it normal messages: those fail and are deleted without a report.
+        const producedInto = env.bindings.some((b) => b.type === "queue_producer" && b.queue === c.queue);
+        if (!producedInto && env.queue_consumers.some((o) => o.dead_letter_queue === c.queue)) continue;
         const subject = `${env.name}.${c.queue}`;
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, severity, scope };

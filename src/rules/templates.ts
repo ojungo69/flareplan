@@ -61,6 +61,8 @@ const BODY: Record<ObligationKind, string[]> = {
     "    // TODO: call the consumer twice with a batch holding the same message (the wrong implementation when NEGATIVE_CONTROL is true).",
     "    const effectsAfterFirst: number = notFilledIn();",
     "    const effectsAfterSecond: number = notFilledIn();",
+    "    // An effect that never happens would also give equal counts, so the first delivery must have had one.",
+    "    expect(effectsAfterFirst).toBeGreaterThan(0);",
     "    expect(effectsAfterSecond).toBe(effectsAfterFirst);",
     "  });",
     "});",
@@ -69,10 +71,12 @@ const BODY: Record<ObligationKind, string[]> = {
     'describe("obligation: " + SUBJECT, () => {',
     '  it("acks the messages that worked and retries only the one that failed", async () => {',
     "    // TODO: run the consumer on a batch where one message fails (the wrong implementation when NEGATIVE_CONTROL is true).",
-    "    const retried: string[] = notFilledIn();",
-    "    const acked: string[] = notFilledIn();",
-    "    expect(retried).toHaveLength(1);",
-    "    expect(acked.length).toBeGreaterThan(0);",
+    "    const batch: string[] = notFilledIn(); // the ID of every message in the batch",
+    "    const failed: string = notFilledIn(); // the ID of the message that fails",
+    "    const retried: string[] = notFilledIn(); // the IDs the consumer retried",
+    "    const acked: string[] = notFilledIn(); // the IDs the consumer acked",
+    "    expect(retried).toEqual([failed]);",
+    "    expect([...acked].sort()).toEqual(batch.filter((id) => id !== failed).sort());",
     "  });",
     "});",
   ],
@@ -96,7 +100,7 @@ export function obligationTemplate(kind: ObligationKind, params: TemplateParams)
   if (max !== undefined && max !== null && !Number.isFinite(max)) throw new FlareplanError("E_VALIDATION", { expected: "a finite number of seconds or null", got: "invalid maxSeconds" });
   const content = [...HEADER, ...BODY[kind], ""]
     .join("\n")
-    .replaceAll("{{subject}}", JSON.stringify(params.subject))
-    .replaceAll("{{maxSeconds}}", JSON.stringify(max ?? null));
+    // One pass with a replacer function: a string replacement would read `$'` or `$&` in the subject as a pattern, and a second pass would rewrite a placeholder spelled inside the subject.
+    .replace(/\{\{(subject|maxSeconds)\}\}/g, (_, k: string) => (k === "subject" ? JSON.stringify(params.subject) : JSON.stringify(max ?? null)));
   return { file: obligationFile(kind, params.subject), content };
 }
