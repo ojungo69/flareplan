@@ -86,24 +86,21 @@ function lastIndex(lines: readonly string[], test: (l: string) => boolean): numb
   return -1;
 }
 
-/** A summary and the line it ends on. */
-type Block = { at: number; summary: Summary };
-
 /** `Test Files  1 passed (1)` directly above `Tests  1 failed | 2 passed (3)` or `Tests  no tests`. */
-function vitestSummary(lines: readonly string[]): Block | null {
+function vitestSummary(lines: readonly string[]): Summary | null {
   const at = lastIndex(lines, (l) => /^\s*Tests\s{2}/.test(l));
   if (at < 1) return null;
   const files = lines[at - 1]!.match(/^\s*Test Files\s{2}.*\((\d+)\)\s*$/);
   if (!files) return null;
   const n = (word: string) => Number(lines[at]!.match(new RegExp(`(\\d+) ${word}\\b`))?.[1] ?? 0);
-  return { at, summary: { counted: n("passed") + n("failed"), failed: n("failed"), files: Number(files[1]) } };
+  return { counted: n("passed") + n("failed"), failed: n("failed"), files: Number(files[1]) };
 }
 
 /**
  * The `ℹ tests N` (spec reporter) or `# tests N` (tap) block. node reports a file that registers no test as one test
  * named after the file (it passes when empty, fails when it throws on import), so that one is not counted.
  */
-function nodeSummary(lines: readonly string[], file: string): Block | null {
+function nodeSummary(lines: readonly string[], file: string): Summary | null {
   const at = lastIndex(lines, (l) => /^[ℹ#] tests \d+\s*$/.test(l));
   if (at < 0) return null;
   const field = (name: string) => {
@@ -116,17 +113,19 @@ function nodeSummary(lines: readonly string[], file: string): Block | null {
   const selfPass = self !== undefined && /^(?:✔|ok)/.test(self) ? 1 : 0;
   const selfFail = self !== undefined && selfPass === 0 ? 1 : 0;
   const failed = Math.max(0, fail - selfFail) + cancelled;
-  return { at, summary: { counted: Math.max(0, pass - selfPass) + failed, failed, files: null } };
+  return { counted: Math.max(0, pass - selfPass) + failed, failed, files: null };
 }
 
+/** The summary format a runner prints: node's for `node --test`, else vitest's (runOnce picks it from the argv). */
+export type SummaryFormat = "vitest" | "node";
+
 /**
- * Reads the runner's summary from stdout: the last block of either format, since a test can print a fake one (in
- * either format) before the runner prints its own. Fails closed.
+ * Reads the runner's summary from stdout: its own format only, and the last block of it, since a test can print a
+ * fake one in either format before or after the runner's own. Fails closed.
  */
-export function readSummary(stdout: string, file: string): Summary | null {
+export function readSummary(stdout: string, file: string, format: SummaryFormat): Summary | null {
   const lines = stdout.replace(ANSI, "").split(/\r?\n/);
-  const [v, n] = [vitestSummary(lines), nodeSummary(lines, file)];
-  return (v && n ? (v.at > n.at ? v : n) : (v ?? n))?.summary ?? null;
+  return format === "node" ? nodeSummary(lines, file) : vitestSummary(lines);
 }
 
 /**
@@ -159,7 +158,7 @@ async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string
     throw new FlareplanError("E_NOT_FOUND", { path: `config.json#runners.${runner}`, expected: "a runner program that starts", got: "spawn_failed" });
   }
   const killed = r.code === null;
-  const summary = killed ? null : readSummary(r.stdout, file);
+  const summary = killed ? null : readSummary(r.stdout, file, argv.includes("--test") ? "node" : "vitest");
   return {
     exit: r.code ?? -1,
     killed,

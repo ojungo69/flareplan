@@ -113,7 +113,7 @@ describe("what attest records is what the heuristic rules read as a proof", () =
 });
 
 describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
-  const read = async (name: string, file = "test/x.test.ts") => readSummary(await runnerOutput(name), file);
+  const read = async (name: string, file = "test/x.test.ts") => readSummary(await runnerOutput(name), file, name.startsWith("node") ? "node" : "vitest");
 
   it("counts the tests vitest ran, never skipped or todo ones", async () => {
     expect(await read("vitest-pass")).toEqual({ counted: 2, failed: 0, files: 1 });
@@ -126,13 +126,18 @@ describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
   it("reads the last summary, so a test that prints a fake one earlier is not believed", async () => {
     const out = await runnerOutput("vitest-log");
     expect(out).toContain("Tests  99 passed (99)");
-    expect(readSummary(out, "test/log.test.ts")).toEqual({ counted: 1, failed: 0, files: 1 });
+    expect(readSummary(out, "test/log.test.ts", "vitest")).toEqual({ counted: 1, failed: 0, files: 1 });
   });
 
-  it("reads the runner's own block when a node test prints a fake vitest summary before it", async () => {
+  it("reads only the configured runner's format, so a node test printing a vitest summary is not believed", async () => {
     const out = await runnerOutput("node-fake-vitest");
     expect(out).toContain("Tests  5 passed (5)");
-    expect(readSummary(out, "test/fake.test.mjs")).toEqual({ counted: 0, failed: 0, files: null });
+    expect(readSummary(out, "test/fake.test.mjs", "node")).toEqual({ counted: 0, failed: 0, files: null });
+  });
+
+  it("reads only vitest's format for vitest, so a node block a test's child prints after vitest's summary is not believed", async () => {
+    const late = `${await runnerOutput("vitest-pass")}\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\n`;
+    expect(readSummary(late, "test/x.test.ts", "vitest")).toEqual({ counted: 2, failed: 0, files: 1 });
   });
 
   it("does not count the test node makes up for a file that registers none", async () => {
@@ -145,16 +150,18 @@ describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
   });
 
   it("fails closed on output it does not recognize", () => {
-    expect(readSummary("", "t.ts")).toBeNull();
-    expect(readSummary("all good, 3 tests passed\n", "t.ts")).toBeNull();
-    // A Tests line without the Test Files line above it is not vitest's summary.
-    expect(readSummary("      Tests  3 passed (3)\n", "t.ts")).toBeNull();
-    expect(readSummary("ℹ tests 3\nℹ pass 3\n", "t.ts")).toBeNull();
+    for (const format of ["vitest", "node"] as const) {
+      expect(readSummary("", "t.ts", format)).toBeNull();
+      expect(readSummary("all good, 3 tests passed\n", "t.ts", format)).toBeNull();
+      // A Tests line without the Test Files line above it is not vitest's summary.
+      expect(readSummary("      Tests  3 passed (3)\n", "t.ts", format)).toBeNull();
+      expect(readSummary("ℹ tests 3\nℹ pass 3\n", "t.ts", format)).toBeNull();
+    }
   });
 
   it("ignores colour codes", () => {
     const colored = "\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m (1)\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m2 passed\u001b[39m\u001b[22m (2)\n";
-    expect(readSummary(colored, "t.ts")).toEqual({ counted: 2, failed: 0, files: 1 });
+    expect(readSummary(colored, "t.ts", "vitest")).toEqual({ counted: 2, failed: 0, files: 1 });
   });
 });
 
@@ -344,6 +351,19 @@ describe("flareplan attest", () => {
     for (const lines of [` ✓ |unit| ${f} (2 tests) 2ms`, ` ✓ ${f} > one winner 1ms\n ✓ ${f}:3 > two 0ms`]) {
       expect((await run(s, ["attest", obligation.id], out(lines))).env.results[0]).toMatchObject({ obligation: { status: "passed" }, reason: null });
     }
+  });
+
+  it("reads the summary of the runner configured, never a block of the other format printed after it", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const runner = fakeRunner({ main: "vitest-pass", control: "vitest-fail" });
+    // A vitest test's detached child can print node's summary format after vitest's own.
+    const late: ExecFn = async (file, args, opts) => {
+      const r = await runner(file, args, opts);
+      return { ...r, stdout: `${r.stdout}\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\n` };
+    };
+    const { env } = await run(s, ["attest", obligation.id], late);
+    expect(env.results[0]).toMatchObject({ obligation: { status: "passed", strength: "strong", last_run: { tests_counted: 2, negative_control: "failed_as_expected" } } });
   });
 
   it("rejects echo-style args, eval flags and pipes, and runs nothing", async () => {
