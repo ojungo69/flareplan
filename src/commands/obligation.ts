@@ -5,6 +5,7 @@ import { redactOutput } from "../core/redact.ts";
 import type { Obligation } from "../core/schema/records.ts";
 import { findObligation } from "../protocol/attest.ts";
 import { requireTty } from "../protocol/human.ts";
+import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const USAGE = 'flareplan obligation waive <OBL-…> --reason "<why>"';
@@ -23,7 +24,8 @@ export const obligation: Command = (argv, ctx) =>
     }
     assertId(id, "OBL");
     requireTty("obligation waive");
-    const ledger = await openLedger(await stateRootFor(flags, ctx));
+    const root = await stateRootFor(flags, ctx);
+    const ledger = await openLedger(root);
     const { d, o } = findObligation(await ledger.list("Decision"), id);
     // Free text is pattern-redacted before it is stored (spec §14).
     const waived: Obligation = { ...o, status: "waived", waived_reason: redactOutput(reason, { accountIds: [] }) };
@@ -33,9 +35,10 @@ export const obligation: Command = (argv, ctx) =>
       { ...content, obligations: d.obligations.map((x) => (x.id === id ? waived : x)) },
       { expectRevision: revision, actor: "human", now: ctx.now },
     );
+    const adr = await refreshAdr(root, written, ctx.now);
     return {
       parts: {
-        results: [{ obligation: waived, decision: { id: d.id, revision: written.revision } }],
+        results: [{ obligation: waived, decision: { id: d.id, revision: written.revision }, adr }],
         actions: [],
         errors: [],
         summary: `${id}: waived by a person; a waiver is not a proof, so the findings that need this test stay unproven`,

@@ -1,5 +1,6 @@
 import { FlareplanError } from "../core/errors.ts";
 import { type AttestOutcome, attest as attestObligation, followUp, RemoteBindingRefusal, testLabel } from "../protocol/attest.ts";
+import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding>[,<binding>…]]";
@@ -21,6 +22,7 @@ export const attest: Command = (argv, ctx) =>
       if (!(e instanceof RemoteBindingRefusal)) throw e;
       return { parts: { results: [], actions: [], errors: [...e.infos], untrusted: e.untrusted, summary: `${id}: not run; ${e.infos.length} remote binding problem(s)` } };
     }
+    const adr = await refreshAdr(root, out.decision, ctx.now);
     const o = out.obligation;
     const run = o.last_run!;
     const label = testLabel(o);
@@ -29,7 +31,7 @@ export const attest: Command = (argv, ctx) =>
     const head = o.status === "passed" ? `passed, ${o.strength}` : `failed (${out.reason})`;
     return {
       parts: {
-        results: [{ obligation: o, decision: { id: out.decision.id, revision: out.decision.revision }, reason: out.reason, control_reason: out.control_reason, test_label: label, ran_here: true }],
+        results: [{ obligation: o, decision: { id: out.decision.id, revision: out.decision.revision }, reason: out.reason, control_reason: out.control_reason, test_label: label, ran_here: true, adr }],
         actions: followUp(out.decision, o, out.reason),
         errors: [],
         summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}`,

@@ -100,6 +100,12 @@ function claimLines(claims: readonly Claim[], t: (typeof LABELS)[MadrLang]): str
  * then the MADR headings in order. Machine-checked results go under Confirmation. Without `results` the file says
  * the decision was not checked, never that nothing failed.
  */
+/** The language an ADR renderMadr wrote is in, read from its front matter; null for text without one. */
+export function madrLangOf(text: string): MadrLang | null {
+  const end = text.indexOf("\n---", 3);
+  return end < 0 ? null : ((/^ {2}lang: (en|ja)$/m.exec(text.slice(0, end))?.[1] as MadrLang | undefined) ?? null);
+}
+
 export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: readonly CheckResult[]): string {
   const t = LABELS[lang];
   const reqs = d.requirements.map((id) => ({ id, r: m.requirements.find((x) => x.id === id) }));
@@ -114,6 +120,7 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
     date: d.updated_at.slice(0, 10),
     flareplan: {
       schema_version: 1,
+      lang,
       id: d.id,
       revision: d.revision,
       inputs_digest: d.inputs_digest,

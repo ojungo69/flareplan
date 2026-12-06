@@ -5,7 +5,7 @@ import { digest } from "../../src/core/canonical.ts";
 import { GENERATED } from "../../src/core/ledger.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { CheckResult, Decision, SourceFact } from "../../src/core/schema/records.ts";
-import { renderMadr } from "../../src/report/madr.ts";
+import { madrLangOf, renderMadr } from "../../src/report/madr.ts";
 
 const json = (rel: string) => JSON.parse(readFileSync(new URL(`../../fixtures/${rel}`, import.meta.url), "utf8"));
 const decision = (): Decision => Decision.parse(json("schema/Decision.json"));
@@ -69,6 +69,13 @@ describe("renderMadr", () => {
         results: [{ rule: result.rule, subject: d.id, status: result.status, freshness: result.freshness, provenance: result.provenance, severity: result.severity }],
       },
     });
+  });
+
+  it("records its language in the front matter, so a rewrite can keep it", () => {
+    const d = decision();
+    expect(madrLangOf(renderMadr(d, model(d), "ja", []))).toBe("ja");
+    expect(madrLangOf(renderMadr(d, model(d), "en", []))).toBe("en");
+    expect(madrLangOf("# notes\n\n  lang: ja\n")).toBeNull();
   });
 
   it("puts machine-checked results under Confirmation, each axis in its own column", () => {

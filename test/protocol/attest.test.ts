@@ -89,6 +89,11 @@ describe("what attest records is what the heuristic rules read as a proof", () =
       expect(decision.deps.code).toHaveProperty([SUBJECT]);
       expect(attested.exit).toBe(0);
       expect(attested.env.results[0]).toMatchObject({ obligation: { status: "passed", strength: "strong", last_run: { negative_control: "failed_as_expected", tests_counted: 2 } } });
+      // The ADR review wrote is rewritten from the attested revision: it no longer shows the obligation open.
+      const out = attested.env.results[0] as { adr: string; decision: { revision: string } };
+      const adr = await readFile(join((await s.root()).root, out.adr), "utf8");
+      expect(adr).toContain(`revision: ${out.decision.revision}`);
+      expect(adr).toMatch(/: passed, strong, `/);
     } finally {
       await s.cleanup();
     }

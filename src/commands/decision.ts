@@ -2,6 +2,7 @@ import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
 import { requireTty } from "../protocol/human.ts";
+import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 /**
@@ -16,7 +17,8 @@ export const decision: Command = (argv, ctx) =>
     }
     assertId(id, "DEC");
     requireTty("decision review");
-    const ledger = await openLedger(await stateRootFor(flags, ctx));
+    const root = await stateRootFor(flags, ctx);
+    const ledger = await openLedger(root);
     const d = await ledger.read("Decision", id);
     if (!d) {
       const known = (await ledger.list("Decision")).map((x) => x.id);
@@ -28,10 +30,11 @@ export const decision: Command = (argv, ctx) =>
       { ...content, review: "reviewed", obligations: d.obligations.map((o) => ({ ...o, reviewed_by_human: true })) },
       { expectRevision: revision, actor: "human", now: ctx.now },
     );
+    const adr = await refreshAdr(root, written, ctx.now);
     const tests = written.obligations.map((o) => ({ obligation: o.id, file: o.test.file, file_digest: o.test.file_digest }));
     return {
       parts: {
-        results: [{ decision: { id, revision: written.revision, review: written.review }, tests_reviewed: tests }],
+        results: [{ decision: { id, revision: written.revision, review: written.review }, tests_reviewed: tests, adr }],
         actions: [],
         errors: [],
         summary: `${id}: reviewed by a person; ${tests.length} registered test(s) no longer labelled agent-authored, unreviewed`,

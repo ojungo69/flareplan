@@ -11,7 +11,7 @@ import type { Action, ErrorInfo } from "../core/schema/actions.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/schema/records.ts";
-import { type MadrLang, renderMadr } from "../report/madr.ts";
+import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, readBase, validateProposal, writeBase } from "./proposal.ts";
 
@@ -169,16 +169,19 @@ function depsChanges(was: DecisionDeps, now: DecisionDeps, m: Model): ErrorInfo[
   return out;
 }
 
-/** One ADR per decision key: an existing adr/<YYYYMMDD>-<key>.md keeps its name, so a later update does not add a second file. */
-export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: MadrLang, results: readonly CheckResult[]): Promise<string> {
+/**
+ * One ADR per decision key: an existing adr/<YYYYMMDD>-<key>.md keeps its name, so a later update does not add a second
+ * file. "keep" renders in the language the existing ADR was written in (English without one).
+ */
+export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: MadrLang | "keep", results: readonly CheckResult[]): Promise<string> {
   const dir = await safePath(root.root, "adr");
   await mkdir(dir, { recursive: true });
   const own = new RegExp(`^\\d{8}-${d.key}\\.md$`); // keys are [a-z0-9-], safe in a pattern
   const name = (await readdir(dir)).sort().find((n) => own.test(n)) ?? `${d.updated_at.slice(0, 10).replaceAll("-", "")}-${d.key}.md`;
   const rel = `adr/${name}`;
   const path = await safePath(root.root, rel);
-  const text = renderMadr(d, m, lang, results);
   const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
+  const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
   if (old !== text) await writeFileAtomic(path, text);
   return rel;
 }
@@ -298,8 +301,21 @@ export async function reviewProposal(
 }
 
 /** Checks the model with this decision in it and writes the decision's ADR from the same results. */
-export async function checkAndWriteAdr(root: StateRoot, model: Model, decision: Decision, lang: MadrLang): Promise<{ results: CheckResult[]; actions: Action[]; adr: string }> {
+export async function checkAndWriteAdr(
+  root: StateRoot,
+  model: Model,
+  decision: Decision,
+  lang: MadrLang | "keep",
+): Promise<{ results: CheckResult[]; actions: Action[]; adr: string }> {
   const m = { ...model, decisions: [...model.decisions.filter((d) => d.id !== decision.id), decision] };
   const results = await runChecks(m, ALL_RULES, fileCheckCache(root));
   return { results, actions: actionsOf(results), adr: await writeAdr(root, decision, m, lang, results) };
+}
+
+/**
+ * Rewrites a decision's ADR after a command other than review changed the record (attest, decision review, obligation
+ * waive), so the ADR never shows an older revision than the ledger. It keeps the ADR's language.
+ */
+export async function refreshAdr(root: StateRoot, decision: Decision, now: string): Promise<string> {
+  return (await checkAndWriteAdr(root, await loadModel(root, { now }), decision, "keep")).adr;
 }
