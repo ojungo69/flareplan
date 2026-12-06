@@ -56,16 +56,18 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
   for (const [i, c] of p.candidates.entries()) {
     for (const [j, o] of (c.obligations ?? []).entries()) {
       const at = `/candidates/${i}/obligations/${j}/test/file`;
-      // Refused by name before anything is opened. safePath refuses symlinks, so the name checked is the file read.
-      if (isSecretsFile(o.test.file)) throw new FlareplanError("E_NOT_ALLOWED", { path: at, expected: "a test file, never .dev.vars or .env*", got: "secrets_file" });
-      let text: string;
-      try {
-        text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES);
-      } catch (e) {
+      const secrets = () => new FlareplanError("E_NOT_ALLOWED", { path: at, expected: "a test file, never .dev.vars or .env*", got: "secrets_file" });
+      // An obligation names a test the agent has already written (spec §5 step 4); its digest is recorded.
+      const missing = (e: unknown): never => {
         if (!(e instanceof FlareplanError)) throw e;
-        // An obligation names a test the agent has already written (spec §5 step 4); its digest is recorded.
         throw new FlareplanError(e.code, { path: at, expected: "an existing test file inside the repository", got: o.test.file });
-      }
+      };
+      // Refused before anything is opened: by the name given, then by the name the filesystem resolves (safePath
+      // already refuses symlinks).
+      if (isSecretsFile(o.test.file)) throw secrets();
+      const path = await safePath(root.repo, o.test.file).catch(missing);
+      if (isSecretsFile(await realpath(path).catch(() => path))) throw secrets();
+      const text = await readFileCapped(path, MAX_TEST_BYTES).catch(missing);
       out.push({
         id: makeId("OBL", o.key, `${decisionId}\0${c.key}`),
         candidate: c.key,

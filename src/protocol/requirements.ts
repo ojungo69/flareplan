@@ -86,7 +86,8 @@ export async function writeGuess(root: StateRoot, key: string, capabilities: rea
 /**
  * "guessed" while the requirement lists no capabilities (discover then guesses from the text) or still exactly the ones
  * start guessed; "declared" once the agent edits the list or keeps it with req answer Q-capabilities. Every command
- * that reports capabilities_source should take it from here.
+ * that reports capabilities_source should take it from here. shortcut: the guess lives in privateDir, so on another
+ * machine a drafted list reads as declared; keep the guess beside the requirement if teams share unconfirmed drafts.
  */
 export async function capabilitiesSource(root: StateRoot, req: Requirement): Promise<"declared" | "guessed"> {
   if (req.input.capabilities.length === 0) return "guessed";
