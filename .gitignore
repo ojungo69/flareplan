@@ -3,3 +3,5 @@ dist/
 .flareplan/private/
 coverage/
 .claude/worktrees/
+.impeccable/hook.cache.json
+.impeccable/config.local.json
