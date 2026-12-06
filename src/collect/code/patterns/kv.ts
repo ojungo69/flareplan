@@ -1,11 +1,14 @@
 import {
   type BindingCall,
+  afterStatement,
   bindingCall,
-  boundNames,
+  declared,
+  isEnvRoot,
+  isFunction,
+  keyName,
   type Ctx,
   declarationOf,
   type Draft,
-  type Fn,
   locAt,
   memberName,
   type N,
@@ -53,91 +56,249 @@ function isClock(n: N): boolean {
   return memberName(callee) === "now" && base?.type === "Identifier" && (base.name === "Date" || base.name === "performance");
 }
 
-/**
- * Follows values back to what they are made from: the nodes of `roots`; for each name read there, the values written
- * to it in `scope` or at the top level (declared, destructured or assigned); for each call of a same-file function,
- * that function. Names are matched by name, so a same-named variable elsewhere in `scope` counts too.
- */
-function sources(ctx: Ctx, scope: N | null): (roots: N[]) => N[] {
-  const written = new Map<string, N[]>();
-  const write = (name: string, value: N) => written.set(name, [...(written.get(name) ?? []), value]);
-  const tops = ctx.nodes[0]!.body.flatMap((s: N) => {
-    const d = s.type === "ExportNamedDeclaration" && s.declaration ? s.declaration : s;
-    return d.type === "VariableDeclaration" ? d.declarations : [];
+type Declaration = NonNullable<ReturnType<typeof declarationOf>>;
+type Frame = { call: N; fn: N; parent: Frame | null };
+type Value = { node: N; frame: Frame | null };
+
+function propertyValue(object: N, key: string): N | null {
+  if (object.type !== "ObjectExpression") return null;
+  const p = (object.properties as N[]).findLast((p) => {
+    const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
+    return name === null || name === key;
   });
-  const near = scope ? nodesWithin(ctx, scope) : [];
-  for (const n of [...tops, ...near]) {
-    if (n.type === "VariableDeclarator" && n.init) for (const name of boundNames(n.id)) write(name, n.init);
-    else if (n.type === "AssignmentExpression" && n.left.type === "Identifier") write(n.left.name, n.right);
-  }
-  // A name destructured (`const { KILL_SWITCH_CACHE_MS: ttl } = env`, a handler's `{ … }` parameter) also comes from
-  // its property, where env-use.ts places the read of the var.
-  for (const p of [...tops.map((d: N) => d.id), ...near].flatMap((x: N) => (x.type === "ObjectPattern" ? x.properties : []))) {
-    if (p.type === "Property") for (const name of boundNames(p.value)) write(name, p);
-  }
-  return (roots) => {
-    const out = new Set<N>();
-    const stack = [...roots];
-    while (stack.length > 0) {
-      const x = stack.pop()!;
-      if (out.has(x)) continue;
-      out.add(x);
-      for (const n of nodesWithin(ctx, x)) {
-        const p = ctx.parent.get(n);
-        if (n.type === "Identifier" && !(p?.type === "MemberExpression" && p.property === n && !p.computed)) stack.push(...(written.get(n.name) ?? []));
-        const callee = n.type === "CallExpression" ? unwrap(n.callee) : null;
-        const target = helperOf(callee, ctx);
-        if (target) stack.push(target);
-      }
-    }
-    return [...out];
-  };
+  return p?.type === "Property" && p.kind === "init" && !p.method && keyName(p.key, p.computed) === key ? p.value : null;
 }
 
-function helperOf(callee: N | null, ctx: Ctx): N | undefined {
-  if (callee?.type !== "Identifier" || ctx.imported.has(callee.name)) return undefined;
-  return declarationOf(callee, ctx)?.scope === ctx.nodes[0] ? ctx.functions.get(callee.name) : undefined;
-}
-
-/** Values returned by a helper, excluding any functions it happens to declare. */
+/** A same-file function's return expressions, excluding nested functions. */
 function returnValues(fn: N, ctx: Ctx): N[] {
   if (fn.body.type !== "BlockStatement") return [fn.body];
   return nodesWithin(ctx, fn.body).flatMap((n) => n.type === "ReturnStatement" && n.argument && ctx.fnOf.get(n)?.node === fn ? [n.argument] : []);
 }
 
-function cacheGuards(ctx: Ctx, scope: N): { guard: N; comparisons: N[] }[] {
+function valueFlow(ctx: Ctx, uses: EnvUse[]) {
+  const usesAt = new Map(uses.map((u) => [u.at, u]));
+  const writes = new Map<Declaration, { node: N; value: N | null; definite: boolean }[]>();
   const returns = new Map<N, N[]>();
-  return nodesWithin(ctx, scope).flatMap((guard) => {
-    if (guard.type !== "IfStatement" || ctx.fnOf.get(guard)?.node !== scope) return [];
-    const returned = [guard.consequent, guard.alternate].flatMap((branch: N | null) => {
-      const last = branch?.type === "BlockStatement" ? branch.body.at(-1) : branch;
-      return last?.type === "ReturnStatement" && last.argument ? [unwrap(last.argument)] : [];
-    });
-    const caches = returned.flatMap((value) => {
-      let base = value;
-      while (base.type === "MemberExpression") base = unwrap(base.object);
-      return base.type === "Identifier" ? [declarationOf(base, ctx)] : [];
-    }).filter(Boolean);
-    if (caches.length === 0) return [];
-    const testNodes = new Set<N>();
-    const pending: N[] = [guard.test];
-    for (const root of pending) {
-      if (testNodes.has(root)) continue;
-      for (const n of nodesWithin(ctx, root)) {
-        if (testNodes.has(n)) continue;
-        testNodes.add(n);
-        if (n.type !== "CallExpression") continue;
-        const target = helperOf(unwrap(n.callee), ctx);
-        if (target) {
-          if (!returns.has(target)) returns.set(target, returnValues(target, ctx));
-          pending.push(...returns.get(target)!);
+  for (const n of ctx.nodes) {
+    const target = n.type === "AssignmentExpression" ? unwrap(n.left)
+      : n.type === "UpdateExpression" ? unwrap(n.argument) : null;
+    if (!target) continue;
+    let root = target;
+    while (root.type === "MemberExpression") root = unwrap(root.object);
+    const d = root.type === "Identifier" ? declarationOf(root, ctx) : null;
+    if (!d) continue;
+    const { cur, parent } = outerOf(n, ctx);
+    const definite = target === root && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
+    (writes.get(d) ?? writes.set(d, []).get(d)!).push({ node: n, value: definite ? n.right : null, definite });
+  }
+
+  const initial = (d: Declaration, id: N): N | null => {
+    const pattern = d.site.type === "VariableDeclarator" ? d.site.id : d.site;
+    if (pattern.type === "ObjectPattern" && ctx.envPatterns.has(pattern)) {
+      const p = pattern.properties.find((p: N) => p.type === "Property" && p.value.type === "Identifier" && p.value.name === id.name);
+      return p?.key ?? null;
+    }
+    return d.site.type === "VariableDeclarator" && pattern.type === "Identifier" ? d.site.init : null;
+  };
+  for (const list of writes.values()) list.sort((a, b) => a.node.end - b.node.end);
+  const valueOf = (id: N): N | null => {
+    const d = declarationOf(id, ctx);
+    if (!d) return null;
+    const fn = ctx.fnOf.get(id);
+    const local = ctx.fnOf.get(d.site) === fn;
+    if (local && d.site.type === "VariableDeclarator" && d.site.end > id.start) return null;
+    const list = writes.get(d);
+    if (!list?.length) return initial(d, id);
+    // For an assignment inside another function, source order does not tell when it can execute.
+    if (!local || ctx.fnOf.get(list[0]!.node) !== fn || ctx.fnOf.get(list.at(-1)!.node) !== fn) return null;
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid]!.node.end <= id.start) lo = mid + 1;
+      else hi = mid;
+    }
+    const last = list[lo - 1];
+    if (!last) return initial(d, id);
+    const statement = outerOf(last.node, ctx).parent;
+    return last.definite && statement && afterStatement(statement, id, ctx) ? last.value : null;
+  };
+  const returned = (call: N, frame: Frame | null): Value[] => {
+    const callee = unwrap(call.callee);
+    if (callee.type !== "Identifier") return [];
+    const d = declarationOf(callee, ctx);
+    if (!d || writes.has(d)) return [];
+    const site = d.site;
+    const fn = site.type === "VariableDeclarator" && site.init && site.end <= call.start ? unwrap(site.init) : site;
+    if (!isFunction(fn) || fn.async || fn.generator || call.arguments.some((a: N) => a.type === "SpreadElement")) return [];
+    for (let f = frame; f; f = f.parent) if (f.fn === fn) return [];
+    if (!returns.has(fn)) returns.set(fn, returnValues(fn, ctx));
+    const inner = { call, fn, parent: frame };
+    return returns.get(fn)!.map((node) => ({ node, frame: inner }));
+  };
+  const convert = (call: N): N | null => {
+    if (call.type !== "CallExpression" || !call.arguments[0] || call.arguments[0].type === "SpreadElement") return null;
+    const callee = unwrap(call.callee);
+    const base = callee.type === "MemberExpression" ? unwrap(callee.object) : callee;
+    if (base.type !== "Identifier" || declared(base, ctx.fnOf.get(base)!)) return null;
+    if (callee === base && (base.name === "Number" || base.name === "parseInt" && call.arguments[1]?.value === 10)) return call.arguments[0];
+    return base.name === "Number" && memberName(callee) === "parseInt" && call.arguments[1]?.value === 10 ? call.arguments[0] : null;
+  };
+  const argument = ({ node, frame }: Value): Value | null => {
+    const d = declarationOf(node, ctx);
+    if (!d || writes.has(d)) return null;
+    for (let f = frame; f; f = f.parent) {
+      if (f.fn !== d.scope) continue;
+      const i = d.site.type === "Identifier" ? f.fn.params.indexOf(d.site) : -1;
+      const arg = f.call.arguments[i];
+      return arg ? { node: arg, frame: f.parent } : null;
+    }
+    return null;
+  };
+  const resolve = (root: Value, convertValue = false): Value => {
+    const seen = new Set<N>();
+    let v = root;
+    while (!seen.has(v.node)) {
+      const node = unwrap(v.node);
+      v = { node, frame: v.frame };
+      seen.add(node);
+      if (usesAt.has(node)) return v;
+      if (node.type === "Identifier") {
+        const other = valueOf(node);
+        if (other) v = { ...v, node: other };
+        else {
+          const arg = argument(v);
+          if (arg) v = arg;
+          else return v;
         }
+      } else if (convertValue && node.type === "CallExpression") {
+        const other = convert(node);
+        if (other) v = { ...v, node: other };
+        else {
+          const results = returned(node, v.frame);
+          if (results.length !== 1) return v;
+          v = results[0]!;
+        }
+      } else return v;
+    }
+    return v;
+  };
+  const binding = ({ node, frame }: Value): string | undefined => {
+    if (node.type !== "MemberExpression") return usesAt.get(node)?.binding;
+    const name = memberName(node);
+    if (name === null) return undefined;
+    const base = resolve({ node: node.object, frame }).node;
+    return isEnvRoot(base, ctx.fnOf.get(base)!) ? name : undefined;
+  };
+  const option = (arg: N) => {
+    const value = propertyValue(resolve({ node: arg, frame: null }).node, "cacheTtl");
+    if (!value) return null;
+    let amount = resolve({ node: value, frame: null }, true);
+    const { node } = amount;
+    const ms = node.type === "BinaryExpression" && node.operator === "/" && unwrap(node.right).type === "Literal" && unwrap(node.right).value === 1000;
+    if (ms) amount = resolve({ ...amount, node: node.left }, true);
+    const name = binding(amount);
+    return name ? { name, ms } : null;
+  };
+  // A captured cache can be populated after a read, for the next invocation. Follow only the expiry property,
+  // never later writes to a local TTL or to the current read's options.
+  const cacheProperty = (n: N): N[] => {
+    if (n.type !== "MemberExpression") return [];
+    const base = unwrap(n.object);
+    const d = base.type === "Identifier" ? declarationOf(base, ctx) : null;
+    const key = memberName(n);
+    if (!d || key === null || d.scope !== ctx.nodes[0]) return [];
+    const values = writes.get(d);
+    if (values?.length !== 1 || !values[0]!.value || ctx.fnOf.get(values[0]!.node) !== ctx.fnOf.get(n)) return [];
+    const value = propertyValue(unwrap(values[0]!.value), key);
+    return value ? [value] : [];
+  };
+  const dependencies = (root: Value, followCache = false): Value[] => {
+    const seen = new Map<Frame | null, Set<N>>();
+    const out: Value[] = [];
+    const pending = [root];
+    for (const expression of pending) {
+      const { frame } = expression;
+      const n = unwrap(expression.node);
+      const visited = seen.get(frame) ?? seen.set(frame, new Set()).get(frame)!;
+      if (visited.has(n)) continue;
+      visited.add(n);
+      const value = { node: n, frame };
+      out.push(value);
+      const add = (...nodes: N[]) => pending.push(...nodes.map((node) => ({ node, frame })));
+      if (n.type === "Identifier" && !usesAt.has(n)) {
+        const init = valueOf(n);
+        if (init) add(init);
+        else {
+          const arg = argument(value);
+          if (arg) pending.push(arg);
+        }
+      } else if (n.type === "MemberExpression") {
+        if (binding(value)) continue;
+        add(n.object);
+        if (n.computed) add(n.property);
+        if (followCache) add(...cacheProperty(n));
+      } else if (n.type === "CallExpression") {
+        const conversion = convert(n);
+        if (conversion) add(conversion);
+        else pending.push(...returned(n, frame));
+      } else if (n.type === "BinaryExpression" || n.type === "LogicalExpression") {
+        add(n.left, n.right);
+      } else if (n.type === "UnaryExpression" || n.type === "AwaitExpression") add(n.argument);
+      else if (n.type === "ConditionalExpression") add(n.consequent, n.alternate);
+    }
+    return out;
+  };
+  return { dependencies, option, binding };
+}
+
+function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
+  const blocks = new Map<N, { guard: N; vars: Set<string> }[]>();
+  for (const guard of nodesWithin(ctx, scope)) {
+    const block = ctx.parent.get(guard);
+    if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope) continue;
+    const returned = [guard.consequent, guard.alternate].flatMap((branch: N | null) =>
+      branch ? nodesWithin(ctx, branch).filter((n) => n.type === "ReturnStatement" && n.argument && ctx.fnOf.get(n)?.node === scope) : []);
+    const caches = new Set<Declaration>();
+    for (const ret of returned) for (const { node } of flow.dependencies({ node: ret.argument, frame: null })) {
+      if (node.type !== "Identifier") continue;
+      const d = declarationOf(node, ctx);
+      if (d) caches.add(d);
+    }
+    if (caches.size === 0) continue;
+    const vars = new Set<string>();
+    for (const comparison of flow.dependencies({ node: guard.test, frame: null })) {
+      const n = comparison.node;
+      if (n.type !== "BinaryExpression" || !COMPARE.has(n.operator)) continue;
+      const made = flow.dependencies(comparison, true);
+      if (!made.some(({ node }) => isClock(node)) ||
+        !made.some(({ node }) => node.type === "Identifier" && caches.has(declarationOf(node, ctx)!))) continue;
+      for (const v of made) {
+        const name = flow.binding(v);
+        if (name && CACHE_VAR.test(name)) vars.add(name);
       }
     }
-    if (![...testNodes].some((n) => n.type === "Identifier" && caches.includes(declarationOf(n, ctx)))) return [];
-    const comparisons = [...testNodes].filter((n) => n.type === "BinaryExpression" && COMPARE.has(n.operator));
-    return comparisons.length > 0 ? [{ guard, comparisons }] : [];
-  });
+    if (vars.size > 0) (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({ guard, vars });
+  }
+  return (read: N): string | null => {
+    let nearest: { guard: N; vars: Set<string> } | undefined;
+    for (let p = ctx.parent.get(read); p && p !== scope; p = ctx.parent.get(p)) {
+      const list = blocks.get(p);
+      if (!list) continue;
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (list[mid]!.guard.start < read.start) lo = mid + 1;
+        else hi = mid;
+      }
+      // At most one preceding guard can contain this read. It is not a guard that falls through to it.
+      const hit = list[lo - 1];
+      const candidate = hit && afterStatement(hit.guard, read, ctx) ? hit : list[lo - 2];
+      if (candidate && afterStatement(candidate.guard, read, ctx) && (!nearest || candidate.guard.end > nearest.guard.end)) nearest = candidate;
+    }
+    return nearest?.vars.size === 1 ? [...nearest.vars][0]! : null;
+  };
 }
 
 /** The name a call's result is stored under: `const killed = await env.FLAGS.get(…)`. */
@@ -150,37 +311,10 @@ function receiver(call: N, ctx: Ctx): string | null {
 
 const isRead = (o: KvOp) => o.op === "get" || o.op === "getWithMetadata";
 
-/**
- * Per function: what a node's value is made from (see sources), as whether it reaches the clock and which of `vars`
- * it reads, worked out once per node. Index each var by the first cache guard that uses it so each read can look up
- * the guards before it without revisiting the comparisons (Review Focus 2).
- */
-function reachIn(ctx: Ctx, scope: N | null, vars: EnvUse[]) {
-  const from = sources(ctx, scope);
-  const memo = new Map<N, { clock: boolean; vars: EnvUse[] }>();
-  const reached = (root: N) => {
-    let r = memo.get(root);
-    if (!r) {
-      const made = from([root]);
-      r = { clock: made.some((x) => nodesWithin(ctx, x).some(isClock)), vars: vars.filter((u) => made.some((x) => within(u.at, x))) };
-      memo.set(root, r);
-    }
-    return r;
-  };
-  const firstGuard = new Map<EnvUse, number>();
-  for (const { guard, comparisons } of scope ? cacheGuards(ctx, scope) : []) {
-    for (const n of comparisons) {
-      const { clock, vars } = reached(n);
-      if (clock) for (const use of vars) firstGuard.set(use, Math.min(firstGuard.get(use) ?? Infinity, guard.end));
-    }
-  }
-  return { reached, firstGuard };
-}
-
 export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
   const drafts: Draft[] = [];
-  const cacheVars = uses.filter((u) => CACHE_VAR.test(u.binding));
-  const units = new Map<N | null, ReturnType<typeof reachIn>>();
+  const flow = valueFlow(ctx, uses);
+  const units = new Map<N, ReturnType<typeof cacheGuards>>();
   for (const [i, o] of ops.entries()) {
     const unit = unitOf(o.fn);
     const fn = unitName(o.fn);
@@ -201,24 +335,14 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       }
     }
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
-      // A var counts only where it sets how long the flag is cached: in the read's options (`cacheTtl`), or compared
-      // with the clock in a guard that returns the cached value before the flag read, directly, through
-      // names written there or at the top level, or through a same-file function called there (a `cacheMs(env)`
-      // helper). A timeout or a session TTL the function also reads says nothing here. The anonymous callbacks at
-      // module level (Hono routes) all make up `<module>`: for a read in one, the callback that holds it stands for its
-      // function, so a sibling route's var never counts.
-      const module = ctx.fnOf.get(ctx.nodes[0]!)!;
-      let own = unit;
-      if (!unit.node) for (let f: Fn | null = o.fn; f && f !== module; f = f.parent) own = f;
-      let reach = units.get(own.node);
-      if (!reach) units.set(own.node, (reach = reachIn(ctx, own.node, cacheVars)));
-      const { reached, firstGuard } = reach;
-      const options = new Set(o.call.arguments.slice(1).flatMap((n: N) => reached(n).vars));
-      const cache = uses.find((u) => options.has(u) || (firstGuard.get(u) ?? Infinity) <= o.call.start);
+      const own = o.fn.node;
+      if (own && !units.has(own)) units.set(own, cacheGuards(ctx, own, flow));
+      const option = o.call.arguments[1] && flow.option(o.call.arguments[1]);
+      const cache = own ? units.get(own)!(o.call) : null;
       drafts.push({
         symbol: fn,
         at: o.call.start,
-        fact: { kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, cache_ms_var: cache?.binding ?? null, loc },
+        fact: { kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, cache_ms_var: cache ?? (option?.ms ? option.name : null), ...(option && !option.ms ? { cache_ttl_var: option.name } : {}), loc },
       });
     }
   }

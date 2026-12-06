@@ -1,5 +1,6 @@
 import type { DedupSignal, SideEffect } from "../../../core/schema/code.ts";
 import {
+  afterStatement,
   bindingCall,
   bindingOf,
   boundNames,
@@ -7,9 +8,11 @@ import {
   declarationOf,
   declaredIn,
   type Draft,
+  isEnvRoot,
   isFunction,
   keyName,
   locAt,
+  literalString,
   memberName,
   type N,
   type NotExamined,
@@ -20,7 +23,7 @@ import {
   unwrap,
   within,
 } from "../ast.ts";
-import type { D1Stmt } from "./d1.ts";
+import { resultPaths, type D1Stmt, type ResultPath } from "./d1.ts";
 import { isGlobalFetch } from "./handlers.ts";
 import { KV_METHODS, type KvOp } from "./kv.ts";
 
@@ -48,8 +51,11 @@ function effectsByCall(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[]): Map<N, SideEffect
   for (const o of kv) if (o.op === "put" || o.op === "delete") out.set(o.call, "kv_write");
   // Any SQL but a literal SELECT may write, and counts as a write to be safe: exec() text, SQL kept in a variable
   // or built at run time (both reported by d1Statements), and SQL that is neither a read nor a known write (a CTE).
-  // A statement writes where it runs; one whose runs are not seen (handed to other code) writes where it is prepared.
-  for (const s of stmts) if (s.shape.op !== "select") for (const r of s.runs.length > 0 ? s.runs : [{ node: s.call }]) out.set(r.node, "d1_write");
+  // A statement writes where it runs. A statement handed to unexamined code may run there.
+  for (const s of stmts) if (s.shape.op !== "select") {
+    for (const r of s.runs) out.set(r.node, "d1_write");
+    if (s.executionUnseen) out.set(s.call, "d1_write");
+  }
   for (const n of ctx.nodes) {
     if (isGlobalFetch(n, ctx)) out.set(n, "external_fetch");
     const c = bindingCall(n, ctx);
@@ -177,17 +183,55 @@ function argumentOf(ctx: Ctx, x: N): N | null {
   return null;
 }
 
-/** The names a pattern binds through the members `keep` allows: `r`, `{ meta }`, `{ meta: { changes: c } }`. */
-function boundThrough(p: N, keep: (member: string | null) => boolean): N[] {
-  if (p.type === "Identifier") return [p];
-  if (p.type === "AssignmentPattern") return boundThrough(p.left, keep);
-  if (p.type === "ArrayPattern") return p.elements.flatMap((e: N | null) => (e && e.type !== "RestElement" ? boundThrough(e, keep) : []));
+/** A path through a destructuring pattern, with the object member consumed by each property. */
+function boundThrough(p: N, path: ResultPath): { id: N; rest: ResultPath }[] {
+  if (p.type === "Identifier") return [{ id: p, rest: path }];
+  if (p.type === "ArrayPattern") return p.elements.flatMap((e: N | null, i: number) => e && path[0]?.includes(String(i)) ? boundThrough(e, path.slice(1)) : []);
   if (p.type !== "ObjectPattern") return [];
-  return p.properties.flatMap((q: N) => (q.type === "Property" && keep(keyName(q.key, q.computed)) ? boundThrough(q.value, keep) : []));
+  return p.properties.flatMap((q: N) => q.type === "Property" && path[0]?.includes(keyName(q.key, q.computed) ?? "") ? boundThrough(q.value, path.slice(1)) : []);
 }
 
-// Statements whose test decides what runs next (`?:`, `&&`, `||` and `??` are told apart in decisions).
-const TESTS = new Set(["IfStatement", "WhileStatement", "DoWhileStatement", "ForStatement", "SwitchCase"]);
+function comparedOnDuplicate(bin: N, cur: N, duplicate: ValueOnDuplicate): boolean | undefined {
+  const other = unwrap(bin.left === cur ? bin.right : bin.left);
+  // An unbound identifier cannot be treated as the undefined literal.
+  if (other.type !== "Literal") return undefined;
+  const value = duplicate === "zero" ? 0 : duplicate === "null" ? null : duplicate === "undefined" ? undefined : duplicate;
+  const a = bin.left === cur ? value : other.value;
+  const b = bin.left === cur ? other.value : value;
+  switch (bin.operator) {
+    case "===": return a === b;
+    case "!==": return a !== b;
+    case "==": return a == b;
+    case "!=": return a != b;
+    case "<": return typeof a === "number" && typeof b === "number" ? a < b : undefined;
+    case "<=": return typeof a === "number" && typeof b === "number" ? a <= b : undefined;
+    case ">": return typeof a === "number" && typeof b === "number" ? a > b : undefined;
+    case ">=": return typeof a === "number" && typeof b === "number" ? a >= b : undefined;
+    default: return undefined;
+  }
+}
+
+/** The test's duplicate path must exclude this effect by branch selection or by exiting the statement list. */
+function skipsEffect(test: N, duplicate: boolean, effect: N, ctx: Ctx): boolean {
+  const branch = ctx.parent.get(test);
+  if (!branch) return false;
+  if (branch.type === "LogicalExpression" && branch.left === test) {
+    return (branch.operator === "&&" && !duplicate || branch.operator === "||" && duplicate) && within(effect, branch.right);
+  }
+  if (branch.type !== "IfStatement" && branch.type !== "ConditionalExpression") return false;
+  const skipped = duplicate ? branch.alternate : branch.consequent;
+  if (skipped && within(effect, skipped)) return true;
+  if (branch.type !== "IfStatement" || !afterStatement(branch, effect, ctx)) return false;
+  let taken = duplicate ? branch.consequent : branch.alternate;
+  while (taken?.type === "BlockStatement") taken = taken.body.at(-1);
+  if (taken?.type === "ReturnStatement") return !taken.argument || unwrap(taken.argument).type === "Literal";
+  if (taken?.type !== "ContinueStatement" || taken.label) return false;
+  for (let p = ctx.parent.get(taken); p; p = ctx.parent.get(p)) {
+    if (["ForOfStatement", "ForInStatement", "ForStatement", "WhileStatement", "DoWhileStatement"].includes(p.type)) return within(effect, p.body);
+    if (isFunction(p)) break;
+  }
+  return false;
+}
 
 /**
  * Whether a function written in place runs where it stands: handed to a call (`forEach((m) => …)`, also inside an
@@ -242,7 +286,7 @@ const UNSUPPORTED = new Set(["ClassDeclaration", "ClassExpression", "ForInStatem
 const CHAIN_MAX = 100;
 
 type Role = "env" | "batch" | "messages" | "message";
-type Target = { fn: N; given: Map<string, Role>; part: boolean };
+type Target = { fn: N; given: Map<string, Role> };
 type Bound = { scope: N; from: N | null; role?: Role; fixed: boolean; simple: boolean; loop?: boolean; key?: string };
 
 /** A declaration or a const whose value is exactly this arrow. */
@@ -252,15 +296,17 @@ function directFunction(fn: N, ctx: Ctx): boolean {
   return fn.type === "ArrowFunctionExpression" && parent?.type === "VariableDeclarator" && parent.init === cur && ctx.parent.get(parent)?.kind === "const";
 }
 
-type Placed = { node: N; at: number; visit: string | null };
-type Decision = { node: N; consumer: boolean };
+type Placed = { node: N; at: number; visit: string | null; effect?: SideEffect };
+type Decision = { node: N; duplicate: boolean; consumer: boolean };
+type ValueOnDuplicate = "zero" | "null" | "undefined" | boolean;
 
 /** Follow calls for effect evidence and record each place completeness cannot be established. */
-function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
+function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen: Set<N>): {
   scope: Placed[];
   unseen: Placed[];
   acks: Set<N>;
-  decisions: (start: N, keep: (member: string | null) => boolean) => Decision[];
+  decisions(start: N, paths: ResultPath[], method: string | null): Decision[];
+  isMessage(ref: N, visit: string | null): boolean;
 } {
   const out: Placed[] = [];
   const writes = writesOf(ctx);
@@ -344,7 +390,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
     return false;
   };
 
-  const scopeOf = (f: N, given: Map<string, Role>) => {
+  const scopeOf = (f: N, given: Map<string, Role>, captured?: (ref: N) => Bound | null) => {
     const nodes = nodesWithin(ctx, f);
     const bound = new Map<string, Bound[]>();
     const bind = (name: string, b: Bound) => bound.set(name, [...(bound.get(name) ?? []), b]);
@@ -355,7 +401,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
         const iterated = loop.type === "ForOfStatement";
         const from = n.init ?? (iterated ? loop.right : null);
         const scope = declaredIn(decl, ctx);
-        const fixed = decl.kind === "const";
+        const fixed = decl.kind === "const" || (iterated && decl.kind === "let");
         for (const name of boundNames(n.id)) {
           const prop = n.id.type === "ObjectPattern" ? n.id.properties.find((p: N) => p.type === "Property" && p.value.type === "Identifier" && p.value.name === name) : null;
           const key = prop ? keyName(prop.key, prop.computed) ?? undefined : undefined;
@@ -381,7 +427,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
       const scope = declarationOf(ref, ctx)?.scope;
       const matches = scope ? (bound.get(ref.name) ?? []).filter((b) => b.scope === scope) : [];
       if (matches.length > 1) redeclared.add(ref);
-      const b = matches.length === 1 ? matches[0]! : null;
+      const b = matches.length === 1 ? matches[0]! : matches.length === 0 && captured ? captured(ref) : null;
       resolved.set(ref, b);
       return b;
     };
@@ -403,6 +449,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
     const roleNow = (e: N, depth: number): Role | undefined => {
       if (changed(e)) return undefined;
       if (e.type === "Identifier" && !rewriteOf(e)) {
+        if (declarationOf(e, ctx)?.site.type === "ImportSpecifier" && isEnvRoot(e, ctx.fnOf.get(e)!)) return "env";
         const b = resolve(e);
         if (!b?.fixed) return undefined;
         if (b.role) return b.role !== "env" || b.simple ? b.role : undefined;
@@ -428,30 +475,35 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
       }
       return undefined;
     };
-    const bindingMemo = [new Map<N, boolean>(), new Map<N, boolean>()];
-    /** Validate the actual source of a binding that ast.ts recognised by name. */
-    const hasBinding = (expr: N, fixed: boolean, depth = 0): boolean => {
+    const bindingMemo = [new Map<N, string | null>(), new Map<N, string | null>()];
+    /** Resolve a binding using the roles at this call site. */
+    const bindingName = (expr: N, fixed: boolean, depth = 0): string | null => {
       const e = unwrap(expr);
       const memo = bindingMemo[Number(fixed)]!;
       if (memo.has(e)) return memo.get(e)!;
-      if (depth > CHAIN_MAX || changed(e)) return false;
-      memo.set(e, false);
-      let ok = false;
+      if (depth > CHAIN_MAX || changed(e)) return null;
+      memo.set(e, null);
+      let name: string | null = null;
       if (e.type === "Identifier" && !rewriteOf(e)) {
         const b = resolve(e);
-        if (b?.from && !b.loop && (!fixed || b.fixed)) ok = b.simple ? hasBinding(b.from, fixed, depth + 1) : !!b.key && roleOf(b.from) === "env";
-        else ok = b?.role === "env" && bindingOf(e, ctx.fnOf.get(e)!) !== null;
+        if (b?.from && !b.loop && (!fixed || b.fixed)) name = b.simple ? bindingName(b.from, fixed, depth + 1) : roleOf(b.from) === "env" ? (b.key ?? null) : null;
+        else if (b?.role === "env") name = bindingOf(e, ctx.fnOf.get(e)!)?.name ?? null;
       } else if (e.type === "MemberExpression") {
-        ok = memberName(e) !== null && roleOf(e.object) === "env";
-      } else if (e.type === "CallExpression" && bindingCall(e, ctx)?.kind === "d1" && memberName(unwrap(e.callee)) === "withSession") {
-        ok = hasBinding(unwrap(e.callee).object, fixed, depth + 1);
+        if (roleOf(e.object) === "env") name = memberName(e);
+      } else if (e.type === "CallExpression" && memberName(unwrap(e.callee)) === "withSession") {
+        const candidate = bindingName(unwrap(e.callee).object, fixed, depth + 1);
+        if (candidate !== null && ctx.kinds.get(candidate) === "d1") name = candidate;
       }
-      memo.set(e, ok);
-      return ok;
+      memo.set(e, name);
+      return name;
     };
     const callOn = (n: N, fixed = true) => {
-      const b = bindingCall(n, ctx);
-      return b && hasBinding(unwrap(n.callee).object, fixed) ? b : null;
+      const callee = unwrap(n.callee);
+      const method = memberName(callee);
+      if (method === null) return null;
+      const binding = bindingName(callee.object, fixed);
+      if (binding === null || (!captured && !bindingCall(n, ctx))) return null;
+      return { kind: ctx.kinds.get(binding), method };
     };
     const withArgs = (fn: N, args: N[], message = false): Target => {
       const given = new Map<string, Role>();
@@ -466,7 +518,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
           if (prop.type === "Property" && keyName(prop.key, prop.computed) === "messages" && prop.value.type === "Identifier") given.set(prop.value.name, "messages");
         }
       }
-      return { fn, given, part: parts.has(fn) };
+      return { fn, given };
     };
     const leafMemo = new Map<N, N[]>();
     const leavesOf = (expr: N, depth = 0): N[] => {
@@ -491,7 +543,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
       if (e.type === "Identifier") {
         if (rewriteOf(e)) return null;
         const init = valueOf(e);
-        return isFunction(init) && (parts.has(init) || functions.get(e.name) === init || init === f) ? init : null;
+        return isFunction(init) && (parts.has(init) || functions.get(e.name) === init || !!captured && !!resolve(e) || init === f) ? init : null;
       }
       const method = memberName(e);
       if (method === null) return null;
@@ -580,6 +632,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
       if (method === null) return false;
       const b = callOn(n);
       if (b) {
+        if (b.kind === "d1" && method === "prepare" && !bindingCall(n, ctx)) return false;
         if (b.kind === "d1" && method === "batch") {
           const list = n.arguments[0] ? unwrap(n.arguments[0]) : null;
           return list?.type === "ArrayExpression" && list.elements.every((e: N | null) => e && isStatement(e));
@@ -654,11 +707,18 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
       const cb = unwrap(n.arguments[0]);
       return isFunction(cb) && !cb.generator || cb.type === "Identifier" && !!fnRef(cb) && directFunction(fnRef(cb)!, ctx);
     };
-    const effectValid = (n: N): boolean => {
+    const effect = (n: N): SideEffect | undefined => {
+      if (n.type !== "CallExpression") return undefined;
       const callee = unwrap(n.callee);
-      if (isGlobalFetch(n, ctx)) return platformFetch(n);
-      if (bindingCall(n, ctx)) return callOn(n, false) !== null;
-      return STATEMENT_METHODS.has(memberName(callee) ?? "") && isStatement(callee.object);
+      if (isGlobalFetch(n, ctx)) return platformFetch(n) ? "external_fetch" : undefined;
+      const b = callOn(n, false);
+      if (b?.kind === "kv" && (b.method === "put" || b.method === "delete")) return "kv_write";
+      if (b?.kind === "r2" && R2_WRITE.has(b.method)) return "r2_write";
+      if (b?.kind === "queue_producer" && SEND.has(b.method)) return "queue_send";
+      if (b?.kind === "durable_object" && DO_STUB.has(b.method)) return "do_call";
+      if (b?.kind === "d1" && b.method === "exec") return "d1_write";
+      if (effectOf.has(n) && (b || (STATEMENT_METHODS.has(memberName(callee) ?? "") && isStatement(callee.object)))) return effectOf.get(n);
+      return undefined;
     };
     const isAck = (n: N) => {
       const callee = unwrap(n.callee);
@@ -668,71 +728,71 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
       const list = unwrap(n.right);
       return !n.await && (list.type === "ArrayExpression" || roleOf(list) === "messages");
     };
-    return { nodes, parts, targetOf, leavesOf, callbackOf, messageIterator, allowed, effectValid, unseenValue, isAck, knownIteration };
+    return { nodes, parts, targetOf, leavesOf, callbackOf, messageIterator, allowed, effect, unseenValue, isAck, knownIteration, resolve, roleOf };
   };
   /**
    * Each same-file function followed, by function and the names its call gives known values (keyOf): visited once, it
    * keeps its own nodes and whether it runs code not seen; `callers` keeps where it is called from, a position in the
    * consumer or the key of a function that calls it. A call that gives other names known values is followed again.
    */
-  type Visit = { nodes: N[]; unseen: N[] };
+  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[] };
+  type Lexical = { key: string | null; scope: ReturnType<typeof scopeOf>; parts: Set<N>; parent?: Lexical };
   const followed = new Map<string, Visit>();
   const callers = new Map<string, (number | string)[]>();
-  // The calls that run each same-file function, or one written in place, directly: what it returns comes back there.
   const callsTo = new Map<N, Set<N>>();
   const acks = new Set<N>();
-  // Functions written in place in the consumer that run where they are called (see runsInPlace).
-  let rootParts = new Set<N>();
-  // Where each function written in place is written: the position, or the key of the function it is written in.
-  const writtenAt = new Map<string, number | string>();
-  const follow = (t: Target, from: number | string) => {
+  const roleAt = new Map<string | null, (n: N) => Role | undefined>();
+  const lexicalParts = new Set<N>();
+  const deferred: { fn: N; owner: Lexical }[] = [];
+  const called = new Set<string>();
+  const placement = (fn: N, owner: Lexical) => `${owner.key ?? "~"}>${ctx.index.get(fn)}`;
+  const follow = (t: Target, from: number | string, lexical?: Lexical) => {
     if (t.fn === root) return;
-    const key = keyOf(t);
-    callers.set(key, [...(callers.get(key) ?? []), from]);
+    let owner = lexical;
+    while (owner && !owner.parts.has(t.fn)) owner = owner.parent;
+    const part = owner && placement(t.fn, owner);
+    if (part) called.add(part);
+    const key = part ? `${part}:${keyOf(t)}` : keyOf(t);
+    (callers.get(key) ?? callers.set(key, []).get(key)!).push(from);
     if (followed.has(key)) return;
     const own: Visit = { nodes: [], unseen: [] };
     followed.set(key, own);
-    visit(t.fn, key, own, t.given);
+    visit(t.fn, key, own, t.given, owner);
   };
-  /**
-   * `key` and `own` are null for the consumer itself, whose nodes run where they stand. A function written in place in
-   * `f` that runs where it is called (see runsInPlace) keeps its nodes apart, like a followed one, under a key that
-   * names this visit too (a function followed under two `given` sets is visited twice): its callers place them.
-   */
-  const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>) => {
-    const s = scopeOf(f, names);
-    if (f === root) rootParts = s.parts;
-    const partKey = new Map<N, string>();
-    for (const g of s.parts) {
-      const k = `${key ?? "~"}>${ctx.index.get(g)}`;
-      partKey.set(g, k);
-      followed.set(k, { nodes: [], unseen: [] });
-      callers.set(k, []);
-    }
-    // The functions written in place around the node at hand, innermost last (nodes come in pre-order).
-    const open: N[] = [];
+  const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, parent?: Lexical) => {
+    const s = scopeOf(f, names, parent?.scope.resolve);
+    roleAt.set(key, s.roleOf);
+    const lexical: Lexical = { key, scope: s, parts: new Set(), parent };
+    // A nested helper is evaluated where it is called, with the roles of its captured scope and arguments.
+    let skip: N | null = null;
     for (const n of s.nodes) {
-      while (open.length > 0 && !within(n, open.at(-1)!)) open.pop();
+      if (skip && within(n, skip)) continue;
       if (s.parts.has(n)) {
-        writtenAt.set(partKey.get(n)!, (open.length > 0 ? partKey.get(open.at(-1)!)! : key) ?? n.start);
-        open.push(n);
+        lexical.parts.add(n);
+        lexicalParts.add(n);
+        deferred.push({ fn: n, owner: lexical });
+        skip = n;
       }
-      const inPart = open.length > 0 ? partKey.get(open.at(-1)!)! : null;
-      const here = inPart ?? key;
-      const bucket = inPart ? followed.get(inPart)! : own;
-      const notSeen = () => bucket ? bucket.unseen.push(n) : unseen.push({ node: n, at: n.start, visit: null });
-      const run = (t: Target) => (t.part ? callers.get(partKey.get(t.fn)!)!.push(here ?? n.start) : follow(t, here ?? n.start));
-      // A syntactically recognised write on a replaced binding or fetch is no evidence of that effect.
-      const effectValid = !effectOf.has(n) || s.effectValid(n);
-      if (effectValid) {
-        if (bucket) bucket.nodes.push(n);
-        else out.push({ node: n, at: n.start, visit: null });
+    }
+    skip = null;
+    for (const n of s.nodes) {
+      if (skip && within(n, skip)) continue;
+      if (lexical.parts.has(n)) {
+        skip = n;
+        continue;
       }
+      const notSeen = () => own ? own.unseen.push(n) : unseen.push({ node: n, at: n.start, visit: null });
+      const run = (t: Target) => follow(t, key ?? n.start, lexical);
+      const effect = s.effect(n);
+      if (effect || !effectOf.has(n)) {
+        if (own) own.nodes.push({ node: n, effect });
+        else out.push({ node: n, at: n.start, visit: null, effect });
+      } else notSeen();
       const read = n.type === "Identifier" && !namesOnly(ctx, n) && !(ctx.parent.get(n)?.type === "VariableDeclarator" && ctx.parent.get(n)!.id === n);
       const unsupported = UNSUPPORTED.has(n.type) ||
         (n.type === "ForOfStatement" && !s.knownIteration(n)) ||
         (n.type === "Property" && (n.kind !== "init" || keyName(n.key, n.computed) === "then"));
-      if (!effectValid || writesAt.has(n) || (read && s.unseenValue(n)) || unsupported) notSeen();
+      if (writesAt.has(n) || executionUnseen.has(n) || (read && s.unseenValue(n)) || unsupported) notSeen();
       if (!CALLS.has(n.type)) continue;
       const target = s.targetOf(n);
       if (!s.allowed(n, target)) notSeen();
@@ -761,7 +821,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
   visit(root, null, null, roles);
   // JavaScript runs some functions without a call written for them (a getter read, a thenable awaited): one no call
   // was seen for still counts, where it is written.
-  for (const [k, at] of writtenAt) if (callers.get(k)!.length === 0) callers.get(k)!.push(at);
+  for (const { fn, owner } of deferred) {
+    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map() }, owner.key ?? fn.start, owner);
+  }
   // A function runs at every position in the consumer its callers run at, through any chain of calls (recursion too):
   // its effects and unseen code count at each of them.
   const runsAt = new Map<string, Set<number>>([...callers.keys()].map((k) => [k, new Set<number>()]));
@@ -780,68 +842,81 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>): {
   }
   for (const [key, own] of followed) {
     for (const at of runsAt.get(key)!) {
-      for (const node of own.nodes) out.push({ node, at, visit: key });
+      for (const item of own.nodes) out.push({ ...item, at, visit: key });
       for (const node of own.unseen) unseen.push({ node, at, visit: key });
     }
   }
   /**
-   * Where a value first decides what runs next, as positions in the consumer: the end of the test of an `if`, a loop
-   * or a `switch`, or of the test of `?:` or the left side of `&&`, `||` or `??` whose value is thrown away. The value
-   * is followed through the members `keep` allows, operators, those choices when their value is kept, awaits, the
-   * locals it is kept in (each reference resolved to its declaration, after the write) and the direct calls of a
-   * function that returns it. Tests inside a followed function can only guard effects in that function.
-   * shortcut: a test counts whatever it skips, so `if (r.meta.changes === 0) console.log("dup")` before the effect still
-   * gives the signal; check that a branch skips the effects if consumers only log duplicates.
+   * Follow each result path only through operations whose value for a duplicate we know. A callee's return
+   * may reach a test at one of its direct call sites, and a local is followed only while it keeps the result.
    */
-  const decisions = (start: N, keep: (member: string | null) => boolean): Decision[] => {
-    const out: Decision[] = [];
-    const met = new Set<N>();
-    const parts = [...rootParts];
-    const own = (n: N) => within(n, root) && !parts.some((g) => within(n, g));
-    const flow = (v: N, depth: number): void => {
-      if (depth > CHAIN_MAX || met.has(v)) return;
-      met.add(v);
+  const decisions = (start: N, paths: ResultPath[], method: string | null): Decision[] => {
+    const found: Decision[] = [];
+    const seen = new Map<N, Set<string>>();
+    const inConsumer = (n: N) => {
+      if (!within(n, root)) return false;
+      for (let fn = ctx.fnOf.get(n); fn?.node && fn.node !== root; fn = fn.parent ?? undefined) {
+        if (lexicalParts.has(fn.node)) return false;
+      }
+      return true;
+    };
+    const flow = (v: N, path: ResultPath, initial: ValueOnDuplicate, depth: number): void => {
+      if (depth > CHAIN_MAX) return;
+      const state = JSON.stringify([path, initial]);
+      const visited = seen.get(v) ?? seen.set(v, new Set()).get(v)!;
+      if (visited.has(state)) return;
+      visited.add(state);
+      let duplicate = initial;
       let cur = v;
       for (let p = ctx.parent.get(cur); p; cur = p, p = ctx.parent.get(p)) {
-        if (p.type === "AwaitExpression" || unwrap(p) !== p || p.type === "UnaryExpression" || p.type === "BinaryExpression") continue;
+        if (p.type === "AwaitExpression" || unwrap(p) !== p) continue;
         if (p.type === "MemberExpression" && p.object === cur) {
-          if (keep(memberName(p))) continue;
+          if (path.length > 0) {
+            const member = memberName(p);
+            if (member === null || !path[0]!.includes(member)) return;
+            if (member === "0") duplicate = "undefined";
+            path = path.slice(1);
+          } else if (p.optional && (duplicate === "null" || duplicate === "undefined")) duplicate = "undefined";
+          else return;
+          continue;
+        }
+        const isTest = (p.type === "IfStatement" || p.type === "ConditionalExpression") && p.test === cur ||
+          p.type === "LogicalExpression" && p.left === cur && p.operator !== "??";
+        if (isTest && path.length === 0) {
+          found.push({ node: cur, duplicate: duplicate === true, consumer: inConsumer(cur) });
           return;
         }
-        if ((p.type === "LogicalExpression" && p.left === cur) || (p.type === "ConditionalExpression" && p.test === cur)) {
-          // Thrown away (`fresh && send()`), the value only chose what ran; kept (`changes ?? 0`, `c ? "new" : "dup"`),
-          // the choice goes on with it and decides where that is tested.
-          if (outerOf(p, ctx).parent?.type !== "ExpressionStatement") continue;
-          out.push({ node: cur, consumer: own(cur) });
-          return;
+        if (p.type === "UnaryExpression" && p.operator === "!" && path.length === 0) {
+          duplicate = duplicate !== true;
+          continue;
         }
-        if (p.type === "LogicalExpression" || p.type === "ConditionalExpression") continue;
-        if ((TESTS.has(p.type) && p.test === cur) || (p.type === "SwitchStatement" && p.discriminant === cur)) {
-          out.push({ node: cur, consumer: own(cur) });
-          return;
+        if (p.type === "BinaryExpression" && path.length === 0) {
+          const next = comparedOnDuplicate(p, cur, duplicate);
+          if (next === undefined) return;
+          duplicate = next;
+          continue;
         }
-        const kept = p.type === "VariableDeclarator" && p.init === cur ? p.id : p.type === "AssignmentExpression" && p.operator === "=" && p.right === cur ? p.left : null;
-        if (kept) {
-          for (const id of boundThrough(kept, keep)) {
+        if (p.type === "VariableDeclarator" && p.init === cur) {
+          for (const { id, rest } of boundThrough(p.id, path)) {
             const decl = declarationOf(id, ctx);
-            if (!decl) continue;
+            if (!decl || rewriteOf(id)) continue;
             for (const n of idents.get(id.name) ?? []) {
-              if (within(n, decl.scope) && n.start >= p.end && !namesOnly(ctx, n) && declarationOf(n, ctx) === decl) flow(n, depth + 1);
+              if (n.start >= p.end && !namesOnly(ctx, n) && declarationOf(n, ctx) === decl) flow(n, rest, duplicate, depth + 1);
             }
           }
           return;
         }
         if (p.type === "ReturnStatement" || (p.type === "ArrowFunctionExpression" && p.body === cur)) {
           const fn = p.type === "ReturnStatement" ? ctx.fnOf.get(p)!.node : p;
-          for (const c of (fn && callsTo.get(fn)) ?? []) flow(c, depth + 1);
+          for (const c of (fn && callsTo.get(fn)) ?? []) flow(c, path, duplicate, depth + 1);
         }
         return;
       }
     };
-    flow(start, 0);
-    return out;
+    for (const path of paths) flow(start, path, method === "first" ? "null" : "zero", 0);
+    return found;
   };
-  return { scope: out, unseen, acks, decisions };
+  return { scope: out, unseen, acks, decisions, isMessage: (ref, visit) => roleAt.get(visit)?.(ref) === "message" };
 }
 
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */
@@ -873,6 +948,118 @@ function messageLoops(ctx: Ctx, consumer: N): { variable: string; body: N }[] {
 
 const isIdent = (e: N, name: string) => unwrap(e).type === "Identifier" && unwrap(e).name === name;
 
+/** Every request must carry a key derived from its message, and any unseen calls must be its header plumbing. */
+function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMessage: (ref: N, visit: string | null) => boolean): boolean {
+  const writes = writesOf(ctx);
+  const same = (a: N, b: N) => declarationOf(a, ctx) === declarationOf(b, ctx);
+  const initOf = (expr: N): N => {
+    let n = unwrap(expr);
+    const seen = new Set<N>();
+    while (n.type === "Identifier" && !seen.has(n)) {
+      seen.add(n);
+      const site = declarationOf(n, ctx)?.site;
+      if (site?.type !== "VariableDeclarator" || !site.init || site.id.type !== "Identifier" || site.end > n.start) break;
+      if (ctx.parent.get(site)?.kind !== "const" || (writes.names.get(n.name) ?? []).some((w) => same(w.ref, n))) break;
+      if (writes.members.some((w) => w.ref.name === n.name && same(w.ref, n))) break;
+      n = unwrap(site.init);
+    }
+    return n;
+  };
+  const globalWrites = new Set(writes.members.flatMap(({ ref, member }) =>
+    GLOBAL_OBJECTS.has(ref.name) && declarationOf(ref, ctx) === undefined ? [member] : []));
+  const isNew = (e: N, name: string) => e.type === "NewExpression" && isIdent(e.callee, name) &&
+    declarationOf(unwrap(e.callee), ctx) === undefined && !writes.names.has(name) && !globalWrites.has(name) && !globalWrites.has(null);
+  const instance = (expr: N): N | null => {
+    const v = initOf(expr);
+    if (isNew(v, "Headers")) return v;
+    if (memberName(v) !== "headers") return null;
+    const req = initOf(v.object);
+    return isNew(req, "Request") ? req : null;
+  };
+  const mutations = new Map<N, N[]>();
+  for (const n of ctx.nodes) {
+    if (n.type !== "CallExpression") continue;
+    const callee = unwrap(n.callee);
+    if (callee.type !== "MemberExpression") continue;
+    const origin = instance(callee.object);
+    if (origin) (mutations.get(origin) ?? mutations.set(origin, []).get(origin)!).push(n);
+  }
+  // Undefined means a known absent property, null means an object whose own properties cannot be established.
+  const prop = (expr: N | undefined, match: (name: string) => boolean): N | null | undefined => {
+    if (!expr) return undefined;
+    const obj = initOf(expr);
+    if (obj.type !== "ObjectExpression") return null;
+    for (const p of (obj.properties as N[]).toReversed()) {
+      const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
+      if (name === null) return null;
+      if (match(name)) return p.kind === "init" && !p.method ? p.value : null;
+    }
+    return undefined;
+  };
+  const isKey = (name: string) => /^idempotency-key$/i.test(name);
+  const plumbing = new Map<string | null, Set<N>>();
+  const forRequest = ({ node, visit }: Placed) => {
+    const used = new Set<N>();
+    const keyAt = (origin: N, boundary: N, key: N | null | undefined): N | null | undefined => {
+      if (ctx.fnOf.get(origin) !== ctx.fnOf.get(boundary) || (origin.end > boundary.start && !within(origin, boundary))) return null;
+      used.add(origin);
+      for (const call of mutations.get(origin) ?? []) {
+        if (call.start >= boundary.start) break;
+        if (call.start < origin.end || ctx.fnOf.get(call) !== ctx.fnOf.get(boundary)) return null;
+        const callee = unwrap(call.callee);
+        const method = memberName(callee);
+        const header = literalString(call.arguments[0]);
+        if (method === "get" || method === "has") continue;
+        if (method !== "set" && method !== "append" && method !== "delete" || header === null) return null;
+        if (!isKey(header)) continue;
+        const statement = outerOf(call, ctx).parent;
+        if (statement?.type !== "ExpressionStatement" || !afterStatement(statement, boundary, ctx)) return null;
+        used.add(call);
+        if (method === "set") key = call.arguments[1] ?? null;
+        else if (method === "delete") key = undefined;
+        else key = key === undefined ? (call.arguments[1] ?? null) : null;
+      }
+      return key;
+    };
+    const fromHeaders = (expr: N | undefined, boundary: N, depth: number): N | null | undefined => {
+      if (depth > CHAIN_MAX) return null;
+      if (!expr) return undefined;
+      const origin = instance(expr);
+      if (!origin) return prop(expr, isKey);
+      return isNew(origin, "Request")
+        ? fromRequest(origin, boundary, depth + 1)
+        : keyAt(origin, boundary, fromHeaders(origin.arguments[0], origin, depth + 1));
+    };
+    const fromRequest = (req: N, boundary: N, depth: number): N | null | undefined => {
+      const headers = prop(req.arguments[1], (name) => name === "headers");
+      if (headers === null || depth > CHAIN_MAX) return null;
+      const input = req.arguments[0] ? initOf(req.arguments[0]) : null;
+      const key = headers ? fromHeaders(headers, req, depth + 1)
+        : input && isNew(input, "Request") ? fromRequest(input, req, depth + 1) : undefined;
+      return keyAt(req, boundary, key);
+    };
+    const headers = prop(node.arguments[1], (name) => name === "headers");
+    if (headers === null) return false;
+    const input = node.arguments[0] ? initOf(node.arguments[0]) : null;
+    const key = headers ? fromHeaders(headers, node, 0) : input && isNew(input, "Request") ? fromRequest(input, node, 0) : undefined;
+    if (!key || ctx.fnOf.get(key) !== ctx.fnOf.get(node)) return false;
+    let expr = initOf(key);
+    let member: string | null = null;
+    let depth = 0;
+    while (expr.type === "MemberExpression") {
+      member = memberName(expr);
+      if (member === null) return false;
+      expr = initOf(expr.object);
+      depth++;
+    }
+    if ((member !== "id" && !(member === "body" && depth > 1)) || !isMessage(expr, visit)) return false;
+    const examined = plumbing.get(visit) ?? plumbing.set(visit, new Set()).get(visit)!;
+    for (const n of used) examined.add(n);
+    return true;
+  };
+  return requests.every(forRequest) && unseen.every(({ node, visit }) => plumbing.get(visit)?.has(node));
+}
+
 /** `queue.consumer`: what the queue handler does per batch (spec §8.1, §9.3). */
 export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: NotExamined): Draft[] {
   const handler = ctx.handlers.get("queue");
@@ -884,19 +1071,18 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   // Each call that runs one statement, with whether that run's result is checked; a batch runs several and is no claim.
   const runOf = new Map<N, { s: D1Stmt; checked: boolean }>();
   for (const s of stmts) {
-    if (s.runs.length === 0) runOf.set(s.call, { s, checked: false });
     for (const r of s.runs) if (memberName(unwrap(r.node.callee)) !== "batch") runOf.set(r.node, { s, checked: r.checked });
   }
-  const { scope, unseen, acks: ackCalls, decisions } = consumer
-    ? reach(ctx, consumer, effectOf)
-    : { scope: [], unseen: [], acks: new Set<N>(), decisions: () => [] };
+  const { scope, unseen, acks: ackCalls, decisions, isMessage } = consumer
+    ? reach(ctx, consumer, effectOf, new Set(stmts.filter((s) => s.executionUnseen).map((s) => s.call)))
+    : { scope: [], unseen: [], acks: new Set<N>(), decisions: () => [], isMessage: () => false };
   if (handler.wrapper) unseen.push({ node: handler.wrapper, at: -1, visit: null });
   const partial = !consumer || unseen.length > 0;
   // An empty effect list from a partial scan does not establish that the consumer has no effects.
   if (partial) notes.push({ item: `${ctx.path}#${fn}`.slice(0, 300), reason: "other" });
   for (const node of new Set(unseen.map(({ node }) => node))) notes.push({ item: spot(ctx, node), reason: "other" });
   const effects = scope.flatMap((place) => {
-    const e = effectOf.get(place.node);
+    const e = place.effect;
     return e ? [{ ...place, e }] : [];
   });
   const loops = consumer ? messageLoops(ctx, consumer) : [];
@@ -909,20 +1095,25 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const claims = effects.filter((x) => isClaim(runOf.get(x.node)));
   const other = effects.filter((x) => !isClaim(runOf.get(x.node)));
   const firstOther = other.reduce((at, x) => Math.min(at, x.at), Infinity);
-  const firstUnseen = unseen.reduce((at, x) => Math.min(at, x.at), Infinity);
+  const anchors = new Map(scope.flatMap(({ node, visit }) => visit === null && CALLS.has(node.type) ? [[node.start, node] as const] : []));
   const decided = new Map<N, Decision[]>();
   const guarded = (x: Placed): boolean => {
+    if (x.at > firstOther) return false;
     let all = decided.get(x.node);
     if (!all) {
-      const keep = memberName(unwrap(x.node.callee)) === "first" ? () => true : (k: string | null) => k === "meta" || k === "changes";
-      decided.set(x.node, (all = decisions(x.node, keep)));
+      const method = memberName(unwrap(x.node.callee));
+      const paths = resultPaths(method, runOf.get(x.node)!.s.shape.returning);
+      decided.set(x.node, (all = decisions(x.node, paths, method)));
     }
     const fn = ctx.fnOf.get(x.node);
-    return all.some(({ node, consumer }) => {
-      if (consumer) return node.end >= x.at && node.end < firstOther && node.end < firstUnseen;
-      if (!x.visit || ctx.fnOf.get(node) !== fn || node.end <= x.node.start) return false;
-      const laterInFunction = (p: Placed) => p.visit === x.visit && ctx.fnOf.get(p.node) === fn && p.node.start >= node.end;
-      return other.every(laterInFunction) && unseen.every(laterInFunction);
+    return all.some(({ node, duplicate, consumer }) => {
+      if (consumer ? node.end < x.at : !x.visit || ctx.fnOf.get(node) !== fn || node.end <= x.node.start) return false;
+      const protects = (p: Placed) => {
+        if (!consumer && (p.at !== x.at || p.visit !== x.visit || ctx.fnOf.get(p.node) !== fn)) return false;
+        const effect = consumer && p.visit !== null ? anchors.get(p.at) : p.node;
+        return !!effect && skipsEffect(node, duplicate, effect, ctx);
+      };
+      return other.every(protects) && unseen.every(protects);
     });
   };
   const signals = new Set<DedupSignal>();
@@ -933,61 +1124,8 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const ignoring = effects.filter((x) => runOf.get(x.node)?.s.shape.ignoresDuplicate);
   const onlyIgnoring = !partial && ignoring.length > 0 && ignoring.length === effects.length;
   if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && guarded(x)))) signals.add("on_conflict");
-  // The names that read the same variable as `id` (resolved by declaration), `id` among them; identifiers are indexed
-  // by name once, when first needed.
-  let byName: Map<string, N[]> | null = null;
-  const sameVariable = (id: N): N[] => {
-    if (!byName) {
-      byName = new Map();
-      for (const n of ctx.nodes) if (n.type === "Identifier") (byName.get(n.name) ?? byName.set(n.name, []).get(n.name)!).push(n);
-    }
-    const decl = declarationOf(id, ctx);
-    return decl ? (byName.get(id.name) ?? []).filter((r) => within(r, decl.scope) && declarationOf(r, ctx) === decl) : [];
-  };
-  // The value a const holds, when `ref` names one (resolved by declaration).
-  const initOf = (ref: N): N | null => {
-    const id = sameVariable(ref).find((r) => ctx.parent.get(r)?.type === "VariableDeclarator" && ctx.parent.get(r)!.id === r);
-    const init = id ? ctx.parent.get(id)!.init : null;
-    return init ? unwrap(init) : null;
-  };
-  // Whether a value goes where `to` takes it, as written or through consts that hold it (resolved by declaration).
-  const goes = (v: N, to: (cur: N, p: N | undefined) => boolean, depth = 0): boolean => {
-    const { cur, parent } = outerOf(v, ctx);
-    if (to(cur, parent)) return true;
-    if (depth > 2 || parent?.type !== "VariableDeclarator" || parent.init !== cur || parent.id.type !== "Identifier") return false;
-    return sameVariable(parent.id).some((r) => r !== parent.id && !namesOnly(ctx, r) && goes(r, to, depth + 1));
-  };
-  // The init of a request: the second argument of fetch(), of a binding's or a stub's fetch(), or of new Request().
-  const asInit = (cur: N, p: N | undefined) =>
-    (p?.type === "CallExpression" && p.arguments[1] === cur && (isIdent(p.callee, "fetch") || memberName(unwrap(p.callee)) === "fetch")) ||
-    (p?.type === "NewExpression" && p.arguments[1] === cur && isIdent(p.callee, "Request"));
-  // A request's headers: the `headers` of a request's init, or what new Headers() is given.
-  const asHeaders = (cur: N, p: N | undefined): boolean =>
-    (p?.type === "NewExpression" && p.arguments[0] === cur && isIdent(p.callee, "Headers")) ||
-    (p?.type === "Property" && p.value === cur && keyName(p.key, p.computed) === "headers" && goes(ctx.parent.get(p)!, asInit));
-  const isNew = (x: N | null, name: string) => x?.type === "NewExpression" && isIdent(x.callee, name);
-  // A Headers instance: made at once, kept in a const made so, or the headers of a Request so made.
-  const isHeaders = (e: N): boolean => {
-    const x = unwrap(e);
-    if (x.type === "MemberExpression" && memberName(x) === "headers") {
-      const req = unwrap(x.object);
-      return isNew(req.type === "Identifier" ? initOf(req) : req, "Request");
-    }
-    return isNew(x.type === "Identifier" ? initOf(x) : x, "Headers");
-  };
-  // The header's name where a request's header is set: a key of an object sent as its headers, or the name given to
-  // set() or append() on a Headers instance. Read from a response or a message, logged, or kept where no request
-  // sends it, it says nothing about a request.
-  // shortcut: a header object handed to a helper that makes the request, and `headers[k] = v`, do not count; follow
-  // them if consumers set the key that way.
-  const setsHeader = (n: N) => {
-    const p = ctx.parent.get(n);
-    if (p?.type === "Property") return p.key === n && ctx.parent.get(p)?.type === "ObjectExpression" && goes(ctx.parent.get(p)!, asHeaders);
-    return p?.type === "CallExpression" && p.arguments[0] === n && ["set", "append"].includes(memberName(unwrap(p.callee)) ?? "") && isHeaders(unwrap(p.callee).object);
-  };
-  // Each literal once, however many places it runs at.
-  const keys = new Set(scope.flatMap(({ node }) => (node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value) ? [node] : [])));
-  if ([...keys].some(setsHeader)) signals.add("idempotency_header");
+  const covered = signals.has("dedup_key_before_effect") ? other : effects;
+  if (covered.length > 0 && covered.every((p) => p.e === "external_fetch") && sendsMessageKeys(ctx, covered, unseen, isMessage)) signals.add("idempotency_header");
   // Weak: message IDs change when a producer sends the same notice twice (spec §8.1).
   if (loops.some((l) => inLoop(l, (n, v) => n.type === "MemberExpression" && memberName(n) === "id" && isIdent(n.object, v)))) signals.add("message_id_check");
   // An ack counts only in a loop that reaches an effect (by where the effect runs, so helpers count) or a call that was

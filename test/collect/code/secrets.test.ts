@@ -64,6 +64,15 @@ describe("collectSecretNames", () => {
     expect(names.map((n) => n.name)).toEqual(["NEXT", "PRIVATE_KEY", "SESSION_SECRET", "SINGLE"]);
   });
 
+  it("SCAN-23 closes a quote after a pair of backslashes", async () => {
+    for (const q of ["'", '"', "`"]) {
+      const slash = "\\";
+      await put(".dev.vars.example", `FIRST=${q}sample${slash.repeat(2)}${q}\nMIDDLE=\nNEXT=${q}sample${slash}${q}\nINSIDE=sample${q}\n`);
+      const names = await collectSecretNames(repo, new Set(["KV"]));
+      expect(names.map((n) => n.name)).toEqual(["FIRST", "MIDDLE", "NEXT", "SESSION_SECRET"]);
+    }
+  });
+
   // Review Focus 1: another Worker's `interface Env` is that Worker's secrets, not this one's.
   it("skips the declaration files of a sub-directory that holds its own Worker config", async () => {
     await put("wrangler.jsonc", "{}");

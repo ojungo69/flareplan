@@ -69,7 +69,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   }
   const inDir = new Map<string | null, Constraint[]>();
   // The tables of each directory listed and read whole whose history it shows whole: their constraints are all known.
-  const tablesIn = new Map<string | null, Set<string>>();
+  const tablesIn = new Map<string | null, Map<string, Set<string>>>();
   for (const [dir, explicit] of [...explicitDirs].sort(([a], [b]) => byText(a, b))) {
     const found: NotExamined = [];
     // Wrangler applies `migrations_dir/*.sql`: a sub-directory is never read.
@@ -94,7 +94,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     const here = [...tables.values()].flatMap((t) => t.constraints);
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
-      tablesIn.set(dir, new Set([...tables].flatMap(([name, t]) => (t.whole ? [name] : []))));
+      tablesIn.set(dir, new Map([...tables].flatMap(([name, t]) => (t.whole ? [[name, t.defaults]] : []))));
       inDir.set(dir, here);
     }
     constraints.push(...here);
@@ -106,7 +106,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   // shortcut: a binding whose environments use different migrations dirs gets no constraint; intersect them if that hides real ones.
   const byBinding = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (inDir.get([...dirs][0]!) ?? []) : []]));
   // By binding, the tables whose constraints are all known: created in its one migrations dir, read whole.
-  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? new Set<string>()) : new Set<string>()]));
+  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? new Map<string, Set<string>>()) : new Map<string, Set<string>>()]));
   return { files, constraints: [...unique.values()], byBinding, tables };
 }
 
@@ -120,7 +120,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
  * history (see migratedTables) and leave it no constraint that the INSERT supplies, every racer inserts and sees
  * `changes` 1, so the checks that rest on a conflict go.
  */
-function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constraint[]>, tables: Map<string, Set<string>>): CodeFact[] {
+function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constraint[]>, tables: Map<string, Map<string, Set<string>>>): CodeFact[] {
   const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`;
   const statements = new Map(facts.flatMap((f) => (f.kind === "d1.statement" ? [[at(f.loc), f] as const] : [])));
   return facts.map((fact) => {
@@ -132,9 +132,9 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     const shape = classifySql(write.sql);
     const supplied = insertColumns(write.sql);
     const constraints = (byBinding.get(f.binding) ?? []).filter((c) => c.table.toLowerCase() === f.table.toLowerCase());
-    const gives = (c: Constraint) => supplied === "all" || (supplied !== null && c.columns.every((col) => supplied.includes(col)));
-    const known = tables.get(f.binding)?.has(f.table.toLowerCase()) ?? false;
-    if (shape.ignoresDuplicate && !shape.conditional && known && supplied !== null && !constraints.some(gives)) {
+    const defaults = tables.get(f.binding)?.get(f.table.toLowerCase());
+    const canConflict = (c: Constraint) => supplied === "all" || (supplied !== null && c.columns.every((col) => supplied.includes(col) || defaults?.has(col)));
+    if (shape.ignoresDuplicate && !shape.conditional && defaults && supplied !== null && !constraints.some(canConflict)) {
       f = { ...f, mitigations: f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict") };
     }
     if (shape.onConflict && !(shape.ignoresDuplicate && write.checks_changes)) return f;

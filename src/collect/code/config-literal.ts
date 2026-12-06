@@ -39,7 +39,7 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
   if (call && !(callee?.type === "Identifier" && isDefineConfig(program, callee.name) && call.arguments.length === 1)) {
     dynamic.push({ path: "", line: lineOf(call.start) });
   }
-  const lines: ParsedConfig["lines"] = {};
+  const lines: ParsedConfig["lines"] = Object.create(null);
   const unknown = (path: string, n: N): typeof OMIT => {
     dynamic.push({ path, line: lineOf(n.start) });
     return OMIT;
@@ -69,36 +69,37 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
     }
     if (n.type === "ObjectExpression") {
       const props: N[] = n.properties;
-      // `__proto__` sets the prototype, whose keys the object inherits: like a spread, it can supply any key.
-      const nameOf = (p: N) => {
-        const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
-        return k === "__proto__" ? null : k;
-      };
+      const nameOf = (p: N) => p.type === "Property" ? keyName(p.key, p.computed) : null;
+      const prototype = (p: N) => nameOf(p) === "__proto__" && !p.computed && !p.shorthand && !p.method && p.kind === "init";
       const counts = new Map<string, number>();
       for (const p of props) {
         const k = nameOf(p);
-        if (k !== null) counts.set(k, (counts.get(k) ?? 0) + 1);
+        if (k !== null && !prototype(p)) counts.set(k, (counts.get(k) ?? 0) + 1);
       }
-      const plainKey = (p: N, k: string | null): k is string => k !== null && counts.get(k) === 1 && p.kind === "init" && !p.method;
+      const plainKey = (p: N, k: string | null): k is string => k !== null && counts.get(k) === 1 && p.kind === "init" && !p.method && !prototype(p);
       // Later properties win in JavaScript: a key written after the last spread or computed key is certain whatever
       // those hold, so it is kept; every other key of this object stays unknown.
       const kept = props.slice(props.findLastIndex((p) => nameOf(p) === null) + 1).flatMap((p) => {
         const k = nameOf(p);
         return plainKey(p, k) ? [k] : [];
       });
-      const obj: { [key: string]: Value } = {};
+      const entries: [string, Value][] = [];
       for (const p of props) {
         const k = nameOf(p);
-        // A spread or computed key can set any key of this object: the object's own path is reported.
+        // A prototype may supply inherited keys, but cannot replace the object's own keys.
         if (k === null) dynamic.push({ path, line: lineOf(p.start), kept });
+        else if (prototype(p)) {
+          const v = unwrap(p.value);
+          if (v.type !== "Literal" || v.regex) dynamic.push({ path, line: lineOf(p.start), kept });
+        }
         // A duplicated key, a getter, setter or method: that key is reported and left out.
         else if (!plainKey(p, k)) unknown(child(path, k), p);
         else {
           const v = literal(p.value, child(path, k));
-          if (v !== OMIT) obj[k] = v;
+          if (v !== OMIT) entries.push([k, v]);
         }
       }
-      return obj;
+      return Object.fromEntries(entries);
     }
     return unknown(path, n);
   };

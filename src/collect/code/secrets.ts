@@ -9,7 +9,7 @@ const EXAMPLE = ".dev.vars.example";
 const DECLARATION = /\.d\.[cm]?ts$/;
 // One entry per match, its value included: a quoted value may span lines (dotenv allows it), and a `NAME=` on one of
 // those lines is part of the value, not a name.
-const ENTRY = /^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=[ \t]*(?:'(?:\\'|[^'])*'|"(?:\\"|[^"])*"|`(?:\\`|[^`])*`|.*)/gm;
+const ENTRY = /^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=[ \t]*(?:'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|.*)/gm;
 const MAX_DECLARATION_FILES = 200;
 
 /**
