@@ -1,4 +1,94 @@
-import { notYet } from "./stub.ts";
+import { makeAction } from "../core/actions.ts";
+import { FlareplanError } from "../core/errors.ts";
+import type { Action, Envelope } from "../core/schema/actions.ts";
+import type { UsageInput } from "../core/schema/inputs.ts";
+import { estimateAccountCost, type Scenario, totalOf } from "../cost/estimate.ts";
+import { loadPrices } from "../cost/prices.ts";
+import { defaultInputsDir, projectsOfAccount, readUsage } from "../cost/usage.ts";
+import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-// Owner: plan Task 14. Replace this stub with the real command (spec §13.1); keep the export name.
-export const cost = notYet("cost", "plan Task 14");
+const SCENARIOS: Scenario[] = ["low", "mid", "high"];
+
+/** flareplan cost [--account]: a price-list estimate from usage.yaml; never an invoice (spec §11, §17). */
+export const cost: Command = (argv, ctx) =>
+  runCommand(ctx, "cost", argv, { account: "boolean" }, async ({ flags, positionals }) => {
+    if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ") });
+    const root = await stateRootFor(flags, ctx);
+    const account = flags.account === true;
+    const acct = account ? await projectsOfAccount(root.repo) : null;
+    if (account && !acct) {
+      throw new FlareplanError("E_NOT_FOUND", { path: "registry.json", expected: "this repository registered under an account label", got: "unregistered" });
+    }
+
+    const members = acct ? acct.projects : [{ project: "this repository", repo: root.repo }];
+    const usages: UsageInput[] = [];
+    const missing: string[] = [];
+    for (const m of members) {
+      // This repository may keep its state elsewhere (--state-dir); the others are looked up in their default place.
+      const u = await readUsage(m.repo === root.repo ? root.inputs : defaultInputsDir(m.repo));
+      if (u) usages.push(u);
+      else missing.push(m.project);
+    }
+    const plans = [...new Set(usages.map((u) => u.plan))];
+    if (plans.length > 1) throw new FlareplanError("E_VALIDATION", { path: "usage.yaml", expected: "one plan per account", got: "plans_differ" });
+    const plan = plans[0] ?? "paid";
+
+    const actions: Action[] = missing.map((p) =>
+      makeAction(`cost.usage-missing:${p}`, {
+        kind: "ask_user",
+        actor: "agent",
+        template: "cost.usage_missing",
+        params: { project: p },
+        argv: ["cost", ...(account ? ["--account"] : [])],
+        doneWhen: "the project has .flareplan/inputs/usage.yaml",
+      }),
+    );
+    const prices = loadPrices();
+    const results = SCENARIOS.map((scenario) => {
+      const est = estimateAccountCost({ plan, projects: usages, unregistered: null, candidate: null, scenario });
+      const notes = [...est.notes];
+      if (!account) notes.push("allowances are applied as if this project were alone on its account; use --account for the shared view");
+      if (missing.length > 0) notes.push(`${missing.length} project(s) have no usage.yaml and are not counted`);
+      return {
+        kind: "cost",
+        scope: account ? "account" : "project",
+        ...(acct ? { account_label: acct.label } : {}),
+        scenario,
+        plan,
+        projects: members.length,
+        // Public price list applied to usage the user gave: an estimate or a projection, never a bill.
+        estimate_kind: usages.length > 0 && usages.every((u) => u.provenance === "observed") ? "projection_from_observed_usage" : "list_price_estimate",
+        base: est.base,
+        subscription_usd: plan === "paid" ? prices.subscription.paid_usd_per_month : null,
+        total_usd: totalOf(est.base),
+        limits_exceeded: est.limits_exceeded,
+        uncomputed: est.uncomputed,
+        notes,
+        price_table_as_of: prices.as_of,
+      };
+    });
+    const mid = results.find((r) => r.scenario === "mid");
+    return {
+      parts: {
+        results,
+        actions,
+        errors: [],
+        summary: `${account ? `account ${acct?.label}` : "project"}, ${plan}, ${usages.length} of ${members.length} usage files; mid: ${mid?.limits_exceeded.length ?? 0} limits exceeded, ${mid?.uncomputed.length ?? 0} metrics not computed`,
+      },
+      render: renderCost,
+    };
+  });
+
+function renderCost(env: Envelope): string {
+  const out = [`${env.command}: ${env.state} - ${env.summary}`];
+  for (const r of env.results as { scenario: string; base: { metric: string; usage: number; included: number; billable: number; price: number | null; scope_basis: string }[]; total_usd: number; limits_exceeded: { metric: string; period: string }[]; uncomputed: string[]; notes: string[] }[]) {
+    out.push(`[${r.scenario}] total (listed metrics only): $${r.total_usd.toFixed(2)}`);
+    for (const l of r.base) out.push(`  ${l.metric}: usage ${l.usage}, included ${l.included}, billable ${l.billable}, ${l.price === null ? "no price" : `$${l.price.toFixed(2)}`} (scope ${l.scope_basis})`);
+    for (const e of r.limits_exceeded) out.push(`  over the ${e.period} limit: ${e.metric}`);
+    if (r.uncomputed.length > 0) out.push(`  not computed: ${r.uncomputed.join(", ")}`);
+  }
+  const notes = new Set((env.results as { notes: string[] }[]).flatMap((r) => r.notes));
+  for (const n of notes) out.push(`note: ${n}`);
+  for (const a of env.actions) out.push(`next (${a.actor}): ${a.do.argv.join(" ")}`);
+  return out.join("\n");
+}

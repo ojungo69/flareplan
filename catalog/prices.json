@@ -1,0 +1,480 @@
+{
+ "as_of": "2026-12-06",
+ "subscription": {
+  "paid_usd_per_month": 5,
+  "fact_ids": [
+   "SF-workers-paid-min-charge"
+  ]
+ },
+ "allowances": [
+  {
+   "metric": "workers.requests",
+   "plan": "paid",
+   "period": "month",
+   "amount": 10000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-workers-spend-limit-account-wide",
+     "SF-workers-paid-min-charge"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 0.3,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-workers-standard-req-cpu",
+    "SF-workers-included-monthly"
+   ]
+  },
+  {
+   "metric": "workers.cpu_ms",
+   "plan": "paid",
+   "period": "month",
+   "amount": 30000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-workers-spend-limit-account-wide",
+     "SF-workers-paid-min-charge"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 0.02,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-workers-standard-req-cpu",
+    "SF-workers-included-monthly"
+   ]
+  },
+  {
+   "metric": "kv.reads",
+   "plan": "paid",
+   "period": "month",
+   "amount": 10000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-workers-paid-min-charge"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 0.5,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-kv-keys-read"
+   ]
+  },
+  {
+   "metric": "kv.writes",
+   "plan": "paid",
+   "period": "month",
+   "amount": 1000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-workers-paid-min-charge"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 5.0,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-kv-keys-written"
+   ]
+  },
+  {
+   "metric": "d1.rows_read",
+   "plan": "paid",
+   "period": "billing_cycle",
+   "amount": 25000000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-d1-reset"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 0.001,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-d1-rows-read"
+   ]
+  },
+  {
+   "metric": "d1.rows_written",
+   "plan": "paid",
+   "period": "billing_cycle",
+   "amount": 50000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-d1-reset"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 1.0,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-d1-rows-written"
+   ]
+  },
+  {
+   "metric": "d1.storage_gb",
+   "plan": "paid",
+   "period": "total",
+   "amount": 5,
+   "scope": {
+    "level": "account",
+    "basis": "documented",
+    "fact_ids": [
+     "SF-d1-storage-account-sum"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 0.75,
+   "unit": 1,
+   "fact_ids": [
+    "SF-d1-storage"
+   ]
+  },
+  {
+   "metric": "queues.operations",
+   "plan": "paid",
+   "period": "month",
+   "amount": 1000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-workers-paid-min-charge"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 0.4,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-queues-standard-ops"
+   ]
+  },
+  {
+   "metric": "do.requests",
+   "plan": "paid",
+   "period": "month",
+   "amount": 1000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-workers-paid-min-charge"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 0.15,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-do-requests"
+   ]
+  },
+  {
+   "metric": "do.duration_gb_s",
+   "plan": "paid",
+   "period": "month",
+   "amount": 400000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": [
+     "SF-workers-paid-min-charge"
+    ]
+   },
+   "effect": "overage",
+   "unit_price": 12.5,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-do-duration"
+   ]
+  },
+  {
+   "metric": "workers.requests",
+   "plan": "free",
+   "period": "day",
+   "amount": 100000,
+   "scope": {
+    "level": "account",
+    "basis": "documented",
+    "fact_ids": [
+     "SF-workers-limits-free-daily-account"
+    ]
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-workers-limits-free-requests"
+   ]
+  },
+  {
+   "metric": "kv.reads",
+   "plan": "free",
+   "period": "day",
+   "amount": 100000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-kv-keys-read"
+   ]
+  },
+  {
+   "metric": "kv.writes",
+   "plan": "free",
+   "period": "day",
+   "amount": 1000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-kv-keys-written"
+   ]
+  },
+  {
+   "metric": "d1.rows_read",
+   "plan": "free",
+   "period": "day",
+   "amount": 5000000,
+   "scope": {
+    "level": "account",
+    "basis": "documented",
+    "fact_ids": [
+     "SF-d1-free-limit-account"
+    ]
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-d1-rows-read"
+   ]
+  },
+  {
+   "metric": "d1.rows_written",
+   "plan": "free",
+   "period": "day",
+   "amount": 100000,
+   "scope": {
+    "level": "account",
+    "basis": "documented",
+    "fact_ids": [
+     "SF-d1-free-limit-account"
+    ]
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-d1-rows-written"
+   ]
+  },
+  {
+   "metric": "d1.storage_gb",
+   "plan": "free",
+   "period": "total",
+   "amount": 5,
+   "scope": {
+    "level": "account",
+    "basis": "documented",
+    "fact_ids": [
+     "SF-d1-storage-account-sum"
+    ]
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-d1-storage"
+   ]
+  },
+  {
+   "metric": "queues.operations",
+   "plan": "free",
+   "period": "day",
+   "amount": 10000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-queues-standard-ops"
+   ]
+  },
+  {
+   "metric": "do.requests",
+   "plan": "free",
+   "period": "day",
+   "amount": 100000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-do-requests"
+   ]
+  },
+  {
+   "metric": "do.duration_gb_s",
+   "plan": "free",
+   "period": "day",
+   "amount": 13000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "hard_limit",
+   "unit_price": null,
+   "unit": 1,
+   "fact_ids": [
+    "SF-do-duration"
+   ]
+  },
+  {
+   "metric": "r2.class_a",
+   "plan": "free",
+   "period": "month",
+   "amount": 1000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "overage",
+   "unit_price": 4.5,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-r2-free-class-a",
+    "SF-r2-class-a-price",
+    "SF-r2-free-standard-only"
+   ]
+  },
+  {
+   "metric": "r2.class_b",
+   "plan": "free",
+   "period": "month",
+   "amount": 10000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "overage",
+   "unit_price": 0.36,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-r2-free-class-b",
+    "SF-r2-class-b-price",
+    "SF-r2-free-standard-only"
+   ]
+  },
+  {
+   "metric": "r2.storage_gb",
+   "plan": "free",
+   "period": "month",
+   "amount": 10,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "overage",
+   "unit_price": 0.015,
+   "unit": 1,
+   "fact_ids": [
+    "SF-r2-free-storage",
+    "SF-r2-storage-price",
+    "SF-r2-free-standard-only"
+   ]
+  },
+  {
+   "metric": "r2.class_a",
+   "plan": "paid",
+   "period": "month",
+   "amount": 1000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "overage",
+   "unit_price": 4.5,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-r2-free-class-a",
+    "SF-r2-class-a-price",
+    "SF-r2-free-standard-only"
+   ]
+  },
+  {
+   "metric": "r2.class_b",
+   "plan": "paid",
+   "period": "month",
+   "amount": 10000000,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "overage",
+   "unit_price": 0.36,
+   "unit": 1000000,
+   "fact_ids": [
+    "SF-r2-free-class-b",
+    "SF-r2-class-b-price",
+    "SF-r2-free-standard-only"
+   ]
+  },
+  {
+   "metric": "r2.storage_gb",
+   "plan": "paid",
+   "period": "month",
+   "amount": 10,
+   "scope": {
+    "level": "account",
+    "basis": "inferred",
+    "fact_ids": []
+   },
+   "effect": "overage",
+   "unit_price": 0.015,
+   "unit": 1,
+   "fact_ids": [
+    "SF-r2-free-storage",
+    "SF-r2-storage-price",
+    "SF-r2-free-standard-only"
+   ]
+  }
+ ]
+}
