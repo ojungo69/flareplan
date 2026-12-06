@@ -1,11 +1,11 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { type LedgerProblem, openLedger } from "../core/ledger.ts";
-import type { StateRoot } from "../core/paths.ts";
+import { flareplanHome, type StateRoot } from "../core/paths.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { hasCountedFail } from "../rules/index.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
@@ -40,6 +40,7 @@ const SEVERITY: Record<Problem, CheckResult["severity"]> = {
   bad_schema: "high",
   bad_id: "medium",
 };
+const NOT_LOOKED_AT: Partial<Record<Problem, "other" | "too_deep" | "too_large">> = { unreadable: "other", depth_limit: "too_deep", too_many_entries: "too_large" };
 const LEDGER: ReadonlySet<Problem> = new Set(["out_of_band_edit", "bad_schema", "bad_id"]);
 
 // A file name is external text: no control or bidi characters, and bounded.
@@ -69,7 +70,8 @@ export function problemResult(problem: Problem, path: string): CheckResult {
     severity: SEVERITY[problem],
     message: MESSAGES[problem],
     evidence: [],
-    scope: { examined: [subject], not_examined: [] },
+    // The path itself, or everything below it, was not looked at: say so instead of listing it as examined.
+    scope: NOT_LOOKED_AT[problem] ? { examined: [], not_examined: [{ item: subject, reason: NOT_LOOKED_AT[problem] }] } : { examined: [subject], not_examined: [] },
     actions: [action],
     inputs_digest: digest({ rule, problem, path }),
     reused: false,
@@ -88,7 +90,7 @@ export async function ledgerProblems(root: StateRoot): Promise<{ problem: Proble
   }
 }
 
-interface Walk {
+export interface Walk {
   problems: { problem: Problem; path: string }[];
   entries: number;
 }
@@ -104,7 +106,7 @@ async function canRead(path: string): Promise<boolean> {
 }
 
 /** lstat every entry; a symlink or special file is reported and never followed. `private` also checks the mode bits. */
-async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivate: boolean, skip: string | null = null): Promise<void> {
+export async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivate: boolean, skip: string | null = null, limits = { entries: MAX_ENTRIES, depth: MAX_DEPTH }): Promise<void> {
   let names: string[];
   try {
     names = (await readdir(dir)).sort();
@@ -113,8 +115,8 @@ async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivat
     return;
   }
   for (const name of names) {
-    if (++acc.entries > MAX_ENTRIES) {
-      if (acc.entries === MAX_ENTRIES + 1) acc.problems.push({ problem: "too_many_entries", path: rel || "." });
+    if (++acc.entries > limits.entries) {
+      if (acc.entries === limits.entries + 1) acc.problems.push({ problem: "too_many_entries", path: rel || "." });
       return;
     }
     const path = rel === "" ? name : `${rel}/${name}`;
@@ -131,7 +133,7 @@ async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivat
     else if (!st.isDirectory() && !st.isFile()) acc.problems.push({ problem: "special_file", path });
     else if (isPrivate && (st.mode & 0o077) !== 0) acc.problems.push({ problem: "permissions", path });
     if (st.isDirectory() && full !== skip) {
-      if (depth < MAX_DEPTH) await walk(full, path, depth + 1, acc, isPrivate, skip);
+      if (depth < limits.depth) await walk(full, path, depth + 1, acc, isPrivate, skip, limits);
       else acc.problems.push({ problem: "depth_limit", path });
     }
   }
@@ -139,7 +141,7 @@ async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivat
 
 const NOT_INITIALIZED = makeAction("not-initialized", {
   kind: "ask_user",
-  actor: "agent",
+  actor: "either",
   template: "state_root_missing",
   argv: ["init"],
   doneWhen: "flareplan.yaml exists in the state root",
@@ -149,6 +151,7 @@ const NOT_INITIALIZED = makeAction("not-initialized", {
 export const doctor: Command = (argv, ctx) =>
   runCommand(ctx, "doctor", argv, {}, async ({ flags, positionals }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ") });
+    const stateDir = typeof flags["state-dir"] === "string" ? flags["state-dir"] : undefined;
     const found: { problem: Problem; path: string }[] = [];
     let entries = 0;
     let root: StateRoot | null = null;
@@ -157,11 +160,16 @@ export const doctor: Command = (argv, ctx) =>
     } catch (e) {
       // A state root that is a link or points elsewhere cannot be resolved; that is the finding.
       if (!(e instanceof FlareplanError && (e.code === "E_STATE_ROOT" || e.code === "E_SYMLINK"))) throw e;
-      found.push({ problem: e.code === "E_SYMLINK" ? "symlink" : "state_root_outside", path: ".flareplan" });
+      found.push({ problem: e.code === "E_SYMLINK" ? "symlink" : "state_root_outside", path: stateDir === undefined ? ".flareplan" : "--state-dir" });
     }
     let initialized = true;
     if (root) {
       const top = await lstat(root.root).catch(() => null);
+      // resolveStateRoot resolves links before we see the path, so lstat the configured paths ourselves (spec §14).
+      const configured = stateDir === undefined ? join(root.repo, ".flareplan") : resolve(ctx.cwd, stateDir);
+      const label = stateDir === undefined ? ".flareplan" : "--state-dir";
+      if ((await lstat(configured).catch(() => null))?.isSymbolicLink()) found.push({ problem: "symlink", path: label });
+      if ((await lstat(flareplanHome()).catch(() => null))?.isSymbolicLink()) found.push({ problem: "symlink", path: "<home>" });
       if (top === null) initialized = false;
       else {
         const acc: Walk = { problems: [], entries: 0 };
@@ -171,7 +179,7 @@ export const doctor: Command = (argv, ctx) =>
         await walk(root.home, "", 0, priv, true, root.root); // the state root has its own pass above
         const homeMode = (await lstat(root.home)).mode & 0o077;
         if (homeMode !== 0) priv.problems.push({ problem: "permissions", path: "." });
-        found.push(...acc.problems, ...(await ledgerProblems(root)), ...priv.problems.map((p) => ({ ...p, path: `~/.flareplan/${p.path}` })));
+        found.push(...acc.problems, ...(await ledgerProblems(root)), ...priv.problems.map((p) => ({ ...p, path: p.path === "." ? "<home>" : `<home>/${p.path}` })));
         entries = acc.entries + priv.entries;
       }
     }

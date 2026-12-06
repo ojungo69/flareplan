@@ -59,6 +59,10 @@ export async function initProject(root: StateRoot, opts: { project?: string }): 
   }
   const { value, positions } = readYaml(existing, "flareplan.yaml");
   const settings = parseInput(ProjectSettings, value, "flareplan.yaml", positions);
+  // An existing file wins, but a different --project must not be dropped silently.
+  if (requested !== undefined && requested !== settings.project) {
+    throw new FlareplanError("E_VALIDATION", { path: "--project", expected: `the existing project ${settings.project} (flareplan.yaml is never rewritten)`, got: requested });
+  }
   await register(root, settings);
   return { created, project: settings.project };
 }
@@ -92,8 +96,11 @@ async function withRegistryLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+// A hand-edited settings file could name a raw ID or an email as the label; only a key-shaped label reaches the registry.
+const validLabel = (l: string | null) => (l !== null && KEY_RE.test(l) ? l : "");
+
 async function register(root: StateRoot, settings: ProjectSettings): Promise<void> {
-  const entry = { repo: root.repo, project: settings.project, account_label: targetLabel(settings) ?? "" };
+  const entry = { repo: root.repo, project: settings.project, account_label: validLabel(targetLabel(settings)) };
   // Read, change and save under one lock: parallel inits in different repos must not drop each other's entry.
   await withRegistryLock(async () => {
     const registry = await loadRegistry();

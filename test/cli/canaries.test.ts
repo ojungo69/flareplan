@@ -1,8 +1,9 @@
-import { readdir } from "node:fs/promises";
+import { cp, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadCase, runCase } from "../../evals/dev/harness.ts";
+import { BOOKING_KV, PROPOSAL, sandbox } from "./helpers.ts";
 
 const DEV = fileURLToPath(new URL("../../evals/dev", import.meta.url));
 const CANARIES = ["FLAREPLAN_CANARY_TOKEN_0001", "00000000000000000000000000000001"];
@@ -26,5 +27,32 @@ describe("planted canaries", () => {
     // Control: the scan really covered outputs and written files.
     expect(scanned).toBeGreaterThan(20);
     expect(withFiles).toBeGreaterThan(5);
+  }, 60_000);
+});
+
+// The dev cases never run init, doctor, report or check --full, so run them here on a repo that holds both canaries.
+describe("planted canaries and the commands no dev case runs", () => {
+  it("appear in no stdout and no file under the state root or the home", async () => {
+    const sb = await sandbox(BOOKING_KV);
+    try {
+      await cp(join(DEV, "06-env-resource-mapping/overlay/wrangler.jsonc"), join(sb.repo, "wrangler.jsonc"));
+      const outs: string[] = [];
+      for (const argv of [["init"], ["review", PROPOSAL], ["doctor"], ["check", "--full"], ["report", "--format", "json"], ["report", "--lang", "ja"], ["explain-code", "E_INTERNAL"]]) {
+        for (const extra of [[], ["--json"]]) outs.push((await sb.run([...argv, ...extra])).out);
+      }
+      for (const out of outs) for (const canary of CANARIES) expect(out.includes(canary)).toBe(false);
+      let files = 0;
+      for (const base of [join(sb.repo, ".flareplan"), join(sb.base, "home")]) {
+        for (const name of await readdir(base, { recursive: true, withFileTypes: true })) {
+          if (!name.isFile()) continue;
+          const text = await readFile(join(name.parentPath, name.name), "utf8");
+          for (const canary of CANARIES) expect(text.includes(canary), `${canary} in ${name.name}`).toBe(false);
+          files++;
+        }
+      }
+      expect(files).toBeGreaterThan(5);
+    } finally {
+      await sb.cleanup();
+    }
   }, 60_000);
 });

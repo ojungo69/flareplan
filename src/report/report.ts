@@ -9,6 +9,8 @@ export interface ReportDocument {
   generated_at: string;
   lang: ReportLang;
   project: string;
+  /** false when the ledger could not be read: decisions is then empty because nothing was loaded, not because none exist. */
+  ledger_loaded: boolean;
   decisions: {
     id: string;
     key: string;
@@ -28,12 +30,13 @@ export interface ReportDocument {
 }
 
 /** `model` may be a stub when the ledger could not be loaded: then only the check results are reported. */
-export function buildReport(model: Pick<Model, "decisions" | "now"> & { settings: { project: string } }, results: readonly CheckResult[], lang: ReportLang): ReportDocument {
+export function buildReport(model: Pick<Model, "decisions" | "now"> & { settings: { project: string } }, results: readonly CheckResult[], lang: ReportLang, ledgerLoaded = true): ReportDocument {
   return {
     schema_version: 1,
     generated_at: model.now,
     lang,
     project: model.settings.project,
+    ledger_loaded: ledgerLoaded,
     decisions: model.decisions.map((d) => ({
       id: d.id,
       key: d.key,
@@ -64,6 +67,7 @@ const LABELS = {
     generated: "Generated",
     decisions: "Decisions",
     none: "No decisions recorded yet.",
+    notLoaded: "The ledger could not be read: decisions and rule results are not shown. See the check results below.",
     status: "Status",
     review: "Review",
     selected: "Selected",
@@ -84,6 +88,7 @@ const LABELS = {
     generated: "生成日時",
     decisions: "判断",
     none: "記録された判断はまだありません。",
+    notLoaded: "台帳を読めませんでした。判断とルールの結果は表示していません。下の検査の結果を見てください。",
     status: "状態",
     review: "レビュー",
     selected: "選んだ案",
@@ -102,14 +107,15 @@ const LABELS = {
 } as const;
 
 // Records hold agent-written text. One line, no controls: a value can never open a heading or a table row.
-const line = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+const line = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/g, " ").trim();
 const cell = (s: string) => line(s).replaceAll("\\", "\\\\").replaceAll("|", "\\|");
-const quote = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " ").split("\n").map((l) => `> ${l}`).join("\n");
+const quote = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ").split("\n").map((l) => `> ${l}`).join("\n");
 
 export function renderReportMarkdown(doc: ReportDocument): string {
   const t = LABELS[doc.lang];
   const out = [`# ${t.title}: ${line(doc.project)}`, "", `${t.generated}: ${doc.generated_at}`, "", `## ${t.decisions}`, ""];
-  if (doc.decisions.length === 0) out.push(t.none, "");
+  if (!doc.ledger_loaded) out.push(t.notLoaded, "");
+  else if (doc.decisions.length === 0) out.push(t.none, "");
   for (const d of doc.decisions) {
     out.push(`### ${line(d.title)} (${d.id})`, "");
     out.push(`- ${t.status}: ${d.status}`, `- ${t.review}: ${d.review}`, `- ${t.selected}: ${line(d.selected)}`, `- ${t.revision}: ${d.revision}`);

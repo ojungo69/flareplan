@@ -4,6 +4,31 @@ import type { ExecFn } from "./io.ts";
 // A listing page is a few hundred KB at most; the cap keeps a runaway child from filling memory.
 const MAX_BUFFER = 8 * 1024 * 1024;
 
+// A detached child is outside the terminal's foreground group, so Ctrl-C would orphan it. Track live groups and
+// kill them when this process exits or gets SIGINT/SIGTERM.
+const live = new Set<number>();
+let hooked = false;
+function killAll() {
+  for (const pid of live) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+}
+function hook() {
+  if (hooked) return;
+  hooked = true;
+  process.on("exit", killAll);
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.once(sig, () => {
+      killAll();
+      process.kill(process.pid, sig); // the handler is gone after once(), so this takes the default exit
+    });
+  }
+}
+
 /**
  * The real ExecFn (spec §8.2): no shell, stdin closed, and exactly the env the caller passes: never merged with
  * process.env, so an ambient CLOUDFLARE_API_TOKEN cannot reach cf. A timeout or an output over the cap kills the
@@ -14,6 +39,10 @@ export const realExec: ExecFn = (file, args, opts) =>
   new Promise((resolve, reject) => {
     // detached: the child leads its own process group, so a timeout can kill grandchildren that inherited the pipes.
     const child = spawn(file, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], env: opts.env ?? {}, cwd: opts.cwd, windowsHide: true, detached: true });
+    if (child.pid !== undefined) {
+      hook();
+      live.add(child.pid);
+    }
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let size = 0;
@@ -30,6 +59,7 @@ export const realExec: ExecFn = (file, args, opts) =>
     const finish = (f: () => void) => {
       if (settled) return;
       settled = true;
+      if (child.pid !== undefined) live.delete(child.pid);
       clearTimeout(timer);
       f();
     };

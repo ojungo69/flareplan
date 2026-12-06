@@ -1,4 +1,4 @@
-import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
+import { fileCheckCache, loadModel, loadSettings, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { buildReport, renderReportMarkdown } from "../report/report.ts";
 import { ALL_RULES } from "../rules/index.ts";
@@ -26,10 +26,12 @@ export const report: Command = (argv, ctx) =>
     const found = problems.map((p) => problemResult(p.problem, p.path));
     const broken = problems.some((p) => p.problem === "bad_schema" || p.problem === "unreadable");
     const model = broken ? null : await loadModel(root, { now: ctx.now });
-    const doc = buildReport(model ?? { settings: { project: "unknown" }, decisions: [], now: ctx.now }, [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])], lang);
+    // The settings file is separate from the ledger and usually still readable; if not, the name stays unknown.
+    const settings = model?.settings ?? (await loadSettings(root).catch(() => null));
+    const doc = buildReport(model ?? { settings: { project: settings?.project ?? "unknown" }, decisions: [], now: ctx.now }, [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])], lang, model !== null);
     const markdown = format === "md" ? renderReportMarkdown(doc) : null;
     return {
-      parts: { results: [{ report: { format, lang, content: markdown ?? doc } }], actions: [], errors: [], summary: `report (${format}, ${lang}): ${doc.decisions.length} decisions, ${doc.results.length} check results` },
+      parts: { results: [{ report: { format, lang, content: markdown ?? doc } }], actions: [], errors: [], summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results` },
       render: () => markdown ?? JSON.stringify(doc, null, 2),
     };
   });

@@ -37,8 +37,8 @@ const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
     ja: { meaning: "パスが状態の保存場所やリポジトリの外を指しているか、.. を含んでいます。", fix: ".flareplan/inputs/proposals/<key>.json のように、リポジトリの中のパスを使ってください。" },
   },
   E_LOCKED: {
-    en: { meaning: "Another FlarePlan process holds the ledger lock and did not release it in time (exit code 3). A lock from a dead process older than 60 seconds is taken over automatically.", fix: "Wait and run the command again. If it persists, check for a running flareplan process." },
-    ja: { meaning: "別の FlarePlan のプロセスが台帳のロックを持っていて、時間内に解放されませんでした（終了コード 3）。終了したプロセスの 60 秒より古いロックは、自動で引き継ぎます。", fix: "少し待って、もう一度実行してください。続くときは、動いている flareplan のプロセスを確かめてください。" },
+    en: { meaning: "Another FlarePlan process holds the ledger lock and did not release it in time (exit code 3). A lock whose process is dead, or that is older than 60 seconds, is taken over automatically.", fix: "Wait and run the command again. If it persists, check for a running flareplan process." },
+    ja: { meaning: "別の FlarePlan のプロセスが台帳のロックを持っていて、時間内に解放されませんでした（終了コード 3）。プロセスが終了したロック、または 60 秒より古いロックは、自動で引き継ぎます。", fix: "少し待って、もう一度実行してください。続くときは、動いている flareplan のプロセスを確かめてください。" },
   },
   E_NOT_FOUND: {
     en: { meaning: "A file or record that the command needs does not exist.", fix: "Check the name. Run init first if the state root is missing." },

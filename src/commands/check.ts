@@ -16,7 +16,9 @@ const base = (): Pick<CheckResult, "rule_version" | "rule_kind" | "evidence" | "
 /**
  * check --full (spec §12): every decision, every manual reconsider-when condition and every fact that needs a
  * review. A manual condition is never passed silently: unless evaluatePredicate says it does not hold, it stays
- * unknown with an action for a person. The condition's own text is agent-written, so it goes to untrusted[].
+ * unknown with an action for a person.
+ * shortcut: nothing records a person's review of a manual condition yet, so this action recurs on every full review
+ * and check --full stays blocked_on_human; upgrade once the coordinator defines where that review is stored. The condition's own text is agent-written, so it goes to untrusted[].
  */
 function fullReview(m: Model): { overview: object; results: CheckResult[]; untrusted: Untrusted[] } {
   const results: CheckResult[] = [];

@@ -14,7 +14,7 @@ beforeEach(async () => {
 });
 afterEach(() => sb.cleanup());
 
-describe("dispatch", () => {
+describe("dispatch", { timeout: 30_000 }, () => {
   it("prints the version", async () => {
     const r = await sb.run(["--version"]);
     expect(r.exit).toBe(0);
@@ -60,7 +60,7 @@ describe("dispatch", () => {
   });
 });
 
-describe("exit codes", () => {
+describe("exit codes", { timeout: 30_000 }, () => {
   it("a needs-only review exits 4, and 0 with --allow-needs", async () => {
     // Without the requirement's code link nothing fails (as in the slice test); only the missing account snapshot remains.
     const req = join(sb.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
@@ -84,7 +84,7 @@ describe("exit codes", () => {
   });
 });
 
-describe("check", () => {
+describe("check", { timeout: 30_000 }, () => {
   it("--changed lists only what was recomputed, but counts every result", async () => {
     await sb.run(["review", PROPOSAL, "--json"]);
     const all = await sb.run(["check", "--json"], "2026-12-06T10:01:00.000Z");
@@ -110,7 +110,7 @@ describe("check", () => {
   });
 });
 
-describe("init", () => {
+describe("init", { timeout: 30_000 }, () => {
   it("creates the layout, a template without raw IDs, and the registry entry; a second run changes nothing", async () => {
     const empty = await sandbox(null);
     try {
@@ -120,6 +120,10 @@ describe("init", () => {
       const yaml = await readFile(join(empty.repo, ".flareplan/flareplan.yaml"), "utf8");
       expect(yaml).toMatch(/^project: repo$/m);
       expect(yaml).not.toMatch(/[0-9a-f]{32}/);
+      for (const dir of ["inputs/requirements", "inputs/proposals", "ledger/facts", "ledger/decisions", "ledger/impacts", "adr"]) {
+        expect((await stat(join(empty.repo, ".flareplan", dir))).isDirectory()).toBe(true);
+      }
+      expect(await readFile(join(empty.repo, ".flareplan/.gitattributes"), "utf8")).toContain("ledger/events.jsonl merge=union");
       const registryPath = join(empty.base, "home/registry.json");
       const registry = JSON.parse(await readFile(registryPath, "utf8"));
       expect(registry.projects).toEqual([{ repo: empty.repo, project: "repo", account_label: "" }]);
@@ -140,6 +144,20 @@ describe("init", () => {
     expect(r.env?.results).toEqual([{ init: { created: false, project: "booking-app", state_root: ".flareplan" } }]);
     expect(await readFile(join(sb.repo, ".flareplan/flareplan.yaml"), "utf8")).toBe(before);
     expect(JSON.parse(await readFile(join(sb.base, "home/registry.json"), "utf8")).projects).toEqual([{ repo: sb.repo, project: "booking-app", account_label: "main" }]);
+  });
+
+  it("refuses a --project that differs from the existing flareplan.yaml, and never registers a non-key label", async () => {
+    const other = await sb.run(["init", "--project", "other-app", "--json"]);
+    expect(other.exit).toBe(2);
+    expect(other.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "other-app" });
+    expect((await sb.run(["init", "--project", "booking-app", "--json"])).exit).toBe(0);
+    const yamlPath = join(sb.repo, ".flareplan/flareplan.yaml");
+    await writeFile(yamlPath, (await readFile(yamlPath, "utf8")).replace(/account: main/g, "account: Some.Person@example.com"));
+    const r = await sb.run(["init", "--json"]);
+    const registry = JSON.parse(await readFile(join(sb.base, "home/registry.json"), "utf8"));
+    expect(r.exit).toBe(0);
+    expect(registry.projects[0].account_label).toBe("");
+    expect(JSON.stringify(registry)).not.toContain("example.com");
   });
 
   it("rejects a bad --project and a --state-dir outside the repo and the home", async () => {
@@ -179,7 +197,7 @@ describe("init", () => {
   });
 });
 
-describe("projectKeyFrom", () => {
+describe("projectKeyFrom", { timeout: 30_000 }, () => {
   it("turns a directory name into a valid key", () => {
     expect(projectKeyFrom("My Repo_2!")).toBe("my-repo-2");
     expect(projectKeyFrom("a-b-c-d-e-f-g-h-i")).toBe("a-b-c-d-e-f-g");

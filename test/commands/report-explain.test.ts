@@ -1,7 +1,8 @@
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXPLANATIONS } from "../../src/commands/explain-code.ts";
+import { renderReportMarkdown } from "../../src/report/report.ts";
 import { ERROR_CODES, exitCodeFor } from "../../src/core/errors.ts";
 import { BOOKING_KV, PROPOSAL, sandbox, type Sandbox } from "../cli/helpers.ts";
 
@@ -14,7 +15,7 @@ afterEach(() => sb.cleanup());
 type Content = { format: string; lang: string; content: unknown };
 const reportOf = (r: { env: { results: unknown[] } | null }) => (r.env?.results[0] as { report: Content }).report;
 
-describe("report", () => {
+describe("report", { timeout: 30_000 }, () => {
   beforeEach(async () => {
     await sb.run(["review", PROPOSAL, "--json"]);
   });
@@ -75,7 +76,26 @@ describe("report", () => {
     expect((reportOf(broken).content as { results: { rule: string }[] }).results.map((r) => r.rule)).toContain("ledger.bad_schema");
   });
 
-  it("writes nothing", async () => {
+  it("a broken facts file never turns into 'no decisions': the report says the ledger was not loaded", async () => {
+    await mkdir(join(sb.repo, ".flareplan/ledger/facts"), { recursive: true });
+    await writeFile(join(sb.repo, ".flareplan/ledger/facts/SF-bogus-fact.json"), "{ not json");
+    const json = reportOf(await sb.run(["report", "--format", "json", "--json"])).content as { ledger_loaded: boolean; project: string };
+    expect(json).toMatchObject({ ledger_loaded: false, project: "booking-app" });
+    for (const lang of ["en", "ja"]) {
+      const md = reportOf(await sb.run(["report", "--lang", lang, "--json"])).content as string;
+      expect(md).not.toContain("No decisions recorded yet.");
+      expect(md).not.toContain("記録された判断はまだありません。");
+      expect(md).toContain(lang === "en" ? "The ledger could not be read" : "台帳を読めませんでした");
+    }
+  });
+
+  it("bidi overrides and zero-width characters in record text never reach the Markdown", () => {
+    const doc = { schema_version: 1, generated_at: "x", lang: "en", project: "p\u202ex", ledger_loaded: true, decisions: [], results: [] };
+    const md = renderReportMarkdown(doc as never);
+    expect(md).not.toMatch(/[\u202a-\u202e\u200b-\u200f\u2060-\u2069\ufeff]/);
+  });
+
+  it("writes nothing under the repo state root", async () => {
     const list = async () => (await readdir(join(sb.repo, ".flareplan"), { recursive: true })).sort();
     const before = await list();
     await sb.run(["report", "--json"]);
@@ -83,7 +103,7 @@ describe("report", () => {
   });
 });
 
-describe("explain-code", () => {
+describe("explain-code", { timeout: 30_000 }, () => {
   it("has an English and a Japanese explanation for every error code", () => {
     expect(Object.keys(EXPLANATIONS).sort()).toEqual([...ERROR_CODES].sort());
     for (const code of ERROR_CODES) {

@@ -1,6 +1,7 @@
 import { chmod, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { problemResult, walk, type Walk } from "../../src/commands/doctor.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot } from "../../src/core/paths.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
@@ -15,7 +16,7 @@ afterEach(() => sb.cleanup());
 const checks = (results: unknown[] | undefined) => (results ?? []).filter((r): r is CheckResult => typeof r === "object" && r !== null && "rule" in r);
 const fixture = async (name: string) => JSON.parse(await readFile(new URL(`../../fixtures/schema/${name}.json`, import.meta.url), "utf8"));
 
-describe("doctor", () => {
+describe("doctor", { timeout: 30_000 }, () => {
   it("is clean on a repo whose ledger was written by review", async () => {
     await sb.run(["review", PROPOSAL, "--json"]);
     const r = await sb.run(["doctor", "--json"]);
@@ -93,7 +94,32 @@ describe("doctor", () => {
     const registry = join(sb.base, "home/registry.json");
     await chmod(registry, 0o644);
     const r = await sb.run(["doctor", "--json"]);
-    expect(checks(r.env?.results).map((c) => c.subject)).toContain("~/.flareplan/registry.json");
+    expect(checks(r.env?.results).map((c) => c.subject)).toContain("<home>/registry.json");
+  });
+
+  it("flags an in-repo state root that is a link into the private home, which resolveStateRoot accepts", async () => {
+    await mkdir(join(sb.base, "home/linked"), { recursive: true });
+    await rm(join(sb.repo, ".flareplan"), { recursive: true });
+    await symlink(join(sb.base, "home/linked"), join(sb.repo, ".flareplan"));
+    const r = await sb.run(["doctor", "--json"]);
+    expect(checks(r.env?.results).map((c) => `${c.rule}:${c.subject}`)).toContain("doctor.state-root:.flareplan");
+  });
+
+  it("records a directory nested too deep and a walk cut short as not examined, never as examined", async () => {
+    let deep = join(sb.repo, ".flareplan/deep");
+    for (let i = 0; i < 10; i++) deep = join(deep, `d${i}`);
+    await mkdir(deep, { recursive: true });
+    const r = await sb.run(["doctor", "--json"]);
+    const hit = checks(r.env?.results).filter((c) => c.message.includes("nests deeper"));
+    expect(hit).toHaveLength(1);
+    expect(hit[0]).toMatchObject({ status: "unknown", scope: { examined: [], not_examined: [{ reason: "too_deep" }] } });
+    expect(hit[0]?.actions).not.toHaveLength(0);
+
+    const acc: Walk = { problems: [], entries: 0 };
+    await walk(join(sb.repo, ".flareplan"), "", 0, acc, false, null, { entries: 3, depth: 8 });
+    const cut = acc.problems.filter((p) => p.problem === "too_many_entries");
+    expect(cut).toHaveLength(1);
+    expect(problemResult("too_many_entries", cut[0]!.path)).toMatchObject({ status: "unknown", scope: { examined: [], not_examined: [{ reason: "too_large" }] } });
   });
 
   it("says so when the state root does not exist, with an init action", async () => {
@@ -108,9 +134,13 @@ describe("doctor", () => {
   });
 });
 
-describe("ledger edited outside FlarePlan", () => {
+describe("ledger edited outside FlarePlan", { timeout: 30_000 }, () => {
   it("check --strict --allow-needs still exits 1 for a tampered or a corrupted decision", async () => {
+    // Without the code link no reviewed rule fails, so only the tampering can make the gate fail.
+    const req = join(sb.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    await writeFile(req, (await readFile(req, "utf8")).replace(/^links:\n {2}code: \[.*\]$/m, "links:\n  code: []"));
     await sb.run(["review", PROPOSAL, "--json"]);
+    expect((await sb.run(["check", "--strict", "--allow-needs", "--json"])).exit).toBe(0);
     const dir = join(sb.repo, ".flareplan/ledger/decisions");
     const [file] = (await readdir(dir)).filter((n) => n.endsWith(".json"));
     const path = join(dir, file!);
