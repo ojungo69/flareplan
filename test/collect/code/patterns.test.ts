@@ -334,6 +334,10 @@ describe("queue consumer", () => {
     ["read from the message", 'await fetch(URL, { method: "POST", body: JSON.stringify(m.body), headers: { "X-Id": m.body.headers["idempotency-key"] } });'],
     ["kept in a const that no request sends", 'const H = "Idempotency-Key"; await fetch(URL, { method: "POST", body: JSON.stringify(m.body) });'],
     ["destructured from the message's headers", 'const { "Idempotency-Key": k } = m.body.headers; await fetch(URL, { method: "POST", body: JSON.stringify({ k }) });'],
+    ["as a key of an object only logged", 'console.log({ "Idempotency-Key": m.body.key }); await fetch(URL, { method: "POST", body: JSON.stringify(m.body) });'],
+    ["as a key of an object kept in a const no request sends", 'const extra = { "Idempotency-Key": m.body.key }; await fetch(URL, { method: "POST", body: JSON.stringify(m.body) });'],
+    ["given to set() on a Map", 'const seen = new Map(); seen.set("Idempotency-Key", m.body.key); await fetch(URL, { method: "POST", body: JSON.stringify(m.body) });'],
+    ["set on a response's headers", 'const res = await fetch(URL, { method: "POST", body: JSON.stringify(m.body) }); res.headers.set("Idempotency-Key", m.body.key);'],
   ])("gives no idempotency_header signal for the header's name %s", (_, body) => {
     const r = scan(`const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`);
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], dedup_signals: [], complete: true });
@@ -343,6 +347,10 @@ describe("queue consumer", () => {
     ["a key of a header object", 'await fetch(URL, { method: "POST", headers: { "Idempotency-Key": m.body.key } });'],
     ["Headers.set()", 'const h = new Headers(); h.set("Idempotency-Key", m.body.key); await fetch(URL, { method: "POST", headers: h });'],
     ["Headers.append()", 'const h = new Headers(); h.append("idempotency-key", m.body.key); await fetch(URL, { method: "POST", headers: h });'],
+    ["a key of a header object kept in a const", 'const headers = { "Idempotency-Key": m.body.key }; await fetch(URL, { method: "POST", headers });'],
+    ["a key of the headers of a Request", 'await fetch(new Request(URL, { method: "POST", headers: { "Idempotency-Key": m.body.key } }));'],
+    ["a key of an object given to new Headers()", 'await fetch(URL, { method: "POST", headers: new Headers({ "Idempotency-Key": m.body.key }) });'],
+    ["set() on the headers of a Request", 'const req = new Request(URL, { method: "POST" }); req.headers.set("Idempotency-Key", m.body.key); await fetch(req);'],
   ])("gives the idempotency_header signal for the header set as %s", (_, body) => {
     const r = scan(`const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`);
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], dedup_signals: ["idempotency_header"], complete: true });

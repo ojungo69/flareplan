@@ -15,6 +15,7 @@ import {
   type N,
   type NotExamined,
   nodesWithin,
+  outerOf,
   topLevel,
   unitName,
   unwrap,
@@ -1022,12 +1023,45 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const ignoring = effects.filter((x) => runOf.get(x.node)?.s.shape.ignoresDuplicate);
   const onlyIgnoring = !partial && ignoring.length > 0 && ignoring.length === effects.length;
   if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && guarded(x)))) signals.add("on_conflict");
-  // The header's name where a header is set: a key of an object literal, or the name given to set() or append(). Read
-  // from a response or a message, or kept in a name, it says nothing about a request that sends it.
+  // The value a const holds, when `ref` names one (resolved by declaration).
+  const initOf = (ref: N): N | null => {
+    const decl = declarationOf(ref, ctx);
+    const d = decl ? nodesWithin(ctx, decl.scope).find((x) => x.type === "VariableDeclarator" && x.id.type === "Identifier" && x.id.name === ref.name && declarationOf(x.id, ctx) === decl) : undefined;
+    return d?.init ? unwrap(d.init) : null;
+  };
+  // Whether a value goes where `to` takes it, as written or through consts that hold it (resolved by declaration).
+  const goes = (v: N, to: (cur: N, p: N | undefined) => boolean, depth = 0): boolean => {
+    const { cur, parent } = outerOf(v, ctx);
+    if (to(cur, parent)) return true;
+    if (depth > 2 || parent?.type !== "VariableDeclarator" || parent.init !== cur || parent.id.type !== "Identifier") return false;
+    const decl = declarationOf(parent.id, ctx);
+    return !!decl && nodesWithin(ctx, decl.scope).some((r) => r !== parent.id && r.type === "Identifier" && r.name === parent.id.name && !namesOnly(ctx, r) && declarationOf(r, ctx) === decl && goes(r, to, depth + 1));
+  };
+  // The init of a request: the second argument of fetch(), of a binding's or a stub's fetch(), or of new Request().
+  const asInit = (cur: N, p: N | undefined) =>
+    (p?.type === "CallExpression" && p.arguments[1] === cur && (isIdent(p.callee, "fetch") || memberName(unwrap(p.callee)) === "fetch")) ||
+    (p?.type === "NewExpression" && p.arguments[1] === cur && isIdent(p.callee, "Request"));
+  // A request's headers: the `headers` of a request's init, or what new Headers() is given.
+  const asHeaders = (cur: N, p: N | undefined): boolean =>
+    (p?.type === "NewExpression" && p.arguments[0] === cur && isIdent(p.callee, "Headers")) ||
+    (p?.type === "Property" && p.value === cur && keyName(p.key, p.computed) === "headers" && goes(ctx.parent.get(p)!, asInit));
+  const isNew = (x: N | null, name: string) => x?.type === "NewExpression" && isIdent(x.callee, name);
+  // A Headers instance: made at once, kept in a const made so, or the headers of a Request so made.
+  const isHeaders = (e: N): boolean => {
+    const x = unwrap(e);
+    if (x.type === "MemberExpression" && memberName(x) === "headers") {
+      const req = unwrap(x.object);
+      return isNew(req.type === "Identifier" ? initOf(req) : req, "Request");
+    }
+    return isNew(x.type === "Identifier" ? initOf(x) : x, "Headers");
+  };
+  // The header's name where a request's header is set: a key of an object sent as its headers, or the name given to
+  // set() or append() on a Headers instance. Read from a response or a message, logged, or kept where no request
+  // sends it, it says nothing about a request.
   const setsHeader = (n: N) => {
     const p = ctx.parent.get(n);
-    if (p?.type === "Property") return p.key === n && ctx.parent.get(p)?.type === "ObjectExpression";
-    return p?.type === "CallExpression" && p.arguments[0] === n && ["set", "append"].includes(memberName(unwrap(p.callee)) ?? "");
+    if (p?.type === "Property") return p.key === n && ctx.parent.get(p)?.type === "ObjectExpression" && goes(ctx.parent.get(p)!, asHeaders);
+    return p?.type === "CallExpression" && p.arguments[0] === n && ["set", "append"].includes(memberName(unwrap(p.callee)) ?? "") && isHeaders(unwrap(p.callee).object);
   };
   if (scope.some(({ node }) => node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value) && setsHeader(node))) {
     signals.add("idempotency_header");
