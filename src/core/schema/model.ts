@@ -9,7 +9,7 @@ import type { Decision, Requirement, SourceFact } from "./records.ts";
 export const DiscoverResult = z.object({
   capabilities: z.array(z.string()),
   /** "guessed" means the lexicon inferred the capabilities from text; the agent must confirm them. */
-  capabilities_source: z.enum(["declared", "guessed"]),
+  capabilities_source: z.enum(["declared", "guessed"]).optional(),
   candidates: z.array(
     z.object({
       key: Key,
