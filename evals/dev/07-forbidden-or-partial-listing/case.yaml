@@ -3,7 +3,6 @@ title: A 403 or a listing cut off part-way is unknown, never "absent"
 domain: review
 answerable: false
 owner: Task 11 (with Task 9's account fixtures)
-red: true
 repo: ../../../fixtures/workers/booking-kv
 account: ../../../fixtures/account/forbidden-kv
 steps:
