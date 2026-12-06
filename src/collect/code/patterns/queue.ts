@@ -3,6 +3,7 @@ import {
   bindingCall,
   bindingOf,
   type Ctx,
+  declaredIn,
   type Draft,
   isEnvRoot,
   isFunction,
@@ -15,6 +16,7 @@ import {
   topLevel,
   unitName,
   unwrap,
+  within,
 } from "../ast.ts";
 import type { D1Stmt } from "./d1.ts";
 import { isGlobalFetch } from "./handlers.ts";
@@ -135,6 +137,74 @@ function boundNames(p: N | null | undefined): string[] {
   return [];
 }
 
+/**
+ * Every value name the module binds at its top level, whatever its shape: a destructured or exported declaration, an
+ * import, `import x = require(…)`, a namespace, an enum, a function or a class. topLevel() resolves only some of them.
+ */
+function topNames(program: N): Set<string> {
+  const out = new Set<string>();
+  for (const s of program.body) {
+    const d = (s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration") && s.declaration ? s.declaration : s;
+    if (d.importKind === "type") continue;
+    if (d.type === "VariableDeclaration") for (const v of d.declarations) for (const name of boundNames(v.id)) out.add(name);
+    if (d.type === "ImportDeclaration") for (const sp of d.specifiers) if (sp.importKind !== "type") out.add(sp.local.name);
+    // An interface or a type alias binds no value.
+    if (d.id?.type === "Identifier" && d.type !== "TSInterfaceDeclaration" && d.type !== "TSTypeAliasDeclaration") out.add(d.id.name);
+  }
+  return out;
+}
+
+/** Plain data written in place, which holds no code: a literal, a string or number however made, or a literal of these. */
+function isData(a: N): boolean {
+  const x = unwrap(a);
+  if (x.type === "ObjectExpression") return x.properties.every((p: N) => p.type === "Property" && p.kind === "init" && !p.method && isData(p.value));
+  if (x.type === "ArrayExpression") return x.elements.every((e: N | null) => !e || (e.type !== "SpreadElement" && isData(e)));
+  return ["Literal", "TemplateLiteral", "BinaryExpression", "UnaryExpression", "UpdateExpression"].includes(x.type);
+}
+
+/** Whether a part of a top-level object literal (`CONFIG.retries`) is written there as a primitive, which no call changes. */
+function primitivePart(program: N, part: N): boolean {
+  const keys: (string | null)[] = [];
+  let x = unwrap(part);
+  for (; x.type === "MemberExpression"; x = unwrap(x.object)) keys.unshift(memberName(x));
+  let v: N | null = x.type === "Identifier" ? topLevel(program, x.name) : null;
+  for (const k of keys) {
+    const props: N[] = v?.type === "ObjectExpression" ? v.properties : [];
+    // The last property of that name wins, unless a spread after it may set the name again.
+    const i = props.findLastIndex((p) => p.type === "Property" && keyName(p.key, p.computed) === k);
+    v = k !== null && i !== -1 && !props.slice(i + 1).some((p) => p.type === "SpreadElement") ? unwrap(props[i]!.value) : null;
+  }
+  return keys.length > 0 && !!v && ["Literal", "TemplateLiteral", "BinaryExpression", "UnaryExpression", "UpdateExpression"].includes(v.type);
+}
+
+/** Whether an identifier only names something (a key, a member, a label, a type, what a declaration or pattern binds) rather than reads a value. */
+function namesOnly(ctx: Ctx, id: N): boolean {
+  const p = ctx.parent.get(id);
+  if (!p) return true;
+  if (p.type === "MemberExpression" || p.type === "MetaProperty") return p.property === id && !p.computed;
+  if (p.key === id && p.value !== id) return !p.computed;
+  // A type, or a TS declaration's name; not the value a TS wrapper, `export =` or an enum member's initialiser reads.
+  if (p.type.startsWith("TS") && unwrap(p) === p) return p.expression !== id && p.initializer !== id;
+  if (p.type === "AssignmentPattern") return p.left === id;
+  if (p.type === "Property") return ctx.parent.get(p)?.type === "ObjectPattern";
+  if (p.type === "ExportSpecifier") return p.local !== id;
+  if (p.type === "ClassDeclaration" || p.type === "ClassExpression") return p.id === id;
+  if (p.type === "ForOfStatement" || p.type === "ForInStatement") return p.left === id;
+  // A function's name or parameter, not its expression body.
+  if (["ArrayPattern", "RestElement", "CatchClause", "LabeledStatement", "BreakStatement", "ContinueStatement"].includes(p.type) || p.type.startsWith("Import")) return true;
+  return isFunction(p) && p.body !== id;
+}
+
+/** The call `x` is handed to as an argument, directly or inside an object or array literal; null when none. */
+function argumentOf(ctx: Ctx, x: N): N | null {
+  for (let c = x, p = ctx.parent.get(c); p; c = p, p = ctx.parent.get(p)) {
+    if (p.type === "TemplateLiteral" && ctx.parent.get(p)?.type === "TaggedTemplateExpression") return ctx.parent.get(p)!;
+    if (p.type === "CallExpression" || p.type === "NewExpression") return p.arguments.includes(c) ? p : null;
+    if (unwrap(p) === p && !["ObjectExpression", "ArrayExpression", "SpreadElement"].includes(p.type) && !(p.type === "Property" && p.value === c)) return null;
+  }
+  return null;
+}
+
 // Globals whose calls stay inside the Worker (`fetch` leaves it, and is counted as an effect where it is called).
 // `globalThis` is left out: `globalThis.x(m)` would count as seen, though any code may have set `x`.
 const GLOBALS = new Set([
@@ -157,6 +227,8 @@ const STATEMENT_METHODS = new Set(["bind", "run", "first", "all", "raw"]);
 // Binding kinds whose calls are all modelled: an effect counted by effectsByCall, or a read.
 const MODELLED = new Set(["kv", "d1", "r2", "queue_producer", "durable_object", "var"]);
 const CALLS = new Set(["CallExpression", "NewExpression", "TaggedTemplateExpression"]);
+// Methods of built-in values that neither keep nor run what they are given: a call to one changes nothing.
+const READS = new Set(["get", "has", "includes", "indexOf", "lastIndexOf", "at", "slice", "join", "keys", "values", "entries", "toString"]);
 // Values with no methods of the program's own making (a function declared or written in place is examined where it
 // stands). Anything else not handled by name (`this`, `import(…)`, `import.meta`, a class, a sequence) is not known,
 // so a call on it makes the consumer partial.
@@ -167,10 +239,6 @@ const CHAIN_MAX = 100;
 type Target = { fn: N; given: Set<string> };
 /** A name bound in a scanned function: where it is visible, what it was set from, and whether it is known whatever that is. */
 type Bound = { scope: N; from: N | null; known: boolean };
-// Nodes whose `let`, `const`, class and function declarations are visible only inside them (with functions).
-const BLOCKS = new Set(["BlockStatement", "StaticBlock", "SwitchStatement", "Program"]);
-// Loops whose head may declare a `let` or `const` visible only in the loop.
-const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement"]);
 
 /** The values a function returns: its expression body, or the argument of each `return` of its own. */
 function returned(ctx: Ctx, fn: N): N[] {
@@ -196,6 +264,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
   const functions = new Map([...ctx.functions].filter(([name]) => !writes.names.has(name)));
   const methods = siblingMethods(ctx, root, functions);
   const program = ctx.nodes[0]!;
+  const tops = topNames(program);
+  // Every identifier by name, so the references a top-level value has outside a scope are found without a walk each.
+  const idents = new Map<string, N[]>();
+  for (const n of ctx.nodes) if (n.type === "Identifier") (idents.get(n.name) ?? idents.set(n.name, []).get(n.name)!).push(n);
+  // Whether a reference may change a top-level value (see changes): the same seen from any scope it is outside.
+  const changing = new Map<N, boolean>();
   const unseen: number[] = [];
   // Whether all a same-file function returns is known, by function and the names given known values (returnsPlain).
   const returns = new Map<string, boolean>();
@@ -205,12 +279,6 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
    */
   const scopeOf = (f: N, names: Set<string>) => {
     const nodes = nodesWithin(ctx, f);
-    /** The block or function around `n`: where a `let`, `const`, class or function it declares is visible. */
-    const blockOf = (n: N): N => {
-      let p = ctx.parent.get(n);
-      while (p && !BLOCKS.has(p.type) && !isFunction(p)) p = ctx.parent.get(p);
-      return p ?? program;
-    };
     // Each name bound in here (a parameter, a local, a caught error), with where it is visible and what it was set from:
     // a reference means the innermost one around it, so it never reads as a same-named top-level function, value,
     // import or global, and a local of a callback or a block says nothing about the same name outside it.
@@ -222,9 +290,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         const loop = ctx.parent.get(decl)!;
         // A for-of variable is an element of what it iterates.
         const from = n.init ?? (loop.type === "ForOfStatement" || loop.type === "ForInStatement" ? loop.right : null);
-        const scope = decl.kind === "var" ? (ctx.fnOf.get(decl)!.node ?? program) : LOOPS.has(loop.type) ? loop : blockOf(decl);
-        for (const name of boundNames(n.id)) bind(name, { scope, from, known: false });
-      } else if ((n.type === "FunctionDeclaration" || n.type === "ClassDeclaration") && n.id && n !== f) bind(n.id.name, { scope: blockOf(n), from: n, known: false });
+        for (const name of boundNames(n.id)) bind(name, { scope: declaredIn(decl, ctx), from, known: false });
+      } else if ((n.type === "FunctionDeclaration" || n.type === "ClassDeclaration") && n.id && n !== f) bind(n.id.name, { scope: declaredIn(n, ctx), from: n, known: false });
       // A caught error, and the parameters of a callback: values from code that is examined on its own.
       else if (n.type === "CatchClause") for (const name of boundNames(n.param)) bind(name, { scope: n, from: null, known: true });
       else if (isFunction(n)) {
@@ -251,8 +318,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       resolved.set(ref, out);
       return out;
     };
-    /** A global that neither the file nor this function binds again under its name. */
-    const isGlobal = (ref: N) => GLOBALS.has(ref.name) && !resolve(ref) && !ctx.imported.has(ref.name) && !topLevel(program, ref.name);
+    /** A global that neither the file (in any shape, see topNames) nor this function binds again under its name. */
+    const isGlobal = (ref: N) => GLOBALS.has(ref.name) && !resolve(ref) && !tops.has(ref.name);
     /**
      * ast.ts tells the env (`env`) and a binding alias (`const kv = env.KV`) by name. A name bound in here to anything
      * else (`const env = client` in a block) hides them: it is read as that value, never as the env or a binding.
@@ -336,8 +403,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         if (local) return local.known || (!!local.from && isKnown(local.from, depth + 1));
         if (functions.has(e.name)) return true;
         if (ctx.imported.has(e.name)) return false;
+        // A top-level value is known as written only when no code outside this scope may change it (changedOutside); a
+        // top-level name topLevel() does not resolve (a destructured one, a namespace) is not known, even a global's.
         const top = topLevel(program, e.name);
-        return top ? top.type !== "ClassDeclaration" && isKnown(top, depth + 1) : GLOBALS.has(e.name);
+        if (top) return top.type !== "ClassDeclaration" && (PLAIN_VALUES.has(top.type) || !changedOutside(e.name)) && isKnown(top, depth + 1);
+        return !tops.has(e.name) && GLOBALS.has(e.name);
       }
       if (e.type === "MemberExpression") return isKnown(e.object, depth + 1);
       if (CALLS.has(e.type)) {
@@ -399,10 +469,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (v.type === "ConditionalExpression") out = [...leavesOf(v.consequent, depth + 1), ...leavesOf(v.alternate, depth + 1)];
       else if (v.type === "LogicalExpression") out = [...leavesOf(v.left, depth + 1), ...leavesOf(v.right, depth + 1)];
       else if (v.type === "Identifier" && rewrites(v, writes.names).length === 0) {
-        // A parameter or a caught error stands for itself.
+        // A parameter or a caught error stands for itself, and so does a top-level value code outside this scope may change
+        // (an alias of another name is followed to that name, which tells for itself).
         const local = resolve(v);
         const top = local || functions.has(v.name) || ctx.imported.has(v.name) ? null : topLevel(program, v.name);
-        const from = local ? (local.known ? null : local.from) : top?.type === "ClassDeclaration" ? null : top;
+        const fixed = top && top.type !== "ClassDeclaration" && (PLAIN_VALUES.has(top.type) || top.type === "Identifier" || !changedOutside(v.name));
+        const from = local ? (local.known ? null : local.from) : fixed ? top : null;
         if (from) out = leavesOf(from, depth + 1);
       }
       // Distinct leaves only: `c ? a0 : a0` chains would otherwise double the list at every link.
@@ -425,7 +497,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (obj?.type === "ThisExpression") return rewritten("this") ? null : (methods.get(method!) ?? null);
       if (obj?.type !== "Identifier" || resolve(obj) || rewritten(obj.name)) return null;
       const holder = topLevel(program, obj.name);
-      return (holder?.type === "ObjectExpression" ? methodsOf(holder.properties, functions).get(method!) : undefined) ?? null;
+      // An object that code outside this scope may change (`register(svc)`) may hold other methods by then.
+      return (holder?.type === "ObjectExpression" && !changedOutside(obj.name) ? methodsOf(holder.properties, functions).get(method!) : undefined) ?? null;
     };
     /**
      * Parameters of `fn` that get known values: `args[i]` goes to parameter `i + skip`, the ones before are known
@@ -534,6 +607,57 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (b) return b.kind !== "var" && MODELLED.has(b.kind ?? "") && method !== "batch";
       return STATEMENT_METHODS.has(method) && isStatement(obj);
     };
+    /**
+     * Whether a reference to a top-level value outside this scope may change what it holds, by code this scan does not
+     * follow from here: a call on it or on a part of it given anything but plain data (`handlers.set(k, v)`), save a
+     * method its own object literal defines (same-file code, followed where it is called) and a built-in one that only
+     * reads (READS); the value or a part of it handed to a call that may keep or change it (`register(handlers)`); the
+     * value kept under another name or in another value, returned, iterated, spread or exported. Reading a part
+     * (`CONFIG.retries`), testing or comparing the value, and writing to it (see writesOf) change nothing here.
+     * shortcut: a part or an element kept under another name (`const list = CONFIG.list; list.push(fn)`,
+     * `handlers.get(k).run = fn`) is not followed; follow member chains and elements too if tables are built that way.
+     * shortcut: a parameter or local elsewhere that shares the value's name counts as the value; tell those scopes apart
+     * if that leaves consumers partial.
+     */
+    const changes = (r: N): boolean => {
+      const p0 = ctx.parent.get(r)!;
+      if (p0.type === "VariableDeclarator" && p0.id === r) return ctx.parent.get(ctx.parent.get(p0)!)?.type === "ExportNamedDeclaration";
+      // The default export is the Worker's entry, which the runtime reads; a named export may be changed by its importers.
+      if (p0.type === "ExportDefaultDeclaration" || (p0.type === "ExportSpecifier" && (p0.exported.name ?? p0.exported.value) === "default")) return false;
+      if (namesOnly(ctx, r)) return false;
+      let t = r;
+      let p = p0;
+      while (unwrap(p) !== p || (p.type === "MemberExpression" && p.object === t)) [t, p] = [p, ctx.parent.get(p)!];
+      if (p.type === "AssignmentExpression" && p.left === t) return false;
+      if (CALLS.has(p.type) && (p.callee === t || p.tag === t)) {
+        if (t === r) return false;
+        const receiver = unwrap(unwrap(t).object);
+        const holder = topLevel(program, r.name);
+        const method = memberName(unwrap(t)) ?? "";
+        const own = holder?.type === "ObjectExpression" && receiver === r && methodsOf(holder.properties, functions).has(method);
+        const given: N[] = p.type === "TaggedTemplateExpression" ? p.quasi.expressions : p.arguments;
+        return !own && !READS.has(method) && !primitivePart(program, receiver) && !given.every(isData);
+      }
+      const call = argumentOf(ctx, t);
+      if (call) return !primitivePart(program, t) && !effectOf.has(call) && !(call.type !== "TaggedTemplateExpression" && takesData(call));
+      if (t !== r) return false;
+      const operand = ["BinaryExpression", "UnaryExpression", "UpdateExpression", "ExpressionStatement"].includes(p.type) || p.test === t || p.discriminant === t;
+      return !(operand || (p.type === "MemberExpression" && p.property === t) || (p.type === "TemplateLiteral" && ctx.parent.get(p)?.type !== "TaggedTemplateExpression"));
+    };
+    const changedMemo = new Map<string, boolean>();
+    /** Whether code outside this scope may change what top-level value `name` holds (see changes). */
+    const changedOutside = (name: string): boolean => {
+      let done = changedMemo.get(name);
+      if (done !== undefined) return done;
+      done = (idents.get(name) ?? []).some((r) => {
+        if (within(r, f)) return false;
+        let c = changing.get(r);
+        if (c === undefined) changing.set(r, (c = changes(r)));
+        return c;
+      });
+      changedMemo.set(name, done);
+      return done;
+    };
     return { nodes, stored, targetOf, leavesOf, callbacksOf, opaque, takesData };
   };
   /**
@@ -612,7 +736,6 @@ function messageLoops(ctx: Ctx, consumer: N): { variable: string; body: N }[] {
   return out;
 }
 
-const within = (n: N, outer: N) => n.start >= outer.start && n.end <= outer.end;
 const isIdent = (e: N, name: string) => unwrap(e).type === "Identifier" && unwrap(e).name === name;
 
 /** `queue.consumer`: what the queue handler does per batch (spec §8.1, §9.3). */
