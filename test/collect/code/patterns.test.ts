@@ -1436,3 +1436,79 @@ describe("queue consumers that reach code the scan does not follow", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["kv_write"], complete: true });
   });
 });
+
+// A function written in place in the consumer, or in a function it follows, runs where it is called, not where it is
+// written: its effects, and the code it does not show, count at each call.
+describe("queue consumer: functions written in place run where they are called", () => {
+  const consumer = (text: string, kinds: BindingKinds = {}) => {
+    const r = scan(text, kinds);
+    return { fact: ofKind(r.facts, "queue.consumer")[0]!, notExamined: r.notExamined };
+  };
+  const rules = (fact: CodeFact) => {
+    const m = heuristicModel("notify-queue");
+    const model = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact : f)) } };
+    return { redelivery: queuesBatchRedelivery.evaluate(model), idempotency: queuesIdempotency.evaluate(model) };
+  };
+  const WEBHOOK = 'const WEBHOOK = "https://hooks.example.invalid";';
+
+  it.each([
+    ["an arrow kept in a const", "const send = async (payload) => { await fetch(WEBHOOK, { method: 'POST', body: payload }); };"],
+    ["a function declaration", "async function send(payload) { await fetch(WEBHOOK, { method: 'POST', body: payload }); }"],
+  ])("places the effects of %s at the call in the acking loop", (_, helper) => {
+    const { fact } = consumer(`${WEBHOOK}\nexport default { async queue(batch, env) { ${helper} for (const msg of batch.messages) { await send(JSON.stringify(msg.body)); msg.ack(); } } };`);
+    expect(fact).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+    expect(rules(fact).redelivery).toEqual([]);
+  });
+
+  it("places the effects of a method of an object kept in a const at the call", () => {
+    const { fact, notExamined } = consumer(`${WEBHOOK}\nexport default { async queue(batch, env) { const H = { email: async (m) => { await fetch(WEBHOOK, { body: String(m.body) }); } }; for (const m of batch.messages) { await H.email(m); m.ack(); } } };`);
+    expect(fact).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+    expect(notExamined).toEqual([]);
+  });
+
+  it("places the effects of a function handed over as a callback at the call that takes it", () => {
+    const { fact } = consumer(`${WEBHOOK}\nexport default { async queue(batch, env) { const handle = async (m) => { await fetch(WEBHOOK, { body: String(m.body) }); }; for (const m of batch.messages) { await Promise.resolve(m).then(handle); m.ack(); } } };`);
+    expect(fact).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+  });
+
+  const CLAIM = "INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING";
+  it.each([
+    ["an arrow kept in a const", `const claim = async (id) => { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; };`, "claim(m.id)"],
+    ["a function declaration", `async function claim(id) { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; }`, "claim(m.id)"],
+    ["a method of an object kept in a const", `const db = { claim: async (id) => { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; } };`, "db.claim(m.id)"],
+  ])("does not read a claim written in place before the loop (%s) but run after the fetch as a dedup key", (_, helper, call) => {
+    const { fact } = consumer(
+      `${WEBHOOK}\nexport default { async queue(batch, env) { ${helper} for (const m of batch.messages) { await fetch(WEBHOOK + m.id, { method: 'POST' }); if (!(await ${call})) { continue; } m.ack(); } } };`,
+      { DB: "d1" },
+    );
+    expect(fact).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: ["message_id_check"], complete: true });
+    expect(rules(fact).idempotency).toMatchObject([{ subject: fact.key, status: "unknown" }]);
+  });
+
+  it("follows a function written in place in a same-file function the consumer calls", () => {
+    const { fact, notExamined } = consumer(
+      `${WEBHOOK}\nasync function processAll(batch, env) { const send = async (m) => { await env.OUT.send(m.body); }; for (const m of batch.messages) { await send(m); m.ack(); } }\nexport default { async queue(batch, env) { await processAll(batch, env); } };`,
+      { OUT: "queue_producer" },
+    );
+    expect(fact).toMatchObject({ side_effects: ["queue_send"], complete: true });
+    expect(notExamined).toEqual([]);
+  });
+
+  it("counts nothing for a function written in place that nothing calls, and follows one that calls itself", () => {
+    const unused = consumer(`${WEBHOOK}\nexport default { async queue(batch, env) { const send = async () => { await fetch(WEBHOOK); }; for (const m of batch.messages) m.ack(); } };`);
+    expect(unused.fact).toMatchObject({ side_effects: [], complete: true });
+    const again = consumer(`${WEBHOOK}\nexport default { async queue(batch, env) { const send = async (n) => { await fetch(WEBHOOK); if (n > 0) await send(n - 1); }; for (const m of batch.messages) { await send(2); m.ack(); } } };`);
+    expect(again.fact).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+  });
+
+  it.each([
+    ["kept in an array and called from it", "const send = async (m) => { await fetch(WEBHOOK); }; const list = [send]; for (const m of batch.messages) await list[0](m);"],
+    ["written in an array and called from it", "const list = [async (m) => { await fetch(WEBHOOK); }]; for (const m of batch.messages) await list[0](m);"],
+    ["kept in an object handed to code it does not examine", "const H = { email: async (m) => { await fetch(WEBHOOK); } }; for (const m of batch.messages) await Promise.all(Object.values(H).map((h) => h(m)));"],
+    ["given something else where it reads its env parameter", "const put = async (env, m) => { await env.KV.put(m.id, m.body); }; const store = { KV: new Map() }; for (const m of batch.messages) await put(store, m);"],
+  ])("reports a consumer whose function written in place is %s", (_, body) => {
+    const { fact, notExamined } = consumer(`import { client } from "./client";\n${WEBHOOK}\nexport default { async queue(batch, env) { ${body} } };`, { KV: "kv" });
+    expect(fact).toMatchObject({ complete: false });
+    expect(notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+  });
+});

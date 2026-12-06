@@ -197,6 +197,27 @@ function argumentOf(ctx: Ctx, x: N): N | null {
   return null;
 }
 
+/**
+ * Whether a function written in place runs where it stands: handed to a call (`forEach((m) => …)`, also inside an
+ * object or array literal), called at once, or returned (also inside a literal) to run where the call that makes it
+ * runs. Any other (kept in a local, declared, a method of an object kept in a local) runs where it is called.
+ * shortcut: a returned function, and a method of an object a factory returns, count where the factory runs, not where
+ * they are called later; place them at those calls if consumers keep clients made that way.
+ */
+function runsInPlace(ctx: Ctx, g: N): boolean {
+  if (argumentOf(ctx, g)) return true;
+  let c = g;
+  let p = ctx.parent.get(c);
+  while (p && unwrap(p) !== p) [c, p] = [p, ctx.parent.get(p)];
+  if ((p?.type === "CallExpression" || p?.type === "NewExpression") && p.callee === c) return true;
+  for (; p; c = p, p = ctx.parent.get(p)) {
+    if (p.type === "ReturnStatement") return true;
+    if (p.type === "ArrowFunctionExpression") return p.body === c;
+    if (unwrap(p) === p && !["ObjectExpression", "ArrayExpression", "SpreadElement"].includes(p.type) && !(p.type === "Property" && p.value === c)) return false;
+  }
+  return false;
+}
+
 // Globals whose calls stay inside the Worker (`fetch` leaves it, and is counted as an effect where it is called).
 // `globalThis` is left out: `globalThis.x(m)` would count as seen, though any code may have set `x`.
 const GLOBALS = new Set([
@@ -228,7 +249,8 @@ const PLAIN_VALUES = new Set(["Literal", "TemplateLiteral", "BinaryExpression", 
 // Links of a value followed (members, calls, initialisers) before it counts as unknown; also bounds the recursion.
 const CHAIN_MAX = 100;
 
-type Target = { fn: N; given: Set<string> };
+/** `part`: a function written in place in the scope that runs where it is called (see runsInPlace), read in that scope. */
+type Target = { fn: N; given: Set<string>; part?: boolean };
 /** A name bound in a scanned function: where it is visible, what it was set from, and whether it is known whatever that is. */
 type Bound = { scope: N; from: N | null; known: boolean };
 
@@ -296,6 +318,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         for (const name of n.params.flatMap(boundNames)) bind(name, { scope: n, from: null, known: callback || (n === f && names.has(name)) });
       }
     }
+    // Functions written in place here that run where they are called, not where they stand (see runsInPlace).
+    const parts = new Set(nodes.filter((n) => n !== f && isFunction(n) && !runsInPlace(ctx, n)));
     /** The binding in here a reference sees, or null when its name is bound outside `f`. */
     const resolved = new Map<N, Bound | null>();
     const resolve = (ref: N): Bound | null => {
@@ -357,7 +381,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
      * where its binding is visible, since a same-named one elsewhere is another variable; for any other name, every
      * write in the file.
      */
-    const rewrites = (ref: N, map: Map<string, Write[]>): Write[] => {
+    const rewrites = <W extends Write>(ref: N, map: Map<string, W[]>): W[] => {
       const all = map.get(ref.name) ?? [];
       const b = resolve(ref);
       return b ? all.filter((w) => within(w.at, b.scope)) : all;
@@ -418,8 +442,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         const inside = within(e, f);
         const t = targetOf(e, depth + 1);
         if (t === null) return false;
-        // A call gives what its function returns: a same-file function's result is read in that function.
-        if (t !== "seen") return inside && returnsPlain(t, depth + 1);
+        // A call gives what its function returns: a same-file function's result is read in that function, and one
+        // written in place here in this scope.
+        if (t !== "seen") return inside && (t.part ? returned(ctx, t.fn).every((v) => stored(v, depth + 1)) : returnsPlain(t, depth + 1));
         const args: N[] = e.type === "TaggedTemplateExpression" ? e.quasi.expressions : e.arguments;
         if (!inside && !args.every((a) => stored(a, depth + 1))) return false;
         // What a function given here returns may come back through the call (`map`, `then`, `reduce`, Array.from).
@@ -452,8 +477,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
     };
     /**
      * Code a call through a container, a variable or a returned value would run without this scan following it there:
-     * a same-file function named (`[handle]`, `return handle`), or one written in place outside this scope (a
-     * top-level table of arrows). A function written in place here is among these nodes, examined where it stands.
+     * a same-file function named (`[handle]`, `return handle`), one written in place here that runs where it is
+     * called (`[async (m) => …]`, see runsInPlace), or one written in place outside this scope (a top-level table of
+     * arrows). One that runs in place here is among these nodes, examined where it stands.
      */
     const holdsCode = (x: N): boolean =>
       leavesOf(x).some((v) => {
@@ -470,7 +496,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       leavesOf(arg.type === "SpreadElement" ? arg.argument : arg).every((l) => {
         if (isFunction(l)) return returned(ctx, l).every((v) => stored(v, depth));
         const cbs = callbacksOf(l);
-        return cbs !== null && cbs.every((t) => returnsPlain(t, depth));
+        return cbs !== null && cbs.every((t) => (t.part ? returned(ctx, t.fn).every((v) => stored(v, depth)) : returnsPlain(t, depth)));
       });
     // Per node, what leavesOf found; a value met again while it is worked out stands for itself.
     const leafMemo = new Map<N, N[]>();
@@ -523,6 +549,26 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       return (holder?.type === "ObjectExpression" && !reset && !changedOutside(obj.name) ? methodsOf(holder.properties, functions).get(method!) : undefined) ?? null;
     };
     /**
+     * The function written in place here that runs where it is called (see runsInPlace) an expression names: itself, a
+     * local holding it, or a method of an object literal kept in a local; null when it is none of these, or when the
+     * name or that member is set again.
+     */
+    const localFn = (expr: N): N | null => {
+      const e = unwrap(expr);
+      const own = (v: N | null | undefined) => (v && parts.has(unwrap(v)) ? unwrap(v) : null);
+      if (e.type === "Identifier") return rewrites(e, writes.names).length === 0 ? own(resolve(e)?.from) : null;
+      const method = memberName(e);
+      if (method === null) return own(e);
+      const obj = unwrap(e.object);
+      if (obj.type !== "Identifier" || rewrites(obj, writes.names).length > 0) return null;
+      if (rewrites(obj, writes.members).some((w) => w.key === null || w.key === method)) return null;
+      const holder = resolve(obj)?.from;
+      const props: N[] = holder && unwrap(holder).type === "ObjectExpression" ? unwrap(holder).properties : [];
+      // The last property of that name wins, unless a spread after it may set the name again.
+      const i = props.findLastIndex((p) => p.type === "Property" && keyName(p.key, p.computed) === method);
+      return i !== -1 && props[i]!.kind === "init" && !props.slice(i + 1).some((p) => p.type === "SpreadElement") ? own(props[i]!.value) : null;
+    };
+    /**
      * Parameters of `fn` that get known values: `args[i]` goes to parameter `i + skip`, the ones before are known
      * (a tag's strings). With `rest`, parameters past the arguments are known too: a callback gets them from the
      * call that runs it. A parameter given the env or a binding is not known: under another name the callee's
@@ -555,15 +601,17 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (n.type === "NewExpression") return callee.type === "Identifier" && isGlobal(callee) ? "seen" : null;
       const direct = fnRef(callee);
       if (direct) return envMisfit(direct, args, tagged ? 1 : 0, true) ? null : { fn: direct, given: givenFor(direct, args, tagged ? 1 : 0, false) };
+      const part = localFn(callee);
+      if (part) return envMisfit(part, args, tagged ? 1 : 0, true) ? null : { fn: part, given: new Set(), part: true };
       const method = memberName(callee);
       // `handle.call(this, m)` and `handle.apply(this, list)` run `handle`.
-      const via = method === "call" || method === "apply" ? fnRef(callee.object) : null;
+      const via = method === "call" || method === "apply" ? (fnRef(callee.object) ?? localFn(callee.object)) : null;
       if (via) {
         // `apply` passes the elements of an array literal; any other list gives the parameters nothing known.
         const list = method === "apply" && args[1] ? unwrap(args[1]) : null;
         const literal = list?.type === "ArrayExpression" && list.elements.every(Boolean);
         const passed = method === "call" ? args.slice(1) : literal ? list.elements : [];
-        return envMisfit(via, passed, 0, method === "call" || literal) ? null : { fn: via, given: givenFor(via, passed, 0, false) };
+        return envMisfit(via, passed, 0, method === "call" || literal) ? null : { fn: via, given: givenFor(via, passed, 0, false), part: parts.has(via) };
       }
       // Any other function `call` or `apply` may run (one an alias or a choice names) is not followed here.
       if ((method === "call" || method === "apply") && holdsCode(callee.object)) return null;
@@ -581,19 +629,21 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       return isKnown(callee.object, depth) ? "seen" : null;
     };
     /**
-     * The same-file functions a leaf (see leavesOf) hands over to run later: `handle`, `this.handle`, or
-     * `x.bind(this, env)` when every leaf of `x` is one; otherwise none, and opaque() tells whether the leaf hides code.
-     * Null when one reads a parameter ast.ts takes for the env by its name that the call running it fills with
-     * something else (`forEach(handle)` into `handle(env)`): followed, its calls would pass for the env's.
+     * The same-file functions a leaf (see leavesOf) hands over to run later: `handle`, `this.handle`, one written in
+     * place here that runs where it is called (see localFn), or `x.bind(this, env)` when every leaf of `x` is one;
+     * otherwise none, and opaque() tells whether the leaf hides code. Null when one reads a parameter ast.ts takes for
+     * the env by its name that the call running it fills with something else (`forEach(handle)` into `handle(env)`):
+     * followed, its calls would pass for the env's.
      */
     const callbacksOf = (leaf: N): Target[] | null => {
       const a = unwrap(leaf);
       const bind = a.type === "CallExpression" && memberName(unwrap(a.callee)) === "bind" ? a : null;
-      const fns = bind ? leavesOf(unwrap(bind.callee).object).map(fnRef) : [fnRef(a)];
+      const ref = (x: N) => fnRef(x) ?? localFn(x);
+      const fns = bind ? leavesOf(unwrap(bind.callee).object).map(ref) : [ref(a)];
       if (!fns.every(isFunction)) return [];
       const bound: N[] = bind ? bind.arguments.slice(1) : [];
       if (fns.some((fn) => envMisfit(fn, bound, 0, true, true))) return null;
-      return fns.map((fn) => ({ fn, given: givenFor(fn, bound, 0, true) }));
+      return fns.map((fn) => ({ fn, given: givenFor(fn, bound, 0, true), part: parts.has(fn) }));
     };
     /**
      * A value from code not examined (an import, a member of one, an undeclared name, what a call returns that is
@@ -695,7 +745,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       changedMemo.set(name, done);
       return done;
     };
-    return { nodes, stored, targetOf, leavesOf, callbacksOf, opaque, takesData };
+    return { nodes, parts, stored, targetOf, leavesOf, callbacksOf, opaque, takesData };
   };
   /**
    * Whether every value a same-file function returns can be used under any name, read in the function's own scope
@@ -728,12 +778,31 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
     followed.set(key, own);
     visit(t.fn, key, own, t.given);
   };
-  /** `key` and `own` are null for the consumer itself, whose nodes run where they stand. */
+  /**
+   * `key` and `own` are null for the consumer itself, whose nodes run where they stand. A function written in place in
+   * `f` that runs where it is called (see runsInPlace) keeps its nodes apart, like a followed one, under a key that
+   * names this visit too (a function followed under two `given` sets is visited twice): its callers place them.
+   */
   const visit = (f: N, key: string | null, own: { nodes: N[]; unseen: boolean } | null, names: Set<string>) => {
     const s = scopeOf(f, names);
-    const notSeen = (n: N) => (own ? (own.unseen = true) : unseen.push(n.start));
+    const partKey = new Map<N, string>();
+    for (const g of s.parts) {
+      const k = `${key ?? "~"}>${ctx.index.get(g)}`;
+      partKey.set(g, k);
+      followed.set(k, { nodes: [], unseen: false });
+      callers.set(k, []);
+    }
+    // The functions written in place around the node at hand, innermost last (nodes come in pre-order).
+    const open: N[] = [];
     for (const n of s.nodes) {
-      if (own) own.nodes.push(n);
+      while (open.length > 0 && !within(n, open.at(-1)!)) open.pop();
+      if (s.parts.has(n)) open.push(n);
+      const inPart = open.length > 0 ? partKey.get(open.at(-1)!)! : null;
+      const here = inPart ?? key;
+      const bucket = inPart ? followed.get(inPart)! : own;
+      const notSeen = (x: N) => (bucket ? (bucket.unseen = true) : unseen.push(x.start));
+      const run = (t: Target) => (t.part ? callers.get(partKey.get(t.fn)!)!.push(here ?? n.start) : follow(t, here ?? n.start));
+      if (bucket) bucket.nodes.push(n);
       else out.push({ node: n, at: n.start });
       // Code written into an object (`o.onDone = deliver`, Object.defineProperty(o, …)) runs wherever the object goes,
       // perhaps as the caller's object under another name, which this scan does not tie to the write: partial here.
@@ -744,16 +813,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (!CALLS.has(n.type)) continue;
       const target = s.targetOf(n);
       // A same-file function first followed from this call shows itself what it does with what the call gives it.
-      const shows = target !== null && target !== "seen" && target.fn !== root && !followed.has(keyOf(target));
+      const shows = target !== null && target !== "seen" && !target.part && target.fn !== root && !followed.has(keyOf(target));
       if (target === null) notSeen(n);
-      else if (target !== "seen") follow(target, key ?? n.start);
+      else if (target !== "seen") run(target);
       // An effect counted on a name that holds something else here (see targetOf) is that value's call, not the effect.
       if (target === null && effectOf.has(n)) hidden.add(n);
       // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; so does each one an
       // argument may be (`c ? a : b`, `a ?? b`, a local or top-level alias of either).
       for (const leaf of n.type === "TaggedTemplateExpression" ? [] : n.arguments.flatMap((a: N) => s.leavesOf(a))) {
         const cbs = s.callbacksOf(leaf);
-        for (const cb of cbs ?? []) follow(cb, key ?? n.start);
+        for (const cb of cbs ?? []) run(cb);
         // Any other function from code not examined runs unseen: `map(deliver)`, `then(mail.send)`,
         // `setTimeout(deliver, 0, m)`, and so does a same-file one that would take what the call passes for the env.
         // Calls whose effect is counted (fetch, a binding's write) and calls that take only data (a statement's bind(),
