@@ -19,12 +19,13 @@ import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import type { StateRoot } from "../core/paths.ts";
-import { loadRegistry, saveRegistry } from "../core/registry.ts";
+import { loadRegistry, updateRegistry } from "../core/registry.ts";
 import { type AccountSnapshot, OpName } from "../core/schema/account.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
 import { Key } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
+import type { Registry } from "../core/schema/user.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type CommandContext, type Command, type Known, runCommand, stateRootFor } from "./context.ts";
 
@@ -59,15 +60,19 @@ async function inspectAccount(root: StateRoot, m: Model, ctx: CommandContext, kn
     if (confirmLabel !== null) {
       // The label's own cf_profile reaches the account, so confirming needs no default environment.
       const identity = await transport(profileOf(m.settings, confirmLabel)).whoami();
-      // shortcut: read-modify-write without a lock, read only after cf answered to keep the window small; a registry
-      // write by init in between is lost. Upgrade when src/core/registry.ts has a locked update (spec §6.7).
-      const before = await loadRegistry();
-      const next = confirmAccountLabel(m.settings, m.config, confirmLabel, identity, before);
-      if (!("accounts" in next)) return { confirmed, action: next };
-      await saveRegistry(next);
-      const hash = next.accounts.find((a) => a.label === confirmLabel)?.hash;
+      // Read, change and save under the shared registry lock, so a concurrent init cannot lose this entry (spec §6.7).
+      const seen: { before?: Registry; refused?: Action } = {};
+      const after = await updateRegistry((current) => {
+        seen.before = current;
+        const next = confirmAccountLabel(m.settings, m.config, confirmLabel, identity, current);
+        if ("accounts" in next) return next;
+        seen.refused = next;
+        return null;
+      });
+      if (seen.refused) return { confirmed, action: seen.refused };
+      const hash = after.accounts.find((a) => a.label === confirmLabel)?.hash;
       // registry.json labels serve every project on this machine: re-pointing one changes it for the others too.
-      confirmed = before.accounts.some((a) => a.label === confirmLabel && a.hash !== hash) ? "replaced" : "new";
+      confirmed = (seen.before?.accounts ?? []).some((a) => a.label === confirmLabel && a.hash !== hash) ? "replaced" : "new";
     }
     // Settings that name no single account to read stop here, before cf runs without a --profile (spec §8.2).
     const blocked = labelAction(m.settings);
