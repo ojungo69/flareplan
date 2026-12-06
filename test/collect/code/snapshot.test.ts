@@ -170,6 +170,9 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
         { item: "src/index.ts: ./missing", reason: "other" },
       ]),
     );
+    // A file that could not be parsed is not examined, though its digest still counts.
+    expect(s.scope.examined.filter((p) => p.startsWith("src/"))).toEqual(["src/index.ts", "src/予約.ts"]);
+    expect(s.files.map((f) => f.path)).toEqual(expect.arrayContaining(["src/broken.ts", "src/deep.ts"]));
     expect(ofKind(s.facts, "env.use").map((f) => f.key)).toContain("env.use:src/予約.ts#x$u0020y");
   });
 });

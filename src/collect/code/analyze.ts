@@ -1,8 +1,8 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, type Ctx, type Draft, indexProgram, keyName, literalString, type N, type NotExamined, spot } from "./ast.ts";
-import { d1Drafts, d1HandedOff, d1Statements } from "./patterns/d1.ts";
+import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, keyName, literalString, type N, type NotExamined, outerOf, spot } from "./ast.ts";
+import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
 import { KV_METHODS, kvDrafts, kvOps } from "./patterns/kv.ts";
@@ -11,6 +11,8 @@ import type { BindingKinds, ParsedFile, SourceFile } from "./scan.ts";
 
 // Methods whose meaning depends on the binding's kind; on an untyped binding they are not examined.
 const TYPED_METHODS = new Set([...KV_METHODS, "prepare", "batch", "exec", "send", "sendBatch"]);
+// Binding kinds whose calls become facts; handing one to other code hides those calls.
+const WATCHED = new Set(["kv", "d1", "queue_producer", "r2", "durable_object"]);
 // Mirrors CodeKey in core/schema/common.ts; the child stays free of zod to start fast.
 const CODE_KEY = /^[a-z0-9.-]+:[^#\s]+#[A-Za-z0-9_$<>~.-]+$/;
 const KEY_MAX = 300;
@@ -75,6 +77,24 @@ function envMembers(ctx: Ctx): string[] {
   return [...out].sort();
 }
 
+/**
+ * A binding handed to other code (`drizzle(env.DB)`, `new Cache(env.KV)`, `claim(env.KV, slot)`): the calls made
+ * on it there are not visible here. For D1 that is the ORM case of spec §8.1.
+ */
+function handedOff(ctx: Ctx, notes: NotExamined): void {
+  for (const n of ctx.nodes) {
+    if (n.type !== "MemberExpression" && n.type !== "Identifier") continue;
+    const b = bindingOf(n, ctx.fnOf.get(n)!);
+    const kind = b ? ctx.kinds.get(b.name) : undefined;
+    if (kind === undefined || !WATCHED.has(kind)) continue;
+    const { cur, parent } = outerOf(n, ctx);
+    const passed =
+      ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent.arguments.includes(cur)) ||
+      (parent?.type === "Property" && parent.value === cur && ctx.parent.get(parent)?.type === "ObjectExpression");
+    if (passed) notes.push({ item: spot(ctx, n), reason: kind === "d1" ? "orm_or_dynamic_sql" : "other" });
+  }
+}
+
 /** A binding the config does not type, called with a kind-specific method: its facts cannot be kept. */
 function untypedBindings(ctx: Ctx, notes: NotExamined): void {
   const seen = new Set<string>();
@@ -97,7 +117,7 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
     const uses = envUses(ctx, notes);
     const ops = kvOps(ctx);
     const stmts = d1Statements(ctx, notes);
-    d1HandedOff(ctx, notes);
+    handedOff(ctx, notes);
     untypedBindings(ctx, notes);
     const drafts = [
       ...envUseDrafts(ctx, uses),

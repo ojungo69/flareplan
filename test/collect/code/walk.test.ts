@@ -24,7 +24,7 @@ afterEach(async () => {
 
 describe("walkSources", () => {
   it("follows relative imports from the entry: extensionless, .js written for .ts, /index, re-exports", async () => {
-    await put("src/index.ts", 'import { a } from "./a.js";\nexport * from "./lib";\nimport "hono";\nimport data from "./data.json";\n');
+    await put("src/index.ts", 'import { a } from "./a.js";\nexport * from "./lib";\nimport "hono";\nimport data from "./data.json";\nimport { db } from "~/db";\n');
     await put("src/a.ts", 'import type { T } from "./types";\nexport const a = 1;\n');
     await put("src/lib/index.ts", "export const b = 2;\n");
     await put("src/data.json", "{}");
@@ -33,7 +33,8 @@ describe("walkSources", () => {
     const w = await walkSources(repo, "src/index.ts", WALK_LIMITS);
     expect(w.files.map((f) => f.path)).toEqual(["src/index.ts", "src/a.ts", "src/lib/index.ts"]);
     expect(w.parsed.every((p) => p.ok)).toBe(true);
-    expect(w.notExamined).toEqual([]);
+    // A path alias is not a package, so leaving it unread is reported; "hono" is a package and is not.
+    expect(w.notExamined).toEqual([{ item: "src/index.ts: ~/db", reason: "other" }]);
   });
 
   it("does not read through a symlink or out of the repo, and reports both", async () => {

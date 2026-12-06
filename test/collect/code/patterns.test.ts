@@ -43,6 +43,20 @@ describe("env.use", () => {
     expect(uses.find((f) => f.binding === "KV")?.loc).toEqual({ file: "src/index.ts", line: 5, column: 25 });
   });
 
+  it("treats a parameter typed Env or *Env as the env, whatever its name", () => {
+    const { facts } = scan("export async function claim(bindings: BookingEnv, slot: string) { return bindings.BOOKINGS.get(slot); }\nexport function f({ KV }: Env) { return KV.list(); }\n", {
+      BOOKINGS: "kv",
+      KV: "kv",
+    });
+    expect(facts.map((f) => f.key)).toEqual(["env.use:src/index.ts#BOOKINGS", "env.use:src/index.ts#KV", "kv.op:src/index.ts#claim", "kv.op:src/index.ts#f"]);
+  });
+
+  it("reports a binding handed to other code: its calls there are not seen", () => {
+    const r = scan("export async function f(env, slot) {\n  return claim(env.BOOKINGS, slot);\n}\n", { BOOKINGS: "kv" });
+    expect(ofKind(r.facts, "kv.op")).toEqual([]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:2", reason: "other" }]);
+  });
+
   it("reports env[name] with a computed name instead of guessing", () => {
     const r = scan("export function f(env, name) { return env[name]; }\n");
     expect(ofKind(r.facts, "env.use")).toEqual([]);
@@ -240,6 +254,19 @@ describe("D1", () => {
       },
     ]);
     expect(ofKind(facts, "d1.check-then-act")).toEqual([]);
+  });
+
+  it(".first() counts as a check only on a statement with RETURNING", () => {
+    const { facts } = d1(`
+      const row = await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(slot).first();
+      if (row) return false;
+      const done = await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE id = ?").bind(user, slot).first();
+      return done !== null;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.checks_changes])).toEqual([
+      ["select", false],
+      ["update", false],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
   });
 
   it("SQL it cannot see (built strings, an ORM) is reported, not dropped silently", () => {

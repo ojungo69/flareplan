@@ -93,9 +93,12 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const secrets = new Map<string, string>();
   for (const name of config?.environments.flatMap((e) => e.secrets_required) ?? []) if (!secrets.has(name)) secrets.set(name, config!.file);
   let facts: CodeFact[] = [];
+  const unparsed = new Set<string>();
   for (const [i, r] of walked.parsed.entries()) {
+    // Its digest still counts: fixing the file must change the snapshot.
     files.push({ path: r.path, digest: digestText(walked.files[i]!.text) });
     if (!r.ok) {
+      unparsed.add(r.path);
       notExamined.push({ item: r.path, reason: notExaminedReason(r) });
       continue;
     }
@@ -111,7 +114,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused.
   files.sort((a, b) => byText(a.path, b.path));
   const scope = {
-    examined: files.map((f) => f.path),
+    examined: files.flatMap((f) => (unparsed.has(f.path) ? [] : [f.path])),
     not_examined: [...new Map(notExamined.map((n) => [`${n.item}\0${n.reason}`, n])).values()].sort((a, b) => byText(`${a.item}\0${a.reason}`, `${b.item}\0${b.reason}`)),
   };
   const body = {

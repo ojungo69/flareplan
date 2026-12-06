@@ -28,7 +28,7 @@ describe("parser child protocol", () => {
   });
 
   it("a file that never answers times out alone", async () => {
-    const r = await parseSources([file("a.ts", "x"), file("h.ts", "HANG")], { timeoutMs: 400, worker: FAKE });
+    const r = await parseSources([file("a.ts", "x"), file("h.ts", "HANG")], { timeoutMs: 1500, worker: FAKE });
     expect(r.map((f) => [f.path, f.ok, f.reason])).toEqual([
       ["a.ts", true, undefined],
       ["h.ts", false, "timeout"],

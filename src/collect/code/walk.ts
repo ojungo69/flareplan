@@ -89,7 +89,12 @@ async function isFile(repo: string, rel: string): Promise<boolean | "symlink"> {
  * or `/index` added. Package imports are not followed; null for those and for data modules (json, wasm, …).
  */
 async function resolveImport(repo: string, from: string, spec: string, notExamined: NotExamined): Promise<string | null> {
-  if (!spec.startsWith("./") && !spec.startsWith("../")) return null;
+  if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
+    // `#x`, `~/x`, `@/x` and `/x` are never npm packages: path aliases (tsconfig paths, package imports) not followed.
+    // shortcut: a workspace package (`@acme/db`) looks like any npm package and is skipped without a note.
+    if (/^(?:#|~\/|@\/|\/)/.test(spec)) notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+    return null;
+  }
   const base = posix.normalize(posix.join(posix.dirname(from), spec));
   if (base.startsWith("../")) {
     notExamined.push({ item: base.slice(0, 300), reason: "outside_root" });

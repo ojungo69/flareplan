@@ -2,7 +2,6 @@ import type { D1Mitigation } from "../../../core/schema/code.ts";
 import {
   type BindingCall,
   bindingCall,
-  bindingOf,
   type Ctx,
   type Draft,
   keyName,
@@ -60,8 +59,8 @@ function readsChanges(name: string, unit: N[]): boolean {
   return unit.some((n) => n.type === "MemberExpression" && memberName(n) === "changes" && rootName(n) === name);
 }
 
-/** Whether a statement's result is checked: `meta.changes` read, or the row of `.first()` used (spec §8.1). */
-function resultChecked(exec: N, ctx: Ctx, unit: N[]): boolean {
+/** Whether a statement's result is checked: `meta.changes` read, or the row of `… RETURNING` `.first()` used (spec §8.1). */
+function resultChecked(exec: N, ctx: Ctx, unit: N[], returning: boolean): boolean {
   const method = memberName(unwrap(exec.callee));
   const { cur, parent } = outerOf(exec, ctx);
   if (!parent) return false;
@@ -78,7 +77,8 @@ function resultChecked(exec: N, ctx: Ctx, unit: N[]): boolean {
       }
     }
   }
-  return method === "first" && parent.type !== "ExpressionStatement";
+  // Without RETURNING, `.first()` on a write yields nothing that tells whether a row changed.
+  return returning && method === "first" && parent.type !== "ExpressionStatement";
 }
 
 /** `<D1 binding>.prepare(<literal SQL>)` statements; a non-literal SQL string is a spot not examined. */
@@ -110,29 +110,16 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
       const r = chainRoot(e, c.call);
       return r === c.call || (held !== null && r.type === "Identifier" && r.name === held);
     };
+    const shape = classifySql(sql);
     out.push({
       ...c,
       sql,
-      shape: classifySql(sql),
-      checksChanges: execs.some((e) => inUnit(e) && isThis(e) && resultChecked(e, ctx, unit)),
+      shape,
+      checksChanges: shape.op !== "select" && execs.some((e) => inUnit(e) && isThis(e) && resultChecked(e, ctx, unit, shape.returning)),
       inBatch: batchItems.some(isThis),
     });
   }
   return out;
-}
-
-/** A D1 binding handed to other code (an ORM, a query builder): its SQL is not visible here (spec §8.1). */
-export function d1HandedOff(ctx: Ctx, notes: NotExamined): void {
-  for (const n of ctx.nodes) {
-    if (n.type !== "MemberExpression" && n.type !== "Identifier") continue;
-    const b = bindingOf(n, ctx.fnOf.get(n)!);
-    if (!b || ctx.kinds.get(b.name) !== "d1") continue;
-    const { cur, parent } = outerOf(n, ctx);
-    const passed =
-      ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent.arguments.includes(cur)) ||
-      (parent?.type === "Property" && parent.value === cur && ctx.parent.get(parent)?.type === "ObjectExpression");
-    if (passed) notes.push({ item: spot(ctx, n), reason: "orm_or_dynamic_sql" });
-  }
 }
 
 export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {

@@ -298,6 +298,14 @@ function bindEnvParam(param: N | undefined, fn: Fn, ctx: Ctx): void {
   else if (p.type === "ObjectPattern") destructureEnv(p, fn, ctx);
 }
 
+/** A parameter typed `Env`, `BookingEnv`, …: it holds the Worker env whatever its name (`claim(bindings: Env)`). */
+function envTyped(param: N): boolean {
+  const p = param.type === "AssignmentPattern" ? param.left : param;
+  const t = p.typeAnnotation?.typeAnnotation;
+  const name: unknown = t?.type === "TSTypeReference" && t.typeName?.type === "Identifier" ? t.typeName.name : null;
+  return typeof name === "string" && name.endsWith("Env") && name !== "ProcessEnv";
+}
+
 function destructureEnv(pattern: N, fn: Fn, ctx: Ctx): void {
   ctx.envPatterns.add(pattern);
   for (const prop of pattern.properties) {
@@ -351,6 +359,7 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     if (isFunction(node)) {
       fn = { node, name: functionName(node, ctx), parent: outer, envNames: new Set(), aliases: new Map() };
       if (handlerFns.has(node) || isDoConstructor(node, ctx)) bindEnvParam(node.params[1], fn, ctx);
+      for (const p of node.params) if (envTyped(p)) bindEnvParam(p, fn, ctx);
     }
     ctx.fnOf.set(node, fn);
     if (node.type === "VariableDeclarator") recordAlias(node, fn, ctx);
