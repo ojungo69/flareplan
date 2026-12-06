@@ -7,20 +7,21 @@ import type { Rule } from "./types.ts";
 const USUAL = "KV changes usually take 60 seconds or more to be seen everywhere, and there is no documented maximum.";
 const USUAL_SECONDS = 60;
 
-/** The cache time in seconds when the code names a var that the config gives as digits; null when unknown. */
+/**
+ * The cache time in seconds when the code names a var that the config gives as digits; null when unknown. The same
+ * code runs in every environment with that environment's value, so the longest one is the one that can break a limit.
+ */
 function cacheSeconds(m: Model, varName: string | null): number | null {
   if (varName === null) return null;
-  for (const env of m.config?.environments ?? []) {
-    for (const b of env.bindings) {
-      if (b.type === "var" && b.name === varName && b.kept_value !== null && /^\d+$/.test(b.kept_value)) return Number(b.kept_value) / 1000;
-    }
-  }
-  return null;
+  const values = (m.config?.environments ?? []).flatMap((env) =>
+    env.bindings.flatMap((b) => (b.type === "var" && b.name === varName && b.kept_value !== null && /^\d+$/.test(b.kept_value) ? [Number(b.kept_value) / 1000] : [])),
+  );
+  return values.length > 0 ? Math.max(...values) : null;
 }
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 1,
+  version: 2,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],

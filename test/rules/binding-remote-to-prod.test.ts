@@ -60,6 +60,12 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     expect(run(model({ settings: partial, config: withEnv("staging", { bindings: [kv("00000000000000000000000000000003", true)] }) }))).toMatchObject([{ status: "fail", severity: "critical" }]);
   });
 
+  // The id is not a literal: the binding may point at production's resource, so it cannot pass.
+  it("is unknown, never pass, for a remote binding whose resource is not written literally", () => {
+    const [r] = run(model({ config: withEnv("staging", { bindings: [{ type: "kv", name: "BOOKINGS", id: null, remote: true }] }) }));
+    expect(r).toMatchObject({ subject: "staging.BOOKINGS", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user" }] });
+  });
+
   it("gives two unnamed bindings of one type different subjects", () => {
     const b = (key: string) => ({ type: "other" as const, name: null, config_key: key, remote: true });
     const subjects = run(model({ config: withEnv("staging", { bindings: [b("a"), b("b")] }) })).map((r) => r.subject);

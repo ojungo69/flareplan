@@ -23,7 +23,7 @@ export function resourceKey(b: Binding): string | null {
 
 export const envResourceMapping: Rule = {
   id: "env.resource-mapping",
-  version: 1,
+  version: 2,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -57,7 +57,11 @@ export const envResourceMapping: Rule = {
       const bindings = new Set([...envs.values()].flatMap((s) => [...s]));
       const kind = key.slice(0, key.indexOf(":")).toUpperCase();
       const subject = `${kind}:${[...bindings].sort().join("+")}@${names.join("+")}`.slice(0, 300);
-      const evidence = [{ type: "config" as const, file: config.file, path: configKeyOf(config.environments.flatMap((e) => e.bindings).find((b) => resourceKey(b) === key)!) }];
+      // One config entry per environment that uses the resource: the top level's own key, a named one's under env.<name>.
+      const evidence = config.environments.flatMap((e) => {
+        const b = e.bindings.find((x) => resourceKey(x) === key);
+        return b ? [{ type: "config" as const, file: config.file, path: (e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) }] : [];
+      });
       const listed = (m.settings.shared_resources ?? []).some((s) => bindings.has(s.binding) && names.every((n) => s.envs.includes(n)));
       const base = { subject, provenance: "observed" as const, freshness: "current" as const, severity: "high" as const, evidence, scope };
       const shared = `${kind} resource is used by the environments ${names.join(", ")}`;

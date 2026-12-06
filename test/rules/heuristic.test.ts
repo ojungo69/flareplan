@@ -59,6 +59,17 @@ describe("kv.atomic-requirement", () => {
     expect(only(kvAtomicRequirement, linked)).toEqual([]);
   });
 
+  it("gives one result per linked code key, citing every requirement that links it", () => {
+    const m = heuristicModel("kv-booking-linked");
+    const req = m.requirements[0]!;
+    const second = { ...req, id: "REQ-no-double-booking-2", input: { ...req.input, key: "no-double-booking-2" } };
+    const rs = only(kvAtomicRequirement, { ...m, requirements: [req, second] });
+    expect(rs).toHaveLength(1);
+    expect(rs[0]).toMatchObject({ subject: RTW, status: "fail" });
+    expect(rs[0]?.message).toContain(req.id);
+    expect(rs[0]?.message).toContain("REQ-no-double-booking-2");
+  });
+
   it("keeps the fail even when a test passes: the finding rests on a documented limit", () => {
     const m = withProof(heuristicModel("kv-booking-linked"), { kind: "concurrent-claims", subject: RTW });
     expect(only(kvAtomicRequirement, m)[0]).toMatchObject({ status: "fail" });
@@ -163,6 +174,22 @@ describe("kv.flag-propagation", () => {
     const tooShortAnyway = { ...unresolved, requirements: m.requirements };
     expect(only(kvFlagPropagation, tooShortAnyway)[0]).toMatchObject({ status: "fail" });
   });
+
+  // The same code runs in every environment, each with its own var: the longest cache time is the one that can break the limit.
+  it("takes the longest cache time across environments, whatever their order", () => {
+    const m = heuristicModel("flag-short");
+    const top = m.config!.environments[0]!;
+    const cache = (ms: string) => [{ type: "var" as const, name: "KILL_SWITCH_CACHE_MS", kept_value: ms, value_type: "string" as const, length: ms.length }];
+    const envs = [
+      { ...top, bindings: cache("1000") },
+      { ...top, name: "staging", bindings: cache("90000") },
+    ];
+    const limit = m.requirements.map((r) => ({ ...r, input: { ...r.input, semantics: { max_propagation_seconds: 120 } } }));
+    for (const environments of [envs, [...envs].reverse()]) {
+      const two = { ...m, requirements: limit, config: { ...m.config!, environments } };
+      expect(only(kvFlagPropagation, two)[0]).toMatchObject({ status: "fail" });
+    }
+  });
 });
 
 describe("do.class-declaration (draft)", () => {
@@ -181,6 +208,18 @@ describe("do.class-declaration (draft)", () => {
     const m = heuristicModel("clean-do");
     const [missing] = only(doClassDeclaration, { ...m, code: { ...m.code, facts: [] } });
     expect(missing).toMatchObject({ status: "unknown" });
+  });
+
+  it("does not crash on an over-long name from the config: the message and subject are cut to their limits", () => {
+    const m = heuristicModel("do-both");
+    const env = m.config!.environments[0]!;
+    const long = "C".repeat(600);
+    const bindings = env.bindings.map((b) => (b.type === "durable_object" ? { ...b, name: "B".repeat(400), class_name: long } : b));
+    const doDecl = { exports: env.do.exports.map((e) => ({ ...e, class_name: long })), migrations: env.do.migrations.map((mg) => ({ ...mg, classes: [long] })) };
+    const [r] = only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [{ ...env, bindings, do: doDecl }] } });
+    expect(r).toMatchObject({ status: "fail" });
+    expect(r!.message.length).toBeLessThanOrEqual(500);
+    expect(r!.subject.length).toBeLessThanOrEqual(300);
   });
 
   it("does not check a binding that points at another Worker's class, and is silent for an exports-only declaration", () => {
@@ -282,6 +321,31 @@ describe("a heuristic rule passes only with a tested proof", () => {
     expect(r).toMatchObject({ freshness: "stale" });
     expect(r?.actions[0]?.do.argv[0]).toBe("flareplan");
     expect(r?.actions[0]?.do.argv[1]).toBe("attest");
+  });
+
+  it("says on a pass what the test showed, never the hazard as if present", async () => {
+    const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r?.message).toContain("A registered test showed that");
+    expect(r?.message).not.toContain("may repeat the effects");
+  });
+
+  it("treats a failed run on an older version of the file as stale, asking to run it again", async () => {
+    const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, status: "failed", recorded: `sha256:${"9".repeat(64)}` });
+    const [r] = await run(m, [queuesIdempotency]);
+    expect(r).toMatchObject({ status: "unknown", freshness: "stale", provenance: "inferred" });
+    expect(r?.actions[0]?.do.argv.slice(0, 2)).toEqual(["flareplan", "attest"]);
+  });
+
+  it("lets a failing obligation outrank a passing one for the same code", async () => {
+    const base = heuristicModel("notify-queue");
+    const pass = withProof(base, { kind: "duplicate-delivery", subject: Q });
+    const fail = withProof(base, { kind: "duplicate-delivery", subject: Q, status: "failed" });
+    const [p, f] = [pass.decisions[0]!.obligations[0]!, fail.decisions[0]!.obligations[0]!];
+    for (const obligations of [[p, f], [f, p]]) {
+      const decisions = [{ ...pass.decisions[0]!, obligations }];
+      expect((await run({ ...pass, decisions }, [queuesIdempotency]))[0]).toMatchObject({ status: "fail", provenance: "tested" });
+    }
   });
 
   it("reports a failed run as a tested fail", async () => {

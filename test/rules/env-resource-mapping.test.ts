@@ -19,6 +19,14 @@ describe("env.resource-mapping (spec §9.2)", () => {
     expect(r?.message).not.toContain("00000000000000000000000000000002");
   });
 
+  it("cites the config entry of every environment that shares the resource", () => {
+    const [r] = run({ config: sharedKv });
+    expect(r?.evidence).toEqual([
+      { type: "config", file: "wrangler.jsonc", path: "env.staging.kv_namespaces" },
+      { type: "config", file: "wrangler.jsonc", path: "env.production.kv_namespaces" },
+    ]);
+  });
+
   it("passes when shared_resources lists the binding for every environment that shares it", () => {
     const listed = ProjectSettings.parse({ ...settings, shared_resources: [{ binding: "BOOKINGS", envs: ["staging", "production"], reason: "example" }] });
     expect(run({ config: sharedKv, settings: listed })).toMatchObject([{ status: "pass", severity: "info" }]);

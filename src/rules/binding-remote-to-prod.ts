@@ -7,7 +7,7 @@ import { result, type Rule } from "./types.ts";
 
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
-  version: 1,
+  version: 2,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -49,6 +49,26 @@ export const bindingRemoteToProd: Rule = {
                 : `${subject} is remote and points to a resource that an environment marked production also uses, so a local run can write to production.`
               ).slice(0, 500),
               actions: [],
+            }),
+          );
+        } else if (key === null && (b.type === "kv" || b.type === "d1" || b.type === "r2")) {
+          // The resource is not written literally (a spread or a non-literal id): it may be production's.
+          out.push(
+            result(bindingRemoteToProd, {
+              ...base,
+              status: "unknown",
+              severity: "critical",
+              message: `${subject} is remote, and the config does not name its resource literally, so whether a local run writes to a production resource is not known.`.slice(0, 500),
+              actions: [
+                makeAction(`binding.remote-to-prod:${subject}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "remote_binding_resource_unknown",
+                  params: { env: env.name },
+                  argv: ["check"],
+                  doneWhen: `the config names the resource of this remote binding in environments.${env.name} literally`,
+                }),
+              ],
             }),
           );
         } else if (mapping?.[env.name]?.production === false && prodKnown) {
