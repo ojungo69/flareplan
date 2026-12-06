@@ -49,24 +49,41 @@ function effectsByCall(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[]): Map<N, SideEffect
   return out;
 }
 
+/** Methods of the class holding `fn`, by name, so `this.process(m)` can be followed. */
+function siblingMethods(ctx: Ctx, fn: N): Map<string, N> {
+  const method = ctx.parent.get(fn);
+  const body = method?.type === "MethodDefinition" ? ctx.parent.get(method) : undefined;
+  const out = new Map<string, N>();
+  for (const m of body?.type === "ClassBody" ? body.body : []) {
+    const name = m.type === "MethodDefinition" ? keyName(m.key, m.computed) : null;
+    if (name !== null) out.set(name, m.value);
+  }
+  return out;
+}
+
 /**
- * The consumer's nodes plus those of the same-file functions it calls, each with the position in the consumer
- * where it runs. A call into an imported function is not followed, and is reported.
+ * The consumer's nodes plus those of the same-file functions and class methods it calls, each with the position
+ * in the consumer where it runs. A call into imported code is not followed, and is reported.
  */
 function reach(ctx: Ctx, root: N, label: string, notes: NotExamined): { node: N; at: number }[] {
   const out: { node: N; at: number }[] = [];
   const seen = new Set<N>([root]);
+  const methods = siblingMethods(ctx, root);
   let partial = false;
   const visit = (f: N, at: number | null) => {
     for (const n of nodesWithin(ctx, f)) {
       out.push({ node: n, at: at ?? n.start });
       const callee = n.type === "CallExpression" ? unwrap(n.callee) : null;
-      if (callee?.type !== "Identifier") continue;
-      const target = ctx.functions.get(callee.name);
+      if (!callee) continue;
+      const self = callee.type === "MemberExpression" && unwrap(callee.object).type === "ThisExpression";
+      const target = callee.type === "Identifier" ? ctx.functions.get(callee.name) : self ? methods.get(memberName(callee) ?? "") : undefined;
       if (target && !seen.has(target)) {
         seen.add(target);
         visit(target, at ?? n.start);
-      } else if (ctx.imported.has(callee.name)) partial = true;
+      }
+      let base = callee;
+      while (base.type === "MemberExpression") base = unwrap(base.object);
+      if (base.type === "Identifier" && ctx.imported.has(base.name)) partial = true;
     }
   };
   visit(root, null);

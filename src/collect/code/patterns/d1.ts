@@ -92,6 +92,7 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     return list?.type === "ArrayExpression" ? (list.elements.filter(Boolean) as N[]) : [];
   });
   const execs = ctx.nodes.filter((n) => n.type === "CallExpression" && EXEC.has(memberName(unwrap(n.callee)) ?? ""));
+  const units = new Map<N | null, N[]>();
   const out: D1Stmt[] = [];
   for (const c of calls) {
     if (c.method !== "prepare") continue;
@@ -101,7 +102,9 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
       continue;
     }
     const unitNode = unitOf(c.fn).node;
-    const unit = unitNode ? nodesWithin(ctx, unitNode) : ctx.nodes;
+    if (!units.has(unitNode)) units.set(unitNode, unitNode ? nodesWithin(ctx, unitNode) : ctx.nodes);
+    const unit = units.get(unitNode)!;
+    const inUnit = (e: N) => !unitNode || (e.start >= unitNode.start && e.end <= unitNode.end);
     const held = storedAs(c.call, ctx);
     const isThis = (e: N) => {
       const r = chainRoot(e, c.call);
@@ -111,7 +114,7 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
       ...c,
       sql,
       shape: classifySql(sql),
-      checksChanges: execs.some((e) => unit.includes(e) && isThis(e) && resultChecked(e, ctx, unit)),
+      checksChanges: execs.some((e) => inUnit(e) && isThis(e) && resultChecked(e, ctx, unit)),
       inBatch: batchItems.some(isThis),
     });
   }

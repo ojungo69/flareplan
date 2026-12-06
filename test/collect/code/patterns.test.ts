@@ -159,6 +159,19 @@ describe("queue consumer", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, dedup_signals: ["message_id_check"] });
     expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
   });
+
+  it("follows this.method() in a class-based entrypoint; a member call on an import counts as not followed", () => {
+    const r = scan(
+      `import * as mail from "./mail";
+      export default class extends WorkerEntrypoint {
+        async queue(batch) { for (const m of batch.messages) { await this.deliver(m); await mail.log(m); } }
+        async deliver(m) { await this.env.FILES.put(m.id, m.body); }
+      }`,
+      { FILES: "r2" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ key: "queue.consumer:src/index.ts#queue", side_effects: ["r2_write"], per_message_ack: false });
+    expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
+  });
 });
 
 describe("D1", () => {
