@@ -1,0 +1,69 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { COMMANDS } from "../../src/commands/index.ts";
+import { BRIEF_ACTIONS } from "../../src/commands/next.ts";
+import { CANARY, FIXTURE_SECRETS, plantCanaries } from "../hooks/helpers.ts";
+import { NOW, noExec, run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
+
+// Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
+
+/** `flareplan next --brief` in text mode, the form the SessionStart hook gives the agent. */
+async function brief(s: Sandbox): Promise<{ exit: number; out: string }> {
+  let out = "";
+  const exit = await COMMANDS.next!(["--brief"], {
+    cwd: s.repo,
+    now: NOW,
+    exec: noExec,
+    fetcher: async () => {
+      throw new Error("this test never fetches");
+    },
+    stdout: (t) => (out += t),
+  });
+  return { exit, out };
+}
+
+const ACTION_LINE = /^- ACT-[a-z0-9-]+ [a-z_]+ \((agent|user|either)\): [a-z0-9_.-]+( blocks( (REQ|SF|DEC|OBL|IMP|SNAP)-[a-z0-9-]+)+)?$/;
+
+describe("flareplan next --brief", () => {
+  let s: Sandbox;
+  beforeEach(async () => {
+    s = await sandbox();
+  });
+  afterEach(() => s.cleanup());
+
+  it("lists the counts, then at most a few actions as ID, kind, actor, template and the records they block", async () => {
+    await writeUserConfig(s);
+    const { decision } = await seedDecision(s);
+    // A second decision, so there are more actions than the brief shows.
+    await seedDecision(s, { key: "booking-read-path" });
+    const full = (await run(s, ["next"])).env;
+    const { exit, out } = await brief(s);
+    expect(exit).toBe(4);
+    const lines = out.trimEnd().split("\n");
+    expect(lines[0]).toMatch(/^FlarePlan next: \d+ for the agent, \d+ waiting on the user/);
+    const actionLines = lines.filter((l) => l.startsWith("- "));
+    for (const l of actionLines) expect(l).toMatch(ACTION_LINE);
+    // Agent actions first, then the user's, each in next's order, capped.
+    const order = [...full.actions.filter((a) => a.actor !== "user"), ...full.actions.filter((a) => a.actor === "user")].map((a) => a.id);
+    expect(full.actions.length).toBeGreaterThan(BRIEF_ACTIONS);
+    expect(actionLines.map((l) => l.split(" ")[1])).toEqual(order.slice(0, BRIEF_ACTIONS));
+    // Capped: it says how many are shown, and where the full list is.
+    expect(out).toContain(`${BRIEF_ACTIONS} of ${full.actions.length}`);
+    expect(out).toContain("flareplan next --json");
+    // The obligation's action names the decision it blocks.
+    expect(actionLines.some((l) => l.endsWith(`blocks ${decision.id}`))).toBe(true);
+    expect(lines.length).toBeLessThanOrEqual(BRIEF_ACTIONS + 2);
+  });
+
+  it("never repeats text from the repository: config names, code keys, requirement text", async () => {
+    await plantCanaries(s.repo);
+    await writeUserConfig(s);
+    await seedDecision(s);
+    const full = await run(s, ["next"]);
+    // The canary does reach the actions (params, argv or options), so the brief has something to leave out.
+    expect(JSON.stringify(full.env.actions)).toContain(CANARY);
+    const { out } = await brief(s);
+    expect(out).toMatch(/^FlarePlan next: /);
+    for (const text of [CANARY, ...FIXTURE_SECRETS]) expect(out).not.toContain(text);
+  });
+});
