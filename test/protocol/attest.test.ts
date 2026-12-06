@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
@@ -718,6 +718,16 @@ describe("flareplan attest", () => {
     const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
     expect(exit).toBe(3);
     expect(env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: obligation.test.file, expected: obligation.test.file_digest, fix: { kind: "resolve_conflict", why: { params: { existing: decision.id, expect_revision: decision.revision } }, do: { argv: ["flareplan", "review", "<proposal.json>"] } } });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("names why the registered test cannot be read: a second name is refused as a hard link", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    await link(join(s.repo, obligation.test.file), join(s.repo, "second-name.ts"));
+    const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: obligation.test.file, got: "hard_link" });
     expect(calls).toHaveLength(0);
   });
 

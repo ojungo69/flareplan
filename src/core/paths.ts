@@ -172,14 +172,15 @@ export async function appendFileSafe(path: string, line: string): Promise<void> 
 }
 
 /**
- * `oneName`: read only the file the caller's name checks looked at: no symlink swapped in at the last step, and no
- * file with a second name, since a hard link to .dev.vars passes every check on its own name and its realpath.
+ * Reads only the file the caller's name checks looked at: no symlink swapped in at the last step, and no file with a
+ * second name. Every read, since an agent can place a file anywhere FlarePlan reads, and a hard link to .dev.vars
+ * passes every check on its own name and its realpath, then is parsed and may be echoed in an error.
  */
-export async function readFileCapped(path: string, maxBytes: number, opts: { oneName?: boolean } = {}): Promise<string> {
+export async function readFileCapped(path: string, maxBytes: number): Promise<string> {
   let fh;
   try {
     // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it.
-    fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | (opts.oneName ? constants.O_NOFOLLOW : 0));
+    fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   } catch (e) {
     if (errno(e) === "ENOENT") throw new FlareplanError("E_NOT_FOUND", { path });
     if (errno(e) === "ELOOP") throw new FlareplanError("E_SYMLINK", { path, got: "symlink" });
@@ -188,7 +189,8 @@ export async function readFileCapped(path: string, maxBytes: number, opts: { one
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
-    if (opts.oneName && st.nlink !== 1) throw new FlareplanError("E_NOT_ALLOWED", { path, expected: "a file with one name (a hard link can give a secrets file another)", got: "hard_link" });
+    // 0 is a file deleted since the open (a lock just released), not a second name.
+    if (st.nlink > 1) throw new FlareplanError("E_NOT_ALLOWED", { path, expected: "a file with one name (a hard link can give a secrets file another)", got: "hard_link" });
     const tooLarge = () => new FlareplanError("E_VALIDATION", { path, expected: `at most ${maxBytes} bytes`, got: "too_large" });
     if (st.size > maxBytes) throw tooLarge();
     const buf = await fh.readFile();

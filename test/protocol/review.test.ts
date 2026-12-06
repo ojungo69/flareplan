@@ -445,9 +445,19 @@ describe("secrets files (spec §8.1)", () => {
     await withObligation("test/booking.test.ts");
     const { exit, env, out } = await t.run(["review", FILE]);
     expect(exit).toBe(2);
-    expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "/candidates/1/obligations/0/test/file" });
+    // The reason survives: the agent must see that the second name is the problem, not a missing file.
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "/candidates/1/obligations/0/test/file", got: "hard_link" });
     expect(out).not.toContain(digestText(`API_TOKEN=${SECRET}\n`));
     expect(await decisions()).toEqual([]);
+  });
+
+  it.each([["check"], ["next"]])("%s never prints a secrets file hard-linked into the inputs", async (command) => {
+    await writeFile(join(t.repo, ".dev.vars"), `API_TOKEN=${SECRET}\n`);
+    await link(join(t.repo, ".dev.vars"), join(t.root.root, "inputs/requirements/leak.yaml"));
+    const { exit, env, out } = await t.run([command]);
+    expect(exit).toBe(2);
+    expect(env.errors).toEqual([expect.objectContaining({ code: "E_NOT_ALLOWED", got: "hard_link" })]);
+    expect(out).not.toContain(SECRET);
   });
 
   it("refuses a secrets file by the name given, in any spelling macOS opens as it, before looking for it", async () => {

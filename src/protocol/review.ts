@@ -45,7 +45,7 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
   const arg = cliPath(root, real);
   try {
-    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES, { oneName: true })), rel, arg, path: real };
+    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES)), rel, arg, path: real };
   } catch (e) {
     if (e instanceof FlareplanError) throw e;
     throw new FlareplanError("E_VALIDATION", { path: rel, expected: "JSON", got: "invalid_json" });
@@ -61,14 +61,15 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
       // An obligation names a test the agent has already written (spec §5 step 4); its digest is recorded.
       const missing = (e: unknown): never => {
         if (!(e instanceof FlareplanError)) throw e;
-        throw new FlareplanError(e.code, { path: at, expected: "an existing test file inside the repository", got: o.test.file });
+        // The reason stays (hard_link, symlink, too_large): a second name, not a missing file, may be the problem.
+        throw new FlareplanError(e.code, { path: at, expected: "an existing test file inside the repository", got: e.info.got ?? o.test.file });
       };
       // Refused before anything is opened: by the name given, then by the name the filesystem resolves (safePath
       // already refuses symlinks).
       if (isSecretsFile(o.test.file)) throw secrets();
       const path = await safePath(root.repo, o.test.file).catch(missing);
       if (isSecretsFile(await realpath(path).catch(() => path))) throw secrets();
-      const text = await readFileCapped(path, MAX_TEST_BYTES, { oneName: true }).catch(missing);
+      const text = await readFileCapped(path, MAX_TEST_BYTES).catch(missing);
       out.push({
         id: makeId("OBL", o.key, `${decisionId}\0${c.key}`),
         candidate: c.key,

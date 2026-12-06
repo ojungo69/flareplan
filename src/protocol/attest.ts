@@ -417,10 +417,11 @@ function baseEnv(): Record<string, string> {
 async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Promise<void> {
   let text: string;
   try {
-    text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES, { oneName: true });
+    text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES);
   } catch (e) {
     if (!(e instanceof FlareplanError)) throw e;
-    throw new FlareplanError(e.code, { path: o.test.file, expected: "the registered test file, inside the repository", got: e.code === "E_NOT_FOUND" ? "missing" : "unreadable" });
+    // The reason stays (hard_link, symlink, too_large): the agent must see what to change.
+    throw new FlareplanError(e.code, { path: o.test.file, expected: "the registered test file, inside the repository", got: e.code === "E_NOT_FOUND" ? "missing" : (e.info.got ?? "unreadable") });
   }
   const now = digestText(text);
   // A changed file is no longer the registered (and possibly reviewed) test: register it again first.
