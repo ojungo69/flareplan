@@ -17,6 +17,8 @@ export function parseInput<S extends z.ZodType>(schema: S, value: unknown, file:
   const r = schema.safeParse(value);
   if (r.success) return r.data;
   const infos = r.error.issues.flatMap((issue) => toInfos(issue, value, (p) => locate(p, file, positions)));
+  // A written derived field is reported first, so the error says "flareplan computes this" whatever else is wrong.
+  infos.sort((a, b) => Number(b.code === "E_DERIVED_FIELD") - Number(a.code === "E_DERIVED_FIELD"));
   const [first, ...rest] = infos;
   if (!first) throw new FlareplanError("E_VALIDATION", {}); // zod always reports at least one issue
   throw new FlareplanError(first.code, first, rest);
@@ -82,11 +84,22 @@ function toInfos(issue: z.core.$ZodIssue, value: unknown, at: (path: readonly Pr
           ),
         ),
       ];
+      // A derived key inside a union member: at the top only when no member accepts it; deeper, the member was
+      // already chosen by the object's own key.
+      const derived = new Map<string, ErrorInfo>();
+      const rejectedByAll = (k: string) => issue.errors.every((b) => b.some((i) => i.code === "unrecognized_keys" && i.path.length === 0 && i.keys.includes(k)));
+      for (const i of issue.errors.flat()) {
+        if (i.code !== "unrecognized_keys") continue;
+        for (const k of i.keys.filter((k) => DERIVED.has(k) && (i.path.length > 0 || rejectedByAll(k)))) {
+          const path = at([...issue.path, ...i.path, k]);
+          derived.set(path, { code: "E_DERIVED_FIELD", path, expected: "omit this field: flareplan computes it", got: k });
+        }
+      }
       const obj = valueAt(value, issue.path);
-      const keys = obj && typeof obj === "object" && !Array.isArray(obj) ? Object.keys(obj) : [];
+      const keys = (obj && typeof obj === "object" && !Array.isArray(obj) ? Object.keys(obj) : []).filter((k) => !(DERIVED.has(k) && rejectedByAll(k)));
       const info: ErrorInfo = { code: "E_VALIDATION", path: at(issue.path), expected: "one of the allowed shapes", got: keys.length > 0 ? keys.join(",") : got };
-      if (allowed.length === 0) return [info];
-      return [{ ...info, expected: "an object with exactly one of the allowed keys", allowed, did_you_mean: [...new Set(keys.flatMap((k) => didYouMean(k, allowed)))] }];
+      if (allowed.length === 0) return [...derived.values(), info];
+      return [...derived.values(), { ...info, expected: "an object with exactly one of the allowed keys", allowed, did_you_mean: [...new Set(keys.flatMap((k) => didYouMean(k, allowed)))] }];
     }
     case "invalid_type":
       return [{ code: "E_VALIDATION", path: at(issue.path), expected: issue.expected, got }];
