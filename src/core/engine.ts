@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readdir, stat, unlink } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import * as z from "zod";
+import { snapshotStale } from "../collect/account/inventory.ts";
 import { loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../collect/config/inheritance.ts";
@@ -27,7 +28,8 @@ const PARTS: Record<ModelPart, (m: Model) => Digest> = {
   settings: (m) => digest(m.settings),
   config: (m) => digest(m.config),
   code: (m) => m.code.digest,
-  account: (m) => m.account?.digest ?? digest(null),
+  // The snapshot's age enters only as the stale flag the rules read, so a result made current is not reused once stale.
+  account: (m) => (m.account ? digest({ snapshot: m.account.digest, stale: snapshotStale(m.account, m.now) }) : digest(null)),
   requirements: (m) => merkle(m.requirements.map((r) => [r.id, r.digest] as const)),
   decisions: (m) => merkle(m.decisions.map((d) => [d.id, d.revision] as const)),
   facts: (m) => merkle([...m.facts.values()].map((f) => [f.id, f.revision] as const)),
@@ -35,7 +37,10 @@ const PARTS: Record<ModelPart, (m: Model) => Digest> = {
   inheritance: (m) => digest(m.inheritance),
 };
 
-/** Hashes only what the rule reads, plus its ID and version. `now` is never an input, so the clock alone cannot block reuse. */
+/**
+ * Hashes only what the rule reads, plus its ID and version. `now` is never an input itself (only the account
+ * snapshot's 7-day stale flag), so the clock alone cannot block reuse.
+ */
 export function ruleInputsDigest(rule: Rule, m: Model): Digest {
   return merkle([["rule", digest({ id: rule.id, version: rule.version })], ...rule.reads.map((p) => [`part:${p}`, PARTS[p](m)] as const)]);
 }

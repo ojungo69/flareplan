@@ -1,4 +1,5 @@
 import { ALLOWLIST } from "../collect/account/allowlist.ts";
+import { snapshotStale } from "../collect/account/inventory.ts";
 import { listingAction } from "../collect/account/listing.ts";
 import { makeAction } from "../core/actions.ts";
 import { type OpCoverage, OpName } from "../core/schema/account.ts";
@@ -39,7 +40,7 @@ export function coverageAction(op: OpName, coverage: OpCoverage | undefined, cfV
 
 export const snapshotCoverage: Rule = {
   id: "snapshot.coverage",
-  version: 4,
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -77,10 +78,12 @@ export const snapshotCoverage: Rule = {
       examined: [m.config!.file, ...(account ? [`account snapshot ${account.id}`] : [])],
       not_examined: account ? [] : [{ item: "account", reason: "not_configured" as const }],
     };
+    // A complete listing older than 7 days may miss resources created or removed since (as account.resource-exists says).
+    const stale = account !== null && snapshotStale(account, m.now);
     return [...ops].sort().map((op) => {
       const coverage = account?.operations.find((o) => o.op === op);
-      // Only a complete listing is current evidence; anything else means the listing itself is unavailable.
-      const freshness = coverage?.status === "complete" ? ("current" as const) : ("unavailable" as const);
+      // Only a complete listing is evidence; anything else means the listing itself is unavailable.
+      const freshness = coverage?.status !== "complete" ? ("unavailable" as const) : stale ? ("stale" as const) : ("current" as const);
       const base = { subject: op, freshness, provenance: "observed" as const, scope };
       if (!account || !coverage) {
         return result(snapshotCoverage, {
@@ -94,7 +97,8 @@ export const snapshotCoverage: Rule = {
       }
       const evidence = [{ type: "observation" as const, snapshot: account.id, resource: op }];
       if (coverage.status === "complete") {
-        return result(snapshotCoverage, { ...base, status: "pass", severity: "info", message: `${op} was listed completely.`, evidence, actions: [] });
+        const message = `${op} was listed completely.${stale ? " The snapshot is older than 7 days." : ""}`;
+        return result(snapshotCoverage, { ...base, status: "pass", severity: "info", message, evidence, actions: [] });
       }
       // A denied or cut-off listing is never read as "the resource is absent" (spec §8.2).
       const action = coverageAction(op, coverage, account.cf_version);

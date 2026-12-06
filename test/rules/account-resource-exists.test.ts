@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { actionsOf } from "../../src/core/actions.ts";
+import { type CheckCache, runChecks } from "../../src/core/engine.ts";
+import type { CheckResult } from "../../src/core/schema/records.ts";
 import { AccountSnapshot, type OpCoverage } from "../../src/core/schema/account.ts";
 import { ProjectConfig } from "../../src/core/schema/config.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
@@ -159,6 +161,28 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
     expect(results.filter((r) => r.status !== "unknown").every((r) => r.freshness === "stale")).toBe(true);
     expect(results.find((r) => r.subject === "default.BOOKINGS")?.message).toContain("older than 7 days");
     expect(run({}).every((r) => r.freshness === "current")).toBe(true);
+  });
+
+  // The engine reuses a result while its inputs digest is unchanged, so the 7-day line must be part of that digest.
+  const memoryCache = (): CheckCache => {
+    const kept = new Map<string, CheckResult[]>();
+    return { get: async (rule, d) => kept.get(`${rule}|${d}`) ?? null, put: async (rule, d, r) => void kept.set(`${rule}|${d}`, r) };
+  };
+  const DAY_20 = "2026-12-26T12:00:00.000Z";
+
+  it("does not reuse a current result once the same snapshot is older than 7 days", async () => {
+    const cache = memoryCache();
+    await runChecks(model({}), [accountResourceExists], cache);
+    const later = await runChecks(model({ now: DAY_20 }), [accountResourceExists], cache);
+    expect(later.find((r) => r.subject === "default.BOOKINGS")).toMatchObject({ status: "pass", freshness: "stale", reused: false });
+  });
+
+  it("does not reuse a stale result for a new snapshot with the same listings", async () => {
+    const cache = memoryCache();
+    await runChecks(model({ now: DAY_20 }), [accountResourceExists], cache);
+    const retaken = AccountSnapshot.parse({ ...account, taken_at: "2026-12-26T11:00:00.000Z" });
+    const again = await runChecks(model({ now: DAY_20, account: retaken }), [accountResourceExists], cache);
+    expect(again.find((r) => r.subject === "default.BOOKINGS")).toMatchObject({ status: "pass", freshness: "current" });
   });
 
   it("is unknown, with the config question, when no config could be read but a snapshot exists", () => {

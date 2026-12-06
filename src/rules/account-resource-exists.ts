@@ -1,4 +1,5 @@
 import { configAccountUnmapped, configAccountUnreadable } from "../collect/account/identity.ts";
+import { snapshotStale } from "../collect/account/inventory.ts";
 import { makeAction } from "../core/actions.ts";
 import type { OpName, Resource } from "../core/schema/account.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -18,9 +19,6 @@ interface Wanted {
   matches: (r: Resource) => boolean;
   configPath: string;
 }
-
-// shortcut: one fixed threshold, make it a setting if projects need another.
-const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
 
 function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[]; skipped: string[] } {
   const wanted: Wanted[] = [];
@@ -76,7 +74,7 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 3,
+  version: 4,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
@@ -107,7 +105,7 @@ export const accountResourceExists: Rule = {
       ];
     }
     // A result that rests on an old snapshot is not current: the resource may have been created or removed since.
-    const aged = Date.parse(m.now) - Date.parse(account.taken_at) > STALE_AFTER_MS;
+    const aged = snapshotStale(account, m.now);
     const age = aged ? " The snapshot is older than 7 days." : "";
     const out: CheckResult[] = [];
     for (const env of m.config.environments) {

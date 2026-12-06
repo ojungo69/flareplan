@@ -44,6 +44,13 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     expect(run(m(account, `sha256:${"9".repeat(64)}` as const), "staging.BOOKINGS")?.status).toBe("unknown");
   });
 
+  it("2: cites the workers.list it learned deployment from, and does not learn it from a snapshot older than 7 days", () => {
+    const m = (now?: string) => model({ config: withEnv("staging", { bindings: [], worker_name: "example-worker-production", account_id_hash: account.account.hash }), settings: mappedWithout("staging"), code: codeUsing(["BOOKINGS"]), ...(now ? { now } : {}) });
+    expect(run(m(), "staging.BOOKINGS")?.evidence).toContainEqual({ type: "observation", snapshot: account.id, resource: "workers.list" });
+    // The worker may have been deployed or deleted since: a month-old listing does not say whether staging runs now.
+    expect(run(m("2027-01-06T12:00:00.000Z"), "staging.BOOKINGS")).toMatchObject({ status: "unknown", actions: [{ why: { template: "env_deployment_unknown" } }] });
+  });
+
   // A spread or a non-literal part of the environment may declare the binding there: never a fail or "not needed".
   it.each([
     ["any key", "*"],

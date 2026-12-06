@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { snapshotStale } from "../collect/account/inventory.ts";
 import { CONFIG_NAMES } from "../collect/config/detect.ts";
 import { makeAction } from "../core/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -62,14 +63,17 @@ export const configUnreadableAction = (m?: Model) => {
   });
 };
 
-/** Whether an environment is deployed: the project's mapping first, then a complete workers.list of the environment's own account. null means "not known". */
+/**
+ * Whether an environment is deployed: the project's mapping first, then a complete workers.list of the environment's
+ * own account, under 7 days old. null means "not known".
+ */
 export function envDeployed(m: Model, env: EnvConfig): boolean | null {
   const mapped = m.settings.environments?.[env.name]?.deployed;
   if (mapped !== undefined) return mapped;
   const list = m.account?.operations.find((o) => o.op === "workers.list");
   if (!env.worker_name || list?.status !== "complete") return null;
-  // A listing of some other account says nothing about this environment.
-  if (accountProblem(m, env, m.account!) !== null) return null;
+  // A listing of some other account says nothing about this environment, and an old one nothing about now.
+  if (accountProblem(m, env, m.account!) !== null || snapshotStale(m.account!, m.now)) return null;
   return m.account!.resources.some((r) => r.type === "worker" && r.name === env.worker_name);
 }
 
@@ -77,7 +81,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 3,
+  version: 4,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -167,7 +171,13 @@ export const bindingDeclaredVsUsed: Rule = {
           }
           const status = inheritanceStatus(m, fromTop);
           const deployed = envDeployed(m, env);
-          const evidence: EvidenceRef[] = [...codeRefs, { type: "config", file: config.file, path: configKeyOf(fromTop) }];
+          // A deployment learned from the account snapshot is cited: the result rests on that listing.
+          const listing = deployed !== null && m.settings.environments?.[env.name]?.deployed === undefined ? m.account : null;
+          const evidence: EvidenceRef[] = [
+            ...codeRefs,
+            { type: "config", file: config.file, path: configKeyOf(fromTop) },
+            ...(listing ? [{ type: "observation" as const, snapshot: listing.id, resource: "workers.list" }] : []),
+          ];
           if (status !== "unknown" && deployed === true) {
             const message = `${name} is declared only at the top level, which the ${env.name} environment does not inherit, and ${env.name} is deployed.`;
             out.push(result(rule, { ...base, status: "fail", severity: "high", message: message.slice(0, 500), evidence, actions: [] }));

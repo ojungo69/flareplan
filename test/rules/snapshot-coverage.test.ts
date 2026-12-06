@@ -21,6 +21,13 @@ describe("snapshot.coverage (spec §9.2)", () => {
     ]);
   });
 
+  it("marks a complete listing stale once the snapshot is older than 7 days", () => {
+    const old = run({ now: "2026-12-26T12:00:00.000Z" });
+    expect(old.every((r) => r.status === "pass" && r.freshness === "stale")).toBe(true);
+    expect(old[0]?.message).toContain("older than 7 days");
+    expect(run({}).every((r) => r.freshness === "current")).toBe(true);
+  });
+
   it("reads the bindings of every environment, not only the default one", () => {
     const onlyStaging = withBindings("default", []);
     const noD1 = run({ config: onlyStaging }).map((r) => r.subject);
