@@ -65,6 +65,8 @@ export interface FakeProof {
   recorded?: Digest | null;
   /** The code digest the run recorded; omitted means the files the decision records as they are now, null a run that recorded none. */
   ranOn?: Digest | null;
+  /** The limit the registered test declares; omitted means the run recorded none. */
+  maxSeconds?: number | null;
 }
 
 /** A Decision that selects candidate "c1" and carries one obligation for the given proof. */
@@ -84,7 +86,7 @@ export function withProof(m: Model, p: FakeProof): Model {
     last_run:
       status === "open"
         ? null
-        : { ...(p.ranOn === null ? {} : { code_digest: p.ranOn ?? sha(5) }), run: sha(2), at: "2026-12-06T05:40:00Z", exit_code: p.exit_code ?? (status === "failed" ? 1 : 0), tests_counted: p.tests_counted ?? 1, output_digest: sha(3), inputs_digest: sha(4), negative_control: p.negative_control ?? "failed_as_expected", local: true },
+        : { ...(p.maxSeconds === undefined ? {} : { max_seconds: p.maxSeconds }), ...(p.ranOn === null ? {} : { code_digest: p.ranOn ?? sha(5) }), run: sha(2), at: "2026-12-06T05:40:00Z", exit_code: p.exit_code ?? (status === "failed" ? 1 : 0), tests_counted: p.tests_counted ?? 1, output_digest: sha(3), inputs_digest: sha(4), negative_control: p.negative_control ?? "failed_as_expected", local: true },
     strength: p.strength ?? "strong",
     reviewed_by_human: false,
   };

@@ -7,7 +7,7 @@ import { openLedger } from "../../src/core/ledger.ts";
 import type { EnvConfig } from "../../src/core/schema/config.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult, Decision } from "../../src/core/schema/records.ts";
-import { readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
+import { declaredMaxSeconds, readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
 import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
 
@@ -109,6 +109,15 @@ describe("what attest records is what the heuristic rules read as a proof", () =
     } finally {
       await s.cleanup();
     }
+  });
+});
+
+describe("declaredMaxSeconds", () => {
+  it("reads the limit the template declares, null for none, and undefined for a file without the line", () => {
+    expect(declaredMaxSeconds("const MAX_SECONDS: number | null = 30;\n")).toBe(30);
+    expect(declaredMaxSeconds("x\nconst MAX_SECONDS: number | null = 1.5;\n")).toBe(1.5);
+    expect(declaredMaxSeconds("const MAX_SECONDS: number | null = null;\n")).toBeNull();
+    expect(declaredMaxSeconds("// const MAX_SECONDS = 30;\nconst other = 1;\n")).toBeUndefined();
   });
 });
 

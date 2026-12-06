@@ -21,7 +21,7 @@ function cacheSeconds(m: Model, varName: string | null): number | null {
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 2,
+  version: 3,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -50,7 +50,9 @@ export const kvFlagPropagation: Rule = {
         withProof(kvFlagPropagation, m, {
           kind: "propagation-measure",
           subject: f.key,
-          ...(tightest ? { forReq: tightest.id } : {}),
+          ...(tightest ? { forReq: tightest.id, maxSeconds: tightest.max } : {}),
+          // A fail that rests on the documented limit is not overturned by a test (as in kv.atomic-requirement).
+          canPass: !tooShort,
           status: tooShort ? "fail" : "unknown",
           severity: "medium",
           message: tooShort

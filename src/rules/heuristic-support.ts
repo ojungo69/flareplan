@@ -121,6 +121,8 @@ export interface Finding {
   scope: Scope;
   /** Actions that belong to the finding itself, e.g. link_code. */
   actions?: Action[];
+  /** The tightest requirement limit in seconds; a test passes it only when it declares a limit at most this long. */
+  maxSeconds?: number;
   /** false: a passing test cannot overturn this finding (it rests on a documented limit, not on a pattern). */
   canPass?: boolean;
 }
@@ -154,7 +156,9 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       argv: ["review", "<proposal.json>"],
       doneWhen: `the proposal names decision.existing ${p.d.id} with expect_revision, and the decision records the current digest of ${fileOfKey(f.subject)}`,
     });
-  if (proof.s === "passed" && f.canPass !== false) {
+  // A test written for a longer limit than the requirement's says nothing about the requirement's.
+  const limitNotCovered = proof.s === "passed" && f.maxSeconds !== undefined && !(typeof proof.run.max_seconds === "number" && proof.run.max_seconds <= f.maxSeconds);
+  if (proof.s === "passed" && f.canPass !== false && !limitNotCovered) {
     return result(rule, {
       ...base,
       status: "pass",
@@ -177,7 +181,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
     });
   }
   const proofAction: Action[] =
-    proof.s === "none"
+    proof.s === "none" || limitNotCovered
       ? [
           makeAction(`${rule.id}:${f.subject}`, {
             kind: "run_obligation",
@@ -192,7 +196,8 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
         ? [] // canPass is false: the finding stands, and the test adds nothing to act on.
         : [proof.s === "stale" && proof.rereview ? rereview(proof) : attest(proof, proof.s === "open" ? "obligation_not_run" : proof.s === "weak" ? "obligation_weak" : "obligation_stale")];
   const note =
-    proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
+    limitNotCovered ? " A test passed, but it does not declare a limit as short as the requirement's, so it does not show the requirement is met."
+    : proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
     : proof.s === "stale" ? ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`
     : "";
   const actions = [...(f.actions ?? []), ...proofAction];

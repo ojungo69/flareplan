@@ -77,6 +77,26 @@ describe("kv.atomic-requirement", () => {
   });
 });
 
+const flagWithProof = (name: string, over: Partial<Parameters<typeof withProof>[1]>) => {
+  const m = heuristicModel(name);
+  return withProof({ ...m, code: { ...m.code, files: [...m.code.files, { path: "src/flags.ts", digest: `sha256:${"7".repeat(64)}` }] } }, { kind: "propagation-measure", subject: FL, ...over });
+};
+
+describe("kv.flag-propagation proofs", () => {
+  it("keeps the fail that rests on the documented limit, even when a strong test passes", () => {
+    expect(only(kvFlagPropagation, flagWithProof("flag-short", { maxSeconds: 120 }))[0]).toMatchObject({ status: "fail", provenance: "inferred" });
+  });
+
+  it("passes only for a test that declares a limit at most the requirement's", () => {
+    expect(only(kvFlagPropagation, flagWithProof("clean-flag", { maxSeconds: 120 }))[0]).toMatchObject({ status: "pass", provenance: "tested" });
+    for (const maxSeconds of [900, null, undefined]) {
+      const [r] = only(kvFlagPropagation, flagWithProof("clean-flag", { maxSeconds }));
+      expect(r).toMatchObject({ status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation", do: { argv: ["flareplan", "next", "--for", expect.any(String)] } }] });
+      expect(r?.message).toContain("does not declare a limit as short");
+    }
+  });
+});
+
 describe("queues.batch-redelivery and queues.idempotency", () => {
   it("are unknown, with a run_obligation action, for a consumer with effects, no per-message ack and no dedup", () => {
     const m = heuristicModel("notify-queue");
@@ -535,9 +555,7 @@ describe("a heuristic rule passes only with a tested proof", () => {
   it("passes the d1 and flag rules the same way, and passes batch-redelivery with its own template kind", async () => {
     const d1 = withProof(heuristicModel("d1-race-unlinked"), { kind: "concurrent-claims", subject: D1 });
     expect((await run(d1, [d1CheckThenAct]))[0]).toMatchObject({ status: "pass", provenance: "tested" });
-    const flag0 = heuristicModel("flag-short");
-    const flag = withProof({ ...flag0, code: { ...flag0.code, files: [...flag0.code.files, { path: "src/flags.ts", digest: `sha256:${"7".repeat(64)}` }] } }, { kind: "propagation-measure", subject: FL });
-    expect((await run(flag, [kvFlagPropagation]))[0]).toMatchObject({ status: "pass", provenance: "tested" });
+    expect((await run(flagWithProof("clean-flag", { maxSeconds: 120 }), [kvFlagPropagation]))[0]).toMatchObject({ status: "pass", provenance: "tested" });
     const q = withProof(heuristicModel("notify-queue"), { kind: "batch-partial-failure", subject: Q });
     expect((await run(q, [queuesBatchRedelivery]))[0]).toMatchObject({ status: "pass" });
   });

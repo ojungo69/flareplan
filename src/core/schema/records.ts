@@ -80,6 +80,8 @@ export const ObligationRun = z.object({
   local: z.boolean(),
   /** The content of every file the decision's recorded code deps name, when the test ran; a run without it is not tied to any code. */
   code_digest: Digest.optional(),
+  /** The limit in seconds the registered test declares (propagation-measure); null when it declares none, absent when it could not be read. */
+  max_seconds: z.number().nonnegative().nullable().optional(),
 });
 export type ObligationRun = z.infer<typeof ObligationRun>;
 
