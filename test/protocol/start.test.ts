@@ -168,6 +168,8 @@ describe("guessed capabilities (spec §10: the agent confirms them)", () => {
         actor: "agent",
         why: { template: "requirement_capabilities_guessed", params: { requirement: first.requirement, capabilities: "single-winner" } },
         do: { argv: ["flareplan", "req", "answer", first.requirement, "Q-capabilities", "--value", "<capability ids, comma-separated>"] },
+        // Found in the B/C pilot: without the vocabulary the agent had to send a wrong ID to learn it.
+        options: expect.arrayContaining(["single-winner", "atomic-conditional-write", "at-least-once-delivery"]),
       }),
     ]);
     // The guess is kept apart from the file the agent edits.

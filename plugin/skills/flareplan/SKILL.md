@@ -31,6 +31,20 @@ Each command prints one JSON envelope:
 - Exit codes: 0 complete, 1 a counted `fail`, 2 usage or input error (read `errors[].did_you_mean` and `fix`),
   3 revision conflict (re-read, then retry), 4 Actions remain (`--allow-needs` turns this into 0), 5 internal error.
 
+## Review an existing project
+
+Pass `--repo <dir>` when the Worker is not in the current directory.
+
+1. `flareplan init --json`, once. It creates `.flareplan/` and is safe to run again.
+2. Record each business rule the review is about as a requirement: `flareplan start "<the rule, in the user's
+   words>" --json`. Answer its questions from what the user or the task already said, with `req answer`. Leave the
+   rest open, and report them as unverified. Then link the code the rule is about with `req link` (step 2 below).
+   The rules that compare code with a requirement run only once the requirement exists.
+3. `flareplan check --json`. Report each `fail` and each `unknown` with its reason. A rule that returns nothing for
+   a requirement is not the same as a `pass`.
+4. When the question is about the account, run `flareplan inspect --account --json` (see Account checks).
+5. When the review leads to a design decision, continue with the flow below from step 3.
+
 ## The flow
 
 1. Start from the business requirement, in the user's words, without naming a product:

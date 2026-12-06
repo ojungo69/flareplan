@@ -36,3 +36,12 @@ export function actionsOf(results: readonly CheckResult[]): Action[] {
   for (const a of results.flatMap((r) => r.actions)) if (!byId.has(a.id)) byId.set(a.id, a);
   return [...byId.values()];
 }
+
+/** The command that creates the state root; the fix for any command run where flareplan.yaml does not exist yet. */
+export const NOT_INITIALIZED = makeAction("not-initialized", {
+  kind: "ask_user",
+  actor: "either",
+  template: "state_root_missing",
+  argv: ["init"],
+  doneWhen: "flareplan.yaml exists in the state root",
+});

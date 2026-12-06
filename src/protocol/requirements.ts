@@ -77,6 +77,8 @@ export function capabilitiesAction(req: Requirement, capabilities: readonly stri
     template: capabilities.length > 0 ? "requirement_capabilities_guessed" : "requirement_capabilities_missing",
     params: { requirement: req.id, capabilities: capabilities.join(",") },
     argv: ["req", "answer", req.id, CAPABILITIES, "--value", "<capability ids, comma-separated>"],
+    // The catalog's IDs, so the agent can name them without first sending a wrong one.
+    options: loadCatalog().capabilities.map((c) => c.id),
     doneWhen: `requirement ${req.id} lists capabilities the agent confirmed`,
   });
 }

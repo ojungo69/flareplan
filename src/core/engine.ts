@@ -7,6 +7,7 @@ import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../collect/config/inheritance.ts";
 import { loadCatalog } from "../discover/catalog.ts";
 import type { ModelPart, Rule } from "../rules/types.ts";
+import { NOT_INITIALIZED } from "./actions.ts";
 import { type Digest, digest, merkle } from "./canonical.ts";
 import { didYouMean, FlareplanError } from "./errors.ts";
 import { makeId } from "./ids.ts";
@@ -110,8 +111,17 @@ async function readInput(root: StateRoot, rel: string): Promise<{ value: unknown
 }
 
 export async function loadSettings(root: StateRoot): Promise<ProjectSettings> {
-  const { value, positions } = await readInput(root, "flareplan.yaml");
-  return parseInput(ProjectSettings, value, "flareplan.yaml", positions);
+  let read: Awaited<ReturnType<typeof readInput>>;
+  try {
+    read = await readInput(root, "flareplan.yaml");
+  } catch (e) {
+    // No settings yet: the state root was never initialized. Say so, with the command that initializes it.
+    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") {
+      throw new FlareplanError("E_NOT_FOUND", { path: "flareplan.yaml", expected: "an initialized state root", got: "missing", fix: NOT_INITIALIZED });
+    }
+    throw e;
+  }
+  return parseInput(ProjectSettings, read.value, "flareplan.yaml", read.positions);
 }
 
 /** inputs/requirements/<key>.yaml. The file name must equal the key, so two files cannot claim one ID. */

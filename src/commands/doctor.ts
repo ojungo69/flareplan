@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { actionsOf, makeAction } from "../core/actions.ts";
+import { actionsOf, makeAction, NOT_INITIALIZED } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { type LedgerProblem, openLedger } from "../core/ledger.ts";
@@ -151,14 +151,6 @@ export async function walk(dir: string, rel: string, depth: number, acc: Walk, i
     }
   }
 }
-
-const NOT_INITIALIZED = makeAction("not-initialized", {
-  kind: "ask_user",
-  actor: "either",
-  template: "state_root_missing",
-  argv: ["init"],
-  doneWhen: "flareplan.yaml exists in the state root",
-});
 
 /** flareplan doctor: the state root and the private home, checked without following any link (spec §14). */
 export const doctor: Command = (argv, ctx) =>
