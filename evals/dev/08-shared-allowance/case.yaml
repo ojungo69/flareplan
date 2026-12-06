@@ -3,7 +3,6 @@ title: Two projects on one account share its included usage
 domain: review
 answerable: true
 owner: Task 14
-red: true
 repo: ../../../fixtures/workers/booking-kv
 overlay: overlay
 repos:
