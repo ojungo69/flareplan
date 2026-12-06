@@ -33,23 +33,21 @@ export function confirmableLabels(settings: ProjectSettings): string[] {
   return Object.keys(settings.accounts ?? {}).filter((l) => isLabel(l) && l !== UNLABELED).sort();
 }
 
-// The config keys that name an account: Wrangler's account_id, and cf's accountId in cloudflare.config.ts, which the
-// config reader does not map (it lands in unknown_keys, and in a named environment's unresolved).
+// The config keys that name an account: Wrangler's account_id, and cf's accountId in cloudflare.config.ts.
 const ACCOUNT_KEYS = ["account_id", "accountId"];
 
 /**
- * Whether the config leaves an environment's account unknown (spec §8.1): a non-literal value (or a spread that
- * empties the environment), or an accountId the reader does not take. A hash may still be present then: a named
- * environment emptied this way inherits the top level's account_id, which its own value may override.
+ * Whether the config leaves an environment's account unknown (spec §8.1): a non-literal value, or a spread that
+ * empties the environment (a hash may still be present then: an emptied named environment inherits the top
+ * level's account_id, which its own value may override); or, while no hash was read, an accountId that the config
+ * reader does not map (it lands in unknown_keys, and in a named environment's unresolved).
  */
 export function configAccountUnreadable(config: ProjectConfig, env: EnvConfig): boolean {
   const at = env.name === "default" ? "" : `env.${env.name}`;
   const paths = new Set([at, ...ACCOUNT_KEYS.map((k) => (at === "" ? k : `${at}.${k}`))]);
-  return (
-    env.unresolved.some((u) => u.key === "*" || ACCOUNT_KEYS.includes(u.key)) ||
-    config.dynamic.some((d) => paths.has(d.path)) ||
-    config.unknown_keys.some((k) => paths.has(k.path))
-  );
+  const nonLiteral = env.unresolved.some((u) => u.key === "*" || u.key === "account_id") || config.dynamic.some((d) => paths.has(d.path));
+  const unmappedAccountId = env.unresolved.some((u) => u.key === "accountId") || config.unknown_keys.some((k) => k.path === (at === "" ? "accountId" : `${at}.accountId`));
+  return nonLiteral || (env.account_id_hash === null && unmappedAccountId);
 }
 
 const RETRY = ["inspect", "--account"];

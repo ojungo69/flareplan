@@ -2,7 +2,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { fixtureTransport } from "../../../src/collect/account/fixture.ts";
-import { type AccountTarget, confirmAccountLabel, labelAction, resolveAccountTarget, unconfirmedLabelAction } from "../../../src/collect/account/identity.ts";
+import {
+  type AccountTarget,
+  configAccountUnreadable,
+  confirmAccountLabel,
+  labelAction,
+  resolveAccountTarget,
+  unconfirmedLabelAction,
+} from "../../../src/collect/account/identity.ts";
 import type { Identity } from "../../../src/collect/account/transport.ts";
 import { COMMANDS } from "../../../src/commands/index.ts";
 import { digestText } from "../../../src/core/canonical.ts";
@@ -121,6 +128,14 @@ describe("resolveAccountTarget", () => {
     // A non-literal part elsewhere in the config leaves the account alone.
     const otherDynamic: ProjectConfig = { ...configWith(null), dynamic: [{ path: "kv_namespaces[0].id", line: 4 }] };
     expect(resolveAccountTarget(mapped, otherDynamic, one, noRegistry)).toMatchObject({ label: "unlabeled", accountId: A });
+  });
+
+  it("an accountId the config reader maps to a hash is read like account_id", () => {
+    // Should the config reader map cf's accountId, the key may still sit in unknown_keys beside the hash it gave.
+    const mappedAccountId: ProjectConfig = { ...configWith(A), unknown_keys: [{ path: "accountId", line: 3 }] };
+    expect(configAccountUnreadable(mappedAccountId, mappedAccountId.environments[0]!)).toBe(false);
+    expect(resolveAccountTarget(mapped, mappedAccountId, two, noRegistry)).toEqual({ label: "main", accountId: A, profile: "default" });
+    expect(confirmAccountLabel(mapped, { ...configWith(B), unknown_keys: [{ path: "accountId", line: 3 }] }, "main", one, noRegistry)).toMatchObject({ why: { template: "account_mapping_conflict" } });
   });
 
   it("the config's account_id wins over the only-account rule and labels the target from the settings", () => {
