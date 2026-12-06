@@ -29,7 +29,7 @@ export const bindingRemoteToProd: Rule = {
     const mapping = m.settings.environments;
     const prodEnvs = new Set(Object.entries(mapping ?? {}).filter(([, e]) => e.production === true).map(([name]) => name));
     const prodInConfig = config.environments.filter((e) => prodEnvs.has(e.name));
-    const resourceKey = resourceKeys(config, m.settings);
+    const resourceKey = resourceKeys(config, m.settings).key;
     const prodResources = new Set(prodInConfig.flatMap((e) => e.bindings.map((b) => resourceKey(b, e))));
     // Passing needs both sides: some production is named and its resources are readable, and this environment is said not to be production.
     const prodKnown = prodEnvs.size > 0 && prodInConfig.length === prodEnvs.size;

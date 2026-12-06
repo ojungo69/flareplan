@@ -12,9 +12,10 @@ import { result, type Rule } from "./types.ts";
  * bucket within its jurisdiction, a D1 database without an ID) is one only within an account. A D1 database written by
  * name only is the one an environment on the same account gives that name an ID for (Wrangler finds a database by its
  * name when the ID is left out), else that name on its account; null when two IDs carry the name, when an ID without a
- * name may be it, and when another environment names it too and may or may not be on the same account.
+ * name may be it, and when another environment names it too and may or may not be on the same account. `unsure` gives
+ * that last case a key, by name alone: the resource those environments may share.
  */
-export function resourceKeys(config: ProjectConfig, settings: ProjectSettings): (b: Binding, env: EnvConfig) => string | null {
+export function resourceKeys(config: ProjectConfig, settings: ProjectSettings): { key: (b: Binding, env: EnvConfig) => string | null; unsure: (b: Binding, env: EnvConfig) => string | null } {
   const label = (e: EnvConfig) => settings.environments?.[e.name]?.account;
   // An environment's account: the account_id the config writes for it (hashed), else the one account_id written for the
   // environments of its flareplan.yaml label, else that label; null when not known. Equal ones are one account and two
@@ -36,7 +37,18 @@ export function resourceKeys(config: ProjectConfig, settings: ProjectSettings): 
   const all = config.environments.flatMap((env) => env.bindings.map((b) => ({ env, b })));
   const d1 = all.flatMap(({ env, b }) => (b.type === "d1" ? [{ env, b }] : []));
   const r2 = all.flatMap(({ env, b }) => (b.type === "r2" ? [{ env, b }] : []));
-  return (b, env) => {
+  const unsure = (b: Binding, env: EnvConfig): string | null => {
+    if (b.type === "r2") {
+      if (!b.bucket_name || !b.jurisdiction) return null;
+      const near = r2.some((x) => x.b !== b && x.b.bucket_name === b.bucket_name && x.b.jurisdiction === b.jurisdiction && same(env, x.env) === null);
+      return near ? `r2:${b.jurisdiction}:${b.bucket_name}` : null;
+    }
+    if (b.type !== "d1" || b.database_id === "" || !b.database_name) return null;
+    // Two IDs are two databases on any account: one side is written by name only.
+    const near = d1.some((x) => x.b !== b && x.b.database_name === b.database_name && x.b.database_id !== "" && (!b.database_id || !x.b.database_id) && same(env, x.env) === null);
+    return near ? `d1:name:${b.database_name}` : null;
+  };
+  const key = (b: Binding, env: EnvConfig): string | null => {
     switch (b.type) {
       case "kv":
         return b.id ? `kv:${b.id}` : null;
@@ -58,6 +70,7 @@ export function resourceKeys(config: ProjectConfig, settings: ProjectSettings): 
         return null;
     }
   };
+  return { key, unsure };
 }
 
 export const envResourceMapping: Rule = {
@@ -71,22 +84,29 @@ export const envResourceMapping: Rule = {
   limitations: [
     "Whether sharing a resource between environments is intended is read from shared_resources in flareplan.yaml; no document says it is wrong.",
     "Only KV, D1 and R2 resources are compared, by the ID or name written in the config (an R2 bucket within its jurisdiction). Names such as production never decide a result.",
-    "A name (an R2 bucket, a D1 database without an ID) is one resource only within an account: it is compared only where account_id in the config, or one account label in flareplan.yaml, says whether two environments are on one account.",
+    "A name (an R2 bucket, a D1 database without an ID) is one resource only within an account: whether two environments that give it the same name are on one account is read from account_id in the config or one account label in flareplan.yaml, and is unknown when neither says.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
     const config = m.config;
     if (!config || config.environments.length < 2) return [];
-    const resourceKey = resourceKeys(config, m.settings);
+    const { key: resourceKey, unsure } = resourceKeys(config, m.settings);
+    // A resource's key, or with "?" before it a name that environments on accounts not known to be one or two give alike.
+    const keyOf = (b: Binding, e: EnvConfig, maybe: boolean): string | null => {
+      if (!maybe) return resourceKey(b, e);
+      const name = unsure(b, e);
+      return name === null ? null : `?${name}`;
+    };
     // resource -> env name -> binding names
     const groups = new Map<string, Map<string, Set<string>>>();
     for (const env of config.environments) {
       for (const b of env.bindings) {
-        const key = resourceKey(b, env);
-        if (!key || b.name === null) continue;
-        const envs = groups.get(key) ?? new Map<string, Set<string>>();
-        envs.set(env.name, (envs.get(env.name) ?? new Set()).add(b.name));
-        groups.set(key, envs);
+        for (const key of [keyOf(b, env, false), keyOf(b, env, true)]) {
+          if (!key || b.name === null) continue;
+          const envs = groups.get(key) ?? new Map<string, Set<string>>();
+          envs.set(env.name, (envs.get(env.name) ?? new Set()).add(b.name));
+          groups.set(key, envs);
+        }
       }
     }
     const mapped = Object.keys(m.settings.environments ?? {}).length > 0;
@@ -94,18 +114,45 @@ export const envResourceMapping: Rule = {
     const out: CheckResult[] = [];
     for (const [key, envs] of groups) {
       if (envs.size < 2) continue;
+      const maybe = key.startsWith("?");
       const names = [...envs.keys()];
       // binding name -> the environments that bind this resource under it
       const byBinding = new Map<string, string[]>();
       for (const [env, bs] of envs) for (const b of bs) byBinding.set(b, [...(byBinding.get(b) ?? []), env]);
-      const kind = key.slice(0, key.indexOf(":")).toUpperCase();
+      const kind = key.slice(maybe ? 1 : 0, key.indexOf(":")).toUpperCase();
       // One subject per resource, never per set of names: two resources bound under swapped names get two.
-      const subject = `${kind}:${[...byBinding.keys()].sort().map((b) => `${b}@${byBinding.get(b)!.join("+")}`).join(",")}`.slice(0, 300);
+      const subject = `${kind}${maybe ? "?" : ""}:${[...byBinding.keys()].sort().map((b) => `${b}@${byBinding.get(b)!.join("+")}`).join(",")}`.slice(0, 300);
       // One config entry per environment that uses the resource: the top level's own key, a named one's under env.<name>.
       const evidence = config.environments.flatMap((e) => {
-        const b = e.bindings.find((x) => resourceKey(x, e) === key);
+        const b = e.bindings.find((x) => keyOf(x, e, maybe) === key);
         return b ? [{ type: "config" as const, file: config.file, path: (e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) }] : [];
       });
+      if (maybe) {
+        // Not a fail: on two accounts, these are two resources. Whatever flareplan.yaml lists, it is not known what is shared.
+        out.push(
+          result(envResourceMapping, {
+            subject,
+            provenance: "observed",
+            freshness: "current",
+            severity: "high",
+            evidence,
+            scope,
+            status: "unknown",
+            message: `${kind} resource may be used by the environments ${names.join(", ")}: they give it the same name, and whether they are on one account is not known, so it may be one resource or two.`.slice(0, 500),
+            actions: [
+              makeAction(`env.resource-mapping:${subject}`, {
+                kind: "ask_user",
+                actor: "user",
+                template: "env_resource_account_unknown",
+                params: { resources: kind },
+                argv: ["check"],
+                doneWhen: `account_id in the config, or one account label in flareplan.yaml, says whether the environments ${names.join(", ")} are on one account${kind === "D1" ? ", or the config gives each of these databases its database_id" : ""}`,
+              }),
+            ],
+          }),
+        );
+        continue;
+      }
       // An entry lists this resource when it names one of its bindings and covers every environment that uses it, and in
       // each of those its binding of that name (if any) points to this resource: two resources bound under swapped
       // names are not one shared binding.

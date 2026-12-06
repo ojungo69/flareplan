@@ -92,14 +92,23 @@ describe("env.resource-mapping (spec §9.2)", () => {
       expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, null]) })).toMatchObject([{ status: "fail" }]);
     });
 
-    it("compares nothing by name when an environment's account is not known", () => {
+    it("asks, never fails, when a name may be one resource or two because an environment's account is not known", () => {
+      const asked = (results: ReturnType<typeof run>) => {
+        expect(results).toMatchObject([{ status: "unknown", severity: "high", actions: [{ kind: "ask_user", actor: "user", why: { template: "env_resource_account_unknown" } }] }]);
+        expect(results[0]?.actions[0]?.done_when).toContain("account_id");
+        return results[0];
+      };
       // staging has no account_id and no label; under another label, it may or may not be on default's account.
       for (const s of [stagingOn(null), stagingOn("other")]) {
-        expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, null]), settings: s })).toEqual([]);
-        expect(run({ config: on([r2("default")], [r2("default")], [null, null]), settings: s })).toEqual([]);
+        expect(asked(run({ config: on([d1("app", U1)], [d1("app", null)], [A, null]), settings: s }))?.subject).toBe("D1?:DB@default+staging");
+        asked(run({ config: on([r2("default")], [r2("default")], [null, null]), settings: s }));
       }
-      // A database ID is the same database on any account.
+      // No account_id and no environments in flareplan.yaml: the first run of a new project.
+      asked(run({ config: on([r2("default")], [r2("default")], [null, null]), settings: settingsUnmapped }));
+      asked(run({ config: on([d1("app", null)], [d1("app", null)], [null, null]), settings: settingsUnmapped }));
+      // A database ID is the same database on any account, and two IDs are two databases.
       expect(run({ config: on([d1("app", U1)], [d1(null, U1)], [A, B]), settings: stagingOn(null) })).toMatchObject([{ status: "fail" }]);
+      expect(run({ config: on([d1("app", U1)], [d1("app", "00000000-0000-0000-0000-0000000000a2")], [A, null]), settings: stagingOn(null) })).toEqual([]);
     });
   });
 
