@@ -203,6 +203,13 @@ describe("remoteRefusal with a computed part in the config", () => {
 });
 
 describe("flareplan attest", () => {
+  const vitestOutput = (header: string, lines: string, failed = false) => ({
+    stdout: `\n${header}\n\n${lines}\n\n Test Files  1 ${failed ? "failed" : "passed"} (1)\n      Tests  1 ${failed ? "failed" : "passed"} (1)\n`,
+    stderr: "",
+    code: failed ? 1 : 0,
+    signal: null,
+  });
+
   let s: Sandbox;
   let calls: ExecCall[];
   beforeEach(async () => {
@@ -351,15 +358,118 @@ describe("flareplan attest", () => {
     const copy = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail", ran: `test/${f}` }, calls));
     expect(copy.env.results[0]).toMatchObject({ obligation: { status: "failed", strength: "none" }, reason: "test_files_mismatch" });
     expect(calls).toHaveLength(1);
-    const out = (stdout: string): ExecFn => async () => ({ stdout: `${stdout}\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n`, stderr: "", code: 0, signal: null });
+    const out = (lines: string): ExecFn => async () => vitestOutput(` RUN  v5.1.2 ${s.repo}`, lines);
     // A line the test prints naming the registered file does not hide the line of the file that ran.
     expect((await run(s, ["attest", obligation.id], out(` ✓ ${f} (2 tests) 1ms\n ✓ test/${f} (2 tests) 2ms`))).env.results[0]).toMatchObject({ reason: "test_files_mismatch" });
-    // No line names a file (the dot reporter in the runner's argv): which file ran cannot be read.
-    expect((await run(s, ["attest", obligation.id], out(""))).env.results[0]).toMatchObject({ reason: "summary_unreadable" });
-    // The registered file under a project name, or named test by test by the verbose reporter, is the registered run.
-    for (const lines of [` ✓ |unit| ${f} (2 tests) 2ms`, ` ✓ ${f} > one winner 1ms\n ✓ ${f}:3 > two 0ms`]) {
-      expect((await run(s, ["attest", obligation.id], out(lines))).env.results[0]).toMatchObject({ obligation: { status: "passed" }, reason: null });
-    }
+    expect((await run(s, ["attest", obligation.id], out(` ✓ ${f} > one winner 1ms\n ✓ ${f}:3 > two 0ms`))).env.results[0])
+      .toMatchObject({ obligation: { status: "passed" }, reason: null });
+  });
+
+  it.each(["test.root", "--root"])("resolves a relative file reported under a different Vitest root (%s)", async (setting) => {
+    await writeUserConfig(s, setting === "--root" ? { vitest: ["pnpm", "exec", "vitest", "run", "--root", "test"] } : undefined);
+    const file = "flareplan-tests/x.test.ts";
+    const { obligation: registered } = await seedDecision(s, { file, testText: 'import { expect, it } from "vitest";\nit("registered", () => expect(1).toBe(2));\n' });
+    const { obligation: nested } = await seedDecision(s, { key: "nested", file: `test/${file}` });
+    // Vitest 5.1.2 with CI=1 and NO_COLOR=1 prints the same path under either root setting.
+    const copy = vitestOutput(` RUN  v5.1.2 ${s.repo}/test`, " ✓ flareplan-tests/x.test.ts (1 test) 1ms");
+    const exec: ExecFn = async () => copy;
+    const rejected = await run(s, ["attest", registered.id], exec);
+    expect(rejected.env.results[0]).toMatchObject({
+      reason: "test_files_mismatch",
+      obligation: { status: "failed", strength: "none", last_run: { tests_counted: 0, negative_control: "not_run" } },
+    });
+    const accepted = await run(s, ["attest", nested.id], exec);
+    expect(accepted.env.results[0]).toMatchObject({
+      reason: null,
+      obligation: { status: "passed", last_run: { tests_counted: 1 } },
+    });
+  });
+
+  it.each([
+    { file: "flareplan-tests/x.test.ts", line: " ✓ |api| flareplan-tests/x.test.ts (1 test) 2ms" },
+    { file: "packages/api/flareplan-tests/x.test.ts", line: " ✓ |api| flareplan-tests/x.test.ts (1 test) 2ms" },
+    { file: "packages/api/flareplan-tests/x.test.ts", line: " ✓ |api| flareplan-tests/x.test.ts:1 > example 1ms" },
+    { file: "flareplan-tests/x.test.ts", line: " ✓ |team|api| flareplan-tests/x.test.ts (1 test) 2ms" },
+  ])("leaves $file open when Vitest prints a project-relative path ($line)", async ({ file, line }) => {
+    await writeUserConfig(s);
+    const { decision, obligation } = await seedDecision(s, { file });
+    // Vitest 5.1.2, test.projects: ["packages/*"] (or an inline project for the custom name).
+    // The banner is identical whether the registered file is at the repo root or inside packages/api.
+    const exec: ExecFn = async () => vitestOutput(` RUN  v5.1.2 ${s.repo}`, line);
+    const { exit, env, raw } = await run(s, ["attest", obligation.id], exec);
+    expect(exit).toBe(4);
+    expect(env.state).toBe("blocked_on_human");
+    expect(env.summary).toContain("the file Vitest ran could not be identified");
+    expect(env.results[0]).toMatchObject({ reason: "vitest_project_root_unknown", control_reason: "main_run_inconclusive" });
+    expect((await readDecision(s, decision.id)).obligations[0]).toMatchObject({
+      status: "open", strength: "none", last_run: { exit_code: 0, tests_counted: 0, negative_control: "not_run" },
+    });
+    expect(env.actions).toEqual([expect.objectContaining({
+      actor: "user", kind: "ask_user", blocking: [obligation.id],
+      why: { template: "attest_vitest_project_root_unknown", params: {} },
+      do: { argv: ["flareplan", "attest", obligation.id] },
+      done_when: expect.stringContaining("without test.projects"),
+    })]);
+    expect(raw).not.toContain(s.repo);
+    expect(raw).not.toContain(line.match(/\|.*\|/)![0]);
+  });
+
+  it.each(["missing banner", "relative root", "missing file line", "banner after file"])("leaves the run open with %s", async (missing) => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const header = ` RUN  v5.1.2 ${s.repo}`;
+    const line = ` ✓ ${obligation.test.file} (1 test) 1ms`;
+    const fixtures: Record<string, [string, string]> = {
+      "missing banner": ["", line],
+      "relative root": [" RUN  v5.1.2 .", line],
+      "missing file line": [header, ""],
+      "banner after file": ["", `${line}\n${header}`],
+    };
+    const exec: ExecFn = async () => vitestOutput(...fixtures[missing]!);
+    const { exit, env } = await run(s, ["attest", obligation.id], exec);
+    expect(exit).toBe(4);
+    expect(env.results[0]).toMatchObject({
+      reason: "test_file_unidentified",
+      obligation: { status: "open", strength: "none", last_run: { tests_counted: 0 } },
+    });
+    expect(env.actions).toEqual([expect.objectContaining({
+      actor: "user",
+      why: { template: "attest_test_file_unidentified", params: {} },
+      done_when: expect.stringContaining("--reporter=default"),
+    })]);
+  });
+
+  it("cannot use a different file under the negative control's Vitest root", async () => {
+    await writeUserConfig(s);
+    const file = "flareplan-tests/x.test.ts";
+    const { obligation } = await seedDecision(s, { file });
+    const exec: ExecFn = async (_file, _args, opts) => opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1"
+      ? vitestOutput(` RUN  v5.1.2 ${s.repo}/test`, " ❯ flareplan-tests/x.test.ts (1 test | 1 failed) 2ms", true)
+      : vitestOutput(` RUN  v5.1.2 ${s.repo}`, " ✓ flareplan-tests/x.test.ts (1 test) 1ms");
+    const { env } = await run(s, ["attest", obligation.id], exec);
+    expect(env.results[0]).toMatchObject({
+      reason: null, control_reason: "test_files_mismatch",
+      obligation: { status: "passed", strength: "weak", last_run: { tests_counted: 1, negative_control: "not_run" } },
+    });
+  });
+
+  it("offers the runner fix when only the negative control's file is unidentified", async () => {
+    await writeUserConfig(s);
+    const file = "flareplan-tests/x.test.ts";
+    const { obligation } = await seedDecision(s, { file });
+    const exec: ExecFn = async (_file, _args, opts) => opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1"
+      ? vitestOutput(` RUN  v5.1.2 ${s.repo}`, " ❯ |api| flareplan-tests/x.test.ts (1 test | 1 failed) 2ms", true)
+      : vitestOutput(` RUN  v5.1.2 ${s.repo}`, " ✓ flareplan-tests/x.test.ts (1 test) 1ms");
+    const { exit, env } = await run(s, ["attest", obligation.id], exec);
+    expect(env.results[0]).toMatchObject({
+      reason: null, control_reason: "vitest_project_root_unknown",
+      obligation: { status: "passed", strength: "weak", last_run: { tests_counted: 1, negative_control: "not_run" } },
+    });
+    expect(exit).toBe(4);
+    expect(env.actions).toEqual([expect.objectContaining({
+      actor: "user",
+      why: { template: "attest_vitest_project_root_unknown", params: {} },
+    })]);
   });
 
   it("reads the summary of the runner configured, never a block of the other format printed after it", async () => {
