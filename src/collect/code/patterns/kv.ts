@@ -56,20 +56,21 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       }
     }
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
-      // A var read on the way to the flag read first: in its function or one around it, up to its named unit, so an
-      // anonymous callback (a Hono route, all of `<module>`) never takes another's. Then one read by a same-file
-      // function it calls directly (a `cacheMs(env)` helper), else one read by module-level code; an unrelated
-      // function's TTL says nothing here.
-      const around: Fn[] = [];
-      for (let f: Fn | null = o.fn; f; f = f.parent) {
-        around.push(f);
-        if (f === unit) break;
-      }
-      const cacheIn = (fns: Fn[]) => uses.find((u) => fns.includes(u.fn) && CACHE_VAR.test(u.binding));
+      // The function's own var first, then one read by a same-file function it calls directly (a `cacheMs(env)`
+      // helper), else one read by code outside every function; an unrelated function's TTL says nothing here. The
+      // anonymous callbacks at module level (Hono routes) all make up `<module>`: for a read in one, the callback that
+      // holds it stands for its function, so a sibling route's var never counts.
+      const module = ctx.fnOf.get(ctx.nodes[0]!)!;
+      let own = unit;
+      if (!unit.node) for (let f: Fn | null = o.fn; f && f !== module; f = f.parent) own = f;
+      const inOwn = (fn: Fn) => {
+        for (let f: Fn | null = fn; f; f = f.parent) if (f === own) return true;
+        return false;
+      };
+      const cacheIn = (match: (fn: Fn) => boolean) => uses.find((u) => match(u.fn) && CACHE_VAR.test(u.binding));
       const cacheInCallee = () => {
-        const outer = around.findLast((f) => f.node)?.node;
-        if (!outer) return undefined;
-        for (const n of nodesWithin(ctx, outer)) {
+        if (!own.node) return undefined;
+        for (const n of nodesWithin(ctx, own.node)) {
           if (n.type !== "CallExpression") continue;
           const callee = unwrap(n.callee);
           if (callee.type !== "Identifier" || ctx.imported.has(callee.name)) continue;
@@ -79,8 +80,7 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
         }
         return undefined;
       };
-      const module = ctx.fnOf.get(ctx.nodes[0]!)!;
-      const cache = cacheIn(around) ?? cacheInCallee() ?? cacheIn([module]);
+      const cache = cacheIn((fn) => (unit.node ? unitOf(fn) === unit : own !== module && inOwn(fn))) ?? cacheInCallee() ?? cacheIn((fn) => fn === module);
       drafts.push({
         symbol: fn,
         at: o.call.start,
