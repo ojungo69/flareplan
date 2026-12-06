@@ -1,0 +1,129 @@
+import { homedir } from "node:os";
+import { FlareplanError } from "../../core/errors.ts";
+import type { ExecFn } from "../../core/io.ts";
+import type { OpName } from "../../core/schema/account.ts";
+import { ALLOWLIST, type OpSpec } from "./allowlist.ts";
+import type { Identity, PageInfo, PageResult, Transport } from "./transport.ts";
+
+export interface CfOptions {
+  cfPath?: string;
+  /** `--profile <name>` on every call, from flareplan.yaml `accounts.<label>.cf_profile`. */
+  profile?: string | null;
+  /** An empty private directory: cf loads cloudflare.config.ts and .env from its working directory (spec §14). */
+  cwd?: string;
+  timeoutMs?: number;
+}
+
+type Run = Awaited<ReturnType<ExecFn>>;
+type Obj = Record<string, unknown>;
+
+// Cloudflare API codes for a credential that may not do this: 10000 "Authentication error", 9109 "Unauthorized".
+const AUTH_CODES = new Set([10000, 9109]);
+const PROFILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// A cursor comes from cf's own output and goes back as an argument; it must never read as a flag.
+const CURSOR = /^[A-Za-z0-9_.~+/=][A-Za-z0-9_.~+/=-]{0,1023}$/;
+const ACCOUNT_ID = /^[0-9a-f]{32}$/;
+const INFO_KEYS = ["page", "per_page", "total_pages", "total_count"] as const;
+
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
+const fail = (kind: "denied" | "error" | "unsupported", reason: string, errorCodes: number[] = []): PageResult => ({ kind, reason, errorCodes });
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** API error codes in cf's error output (`[code: 10000]`, `"code": 10000`); the text itself is never kept. */
+function errorCodes(text: string): number[] {
+  return [...new Set([...text.matchAll(/\bcode\b["']?\s*[:=]?\s*(\d{3,6})\b/gi)].map((m) => Number(m[1])))].slice(0, 10);
+}
+
+/** stderr must be exactly one `result_info: {...}` line (whitespace allowed), or empty; anything else is null. */
+function resultInfo(stderr: string): PageInfo | null {
+  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
+  if (lines.length === 0) return {};
+  const m = lines.length === 1 ? /^result_info:\s*(\{.*\})$/.exec(lines[0]!) : null;
+  const v = m ? parseJson(m[1]!) : undefined;
+  if (!isObj(v)) return null;
+  const info: PageInfo = {};
+  for (const k of INFO_KEYS) {
+    if (v[k] === undefined || v[k] === null) continue;
+    if (!Number.isSafeInteger(v[k]) || (v[k] as number) < 0) return null;
+    info[k] = v[k] as number;
+  }
+  if (v.cursor !== undefined && v.cursor !== null) {
+    if (typeof v.cursor !== "string") return null;
+    if (v.cursor !== "") info.cursor = v.cursor;
+  }
+  return info;
+}
+
+/** Strict reading of one listing call (spec §8.2): only exit 0, a JSON list and a clean stderr are "ok". */
+function classify(run: Run | null, spec: OpSpec): PageResult {
+  if (run === null) return fail("error", "cf_not_run");
+  if (run.code === null) return fail("error", "timeout");
+  if (run.code !== 0) {
+    const codes = errorCodes(`${run.stderr}\n${run.stdout}`);
+    const denied = codes.some((c) => AUTH_CODES.has(c)) || /\b40[13]\b|\bforbidden\b|\bunauthori[sz]ed\b/i.test(run.stderr);
+    return denied ? fail("denied", "access_denied", codes) : fail("error", "exit_nonzero", codes);
+  }
+  if (run.stdout.trim() === "") return fail("unsupported", "empty_stdout");
+  const v = parseJson(run.stdout);
+  if (v === undefined) return fail("unsupported", "unparseable_stdout");
+  const items = spec.listKey === undefined ? v : isObj(v) ? v[spec.listKey] : undefined;
+  if (!Array.isArray(items)) return fail("unsupported", "unexpected_shape");
+  const info = resultInfo(run.stderr);
+  if (info === null) return fail("unsupported", "unexpected_stderr");
+  return { kind: "ok", items, info };
+}
+
+function identityOf(run: Run | null): Identity {
+  const unconfirmed = (reason: NonNullable<Identity["reason"]>): Identity => ({ authenticated: false, accounts: [], reason });
+  if (run === null || run.code !== 0) return unconfirmed("cf_failed");
+  const v = parseJson(run.stdout);
+  if (!isObj(v) || typeof v.authenticated !== "boolean") return unconfirmed("unexpected_output");
+  if (!v.authenticated || v.tokenValid === false) return unconfirmed("not_signed_in");
+  if (!Array.isArray(v.accounts)) return unconfirmed("unexpected_output");
+  const ids = v.accounts.map((a) => (isObj(a) && typeof a.id === "string" && ACCOUNT_ID.test(a.id) ? a.id : null));
+  if (ids.includes(null)) return unconfirmed("unexpected_output");
+  return { authenticated: true, accounts: [...new Set(ids as string[])].map((id) => ({ id })) };
+}
+
+/** cf through `exec`, without a shell. Arguments come only from ALLOWLIST; the account goes in the environment. */
+export function cfTransport(exec: ExecFn, opts: CfOptions = {}): Transport {
+  const { cfPath = "cf", profile = null, cwd, timeoutMs = 30_000 } = opts;
+  if (profile !== null && !PROFILE.test(profile)) {
+    throw new FlareplanError("E_VALIDATION", { path: "flareplan.yaml", expected: `a cf_profile matching ${PROFILE.source}`, got: profile });
+  }
+  const profileArgs = profile === null ? [] : ["--profile", profile];
+  const run = async (args: string[], accountId?: string): Promise<Run | null> => {
+    // Nothing else from the user's environment: a CLOUDFLARE_API_TOKEN there would override the chosen profile.
+    const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? homedir(), NO_COLOR: "1" };
+    if (accountId !== undefined) env.CLOUDFLARE_ACCOUNT_ID = accountId;
+    try {
+      return await exec(cfPath, args, { timeoutMs, env, ...(cwd === undefined ? {} : { cwd }) });
+    } catch {
+      return null; // cf missing or not runnable; its error text is not kept
+    }
+  };
+  return {
+    kind: "cf",
+    async version() {
+      const r = await run(["--version"]);
+      return r?.code === 0 ? (/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/.exec(r.stdout)?.[0] ?? null) : null;
+    },
+    async whoami() {
+      return identityOf(await run(["auth", "whoami", ...profileArgs]));
+    },
+    async page(op: OpName, p) {
+      if (!Object.hasOwn(ALLOWLIST, op)) throw new FlareplanError("E_NOT_ALLOWED", { got: op, allowed: Object.keys(ALLOWLIST) });
+      const spec = ALLOWLIST[op];
+      if (spec.argv === null) return fail("unsupported", "no_cf_command");
+      if (p.cursor !== undefined && !CURSOR.test(p.cursor)) return fail("unsupported", "unsafe_cursor");
+      return classify(await run([...spec.argv(p), ...profileArgs], p.accountId), spec);
+    },
+  };
+}

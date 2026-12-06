@@ -1,0 +1,1011 @@
+[
+ {
+  "id": "00000000000000000000000000000002",
+  "name": "example-name-1",
+  "tags": [],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-1",
+   "preview_url_suffix": "example-preview-url-suffix-1"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000003",
+  "name": "example-name-2",
+  "tags": [
+   "example-tags-1",
+   "example-tags-2"
+  ],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": true,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [
+    {
+     "id": "00000000000000000000000000000002",
+     "name": "example-name-1"
+    }
+   ],
+   "domains": [
+    {
+     "id": "example-id-1",
+     "hostname": "example-hostname-1",
+     "zone_id": "00000000000000000000000000000004",
+     "zone_name": "example-zone-name-1"
+    },
+    {
+     "id": "example-id-2",
+     "hostname": "example-hostname-2",
+     "zone_id": "00000000000000000000000000000004",
+     "zone_name": "example-zone-name-1"
+    }
+   ],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [
+    {
+     "worker_id": "00000000000000000000000000000003",
+     "worker_name": "example-worker-name-1",
+     "namespace_id": "00000000000000000000000000000005",
+     "namespace_name": "example-namespace-name-1"
+    }
+   ],
+   "queues": [
+    {
+     "queue_id": "00000000000000000000000000000006",
+     "queue_name": "example-queue-name-1",
+     "queue_consumer_id": "00000000000000000000000000000007"
+    },
+    {
+     "queue_id": "00000000000000000000000000000008",
+     "queue_name": "example-queue-name-2",
+     "queue_consumer_id": "00000000000000000000000000000009"
+    },
+    {
+     "queue_id": "0000000000000000000000000000c00a",
+     "queue_name": "example-queue-name-3",
+     "queue_consumer_id": "0000000000000000000000000000000b"
+    },
+    {
+     "queue_id": "0000000000000000000000000000000c",
+     "queue_name": "example-queue-name-4",
+     "queue_consumer_id": "0000000000000000000000000000000d"
+    }
+   ]
+  },
+  "subdomain": {
+   "enabled": true,
+   "previews_enabled": false,
+   "url": "example-url-2",
+   "preview_url_suffix": "example-preview-url-suffix-2"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "0000000000000000000000000000000e",
+  "name": "example-name-3",
+  "tags": [
+   "example-tags-1",
+   "example-tags-3"
+  ],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": true,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [
+    {
+     "worker_id": "0000000000000000000000000000000e",
+     "worker_name": "example-worker-name-2",
+     "namespace_id": "0000000000000000000000000000000f",
+     "namespace_name": "example-namespace-name-2"
+    }
+   ],
+   "queues": [
+    {
+     "queue_id": "00000000000000000000000000000010",
+     "queue_name": "example-queue-name-5",
+     "queue_consumer_id": "00000000000000000000000000000011"
+    },
+    {
+     "queue_id": "00000000000000000000000000000012",
+     "queue_name": "example-queue-name-6",
+     "queue_consumer_id": "00000000000000000000000000000013"
+    },
+    {
+     "queue_id": "00000000000000000000000000000014",
+     "queue_name": "example-queue-name-7",
+     "queue_consumer_id": "00000000000000000000000000000015"
+    },
+    {
+     "queue_id": "00000000000000000000000000000016",
+     "queue_name": "example-queue-name-8",
+     "queue_consumer_id": "00000000000000000000000000000017"
+    }
+   ]
+  },
+  "subdomain": {
+   "enabled": true,
+   "previews_enabled": true,
+   "url": "example-url-3",
+   "preview_url_suffix": "example-preview-url-suffix-3"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000018",
+  "name": "example-name-4",
+  "tags": [],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [
+    {
+     "id": "example-id-3",
+     "hostname": "example-hostname-3",
+     "zone_id": "00000000000000000000000000000004",
+     "zone_name": "example-zone-name-1"
+    },
+    {
+     "id": "example-id-4",
+     "hostname": "example-hostname-4",
+     "zone_id": "00000000000000000000000000000004",
+     "zone_name": "example-zone-name-1"
+    }
+   ],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-4",
+   "preview_url_suffix": "example-preview-url-suffix-4"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000019",
+  "name": "example-name-5",
+  "tags": [],
+  "observability": {
+   "enabled": false,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true,
+    "destinations": []
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true,
+    "destinations": []
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-5",
+   "preview_url_suffix": "example-preview-url-suffix-5"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "0000000000000000000000000000001a",
+  "name": "example-name-6",
+  "tags": [
+   "example-tags-4",
+   "example-tags-2"
+  ],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 0.01,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 0.01,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 0.01,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": [
+    {
+     "queue_id": "0000000000000000000000000000001b",
+     "queue_name": "example-queue-name-9",
+     "queue_consumer_id": "0000000000000000000000000000001c"
+    }
+   ]
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-6",
+   "preview_url_suffix": "example-preview-url-suffix-6"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "0000000000000000000000000000001d",
+  "name": "example-name-7",
+  "tags": [
+   "example-tags-5",
+   "example-tags-2"
+  ],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 0.01,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 0.01,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 0.01,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [
+    {
+     "id": "example-id-5",
+     "hostname": "example-hostname-5",
+     "zone_id": "0000000000000000000000000000001e",
+     "zone_name": "example-zone-name-2"
+    }
+   ],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-7",
+   "preview_url_suffix": "example-preview-url-suffix-7"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "0000000000000000000000000000001f",
+  "name": "example-name-8",
+  "tags": [
+   "example-tags-6",
+   "example-tags-2"
+  ],
+  "observability": {
+   "enabled": false,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [
+    {
+     "id": "0000000000000000000000000000001d",
+     "name": "example-name-7"
+    }
+   ],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-8",
+   "preview_url_suffix": "example-preview-url-suffix-8"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000020",
+  "name": "example-name-9",
+  "tags": [],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": true,
+   "previews_enabled": true,
+   "url": "example-url-9",
+   "preview_url_suffix": "example-preview-url-suffix-9"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000021",
+  "name": "example-name-10",
+  "tags": [
+   "example-tags-7",
+   "example-tags-2"
+  ],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 0.01,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 0.01,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 0.01,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-10",
+   "preview_url_suffix": "example-preview-url-suffix-10"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000022",
+  "name": "example-name-11",
+  "tags": [
+   "example-tags-8",
+   "example-tags-2"
+  ],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [
+    {
+     "id": "example-id-6",
+     "hostname": "example-hostname-6",
+     "zone_id": "00000000000000000000000000000023",
+     "zone_name": "example-zone-name-3"
+    }
+   ],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-11",
+   "preview_url_suffix": "example-preview-url-suffix-11"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000024",
+  "name": "example-name-12",
+  "tags": [],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-12",
+   "preview_url_suffix": "example-preview-url-suffix-12"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000025",
+  "name": "example-name-13",
+  "tags": [],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": true,
+   "previews_enabled": false,
+   "url": "example-url-13",
+   "preview_url_suffix": "example-preview-url-suffix-13"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000026",
+  "name": "example-name-14",
+  "tags": [],
+  "observability": {
+   "enabled": false,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true,
+    "destinations": []
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true,
+    "destinations": []
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": true,
+   "previews_enabled": false,
+   "url": "example-url-14",
+   "preview_url_suffix": "example-preview-url-suffix-14"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000027",
+  "name": "example-name-15",
+  "tags": [],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": true,
+   "previews_enabled": false,
+   "url": "example-url-15",
+   "preview_url_suffix": "example-preview-url-suffix-15"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000028",
+  "name": "example-name-16",
+  "tags": [],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [
+    {
+     "worker_id": "00000000000000000000000000000028",
+     "worker_name": "example-worker-name-3",
+     "namespace_id": "00000000000000000000000000000029",
+     "namespace_name": "example-namespace-name-3"
+    },
+    {
+     "worker_id": "00000000000000000000000000000028",
+     "worker_name": "example-worker-name-3",
+     "namespace_id": "0000000000000000000000000000002a",
+     "namespace_name": "example-namespace-name-4"
+    },
+    {
+     "worker_id": "00000000000000000000000000000028",
+     "worker_name": "example-worker-name-3",
+     "namespace_id": "0000000000000000000000000000002b",
+     "namespace_name": "example-namespace-name-5"
+    }
+   ],
+   "queues": [
+    {
+     "queue_id": "0000000000000000000000000000002c",
+     "queue_name": "example-queue-name-10",
+     "queue_consumer_id": "0000000000000000000000000000002d"
+    }
+   ]
+  },
+  "subdomain": {
+   "enabled": true,
+   "previews_enabled": true,
+   "url": "example-url-16",
+   "preview_url_suffix": "example-preview-url-suffix-16"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "0000000000000000000000000000002e",
+  "name": "example-name-17",
+  "tags": [],
+  "observability": {
+   "enabled": false,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true,
+    "destinations": []
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true,
+    "destinations": []
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [
+    {
+     "id": "00000000000000000000000000000022",
+     "name": "example-name-11"
+    },
+    {
+     "id": "00000000000000000000000000000024",
+     "name": "example-name-12"
+    }
+   ],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-17",
+   "preview_url_suffix": "example-preview-url-suffix-17"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "0000000000000000000000000000002f",
+  "name": "example-name-18",
+  "tags": [
+   "example-tags-5",
+   "example-tags-3"
+  ],
+  "observability": {
+   "enabled": true,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-18",
+   "preview_url_suffix": "example-preview-url-suffix-18"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000030",
+  "name": "example-name-19",
+  "tags": [],
+  "observability": {
+   "enabled": false,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true,
+    "destinations": []
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true,
+    "destinations": []
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-19",
+   "preview_url_suffix": "example-preview-url-suffix-19"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000031",
+  "name": "example-name-20",
+  "tags": [
+   "example-tags-4",
+   "example-tags-3"
+  ],
+  "observability": {
+   "enabled": false,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": [
+    {
+     "queue_id": "00000000000000000000000000000032",
+     "queue_name": "example-queue-name-11",
+     "queue_consumer_id": "00000000000000000000000000000033"
+    }
+   ]
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-20",
+   "preview_url_suffix": "example-preview-url-suffix-20"
+  },
+  "tail_consumers": []
+ },
+ {
+  "id": "00000000000000000000000000000034",
+  "name": "example-name-21",
+  "tags": [
+   "example-tags-9",
+   "example-tags-3"
+  ],
+  "observability": {
+   "enabled": false,
+   "head_sampling_rate": 1,
+   "redact_query_string": false,
+   "logs": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "invocation_logs": true,
+    "persist": true
+   },
+   "traces": {
+    "enabled": false,
+    "head_sampling_rate": 1,
+    "persist": true
+   }
+  },
+  "logpush": false,
+  "created_on": "2026-01-01T00:00:00Z",
+  "updated_on": "2026-01-01T00:00:00Z",
+  "deployed_on": "2026-01-01T00:00:00Z",
+  "references": {
+   "workers": [],
+   "domains": [],
+   "dispatch_namespace_outbounds": [],
+   "durable_objects": [],
+   "queues": []
+  },
+  "subdomain": {
+   "enabled": false,
+   "previews_enabled": false,
+   "url": "example-url-21",
+   "preview_url_suffix": "example-preview-url-suffix-21"
+  },
+  "tail_consumers": []
+ }
+]

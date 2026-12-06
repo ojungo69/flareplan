@@ -1,0 +1,1 @@
+error: GET /accounts/00000000000000000000000000000001/storage/kv/namespaces failed with status 403 (Forbidden): Authentication error [code: 10000]
