@@ -209,6 +209,21 @@ describe("queue consumer", () => {
     expect(helper.notExamined).toEqual([]);
   });
 
+  it.each([
+    ["handle.call(this, m, env)", "for (const m of batch.messages) await handle.call(this, m, env);"],
+    ["handle.apply(this, [m, env])", "for (const m of batch.messages) await handle.apply(this, [m, env]);"],
+    ["a callback: map(handle)", "await Promise.all(batch.messages.map(handle));"],
+    ["a bound callback: forEach(handle.bind(null))", "batch.messages.forEach(handle.bind(null));"],
+    ["an object holding it: { handle }", "for (const m of batch.messages) await svc.handle(m, env);"],
+    ["an object holding it: { run: handle }", "for (const m of batch.messages) await svc.run(m, env);"],
+  ])("follows a same-file function reached through %s", (_, body) => {
+    const r = scan(`async function handle(m, env) { await fetch("https://hooks.example.invalid", { body: String(m.id) }); }
+      const svc = { handle, run: handle };
+      export default { async queue(batch, env) { ${body} } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]?.side_effects).toEqual(["external_fetch"]);
+    expect(r.notExamined).toEqual([]);
+  });
+
   // Each of these hides what the call does: the consumer is reported, never shown as free of side effects.
   it.each([
     ["an imported class and a call on its instance", `import { Notifier } from "./notifier";
@@ -221,6 +236,11 @@ describe("queue consumer", () => {
     ["a field of the class", `export default class extends WorkerEntrypoint {
       async queue(batch) { for (const m of batch.messages) await this.mailer.send(m.body); }
     }`],
+    ["a module loaded with import()", 'export default { async queue(batch, env) { const mod = await import("./mailer"); for (const m of batch.messages) await mod.send(m.body); } };'],
+    ["an imported template tag", `import { sql } from "./db";
+      export default { async queue(batch, env) { for (const m of batch.messages) await sql\`INSERT INTO sent VALUES (\${m.id})\`; } };`],
+    ["env bound to a helper under another name", `async function save(e, m) { await e.OUT.send(m.body); }
+      export default { async queue(batch, env) { batch.messages.forEach(save.bind(null, env)); } };`],
   ])("reports a consumer that reaches %s", (_, text) => {
     const r = scan(text, { OUT: "queue_producer", AUTH: "service" });
     expect(ofKind(r.facts, "queue.consumer")[0]?.side_effects).toEqual([]);
@@ -239,6 +259,8 @@ describe("queue consumer", () => {
               for (const item of data.items) seen.push(item.id.trim());
               const { tags } = m.body;
               tags.map((t) => t.toLowerCase()).forEach((t) => console.log(t));
+              const top = tags.filter((t) => t).map((t) => t.trim()).sort().slice(0, 3).concat([]).reverse().join(",").trim().toLowerCase();
+              console.log(String.raw\`\${top}\`);
               await new Promise((resolve) => { setTimeout(resolve, 10); resolve(); });
               m.ack();
             } catch (e) {

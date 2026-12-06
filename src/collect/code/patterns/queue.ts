@@ -55,12 +55,14 @@ function effectsByCall(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[]): Map<N, SideEffect
 }
 
 /** Function-valued members by name: methods, class fields and object properties holding a function. */
-function methodsOf(members: N[]): Map<string, N> {
+function methodsOf(members: N[], ctx: Ctx): Map<string, N> {
   const out = new Map<string, N>();
   for (const m of members) {
     const name = m.type === "MethodDefinition" || m.type === "PropertyDefinition" || m.type === "Property" ? keyName(m.key, m.computed) : null;
     const value = m.value ? unwrap(m.value) : null;
-    if (name !== null && isFunction(value)) out.set(name, value);
+    // `{ handle }` and `{ handle: handleFn }` name a top-level function.
+    const fn = value?.type === "Identifier" ? ctx.functions.get(value.name) : value;
+    if (name !== null && isFunction(fn)) out.set(name, fn);
   }
   return out;
 }
@@ -68,7 +70,7 @@ function methodsOf(members: N[]): Map<string, N> {
 /** Methods of the class or object literal holding `fn`, so `this.process(m)` can be followed. */
 function siblingMethods(ctx: Ctx, fn: N): Map<string, N> {
   const body = ctx.parent.get(ctx.parent.get(fn) ?? fn);
-  return methodsOf(body?.type === "ClassBody" ? body.body : body?.type === "ObjectExpression" ? body.properties : []);
+  return methodsOf(body?.type === "ClassBody" ? body.body : body?.type === "ObjectExpression" ? body.properties : [], ctx);
 }
 
 /** Names a binding pattern declares: `x`, `{ a, b: c }`, `[d, ...e]`, `f = 1`. */
@@ -92,6 +94,12 @@ const GLOBALS = new Set([
 ]);
 // Binding kinds whose calls are all modelled: an effect counted by effectsByCall, or a read.
 const MODELLED = new Set(["kv", "d1", "r2", "queue_producer", "durable_object", "var"]);
+const CALLS = new Set(["CallExpression", "NewExpression", "TaggedTemplateExpression"]);
+// Values with no methods of the program's own making. Anything else not handled by name (`this`, `import(…)`,
+// `import.meta`, a class, a sequence) is not known, so a call on it makes the consumer partial.
+const PLAIN_VALUES = new Set(["Literal", "TemplateLiteral", "BinaryExpression", "UnaryExpression", "UpdateExpression", "FunctionExpression", "ArrowFunctionExpression"]);
+// Links of a value followed (members, calls, initialisers) before it counts as unknown; also bounds the recursion.
+const CHAIN_MAX = 100;
 
 /**
  * The consumer's nodes plus those of the same-file functions and methods it calls, each with the position in the
@@ -126,11 +134,11 @@ function reach(ctx: Ctx, root: N, label: string, notes: NotExamined, effectOf: M
     const isKnown = (expr: N, depth = 0): boolean => {
       let e = unwrap(expr);
       while (e.type === "AwaitExpression") e = unwrap(e.argument);
+      if (depth > CHAIN_MAX) return false;
       const fn = ctx.fnOf.get(e)!;
       const b = bindingOf(e, fn);
       if (b) return MODELLED.has(ctx.kinds.get(b.name) ?? "");
       if (isEnvRoot(e, fn)) return true;
-      if (depth > 8) return false;
       if (e.type === "Identifier") {
         if (names.has(e.name) || ctx.functions.has(e.name)) return true;
         if (locals.has(e.name)) {
@@ -142,14 +150,13 @@ function reach(ctx: Ctx, root: N, label: string, notes: NotExamined, effectOf: M
         return top ? top.type !== "ClassDeclaration" && isKnown(top, depth + 1) : GLOBALS.has(e.name);
       }
       if (e.type === "MemberExpression") return isKnown(e.object, depth + 1);
-      if (e.type === "CallExpression" || e.type === "NewExpression") return targetOf(e, depth + 1) !== null;
+      if (CALLS.has(e.type)) return targetOf(e, depth + 1) !== null;
       if (e.type === "LogicalExpression") return isKnown(e.left, depth + 1) && isKnown(e.right, depth + 1);
       if (e.type === "ConditionalExpression") return isKnown(e.consequent, depth + 1) && isKnown(e.alternate, depth + 1);
       const spread = (x: N) => (x.type === "SpreadElement" ? x.argument : x);
       if (e.type === "ObjectExpression") return e.properties.every((p: N) => plain(spread(p.type === "Property" ? p.value : p), depth + 1));
       if (e.type === "ArrayExpression") return e.elements.every((x: N | null) => !x || plain(spread(x), depth + 1));
-      // Literals, templates, functions and operators; `this` and its fields are not known.
-      return e.type !== "ThisExpression" && e.type !== "Super";
+      return PLAIN_VALUES.has(e.type);
     };
     /**
      * Known under any name. The env or a binding is not: renamed (a parameter, an object field) its calls are no
@@ -162,7 +169,7 @@ function reach(ctx: Ctx, root: N, label: string, notes: NotExamined, effectOf: M
       return !isEnvRoot(e, fn) && isKnown(e, depth);
     };
     /** The same-file function an expression names: a top-level function, `this.method`, `object.method`. */
-    const refOf = (expr: N): N | null => {
+    const fnRef = (expr: N): N | null => {
       const e = unwrap(expr);
       if (e.type === "Identifier") return locals.has(e.name) ? null : (ctx.functions.get(e.name) ?? null);
       const method = memberName(e);
@@ -170,53 +177,73 @@ function reach(ctx: Ctx, root: N, label: string, notes: NotExamined, effectOf: M
       if (obj?.type === "ThisExpression") return methods.get(method!) ?? null;
       if (obj?.type !== "Identifier" || locals.has(obj.name)) return null;
       const holder = topLevel(program, obj.name);
-      return (holder?.type === "ObjectExpression" ? methodsOf(holder.properties).get(method!) : undefined) ?? null;
+      return (holder?.type === "ObjectExpression" ? methodsOf(holder.properties, ctx).get(method!) : undefined) ?? null;
     };
-    /** A same-file function to follow, "seen" when the call hides nothing, null when its target is not seen. */
-    const targetOf = (n: N, depth = 0): N | "seen" | null => {
+    /**
+     * Parameters of `fn` that get known values: `args[i]` goes to parameter `i + skip`, the ones before are known
+     * (a tag's strings). With `rest`, parameters past the arguments are known too: a callback gets them from the
+     * call that runs it. A parameter given the env or a binding is not known: under another name the callee's
+     * binding calls are not recognised, so calls on it count as not seen.
+     */
+    const givenFor = (fn: N, args: N[], skip: number, rest: boolean): Set<string> => {
+      const spread = args.findIndex((a) => a.type === "SpreadElement");
+      const passed = spread === -1 ? args : args.slice(0, spread);
+      const out = new Set<string>();
+      for (const [i, p] of fn.params.entries()) {
+        const a = passed[i - skip];
+        if (i < skip || (a ? plain(a) : rest && spread === -1)) for (const name of boundNames(p)) out.add(name);
+      }
+      return out;
+    };
+    type Target = { fn: N; given: Set<string> };
+    /** A same-file function the call runs, "seen" when the call hides nothing, null when its target is not seen. */
+    const targetOf = (n: N, depth = 0): Target | "seen" | null => {
       if (effectOf.has(n)) return "seen";
-      const callee = unwrap(n.callee);
+      const tagged = n.type === "TaggedTemplateExpression";
+      const callee = unwrap(tagged ? n.tag : n.callee);
+      const args: N[] = tagged ? n.quasi.expressions : n.arguments;
       // An IIFE (a function or arrow expression called in place): its body is among these nodes.
       if (callee.type.endsWith("FunctionExpression")) return "seen";
       if (n.type === "NewExpression") return callee.type === "Identifier" && GLOBALS.has(callee.name) && !ctx.imported.has(callee.name) ? "seen" : null;
-      const ref = refOf(callee);
-      if (ref) return ref;
+      const direct = fnRef(callee);
+      if (direct) return { fn: direct, given: givenFor(direct, args, tagged ? 1 : 0, false) };
+      const method = memberName(callee);
+      // `handle.call(this, m)` and `handle.apply(this, list)` run `handle`.
+      const via = method === "call" || method === "apply" ? fnRef(callee.object) : null;
+      if (via) return { fn: via, given: method === "call" ? givenFor(via, args.slice(1), 0, false) : new Set() };
       if (callee.type === "Identifier") {
         // A function declared in here is among these nodes; a local holding anything else is not followed.
         const local = locals.get(callee.name);
         if (local !== undefined) return local && isFunction(unwrap(local)) ? "seen" : null;
         return names.has(callee.name) || (GLOBALS.has(callee.name) && !ctx.imported.has(callee.name)) ? "seen" : null;
       }
-      if (callee.type !== "MemberExpression" || memberName(callee) === null || unwrap(callee.object).type === "ThisExpression") return null;
+      if (callee.type !== "MemberExpression" || method === null || unwrap(callee.object).type === "ThisExpression") return null;
       const b = bindingCall(n, ctx);
       if (b) return MODELLED.has(b.kind ?? "") ? "seen" : null;
       return isKnown(callee.object, depth) ? "seen" : null;
     };
-    const follow = (target: N, at: number, given: Set<string>) => {
-      if (seen.has(target)) return;
-      seen.add(target);
-      visit(target, at, given);
+    /** A same-file function handed over to run later: `handle`, `this.handle`, `handle.bind(this, env)`. */
+    const callbackOf = (arg: N): Target | null => {
+      const a = unwrap(arg);
+      const bind = a.type === "CallExpression" && memberName(unwrap(a.callee)) === "bind" ? a : null;
+      const fn = fnRef(bind ? unwrap(bind.callee).object : a);
+      return fn && { fn, given: givenFor(fn, bind ? bind.arguments.slice(1) : [], 0, true) };
+    };
+    const follow = (t: Target, at: number) => {
+      if (seen.has(t.fn)) return;
+      seen.add(t.fn);
+      visit(t.fn, at, t.given);
     };
     for (const n of nodes) {
       out.push({ node: n, at: at ?? n.start });
-      if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
+      if (!CALLS.has(n.type)) continue;
       const target = targetOf(n);
       if (target === null) partial = true;
-      else if (target !== "seen") {
-        // A parameter given a known value is known there. One given the env or a binding is not: under another
-        // name the callee's binding calls are not recognised, so calls on it count as not seen.
-        const given = new Set<string>();
-        for (const [i, p] of target.params.entries()) {
-          const arg: N | undefined = n.arguments[i];
-          if (arg && arg.type !== "SpreadElement" && plain(arg)) for (const name of boundNames(p)) given.add(name);
-        }
-        follow(target, at ?? n.start, given);
-      }
-      // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; like an inline
-      // callback, its parameters get values from the call that runs it.
-      for (const arg of n.arguments) {
-        const ref = refOf(arg);
-        if (ref) follow(ref, at ?? n.start, new Set(ref.params.flatMap(boundNames)));
+      else if (target !== "seen") follow(target, at ?? n.start);
+      // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too.
+      for (const arg of n.type === "TaggedTemplateExpression" ? [] : n.arguments) {
+        const cb = callbackOf(arg);
+        if (cb) follow(cb, at ?? n.start);
       }
     }
   };
