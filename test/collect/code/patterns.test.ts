@@ -356,6 +356,14 @@ describe("queue consumer", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], dedup_signals: [], complete: true });
   });
 
+  // Review Focus 2: each header object kept in a const is followed to where it goes; looking for its readers in the
+  // whole block for each one takes seconds per thousand.
+  it("tells where many header objects go without searching the block for each", () => {
+    const consts = Array.from({ length: 5000 }, (_, i) => `const h${i} = { "Idempotency-Key": m.body.id + ${i} }; console.log(h${i});`).join("\n");
+    const r = scan(`const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) { for (const m of batch.messages) {\n${consts}\nawait fetch(URL, { method: "POST" }); m.ack(); } } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], dedup_signals: [], complete: true });
+  });
+
   it.each([
     ["a key of a header object", 'await fetch(URL, { method: "POST", headers: { "Idempotency-Key": m.body.key } });'],
     ["Headers.set()", 'const h = new Headers(); h.set("Idempotency-Key", m.body.key); await fetch(URL, { method: "POST", headers: h });'],

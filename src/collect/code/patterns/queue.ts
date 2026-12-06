@@ -1046,19 +1046,29 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const ignoring = effects.filter((x) => runOf.get(x.node)?.s.shape.ignoresDuplicate);
   const onlyIgnoring = !partial && ignoring.length > 0 && ignoring.length === effects.length;
   if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && guarded(x)))) signals.add("on_conflict");
+  // The names that read the same variable as `id` (resolved by declaration), `id` among them; identifiers are indexed
+  // by name once, when first needed.
+  let byName: Map<string, N[]> | null = null;
+  const sameVariable = (id: N): N[] => {
+    if (!byName) {
+      byName = new Map();
+      for (const n of ctx.nodes) if (n.type === "Identifier") (byName.get(n.name) ?? byName.set(n.name, []).get(n.name)!).push(n);
+    }
+    const decl = declarationOf(id, ctx);
+    return decl ? (byName.get(id.name) ?? []).filter((r) => within(r, decl.scope) && declarationOf(r, ctx) === decl) : [];
+  };
   // The value a const holds, when `ref` names one (resolved by declaration).
   const initOf = (ref: N): N | null => {
-    const decl = declarationOf(ref, ctx);
-    const d = decl ? nodesWithin(ctx, decl.scope).find((x) => x.type === "VariableDeclarator" && x.id.type === "Identifier" && x.id.name === ref.name && declarationOf(x.id, ctx) === decl) : undefined;
-    return d?.init ? unwrap(d.init) : null;
+    const id = sameVariable(ref).find((r) => ctx.parent.get(r)?.type === "VariableDeclarator" && ctx.parent.get(r)!.id === r);
+    const init = id ? ctx.parent.get(id)!.init : null;
+    return init ? unwrap(init) : null;
   };
   // Whether a value goes where `to` takes it, as written or through consts that hold it (resolved by declaration).
   const goes = (v: N, to: (cur: N, p: N | undefined) => boolean, depth = 0): boolean => {
     const { cur, parent } = outerOf(v, ctx);
     if (to(cur, parent)) return true;
     if (depth > 2 || parent?.type !== "VariableDeclarator" || parent.init !== cur || parent.id.type !== "Identifier") return false;
-    const decl = declarationOf(parent.id, ctx);
-    return !!decl && nodesWithin(ctx, decl.scope).some((r) => r !== parent.id && r.type === "Identifier" && r.name === parent.id.name && !namesOnly(ctx, r) && declarationOf(r, ctx) === decl && goes(r, to, depth + 1));
+    return sameVariable(parent.id).some((r) => r !== parent.id && !namesOnly(ctx, r) && goes(r, to, depth + 1));
   };
   // The init of a request: the second argument of fetch(), of a binding's or a stub's fetch(), or of new Request().
   const asInit = (cur: N, p: N | undefined) =>
@@ -1088,9 +1098,9 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
     if (p?.type === "Property") return p.key === n && ctx.parent.get(p)?.type === "ObjectExpression" && goes(ctx.parent.get(p)!, asHeaders);
     return p?.type === "CallExpression" && p.arguments[0] === n && ["set", "append"].includes(memberName(unwrap(p.callee)) ?? "") && isHeaders(unwrap(p.callee).object);
   };
-  if (scope.some(({ node }) => node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value) && setsHeader(node))) {
-    signals.add("idempotency_header");
-  }
+  // Each literal once, however many places it runs at.
+  const keys = new Set(scope.flatMap(({ node }) => (node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value) ? [node] : [])));
+  if ([...keys].some(setsHeader)) signals.add("idempotency_header");
   // Weak: message IDs change when a producer sends the same notice twice (spec §8.1).
   if (loops.some((l) => inLoop(l, (n, v) => n.type === "MemberExpression" && memberName(n) === "id" && isIdent(n.object, v)))) signals.add("message_id_check");
   // An ack counts only in a loop that reaches an effect (by where the effect runs, so helpers count) or a call that was
