@@ -312,11 +312,11 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const signals = new Set<DedupSignal>();
   if (firstOther < Infinity && claims.some((x) => x.at < firstOther)) signals.add("dedup_key_before_effect");
   // ON CONFLICT DO NOTHING or INSERT OR IGNORE skips a duplicate. It guards other effects only as a claim made before
-  // them; unchecked, it counts only when such inserts are all the consumer does. An upsert skips nothing.
+  // one that was seen; unchecked, it counts only when such inserts are all the consumer does, which a consumer not
+  // followed to the end cannot show. An upsert skips nothing.
   const ignoring = effects.filter((x) => stmtOf.get(x.node)?.shape.ignoresDuplicate);
-  if ((ignoring.length > 0 && ignoring.length === effects.length) || ignoring.some((x) => claims.includes(x) && x.at < firstOther)) {
-    signals.add("on_conflict");
-  }
+  const onlyIgnoring = !partial && ignoring.length > 0 && ignoring.length === effects.length;
+  if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && x.at < firstOther))) signals.add("on_conflict");
   if (scope.some(({ node }) => node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value))) {
     signals.add("idempotency_header");
   }

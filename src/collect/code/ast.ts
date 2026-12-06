@@ -247,11 +247,33 @@ const importsRelativeDefault = (program: N, name: string): boolean =>
     (s: N) => s.type === "ImportDeclaration" && isRelative(s.source.value) && s.specifiers.some((sp: N) => sp.type === "ImportDefaultSpecifier" && sp.local.name === name),
   );
 
+type Handler = { fn: N | null; at: N };
+
+/** The function a handler value is or names (a top-level function), else null: imported, or not a function. */
+function fnOrRef(program: N, v: N): N | null {
+  const x = unwrap(v);
+  const target = x.type === "Identifier" ? topLevel(program, x.name) : x;
+  return isFunction(target) ? target : null;
+}
+
+/** The handlers an object or class offers: methods, and members naming a function. A spread or computed key can add any. */
+function membersOf(program: N, holder: N): { offered: [HandlerName, Handler][]; opaque: boolean } {
+  const offered: [HandlerName, Handler][] = [];
+  let opaque = false;
+  for (const m of holder.type === "ObjectExpression" ? holder.properties : holder.body.body) {
+    const name = m.type === "Property" || ((m.type === "MethodDefinition" || m.type === "PropertyDefinition") && !m.static) ? keyName(m.key, m.computed) : null;
+    if (name === null && (m.type === "SpreadElement" || m.computed)) opaque = true;
+    else if (!isHandlerName(name) || (m.type === "MethodDefinition" && m.kind !== "method") || !m.value || DATA.has(unwrap(m.value).type)) continue;
+    else offered.push([name, { fn: m.type === "MethodDefinition" ? m.value : fnOrRef(program, m.value), at: m.key }]);
+  }
+  return { offered, opaque };
+}
+
 /**
  * The objects and classes a default export takes its handlers from: the value, a top-level name, or the arguments
- * of a wrapper call (`Sentry.withSentry(options, handler)`, `instrument(handler, config)`); function arguments are
- * options, not handlers. `opaque` when it can hide handlers: a call or `new` with no such argument, a member, a
- * name not declared here. A function or a literal holds none.
+ * of a wrapper call (`Sentry.withSentry(options, handler)`, `instrument(handler, config)`) that offer a handler;
+ * function arguments and other objects are options. `opaque` when it can hide handlers: a call or `new` with no
+ * such argument (`new Hono({ strict: false })`), a member, a name not declared here. A function or literal holds none.
  */
 function defaultHolders(program: N, value: N, depth: number): { holders: N[]; opaque: boolean } {
   const x = unwrap(value);
@@ -261,7 +283,9 @@ function defaultHolders(program: N, value: N, depth: number): { holders: N[]; op
     return top ? defaultHolders(program, top, depth + 1) : { holders: [], opaque: !importsRelativeDefault(program, x.name) };
   }
   if ((x.type === "CallExpression" || x.type === "NewExpression") && depth < HOLDER_DEPTH) {
-    const holders = x.arguments.flatMap((a: N) => (isFunction(unwrap(a)) ? [] : defaultHolders(program, a, depth + 1).holders));
+    const holders = x.arguments
+      .flatMap((a: N) => (isFunction(unwrap(a)) ? [] : defaultHolders(program, a, depth + 1).holders))
+      .filter((h: N) => membersOf(program, h).offered.length > 0);
     return { holders, opaque: holders.length === 0 };
   }
   return { holders: [], opaque: !(FUNCTIONS.has(x.type) || x.type === "Literal" || x.type === "TemplateLiteral") };
@@ -273,24 +297,14 @@ function defaultHolders(program: N, value: N, depth: number): { holders: N[]; op
  */
 function handlersOf(program: N): { handlers: Ctx["handlers"]; opaqueDefault: boolean } {
   const out: Ctx["handlers"] = new Map();
-  const fnOrRef = (v: N): N | null => {
-    const x = unwrap(v);
-    const target = x.type === "Identifier" ? topLevel(program, x.name) : x;
-    return isFunction(target) ? target : null;
-  };
   let opaque = false;
-  const offered = new Map<HandlerName, { fn: N | null; at: N }[]>();
-  const offer = (name: HandlerName, h: { fn: N | null; at: N }) => offered.set(name, [...(offered.get(name) ?? []), h]);
+  const offered = new Map<HandlerName, Handler[]>();
   const take = ({ holders, opaque: hidden }: { holders: N[]; opaque: boolean }) => {
     opaque ||= hidden;
     for (const h of holders) {
-      for (const m of h.type === "ObjectExpression" ? h.properties : h.body.body) {
-        const name = m.type === "Property" || ((m.type === "MethodDefinition" || m.type === "PropertyDefinition") && !m.static) ? keyName(m.key, m.computed) : null;
-        // A spread or a computed key can add any handler.
-        if (name === null && (m.type === "SpreadElement" || m.computed)) opaque = true;
-        else if (!isHandlerName(name) || (m.type === "MethodDefinition" && m.kind !== "method") || !m.value || DATA.has(unwrap(m.value).type)) continue;
-        else offer(name, { fn: m.type === "MethodDefinition" ? m.value : fnOrRef(m.value), at: m.key });
-      }
+      const members = membersOf(program, h);
+      opaque ||= members.opaque;
+      for (const [name, handler] of members.offered) offered.set(name, [...(offered.get(name) ?? []), handler]);
     }
   };
   for (const s of program.body) {
@@ -313,7 +327,7 @@ function handlersOf(program: N): { handlers: Ctx["handlers"]; opaqueDefault: boo
     if (d?.type === "FunctionDeclaration" && isHandlerName(d.id?.name) && !out.has(d.id.name)) out.set(d.id.name, { fn: d, at: d.id });
     if (d?.type === "VariableDeclaration") {
       for (const v of d.declarations) {
-        const fn = v.init ? fnOrRef(v.init) : null;
+        const fn = v.init ? fnOrRef(program, v.init) : null;
         if (v.id.type === "Identifier" && isHandlerName(v.id.name) && fn && !out.has(v.id.name)) out.set(v.id.name, { fn, at: v.id });
       }
     }

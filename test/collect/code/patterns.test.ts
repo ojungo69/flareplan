@@ -236,6 +236,15 @@ describe("queue consumer", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: [], complete: true });
   });
 
+  // What the unfollowed call does is not seen, so the insert may guard nothing: no signal on a partial consumer.
+  it.each([
+    ["an unchecked INSERT OR IGNORE", "await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run();"],
+    ["a checked INSERT OR IGNORE", "const r = await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run(); if (r.meta.changes === 0) continue;"],
+  ])("gives no dedup signal for %s followed by imported code", (_, body) => {
+    const r = scan(`import { notify } from "./notify";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} await notify(m); } } };`, { DB: "d1" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], dedup_signals: [], complete: false });
+  });
+
   it("counts ON CONFLICT DO NOTHING when such inserts are all the consumer does", () => {
     const r = scan("export default { async queue(batch, env) { for (const m of batch.messages) await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run(); } };", {
       DB: "d1",
@@ -692,6 +701,8 @@ describe("handlers, classes, imports, keys", () => {
     ["a named import passed on", 'import { worker } from "./worker";\nexport default worker;'],
     ["a named re-export", 'export { worker as default } from "./worker";'],
     ["a spread into the handler object", 'import { base } from "./base";\nexport default { ...base, async fetch() { return new Response(); } };'],
+    ["a wrapper given an imported handler and an options object", 'import { handler } from "./handler";\nexport default instrument(handler, { service: { name: "example-worker" } });'],
+    ["an app made by new with options", 'import { Hono } from "hono";\nexport default new Hono({ strict: false });'],
   ])("reports a default export whose handlers it cannot see: %s", (_, text) => {
     const r = consumer(text, { OUT: "queue_producer" });
     expect(r.consumer).toBeUndefined();
