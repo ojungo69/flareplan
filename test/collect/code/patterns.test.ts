@@ -206,7 +206,8 @@ describe("KV", () => {
         binding: "CONFIG",
         key_expr: '"checkout"',
         fn: "fetch",
-        cache_ms_var: "KILL_SWITCH_CACHE_MS",
+        cache_ms_var: null,
+        cache_ttl_ms_var: "KILL_SWITCH_CACHE_MS",
         loc: { file: "src/index.ts", line: 4, column: 25 },
       },
     ]);
@@ -1534,7 +1535,7 @@ describe("kv.flag-read cache time read through a same-file helper", () => {
     const session = 'app.get("/session", (c) => c.json({ ttl: Number(c.env.SESSION_TTL) }));';
     expect(flag(`${session}\napp.get("/checkout", async (c) => c.json(await c.env.FLAGS.get("checkout")));`)).toMatchObject({ cache_ms_var: null });
     const own = 'app.get("/checkout", async (c) => { const ms = Number(c.env.KILL_SWITCH_CACHE_MS); return c.json(await c.env.FLAGS.get("checkout", { cacheTtl: ms / 1000 })); });';
-    expect(flag(`${session}\n${own}`)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
+    expect(flag(`${session}\n${own}`)).toMatchObject({ cache_ms_var: null, cache_ttl_ms_var: "KILL_SWITCH_CACHE_MS" });
     // An unseen memo helper may return a value unrelated to its callback.
     const memo = 'export async function readSwitch(env: Env) { const ttl = await memo(() => Number(env.KILL_SWITCH_CACHE_MS)); return env.FLAGS.get("control:kill-switch", { cacheTtl: ttl / 1000 }); }';
     expect(flag(memo)).toMatchObject({ fn: "readSwitch", cache_ms_var: null });
@@ -1556,14 +1557,15 @@ describe("kv.flag-read cache time only from a var that feeds the flag's cache", 
   });
 
   it.each([
-    ["destructured from the env into the read's options", 'export async function readSwitch(env: Env) { const { FLAGS, KILL_SWITCH_CACHE_MS } = env; return FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 }); }'],
-    ["in a handler's env pattern, into the read's options", 'export default { async fetch(req, { FLAGS, KILL_SWITCH_CACHE_MS }) { return new Response(await FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 })); } };'],
+    ["destructured from the env into the read's options", 'export async function readSwitch(env: Env) { const { FLAGS, KILL_SWITCH_CACHE_MS } = env; return FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 }); }', { cache_ms_var: null, cache_ttl_ms_var: "KILL_SWITCH_CACHE_MS" }],
+    ["in a handler's env pattern, into the read's options", 'export default { async fetch(req, { FLAGS, KILL_SWITCH_CACHE_MS }) { return new Response(await FLAGS.get("kill-switch", { cacheTtl: Number(KILL_SWITCH_CACHE_MS) / 1000 })); } };', { cache_ms_var: null, cache_ttl_ms_var: "KILL_SWITCH_CACHE_MS" }],
     [
       "destructured under another name, compared with the clock",
       'let cached = null;\nexport async function readSwitch(env: Env) { const { KILL_SWITCH_CACHE_MS: ttl } = env; if (cached && Date.now() - cached.at < Number(ttl)) return cached.v; const v = await env.FLAGS.get("kill-switch"); cached = { at: Date.now(), v }; return v; }',
+      { cache_ms_var: "KILL_SWITCH_CACHE_MS" },
     ],
-  ])("takes a var %s", (_, text) => {
-    expect(flag(text)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
+  ])("takes a var %s", (_, text, cache) => {
+    expect(flag(text)).toMatchObject(cache);
   });
 
   it("takes the cache time from a helper that tests whether to return the cached flag", () => {

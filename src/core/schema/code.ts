@@ -38,6 +38,7 @@ export const CodeFact = z.discriminatedUnion("kind", [
     fn: z.string(),
     cache_ms_var: z.string().nullable(),
     cache_ttl_var: z.string().optional(),
+    cache_ttl_ms_var: z.string().optional(),
     loc: Loc,
   }),
   z.object({

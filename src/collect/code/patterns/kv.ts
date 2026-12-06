@@ -342,7 +342,11 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       drafts.push({
         symbol: fn,
         at: o.call.start,
-        fact: { kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, cache_ms_var: cache ?? (option?.ms ? option.name : null), ...(option && !option.ms ? { cache_ttl_var: option.name } : {}), loc },
+        fact: {
+          kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, loc,
+          cache_ms_var: cache,
+          ...(option ? (option.ms ? { cache_ttl_ms_var: option.name } : { cache_ttl_var: option.name }) : {}),
+        },
       });
     }
   }

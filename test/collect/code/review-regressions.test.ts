@@ -178,7 +178,8 @@ describe("KV review regressions", () => {
 
   it("SCAN-9 ignores type even when the options are stored in a variable", () => {
     expect(flag('const options = { type: env.OTHER_TTL }; return env.FLAGS.get("flag", options);')?.cache_ms_var).toBeNull();
-    expect(flag('const options = { type: env.OTHER_TTL, cacheTtl: Number(env.FLAG_CACHE_MS) / 1000 }; return env.FLAGS.get("flag", options);')?.cache_ms_var).toBe("FLAG_CACHE_MS");
+    expect(flag('const options = { type: env.OTHER_TTL, cacheTtl: Number(env.FLAG_CACHE_MS) / 1000 }; return env.FLAGS.get("flag", options);'))
+      .toMatchObject({ cache_ms_var: null, cache_ttl_ms_var: "FLAG_CACHE_MS" });
   });
 
   it("SCAN-10/26 ignores writes after use, overwritten values and shadowed names", () => {
