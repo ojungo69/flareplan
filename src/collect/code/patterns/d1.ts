@@ -172,7 +172,7 @@ interface Reads {
 /**
  * Whether the value at `n` decides something: it reaches the test of an if, a ternary or a loop, a switch, a return or
  * an arrow's body, or the left side of `&&` or `||` run as a statement. It passes on through awaits, `!`, comparisons,
- * logical operators, a ternary's branches and member reads (`row.id`), and through a variable it is kept in (see kept).
+ * logical operators, a ternary whose value is used, and member reads (`row.id`), and through a variable (see kept).
  * Put in an object, an array, a template or a call's arguments, it counts only where that is returned to the caller
  * (`return Response.json({ ok })`).
  * shortcut: so `assert(n === 1)` is no check, nor a copy made by assignment (`ok = n === 1`) or an object kept in a
@@ -188,7 +188,7 @@ function decides(n: N, r: Reads, hops: number): boolean {
       (p.type === "UnaryExpression" && p.operator === "!") ||
       (p.type === "BinaryExpression" && COMPARISONS.has(p.operator)) ||
       (p.type === "MemberExpression" && p.object === cur) ||
-      (p.type === "ConditionalExpression" && p.test !== cur);
+      (p.type === "ConditionalExpression" && (p.test !== cur || outerOf(p, r.ctx).parent?.type !== "ExpressionStatement"));
     if (passes) continue;
     if (LITERALS.has(p.type) || (p.type === "Property" && p.value === cur) || ((p.type === "CallExpression" || p.type === "NewExpression") && p.arguments.includes(cur))) {
       held = true;

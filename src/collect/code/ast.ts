@@ -38,7 +38,7 @@ export interface Ctx {
   parent: Map<N, N>;
   fnOf: Map<N, Fn>;
   /** Worker handlers by name: the function when this file defines it, and the node that names it. */
-  handlers: Map<HandlerName, { fn: N | null; at: N }>;
+  handlers: Map<HandlerName, Handler>;
   /** The default export may hold handlers this file does not show (a wrapper call, an import, a spread). */
   opaqueDefault: boolean;
   /** Top-level functions of this file by name, so calls into them can be followed. */
@@ -311,7 +311,7 @@ const importsRelativeDefault = (program: N, name: string): boolean =>
     (s: N) => s.type === "ImportDeclaration" && isRelative(s.source.value) && s.specifiers.some((sp: N) => sp.type === "ImportDefaultSpecifier" && sp.local.name === name),
   );
 
-type Handler = { fn: N | null; at: N };
+type Handler = { fn: N | null; at: N; wrapper?: N };
 
 /** The function a handler value is or names (a top-level function), else null: imported, or not a function. */
 function fnOrRef(program: N, v: N): N | null {
@@ -340,7 +340,7 @@ function membersOf(program: N, holder: N): { offered: [HandlerName, Handler][]; 
  * such argument (`new Hono({ strict: false })`), a member, a name not declared here, and any argument beside a
  * handler that may hold one (an import, a spread, a call's result). A function or literal holds none.
  */
-function defaultHolders(program: N, value: N, depth: number): { holders: N[]; opaque: boolean } {
+function defaultHolders(program: N, value: N, depth: number): { holders: N[]; opaque: boolean; wrapper?: N } {
   const x = unwrap(value);
   if (HOLDERS.has(x.type)) return { holders: [x], opaque: false };
   if (x.type === "Identifier") {
@@ -352,7 +352,7 @@ function defaultHolders(program: N, value: N, depth: number): { holders: N[]; op
     const all: N[] = args.flatMap((a: { holders: N[] }) => a.holders);
     const holders = all.filter((h) => membersOf(program, h).offered.length > 0);
     const hidden = args.some((a: { opaque: boolean }) => a.opaque) || all.some((h) => membersOf(program, h).opaque);
-    return { holders, opaque: holders.length === 0 || hidden };
+    return { holders, opaque: holders.length === 0 || hidden, wrapper: x };
   }
   return { holders: [], opaque: !(FUNCTIONS.has(x.type) || x.type === "Literal" || x.type === "TemplateLiteral") };
 }
@@ -365,12 +365,12 @@ function handlersOf(program: N): { handlers: Ctx["handlers"]; opaqueDefault: boo
   const out: Ctx["handlers"] = new Map();
   let opaque = false;
   const offered = new Map<HandlerName, Handler[]>();
-  const take = ({ holders, opaque: hidden }: { holders: N[]; opaque: boolean }) => {
+  const take = ({ holders, opaque: hidden, wrapper }: ReturnType<typeof defaultHolders>) => {
     opaque ||= hidden;
     for (const h of holders) {
       const members = membersOf(program, h);
       opaque ||= members.opaque;
-      for (const [name, handler] of members.offered) offered.set(name, [...(offered.get(name) ?? []), handler]);
+      for (const [name, handler] of members.offered) offered.set(name, [...(offered.get(name) ?? []), wrapper ? { ...handler, wrapper } : handler]);
     }
   };
   for (const s of program.body) {

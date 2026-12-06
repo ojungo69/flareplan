@@ -3,6 +3,7 @@ import {
   bindingCall,
   boundNames,
   type Ctx,
+  declarationOf,
   type Draft,
   type Fn,
   locAt,
@@ -85,12 +86,58 @@ function sources(ctx: Ctx, scope: N | null): (roots: N[]) => N[] {
         const p = ctx.parent.get(n);
         if (n.type === "Identifier" && !(p?.type === "MemberExpression" && p.property === n && !p.computed)) stack.push(...(written.get(n.name) ?? []));
         const callee = n.type === "CallExpression" ? unwrap(n.callee) : null;
-        const target = callee?.type === "Identifier" && !ctx.imported.has(callee.name) ? ctx.functions.get(callee.name) : undefined;
+        const target = helperOf(callee, ctx);
         if (target) stack.push(target);
       }
     }
     return [...out];
   };
+}
+
+function helperOf(callee: N | null, ctx: Ctx): N | undefined {
+  if (callee?.type !== "Identifier" || ctx.imported.has(callee.name)) return undefined;
+  return declarationOf(callee, ctx)?.scope === ctx.nodes[0] ? ctx.functions.get(callee.name) : undefined;
+}
+
+/** Values returned by a helper, excluding any functions it happens to declare. */
+function returnValues(fn: N, ctx: Ctx): N[] {
+  if (fn.body.type !== "BlockStatement") return [fn.body];
+  return nodesWithin(ctx, fn.body).flatMap((n) => n.type === "ReturnStatement" && n.argument && ctx.fnOf.get(n)?.node === fn ? [n.argument] : []);
+}
+
+function cacheGuards(ctx: Ctx, scope: N): { guard: N; comparisons: N[] }[] {
+  const returns = new Map<N, N[]>();
+  return nodesWithin(ctx, scope).flatMap((guard) => {
+    if (guard.type !== "IfStatement" || ctx.fnOf.get(guard)?.node !== scope) return [];
+    const returned = [guard.consequent, guard.alternate].flatMap((branch: N | null) => {
+      const last = branch?.type === "BlockStatement" ? branch.body.at(-1) : branch;
+      return last?.type === "ReturnStatement" && last.argument ? [unwrap(last.argument)] : [];
+    });
+    const caches = returned.flatMap((value) => {
+      let base = value;
+      while (base.type === "MemberExpression") base = unwrap(base.object);
+      return base.type === "Identifier" ? [declarationOf(base, ctx)] : [];
+    }).filter(Boolean);
+    if (caches.length === 0) return [];
+    const testNodes = new Set<N>();
+    const pending: N[] = [guard.test];
+    for (const root of pending) {
+      if (testNodes.has(root)) continue;
+      for (const n of nodesWithin(ctx, root)) {
+        if (testNodes.has(n)) continue;
+        testNodes.add(n);
+        if (n.type !== "CallExpression") continue;
+        const target = helperOf(unwrap(n.callee), ctx);
+        if (target) {
+          if (!returns.has(target)) returns.set(target, returnValues(target, ctx));
+          pending.push(...returns.get(target)!);
+        }
+      }
+    }
+    if (![...testNodes].some((n) => n.type === "Identifier" && caches.includes(declarationOf(n, ctx)))) return [];
+    const comparisons = [...testNodes].filter((n) => n.type === "BinaryExpression" && COMPARE.has(n.operator));
+    return comparisons.length > 0 ? [{ guard, comparisons }] : [];
+  });
 }
 
 /** The name a call's result is stored under: `const killed = await env.FLAGS.get(…)`. */
@@ -105,8 +152,8 @@ const isRead = (o: KvOp) => o.op === "get" || o.op === "getWithMetadata";
 
 /**
  * Per function: what a node's value is made from (see sources), as whether it reaches the clock and which of `vars`
- * it reads, worked out once per node; and the comparisons in the function. A flag read then looks these up, so many
- * reads after many comparisons stay linear (Review Focus 2). Reach from several nodes is the union of each one's.
+ * it reads, worked out once per node. Index each var by the first cache guard that uses it so each read can look up
+ * the guards before it without revisiting the comparisons (Review Focus 2).
  */
 function reachIn(ctx: Ctx, scope: N | null, vars: EnvUse[]) {
   const from = sources(ctx, scope);
@@ -120,8 +167,14 @@ function reachIn(ctx: Ctx, scope: N | null, vars: EnvUse[]) {
     }
     return r;
   };
-  const comparisons = scope ? nodesWithin(ctx, scope).filter((n) => n.type === "BinaryExpression" && COMPARE.has(n.operator)) : [];
-  return { reached, comparisons };
+  const firstGuard = new Map<EnvUse, number>();
+  for (const { guard, comparisons } of scope ? cacheGuards(ctx, scope) : []) {
+    for (const n of comparisons) {
+      const { clock, vars } = reached(n);
+      if (clock) for (const use of vars) firstGuard.set(use, Math.min(firstGuard.get(use) ?? Infinity, guard.end));
+    }
+  }
+  return { reached, firstGuard };
 }
 
 export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
@@ -149,22 +202,19 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
     }
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
       // A var counts only where it sets how long the flag is cached: in the read's options (`cacheTtl`), or compared
-      // with the clock before the read in the read's function (an in-memory cache's age or expiry), directly, through
+      // with the clock in a guard that returns the cached value before the flag read, directly, through
       // names written there or at the top level, or through a same-file function called there (a `cacheMs(env)`
       // helper). A timeout or a session TTL the function also reads says nothing here. The anonymous callbacks at
       // module level (Hono routes) all make up `<module>`: for a read in one, the callback that holds it stands for its
       // function, so a sibling route's var never counts.
-      // shortcut: a timeout compared with the clock before the read in the same function still counts; tell a cache's
-      // check from a deadline by what it guards if flag reads come with such timeouts.
       const module = ctx.fnOf.get(ctx.nodes[0]!)!;
       let own = unit;
       if (!unit.node) for (let f: Fn | null = o.fn; f && f !== module; f = f.parent) own = f;
       let reach = units.get(own.node);
       if (!reach) units.set(own.node, (reach = reachIn(ctx, own.node, cacheVars)));
-      const { reached, comparisons } = reach;
-      const clocked = comparisons.filter((n) => n.end <= o.call.start && reached(n).clock);
-      const fed = new Set([...o.call.arguments.slice(1), ...clocked].flatMap((n: N) => reached(n).vars));
-      const cache = uses.find((u) => fed.has(u));
+      const { reached, firstGuard } = reach;
+      const options = new Set(o.call.arguments.slice(1).flatMap((n: N) => reached(n).vars));
+      const cache = uses.find((u) => options.has(u) || (firstGuard.get(u) ?? Infinity) <= o.call.start);
       drafts.push({
         symbol: fn,
         at: o.call.start,
