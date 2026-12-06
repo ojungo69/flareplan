@@ -12,6 +12,11 @@ import { config, model, settings, withEnv } from "./deterministic-model.ts";
 const kv = (id: string, remote: boolean) => ({ type: "kv" as const, name: "BOOKINGS", id, remote });
 const withRemote = (m: ReturnType<typeof model>, env: string, id: string) => ({ ...m, config: ProjectConfig.parse({ ...m.config!, environments: m.config!.environments.map((e) => (e.name === env ? { ...e, bindings: [kv(id, true)] } : e)) }) });
 const run = (m: ReturnType<typeof model>) => bindingRemoteToProd.evaluate(m);
+/** A cloudflare.config.ts read by the parser child's own reader and normalized, through the schema as a stored snapshot is read back. */
+const fromConfigTs = (text: string) => {
+  const p = analyzeConfig({ path: "cloudflare.config.ts", text });
+  return ProjectConfig.parse(normalizeConfig({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare.config.ts", "cloudflare-config-ts", loadInheritanceTable(), digestText(text)));
+};
 
 describe("binding.remote-to-prod (spec §9.2)", () => {
   it("has nothing to say when no binding is remote", () => {
@@ -105,8 +110,9 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
 // spread may set `remote: true` and production's id, so the staging binding is neither local nor known.
 describe("a binding entry with a spread, from cloudflare.config.ts to the rule and to attest", () => {
   const OBL = "OBL-single-winner-0001";
-  const configOf = (staging: string, other = "") => {
-    const text = `const shared = { id: "00000000000000000000000000000003", remote: true };
+  // Through the schema, as a stored snapshot is read back: a flag that is not known must still parse.
+  const configOf = (staging: string, other = "") =>
+    fromConfigTs(`const shared = { id: "00000000000000000000000000000003", remote: true };
 export default {
   name: "example-app",
   kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000001" }],
@@ -114,11 +120,7 @@ export default {
     staging: { ${other} kv_namespaces: [${staging}] },
     production: { kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000003" }] },
   },
-};`;
-    const p = analyzeConfig({ path: "cloudflare.config.ts", text });
-    // Through the schema, as a stored snapshot is read back: a flag that is not known must still parse.
-    return ProjectConfig.parse(normalizeConfig({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare.config.ts", "cloudflare-config-ts", loadInheritanceTable(), digestText(text)));
-  };
+};`);
   const staging = (c: ProjectConfig) => c.environments.find((e) => e.name === "staging")!;
 
   it("reads the flag as not known, and the rule asks once instead of saying nothing", () => {
@@ -153,5 +155,33 @@ export default {
     expect(remoteRefusal(model({ config: bare }), [], new Set(), OBL)?.infos).toEqual([
       expect.objectContaining({ code: "E_REMOTE_BINDING", path: "cloudflare.config.ts#env.staging.kv_namespaces", expected: expect.stringContaining("cannot tell"), got: "BOOKINGS" }),
     ]);
+  });
+});
+
+// A spread or a computed name in the env map hides whole environments, and any of them may hold a remote binding to a
+// production resource (here a `dev` marked not production in flareplan.yaml): the rule asks once instead of saying
+// nothing, and attest refuses.
+describe("an env map with a spread or a computed name, from cloudflare.config.ts to the rule and to attest", () => {
+  const PROD = "00000000000000000000000000000003";
+  const dev = `{ kv_namespaces: [{ binding: "BOOKINGS", id: "${PROD}", remote: true }] }`;
+  it.each([
+    ["a spread", `const extra = { dev: ${dev} };`, "...extra,"],
+    ["a computed name", 'const n = "dev";', `[n]: ${dev},`],
+  ])("is unknown, critical, with an ask_user action for %s", (_, head, entry) => {
+    const c = fromConfigTs(`${head}
+export default {
+  name: "example-app",
+  kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000001" }],
+  env: {
+    ${entry}
+    staging: { kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000002" }] },
+    production: { kv_namespaces: [{ binding: "BOOKINGS", id: "${PROD}" }] },
+  },
+};`);
+    const m = model({ config: c, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, dev: { account: "main", deployed: false, production: false } } }) });
+    expect(run(m)).toMatchObject([
+      { subject: "default.env", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user", why: { template: "remote_binding_unread" } }] },
+    ]);
+    expect(remoteRefusal(m, [], new Set(), "OBL-single-winner-0001")?.infos).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", got: "config_unresolved" })]);
   });
 });

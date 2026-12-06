@@ -139,13 +139,14 @@ export const bindingRemoteToProd: Rule = {
           );
         }
       });
-      // An entry with no literal name never becomes a binding, and a spread over the whole environment may add any: what
-      // the config does not show may be remote and use a production resource. A key a binding above asks about is not
-      // asked again.
+      // An entry with no literal name never becomes a binding, a spread over the whole environment may add any, and a
+      // spread or computed name in the env map (`env`, listed in the default environment) may add whole environments:
+      // what the config does not show may be remote and use a production resource. A key a binding above asks about is
+      // not asked again.
       for (const key of new Set(env.unresolved.map((u) => u.key))) {
-        if ((key !== "*" && !REMOTE_KEYS.has(key)) || unread.has(key)) continue;
+        if ((key !== "*" && key !== "env" && !REMOTE_KEYS.has(key)) || unread.has(key)) continue;
         const subject = `${env.name}.${key}`;
-        const part = key === "*" ? `the ${env.name} environment` : `${key} in the ${env.name} environment`;
+        const part = key === "*" ? `the ${env.name} environment` : key === "env" ? "the env map" : `${key} in the ${env.name} environment`;
         out.push(
           result(bindingRemoteToProd, {
             subject,
