@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import { actionsOf } from "../../src/core/actions.ts";
+import { AccountSnapshot, type OpCoverage } from "../../src/core/schema/account.ts";
+import { ProjectSettings } from "../../src/core/schema/inputs.ts";
+import { accountResourceExists } from "../../src/rules/account-resource-exists.ts";
+import { account, model, settings, withBindings, withEnv, withOp, withoutResources } from "./deterministic-model.ts";
+
+const run = (over: Parameters<typeof model>[0]) => accountResourceExists.evaluate(model(over));
+const find = (over: Parameters<typeof model>[0], subject: string) => run(over).find((r) => r.subject === subject);
+const kv = (id: string) => ({ type: "kv" as const, name: "BOOKINGS", id, remote: false });
+
+describe("account.resource-exists (spec §9.2, §8.2)", () => {
+  it("passes every resource that a complete listing contains, citing the snapshot", () => {
+    const results = run({});
+    expect(results.map((r) => [r.subject, r.status])).toEqual([
+      ["default.BOOKINGS", "pass"],
+      ["default.DB", "pass"],
+      ["default.FILES", "pass"],
+      ["default.NOTIFY", "pass"],
+      ["default.SLOTS", "pass"],
+      ["default.worker", "pass"],
+      ["staging.BOOKINGS", "pass"],
+      ["production.BOOKINGS", "pass"],
+      ["production.worker", "pass"],
+    ]);
+    expect(results[0]?.evidence).toContainEqual({ type: "observation", snapshot: "SNAP-account-7b1d", resource: "kv_namespace/00000000000000000000000000000001" });
+  });
+
+  it("fails a resource that is missing from a complete listing", () => {
+    const r = find({ config: withBindings("staging", [kv("00000000000000000000000000000099")]) }, "staging.BOOKINGS");
+    expect(r).toMatchObject({ status: "fail", severity: "high", freshness: "current", actions: [] });
+    const gone = find({ account: withoutResources((x) => x.type === "d1_database") }, "default.DB");
+    expect(gone?.status).toBe("fail");
+  });
+
+  it.each<[OpCoverage["status"]]>([["denied"], ["partial"], ["error"], ["unsupported"], ["skipped"]])("is unknown, never fail, when the listing is %s", (status) => {
+    const r = find({ account: withOp("kv.namespaces.list", status), config: withBindings("staging", [kv("00000000000000000000000000000099")]) }, "staging.BOOKINGS");
+    expect(r).toMatchObject({ status: "unknown", freshness: "unavailable" });
+    expect(r?.actions).toHaveLength(1);
+    expect(r?.actions[0]?.kind).toBe(status === "denied" ? "grant_permission" : "refresh_snapshot");
+  });
+
+  it("names the permission to grant for a denied listing, from the facts", () => {
+    const r = find({ account: withOp("kv.namespaces.list", "denied") }, "default.BOOKINGS");
+    expect(r?.actions[0]).toMatchObject({ kind: "grant_permission", actor: "user", why: { params: { permission: "Workers KV Storage Metadata Read", fact: "SF-api-kv-perms" } } });
+  });
+
+  it("is unknown when the snapshot has no entry for the listing", () => {
+    const partial = AccountSnapshot.parse({ ...account, operations: account.operations.filter((o) => o.op !== "kv.namespaces.list") });
+    expect(find({ account: partial }, "default.BOOKINGS")).toMatchObject({ status: "unknown", actions: [{ kind: "refresh_snapshot" }] });
+  });
+
+  it("asks to confirm the account when the environment maps to a different account", () => {
+    const other = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "other", deployed: false } } });
+    const results = run({ settings: other });
+    expect(results.filter((r) => r.subject.startsWith("staging"))).toMatchObject([{ subject: "staging.account", status: "unknown", actions: [{ kind: "confirm_account", why: { template: "account_mismatch" } }] }]);
+    expect(results.some((r) => r.subject === "staging.BOOKINGS")).toBe(false);
+  });
+
+  it("asks to confirm the account when the config's account hash differs from the snapshot's", () => {
+    const wrongHash = withEnv("default", { account_id_hash: "sha256:00000000000000000000000000000000000000000000000000000000000000ff" });
+    expect(find({ config: wrongHash }, "default.account")).toMatchObject({ status: "unknown", actions: [{ kind: "confirm_account" }] });
+  });
+
+  it("asks to confirm the account when the environment's account cannot be resolved", () => {
+    const bare = ProjectSettings.parse({ project: "example-app" });
+    expect(find({ settings: bare }, "staging.account")).toMatchObject({ status: "unknown", actions: [{ why: { template: "account_unresolved" } }] });
+  });
+
+  it("does not compare anything when the login identity changed during the snapshot", () => {
+    const changed = AccountSnapshot.parse({ ...account, identity_consistent: false });
+    const results = run({ account: changed });
+    expect(results.every((r) => r.status === "unknown" && r.actions[0]?.kind === "confirm_account")).toBe(true);
+  });
+
+  it("reports, rather than drops, what it cannot look up", () => {
+    const deployedStaging = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } });
+    const results = run({ settings: deployedStaging, config: withEnv("staging", { bindings: [{ type: "kv", name: "BOOKINGS", id: null, remote: false }] }) });
+    const skipped = results.filter((r) => r.status === "not_applicable").map((r) => r.subject);
+    expect(skipped).toEqual(["staging.BOOKINGS (kv)", "staging.worker (name inferred)"]);
+    expect(results.find((r) => r.subject === "staging.worker (name inferred)")?.scope.not_examined).toHaveLength(2);
+  });
+
+  it("does not check a Durable Object of an environment that is not known to be deployed", () => {
+    const results = run({ config: withEnv("staging", { bindings: [{ type: "durable_object", name: "SLOTS", class_name: "Missing", script_name: null }] }) });
+    expect(results.filter((r) => r.subject.startsWith("staging")).map((r) => r.status)).toEqual(["not_applicable"]);
+  });
+
+  it("fails a Durable Object class that a deployed environment's listing lacks", () => {
+    const r = find({ account: withoutResources((x) => x.type === "do_namespace") }, "default.SLOTS");
+    expect(r?.status).toBe("fail");
+  });
+
+  it("returns nothing without an account snapshot, because snapshot.coverage reports that", () => {
+    expect(run({ account: null })).toEqual([]);
+  });
+
+  it("gives one grant action for a denied listing however many resources it covers", () => {
+    const results = run({ account: withOp("kv.namespaces.list", "denied") });
+    expect(actionsOf(results).filter((a) => a.kind === "grant_permission")).toHaveLength(1);
+  });
+});

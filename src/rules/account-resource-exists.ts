@@ -1,0 +1,201 @@
+import { makeAction } from "../core/actions.ts";
+import type { AccountSnapshot, OpName, Resource } from "../core/schema/account.ts";
+import type { EvidenceRef } from "../core/schema/common.ts";
+import type { EnvConfig } from "../core/schema/config.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { CheckResult } from "../core/schema/records.ts";
+import { configKeyOf, envDeployed } from "./binding-declared-vs-used.ts";
+import { coverageAction } from "./snapshot-coverage.ts";
+import { result, type Rule } from "./types.ts";
+
+/** One thing the config refers to, and how to find it in a listing. */
+interface Wanted {
+  subject: string;
+  op: OpName;
+  /** The resource type in the snapshot. */
+  type: Resource["type"];
+  matches: (r: Resource) => boolean;
+  configPath: string;
+}
+
+function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[]; skipped: string[] } {
+  const wanted: Wanted[] = [];
+  const skipped: string[] = [];
+  const add = (w: Wanted | null, label: string) => (w ? wanted.push(w) : skipped.push(label));
+  const queue = (queue: string, subject: string, configPath: string): Wanted => ({
+    subject,
+    op: "queues.list",
+    type: "queue",
+    // A queue binding names the queue, but the API also knows it by ID.
+    matches: (r) => r.type === "queue" && (r.id === queue || r.name === queue),
+    configPath,
+  });
+  for (const b of env.bindings) {
+    const subject = `${env.name}.${b.name ?? b.type}`;
+    const configPath = configKeyOf(b);
+    const label = `${subject} (${b.type})`;
+    switch (b.type) {
+      case "kv":
+        add(b.id === null ? null : { subject, op: "kv.namespaces.list", type: "kv_namespace", matches: (r) => r.type === "kv_namespace" && r.id === b.id, configPath }, label);
+        break;
+      case "d1": {
+        const ref = b.database_id ?? b.database_name;
+        add(ref === null ? null : { subject, op: "d1.databases.list", type: "d1_database", matches: (r) => r.type === "d1_database" && (b.database_id !== null ? r.id === b.database_id : r.name === b.database_name), configPath }, label);
+        break;
+      }
+      case "r2":
+        add(b.bucket_name === null ? null : { subject, op: "r2.buckets.list", type: "r2_bucket", matches: (r) => r.type === "r2_bucket" && r.name === b.bucket_name, configPath }, label);
+        break;
+      case "queue_producer":
+        wanted.push(queue(b.queue, subject, configPath));
+        break;
+      case "durable_object": {
+        // Declared in this worker unless script_name says otherwise; a DO class exists only once the worker is deployed.
+        const script = b.script_name ?? env.worker_name;
+        if (script === null || deployed !== true) skipped.push(label);
+        else wanted.push({ subject, op: "do.namespaces.list", type: "do_namespace", matches: (r) => r.type === "do_namespace" && r.class === b.class_name && r.script === script, configPath });
+        break;
+      }
+      default:
+        break; // service, var and other bindings name no listed resource.
+    }
+  }
+  for (const c of env.queue_consumers) wanted.push(queue(c.queue, `${env.name}.queue-consumer:${c.queue}`, "queues.consumers"));
+  // An inferred worker name is a guess, so its absence proves nothing.
+  if (env.worker_name && deployed === true) {
+    const name = env.worker_name;
+    if (env.worker_name_provenance === "documented") wanted.push({ subject: `${env.name}.worker`, op: "workers.list", type: "worker", matches: (r) => r.type === "worker" && r.name === name, configPath: "name" });
+    else skipped.push(`${env.name}.worker (name inferred)`);
+  }
+  return { wanted, skipped };
+}
+
+/** The environment's account must be known and must be the snapshot's account (spec §9.2); null means the precondition holds. */
+function accountProblem(m: Model, env: EnvConfig, account: AccountSnapshot): "account_unresolved" | "account_mismatch" | "identity_changed" | null {
+  if (!account.identity_consistent) return "identity_changed";
+  const label = m.settings.environments?.[env.name]?.account;
+  const hash = env.account_id_hash;
+  if (label === undefined && hash === null) return "account_unresolved";
+  if ((label !== undefined && label !== account.account.label) || (hash !== null && hash !== account.account.hash)) return "account_mismatch";
+  return null;
+}
+
+export const accountResourceExists: Rule = {
+  id: "account.resource-exists",
+  version: 1,
+  kind: "deterministic",
+  maturity: "reviewed",
+  products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
+  sources: ["SF-api-kv-list", "SF-api-d1-list", "SF-api-r2-cursor", "SF-api-queues-list", "SF-api-do-list", "SF-api-workers-scripts-list", "SF-cf-pagination-total-pages", "SF-cf-pagination-cursor"],
+  limitations: [
+    "Absence is concluded only from a listing that was complete, and only for the account the environment maps to.",
+    "A binding without an ID or name in the config, a Durable Object of an environment that is not known to be deployed, and a worker whose name was inferred are not checked.",
+    "Service bindings are not looked up.",
+  ],
+  reads: ["config", "account", "settings"],
+  evaluate(m: Model): CheckResult[] {
+    const account = m.account;
+    // Without a snapshot, snapshot.coverage already reports every missing listing with its action.
+    if (!m.config || !account) return [];
+    const out: CheckResult[] = [];
+    for (const env of m.config.environments) {
+      const deployed = envDeployed(m, env);
+      const { wanted, skipped } = wantedOf(env, deployed);
+      if (wanted.length === 0 && skipped.length === 0) continue;
+      const scope = {
+        examined: [m.config.file, `account snapshot ${account.id}`],
+        not_examined: skipped.map((item) => ({ item: item.slice(0, 300), reason: "other" as const })),
+      };
+      const problem = accountProblem(m, env, account);
+      if (problem) {
+        out.push(
+          result(accountResourceExists, {
+            subject: `${env.name}.account`,
+            status: "unknown",
+            freshness: "unavailable",
+            provenance: "observed",
+            severity: "high",
+            message: `Which account the ${env.name} environment uses is not confirmed to be the snapshot's account (${problem.replace("_", " ")}); no resource was compared.`,
+            evidence: [{ type: "observation", snapshot: account.id, resource: "account" }],
+            scope: { ...scope, not_examined: [...scope.not_examined, ...wanted.map((w) => ({ item: w.subject, reason: "other" as const }))] },
+            actions: [
+              makeAction(`account.resource-exists:${env.name}`, {
+                kind: "confirm_account",
+                actor: "user",
+                template: problem,
+                params: { env: env.name, account: account.account.label },
+                argv: ["inspect", "--account"],
+                doneWhen: `the ${env.name} environment maps to the account of the snapshot`,
+              }),
+            ],
+          }),
+        );
+        continue;
+      }
+      // Never silently dropped: a resource that cannot be looked up is reported, not treated as present or absent.
+      for (const item of skipped) {
+        out.push(
+          result(accountResourceExists, {
+            subject: item.slice(0, 300),
+            status: "not_applicable",
+            freshness: "current",
+            provenance: "observed",
+            severity: "info",
+            message: "Not checked against the account: the config gives no ID or name to look up, or the target is not known to exist yet.",
+            evidence: [{ type: "config", file: m.config.file, path: env.name === "default" ? "." : `env.${env.name}` }],
+            scope,
+            actions: [],
+          }),
+        );
+      }
+      for (const w of wanted) {
+        const coverage = account.operations.find((o) => o.op === w.op);
+        const config: EvidenceRef = { type: "config", file: m.config.file, path: w.configPath };
+        const base = { subject: w.subject, provenance: "observed" as const, scope };
+        if (coverage?.status !== "complete") {
+          // A 403, a cut-off listing or a missing listing says nothing about the resource (spec §8.2).
+          out.push(
+            result(accountResourceExists, {
+              ...base,
+              status: "unknown",
+              freshness: "unavailable",
+              severity: "high",
+              message: `${w.type} could not be checked: ${w.op} was ${coverage ? `not complete (${coverage.status})` : "not taken"}.`,
+              evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
+              actions: [coverageAction(w.op, coverage?.status ?? "skipped")],
+            }),
+          );
+          continue;
+        }
+        const found = account.resources.find(w.matches);
+        if (found) {
+          const id = "id" in found ? found.id : "name" in found ? found.name : found.worker;
+          out.push(
+            result(accountResourceExists, {
+              ...base,
+              status: "pass",
+              freshness: "current",
+              severity: "info",
+              message: `${w.type} is in the complete ${w.op} listing of account ${account.account.label}.`,
+              evidence: [config, { type: "observation", snapshot: account.id, resource: `${found.type}/${id}`.slice(0, 200) }],
+              actions: [],
+            }),
+          );
+        } else {
+          out.push(
+            result(accountResourceExists, {
+              ...base,
+              status: "fail",
+              freshness: "current",
+              severity: "high",
+              message: `${w.type} is not in the complete ${w.op} listing of account ${account.account.label}.`,
+              evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
+              actions: [],
+            }),
+          );
+        }
+      }
+    }
+    return out;
+  },
+};
