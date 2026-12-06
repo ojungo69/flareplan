@@ -20,6 +20,7 @@ export const bindingRemoteToProd: Rule = {
     "Production is only what environments.<name>.production says in flareplan.yaml; names such as production or prod never decide a result.",
     "A remote binding is compared with other environments only for KV, D1 and R2 resources, by the ID or name written in the config (an R2 bucket within its jurisdiction); a remote binding of any other kind is unknown outside production.",
     "A KV, D1 or R2 binding passes only when its resource and every production resource of its kind are written literally.",
+    "A service binding's remote flag is not read: only a services entry that is not written literally is asked about.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -99,6 +100,8 @@ export const bindingRemoteToProd: Rule = {
           );
         } else if (key === null || prodUnread) {
           // A resource on either side is not written literally (a spread or a non-literal id): it may be production's.
+          // This result asks about the binding's own entry, so the loop below does not ask about its key again.
+          if (key === null) unread.add(configKeyOf(b));
           out.push(
             result(bindingRemoteToProd, {
               ...base,
@@ -143,9 +146,9 @@ export const bindingRemoteToProd: Rule = {
       // An entry with no literal name never becomes a binding, a spread over the whole environment may add any, and a
       // spread or computed name in the env map (`env`, listed in the default environment) may add whole environments:
       // what the config does not show may be remote and use a production resource. A key a binding above asks about is
-      // not asked again.
+      // not asked again. A service binding may be remote too (its flag is not kept, so only an unread entry is seen).
       for (const key of new Set(env.unresolved.map((u) => u.key))) {
-        if ((key !== "*" && key !== "env" && !REMOTE_KEYS.has(key)) || unread.has(key)) continue;
+        if ((key !== "*" && key !== "env" && key !== "services" && !REMOTE_KEYS.has(key)) || unread.has(key)) continue;
         const subject = `${env.name}.${key}`;
         const part = key === "*" ? `the ${env.name} environment` : key === "env" ? "the env map" : `${key} in the ${env.name} environment`;
         out.push(

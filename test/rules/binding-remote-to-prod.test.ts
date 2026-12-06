@@ -161,6 +161,20 @@ export default {
     expect(run(model({ config: c }))).toMatchObject([{ subject: "staging.kv_namespaces", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user" }] }]);
   });
 
+  it("asks once about an entry whose resource the spread hides, though its remote flag is written after it", () => {
+    const c = configOf('{ ...shared, binding: "BOOKINGS", remote: true }');
+    expect(run(model({ config: c }))).toMatchObject([{ subject: "staging.BOOKINGS", status: "unknown", actions: [{ why: { template: "remote_binding_resource_unknown" } }] }]);
+  });
+
+  it("asks about a service binding entry with a spread, which may be remote and call production's Worker", () => {
+    const c = fromConfigTs(`const s = { service: "prod-api", remote: true };
+export default { name: "example-app", env: { staging: { services: [{ ...s, binding: "API" }] }, production: { kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000003" }] } } };`);
+    expect(run(model({ config: c }))).toMatchObject([
+      { subject: "staging.services", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user", why: { template: "remote_binding_unread" } }] },
+    ]);
+    expect(remoteRefusal(model({ config: c }), [], new Set(), OBL)?.infos).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING" })]);
+  });
+
   it("reads a remote flag written after the spread", () => {
     const c = configOf('{ ...shared, binding: "BOOKINGS", id: "00000000000000000000000000000002", remote: false }');
     expect(staging(c).bindings).toEqual([{ type: "kv", name: "BOOKINGS", id: "00000000000000000000000000000002", remote: false }]);
