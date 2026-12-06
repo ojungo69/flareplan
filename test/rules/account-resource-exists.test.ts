@@ -60,8 +60,8 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
   });
 
   it("does not take an inherited account_id for an environment whose own account the config does not state", () => {
-    // normalizeConfig empties an environment with a non-literal part and then copies the top level's inherited
-    // account_id into it, so the hash matches the snapshot although the environment's own account is unknown.
+    // An environment with a non-literal part over it may still show a hash (an account_id beside the spread), which
+    // matches the snapshot although the environment's own account is not known for certain.
     const unmapped = ProjectSettings.parse({ ...settings, environments: { default: settings.environments!.default! } });
     const dynamicStaging = withEnv("staging", { account_id_hash: account.account.hash, unresolved: [{ key: "*", reason: "contains a value that is not a literal" }] });
     expect(find({ settings: unmapped, config: dynamicStaging }, "staging.account")).toMatchObject({ status: "unknown", actions: [{ kind: "confirm_account", why: { template: "account_unresolved" } }] });

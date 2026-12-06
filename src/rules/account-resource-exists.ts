@@ -138,8 +138,8 @@ export const accountResourceExists: Rule = {
       };
       // An account the config states but FlarePlan cannot compare (cf's accountId, unhashed) may not be the snapshot's,
       // whatever the settings label says. With no settings label, the config's hash decides; it proves nothing when
-      // the config does not state the environment's own account (an emptied environment keeps the top level's
-      // inherited account_id).
+      // the config does not state the environment's own account for certain (a spread over the environment may set
+      // another).
       const unlabeled = m.settings.environments?.[env.name] === undefined;
       const problem =
         (configAccountUnmapped(m.config, env) ? "config_account_unmapped" : null) ??
