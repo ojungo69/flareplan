@@ -1044,6 +1044,18 @@ describe("D1", () => {
       return true;`);
     expect(ofKind(facts, "d1.check-then-act").map((f) => f.same_value_columns ?? [])).toEqual([expected]);
   });
+
+  // `var` declared again in one scope sets the same variable again, and a `var` loop head sets it on every pass.
+  it("takes a variable declared again, or a var loop variable, as set again", () => {
+    const same = (body: string) => ofKind(d1(body).facts, "d1.check-then-act").map((f) => f.same_value_columns ?? []);
+    const check = (v: string) => `if (await env.DB.prepare("SELECT 1 FROM slots WHERE id = ?").bind(${v}).first()) return false;`;
+    const write = (v: string) => `await env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(${v}, user).run();`;
+    expect(same(`var key = slot;\n${check("key")}\nvar key = crypto.randomUUID();\n${write("key")}`)).toEqual([[]]);
+    expect(same(`${check("slot")}\n{ var slot = crypto.randomUUID(); }\n${write("slot")}`)).toEqual([[]]);
+    expect(same(`for (var key of [slot, user]) ${check("key")}\n${write("key")}`)).toEqual([[]]);
+    expect(same(`for (const s of [slot, user]) { var key = s; ${check("key")} }\n${write("key")}`)).toEqual([[]]);
+    expect(same(`const key = slot;\n${check("key")}\n${write("key")}`)).toEqual([["id"]]);
+  });
 });
 
 describe("handlers, classes, imports, keys", () => {

@@ -72,6 +72,8 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   for (const [dir, explicit] of [...explicitDirs].sort(([a], [b]) => byText(a, b))) {
     const found: NotExamined = [];
     // Wrangler applies `migrations_dir/*.sql`: a sub-directory is never read.
+    // shortcut: a symlink in the directory (Wrangler skips it) or a name that cannot be keyed is reported and leaves
+    // the history not whole, so the directory gives no constraint; tell them apart if that hides real ones.
     const paths = (await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES, () => true)).sort(byMigration);
     // The default directory may simply not exist; one that cannot be read, or a configured one that is missing, is reported.
     notExamined.push(...found.filter((f) => explicit || f.item !== dir || f.reason !== "not_configured"));

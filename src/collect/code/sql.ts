@@ -52,7 +52,9 @@ function numbered(sql: string): { s: string; params: number } {
 /** How many arguments the statement's `bind()` must give: its largest parameter number. */
 export const paramCount = (sql: string): number => numbered(sql).params;
 
-// A value two statements can be compared on: a parameter, numbered (`?N`), or a number. A string literal is blanked.
+// A value two statements can be compared on: a parameter, numbered (`?N`), or a number.
+// shortcut: string literals are blanked, so a key written as a string ('cron') is never the same value; keep literal
+// texts if real code pins a key that way.
 const VALUE = String.raw`\?\d+|-?\d+(?:\.\d+)?`;
 
 /** `main."slots"` → `slots`. */
@@ -95,7 +97,12 @@ export function pinnedValues(sql: string): Map<string, string> {
   );
 }
 
-/** The value a one-row `INSERT … (columns) VALUES (…)` gives each column, as pinnedValues writes it; none for other statements. */
+/**
+ * The value a one-row `INSERT … (columns) VALUES (…)` gives each column, as pinnedValues writes it; none for other
+ * statements.
+ * shortcut: without a column list the values follow the table's column order, which is not read here, so such an
+ * INSERT gives none; read the order from the migrations if that hides real constraints.
+ */
 export function insertedValues(sql: string): Map<string, string> {
   const { s } = numbered(sql);
   const m = new RegExp(String.raw`^(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+${NAME}\s*\(([^)]*)\)\s*VALUES\s*\(`, "i").exec(s);

@@ -64,17 +64,31 @@ interface Variables {
   valueOf(arg: N): string | null;
 }
 
+const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
+
 /** The file's variables, read once: where each name is declared, and which variables are ever set again. */
 function variables(ctx: Ctx): Variables {
   const program = ctx.nodes[0]!;
   const declared = new Map<N, Set<string>>();
-  const declare = (scope: N, ids: N[]) => {
-    for (const id of ids) (declared.get(scope) ?? declared.set(scope, new Set()).get(scope)!).add(id.name);
+  // Declared again in one scope (a `var` over a parameter or another `var`), or a `var` in a loop: set again.
+  const redeclared = new Set<string>();
+  const declare = (scope: N, ids: N[], again = false) => {
+    const names = declared.get(scope) ?? declared.set(scope, new Set()).get(scope)!;
+    for (const id of ids) {
+      if (again || names.has(id.name)) redeclared.add(`${ctx.index.get(scope)}\0${id.name}`);
+      names.add(id.name);
+    }
   };
   const targets: N[] = [];
   for (const n of ctx.nodes) {
-    if (n.type === "VariableDeclarator") declare(declaredIn(ctx.parent.get(n)!, ctx), rootsOf(n.id));
-    else if (n.type === "CatchClause") declare(n, rootsOf(n.param));
+    if (n.type === "VariableDeclarator") {
+      const decl = ctx.parent.get(n)!;
+      const scope = declaredIn(decl, ctx);
+      // Declared once, a `var` in a loop is set on every pass.
+      let looped = false;
+      for (let p = ctx.parent.get(decl); decl.kind === "var" && p && p !== scope; p = ctx.parent.get(p)) looped ||= LOOPS.has(p.type);
+      declare(scope, rootsOf(n.id), looped);
+    } else if (n.type === "CatchClause") declare(n, rootsOf(n.param));
     else if (/^Import(?:Default|Namespace)?Specifier$/.test(n.type)) declare(program, [n.local]);
     else if (n.type === "ClassDeclaration" && n.id) declare(declaredIn(n, ctx), [n.id]);
     else if (n.type === "AssignmentExpression") targets.push(n.left);
@@ -90,7 +104,7 @@ function variables(ctx: Ctx): Variables {
     return null;
   };
   // Set anywhere in the file (`x = …`, `x.y = …`, `x++`, `for (x of …)`): it may hold another value at each read.
-  const changing = new Set(targets.flatMap(rootsOf).flatMap((r) => keyOf(r) ?? []));
+  const changing = new Set([...targets.flatMap(rootsOf).flatMap((r) => keyOf(r) ?? []), ...redeclared]);
   return {
     keyOf,
     // shortcut: a member is taken as fixed unless the file assigns to its variable; a method call that mutates it
@@ -178,7 +192,12 @@ function decidedBy(id: N, ctx: Ctx, unit: N[], vars: Variables, member: boolean)
   });
 }
 
-/** Whether a statement's result is checked: `meta.changes` read where it decides something, or the row of `… RETURNING` `.first()` used (spec §8.1). */
+/**
+ * Whether a statement's result is checked: `meta.changes` read where it decides something, or the row of `… RETURNING`
+ * `.first()` used (spec §8.1).
+ * shortcut: `changes` copied to a variable first (`const n = r.meta.changes; if (n === 0)`) is not followed, so that
+ * run counts as unchecked; follow the copy if real code checks that way.
+ */
 function resultChecked(exec: N, ctx: Ctx, unit: N[], returning: boolean, vars: Variables): boolean {
   const method = memberName(unwrap(exec.callee));
   const { cur, parent } = outerOf(exec, ctx);
@@ -200,6 +219,8 @@ function resultChecked(exec: N, ctx: Ctx, unit: N[], returning: boolean, vars: V
     }
   }
   // Without RETURNING, `.first()` on a write yields nothing that tells whether a row changed.
+  // shortcut: a RETURNING row counts as read wherever `.first()` is kept, even if never read, and rows from `.all()`
+  // never count; check their reads with decides() if that misjudges real code.
   return returning && method === "first" && parent.type !== "ExpressionStatement";
 }
 
