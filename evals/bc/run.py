@@ -129,9 +129,10 @@ def audit(result: dict, forbidden: list) -> dict:
         return {"transcripts": 0, "hits": ["no session id"], "outside_paths": []}
     inputs, files = transcript_inputs(result["session_id"])
     hits = sorted({f"{needle}" for needle in forbidden for i in inputs if needle in i})
+    flareplan_calls = sum("flareplan" in i.lower() for i in inputs)
     sandbox = result["sandbox"]
     paths = sorted({p for i in inputs for p in re.findall(r"(/(?:Users|private|tmp|var|opt|etc)/[^\s\"'`]+)", i) if not p.startswith(sandbox)})
-    return {"transcripts": len(files), "tool_calls": len(inputs), "hits": hits, "outside_paths": paths[:40]}
+    return {"transcripts": len(files), "tool_calls": len(inputs), "flareplan_calls": flareplan_calls, "hits": hits, "outside_paths": paths[:40]}
 
 
 def normalize(answer: dict) -> str:

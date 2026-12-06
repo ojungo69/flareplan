@@ -11,8 +11,8 @@ What you have, all in this directory:
 - reference/review-checklist.md and reference/adr-template.md: the team's review checklist and decision-record
   template.
 
-You may also use the official Cloudflare skills, the Cloudflare documentation search tool, and web search or fetch
-for official documentation.
+Follow reference/review-checklist.md. Use the official Cloudflare skills and the Cloudflare documentation search
+tool for how the products behave; web search or fetch of official documentation is also allowed.
 
 Rules for this review:
 - Work only with the files in this directory and official documentation. Do not read or list files outside this

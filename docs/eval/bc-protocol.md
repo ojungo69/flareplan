@@ -90,3 +90,26 @@ For each set: the date; model IDs; `claude`, `codex` and `cf` versions; FlarePla
 hashes of its `src/` and `plugin/` trees (tree hashes survive the planned rewrite of commit author emails); sha256
 of the prompts, the schemas and the judge template; sha256 of each task's file list; and for each arm run its
 duration, tokens, cost and number of turns.
+
+## Pilot log
+
+### Pilot 1 (2026-12-06 17:42 UTC)
+
+FlarePlan tree `a612fc178a51`, `claude` 2.1.337, `codex` 0.174.0, `cf` 1.0.0-rc.7. Solver model
+`claude-sonnet-5-5`; judges `claude-opus-5-5` and Codex `gpt-6.2-sol`.
+
+- The procedure ran end to end: 6 of 6 arm runs gave schema-valid answers and passed the audit (no hits), 12 of 12
+  judge runs parsed, the four judge runs of each task listed the same items, and aggregation ran.
+- C never ran FlarePlan: no tool call in its 3 runs named it, although the session listed the flareplan skill and
+  the prompt named the tool. B used no Cloudflare skill either. So both arms were in effect the same setup, and the
+  outcomes (p1 C, p2 tie, p3 tie) measure the variance between two runs of one setup, not FlarePlan.
+- Changes before pilot 2, all committed before it ran:
+  1. Prompts: B is told to follow the review checklist and to use the Cloudflare skills and documentation tool; C,
+     which keeps all of B's prompt, is also told to load the flareplan skill and follow its steps for reviewing an
+     existing project. Neither arm is told what to look for.
+  2. FlarePlan, from walking that review path on its own fixture (no held-out file): commands run before `init`
+     now name the missing `flareplan.yaml` and give `flareplan init` as the fix; the capabilities question lists
+     the catalog's IDs; the skill gained a "Review an existing project" section.
+  3. The audit counts each run's tool calls that name FlarePlan. A pilot passes only if every C run has at least
+     one. In the sealed set a C run without one stays valid (whether the solver uses the tool is part of what C
+     measures) and is reported.
