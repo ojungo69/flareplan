@@ -59,7 +59,8 @@ const stringish = (t: N | null | undefined): boolean =>
   t.type === "TSAnyKeyword" ||
   t.type === "TSUnknownKeyword" ||
   (t.type === "TSLiteralType" && typeof t.literal?.value === "string") ||
-  (t.type === "TSUnionType" && t.types.some(stringish));
+  // `string | undefined`, and a branded string: `string & { __brand: "secret" }`.
+  ((t.type === "TSUnionType" || t.type === "TSIntersectionType") && t.types.some(stringish));
 
 /** Members of `interface Env` / `type Env = {…}` that can hold a string: the secret candidates of spec §8.1. */
 function envMembers(ctx: Ctx): string[] {

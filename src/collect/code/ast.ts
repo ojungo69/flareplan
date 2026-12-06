@@ -236,8 +236,19 @@ export function locAt(ctx: Ctx, offset: number): Loc {
 /** `path:line`, the scope item for a spot the scanner could not follow. */
 export const spot = (ctx: Ctx, n: N): string => `${ctx.path}:${locAt(ctx, n.start).line}`.slice(0, 300);
 
-/** Source text with runs of whitespace collapsed, so formatting does not change a comparison. */
-export const sourceOf = (ctx: Ctx, n: N): string => ctx.text.slice(n.start, n.end).replace(/\s+/g, " ");
+/** Source text with runs of whitespace collapsed outside strings, so formatting does not change a comparison but the text of a string does. */
+export function sourceOf(ctx: Ctx, n: N): string {
+  const strings = nodesWithin(ctx, n)
+    .filter((x) => (x.type === "Literal" && typeof x.value === "string") || x.type === "TemplateElement")
+    .sort((a, b) => a.start - b.start);
+  let out = "";
+  let at = n.start;
+  for (const s of strings) {
+    out += ctx.text.slice(at, s.start).replace(/\s+/g, " ") + ctx.text.slice(s.start, s.end);
+    at = s.end;
+  }
+  return out + ctx.text.slice(at, n.end).replace(/\s+/g, " ");
+}
 
 function className(cls: N | undefined, ctx: Ctx): string | null {
   if (!cls) return null;

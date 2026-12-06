@@ -136,6 +136,13 @@ describe("KV", () => {
     expect(ofKind(facts, "kv.read-then-write")).toEqual([]);
   });
 
+  it("tells apart keys whose strings differ only in whitespace, but not a key split over lines", () => {
+    const strings = scan('export async function f(env, id) { if (!(await env.KV.get("user  1"))) await env.KV.put("user 1", "x"); if (!(await env.KV.get(`a  ${id}`))) await env.KV.put(`a ${id}`, "y"); }', { KV: "kv" });
+    expect(ofKind(strings.facts, "kv.read-then-write")).toEqual([]);
+    const lines = scan('export async function f(env, id) { if (!(await env.KV.get("slot:" +\n    id))) await env.KV.put("slot:" + id, "x"); }', { KV: "kv" });
+    expect(ofKind(lines.facts, "kv.read-then-write").map((f) => f.key_expr)).toEqual(['"slot:" + id']);
+  });
+
   it("keeps KV ops only on bindings the config types as KV; an R2 get above does not shift KV keys", () => {
     const body = "export async function f(env) { await env.FILES.get('a'); await env.UNTYPED.get('b'); return env.KV.get('c'); }\n";
     const r = scan(body, { KV: "kv", FILES: "r2" });
@@ -1106,6 +1113,11 @@ describe("handlers, classes, imports, keys", () => {
   it("collects string-typed Env members as secret candidates", () => {
     const r = scan("interface Env { A?: string; B: 'x' | 'y'; C; KV: KVNamespace; D: number }\ndeclare namespace Cloudflare { interface Env { E: string } }\n");
     expect(r.envMembers).toEqual(["A", "B", "C", "E"]);
+  });
+
+  it("keeps a branded string Env member as a secret candidate", () => {
+    const r = scan("interface Env { API_KEY: string & { __brand: 'secret' }; PORT: number & { __brand: 'port' } }\n");
+    expect(r.envMembers).toEqual(["API_KEY"]);
   });
 });
 
