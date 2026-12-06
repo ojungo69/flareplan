@@ -447,8 +447,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         if (t !== "seen") return inside && (t.part ? returned(ctx, t.fn).every((v) => stored(v, depth + 1)) : returnsPlain(t, depth + 1));
         const args: N[] = e.type === "TaggedTemplateExpression" ? e.quasi.expressions : e.arguments;
         if (!inside && !args.every((a) => stored(a, depth + 1))) return false;
-        // What a function given here returns may come back through the call (`map`, `then`, `reduce`, Array.from).
-        if (inside && !args.every((a) => returnsKnown(a, depth + 1))) return false;
+        // What a function given here returns may come back through the call (`map`, `then`, `reduce`, Array.from); a
+        // call whose effect is counted, or one that takes only data (see takesData), runs nothing it is given.
+        const runsNone = effectOf.has(e) || (e.type !== "TaggedTemplateExpression" && takesData(e));
+        if (inside && !runsNone && !args.every((a) => returnsKnown(a, depth + 1))) return false;
         // A function declared or written in place here is among these nodes: its result is read in this scope.
         const callee = e.type === "CallExpression" ? unwrap(e.callee) : null;
         const local = callee?.type === "Identifier" ? resolve(callee)?.from : callee;
@@ -487,8 +489,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         return cbs === null || cbs.length > 0 || (isFunction(v) && !within(v, f));
       });
     /**
-     * Whether what a function handed over as `arg` returns is known: one written in place, or a same-file one (see
-     * callbacksOf), on any side of a conditional. Any other value returns nothing through the call.
+     * Whether what a function handed over as `arg` returns is known, on any side of a conditional: one written in
+     * place, or one callbacksOf finds (a same-file one, or one written in place here reached through a local, an
+     * object kept in one, or a bind()). Any other value must not be opaque: an import, or a value that holds one or
+     * holds a function written in place here, may be a function whose result is not seen.
      * shortcut: a function a call makes (`map(makeHandler(env))`) is not checked for what it returns; check what that
      * call returns too if consumers hand on code that way.
      */
@@ -496,7 +500,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       leavesOf(arg.type === "SpreadElement" ? arg.argument : arg).every((l) => {
         if (isFunction(l)) return returned(ctx, l).every((v) => stored(v, depth));
         const cbs = callbacksOf(l);
-        return cbs !== null && cbs.every((t) => (t.part ? returned(ctx, t.fn).every((v) => stored(v, depth)) : returnsPlain(t, depth)));
+        if (cbs === null) return false;
+        if (cbs.length === 0) return !opaque(l);
+        return cbs.every((t) => (t.part ? returned(ctx, t.fn).every((v) => stored(v, depth)) : returnsPlain(t, depth)));
       });
     // Per node, what leavesOf found; a value met again while it is worked out stands for itself.
     const leafMemo = new Map<N, N[]>();

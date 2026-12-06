@@ -1389,7 +1389,26 @@ describe("queue consumers that reach code the scan does not follow", () => {
     ["an import found in what a map returns", "", "const h = batch.messages.map(() => ({ run: sendEmail })).find(Boolean); for (const m of batch.messages) await h.run(m);"],
     ["an import run through call() on what a map returns", "", "const fns = batch.messages.map(() => sendEmail); for (const m of batch.messages) await fns[0].call(null, m);"],
     ["an import a same-file function handed to map returns", "function pick(msg) { return sendEmail; }", "const fns = batch.messages.map(pick); for (const m of batch.messages) await fns[0](m);"],
+    // A function written in place in the consumer, reached through a local object or a bind(): its result is checked too.
+    ["an import a method of a local object, handed to map, returns in an object", "const handlers = { email: sendEmail, sms: sendSms };", "const factory = { make: (m) => ({ run: handlers[m.body.type], m }) }; const tasks = batch.messages.map(factory.make); for (const t of tasks) await t.run(t.m.body);"],
+    ["an import a method of a local object, handed to map, returns", "const handlers = { email: sendEmail, sms: sendSms };", "const o = { pick: (m) => handlers[m.body.type] }; const fns = batch.messages.map(o.pick); for (const m of batch.messages) await fns[0](m.body);"],
+    ["an import a bound local arrow, handed to map, returns in an object", "const handlers = { email: sendEmail, sms: sendSms };", "const pick = (m) => ({ run: handlers[m.body.type] }); const tasks = batch.messages.map(pick.bind(null)); for (const t of tasks) await t.run(t);"],
   ])("is unknown for a consumer that runs %s", (_, top, body) => unknownByBothRules(top, body));
+
+  // What an imported function handed to a call returns may be code: a call through that result runs code not examined
+  // where it is made, so an ack in that loop is one per message, as for a call into an import (see the describe above).
+  it.each([
+    ["then()", "const h = await Promise.resolve(1).then(pickHandler); for (const m of batch.messages) { await h.run(m); m.ack(); }"],
+    ["map()", "const hs = batch.messages.map(pickHandler); for (const m of batch.messages) { await hs[0].run(m); m.ack(); }"],
+  ])("places code an import handed to %s may return at each call through its result", (_, body) => {
+    const r = scan(`import { pickHandler } from "./pick";\nexport default { async queue(batch, env) { ${body} } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], per_message_ack: true, complete: false });
+  });
+
+  it("keeps a consumer whole that hands a secret the config does not type to new URL()", () => {
+    const r = scan('export default { async queue(batch, env) { const url = new URL(env.SECRET); for (const m of batch.messages) { url.searchParams.set("n", String(m.id)); await fetch(url, { method: "POST" }); m.ack(); } } };');
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+  });
 
   it("keeps a consumer whole when what its callbacks return is known", () => {
     const r = scan(
