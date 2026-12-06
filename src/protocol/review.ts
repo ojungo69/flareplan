@@ -244,6 +244,11 @@ export async function reviewProposal(
   const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   const ledger = await openLedger(root);
   const current = await ledger.read("Decision", id);
+  // An update keeps its decision's key: the key names the decision's one ADR, so another decision's key would take
+  // over that one's ADR, and a new key would leave the old ADR behind at an older revision.
+  if (existing && current && p.decision.key !== current.key) {
+    throw new FlareplanError("E_VALIDATION", { path: "/decision/key", expected: `the key of ${id}, which an update keeps`, got: p.decision.key, allowed: [current.key] });
+  }
   // A new decision under a key a recorded one has is most likely an edited proposal that should update it; a second
   // decision would also take over the key's one ADR and leave the first without one.
   const taken = existing || current ? [] : model.decisions.filter((d) => d.key === p.decision.key);

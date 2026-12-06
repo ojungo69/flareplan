@@ -208,6 +208,28 @@ describe("review of a scaffolded proposal", () => {
     expect(await readdir(join(t.root.root, "adr"))).toEqual(["20261206-booking-path.md"]);
   });
 
+  it("an update keeps its decision's key: never another decision's (and its ADR), never a new one", async () => {
+    const a = decisionOf((await t.run(["review", FILE])).env);
+    await editProposal((p) => {
+      p.decision.key = "other-path";
+    });
+    const b = decisionOf((await t.run(["review", FILE])).env);
+    const adrs = async () => Promise.all((await readdir(join(t.root.root, "adr"))).sort().map(async (n) => [n, await readFile(join(t.root.root, "adr", n), "utf8")]));
+    const before = await adrs();
+    expect(before.map(([n]) => n)).toEqual(["20261206-booking-path.md", "20261206-other-path.md"]);
+    for (const key of ["other-path", "fresh-key"]) {
+      await editProposal((p) => {
+        p.decision = { key, existing: a.id, expect_revision: a.revision };
+      });
+      const { exit, env } = await t.run(["review", FILE], T2);
+      expect(exit, key).toBe(2);
+      expect(env.errors, key).toEqual([expect.objectContaining({ code: "E_VALIDATION", path: "/decision/key", got: key, allowed: ["booking-path"] })]);
+    }
+    expect(await adrs()).toEqual(before);
+    const m = await loadModel(t.root, { now: T1 });
+    expect(m.decisions.map((d) => [d.id, d.key, d.revision]).sort()).toEqual([[a.id, "booking-path", a.revision], [b.id, "other-path", b.revision]].sort());
+  });
+
   it("says whether the proposal was compared with its base", async () => {
     expect((await t.run(["review", FILE])).env.results).toContainEqual({ proposal_base: "compared" });
     expect((await t.run(["review", FILE, "--rebase"])).env.results).toContainEqual({ proposal_base: "rebased" });
