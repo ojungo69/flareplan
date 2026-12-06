@@ -196,7 +196,7 @@ const FORBIDDEN_ARG = /^(?:-c|-e|--eval)(?:=|$)/;
 // Names the negative control may not set: credentials, and what changes the runner rather than the code under test,
 // since failing the runner itself would fake a "failed as expected".
 const CREDENTIAL_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|AUTH|PRIVATE|^CLOUDFLARE_|^CF_/i;
-const RUNNER_NAME = /^(?:PATH|HOME|NODE_OPTIONS|NODE_PATH|NODE_ENV|TMPDIR|FLAREPLAN_.*|NPM_.*|PNPM_.*|VITEST.*|LD_.*|DYLD_.*)$/i;
+const RUNNER_NAME = /^(?:PATH|HOME|NODE_OPTIONS|NODE_PATH|NODE_ENV|TMPDIR|UPDATE_SNAPSHOT|FLAREPLAN_.*|NPM_.*|PNPM_.*|VITEST.*|LD_.*|DYLD_.*)$/i;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 
@@ -392,7 +392,8 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
 }
 
 function baseEnv(): Record<string, string> {
-  const env: Record<string, string> = { NO_COLOR: "1" };
+  // vitest outside CI writes a missing snapshot and passes the assertion: a pass on a value the run wrote itself.
+  const env: Record<string, string> = { NO_COLOR: "1", UPDATE_SNAPSHOT: "none" };
   for (const k of PASS_THROUGH) {
     const v = process.env[k];
     if (v !== undefined) env[k] = v;
@@ -550,6 +551,8 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
 
   const env = baseEnv();
   const main = await runOnce(opts.exec, argv, env, root.repo, o.test.file, o.test.runner);
+  // The record is for the registered digest: a file the run (or anyone) rewrote meanwhile is another test.
+  await registeredTest(root, d, o);
   const reason = judge(main, o.test.file);
   let control: { result: ObligationRun["negative_control"]; reason: AttestOutcome["control_reason"] } = {
     result: "not_run",
@@ -559,6 +562,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   if (reason === null && o.negative_control) {
     // FlarePlan's own switch goes last, so the overlay cannot turn it off.
     const ran = await runOnce(opts.exec, argv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root.repo, o.test.file, o.test.runner);
+    await registeredTest(root, d, o);
     control = controlOf(ran, o.test.file);
     controlDigest = ran.outputDigest;
   }

@@ -701,9 +701,34 @@ describe("flareplan attest", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("a test file rewritten while it ran (an inline snapshot, an edit) records nothing for the registered digest", async () => {
+    await writeUserConfig(s);
+    const root = await s.root();
+    for (const during of ["main", "control"] as const) {
+      const { decision, obligation } = await seedDecision(s, { key: `rewritten-${during}` });
+      const runner = fakeRunner({ main: "vitest-pass", control: "vitest-fail" });
+      // vitest outside CI fills an empty toMatchInlineSnapshot() into the test file itself.
+      const rewriting: ExecFn = async (file, args, opts) => {
+        if ((opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1") === (during === "control")) await writeFile(join(s.repo, obligation.test.file), 'it("x", () => expect(1).toMatchInlineSnapshot(`1`));\n');
+        return runner(file, args, opts);
+      };
+      const { env } = await run(s, ["attest", obligation.id], rewriting);
+      expect(env.errors[0], during).toMatchObject({ code: "E_REVISION_CONFLICT", path: obligation.test.file, expected: obligation.test.file_digest });
+      expect((await readDecision(s, decision.id)).obligations[0], during).toMatchObject({ status: "open", last_run: null });
+    }
+    await expect(readdir(join(root.privateDir, "attest"))).rejects.toThrow();
+  });
+
+  it("the runner may not write snapshots, so a run never passes on an expected value it wrote itself", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls));
+    expect(calls.map((c) => c.env?.UPDATE_SNAPSHOT)).toEqual(["none", "none"]);
+  });
+
   it("a negative control may not set credentials or runner settings", async () => {
     await writeUserConfig(s);
-    const envs: Record<string, string>[] = [{ CLOUDFLARE_API_TOKEN: "x" }, { PATH: "/tmp/fake-bin" }, { NODE_OPTIONS: "--require ./fail.js" }];
+    const envs: Record<string, string>[] = [{ CLOUDFLARE_API_TOKEN: "x" }, { PATH: "/tmp/fake-bin" }, { NODE_OPTIONS: "--require ./fail.js" }, { UPDATE_SNAPSHOT: "new" }];
     for (const [i, env] of envs.entries()) {
       const { obligation } = await seedDecision(s, { negativeControl: { env, expect: "fail" }, key: `control-${i}` });
       const res = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
