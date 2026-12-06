@@ -22,14 +22,19 @@ function resourceNameKey(resource: Resource): string | null {
 /** Literal resource references, with account knowledge applied only to names on the accounts being compared. */
 export function resourceIdentities(config: ProjectConfig, settings: ProjectSettings) {
   const label = (e: EnvConfig) => settings.environments?.[e.name]?.account;
+  const idsByLabel = new Map<string, Set<string>>();
+  for (const env of config.environments) {
+    const l = label(env);
+    if (l !== undefined && env.account_id_hash) idsByLabel.set(l, (idsByLabel.get(l) ?? new Set()).add(env.account_id_hash));
+  }
   // An environment's account: the account_id the config writes for it (hashed), else the one account_id written for the
   // environments of its flareplan.yaml label, else that label; null when not known. Equal ones are one account and two
   // account_ids two; any other pair is not known (two labels may name one account).
   const accounts = new Map(
     config.environments.map((e) => {
       const l = label(e);
-      const ids = new Set(config.environments.flatMap((x) => (l !== undefined && label(x) === l && x.account_id_hash ? [x.account_id_hash] : [])));
-      return [e.name, e.account_id_hash ?? (l === undefined || ids.size > 1 ? null : ([...ids][0] ?? `label:${l}`))];
+      const ids = l === undefined ? undefined : idsByLabel.get(l);
+      return [e.name, e.account_id_hash ?? (l === undefined || (ids && ids.size > 1) ? null : (ids?.values().next().value ?? `label:${l}`))];
     }),
   );
   const accountKey = (env: EnvConfig) => accounts.get(env.name) ?? `env:${env.name}`;
@@ -77,8 +82,9 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
       return a.name === b.name && a.jurisdiction === b.jurisdiction ? "account_unknown" : "different";
     }
     if (a.kind === "d1" && b.kind === "d1" && (!a.id || !b.id)) {
-      if (a.name === null || b.name === null) return "database_unknown";
       if (a.name === b.name) return account === null ? "account_unknown" : "database_unknown";
+      // An explicit ID controls the lookup. Its accompanying name can differ from the name Wrangler resolves.
+      if (a.id || b.id) return "database_unknown";
     }
     return "different";
   };
@@ -87,7 +93,7 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
 
 export const envResourceMapping: Rule = {
   id: "env.resource-mapping",
-  version: 5,
+  version: 6,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -118,15 +124,23 @@ export const envResourceMapping: Rule = {
     };
     for (const b of bindings) add(resourceKey(b.resource, b.env), b);
     // A possible match belongs to its own pair. Other pairs may establish either sharing or distinct resources.
-    for (const [name, refs] of Map.groupBy(bindings, (b) => resourceNameKey(b.resource))) {
+    const envOrder = new Map(config.environments.map((env, i) => [env, i]));
+    const addPossible = (a: BoundResource, b: BoundResource) => {
+      if (a.env === b.env) return;
+      const relation = compare(a.resource, a.env, b.resource, b.env);
+      if (relation !== "account_unknown" && relation !== "database_unknown") return;
+      const pair = envOrder.get(a.env)! < envOrder.get(b.env)! ? [a, b] : [b, a];
+      const key = `?${a.resource.kind}:${relation}:${JSON.stringify(pair.map((r) => [r.env.name, resourceKey(r.resource, r.env)]))}`;
+      for (const ref of pair) add(key, ref);
+    };
+    const unresolvedD1 = bindings.filter(({ resource }) => resource.kind === "d1" && resource.id === null);
+    const identifiedD1 = bindings.filter(({ resource }) => resource.kind === "d1" && resource.id !== null);
+    for (const a of unresolvedD1) for (const b of identifiedD1) addPossible(a, b);
+    const byName = [...bindings.filter(({ resource }) => resource.kind === "r2"), ...unresolvedD1];
+    for (const [name, refs] of Map.groupBy(byName, (b) => resourceNameKey(b.resource))) {
       if (name === null) continue;
       for (const [i, a] of refs.entries()) {
-        for (const b of refs.slice(i + 1)) {
-          if (a.env === b.env || compare(a.resource, a.env, b.resource, b.env) !== "account_unknown") continue;
-          const key = `?${name}:${JSON.stringify([a.env.name, b.env.name])}`;
-          add(key, a);
-          add(key, b);
-        }
+        for (let j = i + 1; j < refs.length; j++) addPossible(a, refs[j]!);
       }
     }
     const mapped = Object.keys(m.settings.environments ?? {}).length > 0;
@@ -148,7 +162,7 @@ export const envResourceMapping: Rule = {
         return { type: "config" as const, file: config.file, path: (e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) };
       });
       if (maybe) {
-        // Not a fail: on two accounts, these are two resources. Whatever flareplan.yaml lists, it is not known what is shared.
+        const databaseUnknown = key.startsWith("?d1:database_unknown:");
         out.push(
           result(envResourceMapping, {
             subject,
@@ -158,16 +172,20 @@ export const envResourceMapping: Rule = {
             evidence,
             scope,
             status: "unknown",
-              message: `The environments ${names.join(", ")} use the same name for a ${kind} resource. Whether that name refers to one resource or two depends on whether they use the same account, which is unknown.`.slice(0, 500),
+            message: databaseUnknown
+              ? "A D1 binding names a database without a resolvable ID. The config does not establish whether the two bindings refer to one database."
+              : `The environments ${names.join(", ")} use the same name for a ${kind} resource. Whether that name refers to one resource or two depends on whether they use the same account, which is unknown.`.slice(0, 500),
             actions: [
               makeAction(`env.resource-mapping:${subject}`, {
                 kind: "ask_user",
                 actor: "user",
-                template: "env_resource_account_unknown",
+                template: databaseUnknown ? "env_resource_database_unknown" : "env_resource_account_unknown",
                 params: { resources: kind },
                 argv: ["check"],
-                doneWhen: "for each pair reported with this account question, the config gives both environments a literal account_id or one account label in flareplan.yaml establishes that they share an account" +
-                  (kind === "D1" ? ", or the config gives both database bindings in the pair a literal database_id" : ""),
+                doneWhen: databaseUnknown
+                  ? "verify the database IDs for the two cited D1 bindings and write each database_id literally in the config"
+                  : "for each pair reported with this account question, the config gives both environments a literal account_id or one account label in flareplan.yaml establishes that they share an account" +
+                    (kind === "D1" ? ", or the config gives both database bindings in the pair a literal database_id" : ""),
               }),
             ],
           }),

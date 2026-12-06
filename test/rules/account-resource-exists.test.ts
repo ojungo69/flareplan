@@ -251,3 +251,10 @@ export default {
     expect(run({ config: null })).toMatchObject([{ status: "unknown", actions: [{ why: { template: "config_unreadable" } }] }]);
   });
 });
+
+it.each(["example-bucket", "missing-bucket"])("cannot verify %s from a complete R2 listing without a target", (bucket_name) => {
+  const config = withBindings("default", [{ type: "r2", name: "FILES", bucket_name, jurisdiction: "default", remote: false }]);
+  expect(find({ config, account: withCoverage("r2.buckets.list", { target: undefined }) }, "default.FILES")).toMatchObject({
+    status: "unknown", actions: [{ kind: "refresh_snapshot" }],
+  });
+});

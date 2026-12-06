@@ -16,7 +16,7 @@ export const queuesBatchRedelivery: Rule = {
     "A consumer the scanner could not follow whole, with no side effects seen and no per-message ack, is unknown: its effects are not known.",
     "Static analysis alone never gives pass: only a passing batch-failure test does.",
   ],
-  reads: ["code", "decisions"],
+  reads: ["code", "decisions", "obligation_tests"],
   evaluate(m: Model): CheckResult[] {
     const scope = codeScope(m);
     return m.code.facts.flatMap((f) => {

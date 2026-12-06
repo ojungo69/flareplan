@@ -300,3 +300,14 @@ export default {
     expect(remoteRefusal(m, [], new Set(), "OBL-single-winner-0001")?.infos).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", got: "config_unresolved" })]);
   });
 });
+
+it("keeps a remote D1 name unknown when the production ID has a different configured name", () => {
+  const config = fromConfigTs(`export default {
+    name: "example-app",
+    env: {
+      staging: { d1_databases: [{ binding: "DB", database_name: "orders", remote: true }] },
+      production: { d1_databases: [{ binding: "DB", database_name: "former-name", database_id: "00000000-0000-0000-0000-0000000000a1" }] }
+    }
+  };`);
+  expect(run(model({ config }))).toMatchObject([{ subject: "staging.DB", status: "unknown", actions: [{ done_when: expect.stringContaining("database_id") }] }]);
+});

@@ -1,4 +1,5 @@
 import * as z from "zod";
+import type { Digest } from "../canonical.ts";
 import type { AccountSnapshot } from "./account.ts";
 import type { CodeSnapshot } from "./code.ts";
 import { Key, SfId } from "./common.ts";
@@ -67,6 +68,8 @@ export interface Model {
   account: AccountSnapshot | null;
   requirements: Requirement[];
   decisions: Decision[];
+  /** Current digests of registered tests, including tests the Worker source scan does not visit. */
+  obligationTests?: ReadonlyMap<string, Digest>;
   facts: Map<string, SourceFact>;
   catalog: Catalog;
   inheritance: InheritanceTable;

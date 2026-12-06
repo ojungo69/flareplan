@@ -16,7 +16,8 @@ export const seed = new Map(z.array(SourceFact).parse(read("catalog/facts.seed.j
 export const settings = ProjectSettings.parse(det("settings"));
 export const settingsUnmapped = ProjectSettings.parse(det("settings-unmapped"));
 export const config = ProjectConfig.parse(det("config"));
-export const account = AccountSnapshot.parse(det("account"));
+const rawAccount = AccountSnapshot.parse(det("account"));
+export const account = AccountSnapshot.parse({ ...rawAccount, operations: rawAccount.operations.map((o) => o.op === "r2.buckets.list" ? { ...o, target: "jurisdiction=default" } : o) });
 const inheritance = InheritanceTable.parse(read("fixtures/schema/InheritanceTable.json"));
 
 export function codeUsing(names: string[]): CodeSnapshot {

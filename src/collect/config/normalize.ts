@@ -83,7 +83,10 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
   const remote = (b: Obj, key: string) => (Object.hasOwn(b, "remote") ? b.remote === true : cleared.has(b) && REMOTE_KEYS.has(key) ? null : false);
   // An optional ID or script left out is null; "" when the config does not state it literally: a value that is not a
   // string, or one a spread in a cleared entry may set because it is not written after the spread.
-  const optional = (b: Obj, key: string) => (Object.hasOwn(b, key) ? (str(b[key]) ?? "") : cleared.has(b) ? "" : null);
+  const optional = (b: Obj, key: string) => {
+    if (Object.hasOwn(b, key)) return str(b[key]) ?? "";
+    return cleared.has(b) ? "" : null;
+  };
   each("kv_namespaces", list("kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
   each("d1_databases", list("d1_databases", v.d1_databases), "binding", (b, name) => ({
     type: "d1",
@@ -95,7 +98,10 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     remote: remote(b, "d1_databases"),
   }));
   // Left out, a bucket is in the default jurisdiction; in a cleared entry that is not known unless written after the spread.
-  const jurisdiction = (b: Obj) => (Object.hasOwn(b, "jurisdiction") ? str(b.jurisdiction) : cleared.has(b) ? null : "default");
+  const jurisdiction = (b: Obj) => {
+    if (Object.hasOwn(b, "jurisdiction")) return str(b.jurisdiction);
+    return cleared.has(b) ? null : "default";
+  };
   each("r2_buckets", list("r2_buckets", v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), jurisdiction: jurisdiction(b), remote: remote(b, "r2_buckets") }));
   const queues = table("queues", v.queues);
   // "" (here, for class_name and for a consumer's queue) is a name the config does not state literally: never looked up.

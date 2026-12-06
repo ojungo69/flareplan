@@ -36,6 +36,7 @@ export function heuristicModel(name: string): Model {
   });
   const config: ProjectConfig = { ...baseConfig, environments: [env], dynamic: [] };
   const code: CodeSnapshot = { ...(read("fixtures/schema/CodeSnapshot.json") as CodeSnapshot), config, facts: fx.facts, unique_constraints: fx.unique_constraints };
+  code.scope.not_examined = [];
   const requirements: Requirement[] = fx.requirements.map((input) => ({ id: makeId("REQ", input.key), digest: digest(input), input, file: `.flareplan/inputs/requirements/${input.key}.yaml` }));
   return {
     settings: read("fixtures/schema/ProjectSettings.json"),
@@ -67,6 +68,7 @@ export interface FakeProof {
   ranOn?: Digest | null;
   /** The limit the registered test declares; omitted means the run recorded none. */
   maxSeconds?: number | null;
+  reviewedByHuman?: boolean;
 }
 
 /** A Decision that selects candidate "c1" and carries one obligation for the given proof. */
@@ -88,7 +90,7 @@ export function withProof(m: Model, p: FakeProof): Model {
         ? null
         : { ...(p.maxSeconds === undefined ? {} : { max_seconds: p.maxSeconds }), ...(p.ranOn === null ? {} : { code_digest: p.ranOn ?? sha(5) }), run: sha(2), at: "2026-12-06T05:40:00Z", exit_code: p.exit_code ?? (status === "failed" ? 1 : 0), tests_counted: p.tests_counted ?? 1, output_digest: sha(3), inputs_digest: sha(4), negative_control: p.negative_control ?? "failed_as_expected", local: true },
     strength: p.strength ?? "strong",
-    reviewed_by_human: false,
+    reviewed_by_human: p.reviewedByHuman ?? p.kind === "propagation-measure",
   };
   const recorded = p.recorded === undefined ? now : p.recorded;
   const decision: Decision = {
@@ -98,8 +100,11 @@ export function withProof(m: Model, p: FakeProof): Model {
     obligations: [obligation],
     deps: { ...base.deps, code: recorded ? { [file]: recorded } : {} },
   };
+  // Synthetic models have no test reader. Give the source scan the registered file's current digest.
+  const code = { ...m.code, files: [...m.code.files, { path: obligation.test.file, digest: obligation.test.file_digest }] };
+  const current = { ...m, code, decisions: [decision] };
   // A run made on the code as it is now, unless the test says otherwise.
-  const ran = depsDigest(m, decision);
+  const ran = depsDigest(current, decision);
   if (p.ranOn === undefined && ran && obligation.last_run) obligation.last_run.code_digest = ran;
-  return { ...m, decisions: [decision] };
+  return current;
 }

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { mkdir, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import * as z from "zod";
 import { snapshotStale } from "../collect/account/inventory.ts";
@@ -9,17 +9,17 @@ import { loadInheritanceTable } from "../collect/config/inheritance.ts";
 import { loadCatalog } from "../discover/catalog.ts";
 import type { ModelPart, Rule } from "../rules/types.ts";
 import { NOT_INITIALIZED } from "./actions.ts";
-import { type Digest, digest, merkle } from "./canonical.ts";
+import { type Digest, digest, digestText, merkle } from "./canonical.ts";
 import { didYouMean, FlareplanError } from "./errors.ts";
 import { makeId } from "./ids.ts";
 import { openLedger } from "./ledger.ts";
-import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
+import { isSecretsFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
 import type { ErrorInfo } from "./schema/actions.ts";
 import type { AccountSnapshot } from "./schema/account.ts";
 import { ProjectSettings, RequirementInput } from "./schema/inputs.ts";
 import type { Catalog, Model } from "./schema/model.ts";
 import { parseInput, type PositionOf, readYaml } from "./schema/parse.ts";
-import { CheckResult, type Requirement, SourceFact } from "./schema/records.ts";
+import { CheckResult, type Decision, type Requirement, SourceFact } from "./schema/records.ts";
 
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_CACHE_BYTES = 16 * 1024 * 1024;
@@ -32,6 +32,7 @@ const PARTS: Record<ModelPart, (m: Model) => Digest> = {
   account: (m) => (m.account ? digest({ snapshot: m.account.digest, stale: snapshotStale(m.account, m.now) }) : digest(null)),
   requirements: (m) => merkle(m.requirements.map((r) => [r.id, r.digest] as const)),
   decisions: (m) => merkle(m.decisions.map((d) => [d.id, d.revision] as const)),
+  obligation_tests: (m) => digest(m.obligationTests ? merkle([...m.obligationTests]) : null),
   facts: (m) => merkle([...m.facts.values()].map((f) => [f.id, f.revision] as const)),
   catalog: (m) => digest(m.catalog),
   inheritance: (m) => digest(m.inheritance),
@@ -189,5 +190,22 @@ export async function loadModel(root: StateRoot, opts: { now: string; account?: 
   for (const f of ledgerFacts) facts.set(f.id, f);
   // An explicit account (tests, callers that just took one) wins; otherwise the last saved snapshot, if any.
   const account = opts.account !== undefined ? opts.account : await loadLatestAccountSnapshot(root);
-  return { settings, config: code.config, code, account, requirements, decisions, facts, catalog, inheritance: loadInheritanceTable(), now: opts.now };
+  const obligationTests = await readObligationTests(root, decisions);
+  return { settings, config: code.config, code, account, requirements, decisions, obligationTests, facts, catalog, inheritance: loadInheritanceTable(), now: opts.now };
+}
+
+async function readObligationTests(root: StateRoot, decisions: Decision[]): Promise<Map<string, Digest>> {
+  const paths = new Set(decisions.flatMap((d) => d.obligations.filter((o) => o.last_run).map((o) => o.test.file)));
+  const files = new Map<string, Digest>();
+  for (const rel of paths) {
+    if (isSecretsFile(rel)) continue;
+    try {
+      const file = await safePath(root.repo, rel);
+      if (!isSecretsFile(await realpath(file))) files.set(rel, digestText(await readFileCapped(file, 1024 * 1024)));
+    } catch (e) {
+      // An unreadable or unsafe test has no current digest and cannot support a proof.
+      if (!(e instanceof FlareplanError) && errno(e) === undefined) throw e;
+    }
+  }
+  return files;
 }

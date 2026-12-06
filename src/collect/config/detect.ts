@@ -4,8 +4,6 @@ import { safePath } from "../../core/paths.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
 
 export const CONFIG_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml", "cloudflare.config.ts"];
-// Installed dependencies and build output: they hold no Worker config of the project's own, and a large one would use up MAX_DIRS.
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", "coverage", "out", "target", "vendor", "venv", "python_modules"]);
 const MAX_DIRS = 2000;
 
 type Format = ProjectConfig["format"];
@@ -23,7 +21,7 @@ async function namesIn(repo: string, rel: string): Promise<{ files: string[]; di
   // Symlinks are neither files nor directories here, so they are never followed.
   return {
     files: CONFIG_NAMES.filter((n) => entries.some((e) => e.name === n && e.isFile())).map((n) => posix.join(rel, n)),
-    dirs: entries.filter((e) => e.isDirectory() && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)).map((e) => posix.join(rel, e.name)).sort(),
+    dirs: entries.filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules").map((e) => posix.join(rel, e.name)).sort(),
   };
 }
 

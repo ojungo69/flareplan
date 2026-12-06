@@ -1,7 +1,8 @@
+import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { codeScope, factRefs, withProof } from "./heuristic-support.ts";
-import type { Rule } from "./types.ts";
+import { result, type Rule } from "./types.ts";
 
 // The documentation gives a usual lower bound and no upper bound, so no message here states a worst case.
 const USUAL = "KV changes usually take 60 seconds or more to be seen everywhere, and there is no documented maximum.";
@@ -21,7 +22,7 @@ function cacheSeconds(m: Model, varName: string | null): number | null {
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 4,
+  version: 5,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -30,8 +31,9 @@ export const kvFlagPropagation: Rule = {
     "The documentation states no maximum propagation time, so this rule never states a worst case; only a measurement can show how long it took.",
     "The in-code cache time is known only when the code names a var whose config value is digits (milliseconds).",
     "A fail needs a requirement linked with links.code to the flag read and a limit shorter than the usual time plus the cache time.",
+    "A test can show the duration of a measured change after a person reviews the measurement and its assertions.",
   ],
-  reads: ["requirements", "code", "config", "decisions"],
+  reads: ["requirements", "code", "config", "decisions", "obligation_tests"],
   evaluate(m: Model): CheckResult[] {
     const scope = codeScope(m);
     const out: CheckResult[] = [];
@@ -46,19 +48,37 @@ export const kvFlagPropagation: Rule = {
       // With an unknown cache time only the usual 60 seconds is certain, so a limit above it stays unknown.
       const tooShort = tightest !== undefined && tightest.max < USUAL_SECONDS + (cache ?? 0);
       const cacheNote = f.cache_ms_var === null ? " The code has no cache time that FlarePlan could find." : cache === null ? " The cache time in the code could not be resolved." : " The code also caches the flag for its own time.";
+      const evidence = [{ type: "code" as const, key: f.key }, ...factRefs("SF-kv-eventual-60s")];
+      if (tooShort) {
+        out.push(result(kvFlagPropagation, {
+          subject: f.key,
+          status: "fail",
+          freshness: "current",
+          provenance: "inferred",
+          severity: "medium",
+          message: `${USUAL} The linked requirement allows less than the usual time plus the code's own cache time.${cacheNote}`,
+          evidence,
+          scope,
+          actions: [makeAction(`kv.flag-propagation:${f.key}:design`, {
+            kind: "ask_user",
+            actor: "user",
+            blocking: [tightest.id],
+            template: "flag_propagation_design_limit",
+            argv: ["check"],
+            doneWhen: "the implementation uses a different mechanism for this flag, or the approved requirement and cache time no longer yield a limit below the documented usual delay plus the cache time",
+          })],
+        }));
+        continue;
+      }
       out.push(
         withProof(kvFlagPropagation, m, {
           kind: "propagation-measure",
           subject: f.key,
           ...(tightest ? { forReq: tightest.id, maxSeconds: tightest.max } : {}),
-          // A fail that rests on the documented limit is not overturned by a test (as in kv.atomic-requirement).
-          canPass: !tooShort,
-          status: tooShort ? "fail" : "unknown",
+          status: "unknown",
           severity: "medium",
-          message: tooShort
-            ? `${USUAL} The linked requirement allows less than the usual time plus the code's own cache time.${cacheNote}`
-            : `${USUAL} A requirement limit cannot be confirmed without measuring.${cacheNote}`,
-          evidence: [{ type: "code", key: f.key }, ...factRefs("SF-kv-eventual-60s")],
+          message: `${USUAL} A requirement limit cannot be confirmed without measuring.${cacheNote}`,
+          evidence,
           scope,
         }),
       );

@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import { dirname, isAbsolute, posix, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { BINDING_KEYS } from "../collect/config/normalize.ts";
 import { parsePathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
@@ -9,7 +9,7 @@ import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import type { ExecFn } from "../core/io.ts";
 import { openLedger } from "../core/ledger.ts";
-import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { isSecretsFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import { redactOutput } from "../core/redact.ts";
 import { loadUserConfig } from "../core/registry.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
@@ -29,11 +29,7 @@ const PASS_THROUGH = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ"] as const
 /** Set in the negative-control run; the obligation templates switch to the wrong implementation on it. */
 export const NEGATIVE_CONTROL_VAR = "FLAREPLAN_NEGATIVE_CONTROL";
 
-/** .dev.vars and .env* hold secrets: never read, hashed or run, whatever a record names (spec §8.1). */
-const SECRETS_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
-// The last part is the one safePath opens (`.dev.vars/.` opens `.dev.vars`). macOS volumes ignore case and fold ſ to
-// s, so `.DEV.VARS` and `.dev.varſ` open `.dev.vars` too: the name is compared after NFKC and lower case.
-export const isSecretsFile = (path: string): boolean => SECRETS_FILE.test(posix.basename(posix.normalize(path)).normalize("NFKC").toLowerCase());
+export { isSecretsFile };
 
 /**
  * node --test reads its argument as a glob: `x[1].test.mjs` runs `x1.test.mjs`, never the registered file, and node's

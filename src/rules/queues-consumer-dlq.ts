@@ -1,4 +1,5 @@
 import { makeAction } from "../core/actions.ts";
+import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { configScope, factRefs } from "./heuristic-support.ts";
@@ -6,7 +7,7 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 2,
+  version: 3,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -14,7 +15,7 @@ export const queuesConsumerDlq: Rule = {
   limitations: [
     "Draft: a finding here does not count toward --strict.",
     "The result is always unknown, never fail: whether losing a message matters is the requirement's call, and the rule cannot tell which requirement belongs to which queue.",
-    "The consumer of a queue that is another queue's dead letter queue is exempt, unless a producer binding of the same environment also sends it messages.",
+    "A dead letter queue's consumer is exempt unless a configured producer may also send regular messages to it.",
     "Severity is high when any requirement says no_message_loss, otherwise low.",
   ],
   reads: ["config", "requirements"],
@@ -25,11 +26,22 @@ export const queuesConsumerDlq: Rule = {
     const noLoss = m.requirements.some((r) => r.input.semantics.no_message_loss === true);
     const severity = noLoss ? ("high" as const) : ("low" as const);
     const out: CheckResult[] = [];
+    const producers = new Map<string, EnvConfig[]>();
+    for (const env of m.config.environments) {
+      for (const b of env.bindings) {
+        if (b.type !== "queue_producer" || !b.queue) continue;
+        const envs = producers.get(b.queue) ?? [];
+        envs.push(env);
+        producers.set(b.queue, envs);
+      }
+    }
     for (const env of m.config.environments) {
       for (const c of env.queue_consumers) {
         // The consumer of a dead letter queue is the last stop for failed messages; it is not asked for a DLQ of its own,
         // unless a producer binding also sends it normal messages: those fail and are deleted without a report.
-        const producedInto = env.bindings.some((b) => b.type === "queue_producer" && b.queue === c.queue);
+        const producedInto = producers.get(c.queue)?.some((producer) =>
+          !producer.account_id_hash || !env.account_id_hash || producer.account_id_hash === env.account_id_hash,
+        );
         if (!producedInto && env.queue_consumers.some((o) => o.dead_letter_queue === c.queue)) continue;
         const subject = `${env.name}.${c.queue}`;
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
@@ -59,7 +71,7 @@ export const queuesConsumerDlq: Rule = {
             result(rule, {
               ...base,
               status: "unknown",
-              message: `The dead letter queue of ${c.queue} has no consumer in this config, so failed messages wait there and are deleted when the retention time ends.`,
+              message: "This environment has no consumer for the configured dead letter queue. Failed messages left unread are deleted when the retention time ends.",
               evidence: [...evidence, ...factRefs("SF-queues-dlq-4day")],
               actions: [
                 makeAction(`${rule.id}:${subject}`, {

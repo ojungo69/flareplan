@@ -23,7 +23,7 @@ describe("snapshot.coverage (spec §9.2)", () => {
 
   it("marks a complete listing stale once the snapshot is older than 7 days", () => {
     const old = run({ now: "2026-12-26T12:00:00.000Z" });
-    expect(old.every((r) => r.status === "pass" && r.freshness === "stale")).toBe(true);
+    expect(old.every((r) => r.status === "unknown" && r.freshness === "stale")).toBe(true);
     expect(old[0]?.message).toContain("older than 7 days");
     expect(run({}).every((r) => r.freshness === "current")).toBe(true);
   });
@@ -97,4 +97,9 @@ describe("snapshot.coverage (spec §9.2)", () => {
   it("is unknown, with the config question, when no config could be read", () => {
     expect(run({ config: null })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user", why: { template: "config_unreadable" } }] }]);
   });
+});
+
+it("asks to refresh stale listings even when the historical listing was complete", () => {
+  const old = run({ now: "2026-12-26T12:00:00.000Z" });
+  for (const r of old) expect(r).toMatchObject({ status: "unknown", freshness: "stale", actions: [{ kind: "refresh_snapshot", why: { params: { op: r.subject } } }] });
 });
