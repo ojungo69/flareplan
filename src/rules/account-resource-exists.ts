@@ -94,7 +94,7 @@ function unresolvedHow(env: string, label: string): string {
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 5,
+  version: 6,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
@@ -148,6 +148,12 @@ export const accountResourceExists: Rule = {
         accountProblem(m, env, account) ??
         (unlabeled && configAccountUnreadable(m.config, env) ? "account_unresolved" : null);
       if (problem) {
+        let doneWhen = `the ${env.name} environment maps to the account of the snapshot`;
+        if (problem === "config_account_unmapped") {
+          doneWhen = `FlarePlan compares the accountId the config states for the ${env.name} environment with the snapshot's account (this version leaves cf's accountId unread)`;
+        } else if (problem === "account_unresolved") {
+          doneWhen = unresolvedHow(env.name, account.account.label);
+        }
         out.push(
           result(accountResourceExists, {
             subject: `${env.name}.account`,
@@ -166,12 +172,7 @@ export const accountResourceExists: Rule = {
                 params: { env: env.name, account: account.account.label },
                 // Re-running inspect never maps an environment to an account: the user's mapping does, then check shows it.
                 argv: problem === "account_unresolved" ? ["check"] : ["inspect", "--account"],
-                doneWhen:
-                  problem === "config_account_unmapped"
-                    ? `FlarePlan compares the accountId the config states for the ${env.name} environment with the snapshot's account (this version leaves cf's accountId unread)`
-                    : problem === "account_unresolved"
-                      ? unresolvedHow(env.name, account.account.label)
-                      : `the ${env.name} environment maps to the account of the snapshot`,
+                doneWhen,
               }),
             ],
           }),
@@ -198,6 +199,24 @@ export const accountResourceExists: Rule = {
         const coverage = account.operations.find((o) => o.op === w.op);
         const config: EvidenceRef = { type: "config", file: m.config.file, path: w.configPath };
         const base = { subject: w.subject, provenance: "observed" as const, scope };
+        if (w.target !== undefined && coverage?.status === "complete" && coverage.target === undefined) {
+          out.push(result(accountResourceExists, {
+            ...base,
+            status: "unknown",
+            freshness: "unavailable",
+            severity: "high",
+            message: "The R2 listing has no recorded jurisdiction, so it cannot establish whether this bucket exists in the configured jurisdiction.",
+            evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
+            actions: [makeAction(`account.resource-exists:${w.subject}:r2-target`, {
+              kind: "refresh_snapshot",
+              actor: "agent",
+              template: "r2_listing_jurisdiction_unknown",
+              argv: ["inspect", "--account"],
+              doneWhen: "a new account snapshot records a complete R2 listing for the default jurisdiction, so check can determine whether the listing covers the binding",
+            })],
+          }));
+          continue;
+        }
         // A listing of another part of the account (cf lists R2's default jurisdiction only) cannot show this resource,
         // complete or not, and nothing FlarePlan runs lists the other part: not checked, never absent.
         if (coverage?.target !== undefined && w.target !== undefined && coverage.target !== w.target) {
@@ -207,7 +226,7 @@ export const accountResourceExists: Rule = {
               status: "not_applicable",
               freshness: "current",
               severity: "info",
-              message: `${w.type} was not checked: the ${w.op} listing covers ${coverage.target} only, and the config puts it in another jurisdiction.`,
+              message: "The R2 listing covers a different jurisdiction from the one in the binding.",
               evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
               actions: [],
             }),

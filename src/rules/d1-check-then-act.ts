@@ -16,7 +16,7 @@ export const d1CheckThenAct: Rule = {
     "Only a requirement linked with links.code to this fact turns the finding into a fail.",
     "Static analysis alone never gives pass: only a passing concurrent-claims test does.",
   ],
-  reads: ["requirements", "code", "decisions"],
+  reads: ["requirements", "code", "decisions", "obligation_tests"],
   evaluate(m: Model): CheckResult[] {
     const scope = codeScope(m);
     const out: CheckResult[] = [];

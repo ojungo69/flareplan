@@ -500,7 +500,7 @@ describe("kv.flag-propagation", () => {
 
 describe("do.class-declaration (draft)", () => {
   it("fails a class declared in both exports and migrations", () => {
-    expect(only(doClassDeclaration, heuristicModel("do-both"))[0]).toMatchObject({ subject: "default.SLOTS", status: "fail", provenance: "documented" });
+    expect(only(doClassDeclaration, heuristicModel("do-both"))[0]).toMatchObject({ subject: "default.durable_objects", status: "fail", provenance: "documented" });
   });
 
   it("reports migrations only as info, never as a pass", () => {
@@ -791,5 +791,72 @@ describe("clean models", () => {
       const rs = await run(heuristicModel(name), HEURISTIC_RULES);
       expect(everyAction(rs.filter((r) => r.status === "unknown")).length, name).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("review regressions", () => {
+  it("prefers a current passing measurement that satisfies the requested limit", () => {
+    const long = flagWithProof("clean-flag", { maxSeconds: 900 });
+    const short = flagWithProof("clean-flag", { maxSeconds: 90 });
+    const [d] = long.decisions;
+    const [first] = d!.obligations;
+    const second = { ...short.decisions[0]!.obligations[0]!, id: first!.id + "-short" };
+    for (const obligations of [[first!, second], [second, first!]]) {
+      expect(only(kvFlagPropagation, { ...long, decisions: [{ ...d!, obligations }] })).toMatchObject([{ status: "pass", provenance: "tested" }]);
+    }
+  });
+
+  it("asks for a design change when measurement cannot overturn a propagation finding", () => {
+    expect(only(kvFlagPropagation, flagWithProof("flag-short", { maxSeconds: 120 }))).toMatchObject([
+      { status: "fail", actions: [{ kind: "ask_user", why: { template: "flag_propagation_design_limit" } }] },
+    ]);
+  });
+
+  it("asks someone to verify that the test measures and enforces its declared limit", () => {
+    const m = flagWithProof("clean-flag", { maxSeconds: 90 });
+    const d = m.decisions[0]!;
+    const decisions = [{ ...d, obligations: d.obligations.map((o) => ({ ...o, reviewed_by_human: false })) }];
+    expect(only(kvFlagPropagation, { ...m, decisions })).toMatchObject([
+      { status: "unknown", actions: [{ kind: "review_decision", do: { argv: ["flareplan", "decision", "review", d.id] } }] },
+    ]);
+  });
+
+  it("reports a worker's conflicting DO declarations even when they name different classes or have no bindings", () => {
+    const m = heuristicModel("clean-do");
+    const e = m.config!.environments[0]!;
+    for (const bindings of [e.bindings, []]) {
+      const env = { ...e, bindings, do: { ...e.do, migrations: [{ tag: "v1", classes: ["Other"] }] } };
+      expect(only(doClassDeclaration, { ...m, config: { ...m.config!, environments: [env] } })).toMatchObject([{ status: "fail" }]);
+    }
+  });
+
+  it("asks to make an unseen helper readable before using a run as current proof", async () => {
+    const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
+    const code = { ...m.code, scope: { ...m.code.scope, not_examined: [{ item: "src/helper.ts", reason: "too_large" as const }] } };
+    const [r] = await run({ ...m, code }, [queuesIdempotency]);
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", done_when: expect.stringContaining("src/helper.ts") }] });
+  });
+
+  it("names a missing cited helper in the review action", async () => {
+    const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
+    const d = m.decisions[0]!;
+    const decisions = [{ ...d, deps: { ...d.deps, code: { ...d.deps.code, "env.use:src/helper.ts#OTHER": d.revision } } }];
+    const [r] = await run({ ...m, decisions }, [queuesIdempotency]);
+    expect(r?.actions[0]?.done_when).toContain("src/helper.ts");
+  });
+
+  it("asks to repair a KV link that may have moved to another file beside an unrelated live link", () => {
+    const m = heuristicModel("kv-booking-unlinked");
+    const code = { ...m.code, facts: [...m.code.facts, { kind: "handler" as const, key: "handler:src/index.ts#fetch", handler: "fetch" as const, loc: { file: "src/index.ts", line: 1, column: 0 } }] };
+    const requirements = m.requirements.map((r) => ({ ...r, input: { ...r.input, links: { code: ["handler:src/index.ts#fetch", "kv.read-then-write:src/old.ts#claimSlot"] } } }));
+    expect(only(kvAtomicRequirement, { ...m, code, requirements })).toMatchObject([{ status: "unknown", actions: [{ kind: "link_code", options: [RTW] }] }]);
+  });
+
+  it("asks for a DLQ when a producer in another environment may target the same queue", () => {
+    const m = heuristicModel("clean-queue-worker");
+    const env = m.config!.environments[0]!;
+    const dlq = env.queue_consumers[0]!.dead_letter_queue!;
+    const other = { ...env, name: "staging", queue_consumers: [], bindings: [{ type: "queue_producer" as const, name: "OUT", queue: dlq }] };
+    expect(only(queuesConsumerDlq, { ...m, config: { ...m.config!, environments: [env, other] } })).toMatchObject([{ status: "unknown", subject: `default.${dlq}` }]);
   });
 });

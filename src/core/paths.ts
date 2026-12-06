@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, link, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
 import { sha256Hex } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
+
+/** Never read .dev.vars or .env* as registered tests, including aliases on case-insensitive filesystems. */
+export const isSecretsFile = (path: string): boolean =>
+  /^\.(?:dev\.vars|env)(?:\..*)?$/.test(posix.basename(posix.normalize(path)).normalize("NFKC").toLowerCase());
 
 export interface StateRoot {
   repo: string;

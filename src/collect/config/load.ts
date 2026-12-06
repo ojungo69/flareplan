@@ -23,7 +23,12 @@ async function readCapped(repo: string, rel: string, notExamined: NotExamined): 
     // A file system error (no permission, say) leaves the file not examined, as walk.ts records it: never a crash.
     const fsError = typeof (e as NodeJS.ErrnoException | null)?.code === "string";
     if (!(e instanceof FlareplanError) && !fsError) throw e;
-    const reason = !(e instanceof FlareplanError) ? "other" : e.code === "E_VALIDATION" ? "too_large" : e.code === "E_NOT_FOUND" ? "not_configured" : "outside_root";
+    let reason: NotExamined[number]["reason"] = "other";
+    if (e instanceof FlareplanError) {
+      if (e.code === "E_VALIDATION") reason = "too_large";
+      else if (e.code === "E_NOT_FOUND") reason = "not_configured";
+      else reason = "outside_root";
+    }
     notExamined.push({ item: rel, reason });
     return null;
   }

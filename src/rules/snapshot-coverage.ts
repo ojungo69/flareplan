@@ -26,7 +26,7 @@ export const noSnapshotAction = (op: OpName, template: string) =>
     template,
     params: { op },
     argv: ["inspect", "--account"],
-    doneWhen: "an account snapshot lists every resource kind the config references",
+    doneWhen: `a current account snapshot contains a complete listing for ${op}`,
   });
 
 /**
@@ -40,7 +40,7 @@ export function coverageAction(op: OpName, coverage: OpCoverage | undefined, cfV
 
 export const snapshotCoverage: Rule = {
   id: "snapshot.coverage",
-  version: 5,
+  version: 6,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -99,8 +99,17 @@ export const snapshotCoverage: Rule = {
       }
       const evidence = [{ type: "observation" as const, snapshot: account.id, resource: op }];
       if (coverage.status === "complete") {
-        const message = `${op} was listed completely.${stale ? " The snapshot is older than 7 days." : ""}`;
-        return result(snapshotCoverage, { ...base, status: "pass", severity: "info", message, evidence, actions: [] });
+        if (stale) {
+          return result(snapshotCoverage, {
+            ...base,
+            status: "unknown",
+            severity: "medium",
+            message: `${op} was listed completely, but the snapshot is older than 7 days.`,
+            evidence,
+            actions: [noSnapshotAction(op, "listing_stale")],
+          });
+        }
+        return result(snapshotCoverage, { ...base, status: "pass", severity: "info", message: `${op} was listed completely.`, evidence, actions: [] });
       }
       // A denied or cut-off listing is never read as "the resource is absent" (spec §8.2).
       const action = coverageAction(op, coverage, account.cf_version);

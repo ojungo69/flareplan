@@ -126,7 +126,11 @@ describe("env.resource-mapping (spec §9.2)", () => {
         ...three,
         environments: three.environments.map((e) => e.name === "production" ? { ...e, bindings: [d1("app", null)] } : e),
       });
-      expect(run({ config })).toMatchObject([{ status: "fail", subject: "D1:DB@staging+production" }]);
+      expect(run({ config })).toMatchObject([
+        { status: "fail", subject: "D1:DB@staging+production" },
+        { status: "unknown", subject: "D1?:DB@default+staging" },
+        { status: "unknown", subject: "D1?:DB@default+production" },
+      ]);
     });
 
     it("asks, never fails, when a name may be one resource or two because an environment's account is not known", () => {
@@ -183,4 +187,22 @@ describe("env.resource-mapping (spec §9.2)", () => {
     const empty = ProjectSettings.parse({ ...settings, environments: {} });
     expect(run({ config: sharedKv, settings: empty })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user" }] }]);
   });
+});
+
+it.each([null, "former-name"])("asks for the D1 ID when an ID binding's name is %s", (database_name) => {
+  const id = { type: "d1" as const, name: "LIVE", database_id: "00000000-0000-0000-0000-0000000000a1", database_name, migrations_dir: null, remote: false };
+  const named = { ...id, name: "STAGE", database_id: null, database_name: "orders" };
+  const environments = config.environments.map((e) => ({ ...e, bindings: e.name === "production" ? [id] : e.name === "staging" ? [named] : [] }));
+  expect(run({ config: { ...config, environments } })).toMatchObject([
+    { status: "unknown", actions: [{ done_when: expect.stringContaining("database_id") }] },
+  ]);
+});
+
+it("compares an omitted R2 jurisdiction with an explicit default after normalization", async () => {
+  const { normalizeConfig } = await import("../../src/collect/config/normalize.ts");
+  const binding = { binding: "FILES", bucket_name: "assets" };
+  const value = { r2_buckets: [binding], env: { staging: { r2_buckets: [{ ...binding, jurisdiction: "default" }] } } };
+  const m = model();
+  const normalized = normalizeConfig({ value, dynamic: [], lineOf: () => null, errors: [] }, "wrangler.json", "wrangler-json", m.inheritance, digestText("config"));
+  expect(run({ config: normalized })).toMatchObject([{ status: "fail", subject: "R2:FILES@default+staging" }]);
 });

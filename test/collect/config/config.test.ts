@@ -100,12 +100,12 @@ describe("detectConfig", () => {
     expect(d.candidates).toEqual(["wrangler.toml", "apps/a/b/c/wrangler.toml"]);
   });
 
-  it("does not walk build and dependency trees that hold no Worker config, so a large one leaves the scan complete", async () => {
+  it("does not walk installed Node dependencies that would exhaust the scan limit", async () => {
     await writeFile(join(repo, "wrangler.toml"), "");
-    // More directories than the scan lists, under Rust's build output (and a Python Worker's vendored packages).
-    for (let i = 0; i < 45; i++) await mkdir(join(repo, `target/debug/incremental/c${i}`, ...Array.from({ length: 50 }, (_, j) => `d${j}`)), { recursive: true });
-    await mkdir(join(repo, "python_modules/pkg"), { recursive: true });
-    await writeFile(join(repo, "python_modules/pkg/wrangler.toml"), "");
+    // More directories than the scan lists, under installed Node dependencies.
+    for (let i = 0; i < 45; i++) await mkdir(join(repo, `node_modules/pkg/debug/incremental/c${i}`, ...Array.from({ length: 50 }, (_, j) => `d${j}`)), { recursive: true });
+    await mkdir(join(repo, "node_modules/another"), { recursive: true });
+    await writeFile(join(repo, "node_modules/another/wrangler.toml"), "");
     expect(await detectConfig(repo)).toEqual({ chosen: { format: "wrangler-toml", file: "wrangler.toml" }, candidates: ["wrangler.toml"] });
   });
 
@@ -601,4 +601,11 @@ describe("loadProjectConfig", () => {
     const l = await loadProjectConfig(repo, { project: "p" });
     expect(l).toMatchObject({ config: null, file: null, notExamined: [{ item: "wrangler.jsonc", reason: "too_large" }] });
   });
+});
+
+it("finds a project-owned Worker in a directory named vendor", async () => {
+  await mkdir(join(repo, "apps/vendor"), { recursive: true });
+  await writeFile(join(repo, "wrangler.toml"), "");
+  await writeFile(join(repo, "apps/vendor/wrangler.toml"), "");
+  expect(await detectConfig(repo)).toEqual({ chosen: null, candidates: ["wrangler.toml", "apps/vendor/wrangler.toml"] });
 });

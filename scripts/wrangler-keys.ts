@@ -39,9 +39,11 @@ export function buildTable(schema: Schema, schemaSha256: string, wranglerVersion
   for (const key of [...new Set([...Object.keys(top), ...Object.keys(env)])].sort()) {
     const inEnv = env[key];
     const o = OVERLAY[key];
-    const validation = wranglerVersion === VALIDATION_VERSION && inEnv
-      ? NOT_INHERITED.has(key) ? "not_inherited" : INHERITED.has(key) ? "inherited" : null
-      : null;
+    let validation: InheritanceStatus | null = null;
+    if (wranglerVersion === VALIDATION_VERSION && inEnv) {
+      if (NOT_INHERITED.has(key)) validation = "not_inherited";
+      else if (INHERITED.has(key)) validation = "inherited";
+    }
     const status: InheritanceStatus = !inEnv ? "top_level_only" : /not (automatically )?inherited/i.test(inEnv.description ?? "") ? "not_inherited" : "unknown";
     keys[key] = {
       status: o?.status ?? validation ?? status,

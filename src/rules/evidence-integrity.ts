@@ -9,9 +9,6 @@ import { notExaminedFile } from "./heuristic-support.ts";
 import { coverageAction } from "./snapshot-coverage.ts";
 import { result, type Rule } from "./types.ts";
 
-// The scaffold of a proposal lives at inputs/proposals/<key>.json (protocol/proposal.ts proposalFile).
-const proposalFile = (key: string) => `inputs/proposals/${key}.json`;
-
 type Ref = { fact: string } | { code: string } | { observation: string };
 
 // Claim observations are written `<SNAP id>:<resource type>/<id or name>`; the ID part follows the ID grammar.
@@ -34,12 +31,24 @@ const TYPES: Record<string, { op: OpName; ids: string[] }> = {
 
 type Seen = { state: "found" | "absent" } | { state: "other_snapshot" } | { state: "partial"; action: Action };
 
+function reviseObservation(d: Decision, snapshot: string, template: string, goal: string): Action {
+  return makeAction(`evidence.integrity:${d.id}:${template}`, {
+    kind: "resolve_conflict",
+    actor: "agent",
+    blocking: [d.id],
+    template,
+    params: { existing: d.id, expect_revision: d.revision },
+    argv: ["review", "<proposal.json>", "--rebase"],
+    doneWhen: `Edit the original proposal or create an update with the decision's key, candidates and selection. Set decision.existing to ${d.id} and decision.expect_revision to the current revision. ${goal} Review the proposal against ${snapshot}.`,
+  });
+}
+
 /**
  * Only the current snapshot's contents are kept, so an observation naming another snapshot cannot be checked. Absent
  * from the cited snapshot counts only when that snapshot's listing for the type was complete (spec §8.2); a resource
  * the listing did show is found whatever its status.
  */
-function observation(m: Model, text: string): Seen {
+function observation(m: Model, d: Decision, text: string): Seen {
   const o = OBSERVATION.exec(text);
   const t = o && Object.hasOwn(TYPES, o[2]!) ? TYPES[o[2]!] : undefined; // `constructor` and `__proto__` are not types
   if (!o || !t) return { state: "absent" }; // it cannot name anything
@@ -47,9 +56,19 @@ function observation(m: Model, text: string): Seen {
   if (!account || account.id !== o[1]) return { state: "other_snapshot" };
   const found = account.resources.some((r) => r.type === o[2] && t.ids.some((k) => (r as Record<string, unknown>)[k] === o[3]));
   if (found) return { state: "found" };
-  const ops = account.operations.filter((c) => c.op === t.op);
+  // An R2 observation has a name but no jurisdiction. Even a complete listing covers just one jurisdiction.
+  if (t.op === "r2.buckets.list") {
+    return { state: "partial", action: reviseObservation(d, account.id, "r2_observation_unverified",
+      "Verify the bucket in its jurisdiction. Cite an observation actually present in the current snapshot, or revise the affected claims and cite other verifiable evidence.") };
+  }
+  const ops = account.operations.filter((c) => c.op === t.op && (t.op !== "workers.settings" || c.target === o[3]));
   const incomplete = ops.find((c) => c.status !== "complete");
-  return ops.length > 0 && !incomplete ? { state: "absent" } : { state: "partial", action: coverageAction(t.op, incomplete, account.cf_version) };
+  if (ops.length > 0 && !incomplete) return { state: "absent" };
+  if (t.op === "workers.settings") {
+    return { state: "partial", action: reviseObservation(d, account.id, "worker_settings_observation_unverified",
+      "Verify settings for the cited Worker and cite evidence the check can verify, or revise the affected claims.") };
+  }
+  return { state: "partial", action: coverageAction(t.op, incomplete, account.cf_version) };
 }
 
 function toEvidence(ref: Ref): EvidenceRef[] {
@@ -61,7 +80,7 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
-  version: 4,
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -69,7 +88,7 @@ export const evidenceIntegrity: Rule = {
   limitations: [
     "An observation is checked only against the current account snapshot; one that names another snapshot, or any when none is loaded, is unknown, never fail.",
     "An observation of a resource the snapshot lacks fails only when that listing was complete; a denied, partial or skipped listing is unknown.",
-    "A listing covers only its target (an R2 listing is the default jurisdiction), so a bucket of another jurisdiction cited as absent fails here though it may exist; and a worker_bindings observation is always unknown, because the Workers settings listing is not collected.",
+    "A Worker settings listing covers its named Worker. An unmatched R2 observation is unknown because the reference does not specify a jurisdiction.",
     "A code key whose file the code scan could not examine is unknown, never fail.",
   ],
   reads: ["decisions", "facts", "code", "account"],
@@ -77,27 +96,31 @@ export const evidenceIntegrity: Rule = {
     const codeKeys = new Set(m.code.facts.map((f) => f.key));
     return m.decisions.map((d) => {
       const refs = refsOf(d);
-      const missing: string[] = [];
+      let missing = 0;
+      const missingFacts: string[] = [];
       const notCurrent: string[] = [];
       let otherSnapshot = 0; // cites a snapshot that is not the one loaded, or none is
-      const partial: Action[] = []; // the cited snapshot's listing for the type was not complete
+      const partial: Action[] = []; // the listing cannot establish whether the resource is absent
       const notScanned: string[] = [];
       for (const ref of refs) {
         if ("fact" in ref) {
           const f = m.facts.get(ref.fact);
-          if (!f) missing.push(ref.fact);
+          if (!f) {
+            missing++;
+            missingFacts.push(ref.fact);
+          }
           else if (f.freshness !== "current") notCurrent.push(ref.fact);
         } else if ("code" in ref) {
           if (!codeKeys.has(ref.code)) {
             // A file the scan skipped says nothing about its keys: unknown, never absent.
             const file = notExaminedFile(m, ref.code);
-            if (file === null) missing.push(ref.code);
+            if (file === null) missing++;
             else notScanned.push(file);
           }
         } else {
           // Absent from the very snapshot the claim cites means the claim names a resource that is not there.
-          const seen = observation(m, ref.observation);
-          if (seen.state === "absent") missing.push(ref.observation);
+          const seen = observation(m, d, ref.observation);
+          if (seen.state === "absent") missing++;
           else if (seen.state === "other_snapshot") otherSnapshot++;
           else if (seen.state === "partial") partial.push(seen.action);
         }
@@ -109,12 +132,12 @@ export const evidenceIntegrity: Rule = {
         evidence: refs.flatMap(toEvidence),
         scope: { examined: [`decision ${d.id}`, `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined },
       };
-      if (missing.length > 0) {
+      if (missing > 0) {
         return result(evidenceIntegrity, {
           ...base,
           status: "fail",
           severity: "high",
-          message: `${missing.length} of ${refs.length} evidence references do not resolve: ${missing.slice(0, 5).join(", ")}`.slice(0, 500),
+          message: `${missing} of ${refs.length} evidence references do not resolve.${missingFacts.length ? ` Missing facts include ${missingFacts.slice(0, 5).join(", ")}.` : ""}`,
           actions: [],
         });
       }
@@ -167,15 +190,8 @@ export const evidenceIntegrity: Rule = {
         // The cited snapshot was replaced by a newer one (its ID follows its content), so inspecting again cannot bring it back.
         ...(otherSnapshot > 0 && m.account
           ? [
-              makeAction(`evidence.integrity:${d.id}:recite`, {
-                kind: "resolve_conflict",
-                actor: "agent",
-                blocking: [d.id],
-                template: "observation_other_snapshot",
-                params: { existing: d.id, expect_revision: d.revision, count: otherSnapshot },
-                argv: ["review", "<proposal.json>", "--rebase"],
-                doneWhen: `the proposal cites observations of ${m.account.id} and names decision.existing ${d.id} with expect_revision`,
-              }),
+              reviseObservation(d, m.account.id, "observation_other_snapshot",
+                "Replace the old observation references with observations verified in the current snapshot. Have the updated claims judged again if the decision previously had judgments."),
             ]
           : []),
         ...(otherSnapshot > 0 && !m.account

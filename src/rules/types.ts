@@ -3,7 +3,7 @@ import type { Model } from "../core/schema/model.ts";
 import { CheckResult } from "../core/schema/records.ts";
 
 /** The parts of the Model a rule may read; the engine hashes exactly these to decide reuse. */
-export type ModelPart = "settings" | "config" | "code" | "account" | "requirements" | "decisions" | "facts" | "catalog" | "inheritance";
+export type ModelPart = "settings" | "config" | "code" | "account" | "requirements" | "decisions" | "obligation_tests" | "facts" | "catalog" | "inheritance";
 
 export interface Rule {
   id: string;

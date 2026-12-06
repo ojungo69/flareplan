@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 4,
+  version: 5,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -24,6 +24,25 @@ export const doClassDeclaration: Rule = {
     const out: CheckResult[] = [];
     const classes = new Set(m.code.facts.flatMap((f) => (f.kind === "do.class" ? [f.class_name] : [])));
     for (const env of m.config?.environments ?? []) {
+      if (env.do.exports.length > 0 && env.do.migrations.length > 0) {
+        const prefix = env.name === "default" ? "" : `env.${env.name}.`;
+        out.push(result(rule, {
+          subject: `${env.name}.durable_objects`,
+          freshness: "current",
+          provenance: "documented",
+          scope,
+          status: "fail",
+          severity: "high",
+          message: "This Worker uses both Durable Object exports and migrations. A Worker can use only one of these declaration forms.",
+          evidence: [
+            { type: "config", file: m.config!.file, path: `${prefix}exports`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: `${prefix}migrations`.slice(0, 200) },
+            ...factRefs("SF-do-exports-migrations-exclusive"),
+          ],
+          actions: [],
+        }));
+        continue;
+      }
       for (const b of env.bindings) {
         if (b.type !== "durable_object" || b.script_name !== null) continue;
         const subject = `${env.name}.${b.name}`;
@@ -31,18 +50,7 @@ export const doClassDeclaration: Rule = {
         const inMigrations = env.do.migrations.some((mg) => mg.classes.includes(b.class_name));
         const evidence = [{ type: "config" as const, file: m.config!.file, path: "durable_objects.bindings" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, scope };
-        if (inExports && inMigrations) {
-          out.push(
-            result(rule, {
-              ...base,
-              status: "fail",
-              severity: "high",
-              message: `${b.class_name} is declared in both exports and migrations. The two are mutually exclusive.`,
-              evidence: [...evidence, ...factRefs("SF-do-exports-migrations-exclusive")],
-              actions: [],
-            }),
-          );
-        } else if (inMigrations && env.unresolved.some((u) => u.key === "*" || u.key === "exports")) {
+        if (inMigrations && env.unresolved.some((u) => u.key === "*" || u.key === "exports")) {
           // exports behind a spread or a non-literal part may declare the class too, which the two must not both do.
           out.push(
             result(rule, {
@@ -113,17 +121,19 @@ export const doClassDeclaration: Rule = {
           // Never state absence from a list that was not read: "*" is a spread, so neither list was read in full.
           const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
           const notRead = [unread("exports") ? "exports" : null, unread("migrations") ? "migrations" : null].filter((x) => x !== null);
+          let message = `${b.class_name} has no declaration in exports or migrations.`;
+          if (inExports) {
+            message = `${b.class_name} is declared in exports, but the examined code has no class with that name.`;
+          } else if (notRead.length > 0) {
+            message = `${b.class_name} is not declared in the parts of exports and migrations that were read, and ${notRead.join(" and ")} could not be read literally, so whether it is declared there is not known.`;
+          }
           out.push(
             result(rule, {
               ...base,
               status: "unknown",
               provenance: "inferred",
               severity: "medium",
-              message: inExports
-                ? `${b.class_name} is declared in exports, but the examined code has no class with that name.`
-                : notRead.length > 0
-                  ? `${b.class_name} is not declared in the parts of exports and migrations that were read, and ${notRead.join(" and ")} could not be read literally, so whether it is declared there is not known.`
-                  : `${b.class_name} has no declaration in exports or migrations.`,
+              message,
               evidence,
               actions: [
                 makeAction(`${rule.id}:${subject}`, {

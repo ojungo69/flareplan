@@ -3,6 +3,7 @@ import { analyzeConfig } from "../../src/collect/code/config-literal.ts";
 import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { normalizeConfig } from "../../src/collect/config/normalize.ts";
 import { digestText } from "../../src/core/canonical.ts";
+import { runChecks, type CheckCache } from "../../src/core/engine.ts";
 import { InheritanceTable, ProjectConfig } from "../../src/core/schema/config.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
@@ -92,6 +93,28 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     expect(stale).toMatchObject({ status: "unknown", actions: [{ why: { template: "env_deployment_unknown" } }] });
     // The stale snapshot lists the worker, so "an account snapshot shows the worker" would already hold: it must not settle it.
     expect(stale?.actions[0]?.done_when).toContain("under 7 days old");
+  });
+
+  it("does not reuse a negative deployment inference as the same snapshot crosses seven days", async () => {
+    const snapshot = withoutResources((r) => r.type === "worker");
+    const m = model({
+      config: withEnv("staging", { bindings: [], worker_name: "example-staging", worker_name_provenance: "documented", account_id_hash: account.account.hash }),
+      settings: mappedWithout("staging"),
+      account: snapshot,
+      code: codeUsing(["BOOKINGS"]),
+    });
+    const entries = new Map<string, Awaited<ReturnType<typeof runChecks>>>();
+    const cache: CheckCache = {
+      get: async (_, key) => entries.get(key) ?? null,
+      put: async (_, key, results) => { entries.set(key, results); },
+    };
+    const checkAt = async (days: number) => {
+      const now = new Date(Date.parse(snapshot.taken_at) + days * 86_400_000).toISOString();
+      return (await runChecks({ ...m, now }, [bindingDeclaredVsUsed], cache)).find((r) => r.subject === "staging.BOOKINGS");
+    };
+    expect(await checkAt(6)).toMatchObject({ status: "not_applicable", reused: false });
+    expect(await checkAt(6)).toMatchObject({ status: "not_applicable", reused: true });
+    expect(await checkAt(8)).toMatchObject({ status: "unknown", reused: false });
   });
 
   // A spread or a non-literal part of the environment may declare the binding there: never a fail or "not needed".

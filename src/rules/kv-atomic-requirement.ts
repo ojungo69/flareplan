@@ -2,12 +2,12 @@ import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { linkCodeAction, requirementFile } from "../protocol/requirements.ts";
-import { ATOMIC_CAPS, codeScope, factRefs, fileOfKey, MAX_REFS, notExaminedFile, withProof } from "./heuristic-support.ts";
+import { ATOMIC_CAPS, codeScope, factRefs, MAX_REFS, notExaminedFile, withProof } from "./heuristic-support.ts";
 import { result, type Rule } from "./types.ts";
 
 export const kvAtomicRequirement: Rule = {
   id: "kv.atomic-requirement",
-  version: 5,
+  version: 6,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -17,7 +17,7 @@ export const kvAtomicRequirement: Rule = {
     "The documentation says KV is not suited to this, so the fail is worded as a poor fit, not as a proven race.",
     "The finding rests on a documented limit, so a passing test does not turn it into a pass.",
   ],
-  reads: ["requirements", "code", "decisions"],
+  reads: ["requirements", "code", "decisions", "obligation_tests"],
   evaluate(m: Model): CheckResult[] {
     const rule = kvAtomicRequirement;
     const rtw = m.code.facts.filter((f) => f.kind === "kv.read-then-write");
@@ -36,14 +36,16 @@ export const kvAtomicRequirement: Rule = {
         for (const key of hit) linked.set(key, [...(linked.get(key) ?? []), req.id]);
         continue;
       }
-      const unmatched = links.filter((k) => !known.has(k));
-      const hasCurrentLink = unmatched.length < links.length;
-      const unmatchedFiles = new Set(unmatched.map(fileOfKey));
-      // A pattern in the old file could be a rename. A pattern elsewhere gives no reason to question a current link.
-      const candidates = hasCurrentLink ? rtw.filter((f) => unmatchedFiles.has(fileOfKey(f.key))) : rtw;
+      const current = links.filter((k) => known.has(k));
+      const hasCurrentLink = current.length > 0;
+      // Linking the replacement at the same file and symbol resolves a stale link after a change of fact kind.
+      const location = (key: string) => key.slice(key.indexOf(":") + 1);
+      const replacements = new Set(current.map(location));
+      const unmatched = links.filter((k) => !known.has(k) && !replacements.has(location(k)));
+      if (hasCurrentLink && unmatched.length === 0) continue;
       const unexamined = [...new Set(unmatched.map((k) => notExaminedFile(m, k)).filter((f) => f !== null))];
-      if (candidates.length === 0 && unexamined.length === 0) continue;
-      const evidence = (candidates.length > 0 ? candidates : rtw).slice(0, MAX_REFS).map((f) => ({ type: "code" as const, key: f.key }));
+      const candidates = rtw.slice(0, MAX_REFS);
+      const evidence = candidates.map((f) => ({ type: "code" as const, key: f.key }));
       if (unexamined.length > 0) {
         out.push(
           result(rule, {
@@ -90,7 +92,7 @@ export const kvAtomicRequirement: Rule = {
               actor: "agent",
               template: hasCurrentLink ? "requirement_link_needs_repair" : "requirement_unlinked",
               argv: ["req", "link", req.id, "--code", "<code-key>"],
-              options: candidates.slice(0, MAX_REFS).map((f) => f.key),
+              options: candidates.map((f) => f.key),
               doneWhen: hasCurrentLink
                 ? `Link the KV read-then-write if it decides the winner, or remove the obsolete keys from links.code in ${requirementFile(req.input.key)}`
                 : `${req.id} links to the code that decides the winner`,

@@ -20,7 +20,7 @@ export const queuesIdempotency: Rule = {
     "A consumer the scanner could not follow whole, with no side effects seen, is unknown whatever signals it shows: its effects are not known.",
     "Static analysis alone never gives pass: only a passing duplicate-delivery test does.",
   ],
-  reads: ["code", "decisions"],
+  reads: ["code", "decisions", "obligation_tests"],
   evaluate(m: Model): CheckResult[] {
     const scope = codeScope(m);
     return m.code.facts.flatMap((f) => {

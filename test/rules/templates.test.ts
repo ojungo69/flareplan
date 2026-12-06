@@ -1,3 +1,5 @@
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { makeId } from "../../src/core/ids.ts";
 import { type ObligationKind, obligationFile, obligationKey, obligationTemplate } from "../../src/rules/templates.ts";
@@ -74,4 +76,25 @@ describe("obligationTemplate", () => {
     expect(content).toContain(`const SUBJECT: string = ${JSON.stringify(subject)};`);
     expect(content).toContain("MAX_SECONDS: number | null = 30;");
   });
+});
+
+it.each([
+  [["failed"], "failed", ["failed"], []],
+  [["success"], "failed", ["failed"], ["success"]],
+])("rejects a partial-failure batch without both outcomes (%j)", (batch, failed, retried, acked) => {
+  const { content } = obligationTemplate("batch-partial-failure", { subject: SUBJECT });
+  const inputs = [batch, failed, retried, acked];
+  const filled = content.replace(/^import .*;$/m, "").replace(/notFilledIn\(\)/g, () => JSON.stringify(inputs.shift()));
+  const code = stripTypeScriptTypes(filled);
+  const execute = async () => {
+    let outcome: Promise<void> | undefined;
+    runInNewContext(code, {
+      expect,
+      process: { env: {} },
+      describe: (_: string, fn: () => void) => fn(),
+      it: (_: string, fn: () => Promise<void>) => { outcome = fn(); },
+    });
+    await outcome;
+  };
+  return expect(execute()).rejects.toThrow();
 });
