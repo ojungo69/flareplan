@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
 import type { Model } from "../../src/core/schema/model.ts";
-import { newProposal, validateProposal } from "../../src/protocol/proposal.ts";
+import { discover } from "../../src/discover/discover.ts";
+import { newProposal, validateProposal, writeScaffold } from "../../src/protocol/proposal.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
@@ -45,6 +46,14 @@ describe("proposal new", () => {
     await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
     expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-path", T1))).info).toMatchObject({ code: "E_VALIDATION", got: "booking-path" });
     expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-write-path", T1))).code).toBe("E_VALIDATION");
+  });
+
+  it("two scaffolds racing for one key: one is written with its base, the other is refused", async () => {
+    const r = m.requirements[0]!;
+    const found = discover(r, m);
+    const results = await Promise.allSettled([writeScaffold(t.root, m, r, found, "booking-path", T1), writeScaffold(t.root, m, r, found, "booking-path", T1)]);
+    expect(results.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect(results.flatMap((x) => (x.status === "rejected" ? [x.reason] : []))).toEqual([expect.objectContaining({ code: "E_VALIDATION", info: expect.objectContaining({ got: "booking-path" }) })]);
   });
 
   it("reports an unknown requirement and a bad key", async () => {

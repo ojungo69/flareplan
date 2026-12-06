@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { sha256Hex } from "./canonical.ts";
@@ -123,6 +123,30 @@ export async function writeFileAtomic(path: string, data: string, mode = 0o644):
   } catch (e) {
     await unlink(tmp).catch(() => {});
     throw e;
+  }
+}
+
+/**
+ * Creates `path` with `data` only if nothing is there, as one step: a complete temp file is hard-linked into place,
+ * so a reader sees no file or all of it. False when the path exists (a link included; it is never followed).
+ */
+export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+  const fh = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+  try {
+    await fh.writeFile(data, "utf8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await link(tmp, path);
+    return true;
+  } catch (e) {
+    if (errno(e) === "EEXIST") return false;
+    throw e;
+  } finally {
+    await unlink(tmp).catch(() => {});
   }
 }
 
