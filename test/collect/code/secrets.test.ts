@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectSecretNames } from "../../../src/collect/code/secrets.ts";
 import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { digestText } from "../../../src/core/canonical.ts";
 
 // Every open and readFile in this file's module graph is recorded, so a read of .dev.vars or .env* cannot hide.
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -63,6 +64,24 @@ describe("collectSecretNames", () => {
     expect(s.secret_names.map((n) => n.name)).toEqual(["A", "SESSION_SECRET", "STRIPE_KEY", "WEBHOOK_SECRET"]);
     expect(secretFiles(opened())).toEqual([]);
     expect(JSON.stringify(s)).not.toContain(CANARY);
+  });
+
+  it("records the digest of every file it takes names from; one that does not parse is not examined", async () => {
+    await put("wrangler.jsonc", '{ "name": "example-worker", "main": "src/index.ts" }');
+    await put("src/index.ts", "export default { async fetch() { return new Response(); } };\n");
+    await put("types/broken.d.ts", "declare const = ;\n");
+    const s = await buildCodeSnapshot(repo, { project: "example" }, "2026-12-06T12:00:00.000Z");
+    const digestOf = async (rel: string) => digestText(await fsp.readFile(join(repo, rel), "utf8"));
+    expect(s.files).toEqual(
+      expect.arrayContaining([
+        { path: ".dev.vars.example", digest: await digestOf(".dev.vars.example") },
+        { path: "worker-configuration.d.ts", digest: await digestOf("worker-configuration.d.ts") },
+        { path: "types/broken.d.ts", digest: await digestOf("types/broken.d.ts") },
+      ]),
+    );
+    expect(s.scope.examined).toEqual(expect.arrayContaining([".dev.vars.example", "worker-configuration.d.ts"]));
+    expect(s.scope.examined).not.toContain("types/broken.d.ts");
+    expect(s.scope.not_examined).toContainEqual({ item: "types/broken.d.ts", reason: "unsupported_syntax" });
   });
 
   // The config is project input: its `main` must not be a way to read real values.

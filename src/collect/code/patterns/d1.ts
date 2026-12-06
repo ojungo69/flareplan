@@ -4,6 +4,7 @@ import {
   bindingCall,
   type Ctx,
   type Draft,
+  type Fn,
   keyName,
   literalString,
   locAt,
@@ -32,9 +33,11 @@ export interface D1Stmt extends BindingCall {
 }
 
 /** The start of a call chain: `env.DB.prepare(…).bind(…).run()` → the prepare call; `stmt.bind(…)` → `stmt`. */
-function chainRoot(expr: N, stop: N): N {
+function chainRoot(expr: N): N {
   let e = unwrap(expr);
-  while (e !== stop && e.type === "CallExpression" && unwrap(e.callee).type === "MemberExpression") e = unwrap(unwrap(e.callee).object);
+  while (e.type === "CallExpression" && unwrap(e.callee).type === "MemberExpression" && memberName(unwrap(e.callee)) !== "prepare") {
+    e = unwrap(unwrap(e.callee).object);
+  }
   return e;
 }
 
@@ -90,11 +93,31 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     const c = bindingCall(n, ctx);
     return c?.kind === "d1" ? [c] : [];
   });
-  const batchItems = calls.flatMap((c) => {
-    const list = c.method === "batch" && c.call.arguments[0] ? unwrap(c.call.arguments[0]) : null;
-    return list?.type === "ArrayExpression" ? (list.elements.filter(Boolean) as N[]) : [];
-  });
-  const execs = ctx.nodes.filter((n) => n.type === "CallExpression" && EXEC.has(memberName(unwrap(n.callee)) ?? ""));
+  // Execs (`.run()`, `.first()`, …) and batch items, grouped once by where their chain starts: a prepare call, or
+  // a variable in a function. A variable's group is also listed under every function around it, since the
+  // statement kept in it can run in a nested callback. Grouping keeps large generated files linear (Review Focus 2).
+  const unitKey = (fn: Fn, name: string) => `${fn.node ? ctx.index.get(fn.node) : -1}\0${name}`;
+  const group = (nodes: N[]) => {
+    const out = new Map<N | string, N[]>();
+    const add = (key: N | string, n: N) => {
+      const list = out.get(key);
+      if (list) list.push(n);
+      else out.set(key, [n]);
+    };
+    for (const n of nodes) {
+      const r = chainRoot(n);
+      if (r.type !== "Identifier") add(r, n);
+      else for (let u: Fn | null = unitOf(ctx.fnOf.get(n)!); u; u = u.parent && unitOf(u.parent)) add(unitKey(u, r.name), n);
+    }
+    return out;
+  };
+  const batches = group(
+    calls.flatMap((c) => {
+      const list = c.method === "batch" && c.call.arguments[0] ? unwrap(c.call.arguments[0]) : null;
+      return list?.type === "ArrayExpression" ? (list.elements.filter(Boolean) as N[]) : [];
+    }),
+  );
+  const execs = group(ctx.nodes.filter((n) => n.type === "CallExpression" && EXEC.has(memberName(unwrap(n.callee)) ?? "")));
   const units = new Map<N | null, N[]>();
   const out: D1Stmt[] = [];
   for (const c of calls) {
@@ -105,22 +128,20 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
       notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
       continue;
     }
-    const unitNode = unitOf(c.fn).node;
-    if (!units.has(unitNode)) units.set(unitNode, unitNode ? nodesWithin(ctx, unitNode) : ctx.nodes);
-    const unit = units.get(unitNode)!;
-    const inUnit = (e: N) => !unitNode || (e.start >= unitNode.start && e.end <= unitNode.end);
+    const unitFn = unitOf(c.fn);
     const held = storedAs(c.call, ctx);
-    const isThis = (e: N) => {
-      const r = chainRoot(e, c.call);
-      return r === c.call || (held !== null && r.type === "Identifier" && r.name === held);
-    };
+    const keys: (N | string)[] = held === null ? [c.call] : [c.call, unitKey(unitFn, held)];
     const shape = classifySql(sql);
+    const unit = () => {
+      if (!units.has(unitFn.node)) units.set(unitFn.node, unitFn.node ? nodesWithin(ctx, unitFn.node) : ctx.nodes);
+      return units.get(unitFn.node)!;
+    };
     out.push({
       ...c,
       sql,
       shape,
-      checksChanges: shape.op !== "select" && execs.some((e) => inUnit(e) && isThis(e) && resultChecked(e, ctx, unit, shape.returning)),
-      inBatch: batchItems.some(isThis),
+      checksChanges: shape.op !== "select" && keys.some((k) => (execs.get(k) ?? []).some((e) => resultChecked(e, ctx, unit(), shape.returning))),
+      inBatch: keys.some((k) => batches.has(k)),
     });
   }
   return out;
@@ -128,7 +149,13 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
 
 export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
   const drafts: Draft[] = [];
-  for (const [i, s] of stmts.entries()) {
+  // Statements so far, by function: a check-then-act pairs a write with a SELECT before it in the same one.
+  const byUnit = new Map<Fn, D1Stmt[]>();
+  for (const s of stmts) {
+    const unit = unitOf(s.fn);
+    const sofar = byUnit.get(unit) ?? [];
+    byUnit.set(unit, sofar);
+    sofar.push(s);
     const fn = unitName(s.fn);
     drafts.push({
       symbol: fn,
@@ -150,11 +177,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     const table = s.shape.table;
     if ((s.shape.op !== "insert" && s.shape.op !== "update") || table === null) continue;
     // A SELECT on the same table earlier in the same function: two requests can both pass the check.
-    const unit = unitOf(s.fn);
-    const read = stmts
-      .slice(0, i)
-      .reverse()
-      .find((r) => r.shape.op === "select" && r.binding === s.binding && r.shape.table?.toLowerCase() === table.toLowerCase() && unitOf(r.fn) === unit);
+    const read = sofar.findLast((r) => r.shape.op === "select" && r.binding === s.binding && r.shape.table?.toLowerCase() === table.toLowerCase());
     if (!read) continue;
     // batch() is not a mitigation: it runs fixed statements in order, and an UPDATE that hits no row does not roll it back (spec §9.3).
     // A changes check or RETURNING names a winner only on a conditional write: otherwise every racer gets `changes` 1

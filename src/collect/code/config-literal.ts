@@ -13,11 +13,18 @@ const child = (path: string, key: string) =>
 function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
   const decl = program.body.find((s: N) => s.type === "ExportDefaultDeclaration")?.declaration;
   const top = decl ? unwrap(decl) : null;
-  const callArg = top?.type === "CallExpression" && top.arguments[0] ? unwrap(top.arguments[0]) : null;
+  const call = top?.type === "CallExpression" ? top : null;
+  const callArg = call?.arguments[0] ? unwrap(call.arguments[0]) : null;
   const root = top?.type === "ObjectExpression" ? top : callArg?.type === "ObjectExpression" ? callArg : null;
   if (!root) return { ok: false, reason: "no_default_export", value: null, dynamic: [], lines: {} };
 
   const dynamic: ParsedConfig["dynamic"] = [];
+  // Only `defineConfig(<object>)` passes the object through as written (spec §8.1). Any other call, or more
+  // arguments, can change every key: the literal parts stay in `value`, and the root is listed as unknown.
+  const callee = call ? unwrap(call.callee) : null;
+  if (call && !(callee?.type === "Identifier" && callee.name === "defineConfig" && call.arguments.length === 1)) {
+    dynamic.push({ path: "", line: lineOf(call.start) });
+  }
   const lines: ParsedConfig["lines"] = {};
   const unknown = (path: string, n: N): typeof OMIT => {
     dynamic.push({ path, line: lineOf(n.start) });

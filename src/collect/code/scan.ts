@@ -48,7 +48,8 @@ export interface ParsedConfig {
    * (`kv_namespaces[0].id`). A spread or computed key reports the path of the object holding it (`""` is the root
    * object), and its literal siblings stay in `value`: spec §8.1 says every key of that object is then unknown.
    * A duplicated key, getter, setter or method reports `<object>.<key>` and is left out. An array with a spread
-   * reports the array's path and is left out whole.
+   * reports the array's path and is left out whole. `export default f(<object>)` with any `f` other than
+   * `defineConfig`, or with more arguments, reports `""`: the call can change every key (spec §8.1).
    */
   dynamic: { path: string; line: number | null }[];
   /** 1-based line of each literal value and of each object or array kept, keyed by `a.b`, `a[0]`, `a["x-y"]`. */

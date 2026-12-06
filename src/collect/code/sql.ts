@@ -6,7 +6,11 @@ export type SqlOp = "select" | "insert" | "update" | "delete" | "other";
 export interface SqlShape {
   op: SqlOp;
   table: string | null;
-  /** UPDATE/DELETE whose WHERE holds more than the key (AND, IS NULL), or INSERT … WHERE NOT EXISTS. */
+  /**
+   * The write tests the row's state, not only which row: an UPDATE whose WHERE has IS [NOT] NULL or tests a
+   * column the UPDATE sets (compare-and-set), a DELETE whose WHERE has IS [NOT] NULL, or INSERT … WHERE NOT EXISTS.
+   * A bare AND is not enough: `WHERE date = ? AND time = ?` is a composite key.
+   */
   conditional: boolean;
   returning: boolean;
   /** ON CONFLICT, INSERT OR IGNORE/REPLACE or REPLACE: a duplicate does not raise. */
@@ -43,6 +47,16 @@ function tableAfter(s: string, keyword: string): string | null {
 /** The WHERE clause of stripped SQL, without the clauses after it; "" when there is none. */
 const whereOf = (s: string) => /\bWHERE\b(.*?)(?:\bRETURNING\b|\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i.exec(s)?.[1] ?? "";
 
+/** Names a clause mentions, lower case, qualifiers dropped; text in string literals is skipped. */
+const mentioned = (clause: string) =>
+  new Set([...clause.replace(/'(?:[^']|'')*'/g, " ").matchAll(new RegExp(NAME, "g"))].map((m) => unquote(m[1] ?? "").toLowerCase()));
+
+/** The columns an UPDATE assigns: `SET a = ?, b = b + 1, (c, d) = (?, ?)`. */
+function setColumns(s: string): Set<string> {
+  const set = /\bSET\b(.*?)(?:\bFROM\b|\bWHERE\b|\bRETURNING\b|$)/i.exec(s)?.[1] ?? "";
+  return new Set(splitTop(set).flatMap((a) => [...mentioned(a.split("=")[0] ?? "")]));
+}
+
 /**
  * Columns the WHERE pins with `col = …`, lower case, when its tests are joined by AND only (tests of other shapes
  * pin nothing); null without a WHERE, or with OR or parentheses, which can widen what it matches.
@@ -71,8 +85,10 @@ export function classifySql(sql: string): SqlShape {
     : op === "update" ? tableAfter(s, String.raw`UPDATE(?:\s+OR\s+\w+)?`)
     : null;
   const where = whereOf(s);
+  const testsNull = /\bIS\s+(?:NOT\s+)?NULL\b/i.test(where);
   const conditional =
-    ((op === "update" || op === "delete") && /\bAND\b|\bIS\s+(?:NOT\s+)?NULL\b/i.test(where)) ||
+    (op === "update" && (testsNull || [...setColumns(s)].some((c) => mentioned(where).has(c)))) ||
+    (op === "delete" && testsNull) ||
     (op === "insert" && /\bWHERE\s+NOT\s+EXISTS\b/i.test(s));
   return {
     op,

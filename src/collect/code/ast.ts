@@ -24,8 +24,13 @@ export interface Ctx {
   path: string;
   text: string;
   kinds: ReadonlyMap<string, Binding["type"]>;
-  /** Every node in pre-order, which is source order. */
+  /**
+   * Every node in pre-order: source order, except inside a template literal (its strings come before its
+   * expressions). A node's subtree is the run `nodes[index(n)] … nodes[subtreeEnd[index(n)] - 1]`.
+   */
   nodes: N[];
+  index: Map<N, number>;
+  subtreeEnd: number[];
   parent: Map<N, N>;
   fnOf: Map<N, Fn>;
   /** Worker handlers by name: the function when this file defines it, and the node that names it. */
@@ -156,8 +161,11 @@ export function outerOf(n: N, ctx: Ctx): { cur: N; parent: N | undefined } {
   return { cur, parent };
 }
 
-/** Nodes inside `n`, `n` included. */
-export const nodesWithin = (ctx: Ctx, n: N): N[] => ctx.nodes.filter((x) => x.start >= n.start && x.end <= n.end);
+/** Nodes inside `n`, `n` included: a slice of the pre-order list, so a scan per function stays linear in total. */
+export function nodesWithin(ctx: Ctx, n: N): N[] {
+  const i = ctx.index.get(n)!;
+  return ctx.nodes.slice(i, ctx.subtreeEnd[i]);
+}
 
 /** 0-based index of the line holding `offset` (oxc offsets are UTF-16 indexes, like JS strings). */
 export function lineIndex(lineStarts: number[], offset: number): number {
@@ -344,6 +352,8 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     text: file.text,
     kinds,
     nodes: [],
+    index: new Map(),
+    subtreeEnd: [],
     parent: new Map(),
     fnOf: new Map(),
     handlers: handlersOf(program),
@@ -357,6 +367,7 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
   while (stack.length > 0) {
     const [node, parent, outer] = stack.pop()!;
     if (parent) ctx.parent.set(node, parent);
+    ctx.index.set(node, ctx.nodes.length);
     ctx.nodes.push(node);
     let fn = outer;
     if (isFunction(node)) {
@@ -372,6 +383,16 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
       if (Array.isArray(child)) {
         for (let i = child.length - 1; i >= 0; i--) if (child[i]) stack.push([child[i], node, fn]);
       } else if (child && typeof child === "object" && typeof child.type === "string") stack.push([child, node, fn]);
+    }
+  }
+  // Descendants follow their node in pre-order; walking back, each node's end is known before its parent's.
+  const end = ctx.subtreeEnd;
+  for (let i = ctx.nodes.length - 1; i >= 0; i--) {
+    end[i] = Math.max(end[i] ?? 0, i + 1);
+    const p = ctx.parent.get(ctx.nodes[i]!);
+    if (p) {
+      const j = ctx.index.get(p)!;
+      end[j] = Math.max(end[j] ?? 0, end[i]!);
     }
   }
   return ctx;

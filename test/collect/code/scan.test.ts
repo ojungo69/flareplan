@@ -141,6 +141,14 @@ describe("runConfigParser", () => {
     ]);
   });
 
+  // Spec §8.1 strips only the defineConfig call: any other call can change every key of the object it is given.
+  it.each(['merge({ name: "x" }, overrides)', 'withSecrets({ name: "x" })', 'defineConfig({ name: "x" }, extra)', 'cf.defineConfig({ name: "x" })'])(
+    "keeps the literal object of export default %s but marks all its keys unknown",
+    async (call) => {
+      expect(await read(`export default ${call};\n`)).toEqual({ ok: true, value: { name: "x" }, dynamic: [{ path: "", line: 1 }], lines: { name: 1 } });
+    },
+  );
+
   it("says when there is no default-exported object", async () => {
     expect(await read("const config = {};\nexport default config;\n")).toMatchObject({ ok: false, reason: "no_default_export" });
     expect(await read("export const x = 1;\n")).toMatchObject({ ok: false, reason: "no_default_export" });

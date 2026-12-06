@@ -99,25 +99,32 @@ describe("KV", () => {
         "export default {",
         "  async fetch(request, env) {",
         "    const cacheMs = Number(env.KILL_SWITCH_CACHE_MS);",
-        '    const killed = await env.FLAGS.get("checkout", { cacheTtl: cacheMs / 1000 });',
-        '    const theme = await env.FLAGS.get("theme");',
+        '    const killed = await env.CONFIG.get("checkout", { cacheTtl: cacheMs / 1000 });',
+        '    const theme = await env.CONFIG.get("theme");',
         "    return new Response(killed ?? theme);",
         "  },",
         "};",
       ].join("\n"),
-      { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var" },
+      { CONFIG: "kv", KILL_SWITCH_CACHE_MS: "var" },
     );
     expect(ofKind(facts, "kv.flag-read")).toEqual([
       {
         kind: "kv.flag-read",
         key: "kv.flag-read:src/index.ts#fetch",
-        binding: "FLAGS",
+        binding: "CONFIG",
         key_expr: '"checkout"',
         fn: "fetch",
         cache_ms_var: "KILL_SWITCH_CACHE_MS",
         loc: { file: "src/index.ts", line: 4, column: 25 },
       },
     ]);
+  });
+
+  it("treats every read of a namespace named like a flag store as a flag read", () => {
+    const { facts } = scan('export async function f(env) { const enabled = await env.FEATURE_FLAGS.get("new-checkout"); return enabled === "on"; }\n', {
+      FEATURE_FLAGS: "kv",
+    });
+    expect(ofKind(facts, "kv.flag-read").map((f) => [f.binding, f.key_expr, f.cache_ms_var])).toEqual([["FEATURE_FLAGS", '"new-checkout"', null]]);
   });
 });
 
@@ -382,6 +389,50 @@ describe("D1", () => {
       ["insert", false, true],
     ]);
     expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[], []]);
+  });
+
+  // `WHERE date = ? AND time = ?` names one row by a composite key; it tests nothing about the row's state.
+  it("an UPDATE is conditional on IS [NOT] NULL or a test of a column it sets, not on a bare AND", () => {
+    const { facts } = d1(`
+      if (await env.DB.prepare("SELECT 1 FROM slots WHERE date = ? AND time = ?").bind(slot, slot).first()) return false;
+      const r = await env.DB.prepare("UPDATE slots SET booked_by = ? WHERE date = ? AND time = ?").bind(user, slot, slot).run();
+      await env.DB.prepare("UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0").bind(slot).run();
+      await env.DB.prepare("UPDATE slots SET booked_by = NULL WHERE id = ? AND booked_by IS NOT NULL").bind(slot).run();
+      await env.DB.prepare("DELETE FROM holds WHERE slot = ? AND user = ?").bind(slot, user).run();
+      return r.meta.changes === 1;`);
+    expect(ofKind(facts, "d1.statement").map((s) => [s.op, s.table, s.conditional])).toEqual([
+      ["select", "slots", false],
+      ["update", "slots", false],
+      ["update", "stock", true],
+      ["update", "slots", true],
+      ["delete", "holds", false],
+    ]);
+    expect(ofKind(facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[], ["conditional_where"]]);
+  });
+
+  it("matches a kept statement to its runs in the same function or a callback in it, not to a same-named one elsewhere", () => {
+    const { facts } = scan(
+      [
+        "export async function f(env, slot) {",
+        '  const stmt = env.DB.prepare("UPDATE slots SET n = 1 WHERE id = ? AND n IS NULL");',
+        "  return Promise.all([slot].map(async function run(s) { const r = await stmt.bind(s).run(); return r.meta.changes; }));",
+        "}",
+        "export async function g(env, slot) {",
+        '  const stmt = env.DB.prepare("UPDATE slots SET n = 2 WHERE id = ?");',
+        "  await env.DB.batch([stmt.bind(slot)]);",
+        "}",
+        "export async function h(env, slot) {",
+        '  const stmt = env.DB.prepare("UPDATE slots SET n = 3 WHERE id = ?");',
+        "  await stmt.bind(slot).run();",
+        "}",
+      ].join("\n"),
+      { DB: "d1" },
+    );
+    expect(ofKind(facts, "d1.statement").map((s) => [s.fn, s.checks_changes, s.in_batch])).toEqual([
+      ["f", true, false],
+      ["g", false, true],
+      ["h", false, false],
+    ]);
   });
 
   it("reads a D1 session handle, stored or inline, like the binding itself", () => {

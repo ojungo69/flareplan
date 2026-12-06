@@ -2,7 +2,7 @@ import { type BindingCall, bindingCall, type Ctx, type Draft, locAt, type N, out
 import type { EnvUse } from "./env-use.ts";
 
 export const KV_METHODS = new Set(["get", "put", "delete", "list", "getWithMetadata"]);
-// Plan Task 8: a KV read is a flag when its key or the name it is stored under says so.
+// Plan Task 8: a KV read is a flag when its namespace (`FEATURE_FLAGS`), its key or the name it is stored under says so.
 const FLAG = /kill|flag|feature|control|switch/i;
 const CACHE_VAR = /_MS$|TTL/;
 
@@ -55,7 +55,7 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
         });
       }
     }
-    if (isRead(o) && (FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
+    if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
       const cache = uses.find((u) => unitOf(u.fn) === unit && CACHE_VAR.test(u.binding)) ?? uses.find((u) => CACHE_VAR.test(u.binding));
       drafts.push({
         symbol: fn,

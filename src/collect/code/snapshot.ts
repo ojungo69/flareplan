@@ -129,19 +129,25 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     notExamined.push(...(r.notExamined ?? []));
     for (const name of r.envMembers ?? []) if (!declared.has(name) && !secrets.has(name)) secrets.set(name, r.path);
   }
-  for (const s of await collectSecretNames(repo, declared, configDir, notExamined)) if (!secrets.has(s.name)) secrets.set(s.name, s.source);
+  const secretFiles: { path: string; digest: Digest; parsed: boolean }[] = [];
+  for (const s of await collectSecretNames(repo, declared, configDir, notExamined, secretFiles)) if (!secrets.has(s.name)) secrets.set(s.name, s.source);
+  for (const f of secretFiles) {
+    files.push({ path: f.path, digest: f.digest });
+    if (!f.parsed) unparsed.add(f.path);
+  }
   const migrations = await readMigrations(repo, config, configDir, notExamined);
   files.push(...migrations.files);
   facts = withUniqueMitigation(facts, migrations.byBinding);
 
-  // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused.
-  files.sort((a, b) => byText(a.path, b.path));
+  // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`
+  // that names a declaration file is read twice; it is listed once.
+  const read = [...new Map(files.map((f) => [f.path, f])).values()].sort((a, b) => byText(a.path, b.path));
   const scope = {
-    examined: files.flatMap((f) => (unparsed.has(f.path) ? [] : [f.path])),
+    examined: read.flatMap((f) => (unparsed.has(f.path) ? [] : [f.path])),
     not_examined: [...new Map(notExamined.map((n) => [`${n.item}\0${n.reason}`, n])).values()].sort((a, b) => byText(`${a.item}\0${a.reason}`, `${b.item}\0${b.reason}`)),
   };
   const body = {
-    files,
+    files: read,
     config,
     facts: facts.sort((a, b) => byText(a.key, b.key)),
     secret_names: [...secrets].map(([name, source]) => ({ name, source })).sort((a, b) => byText(a.name, b.name)),
