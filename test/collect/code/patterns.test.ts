@@ -1057,6 +1057,10 @@ describe("handlers, classes, imports, keys", () => {
     ["a spread into the handler object", 'import { base } from "./base";\nexport default { ...base, async fetch() { return new Response(); } };'],
     ["a wrapper given an imported handler and an options object", 'import { handler } from "./handler";\nexport default instrument(handler, { service: { name: "example-worker" } });'],
     ["an app made by new with options", 'import { Hono } from "hono";\nexport default new Hono({ strict: false });'],
+    // One argument offering a handler does not make the others options: they may hold the queue handler.
+    ["a wrapper given a handler object and a spread of an import", 'import { base } from "./base";\nexport default merge({ async fetch() { return new Response(); } }, { ...base });'],
+    ["a wrapper given a handler object and an imported name", 'import { queueHandler } from "./queue";\nexport default combine({ async fetch() { return new Response(); } }, queueHandler);'],
+    ["a wrapper given a handler object and a call's result", "export default combine({ async fetch() { return new Response(); } }, makeQueueHandler());"],
   ])("reports a default export whose handlers it cannot see: %s", (_, text) => {
     const r = consumer(text, { OUT: "queue_producer" });
     expect(r.consumer).toBeUndefined();

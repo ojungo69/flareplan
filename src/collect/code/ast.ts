@@ -320,7 +320,8 @@ function membersOf(program: N, holder: N): { offered: [HandlerName, Handler][]; 
  * The objects and classes a default export takes its handlers from: the value, a top-level name, or the arguments
  * of a wrapper call (`Sentry.withSentry(options, handler)`, `instrument(handler, config)`) that offer a handler;
  * function arguments and other objects are options. `opaque` when it can hide handlers: a call or `new` with no
- * such argument (`new Hono({ strict: false })`), a member, a name not declared here. A function or literal holds none.
+ * such argument (`new Hono({ strict: false })`), a member, a name not declared here, and any argument beside a
+ * handler that may hold one (an import, a spread, a call's result). A function or literal holds none.
  */
 function defaultHolders(program: N, value: N, depth: number): { holders: N[]; opaque: boolean } {
   const x = unwrap(value);
@@ -330,10 +331,11 @@ function defaultHolders(program: N, value: N, depth: number): { holders: N[]; op
     return top ? defaultHolders(program, top, depth + 1) : { holders: [], opaque: !importsRelativeDefault(program, x.name) };
   }
   if ((x.type === "CallExpression" || x.type === "NewExpression") && depth < HOLDER_DEPTH) {
-    const holders = x.arguments
-      .flatMap((a: N) => (isFunction(unwrap(a)) ? [] : defaultHolders(program, a, depth + 1).holders))
-      .filter((h: N) => membersOf(program, h).offered.length > 0);
-    return { holders, opaque: holders.length === 0 };
+    const args = x.arguments.flatMap((a: N) => (isFunction(unwrap(a)) ? [] : [defaultHolders(program, a, depth + 1)]));
+    const all: N[] = args.flatMap((a: { holders: N[] }) => a.holders);
+    const holders = all.filter((h) => membersOf(program, h).offered.length > 0);
+    const hidden = args.some((a: { opaque: boolean }) => a.opaque) || all.some((h) => membersOf(program, h).opaque);
+    return { holders, opaque: holders.length === 0 || hidden };
   }
   return { holders: [], opaque: !(FUNCTIONS.has(x.type) || x.type === "Literal" || x.type === "TemplateLiteral") };
 }
