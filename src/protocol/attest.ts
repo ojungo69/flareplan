@@ -231,9 +231,10 @@ function resourceOf(b: Binding): string {
   }
 }
 
-// Wrangler's schema lets services and queue producers be remote, but their normalized form does not keep the flag:
-// unknown is refused like remote, never read as "not remote". Once the form carries `remote`, the flag decides.
-const REMOTE_UNKNOWN: ReadonlySet<Binding["type"]> = new Set(["service", "queue_producer"]);
+// Wrangler's schema lets a service binding be remote, but its normalized form does not keep the flag: unknown is
+// refused like remote, never read as "not remote". A queue producer is not listed: it sends to the local queue in
+// local development even with remote: true (SF-queues-producer-local-with-remote); `--remote` still counts below.
+const REMOTE_UNKNOWN: ReadonlySet<Binding["type"]> = new Set(["service"]);
 // Workers AI and Media Transformations connect to Cloudflare when `remote` is left out (Cloudflare's local-development
 // docs), and K2 always uses the real stream (the vendored schema). The normalizer writes `remote: false` for a key
 // left out, and Wrangler refuses `remote: false` for these, so for them it never means local.

@@ -1619,6 +1619,20 @@
      "notes": "Description of the inheritable `triggers` key. Supports the workers / scheduled-execution catalog claim.",
      "verified": true,
      "verify_note": "exact, once in fixtures/docs/raw/wrangler-config--configuration.md (grep -F)"
+    },
+    {
+     "id": "queues-producer-local-with-remote",
+     "product": "Queues",
+     "claim": "In local development a Queues producer binding sends to the local queue even when it sets remote: true.",
+     "quote": "Producer bindings send messages to the local queue, even if you set `remote: true`.",
+     "url": "https://developers.cloudflare.com/workers/local-development/",
+     "section": "Unsupported remote bindings",
+     "fetched_at": "2026-12-06T05:34:09Z",
+     "raw_sha256": "a3b8df65cde3d21947c53aab01ac1cb8e524d6b8726781820f9ad36b74bed86d",
+     "contradicts_expectation": false,
+     "notes": "Same page also says: 'Queues does not warn either and continues routing to the local queue.' attest uses this so a queue producer alone does not count as a binding that reaches a real resource.",
+     "verified": true,
+     "verify_note": "exact, once in fixtures/docs/raw/wrangler-config--local-dev.md (grep -F)"
     }
    ],
    "gaps": [

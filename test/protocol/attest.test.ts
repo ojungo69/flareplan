@@ -367,16 +367,15 @@ describe("flareplan attest", () => {
     expect(calls).toHaveLength(2);
   });
 
-  it("a service binding or a queue producer may be remote: refused unless --allow-remote names it", async () => {
+  it("a service binding may be remote: refused unless --allow-remote names it", async () => {
     await writeUserConfig(s);
     const config = join(s.repo, "wrangler.jsonc");
     const original = await readFile(config, "utf8");
     const kinds = [
       { entry: (r: string) => `"services": [{ "binding": "AUTH", "service": "example-auth"${r} }],`, name: "AUTH", path: "wrangler.jsonc#services", text: "service AUTH (default): example-auth" },
-      { entry: (r: string) => `"queues": { "producers": [{ "binding": "JOBS", "queue": "example-jobs"${r} }] },`, name: "JOBS", path: "wrangler.jsonc#queues.producers", text: "queue_producer JOBS (default): example-jobs" },
     ];
     for (const [i, k] of kinds.entries()) {
-      // The normalized config does not keep `remote` for these two kinds, so a config that says remote: true and one
+      // The normalized config does not keep `remote` for a service binding, so a config that says remote: true and one
       // that says nothing read the same: neither is "not remote".
       for (const [j, remote] of ["", ', "remote": true'].entries()) {
         await writeFile(config, original.replace('"vars": {', `${k.entry(remote)}\n  "vars": {`));
@@ -391,6 +390,19 @@ describe("flareplan attest", () => {
         const allowed = await run(s, ["attest", obligation.id, "--allow-remote", k.name], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
         expect(allowed.exit).toBe(0);
       }
+    }
+  });
+
+  it("a queue producer stays local even with remote: true, so it alone does not block attest", async () => {
+    await writeUserConfig(s);
+    const config = join(s.repo, "wrangler.jsonc");
+    const original = await readFile(config, "utf8");
+    for (const [j, remote] of ["", ', "remote": true'].entries()) {
+      const entry = `"queues": { "producers": [{ "binding": "JOBS", "queue": "example-jobs"${remote} }] },`;
+      await writeFile(config, original.replace('"vars": {', `${entry}\n  "vars": {`));
+      const { obligation } = await seedDecision(s, { key: `producer-${j}` });
+      const ran = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+      expect(ran.env.errors.filter((e: { code: string }) => e.code === "E_REMOTE_BINDING")).toEqual([]);
     }
   });
 
