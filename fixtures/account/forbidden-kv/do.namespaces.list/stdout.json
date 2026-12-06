@@ -1,0 +1,37 @@
+[
+ {
+  "id": "0000000000000000000000000000000f",
+  "name": "example-name-36",
+  "script": "example-script-7",
+  "class": "example-class-1",
+  "use_sqlite": true
+ },
+ {
+  "id": "00000000000000000000000000000005",
+  "name": "example-name-37",
+  "script": "example-script-6",
+  "class": "example-class-1",
+  "use_sqlite": true
+ },
+ {
+  "id": "0000000000000000000000000000002b",
+  "name": "example-name-38",
+  "script": "example-script-1",
+  "class": "example-class-2",
+  "use_sqlite": true
+ },
+ {
+  "id": "0000000000000000000000000000002a",
+  "name": "example-name-39",
+  "script": "example-script-1",
+  "class": "example-class-3",
+  "use_sqlite": true
+ },
+ {
+  "id": "00000000000000000000000000000029",
+  "name": "example-name-40",
+  "script": "example-script-1",
+  "class": "example-class-4",
+  "use_sqlite": true
+ }
+]
