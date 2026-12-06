@@ -1,4 +1,67 @@
-import { notYet } from "./stub.ts";
+import { makeAction } from "../core/actions.ts";
+import { loadModel } from "../core/engine.ts";
+import { FlareplanError } from "../core/errors.ts";
+import { openLedger } from "../core/ledger.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
+import { computeImpacts } from "../changes/impact.ts";
+import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
+import { unclassifiedProducts } from "../discover/discover.ts";
+import { type Command, runCommand, stateRootFor } from "./context.ts";
+import { VERDICTS } from "./change.ts";
 
-// Owner: plan Task 15. Replace this stub with the real command (spec §13.1); keep the export name.
-export const changes = notYet("changes", "plan Task 15");
+type DirectoryState = { status: "ok" } | { status: "unavailable"; reason: "fetch_failed" | "http_status" | "no_entries" };
+
+/** Reads the Docs directory. A failure is "unavailable", never "no new products". */
+async function readDirectory(fetcher: Parameters<Command>[1]["fetcher"]): Promise<{ state: DirectoryState; entries: DirectoryEntry[] }> {
+  let res;
+  try {
+    res = await fetcher(new URL(DIRECTORY_URL));
+  } catch {
+    return { state: { status: "unavailable", reason: "fetch_failed" }, entries: [] };
+  }
+  if (res.status !== 200) return { state: { status: "unavailable", reason: "http_status" }, entries: [] };
+  const entries = parseDirectory(res.body);
+  return entries.length === 0 ? { state: { status: "unavailable", reason: "no_entries" }, entries } : { state: { status: "ok" }, entries };
+}
+
+/**
+ * flareplan changes (spec §12): records the impact of changed facts, requirements, code and catalog status on
+ * decisions, and lists Directory products the catalog does not know. No semantic judgement; it runs unattended.
+ */
+export const changes: Command = (argv, ctx) =>
+  runCommand(ctx, "changes", argv, {}, async ({ flags, positionals }) => {
+    if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ").slice(0, 80) });
+    const root = await stateRootFor(flags, ctx);
+    const model = await loadModel(root, { now: ctx.now });
+    const created = await computeImpacts(root, model, ctx.now);
+    const open = (await (await openLedger(root)).list("ChangeImpact")).filter((i) => i.triage === "open" && i.notify);
+    const { state, entries } = await readDirectory(ctx.fetcher);
+    const fresh = unclassifiedProducts(entries, model.catalog);
+
+    const actions: Action[] = open.map((i) =>
+      makeAction(i.id, {
+        kind: "triage_change",
+        actor: "agent",
+        blocking: [i.id, i.decision],
+        template: "changes.triage",
+        params: { impact: i.id, decision: i.decision },
+        argv: ["change", "triage", i.id],
+        options: [...VERDICTS],
+        doneWhen: "the impact is triaged",
+      }),
+    );
+    if (state.status === "unavailable") {
+      actions.push(makeAction("directory", { kind: "fetch_source", actor: "agent", template: "changes.directory-unavailable", params: { reason: state.reason }, argv: ["changes"], doneWhen: "directory.status is ok" }));
+    }
+    // Directory names are third-party text: they stay in the data and in untrusted[], never in an Action.
+    const untrusted: Untrusted[] = fresh.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
+    return {
+      parts: {
+        results: [...open, { directory: state, unclassified_products: fresh }],
+        actions,
+        errors: [],
+        untrusted,
+        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}`,
+      },
+    };
+  });

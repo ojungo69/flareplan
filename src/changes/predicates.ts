@@ -1,11 +1,84 @@
-import type { DecisionDeps } from "../core/schema/records.ts";
+import { matchesGlob } from "node:path";
+import { type Digest, digest, digestText } from "../core/canonical.ts";
+import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
+import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
+import type { DecisionDeps, SourceFact } from "../core/schema/records.ts";
 
-// Owner: plan Task 15 (wave 2, changes). The signature is the contract that explain (wave 2, obligations and
-// human verbs) and check --full call. shortcut: until the owner lands, every predicate is not_evaluated.
+// The signature is the contract that explain and check --full call (spec §7.1).
 export type PredicateStatus = "fired" | "not_fired" | "not_evaluated";
 
-export function evaluatePredicate(_p: Predicate, _prev: DecisionDeps, _cur: DecisionDeps, _m: Model): PredicateStatus {
+/** A fact "changes" when its quote or context changes, not when its review state does (same formula as review.ts). */
+export const factDigest = (f: SourceFact): Digest => digest({ quote: f.quote_digest, context: f.context_digest });
+
+/** The file path a code dependency names: a code key `kind:path#fn` or a plain relative path. */
+export const pathOfCodeDep = (key: string): string => (CodeKey.safeParse(key).success ? key.slice(key.indexOf(":") + 1, key.lastIndexOf("#")) : key);
+
+// An input that cannot be compared is never "unchanged": a missing baseline is not_evaluated, a missing current value is a change.
+const compare = (before: Digest | undefined, after: Digest | undefined): PredicateStatus =>
+  before === undefined ? "not_evaluated" : before === after ? "not_fired" : "fired";
+
+function codeMatches(glob: string, deps: DecisionDeps): string[] {
+  try {
+    return Object.keys(deps.code).filter((k) => matchesGlob(pathOfCodeDep(k), glob));
+  } catch {
+    return [];
+  }
+}
+
+export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: DecisionDeps, m: Model): PredicateStatus {
+  if ("fact_changed" in p) return compare(prev.facts[p.fact_changed], cur.facts[p.fact_changed]);
+  if ("requirement_changed" in p) return compare(prev.requirements[p.requirement_changed], cur.requirements[p.requirement_changed]);
+  if ("code_changed" in p) {
+    // Only files the decision recorded have a baseline; a glob that matches none of them cannot be judged.
+    const keys = codeMatches(p.code_changed, prev);
+    return keys.length === 0 ? "not_evaluated" : keys.some((k) => prev.code[k] !== cur.code[k]) ? "fired" : "not_fired";
+  }
+  if ("after" in p) return m.now.slice(0, 10) > p.after ? "fired" : "not_fired";
+  if ("product_status" in p) {
+    const product = m.catalog.products.find((x) => x.id === p.product_status.product);
+    // The catalog has no "deprecated" state and "unknown" is no evidence: neither may read as "not fired".
+    if (!product || product.status.value === "unknown" || p.product_status.is === "deprecated") return "not_evaluated";
+    return product.status.value === p.product_status.is ? "fired" : "not_fired";
+  }
+  // usage_over, plan_is and manual are accepted but never judged here (spec §7.1).
   return "not_evaluated";
+}
+
+/** Recomputes a decision's recorded dependencies from the current model; a dependency that is gone is left out. */
+export async function currentDeps(root: StateRoot, prev: DecisionDeps, m: Model): Promise<DecisionDeps> {
+  const requirements: Record<string, Digest> = {};
+  for (const id of Object.keys(prev.requirements)) {
+    const r = m.requirements.find((x) => x.id === id);
+    if (r) requirements[id] = r.digest;
+  }
+  const facts: Record<string, Digest> = {};
+  for (const id of Object.keys(prev.facts)) {
+    const f = m.facts.get(id);
+    if (f) facts[id] = factDigest(f);
+  }
+  const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
+  const codeKeys = new Set(m.code.facts.map((f) => f.key));
+  const code: Record<string, Digest> = {};
+  for (const key of Object.keys(prev.code)) {
+    const path = pathOfCodeDep(key);
+    if (CodeKey.safeParse(key).success) {
+      const d = codeKeys.has(key) ? files.get(path) : undefined;
+      if (d) code[key] = d;
+      continue;
+    }
+    // A registered test file is not part of the code scan; read it the way review did.
+    const known = files.get(path);
+    if (known) {
+      code[key] = known;
+      continue;
+    }
+    try {
+      code[key] = digestText(await readFileCapped(await safePath(root.repo, path), 1024 * 1024));
+    } catch {
+      // unreadable: the dependency stays out, which counts as changed
+    }
+  }
+  return { requirements, facts, code, snapshot: m.account?.id ?? null, rules: prev.rules };
 }

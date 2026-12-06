@@ -1,0 +1,104 @@
+import { matchesGlob } from "node:path";
+import { canonicalize, type Digest, digest, sha256Hex } from "../core/canonical.ts";
+import { makeId } from "../core/ids.ts";
+import { openLedger } from "../core/ledger.ts";
+import type { StateRoot } from "../core/paths.ts";
+import type { Predicate } from "../core/schema/inputs.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { ChangeImpact, Decision } from "../core/schema/records.ts";
+import { currentDeps, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
+import { isSuppressed, readSuppressions } from "./suppress.ts";
+
+interface Planned {
+  trigger: Predicate;
+  before: Digest | null;
+  after: Digest | null;
+  reasons: string[];
+  notify: boolean;
+}
+
+const clip = (s: string, n = 600) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/** The recorded and current digest of what a predicate watches, for ChangeImpact.before/after. */
+function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"]): { before: Digest | null; after: Digest | null } {
+  if ("fact_changed" in p) return { before: prev.facts[p.fact_changed] ?? null, after: cur.facts[p.fact_changed] ?? null };
+  if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
+  if ("code_changed" in p) {
+    const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([k]) => matchesGlob(pathOfCodeDep(k), p.code_changed)).sort());
+    return { before: digest(pick(prev)), after: digest(pick(cur)) };
+  }
+  return { before: null, after: null };
+}
+
+function verifyWith(d: Decision, p: Predicate, id: string, notify: boolean): string[] {
+  const out = [`flareplan explain ${d.id}`];
+  if ("fact_changed" in p) out.push(`flareplan facts show ${p.fact_changed}`);
+  if ("code_changed" in p) out.push("flareplan check");
+  return notify ? [...out, `flareplan change triage ${id} --verdict <still-valid|needs-redecision|dismissed>`] : out;
+}
+
+/**
+ * Compares every decision's recorded dependencies with the current ones and writes a ChangeImpact for each change
+ * (spec §7 step 5, §12). A fired reconsider-when predicate notifies; a changed input that no predicate watches is
+ * recorded without notifying. Predicates are re-checked on every run, whether or not a status changed. No semantic
+ * judgement. Idempotent: an impact is keyed by decision, trigger and the digests, so the same change writes once.
+ * Returns only the impacts written by this call.
+ */
+export async function computeImpacts(root: StateRoot, m: Model, now: string): Promise<ChangeImpact[]> {
+  const ledger = await openLedger(root);
+  const suppressions = await readSuppressions(root);
+  const written: ChangeImpact[] = [];
+  for (const d of m.decisions) {
+    if (d.status === "superseded" || d.status === "deprecated") continue;
+    const cur = await currentDeps(root, d.deps, m);
+    const planned = new Map<string, Planned>();
+    for (const ns of d.not_selected) {
+      for (const p of ns.reconsider_when) {
+        if (evaluatePredicate(p, d.deps, cur, m) !== "fired") continue;
+        const key = canonicalize(p);
+        const hit = planned.get(key);
+        if (hit) hit.reasons.push(ns.reason);
+        else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur), reasons: [ns.reason], notify: true });
+      }
+    }
+    // Changed inputs that no fired predicate covers are still recorded, without notifying.
+    const silent = (trigger: Predicate) => {
+      const key = canonicalize(trigger);
+      if (!planned.has(key)) planned.set(key, { trigger, ...digestsOf(trigger, d.deps, cur), reasons: [d.context], notify: false });
+    };
+    for (const id of Object.keys(d.deps.facts)) if (d.deps.facts[id] !== cur.facts[id]) silent({ fact_changed: id });
+    for (const id of Object.keys(d.deps.requirements)) if (d.deps.requirements[id] !== cur.requirements[id]) silent({ requirement_changed: id });
+    const changedPaths = new Set(Object.keys(d.deps.code).filter((k) => d.deps.code[k] !== cur.code[k]).map(pathOfCodeDep));
+    for (const path of changedPaths) {
+      const covered = [...planned.values()].some((x) => "code_changed" in x.trigger && matchesGlob(path, x.trigger.code_changed));
+      if (!covered) silent({ code_changed: path });
+    }
+
+    for (const [key, pl] of planned) {
+      const salt = `${d.id}\0${key}\0${pl.before}\0${pl.after}`;
+      const id = makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
+      if (await ledger.read("ChangeImpact", id)) continue;
+      const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
+      const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);
+      written.push(
+        await ledger.write(
+          "ChangeImpact",
+          {
+            id,
+            decision: d.id,
+            trigger: pl.trigger,
+            before: pl.before,
+            after: pl.after,
+            previous_reason: clip(pl.reasons.join("\n")),
+            remaining_concerns: [...others, ...openObligations],
+            verify_with: verifyWith(d, pl.trigger, id, pl.notify),
+            notify: pl.notify && !isSuppressed(suppressions, d.id, pl.trigger, m, now),
+            triage: "open",
+          },
+          { expectRevision: null, actor: "flareplan", now },
+        ),
+      );
+    }
+  }
+  return written;
+}
