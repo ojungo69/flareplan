@@ -133,7 +133,7 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
       const own = ctx.fnOf.get(local)!;
       const lost = n.arguments.some((a: N, i: number) => {
         const p = local.params[i]?.type === "AssignmentPattern" ? local.params[i].left : local.params[i];
-        const seen = p?.type === "Identifier" ? p.name === "env" || own.envNames.has(p.name) : p?.type === "ObjectPattern" && ctx.envPatterns.has(p);
+        const seen = p?.type === "Identifier" ? isEnvRoot(p, own) : p?.type === "ObjectPattern" && ctx.envPatterns.has(p);
         return a.type !== "SpreadElement" && isEnvRoot(a, fn) && !seen;
       });
       if (lost) notes.push({ item: spot(ctx, n), reason: "other" });

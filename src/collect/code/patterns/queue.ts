@@ -2,6 +2,7 @@ import type { DedupSignal, SideEffect } from "../../../core/schema/code.ts";
 import {
   bindingCall,
   bindingOf,
+  boundNames,
   type Ctx,
   declaredIn,
   type Draft,
@@ -48,7 +49,7 @@ function effectsByCall(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[]): Map<N, SideEffect
   // A statement writes where it runs; one whose runs are not seen (handed to other code) writes where it is prepared.
   for (const s of stmts) if (s.shape.op !== "select") for (const r of s.runs.length > 0 ? s.runs : [{ node: s.call }]) out.set(r.node, "d1_write");
   for (const n of ctx.nodes) {
-    if (isGlobalFetch(n)) out.set(n, "external_fetch");
+    if (isGlobalFetch(n, ctx)) out.set(n, "external_fetch");
     const c = bindingCall(n, ctx);
     if (c?.kind === "queue_producer" && SEND.has(c.method)) out.set(n, "queue_send");
     else if (c?.kind === "r2" && R2_WRITE.has(c.method)) out.set(n, "r2_write");
@@ -124,17 +125,6 @@ function writesOf(ctx: Ctx): { names: Map<string, Write[]>; members: Map<string,
     }
   }
   return { names, members };
-}
-
-/** Names a binding pattern declares: `x`, `{ a, b: c }`, `[d, ...e]`, `f = 1`. */
-function boundNames(p: N | null | undefined): string[] {
-  if (!p) return [];
-  if (p.type === "Identifier") return [p.name];
-  if (p.type === "AssignmentPattern") return boundNames(p.left);
-  if (p.type === "RestElement") return boundNames(p.argument);
-  if (p.type === "ArrayPattern") return p.elements.flatMap(boundNames);
-  if (p.type === "ObjectPattern") return p.properties.flatMap((q: N) => boundNames(q.type === "RestElement" ? q.argument : q.value));
-  return [];
 }
 
 /**

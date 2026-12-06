@@ -1,12 +1,13 @@
-import { type Ctx, type Draft, isDurableObjectBase, locAt, memberName, type N, nodesWithin, unitName, unwrap } from "../ast.ts";
+import { type Ctx, type Draft, declared, isDurableObjectBase, locAt, memberName, type N, nodesWithin, unitName, unwrap } from "../ast.ts";
 
-/** `fetch(…)`, `globalThis.fetch(…)`: a request leaving the Worker. */
-export function isGlobalFetch(n: N): boolean {
+/** `fetch(…)`, `globalThis.fetch(…)`: a request leaving the Worker, unless the file binds that name itself (an import, a function, a local). */
+export function isGlobalFetch(n: N, ctx: Ctx): boolean {
   if (n.type !== "CallExpression") return false;
   const callee = unwrap(n.callee);
-  if (callee.type === "Identifier") return callee.name === "fetch";
   const base = callee.type === "MemberExpression" ? unwrap(callee.object) : null;
-  return memberName(callee) === "fetch" && base?.type === "Identifier" && (base.name === "globalThis" || base.name === "self");
+  const global = (id: N) => !declared(id, ctx.fnOf.get(id)!);
+  if (callee.type === "Identifier") return callee.name === "fetch" && global(callee);
+  return memberName(callee) === "fetch" && base?.type === "Identifier" && (base.name === "globalThis" || base.name === "self") && global(base);
 }
 
 export function handlerDrafts(ctx: Ctx): Draft[] {
@@ -18,7 +19,7 @@ export function handlerDrafts(ctx: Ctx): Draft[] {
 }
 
 export function fetchDrafts(ctx: Ctx): Draft[] {
-  return ctx.nodes.filter(isGlobalFetch).map((n) => {
+  return ctx.nodes.filter((n) => isGlobalFetch(n, ctx)).map((n) => {
     const fn = unitName(ctx.fnOf.get(n)!);
     return { symbol: fn, at: n.start, fact: { kind: "fetch.external", fn, loc: locAt(ctx, n.start) } };
   });

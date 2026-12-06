@@ -9,15 +9,19 @@ export type N = { type: string; start: number; end: number; [field: string]: any
 
 export type NotExamined = Scope["not_examined"];
 
+/**
+ * A name declared in a function: the node it is visible in, and whether it holds the Worker env (a handler's second
+ * parameter, `const e = env`) or a binding (`const kv = env.KV`, `const { KV } = env`).
+ */
+type Name = { scope: N; env: boolean; binding: string | null };
+
 /** A function scope. `name` is null for an anonymous callback, which does not start a unit of its own. */
 export interface Fn {
   node: N | null;
   name: string | null;
   parent: Fn | null;
-  /** Identifiers that hold the Worker env here: a handler's second parameter, `const e = env`. */
-  envNames: Set<string>;
-  /** Local name → the binding it reads (`const kv = env.KV`, `const { KV } = env`) and the node it is visible in. */
-  aliases: Map<string, { binding: string; scope: N }[]>;
+  /** Names declared here: parameters, locals, caught errors, functions and classes, and the module's imports. */
+  names: Map<string, Name[]>;
 }
 
 export interface Ctx {
@@ -121,10 +125,31 @@ function lookup<T>(fn: Fn, get: (f: Fn) => T | undefined): T | undefined {
   return undefined;
 }
 
+/**
+ * The declaration `ref` means among those `fn` makes: the innermost one around `ref`. Two in one scope that hold
+ * different things (two `var`s) leave it not known: null. Undefined when none of them is around `ref`.
+ */
+function nameAt(fn: Fn, ref: N): Name | null | undefined {
+  let best: Name | undefined;
+  let clash = false;
+  for (const d of fn.names.get(ref.name) ?? []) {
+    if (!within(ref, d.scope)) continue;
+    if (best && d.scope === best.scope) clash ||= d.env !== best.env || d.binding !== best.binding;
+    else if (!best || within(d.scope, best.scope)) [best, clash] = [d, false];
+  }
+  return best && (clash ? null : best);
+}
+
+/** The declaration an identifier means: the innermost around it in `fn` or a function around `fn`; undefined for a global. */
+const declOf = (ref: N, fn: Fn): Name | null | undefined => lookup(fn, (f) => nameAt(f, ref));
+
+/** Whether a declaration in the file binds the name `ref` reads, so it is not a global there. */
+export const declared = (ref: N, fn: Fn): boolean => declOf(ref, fn) !== undefined;
+
 /** Whether `expr` is the Worker env: `env`, a handler's env parameter, `this.env`, `c.env`. */
 export function isEnvRoot(expr: N, fn: Fn): boolean {
   const e = unwrap(expr);
-  if (e.type === "Identifier") return e.name === "env" || lookup(fn, (f) => (f.envNames.has(e.name) ? true : undefined)) === true;
+  if (e.type === "Identifier") return e.name === "env" || declOf(e, fn)?.env === true;
   if (e.type === "MemberExpression" && memberName(e) === "env") {
     const base = unwrap(e.object);
     // process.env and import.meta.env hold build-time variables, not the Worker env.
@@ -133,28 +158,13 @@ export function isEnvRoot(expr: N, fn: Fn): boolean {
   return false;
 }
 
-/**
- * The binding a name reads at `ref` through the aliases `fn` declares: the innermost one around `ref`. Two in one scope
- * that read different bindings (two `var`s) leave it not known: null. Undefined when none of them is around `ref`.
- */
-function aliasAt(fn: Fn, ref: N): string | null | undefined {
-  let best: { binding: string; scope: N } | undefined;
-  let clash = false;
-  for (const a of fn.aliases.get(ref.name) ?? []) {
-    if (!within(ref, a.scope)) continue;
-    if (best && a.scope === best.scope) clash ||= a.binding !== best.binding;
-    else if (!best || within(a.scope, best.scope)) [best, clash] = [a, false];
-  }
-  return best && (clash ? null : best.binding);
-}
-
 /** The binding `expr` reads: `env.X`, `this.env.X`, a D1 session of one, or a local alias of one. */
 export function bindingOf(expr: N, fn: Fn): { name: string; at: N } | null {
   const e = unwrap(expr);
   // `env.DB.withSession(…)` runs SQL on the same database, so its handle counts as the binding.
   if (e.type === "CallExpression" && memberName(unwrap(e.callee)) === "withSession") return bindingOf(unwrap(e.callee).object, fn);
   if (e.type === "Identifier") {
-    const name = lookup(fn, (f) => aliasAt(f, e));
+    const name = declOf(e, fn)?.binding;
     return typeof name === "string" ? { name, at: e } : null;
   }
   const name = memberName(e);
@@ -406,11 +416,26 @@ function isDoConstructor(node: N, ctx: Ctx): boolean {
   return isDurableObjectBase(ctx.parent.get(ctx.parent.get(m)!)?.superClass ?? null);
 }
 
-function bindEnvParam(param: N | undefined, fn: Fn, ctx: Ctx): void {
-  if (!param) return;
+/** Names a binding pattern declares: `x`, `{ a, b: c }`, `[d, ...e]`, `f = 1`. */
+export function boundNames(p: N | null | undefined): string[] {
+  if (!p) return [];
+  if (p.type === "Identifier") return [p.name];
+  if (p.type === "AssignmentPattern") return boundNames(p.left);
+  if (p.type === "RestElement") return boundNames(p.argument);
+  if (p.type === "ArrayPattern") return p.elements.flatMap(boundNames);
+  if (p.type === "ObjectPattern") return p.properties.flatMap((q: N) => boundNames(q.type === "RestElement" ? q.argument : q.value));
+  return [];
+}
+
+const declare = (fn: Fn, name: string, scope: N, held: { env?: boolean; binding?: string } = {}) =>
+  (fn.names.get(name) ?? fn.names.set(name, []).get(name)!).push({ scope, env: held.env ?? false, binding: held.binding ?? null });
+
+/** A parameter that holds the env: its name, or the bindings the pattern takes from it. */
+function bindEnvParam(param: N, fn: Fn, ctx: Ctx): void {
   const p = param.type === "AssignmentPattern" ? param.left : param;
-  if (p.type === "Identifier") fn.envNames.add(p.name);
+  if (p.type === "Identifier") declare(fn, p.name, fn.node!, { env: true });
   else if (p.type === "ObjectPattern") destructureEnv(p, fn, fn.node!, ctx);
+  else for (const name of boundNames(p)) declare(fn, name, fn.node!);
 }
 
 /**
@@ -427,29 +452,27 @@ function envTyped(param: N): boolean {
   return typeof name === "string" && name.endsWith("Env") && name !== "ProcessEnv";
 }
 
-const addAlias = (fn: Fn, local: string, binding: string, scope: N) => (fn.aliases.get(local) ?? fn.aliases.set(local, []).get(local)!).push({ binding, scope });
-
-/** `scope`: where the names the pattern declares are visible. */
+/** `scope`: where the names the pattern declares are visible. A nested pattern or a rest element is no binding. */
 function destructureEnv(pattern: N, fn: Fn, scope: N, ctx: Ctx): void {
   ctx.envPatterns.add(pattern);
   for (const prop of pattern.properties) {
     const key = prop.type === "Property" ? keyName(prop.key, prop.computed) : null;
     const local = prop.type === "Property" ? (prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value) : null;
-    if (key !== null && local?.type === "Identifier") addAlias(fn, local.name, key, scope);
+    if (key !== null && local?.type === "Identifier") declare(fn, local.name, scope, { binding: key });
+    else for (const name of boundNames(prop.type === "RestElement" ? prop.argument : prop.value)) declare(fn, name, scope);
   }
 }
 
-function recordAlias(decl: N, fn: Fn, ctx: Ctx): void {
-  if (!decl.init) return;
-  const init = unwrap(decl.init);
+/** A `const`, `let` or `var`: an alias of the env (`const e = env`) or of a binding (`const kv = env.KV`), or another value. */
+function declareVariable(decl: N, fn: Fn, ctx: Ctx): void {
+  const init = decl.init ? unwrap(decl.init) : null;
   const scope = declaredIn(ctx.parent.get(decl)!, ctx);
-  if (decl.id.type === "Identifier") {
-    if (isEnvRoot(init, fn)) fn.envNames.add(decl.id.name);
-    else {
-      const b = bindingOf(init, fn);
-      if (b) addAlias(fn, decl.id.name, b.name, scope);
-    }
-  } else if (decl.id.type === "ObjectPattern" && isEnvRoot(init, fn)) destructureEnv(decl.id, fn, scope, ctx);
+  const env = !!init && isEnvRoot(init, fn);
+  if (env && decl.id.type === "ObjectPattern") return destructureEnv(decl.id, fn, scope, ctx);
+  const b = init && !env && decl.id.type === "Identifier" ? bindingOf(init, fn) : null;
+  if (env && decl.id.type === "Identifier") declare(fn, decl.id.name, scope, { env: true });
+  else if (b) declare(fn, decl.id.name, scope, { binding: b.name });
+  else for (const name of boundNames(decl.id)) declare(fn, name, scope);
 }
 
 export function lineStartsOf(text: string): number[] {
@@ -460,7 +483,7 @@ export function lineStartsOf(text: string): number[] {
 
 /** Walks the program once, iteratively, so a long `a + a + …` chain cannot overflow the stack. */
 export function indexProgram(program: N, file: { path: string; text: string }, kinds: ReadonlyMap<string, Binding["type"]>): Ctx {
-  const module: Fn = { node: null, name: "<module>", parent: null, envNames: new Set(), aliases: new Map() };
+  const module: Fn = { node: null, name: "<module>", parent: null, names: new Map() };
   const { handlers, opaqueDefault } = handlersOf(program);
   const ctx: Ctx = {
     path: file.path,
@@ -487,12 +510,25 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     ctx.nodes.push(node);
     let fn = outer;
     if (isFunction(node)) {
-      fn = { node, name: functionName(node, ctx), parent: outer, envNames: new Set(), aliases: new Map() };
-      if (handlerFns.has(node) || isDoConstructor(node, ctx)) bindEnvParam(node.params[1], fn, ctx);
-      for (const p of node.params) if (envTyped(p)) bindEnvParam(p, fn, ctx);
+      fn = { node, name: functionName(node, ctx), parent: outer, names: new Map() };
+      const envAt = handlerFns.has(node) || isDoConstructor(node, ctx) ? 1 : -1;
+      for (const [i, p] of node.params.entries()) {
+        if (i === envAt || envTyped(p)) bindEnvParam(p, fn, ctx);
+        else for (const name of boundNames(p)) declare(fn, name, node);
+      }
+      // A function declaration's name is declared around it; a named function expression's only inside it.
+      if (node.type === "FunctionDeclaration" && node.id) declare(outer, node.id.name, declaredIn(node, ctx));
+      if (node.type === "FunctionExpression" && node.id) declare(fn, node.id.name, node);
     }
     ctx.fnOf.set(node, fn);
-    if (node.type === "VariableDeclarator") recordAlias(node, fn, ctx);
+    // `declare const x` and the like only describe types: no value is bound.
+    if (node.type === "VariableDeclarator" && !parent?.declare) declareVariable(node, fn, ctx);
+    else if (node.type === "CatchClause") for (const name of boundNames(node.param)) declare(fn, name, node);
+    else if (node.type === "ClassDeclaration" && node.id && !node.declare) declare(fn, node.id.name, declaredIn(node, ctx));
+    else if (node.type === "ClassExpression" && node.id) declare(fn, node.id.name, node);
+    else if (node.type === "ImportDeclaration" && node.importKind !== "type") {
+      for (const sp of node.specifiers) if (sp.importKind !== "type") declare(fn, sp.local.name, program);
+    } else if (node.type === "TSImportEqualsDeclaration") declare(fn, node.id.name, program);
     const keys = visitorKeys[node.type] ?? [];
     for (let k = keys.length - 1; k >= 0; k--) {
       const child = node[keys[k]!];

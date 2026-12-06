@@ -1136,3 +1136,75 @@ describe("kv.flag-read cache time read through a same-file helper", () => {
     expect(flag(memo)).toMatchObject({ fn: "readSwitch", cache_ms_var: "KILL_SWITCH_CACHE_MS" });
   });
 });
+
+// A name means its innermost declaration: a parameter, a caught error or a block's local is that value, never the env
+// or a binding alias declared around it under the same name.
+describe("a name means its innermost declaration", () => {
+  it("does not read a callback's parameter as a binding alias of the same name around it", () => {
+    const r = scan(
+      'export default { async fetch(req, env, ctx) { const cache = env.CACHE; const v = await cache.get("a"); ctx.waitUntil(caches.open("v1").then((cache) => cache.put(req, new Response(v)))); return new Response(v); } };',
+      { CACHE: "kv" },
+    );
+    expect(ofKind(r.facts, "kv.op").map((f) => f.op)).toEqual(["get"]);
+  });
+
+  it("does not read a function's parameter as a module-level binding alias of the same name", () => {
+    const r = scan('import { env } from "cloudflare:workers";\nconst db = env.DB;\nexport async function save(db: D1Database, id: string) { await db.prepare("INSERT INTO t (id) VALUES (?)").bind(id).run(); }', { DB: "d1" });
+    expect(ofKind(r.facts, "d1.statement")).toEqual([]);
+  });
+
+  it.each([
+    ["a callback's parameter", "return new Response(e.X + list.map((e) => e.name).join());"],
+    ["a caught error", "try { return new Response(e.X); } catch (e) { return new Response(e.name); }"],
+    ["a block's local", "if (req.method === 'POST') { const e = { name: 'x' }; console.log(e.name); } return new Response(e.X);"],
+  ])("does not read %s as the handler's env of the same name", (_, body) => {
+    const r = scan(`export default { async fetch(req, e) { const list = []; ${body} } };`);
+    expect(ofKind(r.facts, "env.use").map((f) => f.binding)).toEqual(["X"]);
+  });
+
+  it("does not read a block's local as a binding alias of the same name declared around the block", () => {
+    const r = scan('export async function f(env) { const kv = env.KV; await kv.get("a"); { const kv = new Map(); kv.set("a", 1); kv.put("a", 1); } }', { KV: "kv" });
+    expect(ofKind(r.facts, "kv.op").map((f) => f.op)).toEqual(["get"]);
+    expect(ofKind(r.facts, "kv.read-then-write")).toEqual([]);
+  });
+
+  it.each([
+    ["another block", 'if (req.method === "GET") { const s = env; await s.KV.get("k"); } else { const s = other; await s.KV.put("k", "v"); }'],
+    ["the function's own body after the block", 'if (req.method === "GET") { const s = env; await s.KV.get("k"); } const s = makeStore(); await s.KV.put("k", "v");'],
+  ])("reads an env alias only in the block that declares it, not in %s", (_, body) => {
+    const r = scan(`export default { async fetch(req, env) { ${body} return new Response(); } };`, { KV: "kv" });
+    expect(ofKind(r.facts, "kv.op").map((f) => f.op)).toEqual(["get"]);
+    expect(ofKind(r.facts, "kv.read-then-write")).toEqual([]);
+  });
+
+  it("still reads the env and its aliases through nested functions that do not declare the name again", () => {
+    const r = scan(
+      'export default { async fetch(req, e) { const kv = e.KV; const s = e; const run = async () => { await kv.get("a"); await s.KV.get("b"); await e.KV.put("c", "1"); }; await run(); return new Response(); } };',
+      { KV: "kv" },
+    );
+    expect(ofKind(r.facts, "kv.op").map((f) => [f.op, f.key_expr])).toEqual([
+      ["get", '"a"'],
+      ["get", '"b"'],
+      ["put", '"c"'],
+    ]);
+  });
+
+  it.each([
+    ["a same-file function named fetch", "const cache = new Map();\nfunction fetch(key) { return cache.get(key); }"],
+    ["an imported fetch", 'import { fetch } from "./client";'],
+  ])("does not count a call to %s as a request leaving the Worker", (_, top) => {
+    const r = scan(`${top}\nexport default { async scheduled(event, env) { console.log(fetch("k")); } };`);
+    expect(ofKind(r.facts, "fetch.external")).toEqual([]);
+  });
+
+  it("follows a same-file function named fetch in a queue consumer as the function it is", () => {
+    const r = scan("const cache = new Map();\nfunction fetch(key) { return cache.get(key); }\nexport default { async queue(batch, env) { for (const m of batch.messages) { console.log(fetch(m.body.key)); m.ack(); } } };");
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: true });
+    expect(r.notExamined).toEqual([]);
+  });
+
+  it("does not count self.fetch() on a local named self as a request leaving the Worker", () => {
+    const r = scan("export class Room extends DurableObject { async run(req) { const self = this; return self.fetch(req); } }");
+    expect(ofKind(r.facts, "fetch.external")).toEqual([]);
+  });
+});
