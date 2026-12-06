@@ -190,8 +190,8 @@ function namesOnly(ctx: Ctx, id: N): boolean {
   if (p.type === "ExportSpecifier") return p.local !== id;
   if (p.type === "ClassDeclaration" || p.type === "ClassExpression") return p.id === id;
   if (p.type === "ForOfStatement" || p.type === "ForInStatement") return p.left === id;
-  // A function's name or parameter, not its expression body.
   if (["ArrayPattern", "RestElement", "CatchClause", "LabeledStatement", "BreakStatement", "ContinueStatement"].includes(p.type) || p.type.startsWith("Import")) return true;
+  // A function's name or parameter, not its expression body.
   return isFunction(p) && p.body !== id;
 }
 
@@ -518,8 +518,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
     };
     /** A same-file function the call runs, "seen" when the call hides nothing, null when its target is not seen. */
     const targetOf = (n: N, depth = 0): Target | "seen" | null => {
-      // An effect counted on a binding whose alias a name bound in here hides runs on that other value instead.
-      if (effectOf.has(n)) return callOn(n) === null && bindingCall(n, ctx) !== null ? null : "seen";
+      // An effect counted on a binding whose alias a name bound in here hides runs on that other value instead, and so
+      // does a `fetch` the file or this function binds again (an import, a parameter).
+      if (effectOf.has(n)) {
+        const fetched = unwrap(n.callee);
+        const rebound = fetched.type === "Identifier" && fetched.name === "fetch" && !isGlobal(fetched);
+        return rebound || (callOn(n) === null && bindingCall(n, ctx) !== null) ? null : "seen";
+      }
       const tagged = n.type === "TaggedTemplateExpression";
       const callee = unwrap(tagged ? n.tag : n.callee);
       const args: N[] = tagged ? n.quasi.expressions : n.arguments;
@@ -538,6 +543,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         const passed = method === "call" ? args.slice(1) : literal ? list.elements : [];
         return envMisfit(via, passed, 0, method === "call" || literal) ? null : { fn: via, given: givenFor(via, passed, 0, false) };
       }
+      // Any other function `call` or `apply` may run (one an alias or a choice names) is not followed here.
+      if ((method === "call" || method === "apply") && holdsCode(callee.object)) return null;
       if (callee.type === "Identifier") {
         // Set again after its declaration (a default parameter value included): which function runs is not known.
         if (rewrites(callee, writes.names).length > 0) return null;
@@ -610,10 +617,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
     /**
      * Whether a reference to a top-level value outside this scope may change what it holds, by code this scan does not
      * follow from here: a call on it or on a part of it given anything but plain data (`handlers.set(k, v)`), save a
-     * method its own object literal defines (same-file code, followed where it is called) and a built-in one that only
-     * reads (READS); the value or a part of it handed to a call that may keep or change it (`register(handlers)`); the
-     * value kept under another name or in another value, returned, iterated, spread or exported. Reading a part
-     * (`CONFIG.retries`), testing or comparing the value, and writing to it (see writesOf) change nothing here.
+     * method its own object literal defines (same-file code, followed where it is called), a built-in one that only
+     * reads (READS) and one of a built-in instance that keeps nothing; the value or a part of it handed to a call that
+     * may keep or change it (`register(handlers)`); the value kept under another name or in another value, returned,
+     * iterated, spread or exported. Reading a part (`CONFIG.retries`), testing or comparing the value, and writing to it
+     * (see writesOf) change nothing here.
      * shortcut: a part or an element kept under another name (`const list = CONFIG.list; list.push(fn)`,
      * `handlers.get(k).run = fn`) is not followed; follow member chains and elements too if tables are built that way.
      * shortcut: a parameter or local elsewhere that shares the value's name counts as the value; tell those scopes apart
@@ -635,8 +643,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         const holder = topLevel(program, r.name);
         const method = memberName(unwrap(t)) ?? "";
         const own = holder?.type === "ObjectExpression" && receiver === r && methodsOf(holder.properties, functions).has(method);
+        // An instance of a built-in class that keeps nothing it is given (KEEPS), such as a TextEncoder or a URL.
+        const made = holder?.type === "NewExpression" ? unwrap(holder.callee) : null;
+        const plainInstance = receiver === r && made?.type === "Identifier" && isGlobal(made) && !KEEPS.has(made.name);
         const given: N[] = p.type === "TaggedTemplateExpression" ? p.quasi.expressions : p.arguments;
-        return !own && !READS.has(method) && !primitivePart(program, receiver) && !given.every(isData);
+        return !own && !plainInstance && !READS.has(method) && !primitivePart(program, receiver) && !given.every(isData);
       }
       const call = argumentOf(ctx, t);
       if (call) return !primitivePart(program, t) && !effectOf.has(call) && !(call.type !== "TaggedTemplateExpression" && takesData(call));

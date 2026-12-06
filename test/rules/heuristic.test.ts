@@ -185,6 +185,7 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     ["a table filled through a module-level alias", 'import { deliver } from "./deliver";\nconst handlers = new Map();\nconst alias = handlers;\nalias.set("k", { run: (m) => deliver(m) });', 'for (const m of batch.messages) await handlers.get("k").run(m);'],
     ["an exported table, which another module may fill", "export const handlers = new Map();", 'for (const m of batch.messages) await handlers.get("k").run(m);'],
     ["thenables a module-level push keeps, awaited together", 'import { deliver } from "./deliver";\nconst hooks = [];\nhooks.push({ then: (r) => deliver(r) });', "for (const m of batch.messages) await Promise.all(hooks);"],
+    ["a same-file function run through call() on a top-level alias", 'import { deliver } from "./deliver";\nasync function handle(m) { await deliver(m); }\nconst h = handle;', "for (const m of batch.messages) await h.call(null, m);"],
   ])("are unknown, from the scanner's own fact, for a consumer that calls %s", (_, top, body) => {
     const text = `const URL = "https://hooks.example.invalid";\n${top}\nexport default { async queue(batch, env) { ${body} } };`;
     const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
@@ -250,6 +251,20 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     }
   });
 
+  // A `fetch` the file or a function binds again is that value, not the global: what it runs is not read.
+  it.each([
+    ["an imported fetch", 'import { fetch } from "./client";', "for (const m of batch.messages) await fetch(m.body);"],
+    ["a destructured fetch", 'import * as lib from "./lib";\nconst { fetch } = lib;', "for (const m of batch.messages) await fetch(m.body);"],
+    ["a parameter named fetch, given an import", 'import { client } from "./client";\nasync function send(fetch, m) { await fetch(m.body); }', "for (const m of batch.messages) await send(client, m);"],
+  ])("are unknown, from the scanner's own fact, for a consumer that calls %s", (_, top, body) => {
+    const text = `${top}\nexport default { async queue(batch, env) { ${body} } };`;
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, complete: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) expect(only(rule, hidden), rule.id).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
   // A binding alias is told by name too: a callback's `const q = client` is the import, whatever `q` is outside.
   it("is unknown, from the scanner's own fact, for a consumer whose callback hides a binding alias with an import", () => {
     const text = 'import { client } from "./client";\nexport default { async queue(batch, env) { const q = env.Q; batch.messages.forEach((m) => { const q = client; q.send(m.body); }); } };';
@@ -294,6 +309,7 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     ["a string constant other code also passes on", 'const PREFIX = "job:";\nfunction tag(s) { return s.startsWith(PREFIX); }', "for (const m of batch.messages) { if (m.body.startsWith(PREFIX)) console.log(tag(m.body)); }", []],
     ["a list other code only reads", 'const ALLOWED = ["a", "b"];\nfunction ok(x) { return ALLOWED.includes(x); }', "for (const m of batch.messages) { if (ALLOWED.includes(m.body.o) && ok(m.body.o)) console.log(m.body); }", []],
     ["a config whose number other code passes on", "const LIMIT = { max: 5 };\nfunction cap(n) { return Math.min(LIMIT.max, n); }", "for (const m of batch.messages) console.log(Math.min(LIMIT.max, m.body.n), cap(1));", []],
+    ["a built-in encoder other code also uses", "const enc = new TextEncoder();\nexport function digest(s) { return enc.encode(s); }", "for (const m of batch.messages) console.log(enc.encode(m.body));", []],
     [
       "a service object other code also calls",
       'const mailer = { async send(to) { await fetch("https://mail.example.invalid", { method: "POST", body: to }); } };\nexport function notify(x) { return mailer.send(x.to); }',
