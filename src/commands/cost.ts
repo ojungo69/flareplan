@@ -4,7 +4,7 @@ import type { Action, Envelope } from "../core/schema/actions.ts";
 import type { UsageInput } from "../core/schema/inputs.ts";
 import { estimateAccountCost, type Scenario, totalOf } from "../cost/estimate.ts";
 import { loadPrices } from "../cost/prices.ts";
-import { defaultInputsDir, projectsOfAccount, readUsage } from "../cost/usage.ts";
+import { DEFAULT_USAGE_REL, projectsOfAccount, readUsage } from "../cost/usage.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const SCENARIOS: Scenario[] = ["low", "mid", "high"];
@@ -25,13 +25,16 @@ export const cost: Command = (argv, ctx) =>
     const missing: string[] = [];
     for (const m of members) {
       // This repository may keep its state elsewhere (--state-dir); the others are looked up in their default place.
-      const u = await readUsage(m.repo === root.repo ? root.inputs : defaultInputsDir(m.repo));
+      // Another project's whole path is checked from its repository, so a symlinked .flareplan or inputs there is refused.
+      const u = m.repo === root.repo ? await readUsage(root.inputs) : await readUsage(m.repo, DEFAULT_USAGE_REL);
       if (u) usages.push(u);
       else missing.push(m.project);
     }
     const plans = [...new Set(usages.map((u) => u.plan))];
     if (plans.length > 1) throw new FlareplanError("E_VALIDATION", { path: "usage.yaml", expected: "one plan per account", got: "plans_differ" });
     const plan = plans[0] ?? "paid";
+    // Without a usage.yaml nothing states the plan; paid is a default, and the result says so.
+    const planAssumed = plans.length === 0;
 
     const actions: Action[] = missing.map((p) =>
       makeAction(`cost.usage-missing:${p}`, {
@@ -48,6 +51,7 @@ export const cost: Command = (argv, ctx) =>
       const est = estimateAccountCost({ plan, projects: usages, unregistered: null, candidate: null, scenario });
       const notes = [...est.notes];
       if (!account) notes.push("allowances are applied as if this project were alone on its account; use --account for the shared view");
+      if (planAssumed) notes.push("plan assumed to be paid: no usage.yaml states the plan");
       if (missing.length > 0) notes.push(`${missing.length} project(s) have no usage.yaml and are not counted`);
       return {
         kind: "cost",
@@ -55,12 +59,16 @@ export const cost: Command = (argv, ctx) =>
         ...(acct ? { account_label: acct.label } : {}),
         scenario,
         plan,
+        plan_basis: planAssumed ? "assumed_paid" : "usage.yaml",
         projects: members.length,
         // Public price list applied to usage the user gave: an estimate or a projection, never a bill.
         estimate_kind: usages.length > 0 && usages.every((u) => u.provenance === "observed") ? "projection_from_observed_usage" : "list_price_estimate",
         base: est.base,
         subscription_usd: plan === "paid" ? prices.subscription.paid_usd_per_month : null,
         total_usd: totalOf(est.base),
+        // The sum covers the metrics that have a price and usage; it is not the whole bill while anything is uncomputed or a usage file is missing.
+        total_scope: "priced_metrics_only",
+        total_complete: est.uncomputed.length === 0 && missing.length === 0,
         limits_exceeded: est.limits_exceeded,
         uncomputed: est.uncomputed,
         notes,

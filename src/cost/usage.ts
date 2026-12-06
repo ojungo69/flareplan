@@ -8,12 +8,15 @@ import { parseInput, readYaml } from "../core/schema/parse.ts";
 
 const MAX_BYTES = 256 * 1024;
 
-/** null when the file is absent: the caller reports it as missing, never as zero usage. */
-export async function readUsage(inputsDir: string): Promise<UsageInput | null> {
+/**
+ * null when the file is absent: the caller reports it as missing, never as zero usage. `rel` is the path under `dir`;
+ * for another project it is the whole `.flareplan/inputs/usage.yaml`, so a symlinked `.flareplan` is refused too.
+ */
+export async function readUsage(dir: string, rel = "usage.yaml"): Promise<UsageInput | null> {
   const file = "usage.yaml";
   let text: string;
   try {
-    text = await readFileCapped(await safePath(inputsDir, file), MAX_BYTES);
+    text = await readFileCapped(await safePath(dir, rel), MAX_BYTES);
   } catch (e) {
     if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
     throw e;
@@ -49,4 +52,4 @@ export async function projectsOfAccount(repo: string): Promise<{ label: string; 
 }
 
 /** Usage lives with the project's own inputs; another project's state directory is not known, so its default one is used. */
-export const defaultInputsDir = (repo: string) => join(repo, ".flareplan", "inputs");
+export const DEFAULT_USAGE_REL = join(".flareplan", "inputs", "usage.yaml");
