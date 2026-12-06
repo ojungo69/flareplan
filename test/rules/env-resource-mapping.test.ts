@@ -84,7 +84,8 @@ describe("env.resource-mapping (spec §9.2)", () => {
       ["KV:A@default,B@staging", "fail"],
       ["KV:A@staging,B@default", "fail"],
     ]);
-    expect(actionsOf(run({ config: swapped, settings: settingsUnmapped }))).toHaveLength(2);
+    // Two subjects, so two Action IDs (actionsOf may still merge them: they ask the same question).
+    expect(new Set(run({ config: swapped, settings: settingsUnmapped }).flatMap((r) => r.actions.map((a) => a.id))).size).toBe(2);
   });
 
   it("is silent without a config", () => {
