@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import { ProjectSettings } from "../../src/core/schema/inputs.ts";
+import { bindingRemoteToProd } from "../../src/rules/binding-remote-to-prod.ts";
+import { ProjectConfig } from "../../src/core/schema/config.ts";
+import { config, model, settings, withEnv } from "./deterministic-model.ts";
+
+const kv = (id: string, remote: boolean) => ({ type: "kv" as const, name: "BOOKINGS", id, remote });
+const withRemote = (m: ReturnType<typeof model>, env: string, id: string) => ({ ...m, config: ProjectConfig.parse({ ...m.config!, environments: m.config!.environments.map((e) => (e.name === env ? { ...e, bindings: [kv(id, true)] } : e)) }) });
+const run = (m: ReturnType<typeof model>) => bindingRemoteToProd.evaluate(m);
+
+describe("binding.remote-to-prod (spec §9.2)", () => {
+  it("has nothing to say when no binding is remote", () => {
+    expect(run(model())).toEqual([]);
+  });
+
+  it("fails critical when a remote binding belongs to an environment marked production", () => {
+    const [r] = run(model({ config: withEnv("production", { bindings: [kv("00000000000000000000000000000003", true)] }) }));
+    expect(r).toMatchObject({ subject: "production.BOOKINGS", status: "fail", severity: "critical", provenance: "observed", actions: [] });
+    expect(r?.evidence).toEqual([{ type: "config", file: "wrangler.jsonc", path: "kv_namespaces" }]);
+  });
+
+  it("fails critical when a remote binding in another environment uses production's resource", () => {
+    const [r] = run(model({ config: withEnv("staging", { bindings: [kv("00000000000000000000000000000003", true)] }) }));
+    expect(r).toMatchObject({ subject: "staging.BOOKINGS", status: "fail", severity: "critical" });
+  });
+
+  it("passes a remote binding that points to its own non-production resource", () => {
+    expect(run(model({ config: withEnv("staging", { bindings: [kv("00000000000000000000000000000002", true)] }) }))).toMatchObject([{ status: "pass", severity: "info" }]);
+  });
+
+  it("is unknown with a confirm_account action when the environment is not in the mapping", () => {
+    const partial = ProjectSettings.parse({ ...settings, environments: { default: settings.environments!.default } });
+    const [r] = run(model({ settings: partial, config: withEnv("staging", { bindings: [kv("00000000000000000000000000000002", true)] }) }));
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "confirm_account", actor: "user" }] });
+  });
+
+  it("is unknown when flareplan.yaml has no environments at all", () => {
+    const bare = ProjectSettings.parse({ project: "example-app" });
+    expect(run(model({ settings: bare, config: withEnv("default", { bindings: [kv("00000000000000000000000000000001", true)] }) }))).toMatchObject([{ status: "unknown", actions: [{ kind: "confirm_account" }] }]);
+  });
+
+  it("is unknown, not pass, when no environment is marked production, whatever the names say", () => {
+    const noFlag = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, production: { account: "main", deployed: true } } });
+    expect(run(model({ settings: noFlag, config: withEnv("production", { bindings: [kv("00000000000000000000000000000003", true)] }) }))).toMatchObject([{ status: "unknown", actions: [{ kind: "confirm_account" }] }]);
+    expect(run(model({ settings: noFlag, config: withEnv("staging", { bindings: [kv("00000000000000000000000000000002", true)] }) }))).toMatchObject([{ status: "unknown" }]);
+  });
+
+  it("is unknown when the production environment is mapped but absent from the config", () => {
+    const m = model({ config: ProjectConfig.parse({ ...config, environments: config.environments.filter((e) => e.name !== "production") }), settings });
+    expect(run(withRemote(m, "staging", "00000000000000000000000000000002"))).toMatchObject([{ status: "unknown" }]);
+  });
+
+  it("is unknown when this environment's production flag is unset, even if another is production", () => {
+    const unset = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: false } } });
+    expect(run(model({ settings: unset, config: withEnv("staging", { bindings: [kv("00000000000000000000000000000002", true)] }) }))).toMatchObject([{ status: "unknown" }]);
+  });
+
+  it("fails critical on a shared production resource even when the environment is not in the mapping", () => {
+    const partial = ProjectSettings.parse({ ...settings, environments: { production: settings.environments!.production! } });
+    expect(run(model({ settings: partial, config: withEnv("staging", { bindings: [kv("00000000000000000000000000000003", true)] }) }))).toMatchObject([{ status: "fail", severity: "critical" }]);
+  });
+
+  it("gives two unnamed bindings of one type different subjects", () => {
+    const b = (key: string) => ({ type: "other" as const, name: null, config_key: key, remote: true });
+    const subjects = run(model({ config: withEnv("staging", { bindings: [b("a"), b("b")] }) })).map((r) => r.subject);
+    expect(new Set(subjects).size).toBe(2);
+  });
+});

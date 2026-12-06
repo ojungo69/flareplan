@@ -1,0 +1,10 @@
+{
+  "project": "example-app",
+  "config": "wrangler.jsonc",
+  "environments": {
+    "default": { "account": "main", "deployed": true, "production": false },
+    "staging": { "account": "main", "deployed": false, "production": false },
+    "production": { "account": "main", "deployed": true, "production": true }
+  },
+  "accounts": { "main": { "cf_profile": "default" } }
+}

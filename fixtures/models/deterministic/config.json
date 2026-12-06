@@ -1,0 +1,54 @@
+{
+  "format": "wrangler-jsonc",
+  "file": "wrangler.jsonc",
+  "file_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000011",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "environments": [
+    {
+      "name": "default",
+      "worker_name": "example-worker",
+      "worker_name_provenance": "documented",
+      "account_id_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000012",
+      "bindings": [
+        { "type": "kv", "name": "BOOKINGS", "id": "00000000000000000000000000000001", "remote": false },
+        { "type": "d1", "name": "DB", "database_id": "00000000-0000-0000-0000-000000000001", "database_name": "example-db", "migrations_dir": null, "remote": false },
+        { "type": "r2", "name": "FILES", "bucket_name": "example-bucket", "remote": false },
+        { "type": "queue_producer", "name": "NOTIFY", "queue": "example-queue" },
+        { "type": "durable_object", "name": "SLOTS", "class_name": "SlotCoordinator", "script_name": null }
+      ],
+      "queue_consumers": [],
+      "secrets_required": ["STRIPE_KEY"],
+      "crons": [],
+      "do": { "exports": [], "migrations": [] },
+      "unresolved": []
+    },
+    {
+      "name": "staging",
+      "worker_name": "example-worker-staging",
+      "worker_name_provenance": "inferred",
+      "account_id_hash": null,
+      "bindings": [{ "type": "kv", "name": "BOOKINGS", "id": "00000000000000000000000000000002", "remote": false }],
+      "queue_consumers": [],
+      "secrets_required": [],
+      "crons": [],
+      "do": { "exports": [], "migrations": [] },
+      "unresolved": []
+    },
+    {
+      "name": "production",
+      "worker_name": "example-worker-production",
+      "worker_name_provenance": "documented",
+      "account_id_hash": null,
+      "bindings": [{ "type": "kv", "name": "BOOKINGS", "id": "00000000000000000000000000000003", "remote": false }],
+      "queue_consumers": [],
+      "secrets_required": [],
+      "crons": [],
+      "do": { "exports": [], "migrations": [] },
+      "unresolved": []
+    }
+  ],
+  "unknown_keys": [],
+  "dynamic": [],
+  "candidates": ["wrangler.jsonc"]
+}

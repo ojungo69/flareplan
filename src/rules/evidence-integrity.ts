@@ -14,12 +14,14 @@ function refsOf(d: Decision): Ref[] {
   return [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)];
 }
 
-/** Found only against the current snapshot: an older snapshot's contents are not kept. */
-function observed(m: Model, text: string): boolean {
+/** Only the current snapshot's contents are kept, so an observation naming another snapshot cannot be checked. */
+function observation(m: Model, text: string): "found" | "absent" | "unchecked" {
   const o = OBSERVATION.exec(text);
-  if (!o || !m.account) return false;
+  if (!o) return "absent"; // it cannot name anything
+  const account = m.account;
+  if (!account || account.id !== o[1]) return "unchecked";
   const [, , type, name] = o;
-  return m.account.resources.some((r) => r.type === type && Object.values(r).some((v) => v === name));
+  return account.resources.some((r) => r.type === type && Object.values(r).some((v) => v === name)) ? "found" : "absent";
 }
 
 function toEvidence(ref: Ref): EvidenceRef[] {
@@ -31,13 +33,13 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
-  version: 1,
+  version: 2,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
   sources: [],
   limitations: [
-    "Task 6 slice: an observation is checked only against the current account snapshot and is unknown, never fail, when absent.",
+    "An observation is checked only against the current account snapshot; one that names another snapshot, or any when none is loaded, is unknown, never fail.",
   ],
   reads: ["decisions", "facts", "code", "account"],
   evaluate(m: Model): CheckResult[] {
@@ -54,7 +56,12 @@ export const evidenceIntegrity: Rule = {
           else if (f.freshness !== "current") notCurrent.push(ref.fact);
         } else if ("code" in ref) {
           if (!codeKeys.has(ref.code)) missing.push(ref.code);
-        } else if (!observed(m, ref.observation)) unobserved++;
+        } else {
+          // Absent from the very snapshot the claim cites means the claim names a resource that is not there.
+          const seen = observation(m, ref.observation);
+          if (seen === "absent") missing.push(ref.observation);
+          else if (seen === "unchecked") unobserved++;
+        }
       }
       const base = {
         subject: d.id,
@@ -70,6 +77,26 @@ export const evidenceIntegrity: Rule = {
           severity: "high",
           message: `${missing.length} of ${refs.length} evidence references do not resolve: ${missing.slice(0, 5).join(", ")}`.slice(0, 500),
           actions: [],
+        });
+      }
+      // Nothing cited means nothing was checked, which is not the same as every reference resolving.
+      if (refs.length === 0) {
+        return result(evidenceIntegrity, {
+          ...base,
+          status: "unknown",
+          severity: "medium",
+          message: "The decision cites no evidence, so there is nothing to check.",
+          actions: [
+            makeAction(`evidence.integrity:${d.id}:none`, {
+              kind: "ask_user",
+              actor: "user",
+              blocking: [d.id],
+              template: "decision_no_evidence",
+              params: { decision: d.id },
+              argv: ["check"],
+              doneWhen: `${d.id} cites at least one fact, code key or observation`,
+            }),
+          ],
         });
       }
       const actions = [

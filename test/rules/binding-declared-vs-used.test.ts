@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { InheritanceTable } from "../../src/core/schema/config.ts";
+import { ProjectSettings } from "../../src/core/schema/inputs.ts";
+import type { Model } from "../../src/core/schema/model.ts";
+import { bindingDeclaredVsUsed } from "../../src/rules/binding-declared-vs-used.ts";
+import { account, codeUsing, model, settings, withBindings, withEnv, withOp, withoutResources } from "./deterministic-model.ts";
+
+const run = (m: Model, subject: string) => bindingDeclaredVsUsed.evaluate(m).find((r) => r.subject === subject);
+const mappedWithout = (env: string) => ProjectSettings.parse({ ...settings, environments: Object.fromEntries(Object.entries(settings.environments!).filter(([k]) => k !== env)) });
+const noKv = withBindings("staging", []);
+
+describe("binding.declared-vs-used (spec §9.2)", () => {
+  it("1: passes a binding that the environment declares itself", () => {
+    expect(run(model({ code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS")).toMatchObject({ status: "pass", severity: "info" });
+  });
+
+  it("1: passes a binding that the inheritance table says the environment inherits", () => {
+    const inheritance = InheritanceTable.parse({ wrangler_version: "x", schema_sha256: "x", keys: { kv_namespaces: { status: "inherited", sources: [] } } });
+    expect(run(model({ config: noKv, inheritance, code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS")).toMatchObject({ status: "pass" });
+  });
+
+  it("2: fails a top-level binding that a deployed environment does not inherit", () => {
+    const m = model({ config: noKv, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } }), code: codeUsing(["BOOKINGS"]) });
+    expect(run(m, "staging.BOOKINGS")).toMatchObject({ status: "fail", severity: "high", actions: [] });
+  });
+
+  it("2: is not applicable while the environment is not deployed", () => {
+    expect(run(model({ config: noKv, code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS")).toMatchObject({ status: "not_applicable" });
+  });
+
+  it("2: is unknown, with an ask_user action, when deployment is not known", () => {
+    const r = run(model({ config: noKv, settings: mappedWithout("staging"), account: null, code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS");
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", why: { template: "env_deployment_unknown" } }] });
+  });
+
+  it("2: learns deployment from a complete workers.list when the mapping is silent", () => {
+    const m = (a: typeof account, hash: `sha256:${string}` | null = account.account.hash) => model({ config: withEnv("staging", { bindings: [], worker_name: "example-worker-production", account_id_hash: hash }), settings: mappedWithout("staging"), account: a, code: codeUsing(["BOOKINGS"]) });
+    expect(run(m(account), "staging.BOOKINGS")?.status).toBe("fail");
+    expect(run(m(withoutResources((r) => r.type === "worker" && r.name === "example-worker-production")), "staging.BOOKINGS")?.status).toBe("not_applicable");
+    // A cut-off worker listing proves nothing either way.
+    expect(run(m(withOp("workers.list", "partial")), "staging.BOOKINGS")?.status).toBe("unknown");
+    // The listing belongs to an account the environment is not known to use: it must not decide deployment.
+    expect(run(m(account, null), "staging.BOOKINGS")?.status).toBe("unknown");
+    expect(run(m(account, `sha256:${"9".repeat(64)}` as const), "staging.BOOKINGS")?.status).toBe("unknown");
+  });
+
+  it("2: is unknown when the inheritance of the key is not known", () => {
+    const inheritance = InheritanceTable.parse({ wrangler_version: "x", schema_sha256: "x", keys: {} });
+    const r = run(model({ config: noKv, inheritance, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } }), code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS");
+    expect(r).toMatchObject({ status: "unknown", actions: [{ why: { template: "inheritance_unknown" } }] });
+  });
+
+  it("3: a name declared nowhere is unknown, never fail, and a secret candidate says so", () => {
+    const r = run(model({ code: codeUsing(["STRIPE_KEY"]) }), "staging.STRIPE_KEY");
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", options: ["secret", "missing-binding"], why: { template: "binding_secret_candidate" } }] });
+    expect(run(model({ code: codeUsing(["OTHER"]) }), "staging.OTHER")).toMatchObject({ status: "unknown", actions: [{ why: { template: "binding_undeclared" } }] });
+  });
+
+  it("3: passes a name that the environment lists as a required secret", () => {
+    expect(run(model({ code: codeUsing(["STRIPE_KEY"]) }), "default.STRIPE_KEY")).toMatchObject({ status: "pass" });
+  });
+
+  it("4: keys the reader could not resolve make a missing binding unknown and are listed as not examined", () => {
+    const withUnresolved = withEnv("default", { unresolved: [{ key: "kv_namespaces[1]", reason: "dynamic" }] });
+    const r = run(model({ config: withUnresolved, code: codeUsing(["SESSION"]) }), "default.SESSION");
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user" }] });
+    expect(r?.scope.not_examined).toContainEqual({ item: "kv_namespaces[1]", reason: "unsupported_syntax" });
+  });
+
+  it("notes a declared binding that the code does not use as info", () => {
+    expect(run(model(), "default.FILES")).toMatchObject({ status: "pass", severity: "info" });
+  });
+
+  it("is unknown when the code uses bindings but no config was read", () => {
+    expect(bindingDeclaredVsUsed.evaluate(model({ config: null, code: codeUsing(["X"]) }))).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user" }] }]);
+    expect(bindingDeclaredVsUsed.evaluate(model({ config: null }))).toEqual([]);
+  });
+
+});
