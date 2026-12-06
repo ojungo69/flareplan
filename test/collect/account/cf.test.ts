@@ -44,8 +44,8 @@ describe("ALLOWLIST", () => {
       const { fact, requiredPermission } = ALLOWLIST[op];
       if (fact !== null) expect(seed.get(fact), op).toContain(`\`${requiredPermission}\``);
     }
-    // No seed fact quotes these permissions yet: /workers/workers (what `cf workers list` reads), DO namespaces, Worker settings.
-    expect(OpName.options.filter((op) => ALLOWLIST[op].fact === null)).toEqual(["workers.list", "workers.settings", "do.namespaces.list"]);
+    // No seed fact quotes the permissions of Worker settings yet (cf has no command for it).
+    expect(OpName.options.filter((op) => ALLOWLIST[op].fact === null)).toEqual(["workers.settings"]);
   });
 });
 

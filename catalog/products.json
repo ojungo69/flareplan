@@ -6,7 +6,14 @@
     "llms_url": "https://developers.cloudflare.com/workers/llms.txt",
     "rss_url": "https://developers.cloudflare.com/changelog/rss/workers.xml",
     "status": { "value": "unknown", "fact_ids": [] },
-    "capabilities": [],
+    "capabilities": [
+      {
+        "product": "workers",
+        "capability": "scheduled-execution",
+        "condition": "Only through Cron Triggers: cron definitions in the triggers key call the Worker's scheduled handler.",
+        "fact_ids": ["SF-workers-cron-triggers"]
+      }
+    ],
     "checked_at": "2026-12-06"
   },
   {
@@ -223,7 +230,14 @@
     "llms_url": "https://developers.cloudflare.com/ai-search/llms.txt",
     "rss_url": null,
     "status": { "value": "unknown", "fact_ids": ["SF-status-ai-search"] },
-    "capabilities": [],
+    "capabilities": [
+      {
+        "product": "ai-search",
+        "capability": "managed-retrieval",
+        "condition": "Over the data given to an AI Search instance; its overview states plan availability but no beta or GA label.",
+        "fact_ids": ["SF-ai-search-managed-retrieval", "SF-status-ai-search"]
+      }
+    ],
     "checked_at": "2026-12-06"
   },
   {
@@ -233,7 +247,14 @@
     "llms_url": "https://developers.cloudflare.com/agent-memory/llms.txt",
     "rss_url": null,
     "status": { "value": "private-beta", "fact_ids": ["SF-status-agent-memory"] },
-    "capabilities": [],
+    "capabilities": [
+      {
+        "product": "agent-memory",
+        "capability": "agent-memory",
+        "condition": "Private beta: not confirmed for production use.",
+        "fact_ids": ["SF-agent-memory-durable", "SF-status-agent-memory"]
+      }
+    ],
     "checked_at": "2026-12-06"
   }
 ]

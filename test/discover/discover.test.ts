@@ -103,12 +103,24 @@ describe("discover", () => {
     expect(discover(req({ ...text, capabilities: [] }), model()).capabilities).toEqual(["single-winner"]);
   });
 
-  it("keeps a capability nobody claims or denies unverified, not missing (Workers do run on cron)", () => {
-    const r = discover(req({ capabilities: ["scheduled-execution"] }), model({ config: configWith([d1]) }));
+  it("keeps a capability nobody claims or denies unverified, not missing", () => {
+    // Every capability has a claimant in the shipped catalog, so this one silences the Workers cron claim.
+    const catalog = loadCatalog();
+    const silent = { ...catalog, products: catalog.products.map((p) => ({ ...p, capabilities: p.capabilities.filter((c) => c.capability !== "scheduled-execution") })) };
+    const r = discover(req({ capabilities: ["scheduled-execution"] }), model({ config: configWith([d1]), catalog: silent }));
     expect(by(r, "status-quo").missing).toEqual([]);
     expect(by(r, "status-quo").unverified).toEqual(["scheduled-execution"]);
     expect(by(r, "status-quo").facts).toEqual([{ capability: "scheduled-execution", fact_ids: [] }]);
+    expect(by(r, "minimal-change").unverified).toEqual(["scheduled-execution"]);
     expect(r.candidates.map((c) => c.kind)).toEqual(["status-quo", "minimal-change"]);
+  });
+
+  it("keeps the Agent Memory claim unverified while the product is in private beta, citing the status fact", () => {
+    const r = discover(req({ capabilities: ["agent-memory"] }), model({ config: configWith([kv]) }));
+    const c = by(r, "minimal-change");
+    expect(c.products).toContain("agent-memory");
+    expect([c.satisfies, c.unverified, c.missing]).toEqual([[], ["agent-memory"], []]);
+    expect(c.facts).toEqual([{ capability: "agent-memory", fact_ids: ["SF-agent-memory-durable", "SF-status-agent-memory"] }]);
   });
 
   it("reports declared capabilities as declared and lexicon guesses as guessed", () => {

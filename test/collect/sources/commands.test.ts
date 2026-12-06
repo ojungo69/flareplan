@@ -211,8 +211,8 @@ describe("facts", () => {
   it("lists seed and added facts, shows one, and searches", async () => {
     await add(KV_URL, "kv-atomic-guidance", "KV is not ideal for applications where you need support for atomic operations");
     const list = (await run(["facts", "list"])).env;
-    expect(list.results).toHaveLength(243);
-    expect(list.summary).toBe("243 facts (seed 242, added 1): current 243, stale 0, conflict 0, unavailable 0; needs_review 0; suspicious 0");
+    expect(list.results).toHaveLength(259);
+    expect(list.summary).toBe("259 facts (seed 258, added 1): current 259, stale 0, conflict 0, unavailable 0; needs_review 0; suspicious 0");
     expect((await run(["facts", "show", "SF-kv-no-atomic"])).env.results).toEqual([expect.objectContaining({ id: "SF-kv-no-atomic", origin: "seed" })]);
     const hits = (await run(["facts", "search", "atomic", "kv"])).env.results as SourceFact[];
     expect(hits.map((f) => f.id)).toEqual(expect.arrayContaining(["SF-kv-no-atomic", expect.stringMatching(/^SF-kv-atomic-guidance-/)]));

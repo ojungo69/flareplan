@@ -79,6 +79,13 @@ describe("catalog", () => {
     expect(claim("r2", "single-winner")?.fact_ids).toContain("SF-r2-conditional-write");
   });
 
+  it("claims cron, managed retrieval and agent memory only on their verified facts, with their conditions", () => {
+    expect(claim("workers", "scheduled-execution")).toMatchObject({ condition: expect.stringContaining("Cron Triggers"), fact_ids: ["SF-workers-cron-triggers"] });
+    expect(claim("ai-search", "managed-retrieval")?.fact_ids).toEqual(["SF-ai-search-managed-retrieval", "SF-status-ai-search"]);
+    expect(claim("agent-memory", "agent-memory")).toMatchObject({ condition: expect.stringContaining("Private beta"), fact_ids: ["SF-agent-memory-durable", "SF-status-agent-memory"] });
+    for (const id of ["SF-workers-cron-triggers", "SF-ai-search-managed-retrieval", "SF-agent-memory-durable"]) expect(seed.get(id)?.review, id).toBe("reviewed");
+  });
+
   it("gives KV no single-winner or atomic claim and records why", () => {
     expect(claim("kv", "single-winner")).toBeUndefined();
     expect(claim("kv", "atomic-conditional-write")).toBeUndefined();
