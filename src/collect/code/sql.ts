@@ -25,10 +25,10 @@ export const SQL_FACT_MAX = 500;
 const IDENT = String.raw`(?:"[^"]+"|\x60[^\x60]+\x60|\[[^\]]+\]|[A-Za-z_][\w$]*)`;
 const NAME = String.raw`(${IDENT}(?:\s*\.\s*${IDENT})?)`;
 
-/** Comments out, whitespace collapsed. A `--` inside a string literal is cut too; that only loses detail. */
+/** Comments out, whitespace collapsed. A `--` or `/*` inside a string literal or a quoted name is text, not a comment. */
 function strip(sql: string): string {
   return sql
-    .replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ")
+    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === "-" || m[0] === "/" ? " " : m))
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -155,7 +155,9 @@ export type Constraint = { table: string; columns: string[]; primaryKey: boolean
 
 // Statements of a migration that change which tables and constraints exist, each anchored at a statement's start.
 const CREATE_TABLE = new RegExp(String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(IF\s+NOT\s+EXISTS\s+)?${NAME}\s*(\()?`, "i");
-const UNIQUE_INDEX = new RegExp(String.raw`^CREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(([^)]*)\)`, "i");
+const UNIQUE_INDEX = new RegExp(String.raw`^CREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(`, "i");
+// An indexed column of a unique index that is a plain column, not an expression such as `lower(slot)`.
+const PLAIN_COLUMN = new RegExp(String.raw`^${IDENT}(?:\s+COLLATE\s+\w+)?(?:\s+(?:ASC|DESC))?$`, "i");
 const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX)\s+(?:IF\s+EXISTS\s+)?${NAME}`, "i");
 // `RENAME TO t` renames the table; `RENAME [COLUMN] a TO b` a column.
 const RENAME = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+RENAME\s+(?:(?:COLUMN\s+)?${NAME}\s+)?TO\s+${NAME}`, "i");
@@ -181,7 +183,8 @@ function tableConstraints(table: string, body: string): Constraint[] {
  * DROP TABLE, DROP INDEX and ALTER TABLE … RENAME, so the table rebuild drizzle-kit and Prisma write (CREATE TABLE
  * __new_t …; DROP TABLE t; ALTER TABLE __new_t RENAME TO t) leaves the new table's constraints on t, even when an
  * earlier file created t. `whole` is false for a table whose history they do not show (renamed from a table they do
- * not create, or only given an index): it may have constraints they do not list.
+ * not create, or only given an index, or given a unique index on an expression or a partial one): it may have
+ * constraints they do not list.
  */
 export function migratedTables(sqlTexts: string[]): Map<string, { whole: boolean; constraints: Constraint[] }> {
   const tables = new Map<string, { whole: boolean; constraints: (Constraint & { index?: string })[] }>();
@@ -195,7 +198,11 @@ export function migratedTables(sqlTexts: string[]): Map<string, { whole: boolean
     } else if ((m = UNIQUE_INDEX.exec(s))) {
       const table = unquote(m[2] ?? "");
       const t = tables.get(table.toLowerCase()) ?? { whole: false, constraints: [] };
-      t.constraints.push({ table, columns: columns(m[3] ?? ""), primaryKey: false, index: unquote(m[1] ?? "").toLowerCase() });
+      const open = m.index + m[0].length - 1;
+      const list = balanced(s, open);
+      // One on an expression or a partial one (WHERE) makes some duplicates conflict, but on no columns read here.
+      if (/\bWHERE\b/i.test(s.slice(open + list.length + 2)) || !splitTop(list).every((c) => PLAIN_COLUMN.test(c.trim()))) t.whole = false;
+      else t.constraints.push({ table, columns: columns(list), primaryKey: false, index: unquote(m[1] ?? "").toLowerCase() });
       tables.set(table.toLowerCase(), t);
     } else if ((m = DROP.exec(s))) {
       // A table's indexes go with it.

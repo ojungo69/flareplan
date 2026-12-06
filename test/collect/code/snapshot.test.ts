@@ -278,6 +278,26 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
   });
 
+  // A unique index the replay cannot read as plain columns (on an expression, or partial) still makes some duplicates
+  // conflict: the table is not known whole, so no mitigation of the claim is dropped, and none is added on its account.
+  // A comment marker inside a seed string hides none of the statements after it.
+  it.each([
+    ["a unique index on an expression", "CREATE UNIQUE INDEX bookings_slot ON bookings (lower(slot));", [], ["checks_changes", "on_conflict"]],
+    ["a partial unique index", "CREATE UNIQUE INDEX bookings_slot ON bookings (slot) WHERE user IS NOT NULL;", [], ["checks_changes", "on_conflict"]],
+    [
+      "a seed string with a comment marker before a unique index",
+      "INSERT INTO routes VALUES ('/api/*');\nCREATE UNIQUE INDEX bookings_slot ON bookings (slot);\n/* done */",
+      [{ table: "bookings", columns: ["slot"] }],
+      ["checks_changes", "unique_constraint", "on_conflict"],
+    ],
+  ])("reads a checked INSERT OR IGNORE's table with %s", async (_, more, unique, expected) => {
+    await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT, user TEXT);\n${more}\n`);
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.unique_constraints).toEqual(unique);
+    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([expected]);
+  });
+
   // Its constraints before the rename are not in the migrations read: no claim is dropped on a guess.
   it("keeps a checked INSERT OR IGNORE's mitigations for a table renamed from one the migrations do not create", async () => {
     await put("migrations/0002_rename.sql", "ALTER TABLE legacy_bookings RENAME TO bookings;\n");
