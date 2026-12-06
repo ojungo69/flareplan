@@ -304,6 +304,34 @@ describe("queue consumer", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: signals, complete: false });
   });
 
+  // The name of the header alone is no sign that a request sends it: the scanner counts it only where a header is set.
+  it.each([
+    ["read from a response", 'const res = await fetch(URL, { method: "POST", body: JSON.stringify(m.body) }); console.log(res.headers.get("Idempotency-Key"));'],
+    ["read from the message", 'await fetch(URL, { method: "POST", body: JSON.stringify(m.body), headers: { "X-Id": m.body.headers["idempotency-key"] } });'],
+    ["kept in a const that no request sends", 'const H = "Idempotency-Key"; await fetch(URL, { method: "POST", body: JSON.stringify(m.body) });'],
+    ["destructured from the message's headers", 'const { "Idempotency-Key": k } = m.body.headers; await fetch(URL, { method: "POST", body: JSON.stringify({ k }) });'],
+  ])("gives no idempotency_header signal for the header's name %s", (_, body) => {
+    const r = scan(`const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], dedup_signals: [], complete: true });
+  });
+
+  it.each([
+    ["a key of a header object", 'await fetch(URL, { method: "POST", headers: { "Idempotency-Key": m.body.key } });'],
+    ["Headers.set()", 'const h = new Headers(); h.set("Idempotency-Key", m.body.key); await fetch(URL, { method: "POST", headers: h });'],
+    ["Headers.append()", 'const h = new Headers(); h.append("idempotency-key", m.body.key); await fetch(URL, { method: "POST", headers: h });'],
+  ])("gives the idempotency_header signal for the header set as %s", (_, body) => {
+    const r = scan(`const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], dedup_signals: ["idempotency_header"], complete: true });
+  });
+
+  it("counts resuming an R2 multipart upload as an R2 write, as creating one is", () => {
+    const r = scan(
+      "export default { async queue(batch, env) { for (const m of batch.messages) { const up = env.FILES.resumeMultipartUpload(m.body.key, m.body.uploadId); await up.uploadPart(m.body.part, m.body.data); } } };",
+      { FILES: "r2" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["r2_write"], per_message_ack: false, complete: true });
+  });
+
   it("counts ON CONFLICT DO NOTHING when such inserts are all the consumer does", () => {
     const r = scan("export default { async queue(batch, env) { for (const m of batch.messages) await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run(); } };", {
       DB: "d1",

@@ -26,7 +26,8 @@ import type { KvOp } from "./kv.ts";
 const SIDE_EFFECTS: SideEffect[] = ["external_fetch", "d1_write", "kv_write", "queue_send", "r2_write", "do_call"];
 const SIGNALS: DedupSignal[] = ["dedup_key_before_effect", "on_conflict", "idempotency_header", "message_id_check"];
 const SEND = new Set(["send", "sendBatch"]);
-const R2_WRITE = new Set(["put", "delete", "createMultipartUpload"]);
+// A multipart upload's parts and completion run on the handle these return: the write counts where the handle is made.
+const R2_WRITE = new Set(["put", "delete", "createMultipartUpload", "resumeMultipartUpload"]);
 const DO_STUB = new Set(["get", "getByName"]);
 const LOOP_METHODS = new Set(["forEach", "map"]);
 
@@ -784,7 +785,14 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const ignoring = effects.filter((x) => runOf.get(x.node)?.s.shape.ignoresDuplicate);
   const onlyIgnoring = !partial && ignoring.length > 0 && ignoring.length === effects.length;
   if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && guarded(x)))) signals.add("on_conflict");
-  if (scope.some(({ node }) => node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value))) {
+  // The header's name where a header is set: a key of an object literal, or the name given to set() or append(). Read
+  // from a response or a message, or kept in a name, it says nothing about a request that sends it.
+  const setsHeader = (n: N) => {
+    const p = ctx.parent.get(n);
+    if (p?.type === "Property") return p.key === n && ctx.parent.get(p)?.type === "ObjectExpression";
+    return p?.type === "CallExpression" && p.arguments[0] === n && ["set", "append"].includes(memberName(unwrap(p.callee)) ?? "");
+  };
+  if (scope.some(({ node }) => node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value) && setsHeader(node))) {
     signals.add("idempotency_header");
   }
   // Weak: message IDs change when a producer sends the same notice twice (spec §8.1).
