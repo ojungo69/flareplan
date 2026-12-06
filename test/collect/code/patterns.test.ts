@@ -385,9 +385,19 @@ describe("queue consumer", () => {
     ["a local holding it: map(h)", "const h = handle; await Promise.all(batch.messages.map(h));"],
     ["a local holding a bound copy: forEach(h)", "const h = handle.bind(null); batch.messages.forEach(h);"],
     ["a function declared in the consumer: forEach(inner)", "function inner(m) { return handle(m, env); } batch.messages.forEach(inner);"],
+    ["a top-level alias: map(send)", "await Promise.all(batch.messages.map(send));"],
+    ["an alias of an alias: map(again)", "await Promise.all(batch.messages.map(again));"],
+    ["a local holding a conditional: forEach(h)", "const h = env.FAST ? handle : ack; batch.messages.forEach(h);"],
+    ["a local holding a fallback: forEach(h)", "const h = handle ?? ack; batch.messages.forEach(h);"],
+    ["a local alias bound: forEach(h.bind(null))", "const h = handle; batch.messages.forEach(h.bind(null));"],
+    ["a conditional local handed to a same-file runner", "const h = env.FAST ? handle : ack; each(batch.messages, h);"],
   ])("follows a same-file function reached through %s", (_, body) => {
     const r = scan(`async function handle(m, env) { await fetch("https://hooks.example.invalid", { body: String(m.id) }); }
+      function ack(m) { m.ack(); }
+      function each(list, cb) { list.forEach(cb); }
       const svc = { handle, run: handle };
+      const send = handle;
+      const again = send;
       export default { async queue(batch, env) { ${body} } };`);
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: true });
     expect(r.notExamined).toEqual([]);
@@ -491,6 +501,12 @@ describe("queue consumer", () => {
     ["an object getter returning an import", "const svc = { get send() { return deliver; } };", "for (const m of batch.messages) await svc.send(m);"],
     ["a property defined on an object", 'const h = {};\nObject.defineProperty(h, "send", { get() { return deliver; } });', "for (const m of batch.messages) await h.send(m);"],
     ["a helper that writes a handler into the object it is given", "function setup(o) { o.onDone = deliver; }", "const o = {}; setup(o); for (const m of batch.messages) await o.onDone(m);"],
+    ["a local holding a conditional, one side an import", "", "const h = env.FAST ? deliver : ack; batch.messages.forEach(h);"],
+    ["a function returning one of two handlers", "function pick(env) { return env.FAST ? handle : ack; }", "await Promise.all(batch.messages.map(pick(env)));"],
+    ["a conditional kept in an array literal", "", "for (const m of batch.messages) [env.FAST ? handle : ack].forEach((f) => f(m));"],
+    ["a top-level alias kept in an array literal", "const send = handle;", "for (const m of batch.messages) [send].forEach((f) => f(m));"],
+    ["a local set again to one of two handlers", "", "let d = ack; d = env.FAST ? handle : ack; batch.messages.forEach(d);"],
+    ["a bound conditional, one side an import", "", "batch.messages.forEach((env.FAST ? deliver : ack).bind(null));"],
     ["a helper that defines a getter on the object it is given", 'function setup(t) { Object.defineProperty(t, "send", { get: () => deliver }); }', "const o = {}; setup(o); for (const m of batch.messages) await o.send(m);"],
     ["a function stored in a Map", "", 'const map = new Map([["email", handle]]); for (const m of batch.messages) map.forEach((f) => f(m));'],
     ["a callback whose parameter defaults to an import", "function run(m, f = deliver) { return f(m); }", "for (const m of batch.messages) setTimeout(run, 0, m);"],
@@ -528,8 +544,8 @@ describe("queue consumer", () => {
 
   // Review Focus 2: each local names the one before it twice, so an unmemoised walk takes 2^26 steps (about half a minute).
   it("tells whether a long chain of locals is known without exponential work", () => {
-    const chain = Array.from({ length: 26 }, (_, i) => `const a${i + 1} = a${i} || a${i};`).join(" ");
-    const r = scan(`export default { async queue(batch, env) { const a0 = batch.messages; ${chain} for (const m of a26) m.ack(); a26.forEach((m) => m.retry()); } };`);
+    const chain = Array.from({ length: 26 }, (_, i) => `const a${i + 1} = ${i % 2 ? `a${i} || a${i}` : `env.FAST ? a${i} : a${i}`};`).join(" ");
+    const r = scan(`export default { async queue(batch, env) { const a0 = batch.messages; ${chain} for (const m of a26) m.ack(); a26.forEach((m) => m.retry()); await Promise.resolve(a26); } };`);
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: true });
   });
 

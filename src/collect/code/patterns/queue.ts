@@ -300,9 +300,32 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
      * a same-file function named (`[handle]`, `return handle`), or one written in place outside this scope (a
      * top-level table of arrows). A function written in place here is among these nodes, examined where it stands.
      */
-    const holdsCode = (x: N): boolean => {
+    const holdsCode = (x: N): boolean => leavesOf(x).some((v) => callbacksOf(v).length > 0 || (isFunction(v) && !within(v, f)));
+    // Per node, what leavesOf found; a value met again while it is worked out stands for itself.
+    const leafMemo = new Map<N, N[]>();
+    /**
+     * What a value may be once locals and top-level aliases never set again, and both sides of `?:`, `||` and `??`,
+     * are seen through: after `const h = c ? handle : ack`, `h` may be `handle` or `ack`. A for-of variable stands
+     * for what it iterates and a destructured one for the whole object, as in isKnown.
+     */
+    const leavesOf = (x: N, depth = 0): N[] => {
+      const done = leafMemo.get(x);
+      if (done) return done;
       const v = unwrap(x);
-      return callbackOf(v) !== null || (isFunction(v) && !within(v, f));
+      leafMemo.set(x, [v]);
+      if (depth > CHAIN_MAX) return [v];
+      let out = [v];
+      if (v.type === "ConditionalExpression") out = [...leavesOf(v.consequent, depth + 1), ...leavesOf(v.alternate, depth + 1)];
+      else if (v.type === "LogicalExpression") out = [...leavesOf(v.left, depth + 1), ...leavesOf(v.right, depth + 1)];
+      else if (v.type === "Identifier" && !names.has(v.name) && rewrites(v.name, writes.names).length === 0) {
+        const top = locals.has(v.name) || functions.has(v.name) || ctx.imported.has(v.name) ? null : topLevel(program, v.name);
+        const from = locals.has(v.name) ? locals.get(v.name) : top?.type === "ClassDeclaration" ? null : top;
+        if (from) out = leavesOf(from, depth + 1);
+      }
+      // Distinct leaves only: `c ? a0 : a0` chains would otherwise double the list at every link.
+      out = [...new Set(out)];
+      leafMemo.set(x, out);
+      return out;
     };
     /** A value kept in a container or a variable, or returned: known under any name, and running nothing unseen. */
     const stored = (e: N, depth = 0): boolean => plain(e, depth) && !holdsCode(e);
@@ -370,17 +393,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (b) return MODELLED.has(b.kind ?? "") ? "seen" : null;
       return isKnown(callee.object, depth) ? "seen" : null;
     };
-    /** A same-file function handed over to run later: `handle`, `this.handle`, `handle.bind(this, env)`, or a local holding one. */
-    const callbackOf = (arg: N, depth = 0): Target | null => {
-      const a = unwrap(arg);
-      if (a.type === "Identifier" && locals.has(a.name)) {
-        const from = locals.get(a.name);
-        // A local set again may hold another function: none is followed, and opaque() tells whether it hides code.
-        return from && depth < CHAIN_MAX && rewrites(a.name, writes.names).length === 0 ? callbackOf(from, depth + 1) : null;
-      }
+    /**
+     * The same-file functions a leaf (see leavesOf) hands over to run later: `handle`, `this.handle`, or
+     * `x.bind(this, env)` when every leaf of `x` is one; otherwise none, and opaque() tells whether the leaf hides code.
+     */
+    const callbacksOf = (leaf: N): Target[] => {
+      const a = unwrap(leaf);
       const bind = a.type === "CallExpression" && memberName(unwrap(a.callee)) === "bind" ? a : null;
-      const fn = fnRef(bind ? unwrap(bind.callee).object : a);
-      return fn && { fn, given: givenFor(fn, bind ? bind.arguments.slice(1) : [], 0, true) };
+      const fns = bind ? leavesOf(unwrap(bind.callee).object).map(fnRef) : [fnRef(a)];
+      if (!fns.every(isFunction)) return [];
+      return fns.map((fn) => ({ fn, given: givenFor(fn, bind ? bind.arguments.slice(1) : [], 0, true) }));
     };
     /**
      * A value from code not examined (an import, a member of one, an undeclared name, what a call returns that is
@@ -428,7 +450,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (b) return b.kind !== "var" && MODELLED.has(b.kind ?? "") && method !== "batch";
       return STATEMENT_METHODS.has(method) && isStatement(obj);
     };
-    return { nodes, stored, targetOf, callbackOf, opaque, takesData };
+    return { nodes, stored, targetOf, leavesOf, callbacksOf, opaque, takesData };
   };
   /**
    * Whether every value a same-file function returns can be used under any name, read in the function's own scope
@@ -463,28 +485,20 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       const shows = target !== null && target !== "seen" && !seen.has(target.fn);
       if (target === null) unseen.push(at ?? n.start);
       else if (target !== "seen") follow(target, at ?? n.start);
-      // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; so may either side
-      // of `c ? a : b` or `a ?? b`.
-      for (const arg of n.type === "TaggedTemplateExpression" ? [] : n.arguments.flatMap(sides)) {
-        const cb = s.callbackOf(arg);
-        if (cb) follow(cb, at ?? n.start);
+      // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; so does each one an
+      // argument may be (`c ? a : b`, `a ?? b`, a local or top-level alias of either).
+      for (const leaf of n.type === "TaggedTemplateExpression" ? [] : n.arguments.flatMap((a: N) => s.leavesOf(a))) {
+        const cbs = s.callbacksOf(leaf);
+        for (const cb of cbs) follow(cb, at ?? n.start);
         // Any other function from code not examined runs unseen: `map(deliver)`, `then(mail.send)`,
         // `setTimeout(deliver, 0, m)`. Calls whose effect is counted (fetch, a binding's write) and calls that take
         // only data (a statement's bind(), console.log) run nothing they are given.
-        else if (!shows && !effectOf.has(n) && s.opaque(arg) && !s.takesData(n)) unseen.push(at ?? n.start);
+        if (cbs.length === 0 && !shows && !effectOf.has(n) && s.opaque(leaf) && !s.takesData(n)) unseen.push(at ?? n.start);
       }
     }
   };
   visit(root, null, known);
   return { scope: out, unseen };
-}
-
-/** The values an argument may pass: both branches of a conditional, both sides of `&&`, `||` and `??`. */
-function sides(arg: N): N[] {
-  const a = unwrap(arg);
-  if (a.type === "ConditionalExpression") return [...sides(a.consequent), ...sides(a.alternate)];
-  if (a.type === "LogicalExpression") return [...sides(a.left), ...sides(a.right)];
-  return [arg];
 }
 
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */

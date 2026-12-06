@@ -135,6 +135,7 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
   it.each([
     ["an options object handed to a same-file runner", "function processBatch(batch, opts) { for (const m of batch.messages) opts.onMessage(m); }", "processBatch(batch, { onMessage: handle });"],
     ["a list of handlers mapped over", "const CHANNELS = [handle];", "for (const m of batch.messages) { await Promise.all(CHANNELS.map((send) => send(m))); m.ack(); }"],
+    ["a local holding a conditional, one side an import", "", "const h = env.FAST ? deliver : handle; batch.messages.forEach(h);"],
   ])("are both unknown, from the scanner's own fact, for a consumer that reaches %s", (_, top, body) => {
     const text = `import { deliver } from "./deliver";\nasync function handle(m) { await deliver(m); }\n${top}\nexport default { async queue(batch, env) { ${body} } };`;
     const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
