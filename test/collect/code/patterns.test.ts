@@ -245,6 +245,21 @@ describe("queue consumer", () => {
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], dedup_signals: [], complete: false });
   });
 
+  // Code not examined that runs before the claim may repeat its effects on a duplicate: the claim guards only what follows it.
+  const CLAIM = "const r = await env.DB.prepare('INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING').bind(m.body.id).run(); if (r.meta.changes === 0) continue;";
+  it.each([
+    ["after code it does not examine", `await notify(m); ${CLAIM} await fetch(URL);`, []],
+    ["before code it does not examine", `${CLAIM} await notify(m); await fetch(URL);`, ["dedup_key_before_effect", "on_conflict"]],
+  ])("counts a claim run %s only when it comes first", (_, body, signals) => {
+    const r = scan(
+      `import { notify } from "./notify";
+      const URL = "https://hooks.example.invalid";
+      export default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`,
+      { DB: "d1" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: signals, complete: false });
+  });
+
   it("counts ON CONFLICT DO NOTHING when such inserts are all the consumer does", () => {
     const r = scan("export default { async queue(batch, env) { for (const m of batch.messages) await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run(); } };", {
       DB: "d1",

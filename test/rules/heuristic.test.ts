@@ -78,14 +78,31 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     expect(b?.evidence).toContainEqual({ type: "fact", id: "SF-queues-idempotency-key" });
   });
 
-  it("stay silent for a consumer that acks each message and records a dedup key, or has no side effects", () => {
+  it("stay silent for a consumer that acks each message and records a dedup key, or was followed whole and has no side effects", () => {
     const clean = heuristicModel("clean-queue-worker");
     expect(only(queuesBatchRedelivery, clean)).toEqual([]);
     expect(only(queuesIdempotency, clean)).toEqual([]);
     const m = heuristicModel("notify-queue");
-    const quiet = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [] } : f)) } };
+    const quiet = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [], complete: true } : f)) } };
     expect(only(queuesBatchRedelivery, quiet)).toEqual([]);
     expect(only(queuesIdempotency, quiet)).toEqual([]);
+  });
+
+  // An empty list from a consumer the scanner could not follow (or an older record without `complete`) means "not known".
+  it.each([
+    ["complete: false", { complete: false }],
+    ["no complete field (an older record)", {}],
+  ])("are unknown with an action, never silent, for a consumer with no side effects seen and %s", (_, over) => {
+    const m = heuristicModel("notify-queue");
+    const facts = m.code.facts.map((f) => (f.kind === "queue.consumer" ? { ...f, side_effects: [], ...over } : f));
+    const hidden = { ...m, code: { ...m.code, facts } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      const rs = only(rule, hidden);
+      expect(rs, rule.id).toHaveLength(1);
+      expect(rs[0]).toMatchObject({ subject: Q, status: "unknown", provenance: "inferred" });
+      expect(rs[0]?.message).toContain("could not follow");
+      expect(rs[0]?.actions.map((a) => a.kind)).toEqual(["run_obligation"]);
+    }
   });
 
   it("silences only the idempotency finding when a dedup signal exists", () => {
@@ -109,10 +126,14 @@ describe("d1.check-then-act", () => {
     expect(r?.actions.map((a) => a.kind).sort()).toEqual(["link_code", "run_obligation"]);
   });
 
-  it("stays silent with a mitigation or a UNIQUE constraint on the table", () => {
+  it("stays silent with a mitigation, a covering UNIQUE constraint included, but not for any UNIQUE column of the table", () => {
     expect(only(d1CheckThenAct, heuristicModel("clean-d1-booking"))).toEqual([]);
     const m = heuristicModel("d1-race-linked");
-    expect(only(d1CheckThenAct, { ...m, code: { ...m.code, unique_constraints: [{ table: "slots", columns: ["slot"] }] } })).toEqual([]);
+    const covered = m.code.facts.map((f) => (f.kind === "d1.check-then-act" ? { ...f, mitigations: ["unique_constraint" as const] } : f));
+    expect(only(d1CheckThenAct, { ...m, code: { ...m.code, facts: covered } })).toEqual([]);
+    // `email UNIQUE` says nothing about the slot the SELECT tested: only the scanner's per-fact mitigation counts.
+    const unrelated = { ...m, code: { ...m.code, unique_constraints: [{ table: "slots", columns: ["email"] }] } };
+    expect(only(d1CheckThenAct, unrelated)).toEqual([expect.objectContaining({ subject: D1, status: "fail" })]);
   });
 });
 

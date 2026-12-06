@@ -107,15 +107,15 @@ const CHAIN_MAX = 100;
  * The consumer's nodes plus those of the same-file functions and methods it calls, each with the position in the
  * consumer where it runs. Any call whose target is not seen (imported code, an unknown `this.x()`, a method of an
  * object of unknown origin, a binding kind whose effects are not modelled) makes the consumer partial, so a part
- * never examined does not read as "no side effects". `known` holds names whose values come from examined code: the
- * batch, the execution context, parameters given such values.
+ * never examined does not read as "no side effects"; `unseen` holds the positions where such code runs. `known` holds
+ * names whose values come from examined code: the batch, the execution context, parameters given such values.
  */
-function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<string>): { scope: { node: N; at: number }[]; partial: boolean } {
+function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<string>): { scope: { node: N; at: number }[]; unseen: number[] } {
   const out: { node: N; at: number }[] = [];
   const seen = new Set<N>([root]);
   const methods = siblingMethods(ctx, root);
   const program = ctx.nodes[0]!;
-  let partial = false;
+  const unseen: number[] = [];
   const visit = (f: N, at: number | null, names: Set<string>) => {
     const nodes = nodesWithin(ctx, f);
     // What each local was set from; a for-of variable is an element of what it iterates.
@@ -254,7 +254,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       out.push({ node: n, at: at ?? n.start });
       if (!CALLS.has(n.type)) continue;
       const target = targetOf(n);
-      if (target === null) partial = true;
+      if (target === null) unseen.push(at ?? n.start);
       else if (target !== "seen") follow(target, at ?? n.start);
       // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too.
       for (const arg of n.type === "TaggedTemplateExpression" ? [] : n.arguments) {
@@ -262,12 +262,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         if (cb) follow(cb, at ?? n.start);
         // Any other function from code not examined runs unseen: `map(deliver)`, `then(mail.send)`,
         // `setTimeout(deliver, 0, m)`. Calls whose effect is counted (fetch, a binding's write) take data, not callbacks.
-        else if (!effectOf.has(n) && opaque(arg)) partial = true;
+        else if (!effectOf.has(n) && opaque(arg)) unseen.push(at ?? n.start);
       }
     }
   };
   visit(root, null, known);
-  return { scope: out, partial };
+  return { scope: out, unseen };
 }
 
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */
@@ -316,7 +316,8 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   }
   // The batch and the execution context come from the runtime; the env parameter is recognised on its own.
   const known = consumer ? new Set([consumer.params[0], consumer.params[2]].flatMap(boundNames)) : new Set<string>();
-  const { scope, partial } = consumer ? reach(ctx, consumer, effectOf, known) : { scope: [], partial: true };
+  const { scope, unseen } = consumer ? reach(ctx, consumer, effectOf, known) : { scope: [], unseen: [handler.at.start] };
+  const partial = unseen.length > 0;
   // Reported, and marked on the fact: what was not followed may hold effects, so an empty list is not "none".
   if (partial) notes.push({ item: `${ctx.path}#${fn}`.slice(0, 300), reason: "other" });
   const effects = scope.flatMap(({ node, at }) => {
@@ -332,14 +333,16 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const isClaim = (r: { s: D1Stmt; checked: boolean } | undefined) => !!r && r.checked && r.s.shape.op === "insert" && (!r.s.shape.onConflict || r.s.shape.ignoresDuplicate);
   const claims = effects.filter((x) => isClaim(runOf.get(x.node)));
   const firstOther = Math.min(...effects.filter((x) => !claims.includes(x)).map((x) => x.at));
+  // Code not examined that runs before the claim may repeat its own effects on a duplicate, so the claim guards less.
+  const guarded = (x: { at: number }) => x.at < firstOther && unseen.every((u) => x.at < u);
   const signals = new Set<DedupSignal>();
-  if (firstOther < Infinity && claims.some((x) => x.at < firstOther)) signals.add("dedup_key_before_effect");
+  if (firstOther < Infinity && claims.some(guarded)) signals.add("dedup_key_before_effect");
   // ON CONFLICT DO NOTHING or INSERT OR IGNORE skips a duplicate. It guards other effects only as a claim made before
   // one that was seen; unchecked, it counts only when such inserts are all the consumer does, which a consumer not
   // followed to the end cannot show. An upsert skips nothing.
   const ignoring = effects.filter((x) => runOf.get(x.node)?.s.shape.ignoresDuplicate);
   const onlyIgnoring = !partial && ignoring.length > 0 && ignoring.length === effects.length;
-  if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && x.at < firstOther))) signals.add("on_conflict");
+  if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && guarded(x)))) signals.add("on_conflict");
   if (scope.some(({ node }) => node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value))) {
     signals.add("idempotency_header");
   }
