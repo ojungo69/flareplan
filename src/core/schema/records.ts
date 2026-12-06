@@ -83,8 +83,10 @@ export const ObligationRun = z.object({
   local: z.boolean(),
   /** The content of every file the decision's recorded code deps name, when the test ran; a run without it is not tied to any code. */
   code_digest: Digest.optional(),
-  /** The limit in seconds the registered test declares (propagation-measure); null when it declares none, absent when it could not be read. */
+  /** The limit claimed by a legacy run or the bound checked for a passing propagation test. */
   max_seconds: z.number().nonnegative().nullable().optional(),
+  /** The passed test reached the matching propagation assertion. Earlier declaration-only runs lack this. */
+  bound_checked: z.literal(true).optional(),
   /**
    * What the user let the run reach with --allow-remote: binding names and, for a level-2 or level-3 obligation, the
    * obligation itself. Empty when FlarePlan saw nothing that needs it; a test's own cf or fetch call is not visible to
@@ -115,6 +117,7 @@ export const DecisionDeps = z.object({
   requirements: z.record(ReqId, Digest),
   facts: z.record(SfId, Digest),
   code: z.record(z.union([CodeKey, RelPath]), Digest),
+  code_globs: z.record(z.string().max(200), Digest.nullable()).optional(),
   snapshot: SnapId.nullable(),
   rules: z.record(z.string(), z.int()),
 });

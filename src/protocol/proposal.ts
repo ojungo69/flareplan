@@ -14,6 +14,8 @@ import { parseInput } from "../core/schema/parse.ts";
 import type { Requirement, SourceFact } from "../core/schema/records.ts";
 import { discover } from "../discover/discover.ts";
 import { hasGlob } from "./attest.ts";
+import { allowedCodeGlob } from "./code-watch.ts";
+import { readInputOrNull, withEditLock } from "./requirements.ts";
 
 export const proposalFile = (key: string) => `inputs/proposals/${key}.json`;
 const baseFile = (key: string) => `proposals/${key}.base.json`;
@@ -129,18 +131,23 @@ function scaffoldOf(req: Requirement, found: DiscoverResult, m: Model, key: stri
 
 /** Writes inputs/proposals/<key>.json with TODO markers and its base; refuses to replace an existing proposal. */
 export async function writeScaffold(root: StateRoot, m: Model, req: Requirement, found: DiscoverResult, key: string, now: string): Promise<string> {
+  return withEditLock(root, () => writeScaffoldLocked(root, m, req, found, key, now));
+}
+
+/** The caller holds the input edit lock from the key check through publication. */
+export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requirement, found: DiscoverResult, key: string, now: string): Promise<string> {
   assertKey(key);
   const rel = proposalFile(key);
+  const taken = () => new FlareplanError("E_VALIDATION", { path: rel, expected: "a proposal key that is not taken (edit the existing file instead)", got: key });
+  if ((await readInputOrNull(root, rel)) !== null) throw taken();
   const scaffold = scaffoldOf(req, found, m, key);
   const cited = scaffold.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
   const base = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, m);
   const path = await safePath(root.root, rel);
   await mkdir(dirname(path), { recursive: true });
-  // The input first and only if absent: it takes the key, so two runs for one key never mix one's base with the other's input.
-  if (!(await createFileExclusive(path, `${JSON.stringify(scaffold, null, 2)}\n`))) {
-    throw new FlareplanError("E_VALIDATION", { path: rel, expected: "a proposal key that is not taken (edit the existing file instead)", got: key });
-  }
+  // Publish the base first. If interrupted before the input exists, the next attempt can replace the unused base.
   await writeBase(root, key, { version: 1, requirement: req.id, created_at: now, ...base });
+  if (!(await createFileExclusive(path, `${JSON.stringify(scaffold, null, 2)}\n`))) throw taken();
   return rel;
 }
 
@@ -222,8 +229,8 @@ export function validateProposal(p: unknown, m: Model): ErrorInfo[] {
       if ("fact_changed" in pr) fact(pr.fact_changed, `${at}/fact_changed`);
       // Matching such a glob can take time without bound (braces expand; extglobs and many `*` backtrack), and review,
       // explain, check and changes all match it against every scanned file.
-      if ("code_changed" in pr && (/[{}]|[@!+*?]\(/.test(pr.code_changed) || pr.code_changed.replaceAll("**", "").split("*").length > 4)) {
-        problems.push({ code: "E_VALIDATION", path: `${at}/code_changed`, expected: "a glob with at most three * besides **, and no braces or extglobs: split it into several code_changed", got: pr.code_changed });
+      if ("code_changed" in pr && !allowedCodeGlob(pr.code_changed)) {
+        problems.push({ code: "E_VALIDATION", path: `${at}/code_changed`, expected: "a glob with at most three * outside whole ** segments, and no braces or extglobs: split it into several code_changed", got: pr.code_changed });
       }
       // A predicate about a requirement that does not exist could never fire.
       if ("requirement_changed" in pr && !reqs.includes(pr.requirement_changed)) {

@@ -11,7 +11,8 @@ type Catalog = Model["catalog"];
 
 const PRE_GA = new Set(["beta", "private-beta"]);
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
-const provides = (p: Product, capability: string) => p.capabilities.some((c) => c.capability === capability);
+const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) => claim.fact_ids.every((id) => facts.get(id)?.freshness === "current");
+const provides = (p: Product, capability: string, facts: Model["facts"]) => p.capabilities.some((c) => c.capability === capability && currentEvidence(c, facts));
 
 // Wrangler config keys for products that have no typed Binding variant; the config reader reports them as "other".
 const OTHER_KEY_PRODUCT: Record<string, string> = { hyperdrive: "hyperdrive", vectorize: "vectorize", ai: "workers-ai", workflows: "workflows" };
@@ -74,19 +75,18 @@ interface Mode {
   /** An external system's capabilities are not in the catalog, so what it gives is unverified. */
   external?: boolean;
   /** A claim whose facts are not all current in here is no longer established. */
-  facts?: Model["facts"];
+  facts: Model["facts"];
 }
 
-function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: string[], needed: string[], mode: Mode = {}): Candidate {
+function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: string[], needed: string[], mode: Mode): Candidate {
   const chosen = catalog.products.filter((p) => ids.includes(p.id));
   const out: Candidate = { key, kind, products: chosen.map((p) => p.id), satisfies: [], missing: [], unverified: [], facts: [], conditions: [] };
   for (const capability of needed) {
     const claims = chosen.flatMap((p) => p.capabilities.filter((c) => c.capability === capability));
     if (claims.length > 0) {
       // A claim whose facts went stale, into conflict or away is no longer established; a claim without facts has none to lose.
-      const current = claims.filter((c) => c.fact_ids.every((id) => mode.facts === undefined || mode.facts.get(id)?.freshness === "current"));
       // A claim that rests only on a product still in beta is not confirmed for production use.
-      const preGa = current.length === 0 || current.every((c) => PRE_GA.has(chosen.find((p) => p.id === c.product)?.status.value ?? ""));
+      const preGa = !chosen.some((p) => !PRE_GA.has(p.status.value) && provides(p, capability, mode.facts));
       const statusFacts = preGa ? claims.flatMap((c) => chosen.find((p) => p.id === c.product)?.status.fact_ids ?? []) : [];
       (preGa ? out.unverified : out.satisfies).push(capability);
       out.facts.push({ capability, fact_ids: uniq([...claims.flatMap((c) => c.fact_ids), ...statusFacts]) });
@@ -97,7 +97,7 @@ function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: 
       out.facts.push({ capability, fact_ids: gapFacts });
       // "Missing" is a negative claim: it needs a documented gap in every chosen product. A product the catalog is silent
       // about (Hyperdrive's external database, say) may give the capability, so one product's gap is not enough.
-      const everyProductGap = chosen.length > 0 && chosen.every((p) => (p.gaps ?? []).some((g) => g.capability === capability));
+      const everyProductGap = chosen.length > 0 && chosen.every((p) => (p.gaps ?? []).some((g) => g.capability === capability && g.fact_ids.length > 0 && currentEvidence(g, mode.facts)));
       (mode.incomplete || mode.external || !everyProductGap ? out.unverified : out.missing).push(capability);
     }
   }
@@ -128,23 +128,23 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   const statusQuo = candidate(catalog, "status-quo", "status-quo", inUse, capabilities, mode);
   const candidates: Candidate[] = [statusQuo];
 
-  // What no product in use provides. Planning needs no documented gap, and a partial inventory does not stop it: the
-  // alternatives stay on the list, and the candidates' own `unverified` says the inventory was partial.
-  const inUseProducts = catalog.products.filter((p) => inUse.includes(p.id));
-  const lacking = capabilities.filter((c) => !inUseProducts.some((p) => provides(p, c)));
+  // A beta product is still worth showing when no current GA claim exists. Its candidate stays unverified.
+  const lacking = capabilities.filter((c) => !statusQuo.satisfies.includes(c));
+  const gaCoverage = new Set(lacking.filter((c) => catalog.products.some((p) => !PRE_GA.has(p.status.value) && provides(p, c, m.facts))));
+  const covers = (p: Product, c: string) => (!PRE_GA.has(p.status.value) || !gaCoverage.has(c)) && provides(p, c, m.facts);
 
   const rank = (p: Product) => (PRE_GA.has(p.status.value) ? 1 : 0);
   // Greedy cover of what the status quo lacks: the product that closes most of it, GA before beta, then catalog order.
   const unused = catalog.products.filter((p) => !inUse.includes(p.id));
-  const score = (rest: string[]) => unused.map((p) => ({ p, n: rest.filter((c) => provides(p, c)).length })).filter((x) => x.n > 0);
+  const score = (rest: string[]) => unused.map((p) => ({ p, n: rest.filter((c) => covers(p, c)).length })).filter((x) => x.n > 0);
   const plan = (first?: Product): string[] => {
     const added: string[] = first ? [first.id] : [];
-    let rest = lacking.filter((c) => !first || !provides(first, c));
+    let rest = lacking.filter((c) => !first || !covers(first, c));
     for (;;) {
       const best = score(rest).filter((x) => !added.includes(x.p.id)).sort((a, b) => b.n - a.n || rank(a.p) - rank(b.p))[0];
       if (!best) break;
       added.push(best.p.id);
-      rest = rest.filter((c) => !provides(best.p, c));
+      rest = rest.filter((c) => !covers(best.p, c));
     }
     return added;
   };

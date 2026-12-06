@@ -1,4 +1,3 @@
-import { matchesGlob } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { canonicalize, type Digest, digest, sha256Hex } from "../core/canonical.ts";
@@ -9,6 +8,7 @@ import { Status } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
+import { codeWatchDigest, matchesCodeGlob } from "../protocol/code-watch.ts";
 import { currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
@@ -27,7 +27,13 @@ function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], 
   if ("fact_changed" in p) return { before: prev.facts[p.fact_changed] ?? null, after: cur.facts[p.fact_changed] ?? null };
   if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
   if ("code_changed" in p) {
-    const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([k]) => (exactPath ? pathOfCodeDep(k) === p.code_changed : matchesGlob(pathOfCodeDep(k), p.code_changed))).sort());
+    const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([k]) => (exactPath ? pathOfCodeDep(k) === p.code_changed : matchesCodeGlob(pathOfCodeDep(k), p.code_changed))).sort());
+    if (!exactPath && prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
+      return {
+        before: digest({ scan: prev.code_globs[p.code_changed] ?? null, dependencies: pick(prev) }),
+        after: digest({ scan: codeWatchDigest(m, p.code_changed), dependencies: pick(cur) }),
+      };
+    }
     return { before: digest(pick(prev)), after: digest(pick(cur)) };
   }
   if ("product_status" in p) {
@@ -149,7 +155,7 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
     const fired = [...planned.values()];
     const changedPaths = new Set(Object.keys(d.deps.code).filter((k) => d.deps.code[k] !== cur.code[k]).map(pathOfCodeDep));
     for (const path of changedPaths) {
-      const covered = fired.some((x) => "code_changed" in x.trigger && matchesGlob(path, x.trigger.code_changed));
+      const covered = fired.some((x) => "code_changed" in x.trigger && matchesCodeGlob(path, x.trigger.code_changed));
       if (!covered) silent({ code_changed: path });
     }
 

@@ -104,8 +104,10 @@ const testChanged = (m: Model, o: Obligation) => {
   return now !== o.test.file_digest;
 };
 
+// A test written for a longer limit than the requirement's says nothing about the requirement's, and a declared limit
+// counts only when attest found the test asserting it (bound_checked).
 const coversLimit = (run: NonNullable<Obligation["last_run"]>, limit?: number) =>
-  limit === undefined || (typeof run.max_seconds === "number" && run.max_seconds <= limit);
+  limit === undefined || (run.bound_checked === true && typeof run.max_seconds === "number" && run.max_seconds <= limit);
 
 /** The state of the proof obligation for (kind, subject): the most telling one among the selected candidates' obligations. */
 function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?: number): Proof {
@@ -268,7 +270,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
     proofAction = [attest(proof, template)];
   }
   const note =
-    limitNotCovered ? " A test passed, but it does not declare a limit as short as the requirement's, so it does not show the requirement is met."
+    limitNotCovered ? " A test passed, but the run did not establish an assertion with a limit as short as the requirement's, so it does not show the requirement is met."
     : unreviewedMeasurement ? " The run passed, but its measurement and limit assertion have not been reviewed."
     : proof.s === "scan_incomplete" ? " The code scan left inputs unexamined, so the registered run cannot verify the current code."
     : proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."

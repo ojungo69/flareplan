@@ -1,10 +1,14 @@
-import { mkdir } from "node:fs/promises";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as z from "zod";
 import { BINDING_KEYS } from "../collect/config/normalize.ts";
 import { parsePathKey } from "../collect/config/read.ts";
+import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
-import { loadModel } from "../core/engine.ts";
+import { loadModel, loadSettings } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import type { ExecFn } from "../core/io.ts";
@@ -138,28 +142,17 @@ export function readSummary(stdout: string, file: string, format: SummaryFormat)
   return format === "node" ? nodeSummary(lines, file) : vitestSummary(lines);
 }
 
-/**
- * Vitest prints paths relative to the root in its RUN banner. A project badge changes the base to the project's
- * root, which the banner does not give. Check every file or verbose result line: the test can print one too.
- */
-function vitestFileReason(stdout: string, cwd: string, file: string, summary: Summary): FileReason | null {
-  const lines = stdout.replace(ANSI, "").split(/\r?\n/);
-  const banner = /^ RUN  v\S+ (.+)$/;
-  const bannerAt = lines.findIndex((line) => banner.test(line));
-  const root = lines[bannerAt]?.match(banner)?.[1];
-  const resultLine = /^ [✓❯×↓] (.+?)(?::\d+)? (?:\(\d+ tests?[ )]|> )/;
-  const results = lines.flatMap((line, index) => {
-    const name = line.match(resultLine)?.[1];
-    return name === undefined ? [] : [{ name, index }];
-  });
-  // In the NO_COLOR output a badge starts with "|" even when the project name itself contains a pipe.
-  if (results.some(({ name }) => name.startsWith("|"))) return "vitest_project_root_unknown";
-  if (summary.files !== 1) return "test_files_mismatch";
-  if (!root || !isAbsolute(root) || results.length === 0 || results[0]!.index < bannerAt) {
-    return summary.counted === 0 ? null : "test_file_unidentified";
+const VitestReport = z.object({ testResults: z.array(z.object({
+  name: z.string(),
+  assertionResults: z.array(z.object({ title: z.string(), status: z.enum(["passed", "failed", "pending", "skipped", "todo"]) })),
+})) });
+
+async function readVitestReport(file: string): Promise<z.infer<typeof VitestReport> | null> {
+  try {
+    return VitestReport.parse(JSON.parse(await readFileCapped(file, 16 * 1024 * 1024)));
+  } catch {
+    return null;
   }
-  const registered = resolve(cwd, file);
-  return results.some(({ name }) => resolve(root, name) !== registered) ? "test_files_mismatch" : null;
 }
 
 // --- one run ----------------------------------------------------------------------------------------------------
@@ -168,26 +161,61 @@ interface RunOutcome {
   exit: number;
   killed: boolean;
   summary: Summary | null;
-  /** Node runs the literal file given (checkArgv excludes globs). Vitest's file identity comes from its output. */
+  /** Node runs the literal file given. Vitest's file identity comes from the JSON reporter. */
   fileReason: FileReason | null;
+  passedTitles?: string[];
   outputDigest: Digest;
 }
 
-async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string, string>, cwd: string, file: string, runner: string): Promise<RunOutcome> {
+async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string, string>, root: StateRoot, file: string, runner: string, node: boolean): Promise<RunOutcome> {
+  if (node) return executeRun(exec, argv, env, root.repo, file, runner);
+  // Each run gets a fresh private destination. Human-readable stdout and stderr may contain test logs.
+  const dir = await mkdtemp(await safePath(root.privateDir, ".attest-report-"));
+  try {
+    return await executeRun(exec, argv, env, root.repo, file, runner, join(dir, "report.json"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function executeRun(exec: ExecFn, argv: readonly string[], env: Record<string, string>, cwd: string, file: string, runner: string, reportFile?: string): Promise<RunOutcome> {
+  const args = reportFile === undefined ? argv : [...argv, "--reporter=json", `--outputFile.json=${reportFile}`];
   let r: Awaited<ReturnType<ExecFn>>;
   try {
-    r = await exec(argv[0]!, argv.slice(1), { timeoutMs: TIMEOUT_MS, env, cwd });
+    r = await exec(args[0]!, args.slice(1), { timeoutMs: TIMEOUT_MS, env, cwd });
   } catch {
     // The spawn error is third-party text; only the fact that the program did not start is reported.
     throw new FlareplanError("E_NOT_FOUND", { path: `config.json#runners.${runner}`, expected: "a runner program that starts", got: "spawn_failed" });
   }
   const killed = r.code === null;
-  const summary = killed ? null : readSummary(r.stdout, file, argv.includes("--test") ? "node" : "vitest");
+  let summary: Summary | null = null;
+  let fileReason: FileReason | null = null;
+  let passedTitles: string[] | undefined;
+  if (!killed && reportFile === undefined) summary = readSummary(r.stdout, file, "node");
+  else if (!killed && reportFile !== undefined) {
+    const report = await readVitestReport(reportFile);
+    if (report) {
+      const files = report.testResults;
+      const assertions = files.flatMap((entry) => entry.assertionResults);
+      passedTitles = assertions.filter((a) => a.status === "passed").map((a) => a.title);
+      const failed = assertions.filter((a) => a.status === "failed").length;
+      summary = { counted: passedTitles.length + failed, failed, files: files.length };
+      if (files.length !== 1) fileReason = "test_files_mismatch";
+      else if (!isAbsolute(files[0]!.name)) fileReason = "test_file_unidentified";
+      else if (resolve(files[0]!.name) !== resolve(cwd, file)) fileReason = "test_files_mismatch";
+    } else {
+      // Text output is only a diagnostic when the reporter did not write evidence. It cannot identify a file or count a test.
+      if (readSummary(r.stdout, file, "vitest")) {
+        fileReason = /^ [✓❯×↓] \|/m.test(r.stdout.replace(ANSI, "")) ? "vitest_project_root_unknown" : "test_file_unidentified";
+      }
+    }
+  }
   return {
     exit: r.code ?? -1,
     killed,
     summary,
-    fileReason: summary && summary.files !== null ? vitestFileReason(r.stdout, cwd, file, summary) : null,
+    fileReason,
+    passedTitles,
     // Only a hash of the redacted output is kept, never the output itself.
     outputDigest: digestText(redactOutput(`${r.stdout}\n${r.stderr}`, { accountIds: [] })),
   };
@@ -195,8 +223,8 @@ async function runOnce(exec: ExecFn, argv: readonly string[], env: Record<string
 
 function judge(o: RunOutcome): RunReason | null {
   if (o.killed) return "killed";
-  if (!o.summary) return "summary_unreadable";
   if (o.fileReason !== null) return o.fileReason;
+  if (!o.summary) return "summary_unreadable";
   if (o.summary.counted === 0) return "zero_tests";
   if (o.exit !== 0 || o.summary.failed > 0) return "tests_failed";
   return null;
@@ -233,20 +261,20 @@ function checkArgv(argv: readonly string[], file: string): void {
 }
 
 /**
- * What a record may add after the file. Another word there is another test file to node --test and another filter
- * to vitest, so a test nobody registered would count toward the pass (spec §9.5). Of the options, only these leave
- * the registered run as it is: a built-in reporter whose summary and file lines FlarePlan reads (dot names no file),
+ * What a record may add to the runner. Positional args can select unregistered files (spec §9.5).
+ * Of the options, only these leave the registered run as it is: a supported built-in reporter,
  * --no-file-parallelism, and --remote (refused below unless allowed). Others pick other files or another config
  * (--root, --dir, --config, --project), load a module that can print the summary (another reporter, setup files,
  * --import), rewrite files (-u) or retry and filter tests: those go in the runner's argv in config.json, which the
  * user writes.
  */
-const TEST_ARG = /^--(?:reporter=(?:default|verbose|tree)|test-reporter=(?:spec|tap)|no-file-parallelism|remote)$/;
+const VITEST_ARG = /^--(?:reporter=(?:default|verbose|tree)|no-file-parallelism|remote)$/;
+const NODE_TEST_ARG = /^--test-reporter=(?:spec|tap)$/;
 
-function checkTestArgs(args: readonly string[]): void {
+function checkTestArgs(args: readonly string[], node: boolean): void {
   for (const a of args) {
-    if (!TEST_ARG.test(a)) {
-      throw notAllowed(a, "after the test file only --reporter=default|verbose|tree, --test-reporter=spec|tap, --no-file-parallelism or --remote; other options go in the runner's argv in config.json", "test.args");
+    if (!(node ? NODE_TEST_ARG : VITEST_ARG).test(a)) {
+      throw notAllowed(a, node ? "--test-reporter=spec|tap for Node" : "--reporter=default|verbose|tree, --no-file-parallelism or --remote for Vitest", "test.args");
     }
   }
 }
@@ -456,10 +484,35 @@ async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Prom
   return text;
 }
 
-/** The limit a propagation-measure test declares (`const MAX_SECONDS: number | null = 30;`, rules/templates.ts); undefined when the file has no such line. */
-export function declaredMaxSeconds(text: string): number | null | undefined {
-  const v = /^const MAX_SECONDS\s*(?::[^=]+)?=\s*(null|\d+(?:\.\d+)?)\s*;/m.exec(text)?.[1];
-  return v === undefined ? undefined : v === "null" ? null : Number(v);
+/** Change times and file identities catch writes or replacements whose original bytes were restored before rescanning. */
+async function codeFingerprints(root: StateRoot, m: Model, testFile: string): Promise<Digest | null> {
+  const entries: string[][] = [];
+  for (const path of new Set([...m.code.files.map((f) => f.path), testFile])) {
+    try {
+      const s = await lstat(await safePath(root.repo, path), { bigint: true });
+      if (!s.isFile() || s.nlink !== 1n) return null;
+      entries.push([path, String(s.dev), String(s.ino), String(s.ctimeNs), String(s.mtimeNs)]);
+    } catch {
+      return null;
+    }
+  }
+  return digest(entries);
+}
+
+/** Parse in a child, as with the static code scan. Only the bounds of a recognized passing test are eligible. */
+async function propagationBound(text: string, run: RunOutcome): Promise<number | null> {
+  if (run.passedTitles?.length !== 1 || !text.includes("MAX_SECONDS")) return null;
+  const worker = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./propagation-bound-worker.ts" : "./propagation-bound-worker.js", import.meta.url));
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [worker], { env: {}, timeout: 5_000, stdio: ["pipe", "pipe", "ignore"] });
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => { out += chunk; });
+    child.on("error", () => done(null));
+    child.stdin.on("error", () => done(null));
+    child.on("close", (code) => done(code === 0 && /^\d/.test(out) && Number.isFinite(Number(out)) ? Number(out) : null));
+    child.stdin.end(JSON.stringify({ text, title: run.passedTitles![0] }));
+  });
 }
 
 /** privateDir/attest/<run>.json: this machine ran it (spec §9.5). Counts and hashes only. */
@@ -518,7 +571,7 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
         template: "attest_summary_unreadable",
         params: { runner: runnerParam(o.test.runner) },
         argv: ["attest", o.id],
-        doneWhen: "config.json lists this runner as vitest run or node --test, whose summary FlarePlan reads",
+        doneWhen: "config.json under FLAREPLAN_HOME uses node --test or a Vitest runner that can write the built-in JSON report requested by attest",
       }),
     ];
   }
@@ -530,9 +583,7 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
         blocking: [o.id],
         template: `attest_${reason}`,
         argv: ["attest", o.id],
-        doneWhen: reason === "vitest_project_root_unknown"
-          ? "config.json under FLAREPLAN_HOME gives this obligation a vitest run runner with --config pointing to a standalone config that includes the registered file, without test.projects or test.name, and attest identifies the file that ran"
-          : "config.json under FLAREPLAN_HOME gives this obligation a vitest run runner with --reporter=default, and attest reads its absolute RUN root and identifies the file that ran",
+        doneWhen: "config.json under FLAREPLAN_HOME runs Vitest with its built-in JSON reporter available and attest reads the registered file's absolute path from that report",
       }),
     ];
   }
@@ -597,20 +648,41 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
       }),
     });
   }
-  const argv = [...runner, o.test.file, ...o.test.args];
+  const nodeTest = runner.indexOf("--test");
+  const node = nodeTest >= 0;
+  // Node stops parsing options at a positional file or --. Add the record's options while it is parsing --test.
+  const argv = node
+    ? [...runner.slice(0, nodeTest + 1), ...o.test.args, ...runner.slice(nodeTest + 1), o.test.file]
+    : [...runner, o.test.file, ...o.test.args];
   checkArgv(argv, o.test.file);
-  checkTestArgs(o.test.args);
+  checkTestArgs(o.test.args, node);
   const overlay = o.negative_control?.env ?? {};
   checkControlEnv(overlay);
   const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id, o.level);
   if (refusal) throw refusal;
   const remote = remoteAllowed(m, argv, o.id, o.level);
   const testText = await registeredTest(root, d, o);
-
+  const fingerprints = await codeFingerprints(root, m, o.test.file);
+  const verifyRunInputs = async () => {
+    await registeredTest(root, d, o);
+    const snapshot = await buildCodeSnapshot(root.repo, await loadSettings(root), opts.now);
+    if (fingerprints === null || snapshot.digest !== m.code.digest || await codeFingerprints(root, m, o.test.file) !== fingerprints) {
+      throw new FlareplanError("E_REVISION_CONFLICT", {
+        path: "code",
+        expected: "the same scanned inputs throughout both test runs",
+        got: "changed_or_unreadable",
+        fix: makeAction(`attest:${o.id}:code-changed`, {
+          kind: "run_obligation", actor: "agent", blocking: [d.id], template: "attest_code_changed",
+          argv: ["attest", o.id, ...(remote.length > 0 ? ["--allow-remote", remote.join(",")] : [])],
+          doneWhen: "the scanned inputs stay unchanged and readable throughout the attestation",
+        }),
+      });
+    }
+  };
+  await verifyRunInputs();
   const env = baseEnv();
-  const main = await runOnce(opts.exec, argv, env, root.repo, o.test.file, o.test.runner);
-  // The record is for the registered digest: a file the run (or anyone) rewrote meanwhile is another test.
-  await registeredTest(root, d, o);
+  const main = await runOnce(opts.exec, argv, env, root, o.test.file, o.test.runner, node);
+  await verifyRunInputs();
   const reason = judge(main);
   const inconclusive = unidentifiedFile(reason);
   const status = reason === null ? "passed" : inconclusive ? "open" : "failed";
@@ -621,8 +693,8 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   let controlDigest: Digest | null = null;
   if (reason === null && o.negative_control) {
     // FlarePlan's own switch goes last, so the overlay cannot turn it off.
-    const ran = await runOnce(opts.exec, argv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root.repo, o.test.file, o.test.runner);
-    await registeredTest(root, d, o);
+    const ran = await runOnce(opts.exec, argv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root, o.test.file, o.test.runner, node);
+    await verifyRunInputs();
     control = controlOf(ran);
     controlDigest = ran.outputDigest;
   }
@@ -638,7 +710,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   });
   const outputDigest = digest({ main: main.outputDigest, control: controlDigest });
   const codeDigest = depsDigest(m, d);
-  const declared = declaredMaxSeconds(testText);
+  const bound = reason === null ? await propagationBound(testText, main) : null;
   const counted = main.fileReason === null ? (main.summary?.counted ?? 0) : 0;
   const run: ObligationRun = {
     run: digest({ obligation: o.id, inputs: inputsDigest, at: opts.now, output: outputDigest, exit: main.exit, counted, control: control.result }),
@@ -650,7 +722,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     negative_control: control.result,
     local: true,
     ...(codeDigest ? { code_digest: codeDigest } : {}),
-    ...(declared !== undefined ? { max_seconds: declared } : {}),
+    ...(bound !== null ? { max_seconds: bound, bound_checked: true as const } : {}),
     remote_allowed: remote,
   };
   const strength = status !== "passed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";

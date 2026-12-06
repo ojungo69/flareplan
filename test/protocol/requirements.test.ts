@@ -107,7 +107,7 @@ describe("parallel edits (Review Focus 3)", () => {
     ["with no pid, older than 60 s", () => ({ at: new Date(Date.now() - 120_000).toISOString() })],
     ["whose process is gone", () => ({ pid: spawnSync(process.execPath, ["-e", ""]).pid, at: new Date().toISOString() })],
   ])("take over a lock %s", async (_label, holder) => {
-    const lock = join(t.root.privateDir, "requirements/.edit.lock");
+    const lock = join(t.root.root, "inputs/.edit.lock");
     await mkdir(dirname(lock), { recursive: true });
     await writeFile(lock, JSON.stringify(holder()));
     expect((await answerRequirement(t.root, REQ, "Q-slot-model", "fixed")).input.semantics.slot_model).toBe("fixed");
@@ -117,7 +117,7 @@ describe("parallel edits (Review Focus 3)", () => {
 
 describe("stale edit lock taken over by parallel edits", () => {
   it("lets exactly one waiter take over, so no answer is lost", async () => {
-    const lock = join(t.root.privateDir, "requirements/.edit.lock");
+    const lock = join(t.root.root, "inputs/.edit.lock");
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
     const qs = [["Q-slot-model", "fixed"], ["Q-source-of-truth", "d1"], ["Q-external-writers", "none"], ["Q-max-propagation-seconds", "30"]] as const;
     const orig = await readFile(file(), "utf8");
@@ -154,7 +154,7 @@ describe("req answer Q-priority", () => {
   it("still reads a draft an earlier start kept in the private dir, and ends it on answer", async () => {
     const moved = async (field: string, from: string, to: string) => {
       const name = `two-customers-try-book-same.${field}.guess.json`;
-      await mkdir(join(to, ".."), { recursive: true });
+      await mkdir(to, { recursive: true });
       await rename(join(from, name), join(to, name));
     };
     for (const f of ["priority", "capabilities"]) await moved(f, join(t.root.root, "inputs/requirements"), join(t.root.privateDir, "requirements"));
@@ -314,12 +314,26 @@ describe("link_code action", () => {
     expect(a?.why.params).toMatchObject({ scan: "partial" });
   });
 
-  it("asks again when no linked key is in the snapshot any more, and not while one still is", () => {
+  it("asks to repair a disappeared key even if another link is still in the snapshot", () => {
     const facts = [{ kind: "d1.statement", key: "d1.statement:x" }];
     const stale = linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f"]), snap(facts));
     expect(stale?.why.template).toBe("requirement_link_stale");
     expect(stale?.options).toEqual(["d1.statement:x"]);
-    expect(linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f", "d1.statement:x"]), snap(facts))).toBeNull();
+    const mixed = linkCodeAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f", "d1.statement:x"]), snap(facts));
+    expect(mixed?.why).toMatchObject({ template: "requirement_link_stale", params: { missing: 1, missing_link_positions: "1" } });
+    expect(mixed?.done_when).toContain("links.code");
+    expect(linkCodeAction(REQ_OF(["single-winner"], ["d1.statement:x"]), snap(facts))).toBeNull();
+  });
+
+  it("includes a judged KV flag read even when the required capability points to D1", () => {
+    const facts = [
+      { kind: "d1.statement", key: "d1.statement:src/db.ts#find" },
+      { kind: "kv.flag-read", key: "kv.flag-read:src/flag.ts#read" },
+    ];
+    const req = { id: REQ, input: { capabilities: ["sql-relational"], semantics: { max_propagation_seconds: 30 } } } as never;
+    const action = linkCodeAction(req, snap(facts));
+    expect(action?.options).toEqual(["kv.flag-read:src/flag.ts#read", "d1.statement:src/db.ts#find"]);
+    expect(action?.why.params.judged).toBe(1);
   });
 
   it.each([

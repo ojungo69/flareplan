@@ -263,4 +263,19 @@ describe("start in a shared state root", () => {
     expect(JSON.parse(await read(r.scaffold)).requirements).toEqual([r.requirement]);
     expect(JSON.parse(await read(proposal)).requirements).toEqual(["REQ-a"]);
   });
+
+  it("does not reuse an orphaned proposal whose requirement ID collides", async () => {
+    const old = await start(t.root, `${EN} Variant A`, T1);
+    await rm(join(t.root.root, old.requirementFile));
+    const fresh = await start(t.root, `${EN} Variant B`, T1);
+    expect(fresh.requirement).not.toBe(old.requirement);
+    expect(fresh.scaffold).not.toBe(old.scaffold);
+    expect(JSON.parse(await read(old.scaffold)).requirements).toEqual([old.requirement]);
+  });
+
+  it("refuses to return a foreign proposal even when the requirement already exists", async () => {
+    const old = await start(t.root, EN, T1);
+    await writeFile(join(t.root.root, old.scaffold), JSON.stringify({ requirements: ["REQ-no-double-booking"] }));
+    await expect(start(t.root, EN, T1)).rejects.toMatchObject({ code: "E_VALIDATION" });
+  });
 });

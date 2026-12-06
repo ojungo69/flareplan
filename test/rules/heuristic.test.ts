@@ -125,6 +125,11 @@ const flagWithProof = (name: string, over: Partial<Parameters<typeof withProof>[
 };
 
 describe("kv.flag-propagation proofs", () => {
+  it("keeps a numeric limit unverified when the old run recorded only a declaration", () => {
+    const [r] = only(kvFlagPropagation, flagWithProof("clean-flag", { maxSeconds: 120, boundChecked: false }));
+    expect(r).toMatchObject({ status: "unknown", provenance: "inferred", actions: [expect.objectContaining({ kind: "run_obligation" })] });
+  });
+
   it("keeps the fail that rests on the documented limit, even when a strong test passes", () => {
     expect(only(kvFlagPropagation, flagWithProof("flag-short", { maxSeconds: 120 }))[0]).toMatchObject({ status: "fail", provenance: "inferred" });
   });
@@ -140,7 +145,7 @@ describe("kv.flag-propagation proofs", () => {
     for (const maxSeconds of [900, null, undefined]) {
       const [r] = only(kvFlagPropagation, flagWithProof("clean-flag", { maxSeconds }));
       expect(r).toMatchObject({ status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation", do: { argv: ["flareplan", "next", "--for", expect.any(String)] } }] });
-      expect(r?.message).toContain("does not declare a limit as short");
+      expect(r?.message).toContain("did not establish an assertion with a limit as short");
     }
   });
 });

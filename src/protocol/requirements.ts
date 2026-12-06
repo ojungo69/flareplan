@@ -123,7 +123,7 @@ const placeOf = (key: string) => key.slice(key.indexOf(":") + 1).replace(/~\d+$/
 
 /**
  * Asks the agent to link a requirement to the code it is about, so the rules that compare code with a requirement
- * run. null once a linked key is in the snapshot. Candidates: facts of a product the capabilities point to (as claims
+ * run. null once all linked keys are in the snapshot. Candidates: facts of a product the capabilities point to (as claims
  * or as documented gaps: KV's tie to single-winner is a gap), else every fact but env.use. The judged kinds
  * (counted in params.judged) lead, followed by other patterns that rules read, then raw keys. A pattern hides raw
  * keys at the same place even before the requirement names its capabilities. Each tier is sorted before capping.
@@ -133,22 +133,23 @@ const placeOf = (key: string) => key.slice(key.indexOf(":") + 1).replace(/~\d+$/
 export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts" | "scope" | "config"> | null): Action | null {
   const linked = req.input.links?.code ?? [];
   const known = code ? new Set(code.facts.map((f) => f.key)) : new Set<string>();
-  // A linked key that no longer exists (renamed, moved, fixed away) judges nothing; only a snapshot can tell.
-  const missing = linked.length > 0 && code !== null && !linked.some((k) => known.has(k));
-  if (linked.length > 0 && !missing) return null;
+  const missingPositions = linked.flatMap((key, index) => known.has(key) ? [] : [index + 1]);
+  const missing = missingPositions.length;
+  if (linked.length > 0 && missing === 0) return null;
   const partial = code !== null && (code.config === null || code.scope.not_examined.length > 0);
   // Gone only when nothing was left unexamined: a note anywhere (a call into a helper, a renamed binding, the caller's file) can hide the key.
-  const stale = missing && !partial;
+  const stale = missing > 0 && !partial;
   const base = { kind: "link_code" as const, actor: "agent" as const, blocking: [req.id], argv: ["req", "link", req.id, "--code", "<code key>"], doneWhen: `requirement ${req.id} links to the code it is about` };
-  if (!code) return makeAction(`${req.id}:link-code`, { ...base, template: "requirement_unlinked_scan_failed", params: { requirement: req.id } });
+  if (!code) return makeAction(`${req.id}:link-code`, { ...base, argv: ["inspect"], template: "requirement_unlinked_scan_failed", params: { requirement: req.id }, doneWhen: `Inspect can scan the code and the links in ${req.file} are verified against the snapshot.` });
   const products = new Set(
     loadCatalog()
       .products.filter((p) => [...p.capabilities, ...(p.gaps ?? [])].some((c) => req.input.capabilities.includes(c.capability)))
       .map((p) => p.id),
   );
-  const byProduct = code.facts.filter((f) => products.has(factProduct(f.kind) ?? ""));
-  const pool = byProduct.length > 0 ? byProduct : code.facts.filter((f) => f.kind !== "env.use");
   const judgedForReq = judgedKinds(req);
+  const isProduct = (f: { kind: string }) => products.has(factProduct(f.kind) ?? "");
+  const hasProduct = code.facts.some(isProduct);
+  const pool = code.facts.filter((f) => hasProduct ? isProduct(f) || judgedForReq.has(f.kind) : f.kind !== "env.use");
   const rank = (f: { kind: string }) => (judgedForReq.has(f.kind) ? 0 : LINK_READ_KINDS.has(f.kind) ? 1 : 2);
   const patternPlaces = new Set(pool.filter((f) => rank(f) < 2).map((f) => placeOf(f.key)));
   const candidates = pool.filter((f) => rank(f) < 2 || !patternPlaces.has(placeOf(f.key)));
@@ -156,11 +157,13 @@ export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts
   const keys = [...new Set(candidates.map((f) => f.key))];
   const judged = new Set(candidates.filter((f) => judgedForReq.has(f.kind)).map((f) => f.key)).size;
   const shown = keys.slice(0, MAX_LINK_OPTIONS);
-  const template = stale ? "requirement_link_stale" : missing ? "requirement_link_unverified" : keys.length > 0 ? "requirement_unlinked" : partial ? "requirement_unlinked_partial_scan" : "requirement_unlinked_no_candidate";
+  const template = stale ? "requirement_link_stale" : missing > 0 ? "requirement_link_unverified" : keys.length > 0 ? "requirement_unlinked" : partial ? "requirement_unlinked_partial_scan" : "requirement_unlinked_no_candidate";
   return makeAction(`${req.id}:link-code`, {
     ...base,
     template,
-    params: { requirement: req.id, candidates: keys.length, judged, more: keys.length - shown.length, from: byProduct.length > 0 ? "capability products" : "all code facts", scan: partial ? "partial" : "complete" },
+    params: { requirement: req.id, candidates: keys.length, judged, more: keys.length - shown.length, from: hasProduct ? "capability products" : "all code facts", scan: partial ? "partial" : "complete", ...(missing > 0 ? { missing, missing_link_positions: missingPositions.join(",") } : {}) },
+    ...(stale ? { argv: ["inspect"], doneWhen: `Use inspect to find replacements, link them if applicable, and remove obsolete entries from links.code in ${req.file}.` }
+      : partial && (missing > 0 || keys.length === 0) ? { argv: ["inspect"], doneWhen: `Resolve the unexamined code reported by inspect and verify the links in ${req.file} against a complete scan.` } : {}),
     ...(shown.length > 0 ? { options: shown } : {}),
   });
 }
@@ -173,9 +176,7 @@ export async function openQuestions(root: StateRoot, req: Requirement, code?: Pi
   const out = requirementQuestions(req);
   if ((await prioritySource(root, req)) === "guessed") out.push(priorityAction(req));
   if ((await capabilitiesSource(root, req)) === "guessed") out.push(capabilitiesAction(req, req.input.capabilities));
-  // A caller that has the model passes its snapshot; one that does not (req) scans only while nothing is linked, and
-  // only the code: an unrelated bad file must not turn a recorded answer into an error.
-  if ((req.input.links?.code ?? []).length > 0 && !code) return out;
+  // Scan only the code when the caller has no model: an unrelated bad input must not turn an answer into an error.
   const link = linkCodeAction(req, code ?? (await scanCode(root, now)));
   if (link) out.push(link);
   return out;
@@ -279,16 +280,15 @@ async function knownRequirementIds(root: StateRoot): Promise<string[]> {
   return names.filter((n) => n.endsWith(".yaml") && KEY_RE.test(n.slice(0, -5))).map((n) => `REQ-${n.slice(0, -5)}`);
 }
 
-const EDIT_LOCK = "requirements/.edit.lock";
+const EDIT_LOCK = "inputs/.edit.lock";
 const LOCK_WAIT_MS = 5000;
 
 /**
- * One requirement edit at a time per repository (Review Focus 3): parallel req answer, req link and start calls wait
- * for each other, so each reads what the one before wrote and no answer is lost. The lock is core's, which serializes
- * the takeover of a stale one.
+ * One input edit at a time in the state root. Requirement edits and scaffold creation share this lock, including
+ * when two checkouts use the same state root.
  */
 export async function withEditLock<T>(root: StateRoot, edit: () => Promise<T>): Promise<T> {
-  const path = await safePath(root.privateDir, EDIT_LOCK);
+  const path = await safePath(root.root, EDIT_LOCK);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const release = await acquireLock(path, LOCK_WAIT_MS, EDIT_LOCK);
   try {

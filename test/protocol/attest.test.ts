@@ -7,9 +7,9 @@ import { openLedger } from "../../src/core/ledger.ts";
 import type { EnvConfig } from "../../src/core/schema/config.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult, Decision } from "../../src/core/schema/records.ts";
-import { declaredMaxSeconds, readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
-import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
-import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
+import { readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
+import { obligationFile, obligationKey, obligationTemplate } from "../../src/rules/templates.ts";
+import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig, writeVitestReport } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
@@ -109,15 +109,6 @@ describe("what attest records is what the heuristic rules read as a proof", () =
     } finally {
       await s.cleanup();
     }
-  });
-});
-
-describe("declaredMaxSeconds", () => {
-  it("reads the limit the template declares, null for none, and undefined for a file without the line", () => {
-    expect(declaredMaxSeconds("const MAX_SECONDS: number | null = 30;\n")).toBe(30);
-    expect(declaredMaxSeconds("x\nconst MAX_SECONDS: number | null = 1.5;\n")).toBe(1.5);
-    expect(declaredMaxSeconds("const MAX_SECONDS: number | null = null;\n")).toBeNull();
-    expect(declaredMaxSeconds("// const MAX_SECONDS = 30;\nconst other = 1;\n")).toBeUndefined();
   });
 });
 
@@ -235,7 +226,7 @@ describe("flareplan attest", () => {
     expect(env.state).toBe("complete");
     // argv = runner argv + test file + args, without a shell; 300 s timeout; run at the repository root.
     expect(calls).toHaveLength(2);
-    expect(calls[0]).toMatchObject({ file: "pnpm", args: ["exec", "vitest", "run", obligation.test.file, "--reporter=default"], timeoutMs: 300_000, cwd: (await s.root()).repo });
+    expect(calls[0]).toMatchObject({ file: "pnpm", args: ["exec", "vitest", "run", obligation.test.file, "--reporter=default", "--reporter=json", expect.stringMatching(/^--outputFile\.json=/)], timeoutMs: 300_000, cwd: (await s.root()).repo });
     for (const c of calls) {
       expect(c.env).toBeDefined();
       expect(Object.keys(c.env!).some((k) => /TOKEN|SECRET|CLOUDFLARE/.test(k))).toBe(false);
@@ -263,6 +254,74 @@ describe("flareplan attest", () => {
     // Only counts and hashes: no runner output anywhere.
     const written = [await readFile(join(root.ledger, "decisions", `${decision.id}.json`), "utf8"), await readFile(join(root.privateDir, "attest", local[0]!), "utf8"), raw];
     for (const text of written) expect(text).not.toContain("RUN  v5.1.2");
+  });
+
+  it("leaves a Vitest run open when it has only a human-readable report", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const exec: ExecFn = async () => vitestOutput(` RUN  v5.1.2 ${s.repo}`, ` ✓ ${obligation.test.file} (1 test) 1ms`);
+    const { env } = await run(s, ["attest", obligation.id], exec);
+    expect(env.results[0]).toMatchObject({ reason: "test_file_unidentified", obligation: { status: "open", strength: "none" } });
+    expect(env.actions[0]).toMatchObject({ kind: "ask_user" });
+  });
+
+  it.each(["main", "control"])("refuses attestation when a scanned dependency changes and is restored during the %s run", async (during) => {
+    await writeUserConfig(s);
+    const { decision, obligation } = await seedDecision(s);
+    const source = join(s.repo, "src/booking.ts");
+    const original = await readFile(source, "utf8");
+    const runner = fakeRunner({ main: "vitest-pass", control: "vitest-fail" });
+    const exec: ExecFn = async (file, args, opts) => {
+      if ((opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1") === (during === "control")) {
+        await writeFile(source, `${original}\n// changed during run\n`);
+        await writeFile(source, original);
+      }
+      return runner(file, args, opts);
+    };
+    const { env } = await run(s, ["attest", obligation.id], exec);
+    expect(env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", fix: { kind: "run_obligation" } });
+    expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+  });
+
+  it.each(["unused", "comment", "template string", "unreachable"])("does not record a propagation bound from a %s declaration or assertion", async (state) => {
+    await writeUserConfig(s);
+    const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
+    const line = "const MAX_SECONDS: number | null = 30;";
+    const bound = "if (MAX_SECONDS !== null) expect(seconds).toBeLessThanOrEqual(MAX_SECONDS);";
+    const invalid: Record<string, string> = {
+      unused: content.replace(bound, "expect(seconds).toBeLessThanOrEqual(60);"),
+      comment: content.replace(line, `/*\n${line}\n*/`).replace(bound, "expect(seconds).toBeLessThanOrEqual(60);"),
+      "template string": content.replace(line, `const note = \`\n${line}\n\`;`).replace(bound, "expect(seconds).toBeLessThanOrEqual(60);"),
+      unreachable: content.replace(bound, `if (seconds < 60) return;\n    ${bound}`),
+    };
+    const { obligation } = await seedDecision(s, { file, testText: invalid[state]!.replace("const seconds: number = notFilledIn();", "const seconds = 20;") });
+    const { env } = await run(s, ["attest", obligation.id], propagationReport);
+    const result = env.results[0] as { obligation: { last_run: unknown } };
+    expect(result.obligation.last_run).not.toHaveProperty("max_seconds");
+  });
+
+  const propagationTitle = "measures how long a flag change takes to be seen from another location";
+  const propagationReport: ExecFn = async (_file, args, opts) => {
+    const control = opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1";
+    const file = args.find((a) => a.endsWith(".test.ts"))!;
+    await writeVitestReport(args, [{ name: join(opts.cwd!, file), statuses: [control ? "failed" : "passed"], title: propagationTitle }]);
+    return vitestOutput("", "", control);
+  };
+
+  it("records the bound enforced by the passing propagation template", async () => {
+    await writeUserConfig(s);
+    const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
+    const { obligation } = await seedDecision(s, { file, testText: content.replace("const seconds: number = notFilledIn();", "const seconds = NEGATIVE_CONTROL ? 60 : 20;") });
+    const { env } = await run(s, ["attest", obligation.id], propagationReport);
+    expect(env.results[0]).toMatchObject({ obligation: { strength: "strong", last_run: { max_seconds: 30 } } });
+  });
+
+  it.each([[], ["--"]])("passes Node reporter options before the file and option terminator (%j)", async (...tail: string[]) => {
+    await writeUserConfig(s, { "node-test": ["node", "--test", ...tail] });
+    const { obligation } = await seedDecision(s, { runner: "node-test", file: "test/pass.test.mjs", args: ["--test-reporter=tap"] });
+    const { exit } = await run(s, ["attest", obligation.id], fakeRunner({ main: "node-pass", control: "node-fail" }, calls));
+    expect(exit).toBe(0);
+    expect(calls.map((call) => call.args)).toEqual(Array.from({ length: 2 }, () => ["--test", "--test-reporter=tap", ...tail, obligation.test.file]));
   });
 
   it("a negative control that also passes gives weak", async () => {
@@ -339,7 +398,13 @@ describe("flareplan attest", () => {
   it("a run of more than the registered file asks for a path that matches one file", async () => {
     await writeUserConfig(s);
     const { obligation } = await seedDecision(s);
-    const twoFiles: ExecFn = async () => ({ stdout: " Test Files  2 passed (2)\n      Tests  3 passed (3)\n", stderr: "", code: 0, signal: null });
+    const twoFiles: ExecFn = async (_file, args) => {
+      await writeVitestReport(args, [
+        { name: join(s.repo, obligation.test.file), statuses: ["passed", "passed"] },
+        { name: join(s.repo, "test/other.test.ts"), statuses: ["passed"] },
+      ]);
+      return { stdout: "", stderr: "", code: 0, signal: null };
+    };
     const { exit, env } = await run(s, ["attest", obligation.id], twoFiles);
     const [r] = env.results as { obligation: { status: string }; reason: string; decision: { id: string; revision: string } }[];
     expect(r).toMatchObject({ obligation: { status: "failed" }, reason: "test_files_mismatch" });
@@ -358,10 +423,11 @@ describe("flareplan attest", () => {
     const copy = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail", ran: `test/${f}` }, calls));
     expect(copy.env.results[0]).toMatchObject({ obligation: { status: "failed", strength: "none" }, reason: "test_files_mismatch" });
     expect(calls).toHaveLength(1);
-    const out = (lines: string): ExecFn => async () => vitestOutput(` RUN  v5.1.2 ${s.repo}`, lines);
-    // A line the test prints naming the registered file does not hide the line of the file that ran.
-    expect((await run(s, ["attest", obligation.id], out(` ✓ ${f} (2 tests) 1ms\n ✓ test/${f} (2 tests) 2ms`))).env.results[0]).toMatchObject({ reason: "test_files_mismatch" });
-    expect((await run(s, ["attest", obligation.id], out(` ✓ ${f} > one winner 1ms\n ✓ ${f}:3 > two 0ms`))).env.results[0])
+    const out: ExecFn = async (_file, args) => {
+      await writeVitestReport(args, [{ name: join(s.repo, f), statuses: ["passed", "passed"] }]);
+      return vitestOutput(` RUN  v5.1.2 ${s.repo}`, ` ✓ ${f} > one winner 1ms\n ✓ ${f}:3 > two 0ms`);
+    };
+    expect((await run(s, ["attest", obligation.id], out)).env.results[0])
       .toMatchObject({ obligation: { status: "passed" }, reason: null });
   });
 
@@ -372,7 +438,10 @@ describe("flareplan attest", () => {
     const { obligation: nested } = await seedDecision(s, { key: "nested", file: `test/${file}` });
     // Vitest 5.1.2 with CI=1 and NO_COLOR=1 prints the same path under either root setting.
     const copy = vitestOutput(` RUN  v5.1.2 ${s.repo}/test`, " ✓ flareplan-tests/x.test.ts (1 test) 1ms");
-    const exec: ExecFn = async () => copy;
+    const exec: ExecFn = async (_file, args) => {
+      await writeVitestReport(args, [{ name: join(s.repo, "test", file), statuses: ["passed"] }]);
+      return copy;
+    };
     const rejected = await run(s, ["attest", registered.id], exec);
     expect(rejected.env.results[0]).toMatchObject({
       reason: "test_files_mismatch",
@@ -408,7 +477,7 @@ describe("flareplan attest", () => {
       actor: "user", kind: "ask_user", blocking: [obligation.id],
       why: { template: "attest_vitest_project_root_unknown", params: {} },
       do: { argv: ["flareplan", "attest", obligation.id] },
-      done_when: expect.stringContaining("without test.projects"),
+      done_when: expect.stringContaining("built-in JSON reporter"),
     })]);
     expect(raw).not.toContain(s.repo);
     expect(raw).not.toContain(line.match(/\|.*\|/)![0]);
@@ -435,7 +504,7 @@ describe("flareplan attest", () => {
     expect(env.actions).toEqual([expect.objectContaining({
       actor: "user",
       why: { template: "attest_test_file_unidentified", params: {} },
-      done_when: expect.stringContaining("--reporter=default"),
+      done_when: expect.stringContaining("built-in JSON reporter"),
     })]);
   });
 
@@ -443,9 +512,12 @@ describe("flareplan attest", () => {
     await writeUserConfig(s);
     const file = "flareplan-tests/x.test.ts";
     const { obligation } = await seedDecision(s, { file });
-    const exec: ExecFn = async (_file, _args, opts) => opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1"
-      ? vitestOutput(` RUN  v5.1.2 ${s.repo}/test`, " ❯ flareplan-tests/x.test.ts (1 test | 1 failed) 2ms", true)
-      : vitestOutput(` RUN  v5.1.2 ${s.repo}`, " ✓ flareplan-tests/x.test.ts (1 test) 1ms");
+    const exec: ExecFn = async (_file, args, opts) => {
+      const control = opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1";
+      const root = control ? join(s.repo, "test") : s.repo;
+      await writeVitestReport(args, [{ name: join(root, file), statuses: [control ? "failed" : "passed"] }]);
+      return vitestOutput(` RUN  v5.1.2 ${root}`, "", control);
+    };
     const { env } = await run(s, ["attest", obligation.id], exec);
     expect(env.results[0]).toMatchObject({
       reason: null, control_reason: "test_files_mismatch",
@@ -457,9 +529,13 @@ describe("flareplan attest", () => {
     await writeUserConfig(s);
     const file = "flareplan-tests/x.test.ts";
     const { obligation } = await seedDecision(s, { file });
-    const exec: ExecFn = async (_file, _args, opts) => opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1"
-      ? vitestOutput(` RUN  v5.1.2 ${s.repo}`, " ❯ |api| flareplan-tests/x.test.ts (1 test | 1 failed) 2ms", true)
-      : vitestOutput(` RUN  v5.1.2 ${s.repo}`, " ✓ flareplan-tests/x.test.ts (1 test) 1ms");
+    const exec: ExecFn = async (_file, args, opts) => {
+      if (opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1") {
+        return vitestOutput(` RUN  v5.1.2 ${s.repo}`, " ❯ |api| flareplan-tests/x.test.ts (1 test | 1 failed) 2ms", true);
+      }
+      await writeVitestReport(args, [{ name: join(s.repo, file), statuses: ["passed"] }]);
+      return vitestOutput(` RUN  v5.1.2 ${s.repo}`, " ✓ flareplan-tests/x.test.ts (1 test) 1ms");
+    };
     const { exit, env } = await run(s, ["attest", obligation.id], exec);
     expect(env.results[0]).toMatchObject({
       reason: null, control_reason: "vitest_project_root_unknown",
@@ -721,7 +797,7 @@ describe("flareplan attest", () => {
     expect(calls).toHaveLength(0);
     const { obligation } = await seedDecision(s, { args: ["--reporter=tree", "--no-file-parallelism"], key: "args-ok" });
     expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
-    expect(calls[0]!.args.slice(-2)).toEqual(["--reporter=tree", "--no-file-parallelism"]);
+    expect(calls[0]!.args.slice(-4, -2)).toEqual(["--reporter=tree", "--no-file-parallelism"]);
   });
 
   it("only options that leave the registered run as it is may follow the file", async () => {

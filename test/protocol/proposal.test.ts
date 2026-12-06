@@ -1,10 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { discover } from "../../src/discover/discover.ts";
 import { newProposal, validateProposal, writeScaffold } from "../../src/protocol/proposal.ts";
+import { withEditLock } from "../../src/protocol/requirements.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
@@ -49,6 +50,35 @@ describe("proposal new", () => {
     await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
     expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-path", T1))).info).toMatchObject({ code: "E_VALIDATION", got: "booking-path" });
     expect((await rejects(newProposal(t.root, "REQ-no-double-booking", "booking-write-path", T1))).code).toBe("E_VALIDATION");
+  });
+
+  it("publishes no scaffold until its base can be saved, then allows retry", async () => {
+    const blocked = join(t.root.privateDir, "proposals");
+    await writeFile(blocked, "obstruction");
+    await expect(newProposal(t.root, "REQ-no-double-booking", "booking-path", T1)).rejects.toThrow();
+    await expect(readFile(join(t.root.root, "inputs/proposals/booking-path.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await rm(blocked);
+    await expect(newProposal(t.root, "REQ-no-double-booking", "booking-path", T1)).resolves.toBe("inputs/proposals/booking-path.json");
+  });
+
+  it("waits for an input edit in another checkout of the same state root", async () => {
+    const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = withEditLock(t.root, async () => {
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    const req = m.requirements[0]!;
+    const other = { ...t.root, privateDir: join(t.base, "other-checkout-state") };
+    const writing = writeScaffold(other, m, req, discover(req, m), "booking-path", T1);
+    const publishedWhileLocked = await Promise.race([
+      writing.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 100)),
+    ]).finally(release.resolve);
+    await holder;
+    expect(await writing).toBe("inputs/proposals/booking-path.json");
+    expect(publishedWhileLocked).toBe(false);
   });
 
   it("two scaffolds racing for one key: one is written with its base, the other is refused", async () => {
@@ -134,10 +164,10 @@ describe("validateProposal", () => {
 
   it("rejects a code_changed glob whose matching can take time without bound, and keeps the usual ones", async () => {
     const p = await fixture();
-    const globs = ["src/{a,b}.ts", "src/{1..99999999}.ts", "*a*a*a*a*b", "src/+(a).ts", "src/**/*.ts", "**/handlers/**/*.test.ts", "src/*/x?[ab]*.ts"];
+    const globs = ["src/{a,b}.ts", "src/{1..99999999}.ts", "*a*a*a*a*b", "src/+(a).ts", "src/**one**two.ts", "src/**/*.ts", "**/handlers/**/*.test.ts", "src/*/x?[ab]*.ts"];
     p.not_selected[0].reconsider_when = globs.map((code_changed) => ({ code_changed }));
     expect(validateProposal(p, m).map((e) => [e.code, e.path, e.got])).toEqual(
-      globs.slice(0, 4).map((g, j) => ["E_VALIDATION", `/not_selected/0/reconsider_when/${j}/code_changed`, g]),
+      globs.slice(0, 5).map((g, j) => ["E_VALIDATION", `/not_selected/0/reconsider_when/${j}/code_changed`, g]),
     );
   });
 

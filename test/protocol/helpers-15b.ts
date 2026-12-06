@@ -156,13 +156,27 @@ export const runnerOutput = (name: string) => readFile(fixture(`attest/runner-ou
  * A fake ExecFn: the main run prints `main`, the negative-control run (FLAREPLAN_NEGATIVE_CONTROL=1) prints `control`.
  * The recording's paths become the sandbox root and the test file the runner was given (or `ran`).
  */
-export function fakeRunner(outputs: { main: string; control?: string; killed?: boolean; ran?: string }, calls: ExecCall[] = []): ExecFn {
+export async function writeVitestReport(args: readonly string[], results: { name: string; statuses: string[]; title?: string }[]) {
+  const option = "--outputFile.json=";
+  const report = args.find((a) => a.startsWith(option))?.slice(option.length);
+  if (!report) return;
+  const testResults = results.map(({ name, statuses, title }) => ({ name, assertionResults: statuses.map((status) => ({ status, title: title ?? "one winner" })) }));
+  await writeFile(report, JSON.stringify({ testResults }));
+}
+
+const vitestStatuses: Record<string, string[]> = {
+  "vitest-pass": ["passed", "passed"], "vitest-fail": ["failed", "passed"], "vitest-log": ["passed"],
+  "vitest-empty": [], "vitest-throw": [], "vitest-skip": ["skipped", "todo"],
+};
+
+export function fakeRunner(outputs: { main: string; control?: string; killed?: boolean; ran?: string; title?: string }, calls: ExecCall[] = []): ExecFn {
   return async (file, args, opts) => {
     const { cwd } = opts;
     calls.push({ file, args, env: opts.env, cwd, timeoutMs: opts.timeoutMs });
     if (outputs.killed) return { stdout: "", stderr: "", code: null, signal: "SIGTERM" };
     const name = opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1" ? (outputs.control ?? outputs.main) : outputs.main;
     const ran = outputs.ran ?? args.find((a) => /\.test\.[cm]?[jt]s$/.test(a));
+    if (cwd && ran && vitestStatuses[name]) await writeVitestReport(args, [{ name: join(cwd, ran), statuses: vitestStatuses[name], title: outputs.title }]);
     const recorded = await runnerOutput(name);
     const stdout = cwd === undefined ? recorded : recorded.replace("/tmp/example-repo", () => cwd);
     return { stdout: ran === undefined ? stdout : stdout.replace(/\btest\/[a-z-]+\.test\.(?:ts|mjs)\b/g, ran), stderr: "", code: EXIT[name] ?? 1, signal: null };

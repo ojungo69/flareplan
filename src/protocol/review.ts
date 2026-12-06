@@ -1,5 +1,5 @@
 import { mkdir, readdir, realpath } from "node:fs/promises";
-import { basename, join, matchesGlob, relative, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
@@ -15,6 +15,7 @@ import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/sc
 import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { isSecretsFile } from "./attest.ts";
+import { codeWatchDigest, matchesCodeGlob } from "./code-watch.ts";
 import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBase } from "./proposal.ts";
 
 const MAX_PROPOSAL_BYTES = 1024 * 1024;
@@ -123,11 +124,12 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: De
 
 /**
  * The cited deps plus a baseline for each input a reconsider-when watches, without which it could never fire (spec
- * §7.1): the fact, the requirement, and each scanned file a code_changed glob matches, under its path as
- * changes/predicates.ts reads it. A watched file the scan does not have stays without one, so it reads not evaluated.
+ * §7.1): the fact, the requirement, and the set of each glob's matching scanned files. Individual matching file
+ * digests remain code dependencies, and the set digest also captures newly matching files.
  */
 function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps): DecisionDeps {
   const deps = { ...cited, requirements: { ...cited.requirements }, facts: { ...cited.facts }, code: { ...cited.code } };
+  const globs = new Map<string, Digest | null>();
   for (const w of p.not_selected.flatMap((n) => n.reconsider_when)) {
     if ("requirement_changed" in w) {
       const r = m.requirements.find((x) => x.id === w.requirement_changed);
@@ -136,19 +138,21 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps): DecisionD
       const f = m.facts.get(w.fact_changed);
       if (f) deps.facts[f.id] = factDigest(f);
     } else if ("code_changed" in w) {
-      for (const f of m.code.files) if (!Object.hasOwn(deps.code, f.path) && matchesGlob(f.path, w.code_changed)) deps.code[f.path] = f.digest;
+      globs.set(w.code_changed, codeWatchDigest(m, w.code_changed));
+      for (const f of m.code.files) if (!Object.hasOwn(deps.code, f.path) && matchesCodeGlob(f.path, w.code_changed)) deps.code[f.path] = f.digest;
     }
   }
-  return deps;
+  return { ...deps, ...(globs.size > 0 ? { code_globs: Object.fromEntries(globs) } : {}) };
 }
 
 /**
  * `now` as a record made by `was`'s FlarePlan would hold it: an older one did not keep what only a reconsider-when
  * watches, so a watched input `was` lacks is left out, as a newer rule set is. Cited inputs are always compared.
  */
-function asRecorded(was: DecisionDeps, now: DecisionDeps, cited: DecisionDeps): DecisionDeps {
+function asRecorded(was: DecisionDeps, now: DecisionDeps, cited: DecisionDeps, rebase = false): DecisionDeps {
   const keep = (part: "requirements" | "facts" | "code") => Object.fromEntries(Object.entries(now[part]).filter(([k]) => Object.hasOwn(cited[part], k) || Object.hasOwn(was[part], k)));
-  return { ...now, requirements: keep("requirements"), facts: keep("facts"), code: keep("code"), rules: was.rules };
+  const codeGlobs = rebase ? now.code_globs : was.code_globs && Object.fromEntries(Object.entries(now.code_globs ?? {}).filter(([k]) => Object.hasOwn(was.code_globs!, k)));
+  return { ...now, requirements: keep("requirements"), facts: keep("facts"), code: keep("code"), code_globs: codeGlobs, rules: was.rules };
 }
 
 /** Decision.inputs_digest: a Merkle hash over the proposal and every recorded dependency (spec §6.3). */
@@ -161,6 +165,7 @@ export function decisionInputsDigest(proposalDigest: Digest, deps: DecisionDeps)
     ...entries("requirement", deps.requirements),
     ...entries("fact", deps.facts),
     ...entries("code", deps.code),
+    ...Object.entries(deps.code_globs ?? {}).map(([glob, d]) => [`code-glob:${glob}`, digest(d)] as const),
   ]);
 }
 
@@ -200,6 +205,10 @@ function depsChanges(was: DecisionDeps, now: DecisionDeps, m: Model): ErrorInfo[
     }
   }
   if (was.snapshot !== now.snapshot) out.push({ code: "E_REVISION_CONFLICT", path: "snapshot", expected, got: "changed" });
+  for (const [glob, before] of Object.entries(was.code_globs ?? {})) {
+    const after = now.code_globs?.[glob];
+    if (before !== after) out.push({ code: "E_REVISION_CONFLICT", path: glob, expected: "the scanned file set when the decision was recorded", got: after == null ? "not_examined" : "changed" });
+  }
   return out;
 }
 
@@ -320,7 +329,7 @@ export async function reviewProposal(
   let decision: Decision;
   // The proposal and what it cites are unchanged. A newer rule set alone is not a reason to refuse or rewrite:
   // check evaluates the current rules anyway. Nor is a watched input an older FlarePlan did not record.
-  if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, asRecorded(current.deps, deps, cited))) {
+  if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, asRecorded(current.deps, deps, cited, opts.rebase))) {
     decision = current;
   } else {
     // This same proposal was recorded before (its digest is part of the record's inputs digest) and an input changed:
