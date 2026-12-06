@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { InheritanceTable } from "../../src/core/schema/config.ts";
+import { InheritanceTable, ProjectConfig } from "../../src/core/schema/config.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { bindingDeclaredVsUsed } from "../../src/rules/binding-declared-vs-used.ts";
@@ -75,6 +75,23 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     const r = run(model({ code: codeUsing(["STRIPE_KEY"]) }), "staging.STRIPE_KEY");
     expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", options: ["secret", "missing-binding"], why: { template: "binding_secret_candidate" } }] });
     expect(run(model({ code: codeUsing(["OTHER"]) }), "staging.OTHER")).toMatchObject({ status: "unknown", actions: [{ why: { template: "binding_undeclared" } }] });
+  });
+
+  it("2: asks how to settle an unknown inheritance, not whether the environment is deployed", () => {
+    const inheritance = InheritanceTable.parse({ wrangler_version: "x", schema_sha256: "x", keys: {} });
+    const deployed = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } });
+    const [a] = run(model({ config: noKv, inheritance, settings: deployed, code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS")?.actions ?? [];
+    expect(a).toMatchObject({ why: { template: "inheritance_unknown" } });
+    expect(a).not.toHaveProperty("options");
+    expect(a?.done_when).toContain("BOOKINGS is declared in the staging environment");
+    expect(a?.done_when).not.toContain("deployed");
+  });
+
+  it("3: passes a name a deployed environment requires as a secret, though the top level declares it as a var", () => {
+    const inheritance = InheritanceTable.parse({ wrangler_version: "x", schema_sha256: "x", keys: { vars: { status: "not_inherited", sources: [] } } });
+    const top = withEnv("default", (e) => ({ bindings: [...e.bindings, { type: "var", name: "JWT_SECRET", kept_value: null, value_type: "string", length: 3 }] }));
+    const config = ProjectConfig.parse({ ...top, environments: top.environments.map((e) => (e.name === "production" ? { ...e, secrets_required: ["JWT_SECRET"] } : e)) });
+    expect(run(model({ config, inheritance, code: codeUsing(["JWT_SECRET"]) }), "production.JWT_SECRET")).toMatchObject({ status: "pass" });
   });
 
   it("3: passes a name that the environment lists as a required secret", () => {

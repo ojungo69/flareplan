@@ -161,6 +161,12 @@ export const bindingDeclaredVsUsed: Rule = {
           );
           continue;
         }
+        // ③ A required secret of the environment passes, whatever the top level declares under that name (a var for
+        // local development, say), and whatever else of the config could not be read.
+        if (env.secrets_required.includes(name)) {
+          out.push(result(rule, { ...base, status: "pass", severity: "info", message: `${name} is used in code and listed as a required secret of the ${env.name} environment.`, evidence: codeRefs, actions: [] }));
+          continue;
+        }
         // ② Declared at the top level only, and the key is not inherited (or not known to be). An environment whose own
         // keys could not all be read (a spread, a non-literal part) may declare it there.
         if (fromTop) {
@@ -196,7 +202,12 @@ export const bindingDeclaredVsUsed: Rule = {
                 severity: "high",
                 message: message.slice(0, 500),
                 evidence,
-                actions: [ask(known ? "env_deployment_unknown" : "inheritance_unknown", `environments.${env.name}.deployed is set in flareplan.yaml, or an account snapshot shows the worker`, ["deployed", "not-deployed"])],
+                actions: [
+                  known
+                    ? ask("env_deployment_unknown", `environments.${env.name}.deployed is set in flareplan.yaml, or an account snapshot shows the worker`, ["deployed", "not-deployed"])
+                    : // Whether it is deployed does not settle this: only a declaration of its own, or a table that knows the key.
+                      ask("inheritance_unknown", `${name} is declared in the ${env.name} environment itself, or FlarePlan's inheritance table classifies ${configKeyOf(fromTop).split(".")[0]}`),
+                ],
               }),
             );
           }
@@ -208,11 +219,7 @@ export const bindingDeclaredVsUsed: Rule = {
           out.push(unresolvedResult(unreadable));
           continue;
         }
-        // ③ A required secret passes; any other name is a question for the user, never a fail.
-        if (env.secrets_required.includes(name)) {
-          out.push(result(rule, { ...base, status: "pass", severity: "info", message: `${name} is used in code and listed as a required secret of the ${env.name} environment.`, evidence: codeRefs, actions: [] }));
-          continue;
-        }
+        // ③ Any name that is not a required secret is a question for the user, never a fail.
         const candidate = secretCandidates.has(name);
         out.push(
           result(rule, {
