@@ -254,6 +254,36 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
     /** A global that neither the file nor this function binds again under its name. */
     const isGlobal = (ref: N) => GLOBALS.has(ref.name) && !resolve(ref) && !ctx.imported.has(ref.name) && !topLevel(program, ref.name);
     /**
+     * ast.ts tells the env (`env`) and a binding alias (`const kv = env.KV`) by name. A name bound in here to anything
+     * else (`const env = client` in a block) hides them: it is read as that value, never as the env or a binding.
+     */
+    const hides = (e: N): boolean => {
+      let x = unwrap(e);
+      while (x.type === "MemberExpression") x = unwrap(x.object);
+      const from = x.type === "Identifier" ? resolve(x)?.from : null;
+      return !!from && !bindingOf(from, ctx.fnOf.get(from)!) && !isEnvRoot(from, ctx.fnOf.get(from)!);
+    };
+    /** A call on a binding (see bindingCall), unless a name bound in here hides the binding's alias. */
+    const callOn = (n: N) => {
+      const callee = n.type === "CallExpression" ? unwrap(n.callee) : null;
+      return callee?.type === "MemberExpression" && hides(callee.object) ? null : bindingCall(n, ctx);
+    };
+    /**
+     * Whether `fn` has a parameter ast.ts reads as the env by its name (`env`, one typed `…Env`) that the call gives
+     * anything but the env: under that name the callee's calls would pass for the env's. `whole`: `args` are all the
+     * call gives (not so for `apply` with a list other than an array literal).
+     */
+    const envMisfit = (fn: N, args: N[], skip: number, whole: boolean): boolean => {
+      const spread = args.findIndex((a) => a.type === "SpreadElement");
+      return fn.params.some((p: N, i: number) => {
+        const id = p.type === "AssignmentPattern" ? p.left : p;
+        if (i < skip || id.type !== "Identifier" || !isEnvRoot(id, ctx.fnOf.get(id)!)) return false;
+        if (!whole || (spread !== -1 && i - skip >= spread)) return true;
+        const a = args[i - skip];
+        return a !== undefined && !isEnvRoot(a, ctx.fnOf.get(a)!);
+      });
+    };
+    /**
      * The writes that may change what a name holds here: for a name bound in here (a local, a parameter), those made
      * where its binding is visible, since a same-named one elsewhere is another variable; for any other name, every
      * write in the file.
@@ -296,9 +326,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       while (e.type === "AwaitExpression") e = unwrap(e.argument);
       if (depth > CHAIN_MAX) return false;
       const fn = ctx.fnOf.get(e)!;
-      const b = bindingOf(e, fn);
+      const hidden = hides(e);
+      const b = hidden ? null : bindingOf(e, fn);
       if (b) return MODELLED.has(ctx.kinds.get(b.name) ?? "");
-      if (isEnvRoot(e, fn)) return true;
+      if (!hidden && isEnvRoot(e, fn)) return true;
       if (e.type === "Identifier") {
         if (!writtenKnown(e, depth)) return false;
         const local = resolve(e);
@@ -340,6 +371,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
      */
     const plain = (e: N, depth = 0): boolean => {
       const fn = ctx.fnOf.get(e)!;
+      if (hides(e)) return isKnown(e, depth);
       const b = bindingOf(e, fn);
       if (b) return ctx.kinds.get(b.name) === "var";
       return !isEnvRoot(e, fn) && isKnown(e, depth);
@@ -413,7 +445,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
     };
     /** A same-file function the call runs, "seen" when the call hides nothing, null when its target is not seen. */
     const targetOf = (n: N, depth = 0): Target | "seen" | null => {
-      if (effectOf.has(n)) return "seen";
+      // An effect counted on a binding whose alias a name bound in here hides runs on that other value instead.
+      if (effectOf.has(n)) return callOn(n) === null && bindingCall(n, ctx) !== null ? null : "seen";
       const tagged = n.type === "TaggedTemplateExpression";
       const callee = unwrap(tagged ? n.tag : n.callee);
       const args: N[] = tagged ? n.quasi.expressions : n.arguments;
@@ -421,15 +454,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (callee.type.endsWith("FunctionExpression")) return "seen";
       if (n.type === "NewExpression") return callee.type === "Identifier" && isGlobal(callee) ? "seen" : null;
       const direct = fnRef(callee);
-      if (direct) return { fn: direct, given: givenFor(direct, args, tagged ? 1 : 0, false) };
+      if (direct) return envMisfit(direct, args, tagged ? 1 : 0, true) ? null : { fn: direct, given: givenFor(direct, args, tagged ? 1 : 0, false) };
       const method = memberName(callee);
       // `handle.call(this, m)` and `handle.apply(this, list)` run `handle`.
       const via = method === "call" || method === "apply" ? fnRef(callee.object) : null;
       if (via) {
         // `apply` passes the elements of an array literal; any other list gives the parameters nothing known.
         const list = method === "apply" && args[1] ? unwrap(args[1]) : null;
-        const passed = method === "call" ? args.slice(1) : list?.type === "ArrayExpression" && list.elements.every(Boolean) ? list.elements : [];
-        return { fn: via, given: givenFor(via, passed, 0, false) };
+        const literal = list?.type === "ArrayExpression" && list.elements.every(Boolean);
+        const passed = method === "call" ? args.slice(1) : literal ? list.elements : [];
+        return envMisfit(via, passed, 0, method === "call" || literal) ? null : { fn: via, given: givenFor(via, passed, 0, false) };
       }
       if (callee.type === "Identifier") {
         // Set again after its declaration (a default parameter value included): which function runs is not known.
@@ -440,7 +474,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         return isGlobal(callee) ? "seen" : null;
       }
       if (callee.type !== "MemberExpression" || method === null || unwrap(callee.object).type === "ThisExpression") return null;
-      const b = bindingCall(n, ctx);
+      const b = callOn(n);
       if (b) return MODELLED.has(b.kind ?? "") ? "seen" : null;
       return isKnown(callee.object, depth) ? "seen" : null;
     };
@@ -468,7 +502,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (a.type === "ArrayExpression") return a.elements.some((e: N | null) => !!e && held(e));
       if (a.type === "ObjectExpression") return a.properties.some((p: N) => (p.type === "SpreadElement" ? held(p) : p.kind !== "init" || held(p.value)));
       if (CALLS.has(a.type)) return !isKnown(a);
-      return (a.type === "Identifier" || a.type === "MemberExpression") && !bindingOf(a, ctx.fnOf.get(a)!) && !isKnown(a);
+      return (a.type === "Identifier" || a.type === "MemberExpression") && (hides(a) || !bindingOf(a, ctx.fnOf.get(a)!)) && !isKnown(a);
     };
     /** A D1 prepared statement: `prepare(…)` on a D1 binding, `.bind(…)` on a statement, or a local holding one. */
     const isStatement = (expr: N, depth = 0): boolean => {
@@ -479,7 +513,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
         return !!from && isStatement(from, depth + 1);
       }
       if (e.type !== "CallExpression") return false;
-      const b = bindingCall(e, ctx);
+      const b = callOn(e);
       if (b) return b.kind === "d1" && b.method === "prepare";
       return memberName(unwrap(e.callee)) === "bind" && isStatement(unwrap(e.callee).object, depth + 1);
     };
@@ -496,7 +530,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (n.type !== "CallExpression" || method === null) return false;
       const obj = unwrap(callee.object);
       if (obj.type === "Identifier" && obj.name === "console") return isGlobal(obj);
-      const b = bindingCall(n, ctx);
+      const b = callOn(n);
       if (b) return b.kind !== "var" && MODELLED.has(b.kind ?? "") && method !== "batch";
       return STATEMENT_METHODS.has(method) && isStatement(obj);
     };

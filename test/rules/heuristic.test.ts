@@ -202,6 +202,9 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
     ["an import that a block's local shadows only inside the block", 'import { deliver } from "./deliver";', "if (env.DRY) { const deliver = (x) => x; deliver(batch); } for (const m of batch.messages) await deliver(m);"],
     ["an import that a callback's parameter shadows only inside the callback", 'import { send } from "./send";', "const bodies = batch.messages.map((send) => send.body); for (const m of batch.messages) await send(m);"],
     ["a top-level const that shadows a global", 'import { schedule } from "./schedule";\nconst setTimeout = schedule;', "for (const m of batch.messages) setTimeout(() => console.log(m.body), 0);"],
+    // A name read as the Worker env (`env`) holds the env only when it is given or set from the env.
+    ["a parameter named env, given an import", 'import { client } from "./client";\nasync function send(env, m) { await env.post(m.body); }', "for (const m of batch.messages) await send(client, m);"],
+    ["a local named env, set from an import", 'import { client } from "./client";', "{ const env = client; for (const m of batch.messages) await env.post(m.body); }"],
   ])("are unknown, from the scanner's own fact, for a consumer that reaches %s", (_, top, body) => {
     const text = `${top}\nexport default { async queue(batch, env) { ${body} } };`;
     const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, {}).facts.find((f) => f.kind === "queue.consumer");
@@ -213,6 +216,16 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
       expect(rs, rule.id).toMatchObject([{ subject: Q, status: "unknown", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
       expect(rs[0]?.message, rule.id).toContain("could not follow");
     }
+  });
+
+  // A binding alias is told by name too: a callback's `const q = client` is the import, whatever `q` is outside.
+  it("is unknown, from the scanner's own fact, for a consumer whose callback hides a binding alias with an import", () => {
+    const text = 'import { client } from "./client";\nexport default { async queue(batch, env) { const q = env.Q; batch.messages.forEach((m) => { const q = client; q.send(m.body); }); } };';
+    const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, { Q: "queue_producer" }).facts.find((f) => f.kind === "queue.consumer");
+    expect(fact).toMatchObject({ key: Q, complete: false, per_message_ack: false });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) expect(only(rule, hidden), rule.id).toMatchObject([{ subject: Q, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
   });
 
   it("silences only the idempotency finding when a dedup key is written before the effects", () => {

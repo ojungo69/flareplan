@@ -674,6 +674,15 @@ describe("queue consumer", () => {
     expect(ofKind(encoder.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, complete: true });
   });
 
+  // Controls for names told as the env or a binding (test/rules/heuristic.test.ts): given or set from the env, they stay so.
+  it("follows a helper whose env parameter is given the env, and binding aliases made from the env", () => {
+    const r = scan(
+      "async function send(env, m) { await env.Q.send(m.body); }\nexport default { async queue(batch, e) { const { Q } = e; const q = e.Q; for (const m of batch.messages) { await send(e, m); await Q.send(m.body); await q.send(m.body); m.ack(); } } };",
+      { Q: "queue_producer" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, complete: true });
+  });
+
   it("counts exec() in a consumer as a D1 write, and reports its SQL as not examined", () => {
     const r = scan('export default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.exec("INSERT INTO log VALUES (1)"); m.ack(); } } };', {
       DB: "d1",
