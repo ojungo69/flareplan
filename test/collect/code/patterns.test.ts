@@ -1116,4 +1116,11 @@ describe("kv.flag-read cache time read through a same-file helper", () => {
     const text = 'export function session(env) { return Number(env.SESSION_TTL); }\nexport async function readSwitch(env) { return env.FLAGS.get("control:kill-switch"); }';
     expect(flag(text)).toMatchObject({ fn: "readSwitch", cache_ms_var: null });
   });
+  // Hono-style routes are anonymous callbacks that all belong to `<module>`: one route's TTL says nothing about another's.
+  it("takes the cache time var from the flag read's own route, never another anonymous route", () => {
+    const session = 'app.get("/session", (c) => c.json({ ttl: Number(c.env.SESSION_TTL) }));';
+    expect(flag(`${session}\napp.get("/checkout", async (c) => c.json(await c.env.FLAGS.get("checkout")));`)).toMatchObject({ cache_ms_var: null });
+    const own = 'app.get("/checkout", async (c) => { const ms = Number(c.env.KILL_SWITCH_CACHE_MS); return c.json(await c.env.FLAGS.get("checkout", { cacheTtl: ms / 1000 })); });';
+    expect(flag(`${session}\n${own}`)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
+  });
 });

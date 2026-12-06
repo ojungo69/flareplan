@@ -56,12 +56,20 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       }
     }
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
-      // The function's own var first, then one read by a same-file function it calls directly (a `cacheMs(env)`
-      // helper), else one read by module-level code; an unrelated function's TTL says nothing here.
-      const cacheIn = (fn: Fn) => uses.find((u) => unitOf(u.fn) === fn && CACHE_VAR.test(u.binding));
+      // A var read on the way to the flag read first: in its function or one around it, up to its named unit, so an
+      // anonymous callback (a Hono route, all of `<module>`) never takes another's. Then one read by a same-file
+      // function it calls directly (a `cacheMs(env)` helper), else one read by module-level code; an unrelated
+      // function's TTL says nothing here.
+      const around: Fn[] = [];
+      for (let f: Fn | null = o.fn; f; f = f.parent) {
+        around.push(f);
+        if (f === unit) break;
+      }
+      const cacheIn = (fns: Fn[]) => uses.find((u) => fns.includes(u.fn) && CACHE_VAR.test(u.binding));
       const cacheInCallee = () => {
-        if (!unit.node) return undefined;
-        for (const n of nodesWithin(ctx, unit.node)) {
+        const outer = around.findLast((f) => f.node)?.node;
+        if (!outer) return undefined;
+        for (const n of nodesWithin(ctx, outer)) {
           if (n.type !== "CallExpression") continue;
           const callee = unwrap(n.callee);
           if (callee.type !== "Identifier" || ctx.imported.has(callee.name)) continue;
@@ -72,7 +80,7 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
         return undefined;
       };
       const module = ctx.fnOf.get(ctx.nodes[0]!)!;
-      const cache = cacheIn(unit) ?? cacheInCallee() ?? cacheIn(module);
+      const cache = cacheIn(around) ?? cacheInCallee() ?? cacheIn([module]);
       drafts.push({
         symbol: fn,
         at: o.call.start,
