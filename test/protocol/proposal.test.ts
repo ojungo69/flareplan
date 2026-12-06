@@ -72,6 +72,10 @@ describe("validateProposal", () => {
     expect(errors.map((e) => e.path)).toEqual(expect.arrayContaining(["/title", "/selected", "/candidates/0/claims/0/verdict"]));
   });
 
+  it("takes only the scaffold's own marker for a TODO, not text that starts with the word", async () => {
+    expect(validateProposal({ ...(await fixture()), title: "TODO list storage for the tasks app" }, m)).toEqual([]);
+  });
+
   it("rejects a derived field such as revision with E_DERIVED_FIELD", async () => {
     expect(validateProposal({ ...(await fixture()), revision: `sha256:${"0".repeat(64)}` }, m)[0]).toMatchObject({ code: "E_DERIVED_FIELD", path: "/revision" });
   });

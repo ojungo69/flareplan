@@ -19,4 +19,9 @@ describe("renderSummary of review --judgments", () => {
     expect(text).toContain("| REQ-no-double-booking | status-quo | supports | insufficient | no_capability_fact:single-winner |");
     expect(text).toContain("ADR: adr/20261206-booking-write-path.md");
   });
+
+  it("says when a proposal was not compared with its base", () => {
+    const { envelope } = buildEnvelope("review", { results: [{ proposal_base: "not_found" }], actions: [], errors: [], summary: "s" });
+    expect(renderSummary(envelope)).toContain("Proposal base: not_found");
+  });
 });

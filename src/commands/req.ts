@@ -1,5 +1,5 @@
 import { didYouMean, FlareplanError } from "../core/errors.ts";
-import { answerRequirement, linkRequirement, requirementQuestions } from "../protocol/requirements.ts";
+import { answerRequirement, capabilitiesAction, capabilitiesSource, linkRequirement, requirementQuestions } from "../protocol/requirements.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const USAGE = "flareplan req answer REQ-… Q-… --value <v> | req link REQ-… --code <key>";
@@ -16,6 +16,8 @@ export const req: Command = (argv, ctx) =>
     const root = await stateRootFor(flags, ctx);
     const r = answer ? await answerRequirement(root, id!, rest[0]!, flags.value as string) : await linkRequirement(root, id!, flags.code as string, ctx.now);
     const questions = requirementQuestions(r);
+    // Capabilities start guessed stay open until the agent confirms them.
+    if ((await capabilitiesSource(root, r)) === "guessed") questions.push(capabilitiesAction(r, r.input.capabilities));
     return {
       parts: {
         results: [{ requirement: r.id, file: r.file, digest: r.digest, input: r.input }],

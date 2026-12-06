@@ -8,6 +8,7 @@ const JudgmentRows = z.object({
   ),
 });
 const Adr = z.object({ adr: z.string() });
+const Base = z.object({ proposal_base: z.string() });
 
 // One escaper for every table cell: no line breaks or controls, and a pipe cannot end the cell.
 const cell = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replaceAll("\\", "\\\\").replaceAll("|", "\\|");
@@ -38,6 +39,8 @@ export function renderSummary(env: Envelope): string {
     lines.push("");
   }
   for (const r of env.results) {
+    const base = Base.safeParse(r);
+    if (base.success) lines.push(`Proposal base: ${cell(base.data.proposal_base)}`, "");
     const adr = Adr.safeParse(r);
     if (adr.success) lines.push(`ADR: ${cell(adr.data.adr)}`, "");
   }

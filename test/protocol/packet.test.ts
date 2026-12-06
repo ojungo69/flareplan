@@ -85,7 +85,9 @@ describe("review --judgments", () => {
   it("records a supports without such a fact as not accepted, counted as insufficient", async () => {
     const file = await judge("status-quo", [{ about: about("status-quo"), verdict: "supports", reasoning: "r", evidence: [{ fact: "SF-kv-no-atomic" }] }]);
     const { exit, env } = await t.run(["review", "--judgments", file]);
-    expect([0, 1, 4]).toContain(exit);
+    // booking-kv keeps open actions (the account was never inspected), and needs outrank a fail in the exit code.
+    expect(exit).toBe(4);
+    expect(env.state).toBe("needs_input");
     expect(env.results).toContainEqual({
       judgments: [{ about: about("status-quo"), verdict: "supports", effective_verdict: "insufficient", accepted: false, reason: "no_capability_fact:single-winner", by: "agent", provenance: "inferred" }],
     });

@@ -13,27 +13,31 @@ import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/schema/records.ts";
 import { type MadrLang, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
-import { codeFile, currentBase, factDigest, type ProposalBase, readBase, validateProposal, writeBase } from "./proposal.ts";
+import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, readBase, validateProposal, writeBase } from "./proposal.ts";
 
 const MAX_PROPOSAL_BYTES = 1024 * 1024;
 const MAX_TEST_BYTES = 1024 * 1024;
 
 const inside = (path: string, dir: string) => path === dir || path.startsWith(dir + sep);
 
+// .dev.vars and .env* hold secret values: never opened (spec §8.1). Lower case, since macOS opens .DEV.VARS as .dev.vars.
+const isSecretsFile = (path: string) => /^\.(?:dev\.vars|env)(?:\.|$)/.test(basename(path).toLowerCase());
+
 /**
  * Reads agent-written JSON (a proposal, judgments) only from inside the repo or the state root, and never a secrets
- * file (spec §8.1). `arg` names the file for a follow-up command: relative to the repo when it is inside it.
+ * file, by its own name or through a link (spec §8.1). `arg` names the file for a follow-up command: relative to the
+ * repo when it is inside it.
  */
 export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string }> {
-  if (/^\.(?:dev\.vars|env)(?:\.|$)/.test(basename(file))) {
-    throw new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected, got: "secrets_file" });
-  }
+  const secrets = () => new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected, got: "secrets_file" });
+  if (isSecretsFile(file)) throw secrets();
   let real: string;
   try {
     real = await realpath(file);
   } catch {
     throw new FlareplanError("E_NOT_FOUND", { path: file, expected });
   }
+  if (isSecretsFile(real)) throw secrets();
   if (!inside(real, root.repo) && !inside(real, root.root)) {
     throw new FlareplanError("E_OUT_OF_ROOT", { path: file, expected: "a file inside the repository or the state root" });
   }
@@ -51,13 +55,16 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
   const out: Obligation[] = [];
   for (const [i, c] of p.candidates.entries()) {
     for (const [j, o] of (c.obligations ?? []).entries()) {
+      const at = `/candidates/${i}/obligations/${j}/test/file`;
+      // Refused by name before anything is opened. safePath refuses symlinks, so the name checked is the file read.
+      if (isSecretsFile(o.test.file)) throw new FlareplanError("E_NOT_ALLOWED", { path: at, expected: "a test file, never .dev.vars or .env*", got: "secrets_file" });
       let text: string;
       try {
         text = await readFileCapped(await safePath(root.repo, o.test.file), MAX_TEST_BYTES);
       } catch (e) {
         if (!(e instanceof FlareplanError)) throw e;
         // An obligation names a test the agent has already written (spec §5 step 4); its digest is recorded.
-        throw new FlareplanError(e.code, { path: `/candidates/${i}/obligations/${j}/test/file`, expected: "an existing test file inside the repository", got: o.test.file });
+        throw new FlareplanError(e.code, { path: at, expected: "an existing test file inside the repository", got: o.test.file });
       }
       out.push({
         id: makeId("OBL", o.key, `${decisionId}\0${c.key}`),
@@ -129,10 +136,27 @@ function changesSince(base: ProposalBase, p: ProposalInput, m: Model): ErrorInfo
     } else if ("code" in ev && Object.hasOwn(base.code, ev.code)) {
       const file = codeFile(ev.code);
       const now = files.get(file);
-      if (now !== base.code[ev.code]) out.set(file, { code: "E_REVISION_CONFLICT", path: file, expected: "the file as it was when the proposal was scaffolded", got: now ? "content_changed" : "removed" });
+      const got = now ? "content_changed" : notExamined(m, file) ? "not_examined" : "removed";
+      if (now !== base.code[ev.code]) out.set(file, { code: "E_REVISION_CONFLICT", path: file, expected: "the file as it was when the proposal was scaffolded", got });
     }
   }
   return [...out.values()];
+}
+
+/** What a decision's recorded inputs and the current ones disagree on (spec §6.7). A newer rule set alone is no change. */
+function depsChanges(was: DecisionDeps, now: DecisionDeps, m: Model): ErrorInfo[] {
+  const expected = "the input as it was when the decision was recorded";
+  const out: ErrorInfo[] = [];
+  for (const part of ["requirements", "facts", "code"] as const) {
+    for (const k of new Set([...Object.keys(was[part]), ...Object.keys(now[part])])) {
+      const [a, b] = [was[part][k], now[part][k]];
+      // Code deps are code keys or, for obligations, test file paths.
+      const skipped = part === "code" && notExamined(m, k.includes("#") ? codeFile(k) : k);
+      if (a !== b) out.push({ code: "E_REVISION_CONFLICT", path: k, expected, got: b === undefined ? (skipped ? "not_examined" : "removed") : a === undefined ? "added" : "changed" });
+    }
+  }
+  if (was.snapshot !== now.snapshot) out.push({ code: "E_REVISION_CONFLICT", path: "snapshot", expected, got: "changed" });
+  return out;
 }
 
 /** One ADR per decision key: an existing adr/<YYYYMMDD>-<key>.md keeps its name, so a later update does not add a second file. */
@@ -149,43 +173,51 @@ export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: Mad
   return rel;
 }
 
+/** Whether the proposal's base was compared: "not_found" means not compared (a hand-written proposal, or another machine). */
+export type ProposalBaseStatus = "compared" | "not_found" | "rebased";
+
 /**
  * Validates a proposal, records it as a Decision, checks the result and writes the ADR. Idempotent: the same proposal
  * over the same inputs writes nothing new. A new decision expects no record; an update must name the revision it is
- * based on. A proposal from `proposal new` is refused when a fact or file its claims cite changed since the scaffold,
- * unless `rebase` accepts the current inputs (which then become the new base).
+ * based on. Refused, naming what changed, when a fact or file the claims cite changed since the scaffold, or an input
+ * changed since this same proposal was recorded; `rebase` accepts the current inputs instead, and they become the new
+ * base and, from the record's current revision, the decision's deps.
  */
 export async function reviewProposal(
   root: StateRoot,
   file: string,
   opts: { now: string; rebase?: boolean; lang?: MadrLang },
-): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; adr: string }> {
+): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; adr: string; base: ProposalBaseStatus }> {
   const { value, arg } = await readAgentJson(root, file, "a proposal JSON file");
   const model = await loadModel(root, { now: opts.now });
   const [first, ...rest] = validateProposal(value, model);
   if (first) throw new FlareplanError(first.code, first, rest);
   const p = ProposalInput.parse(value);
   const { existing, expect_revision: expectRevision } = p.decision;
+  // One error per change, each named (spec §6.7); the fix accepts the current inputs.
+  const refuse = ([change = { code: "E_REVISION_CONFLICT" }, ...more]: ErrorInfo[], blocking: string[], template: string, about: Record<string, string>) => {
+    const fix = makeAction(`${Object.values(about).join(",")}:rebase`, {
+      kind: "resolve_conflict",
+      actor: "agent",
+      blocking,
+      template,
+      params: { ...about, changed: 1 + more.length },
+      argv: ["review", arg, "--rebase"],
+      doneWhen: `${arg} is reviewed against the current inputs`,
+    });
+    const { code: _code, ...info } = change;
+    return new FlareplanError("E_REVISION_CONFLICT", { ...info, fix }, more);
+  };
 
   // The base is keyed by the scaffold's file name (inputs/proposals/<key>.json); a hand-written proposal has none.
   const key = basename(file, ".json");
   const hasKey = KEY_RE.test(key);
+  let base: ProposalBaseStatus = hasKey && opts.rebase ? "rebased" : "not_found";
   if (hasKey && !opts.rebase) {
-    const base = await readBase(root, key);
-    const [change, ...more] = base ? changesSince(base, p, model) : [];
-    if (change) {
-      const fix = makeAction(`${key}:rebase`, {
-        kind: "resolve_conflict",
-        actor: "agent",
-        blocking: existing ? [existing] : [],
-        template: "proposal_inputs_changed",
-        params: { proposal: key, changed: 1 + more.length },
-        argv: ["review", arg, "--rebase"],
-        doneWhen: `proposal ${key} is reviewed against the current facts and code`,
-      });
-      const { code: _code, ...info } = change;
-      throw new FlareplanError("E_REVISION_CONFLICT", { ...info, fix }, more);
-    }
+    const old = await readBase(root, key);
+    if (old) base = "compared";
+    const changes = old ? changesSince(old, p, model) : [];
+    if (changes.length > 0) throw refuse(changes, existing ? [existing] : [], "proposal_inputs_changed", { proposal: key });
   }
 
   const proposalDigest = digest(p);
@@ -201,6 +233,10 @@ export async function reviewProposal(
   if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, { ...deps, rules: current.deps.rules })) {
     decision = current;
   } else {
+    // This same proposal was recorded before (its digest is part of the record's inputs digest) and an input changed:
+    // refused, or with --rebase recorded again from the record's current revision, starting over as any update does.
+    const own =current && !existing && decisionInputsDigest(proposalDigest, current.deps) === current.inputs_digest ? current : null;
+    if (own && !opts.rebase) throw refuse(depsChanges(own.deps, deps, model), [id], "decision_inputs_changed", { decision: id });
     const content: RecordContent<"Decision"> = {
       id,
       key: p.decision.key,
@@ -218,14 +254,16 @@ export async function reviewProposal(
       inputs_digest: inputsDigest,
       judgments: [],
     };
-    decision = await ledger.write("Decision", content, { expectRevision: existing ? expectRevision! : null, actor: "agent", now: opts.now });
+    decision = await ledger.write("Decision", content, { expectRevision: existing ? expectRevision! : (own?.revision ?? null), actor: "agent", now: opts.now });
   }
   if (hasKey && opts.rebase) {
     const cited = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
-    const now = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, model);
+    // The old base only lends the digests of files the scan skipped; an unreadable one is replaced whole.
+    const old = await readBase(root, key).catch(() => null);
+    const now = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, model, old);
     await writeBase(root, key, { version: 1, requirement: p.requirements[0]!, created_at: opts.now, ...now });
   }
-  return { decision, ...(await checkAndWriteAdr(root, model, decision, opts.lang ?? "en")) };
+  return { decision, base, ...(await checkAndWriteAdr(root, model, decision, opts.lang ?? "en")) };
 }
 
 /** Checks the model with this decision in it and writes the decision's ADR from the same results. */

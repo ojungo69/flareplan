@@ -67,8 +67,14 @@ export async function writeBase(root: StateRoot, key: string, base: ProposalBase
   await writeFileAtomic(path, `${JSON.stringify(base, null, 2)}\n`, 0o600);
 }
 
-/** The current digests of these facts and code keys; what no longer exists is left out. */
-export function currentBase(ids: { facts: Iterable<string>; code: Iterable<string> }, m: Model): Pick<ProposalBase, "facts" | "code"> {
+/** Whether the code scan skipped this file, or a directory above it: its digest is then unknown, never absent. */
+export const notExamined = (m: Model, file: string) => m.code.scope.not_examined.some(({ item }) => file === item || file.startsWith(`${item}/`));
+
+/**
+ * The current digests of these facts and code keys; what no longer exists is left out. A file the scan skipped keeps
+ * its digest from `keep`, so a later change to it is still seen.
+ */
+export function currentBase(ids: { facts: Iterable<string>; code: Iterable<string> }, m: Model, keep?: ProposalBase | null): Pick<ProposalBase, "facts" | "code"> {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   const codeKeys = new Set(m.code.facts.map((f) => f.key));
   const facts: ProposalBase["facts"] = {};
@@ -79,7 +85,9 @@ export function currentBase(ids: { facts: Iterable<string>; code: Iterable<strin
   }
   for (const key of ids.code) {
     const d = files.get(codeFile(key));
+    const kept = keep?.code[key];
     if (d && codeKeys.has(key)) code[key] = d;
+    else if (kept && notExamined(m, codeFile(key))) code[key] = kept;
   }
   return { facts, code };
 }
@@ -148,7 +156,8 @@ export async function newProposal(root: StateRoot, req: string, key: string, now
 }
 
 function todoMarkers(v: unknown, path = ""): ErrorInfo[] {
-  if (typeof v === "string") return /^TODO\b/.test(v) ? [{ code: "E_VALIDATION", path, expected: "your text in place of the TODO marker", got: "TODO" }] : [];
+  // Only the scaffold's own marker: text such as "TODO list storage" is the agent's.
+  if (typeof v === "string") return v.startsWith(TODO("")) ? [{ code: "E_VALIDATION", path, expected: "your text in place of the TODO marker", got: "TODO" }] : [];
   if (v === null || typeof v !== "object") return [];
   return Object.entries(v).flatMap(([k, x]) => todoMarkers(x, `${path}/${k.replaceAll("~", "~0").replaceAll("/", "~1")}`));
 }

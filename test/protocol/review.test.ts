@@ -1,4 +1,4 @@
-import { appendFile, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { digestText } from "../../src/core/canonical.ts";
@@ -9,6 +9,8 @@ import { T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const FILE = ".flareplan/inputs/proposals/booking-path.json";
 const CODE = "kv.read-then-write:src/booking.ts#claimSlot";
+const SECRET = "SECRET_VALUE_abc123";
+const T2 = "2026-12-07T10:00:00.000Z";
 
 let t: TempRepo;
 beforeEach(async () => {
@@ -30,6 +32,20 @@ async function changeFact(id: string) {
   const { kind: _k, schema_version: _s, revision: _r, parent_revision: _p, updated_at: _u, updated_by: _b, ...fact } = m.facts.get(id)!;
   await (await openLedger(t.root)).write("SourceFact", { ...fact, quote: "A different sentence.", quote_digest: digestText("A different sentence.") }, { expectRevision: null, actor: "flareplan", now: T1 });
 }
+
+type DecisionResult = { decision: { id: string; revision: string } };
+const decisionOf = (env: { results: unknown[] }) => (env.results[0] as DecisionResult).decision;
+
+async function editProposal(change: (p: Record<string, any>) => void) {
+  const p = JSON.parse(await readFile(join(t.repo, FILE), "utf8"));
+  change(p);
+  await writeFile(join(t.repo, FILE), JSON.stringify(p, null, 2));
+}
+
+const withObligation = (file: string) =>
+  editProposal((p) => {
+    p.candidates[1].obligations = [{ key: "one-winner", level: 1, statement: "Only one of two parallel bookings wins.", test: { runner: "vitest", file } }];
+  });
 
 describe("review of a scaffolded proposal", () => {
   it("records the decision and keeps one ADR per decision key", async () => {
@@ -96,5 +112,118 @@ describe("review of a scaffolded proposal", () => {
     for (const argv of [["review"], ["review", FILE, "--packet", "DEC-x-0000"], ["review", "--packet", "DEC-x-0000", "--rebase"]]) {
       expect((await t.run(argv)).exit).toBe(2);
     }
+  });
+
+  it("follows its own fix after the decision is recorded: --rebase updates that decision", async () => {
+    const first = await t.run(["review", FILE]);
+    expect(first.exit).toBe(4);
+    const recorded = decisionOf(first.env);
+    await appendFile(join(t.repo, "src/booking.ts"), "\n// edited after the review\n");
+    const refused = await t.run(["review", FILE], T2);
+    expect(refused.exit).toBe(3);
+    const fix = refused.env.errors[0]!.fix!;
+    expect(fix.do.argv).toEqual(["flareplan", "review", FILE, "--rebase"]);
+
+    const rebased = await t.run(fix.do.argv.slice(1), T2);
+    expect(rebased.exit).toBe(4);
+    expect(decisionOf(rebased.env).id).toBe(recorded.id);
+    const d = await (await openLedger(t.root)).read("Decision", recorded.id);
+    expect(d).toMatchObject({ parent_revision: recorded.revision, deps: { code: { [CODE]: (await base()).code[CODE] } } });
+    expect(await decisions()).toEqual([`${recorded.id}.json`]);
+    // Rebased onto the current inputs, the same proposal is idempotent again.
+    const again = await t.run(["review", FILE], T2);
+    expect(again.exit).toBe(4);
+    expect(again.env.results[0]).toEqual(rebased.env.results[0]);
+  });
+
+  it("names a recorded input that changed since the review, offers --rebase, and writes nothing until then", async () => {
+    const recorded = decisionOf((await t.run(["review", FILE])).env);
+    const req = join(t.root.root, "inputs/requirements/no-double-booking.yaml");
+    await writeFile(req, (await readFile(req, "utf8")).replace("title: 同じ枠の二重予約を防ぐ", "title: 同じ枠の二重予約を確実に防ぐ"));
+    const { exit, env } = await t.run(["review", FILE], T2);
+    expect(exit).toBe(3);
+    expect(env.errors).toEqual([
+      expect.objectContaining({
+        code: "E_REVISION_CONFLICT",
+        path: "REQ-no-double-booking",
+        got: "changed",
+        fix: expect.objectContaining({
+          kind: "resolve_conflict",
+          blocking: [recorded.id],
+          why: { template: "decision_inputs_changed", params: { decision: recorded.id, changed: 1 } },
+          do: { argv: ["flareplan", "review", FILE, "--rebase"] },
+        }),
+      }),
+    ]);
+    expect((await (await openLedger(t.root)).read("Decision", recorded.id))?.revision).toBe(recorded.revision);
+    expect((await t.run(["review", FILE, "--rebase"], T2)).exit).toBe(4);
+  });
+
+  it("says whether the proposal was compared with its base", async () => {
+    expect((await t.run(["review", FILE])).env.results).toContainEqual({ proposal_base: "compared" });
+    expect((await t.run(["review", FILE, "--rebase"])).env.results).toContainEqual({ proposal_base: "rebased" });
+    // A proposal written by hand, or reviewed where its base is not kept, is not compared, and says so.
+    expect((await t.run(["review", ".flareplan/inputs/proposals/booking-write-path.json"])).env.results).toContainEqual({ proposal_base: "not_found" });
+    await rm(join(t.root.privateDir, "proposals/booking-path.base.json"));
+    expect((await t.run(["review", FILE])).env.results).toContainEqual({ proposal_base: "not_found" });
+  });
+
+  it("reports a cited file the scan skipped as not examined, and keeps its old digest on --rebase", async () => {
+    const before = (await base()).code[CODE];
+    const original = await readFile(join(t.repo, "src/booking.ts"), "utf8");
+    // A symlinked source is never followed, so the snapshot has no digest for it.
+    await mkdir(join(t.repo, "lib"));
+    await writeFile(join(t.repo, "lib/booking.ts"), original);
+    await rm(join(t.repo, "src/booking.ts"));
+    await symlink("../lib/booking.ts", join(t.repo, "src/booking.ts"));
+    const { exit, env } = await t.run(["review", FILE]);
+    expect(exit).toBe(3);
+    expect(env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: "src/booking.ts", got: "not_examined" });
+
+    expect((await t.run(["review", FILE, "--rebase"])).exit).toBe(4);
+    expect((await base()).code[CODE]).toBe(before);
+    // Readable again but changed: the old digest still catches it.
+    await rm(join(t.repo, "src/booking.ts"));
+    await writeFile(join(t.repo, "src/booking.ts"), `${original}\n// changed while it was not examined\n`);
+    expect((await t.run(["review", FILE])).env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: "src/booking.ts", got: "content_changed" });
+  });
+});
+
+describe("secrets files (spec §8.1)", () => {
+  it.each([".dev.vars", ".DEV.VARS", "config/.env.production"])("never opens or hashes an obligation test named %s", async (name) => {
+    await writeFile(join(t.repo, ".dev.vars"), `API_TOKEN=${SECRET}\n`);
+    await withObligation(name);
+    const { exit, env, out } = await t.run(["review", FILE]);
+    expect(exit).toBe(2);
+    expect(env.errors).toEqual([expect.objectContaining({ code: "E_NOT_ALLOWED", path: "/candidates/1/obligations/0/test/file", got: "secrets_file" })]);
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toContain(digestText(`API_TOKEN=${SECRET}\n`));
+    expect(await decisions()).toEqual([]);
+  });
+
+  it("refuses an obligation test that is a symlink, so a link cannot rename a secrets file", async () => {
+    await writeFile(join(t.repo, ".dev.vars"), `API_TOKEN=${SECRET}\n`);
+    await mkdir(join(t.repo, "test"));
+    await symlink("../.dev.vars", join(t.repo, "test/booking.test.ts"));
+    await withObligation("test/booking.test.ts");
+    const { exit, env, out } = await t.run(["review", FILE]);
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_SYMLINK", path: "/candidates/1/obligations/0/test/file" });
+    expect(out).not.toContain(digestText(`API_TOKEN=${SECRET}\n`));
+    expect(await decisions()).toEqual([]);
+  });
+
+  it.each([
+    ["review", ["review", "j.json"]],
+    ["review --judgments", ["review", "--judgments", "j.json"]],
+    ["proposal validate", ["proposal", "validate", "j.json"]],
+    ["review, named in another case", ["review", ".DEV.VARS"]],
+  ])("%s refuses agent JSON that resolves to .dev.vars, and prints none of it", async (_label, argv) => {
+    await writeFile(join(t.repo, ".dev.vars"), JSON.stringify(SECRET));
+    await symlink(".dev.vars", join(t.repo, "j.json"));
+    const { exit, env, out } = await t.run(argv);
+    expect(exit).toBe(2);
+    expect(env.errors).toEqual([expect.objectContaining({ code: "E_NOT_ALLOWED", got: "secrets_file" })]);
+    expect(out).not.toContain(SECRET);
   });
 });

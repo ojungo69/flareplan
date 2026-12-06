@@ -2,7 +2,8 @@ import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { keyFromText, start } from "../../src/protocol/start.ts";
+import { answerRequirement } from "../../src/protocol/requirements.ts";
+import { keyFromText, type StartResult, start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const JA = "同じ予約枠に同時に要求が来ても、確定するのは 1 件だけにする。";
@@ -74,7 +75,9 @@ describe("start", () => {
     expect(await readFile(file, "utf8")).toContain("slot_model: fixed");
     expect(await read(first.scaffold)).toBe("{}\n");
     expect(again.questions.some((q) => q.why.params.field === "slot_model")).toBe(false);
-    expect(again.discover.capabilities_source).toBe("declared");
+    // Answering a question confirms nothing about the capabilities: they are still the lexicon's guess.
+    expect(again.discover.capabilities_source).toBe("guessed");
+    expect(again.questions.map((q) => q.why.template)).toContain("requirement_capabilities_guessed");
   });
 
   it("gives a different requirement with the same first words its own key", async () => {
@@ -105,6 +108,54 @@ describe("start", () => {
     expect(env.results[0]).toMatchObject({ requirement: "REQ-two-customers-try-book-same", capabilities: ["single-winner"], directory: { status: "not_checked" } });
     expect(env.actions.map((a) => a.kind)).toEqual(expect.arrayContaining(["ask_user", "fill_requirement", "fetch_source"]));
     expect((await t.run(["start"])).exit).toBe(2);
+  });
+});
+
+describe("guessed capabilities (spec §10: the agent confirms them)", () => {
+  const confirmations = (r: StartResult) => r.questions.filter((q) => q.why.template === "requirement_capabilities_guessed");
+  const guessFile = (key: string) => join(t.root.privateDir, `requirements/${key}.guess.json`);
+
+  it("stay guessed across runs, with an Action that names the confirming step", async () => {
+    const first = await start(t.root, EN, T1);
+    expect(confirmations(first)).toEqual([
+      expect.objectContaining({
+        kind: "fill_requirement",
+        actor: "agent",
+        why: { template: "requirement_capabilities_guessed", params: { requirement: first.requirement, capabilities: "single-winner" } },
+        do: { argv: ["flareplan", "req", "answer", first.requirement, "Q-capabilities", "--value", "<capability ids, comma-separated>"] },
+      }),
+    ]);
+    // The guess is kept apart from the file the agent edits.
+    const key = first.requirement.slice(4);
+    expect((await stat(guessFile(key))).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(await readFile(guessFile(key), "utf8"))).toEqual(["single-winner"]);
+
+    const again = await start(t.root, EN, T1);
+    expect(again.discover.capabilities_source).toBe("guessed");
+    expect(confirmations(again)).toHaveLength(1);
+  });
+
+  it("are declared once the agent keeps them with req answer Q-capabilities", async () => {
+    const first = await start(t.root, EN, T1);
+    await answerRequirement(t.root, first.requirement, "Q-capabilities", "single-winner");
+    const again = await start(t.root, EN, T1);
+    expect(again.discover.capabilities_source).toBe("declared");
+    expect(confirmations(again)).toEqual([]);
+  });
+
+  it("are declared once the agent edits the list", async () => {
+    const first = await start(t.root, EN, T1);
+    const file = join(t.root.root, first.requirementFile);
+    await writeFile(file, (await readFile(file, "utf8")).replace("  - single-winner\n", "  - single-winner\n  - atomic-conditional-write\n"));
+    const again = await start(t.root, EN, T1);
+    expect(again.discover).toMatchObject({ capabilities: ["single-winner", "atomic-conditional-write"], capabilities_source: "declared" });
+    expect(confirmations(again)).toEqual([]);
+  });
+
+  it("stay guessed when the record of the guess cannot be read", async () => {
+    const first = await start(t.root, EN, T1);
+    await writeFile(guessFile(first.requirement.slice(4)), "{not json");
+    expect((await start(t.root, EN, T1)).discover.capabilities_source).toBe("guessed");
   });
 });
 

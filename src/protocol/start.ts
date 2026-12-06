@@ -11,7 +11,7 @@ import { readYaml } from "../core/schema/parse.ts";
 import { discover, guessCapabilities } from "../discover/discover.ts";
 import { ensureInitialized } from "./init.ts";
 import { proposalFile, writeScaffold } from "./proposal.ts";
-import { readInputOrNull, requirementFile, requirementQuestions, writeInput } from "./requirements.ts";
+import { capabilitiesAction, capabilitiesSource, readInputOrNull, requirementFile, requirementQuestions, writeGuess, writeInput } from "./requirements.ts";
 
 const STOP = new Set(["a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "if", "in", "is", "it", "its", "may", "must", "of", "on", "or", "should", "so", "that", "the", "them", "then", "they", "this", "to", "we", "when", "will", "with"]);
 
@@ -33,8 +33,9 @@ function titleOf(statement: string): string {
 }
 
 const HEADER = [
-  "# Drafted by flareplan start. The capabilities are guessed from the text and the priority defaults to must:",
-  "# confirm both, then answer the open questions with flareplan req answer.",
+  "# Drafted by flareplan start. The capabilities are guessed from the text and the priority defaults to must.",
+  "# Confirm both (flareplan req answer <REQ> Q-capabilities --value <ids> keeps or replaces the capabilities),",
+  "# then answer the open questions with flareplan req answer.",
 ].join("\n");
 
 /** Reuses the requirement whose statement is this text, else writes a new draft under a free key. */
@@ -44,14 +45,10 @@ async function draftRequirement(root: StateRoot, statement: string): Promise<{ k
     const rel = requirementFile(key);
     const existing = await readInputOrNull(root, rel);
     if (existing === null) {
-      const draft = {
-        key,
-        title: titleOf(statement),
-        statement,
-        priority: "must",
-        capabilities: [...new Set(guessCapabilities(statement).map((g) => g.capability))],
-        semantics: {},
-      };
+      const capabilities = [...new Set(guessCapabilities(statement).map((g) => g.capability))];
+      const draft = { key, title: titleOf(statement), statement, priority: "must", capabilities, semantics: {} };
+      // The guess first: a draft without it would read as declared.
+      await writeGuess(root, key, capabilities);
       await writeInput(root, rel, `${HEADER}\n${stringify(draft, { lineWidth: 0 })}`);
       return { key, created: true };
     }
@@ -89,17 +86,13 @@ export async function start(root: StateRoot, text: string, now: string): Promise
   const req = m.requirements.find((r) => r.id === id);
   if (!req) throw new FlareplanError("E_INTERNAL", { expected: "the drafted requirement", got: id });
   const found = discover(req, m);
-  // The file lists them now, but until the agent confirms them they are the lexicon's guess.
-  const result: DiscoverResult = created ? { ...found, capabilities_source: "guessed" } : found;
+  // The file lists them, but until the agent confirms or changes them they are the lexicon's guess.
+  const result: DiscoverResult = { ...found, capabilities_source: await capabilitiesSource(root, req) };
   const scaffold = proposalFile(key);
   if ((await readInputOrNull(root, scaffold)) === null) await writeScaffold(root, m, req, found, key, now);
 
   const questions = requirementQuestions(req);
-  if (result.capabilities.length === 0) {
-    questions.push(makeAction(`${id}:capabilities`, { kind: "fill_requirement", actor: "agent", blocking: [id], template: "start.no-capabilities", params: { requirement: id }, argv: ["discover", id], doneWhen: `requirement ${id} lists at least one capability` }));
-  } else if (result.capabilities_source === "guessed") {
-    questions.push(makeAction(`${id}:capabilities`, { kind: "fill_requirement", actor: "agent", template: "start.confirm-capabilities", params: { requirement: id, capabilities: result.capabilities.join(",") }, argv: ["discover", id], doneWhen: `requirement ${id} lists the confirmed capabilities` }));
-  }
+  if (result.capabilities_source === "guessed") questions.push(capabilitiesAction(req, result.capabilities));
   // start stays offline, so the Directory was not read: an empty unclassified list means "not checked" here.
   questions.push(makeAction(`${id}:directory`, { kind: "fetch_source", actor: "agent", template: "start.directory-not-checked", params: { requirement: id }, argv: ["discover", id], doneWhen: "discover has read the Docs directory for unclassified products" }));
   return { requirement: id, requirementFile: req.file, created, questions, discover: result, scaffold };

@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { answerRequirement, linkRequirement, requirementQuestions } from "../../src/protocol/requirements.ts";
 import { start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
@@ -67,8 +68,42 @@ describe("req answer", () => {
     const { exit, env } = await t.run(["req", "answer", REQ, "Q-slot-model", "--value", "fixed"]);
     expect(exit).toBe(4);
     expect(env.results[0]).toMatchObject({ requirement: REQ, input: { semantics: { slot_model: "fixed" } } });
-    expect(env.actions.map((a) => a.why.params.field)).toEqual(["source_of_truth", "external_writers"]);
+    // The capabilities start guessed are still open too, until the agent confirms them.
+    expect(env.actions.map((a) => a.why.params.field ?? a.why.template)).toEqual(["source_of_truth", "external_writers", "requirement_capabilities_guessed"]);
     expect((await t.run(["req", "answr", REQ, "Q-slot-model", "--value", "fixed"])).env.errors[0]).toMatchObject({ code: "E_VALIDATION", did_you_mean: ["answer"] });
+  });
+
+  it.each(["semantics:", "semantics: null", "semantics: []", "semantics: 5", "links: &a {}\nsemantics: *a"])(
+    "reports %j in the file as an input error at its line, and leaves the file alone",
+    async (line) => {
+      await writeFile(file(), (await readFile(file(), "utf8")).replace("semantics: {}", line));
+      const before = await readFile(file(), "utf8");
+      const { exit, env } = await t.run(["req", "answer", REQ, "Q-slot-model", "--value", "fixed"]);
+      expect(exit).toBe(2);
+      expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: expect.stringMatching(/^\/semantics \(inputs\/requirements\/two-customers-try-book-same\.yaml:\d+:\d+\)$/) });
+      expect(await readFile(file(), "utf8")).toBe(before);
+    },
+  );
+});
+
+describe("req answer Q-capabilities", () => {
+  it("writes the capabilities the agent confirms", async () => {
+    const r = await answerRequirement(t.root, REQ, "Q-capabilities", "single-winner, atomic-conditional-write");
+    expect(r.input.capabilities).toEqual(["single-winner", "atomic-conditional-write"]);
+    expect(parseYaml(await readFile(file(), "utf8")).capabilities).toEqual(["single-winner", "atomic-conditional-write"]);
+    const { exit, env } = await t.run(["req", "answer", REQ, "Q-capabilities", "--value", "single-winner"]);
+    expect(exit).toBe(4);
+    expect(env.actions.map((a) => a.why.template)).not.toContain("requirement_capabilities_guessed");
+  });
+
+  it.each([
+    ["single-winer", { got: "single-winer", did_you_mean: ["single-winner"] }],
+    ["none", { got: "none" }],
+    [" , ", { got: "none" }],
+  ])("refuses %j without touching the file", async (value, info) => {
+    const before = await readFile(file(), "utf8");
+    expect((await rejects(answerRequirement(t.root, REQ, "Q-capabilities", value))).info).toMatchObject({ code: "E_VALIDATION", path: "--value", ...info });
+    expect(await readFile(file(), "utf8")).toBe(before);
   });
 });
 
@@ -89,5 +124,12 @@ describe("req link", () => {
     expect(r.input.links?.code).toEqual([key]);
     const { env } = await t.run(["req", "link", REQ, "--code", key]);
     expect(env.results[0]).toMatchObject({ input: { links: { code: [key] } } });
+  });
+
+  it.each(["semantics: {}\nlinks: 5", "semantics: {}\nlinks: { code: claimSlot }", "semantics: &s {}\nlinks: *s"])("reports %j in the file as an input error at its line", async (text) => {
+    await writeFile(file(), (await readFile(file(), "utf8")).replace("semantics: {}", text));
+    const { exit, env } = await t.run(["req", "link", REQ, "--code", "kv.read-then-write:src/booking.ts#claimSlot"]);
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: expect.stringMatching(/^\/links(\/code)? \(inputs\/requirements\/two-customers-try-book-same\.yaml:\d+:\d+\)$/) });
   });
 });
