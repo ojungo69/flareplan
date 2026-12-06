@@ -91,6 +91,26 @@ describe("detectConfig", () => {
     }
   });
 
+  it("sees a config deeper than three directories, so a shallow one is not chosen silently", async () => {
+    await mkdir(join(repo, "apps/a/b/c"), { recursive: true });
+    await writeFile(join(repo, "wrangler.toml"), "");
+    await writeFile(join(repo, "apps/a/b/c/wrangler.toml"), "");
+    const d = await detectConfig(repo);
+    expect(d.chosen).toBeNull();
+    expect(d.candidates).toEqual(["wrangler.toml", "apps/a/b/c/wrangler.toml"]);
+  });
+
+  it("an unreadable repository root makes the scan incomplete instead of failing", async () => {
+    await writeFile(join(repo, "wrangler.toml"), "");
+    await chmod(repo, 0o300);
+    try {
+      // Skipped when the test runs as a user that can read anything.
+      if (process.getuid?.() !== 0) expect(await detectConfig(repo)).toEqual({ chosen: null, candidates: [] });
+    } finally {
+      await chmod(repo, 0o755);
+    }
+  });
+
   it("an unknown extension in the setting is not chosen", async () => {
     expect((await detectConfig(repo, "wrangler.yaml")).chosen).toBeNull();
   });
@@ -127,6 +147,14 @@ describe("readers", () => {
     expect(r.lineOf(["kv_namespaces", 1])).toBe(7);
     expect(r.lineOf(["env", "staging", "name"])).toBe(11);
     expect(r.lineOf(["env", "staging", "kv_namespaces", 0, "binding"])).toBe(14);
+  });
+
+  it("toml lines: a line inside a multi-line string is no key and no table header", () => {
+    const r = readToml(['name = "w"', "[vars]", 'NOTE = """', 'main = "x"', "[kv_namespaces]", '"""', "TEXT = '''", "[d1]", "'''", 'GREETING = "hi"'].join("\n"));
+    expect(r.errors).toEqual([]);
+    expect(r.lineOf(["vars", "GREETING"])).toBe(10);
+    expect(r.lineOf(["main"])).toBeNull();
+    expect(r.lineOf(["kv_namespaces"])).toBeNull();
   });
 });
 
@@ -181,6 +209,26 @@ describe("normalizeConfig", () => {
     const c = norm(readJsonc('{"exports":{"Room":{"type":"durable-object","state":"created","storage":"sqlite"},"Api":{"type":"worker"}},"env":{"staging":{}}}'));
     expect(env(c, "staging").do.exports).toEqual([{ class_name: "Room", state: "created", storage: "sqlite" }]);
     expect(env(c, "staging").unresolved).toEqual([]);
+  });
+
+  it("lists a binding collection that is not a list of entries as unresolved, never as no bindings", () => {
+    const c = norm(readJsonc('{"kv_namespaces":["bad"],"d1_databases":{"binding":"DB"},"queues":{"producers":[1]},"vars":["x"],"ai":"AI"}'));
+    expect(env(c, "default").bindings).toEqual([]);
+    expect(env(c, "default").unresolved.map((u) => u.key).sort()).toEqual(["ai", "d1_databases", "kv_namespaces", "queues", "vars"]);
+    // A single object is how Wrangler writes some kinds (ai, browser): that is an entry, not a wrong shape.
+    expect(env(norm(readJsonc('{"ai":{"binding":"AI"}}')), "default")).toMatchObject({ bindings: [{ name: "AI" }], unresolved: [] });
+  });
+
+  it("copies into an environment that a spread covers only the keys it cannot override, never inherited ones", () => {
+    const p = analyzeConfig({
+      path: "cloudflare.config.ts",
+      text: 'const o = {};\nexport default { name: "w", account_id: "0000000000000000000000000000a001", triggers: { crons: ["* * * * *"] }, exports: { Slot: { type: "durable-object" } }, env: { staging: { ...o, migrations: [] } } };',
+    });
+    const c = norm({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare-config-ts");
+    // The spread may set its own account_id, crons and exports: the top level's are not this environment's for certain.
+    expect(env(c, "staging")).toMatchObject({ account_id_hash: null, crons: [], do: { exports: [] } });
+    expect(env(c, "staging").unresolved).toContainEqual({ key: "*", reason: expect.any(String) });
+    expect(env(c, "default")).toMatchObject({ crons: ["* * * * *"], do: { exports: [{ class_name: "Slot" }] } });
   });
 
   it("r2: keeps the jurisdiction, default when left out and unknown when a spread may set it", () => {
@@ -456,6 +504,17 @@ describe("loadProjectConfig", () => {
   // A placeholder, not a file name: a question listing the candidates must not offer a file that was never found.
   it("no config at all is reported without naming a file that does not exist", async () => {
     expect((await loadProjectConfig(repo, { project: "p" })).notExamined).toEqual([{ item: "wrangler config", reason: "not_configured" }]);
+  });
+
+  it("a config file it may not read is not examined, never a crash", async () => {
+    await writeFile(join(repo, "wrangler.toml"), 'name = "w"');
+    await chmod(join(repo, "wrangler.toml"), 0o000);
+    try {
+      // Skipped when the test runs as a user that can read anything.
+      if (process.getuid?.() !== 0) expect(await loadProjectConfig(repo, { project: "p" })).toEqual({ config: null, file: null, notExamined: [{ item: "wrangler.toml", reason: "other" }] });
+    } finally {
+      await chmod(join(repo, "wrangler.toml"), 0o644);
+    }
   });
 
   it("one config found by a scan that could not finish is named, not chosen", async () => {
