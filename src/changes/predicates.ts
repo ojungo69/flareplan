@@ -1,10 +1,10 @@
-import { matchesGlob } from "node:path";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { DecisionDeps, SourceFact } from "../core/schema/records.ts";
+import { allowedCodeGlob, codeWatchDigest, matchesCodeGlob } from "../protocol/code-watch.ts";
 
 // The signature is the contract that explain and check --full call (spec §7.1).
 export type PredicateStatus = "fired" | "not_fired" | "not_evaluated";
@@ -21,7 +21,7 @@ const compare = (before: Digest | undefined, after: Digest | undefined): Predica
 
 function codeMatches(glob: string, deps: DecisionDeps): string[] {
   try {
-    return Object.keys(deps.code).filter((k) => matchesGlob(pathOfCodeDep(k), glob));
+    return Object.keys(deps.code).filter((k) => matchesCodeGlob(pathOfCodeDep(k), glob));
   } catch {
     return [];
   }
@@ -43,9 +43,20 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
   }
   if ("requirement_changed" in p) return compare(prev.requirements[p.requirement_changed], cur.requirements[p.requirement_changed]);
   if ("code_changed" in p) {
-    // Only files the decision recorded have a baseline; a glob that matches none of them cannot be judged.
+    if (!allowedCodeGlob(p.code_changed)) return "not_evaluated";
     const keys = codeMatches(p.code_changed, prev);
-    return keys.length === 0 ? "not_evaluated" : keys.some((k) => prev.code[k] !== cur.code[k]) ? "fired" : "not_fired";
+    const changed = (key: string) => prev.code[key] !== cur.code[key];
+    if (prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
+      const before = prev.code_globs[p.code_changed];
+      const after = codeWatchDigest(m, p.code_changed);
+      // Recorded dependencies also include files outside the source scan, such as a registered test.
+      if (before == null || after === null) return keys.some((key) => cur.code[key] !== undefined && changed(key)) ? "fired" : "not_evaluated";
+      return before !== after || keys.some(changed) ? "fired" : "not_fired";
+    }
+    // Older records can compare recorded files. A new matching path has no known baseline.
+    if (keys.some(changed)) return "fired";
+    const known = new Set(keys.map(pathOfCodeDep));
+    return keys.length === 0 || m.code.files.some((f) => !known.has(f.path) && matchesCodeGlob(f.path, p.code_changed)) ? "not_evaluated" : "not_fired";
   }
   if ("after" in p) return m.now.slice(0, 10) > p.after ? "fired" : "not_fired";
   if ("product_status" in p) {

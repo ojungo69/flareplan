@@ -7,6 +7,7 @@ import { createFileExclusive, readFileCapped, safePath, type StateRoot } from ".
 import { updateRegistry } from "../core/registry.ts";
 import { ProjectSettings } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
+import { withEditLock } from "./requirements.ts";
 
 const MAX_SETTINGS_BYTES = 256 * 1024;
 const DIRS = ["inputs/requirements", "inputs/proposals", "ledger/facts", "ledger/decisions", "ledger/impacts", "adr"];
@@ -33,6 +34,13 @@ project: ${project}
  * rewrites an existing flareplan.yaml, and rewrites registry.json only when this repo's entry changed.
  */
 export async function initProject(root: StateRoot, opts: { project?: string }): Promise<{ created: boolean; project: string }> {
+  const requested = opts.project === undefined ? undefined : assertKey(opts.project);
+  const { created, settings } = await withEditLock(root, () => initInputs(root, requested));
+  await register(root, settings);
+  return { created, project: settings.project };
+}
+
+async function initInputs(root: StateRoot, requested: string | undefined): Promise<{ created: boolean; settings: ProjectSettings }> {
   const yamlPath = await safePath(root.root, "flareplan.yaml");
   let existing: string | null = null;
   try {
@@ -40,7 +48,6 @@ export async function initProject(root: StateRoot, opts: { project?: string }): 
   } catch (e) {
     if (!(e instanceof FlareplanError && e.code === "E_NOT_FOUND")) throw e;
   }
-  const requested = opts.project === undefined ? undefined : assertKey(opts.project);
   // The directories first: safePath refuses a planted symlink before anything is created through it.
   // A state root inside the private home follows the home's modes (spec §6.1): 0700 directories, 0600 files.
   const priv = root.root.startsWith(root.home + sep);
@@ -50,7 +57,7 @@ export async function initProject(root: StateRoot, opts: { project?: string }): 
   let created = false;
   if (existing === null) {
     const text = template(requested ?? projectKeyFrom(basename(root.repo)));
-    // Created only if still absent: a parallel init may have written its own first, and then that one wins.
+    // A user may have created the settings since the read. Preserve their file too.
     created = await createFileExclusive(yamlPath, text, priv ? 0o600 : undefined);
     existing = created ? text : await readFileCapped(yamlPath, MAX_SETTINGS_BYTES);
   }
@@ -60,8 +67,7 @@ export async function initProject(root: StateRoot, opts: { project?: string }): 
   if (requested !== undefined && requested !== settings.project) {
     throw new FlareplanError("E_VALIDATION", { path: "--project", expected: `the existing project ${settings.project} (flareplan.yaml is never rewritten)`, got: requested });
   }
-  await register(root, settings);
-  return { created, project: settings.project };
+  return { created, settings };
 }
 
 // A hand-edited settings file could name a raw ID or an email as the label; only a key-shaped label reaches the registry.

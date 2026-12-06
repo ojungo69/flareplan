@@ -164,7 +164,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       doneWhen: `the proposal names decision.existing ${p.d.id} with expect_revision, and the decision records the current digest of ${fileOfKey(f.subject)}${testChanged(m, p.o) ? ` and the registered test ${p.o.test.file}` : ""}`,
     });
   // A test written for a longer limit than the requirement's says nothing about the requirement's.
-  const limitNotCovered = proof.s === "passed" && f.maxSeconds !== undefined && !(typeof proof.run.max_seconds === "number" && proof.run.max_seconds <= f.maxSeconds);
+  const limitNotCovered = proof.s === "passed" && f.maxSeconds !== undefined && !(proof.run.bound_checked && typeof proof.run.max_seconds === "number" && proof.run.max_seconds <= f.maxSeconds);
   if (proof.s === "passed" && f.canPass !== false && !limitNotCovered) {
     return result(rule, {
       ...base,
@@ -196,14 +196,14 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
             template: "obligation_missing",
             params: { kind: f.kind },
             argv: f.forReq ? ["next", "--for", f.forReq] : ["next"],
-            doneWhen: `an obligation of kind ${f.kind} for this code has a current passing run with a failing negative control`,
+            doneWhen: `an obligation of kind ${f.kind} for this code has a current passing run with a failing negative control${f.maxSeconds === undefined ? "" : ` and a passing propagation assertion with a bound of at most ${f.maxSeconds} seconds`}`,
           }),
         ]
       : proof.s === "passed"
         ? [] // canPass is false: the finding stands, and the test adds nothing to act on.
         : [proof.s === "stale" && proof.rereview ? rereview(proof) : attest(proof, proof.s === "open" ? "obligation_not_run" : proof.s === "weak" ? "obligation_weak" : "obligation_stale")];
   const note =
-    limitNotCovered ? " A test passed, but it does not declare a limit as short as the requirement's, so it does not show the requirement is met."
+    limitNotCovered ? " A test passed, but the run did not establish an assertion with a limit as short as the requirement's."
     : proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
     : proof.s === "stale" ? ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`
     : "";

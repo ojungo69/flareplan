@@ -5,7 +5,7 @@ import { evaluatePredicate } from "../../src/changes/predicates.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { localRuns } from "../../src/protocol/attest.ts";
 import { currentDeps, depFiles, explainDecision } from "../../src/protocol/explain.ts";
-import { fakeRunner, KV_SUBJECT, run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
+import { fakeRunner, KV_SUBJECT, run, type Sandbox, sandbox, seedDecision, writeUserConfig, writeVitestReport } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
@@ -144,10 +144,13 @@ describe("explainDecision", () => {
     const root = await s.root();
     for (const [i, reason] of (["test_files_mismatch", "tests_failed"] as const).entries()) {
       const { decision, obligation } = await seedDecision(s, { key: `reason-${i}` });
-      const stdout = i === 0
-        ? " Test Files  2 passed (2)\n      Tests  3 passed (3)\n"
-        : ` RUN  v5.1.2 ${s.repo}\n\n ❯ ${obligation.test.file} (2 tests | 1 failed) 5ms\n\n Test Files  1 failed (1)\n      Tests  1 failed | 1 passed (2)\n`;
-      await run(s, ["attest", obligation.id], async () => ({ stdout, stderr: "", code: 0, signal: null }));
+      await run(s, ["attest", obligation.id], async (_file, args) => {
+        await writeVitestReport(args, [
+          { name: join(s.repo, obligation.test.file), statuses: ["passed", i === 0 ? "passed" : "failed"] },
+          ...(i === 0 ? [{ name: join(s.repo, "test/other.test.ts"), statuses: ["passed"] }] : []),
+        ]);
+        return { stdout: "", stderr: "", code: 0, signal: null };
+      });
       const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
       const d = m.decisions.find((x) => x.id === decision.id)!;
       const ex = explainDecision(d, m, { localRuns: await localRuns(root, [d.obligations[0]!.last_run!.run]) });

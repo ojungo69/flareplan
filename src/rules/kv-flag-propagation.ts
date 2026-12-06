@@ -21,7 +21,7 @@ function cacheSeconds(m: Model, varName: string | null): number | null {
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 4,
+  version: 5,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],

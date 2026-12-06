@@ -1,9 +1,14 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import { initProject } from "../../src/protocol/init.ts";
+
+vi.mock(import("node:fs/promises"), async (original) => {
+  const fs = await original();
+  return { ...fs, unlink: vi.fn(fs.unlink) };
+});
 
 let base: string;
 let saved: string | undefined;
@@ -36,5 +41,33 @@ describe("initProject", () => {
     expect(won).toHaveLength(1);
     expect(lost).toEqual([expect.objectContaining({ code: "E_VALIDATION" })]);
     expect(await readFile(join(root.root, "flareplan.yaml"), "utf8")).toContain(`project: ${won[0]!.project}\n`);
+  });
+
+  it("a parallel init waits until the settings file is fully published", async () => {
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const published = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    // Hold the writer after link() and before removing the temporary name.
+    vi.mocked(unlink).mockImplementation(async (file) => {
+      if (String(file).includes("/.flareplan.yaml.") && String(file).endsWith(".tmp")) {
+        published.resolve();
+        await release.promise;
+      }
+      return fs.unlink(file);
+    });
+    const first = initProject(root, { project: "alpha" });
+    await published.promise;
+    const second = initProject(root, { project: "alpha" });
+    const results = Promise.allSettled([first, second]);
+    try {
+      await Promise.race([second.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 100))]);
+    } finally {
+      release.resolve();
+    }
+    expect(await results).toEqual([
+      { status: "fulfilled", value: { created: true, project: "alpha" } },
+      { status: "fulfilled", value: { created: false, project: "alpha" } },
+    ]);
+    vi.mocked(unlink).mockReset();
   });
 });

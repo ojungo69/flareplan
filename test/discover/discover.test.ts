@@ -183,6 +183,33 @@ describe("discover", () => {
     expect(sq.unverified).toEqual(["atomic-conditional-write"]);
   });
 
+  it.each(["stale", "conflict", "missing", "empty"])("does not establish a gap with %s evidence", (state) => {
+    const id = "SF-kv-eventual-60s";
+    const facts = new Map(seed);
+    const base = loadCatalog();
+    const catalog = state === "empty" ? {
+      ...base,
+      products: base.products.map((p) => p.id === "kv" ? {
+        ...p, gaps: p.gaps?.map((g) => g.capability === "strong-consistency" ? { ...g, fact_ids: [] } : g),
+      } : p),
+    } : base;
+    if (state === "missing") facts.delete(id);
+    else if (state !== "empty") facts.set(id, { ...seed.get(id)!, freshness: state } as SourceFact);
+    const sq = by(discover(req({ capabilities: ["strong-consistency"] }), model({ config: configWith([kv]), facts, catalog })), "status-quo");
+    expect(sq).toMatchObject({ missing: [], unverified: ["strong-consistency"] });
+  });
+
+  it.each(["stale", "missing"])("plans current alternatives when D1 evidence is %s", (state) => {
+    const id = "SF-d1-conditional-update";
+    const facts = new Map(seed);
+    if (state === "missing") facts.delete(id);
+    else facts.set(id, { ...seed.get(id)!, freshness: "stale" });
+    const r = discover(req({ capabilities: ["single-winner"] }), model({ config: configWith([d1]), facts }));
+    expect(by(r, "status-quo").unverified).toEqual(["single-winner"]);
+    expect(by(r, "minimal-change")).toMatchObject({ products: ["d1", "r2"], satisfies: ["single-winner"] });
+    expect(by(r, "add-durable-objects").satisfies).toEqual(["single-winner"]);
+  });
+
   it("one product's documented gap does not make a capability missing while another chosen product has none", () => {
     const hd: Binding = { type: "other", name: "HD", config_key: "hyperdrive[0]", remote: false };
     const ask = req({ capabilities: ["multi-statement-transaction"] });

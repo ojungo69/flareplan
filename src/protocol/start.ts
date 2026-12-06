@@ -10,7 +10,7 @@ import type { DiscoverResult } from "../core/schema/model.ts";
 import { readYaml } from "../core/schema/parse.ts";
 import { discover, guessCapabilities } from "../discover/discover.ts";
 import { ensureInitialized } from "./init.ts";
-import { proposalFile, writeScaffold } from "./proposal.ts";
+import { proposalFile, readBase, writeScaffoldLocked } from "./proposal.ts";
 import { capabilitiesSource, openQuestions, readInputOrNull, requirementFile, withEditLock, writeGuess, writeInput } from "./requirements.ts";
 
 const STOP = new Set(["a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "if", "in", "is", "it", "its", "may", "must", "of", "on", "or", "should", "so", "that", "the", "them", "then", "they", "this", "to", "we", "when", "will", "with"]);
@@ -38,42 +38,38 @@ const HEADER = [
   "# flareplan req answer <REQ> Q-priority --value <must|should|could>. Then answer the open questions the same way.",
 ].join("\n");
 
-/** Whether a proposal file under this key exists and is not (provably) about this requirement: its scaffold must not be handed to another one. */
-async function proposalIsForeign(root: StateRoot, key: string): Promise<boolean> {
-  const text = await readInputOrNull(root, proposalFile(key));
-  if (text === null) return false;
+async function proposesFor(root: StateRoot, key: string, text: string, id: string): Promise<boolean> {
   try {
     const reqs = (JSON.parse(text) as { requirements?: unknown } | null)?.requirements;
-    return !(Array.isArray(reqs) && reqs.includes(makeId("REQ", key)));
+    if (Array.isArray(reqs)) return reqs.includes(id);
   } catch {
-    return true;
+    // A draft being edited may not be valid JSON yet. Its local base still records who it was created for.
   }
+  return (await readBase(root, key))?.requirement === id;
 }
 
 /**
  * Reuses the requirement whose statement is this text, else writes a new draft under a free key: no requirement file
- * and no other requirement's proposal under it. One at a time, so two starts cannot take the same key.
+ * and no proposal under it. The caller holds the input edit lock through scaffold creation.
  */
 async function draftRequirement(root: StateRoot, statement: string): Promise<{ key: string; created: boolean }> {
   const base = keyFromText(statement);
-  return withEditLock(root, async () => {
-    for (const key of [base, `${base}-${sha256Hex(statement).slice(0, 4)}`]) {
-      const rel = requirementFile(key);
-      const existing = await readInputOrNull(root, rel);
-      if (existing === null) {
-        if (await proposalIsForeign(root, key)) continue;
-        const capabilities = [...new Set(guessCapabilities(statement).map((g) => g.capability))];
-        const draft = { key, title: titleOf(statement), statement, priority: "must", capabilities, semantics: {} };
-        // The drafts first: a requirement file without them would read as declared.
-        await writeGuess(root, key, "capabilities", capabilities);
-        await writeGuess(root, key, "priority", draft.priority);
-        await writeInput(root, rel, `${HEADER}\n${stringify(draft, { lineWidth: 0 })}`);
-        return { key, created: true };
-      }
-      if ((readYaml(existing, rel).value as { statement?: unknown } | null)?.statement === statement) return { key, created: false };
+  for (const key of [base, `${base}-${sha256Hex(statement).slice(0, 4)}`]) {
+    const rel = requirementFile(key);
+    const existing = await readInputOrNull(root, rel);
+    if (existing === null) {
+      if ((await readInputOrNull(root, proposalFile(key))) !== null) continue;
+      const capabilities = [...new Set(guessCapabilities(statement).map((g) => g.capability))];
+      const draft = { key, title: titleOf(statement), statement, priority: "must", capabilities, semantics: {} };
+      // The drafts first: a requirement file without them would read as declared.
+      await writeGuess(root, key, "capabilities", capabilities);
+      await writeGuess(root, key, "priority", draft.priority);
+      await writeInput(root, rel, `${HEADER}\n${stringify(draft, { lineWidth: 0 })}`);
+      return { key, created: true };
     }
-    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a requirement whose key is free", got: base });
-  });
+    if ((readYaml(existing, rel).value as { statement?: unknown } | null)?.statement === statement) return { key, created: false };
+  }
+  throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a requirement whose key is free", got: base });
 }
 
 export interface StartResult {
@@ -99,6 +95,10 @@ export async function start(root: StateRoot, text: string, now: string): Promise
     throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "the requirement in 1 to 2000 characters", got: `${statement.length} characters` });
   }
   await ensureInitialized(root, { now });
+  return withEditLock(root, () => startLocked(root, statement, now));
+}
+
+async function startLocked(root: StateRoot, statement: string, now: string): Promise<StartResult> {
   const { key, created } = await draftRequirement(root, statement);
   const m = await loadModel(root, { now });
   const id = makeId("REQ", key);
@@ -108,7 +108,11 @@ export async function start(root: StateRoot, text: string, now: string): Promise
   // The file lists them, but until the agent confirms or changes them they are the lexicon's guess.
   const result: DiscoverResult = { ...found, capabilities_source: await capabilitiesSource(root, req) };
   const scaffold = proposalFile(key);
-  if ((await readInputOrNull(root, scaffold)) === null) await writeScaffold(root, m, req, found, key, now);
+  const existing = await readInputOrNull(root, scaffold);
+  if (existing === null) await writeScaffoldLocked(root, m, req, found, key, now);
+  else if (!(await proposesFor(root, key, existing, id))) {
+    throw new FlareplanError("E_VALIDATION", { path: scaffold, expected: `a proposal for ${id}. Move the existing proposal to its own key, then retry start.`, got: "proposal_key_occupied" });
+  }
 
   const questions = await openQuestions(root, req, m.code);
   // start stays offline, so the Directory was not read: an empty unclassified list means "not checked" here.

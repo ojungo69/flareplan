@@ -334,6 +334,52 @@ describe("review of a scaffolded proposal", () => {
 });
 
 describe("what a reconsider-when watches is a dependency too", () => {
+  it("still fires for an edited registered test outside the source scan", async () => {
+    const testFile = "test/winner.test.ts";
+    await mkdir(join(t.repo, "test"), { recursive: true });
+    await writeFile(join(t.repo, testFile), "// registered test\n");
+    await withObligation(testFile);
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "test/*.ts" }));
+    const first = await t.run(["review", FILE]);
+    const id = decisionOf(first.env).id;
+    await appendFile(join(t.repo, testFile), "// changed\n");
+    const { env } = await t.run(["explain", id], T2);
+    expect(env.results[0]).toMatchObject({ reconsider_when: expect.arrayContaining([expect.objectContaining({ predicate: { code_changed: "test/*.ts" }, status: "fired" })]) });
+    const impacts = await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2);
+    expect(impacts).toContainEqual(expect.objectContaining({ trigger: { code_changed: "test/*.ts" }, notify: true }));
+  });
+  it("offers an action for a watch whose matching set is unverified on a partial scan", async () => {
+    const config = join(t.repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace(/^  "main": .*\n/m, ""));
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "src/*.ts" }));
+    const first = await t.run(["review", FILE]);
+    await symlink("missing.ts", join(t.repo, "src/broken.ts"));
+    const { env } = await t.run(["explain", decisionOf(first.env).id], T2);
+    expect(env.results[0]).toMatchObject({ reconsider_when: expect.arrayContaining([expect.objectContaining({ predicate: { code_changed: "src/*.ts" }, status: "not_evaluated" })]) });
+    expect(env.actions).toContainEqual(expect.objectContaining({ do: { argv: ["flareplan", "inspect"] } }));
+  });
+  it.each(["src/*.ts", "src/new-*.ts"])("detects files added to %s and records their new baseline on rebase", async (glob) => {
+    // With no main, the scanner inventories all sources, including an added file without imports.
+    const config = join(t.repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace(/^  "main": .*\n/m, ""));
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: glob }));
+    const first = await t.run(["review", FILE]);
+    expect([0, 1, 4]).toContain(first.exit);
+    const status = (m: Awaited<ReturnType<typeof loadModel>>) => explainDecision(m.decisions[0]!, m).reconsider_when.find((r) => "code_changed" in r.predicate)?.status;
+    expect(status(await loadModel(t.root, { now: T1 }))).toBe("not_fired");
+
+    await writeFile(join(t.repo, "src/new-handler.ts"), "export const handler = 1;\n");
+    const later = await loadModel(t.root, { now: T2 });
+    expect(later.code.files.map((f) => f.path)).toContain("src/new-handler.ts");
+    expect(status(later)).toBe("fired");
+    expect(await computeImpacts(t.root, later, T2)).toContainEqual(expect.objectContaining({ trigger: { code_changed: glob }, notify: true }));
+    expect((await t.run(["review", FILE], T2)).env.errors).toContainEqual(expect.objectContaining({ code: "E_REVISION_CONFLICT" }));
+    const rebased = await t.run(["review", FILE, "--rebase"], T2);
+    expect(rebased.env.errors).toEqual([]);
+    expect(decisionOf(rebased.env).revision).not.toBe(decisionOf(first.env).revision);
+    expect(status(await loadModel(t.root, { now: T2 }))).toBe("not_fired");
+  });
+
   it("records a baseline for a watched fact no claim cites and a watched requirement the proposal does not answer", async () => {
     const req = join(t.repo, ".flareplan/inputs/requirements");
     await writeFile(join(req, "audit-log.yaml"), (await readFile(join(req, "no-double-booking.yaml"), "utf8")).replace("key: no-double-booking", "key: audit-log"));
@@ -370,7 +416,8 @@ describe("what a reconsider-when watches is a dependency too", () => {
     const d = (await loadModel(t.root, { now: T1 })).decisions[0]!;
     const { "SF-api-d1-list": _fact, ...facts } = d.deps.facts;
     const { "src/index.ts": _file, ...code } = d.deps.code;
-    const deps = { ...d.deps, facts, code };
+    const { code_globs: _globs, ...olderDeps } = d.deps;
+    const deps = { ...olderDeps, facts, code };
     const p = ProposalInput.parse(JSON.parse(await readFile(join(t.repo, FILE), "utf8")));
     const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
     const old = await (await openLedger(t.root)).write("Decision", { ...content, deps, inputs_digest: decisionInputsDigest(digest(p), deps) }, { expectRevision: revision, actor: "agent", now: T1 });

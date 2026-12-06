@@ -57,7 +57,7 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    Action that `start`, `req` and `next` return lists the candidate keys in its `options` (the code of the products
    the requirement's capabilities point to, including products that document a gap for them such as KV for
    single-winner, else all code facts but `env.use`; `params.more` counts the keys cut off). The keys the rules
-   compare with this requirement come first (`kv.read-then-write` and `d1.check-then-act` for a requirement with
+   compare with this requirement come first, regardless of product (`kv.read-then-write` and `d1.check-then-act` for a requirement with
    `single-winner` or `atomic-conditional-write`; `kv.flag-read` for one with a `max_propagation_seconds` limit;
    `params.judged` counts them). The other keys of these three kinds come next, even when the requirement has
    no capabilities yet. Each pattern takes the place of raw keys such as `kv.op` at the same location. Link the
@@ -67,10 +67,11 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    `flareplan inspect --json`, do not conclude that no code exists. Even `params.scan: "complete"` and the plain
    "no candidate" template only mean that no file the scanner followed was left unexamined: imports of packages
    (including workspace packages) are not followed, so code that lives only in a package is not listed.
-   `requirement_link_stale` means a complete scan has no such key: link the key that replaced it (the file may be
-   gone). `requirement_link_unverified` means the linked key is not in the snapshot but the scan did not
-   examine everything: it does not say the key is gone; fix what `inspect` reports, then check again. The Action goes away once
-   a linked key is in the snapshot. If `check` returns `requirement_link_needs_repair`, inspect the file of the
+   `requirement_link_stale` means a complete scan did not find one or more linked keys. The one-based
+   `params.missing_link_positions` identify those entries in `links.code`. Use `inspect` to find
+   replacements, link them where applicable, and remove obsolete entries from `links.code` in the requirement YAML.
+   `requirement_link_unverified` means the scan did not examine everything. Fix what `inspect` reports, then verify
+   every linked key. If `check` returns `requirement_link_needs_repair`, inspect the file of the
    old link. Link the current KV pattern if it decides the winner. If the old link is obsolete, remove it from
    `links.code` in the requirement YAML. `flareplan inspect --json` lists every key in the snapshot.
 3. See the candidates, always including keeping the current setup: `flareplan discover REQ-<key> --json`.
@@ -88,7 +89,10 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    counts only if it cites a fact the catalog ties to that capability.
 7. Prove the risky parts. `flareplan next --for REQ-<key> --json` returns test templates (proof obligations).
    Write the test, then `flareplan attest OBL-<id> --json`. A pass counts only when the test also fails against
-   the negative control. Never weaken a test or its control to get a pass.
+   the negative control. Vitest must write its built-in JSON report to the destination requested by `attest`.
+   For a numeric propagation requirement, use the provided `propagation-measure` template with the bound assertion
+   at the end of its single test. Keep polling in a helper that returns measured `seconds`; the test can await it
+   before the assertion. Never weaken a test or its control to get a pass.
 8. After any code edit: `flareplan check --json` re-runs only what changed. After Cloudflare doc changes:
    `flareplan sources sync --json`, then `flareplan changes --json`, and triage each impact with
    `flareplan change triage IMP-<id> --verdict <still-valid|needs-redecision|dismissed> --json`.
