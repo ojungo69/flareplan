@@ -89,7 +89,7 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
     if (d.drivers.length > 0) parts.push(`<h4>${esc(t.drivers)}</h4><ul>${d.drivers.map((v) => `<li>${esc(v)}</li>`).join("")}</ul>`);
     parts.push(`<h4>${esc(t.candidates)}</h4><ul>${d.candidates.map((c) => `<li>${esc(c.title)} (${esc(c.key)})${c.key === d.selected ? " *" : ""}</li>`).join("")}</ul>`);
     if (d.not_selected.length > 0) parts.push(`<h4>${esc(t.notSelected)}</h4><ul>${d.not_selected.map((n) => `<li>${esc(n.candidate)} (${esc(n.state)}): ${esc(n.reason)}</li>`).join("")}</ul>`);
-    parts.push(`<h4>${esc(t.obligations)}</h4><p>open ${o.open}, passed ${o.passed}, failed ${o.failed}, waived ${o.waived}</p>`);
+    parts.push(`<h4>${esc(t.obligations)}</h4><p>open ${o.open}, passed ${o.passed}, weak ${o.weak}, failed ${o.failed}, waived ${o.waived}</p>`);
     if (dd && dd.proof.length > 0) {
       parts.push(`<table><tr><th>ID</th><th>${esc(x.proof)}</th><th>${esc(t.status)}</th><th>${esc(x.strength)}</th><th>${esc(x.test)}</th><th>${esc(x.label)}</th><th>${esc(x.option)}</th></tr>${dd.proof.map((p) => `<tr>${[p.id, p.statement, p.status, p.strength, p.test, p.label, p.candidate === d.selected ? p.candidate : `${p.candidate} (${x.optionNote})`].map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table>`);
     }

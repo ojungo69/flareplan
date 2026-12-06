@@ -26,7 +26,7 @@ const hostileDoc = (url: string) =>
         drivers: [HOSTILE],
         candidates: [{ key: "c1", title: "C" }],
         not_selected: [],
-        obligations: { open: 0, passed: 1, failed: 0, waived: 0 },
+        obligations: { open: 0, passed: 1, weak: 0, failed: 0, waived: 0 },
       },
     ],
     results: [

@@ -1,7 +1,7 @@
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
 import { testLabel } from "../protocol/attest.ts";
-import { decisionSubjects } from "./madr.ts";
+import { decisionSubjects, md } from "./madr.ts";
 
 export type ReportLang = "en" | "ja";
 
@@ -26,7 +26,8 @@ export interface ReportDocument {
     drivers: string[];
     candidates: { key: string; title: string }[];
     not_selected: { candidate: string; state: string; reason: string }[];
-    obligations: Record<Decision["obligations"][number]["status"], number>;
+    /** Of the selected candidate only. `passed` is strong passes; `weak` is passes whose negative control did not fail (not a proof). */
+    obligations: Record<Decision["obligations"][number]["status"] | "weak", number>;
   }[];
   results: CheckResult[];
   /** Only for the HTML view (spec §17): requirement titles, cited facts and proof details. Absent from the md and json reports. */
@@ -39,6 +40,12 @@ export interface ReportDetail {
   facts: { id: string; url: string; section: string; quote: string; freshness: string; needs_review: boolean; suspicious_content: boolean }[];
   /** `subjects`: what a check result can be about for this decision (see decisionSubjects); `proof.candidate` is the option the test belongs to. */
   by_decision: Record<string, { facts: string[]; code: string[]; subjects: string[]; proof: { id: string; statement: string; status: string; strength: string; test: string; label: string; candidate: string }[] }>;
+}
+
+function countObligations(d: Pick<Decision, "obligations" | "selected">) {
+  const own = d.obligations.filter((o) => o.candidate === d.selected);
+  const n = (status: string, weak = false) => own.filter((o) => o.status === status && (o.strength !== "strong") === weak).length;
+  return { open: own.filter((o) => o.status === "open").length, passed: n("passed"), weak: n("passed", true), failed: own.filter((o) => o.status === "failed").length, waived: own.filter((o) => o.status === "waived").length };
 }
 
 /** `model` may be a stub when the ledger could not be loaded: then only the check results are reported. */
@@ -68,12 +75,7 @@ export function buildReport(
       drivers: d.drivers,
       candidates: d.candidates.map((c) => ({ key: c.key, title: c.title })),
       not_selected: d.not_selected.map((n) => ({ candidate: n.candidate, state: n.state, reason: n.reason })),
-      obligations: {
-        open: d.obligations.filter((o) => o.status === "open").length,
-        passed: d.obligations.filter((o) => o.status === "passed").length,
-        failed: d.obligations.filter((o) => o.status === "failed").length,
-        waived: d.obligations.filter((o) => o.status === "waived").length,
-      },
+      obligations: countObligations(d),
     })),
     results: [...results],
   };
@@ -146,10 +148,9 @@ export const LABELS = {
   },
 } as const;
 
-// Records hold agent-written text. One line, no controls: a value can never open a heading or a table row.
-const line = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/g, " ").trim();
-const cell = (s: string) => line(s).replaceAll("\\", "\\\\").replaceAll("|", "\\|");
-const quote = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ").split("\n").map((l) => `> ${l}`).join("\n");
+// Records hold agent-written text: every value goes through md() (no HTML, links, headings or table breaks), as in the ADR.
+const line = (s: string) => md(s.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/g, " "));
+const quote = (s: string) => s.replace(/\r\n?/g, "\n").split("\n").map((l) => `> ${line(l)}`).join("\n");
 
 export function renderReportMarkdown(doc: ReportDocument): string {
   const t = LABELS[doc.lang];
@@ -161,18 +162,18 @@ export function renderReportMarkdown(doc: ReportDocument): string {
     out.push(`- ${t.status}: ${d.status}`, `- ${t.review}: ${d.review}`, `- ${t.selected}: ${line(d.selected)}`, `- ${t.revision}: ${d.revision}`);
     out.push(`- ${t.requirements}: ${d.requirements.map(line).join(", ")}`);
     const o = d.obligations;
-    out.push(`- ${t.obligations}: open ${o.open}, passed ${o.passed}, failed ${o.failed}, waived ${o.waived}`, "");
+    out.push(`- ${t.obligations}: open ${o.open}, passed ${o.passed}, weak ${o.weak}, failed ${o.failed}, waived ${o.waived}`, "");
     if (d.context !== "") out.push(`#### ${t.context}`, "", quote(d.context), "");
     if (d.drivers.length > 0) out.push(`#### ${t.drivers}`, "", ...d.drivers.map((x) => `- ${line(x)}`), "");
     out.push(`#### ${t.candidates}`, "", ...d.candidates.map((c) => `- ${line(c.title)} (${line(c.key)})${c.key === d.selected ? " *" : ""}`), "");
-    if (d.not_selected.length > 0) out.push(`#### ${t.notSelected}`, "", ...d.not_selected.map((n) => `- ${line(n.candidate)} (${n.state}): ${line(n.reason)}`), "");
+    if (d.not_selected.length > 0) out.push(`#### ${t.notSelected}`, "", ...d.not_selected.map((n) => `- ${line(n.candidate)} (${line(n.state)}): ${line(n.reason)}`), "");
   }
   out.push(`## ${t.results}`, "");
   if (doc.results.length === 0) out.push(t.noResults, "");
   else {
     out.push(`| ${t.cols.join(" | ")} |`, `|${t.cols.map(() => "---").join("|")}|`);
     for (const r of doc.results) {
-      out.push(`| ${[r.rule, r.subject, r.status, r.freshness, r.provenance, r.severity, r.message].map(cell).join(" | ")} |`);
+      out.push(`| ${[r.rule, r.subject, r.status, r.freshness, r.provenance, r.severity, r.message].map(line).join(" | ")} |`);
     }
     out.push("");
     const argvs = [...new Set(doc.results.flatMap((r) => r.actions.map((a) => `${a.actor}: ${a.do.argv.join(" ")}`)))];

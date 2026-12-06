@@ -102,7 +102,7 @@ describe("renderMadr", () => {
     expect(headings(body)[0]).toBe("# \\# Title");
     expect(body).not.toContain("<script>");
     // Escaped brackets: Markdown renders them as text, not as a link.
-    expect(body).toContain("\\[x\\](https://evil.example/)");
+    expect(body).toContain("\\[x\\](https\\://evil.example/)");
   });
 
   it.each(["~~~ see the old design", "```js", "___"])("keeps record text %j from opening a code block or a rule", (context) => {

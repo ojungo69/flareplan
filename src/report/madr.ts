@@ -77,9 +77,12 @@ export function md(s: string): string {
     .replaceAll("|", "\\|")
     .replaceAll("[", "\\[")
     .replaceAll("]", "\\]")
+    .replaceAll("://", "\\://") // GFM autolinks a bare URL
+    .replaceAll("www.", "www\\.")
     .trim();
   // Headings, lists, rules and code fences start a line with these.
-  return /^([#+*=~`_-]|\d+[.)])/.test(flat) ? `\\${flat}` : flat;
+  if (/^\d+[.)]/.test(flat)) return flat.replace(/^(\d+)([.)])/, "$1\\$2"); // the delimiter is the escapable character, not the digit
+  return /^[#+*=~`_-]/.test(flat) ? `\\${flat}` : flat;
 }
 
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
