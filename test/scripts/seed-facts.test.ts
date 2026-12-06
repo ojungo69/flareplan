@@ -42,19 +42,31 @@ describe("seed facts", () => {
     );
     expect(d1?.context_digest).toBe(digestText(d1?.context ?? ""));
     expect(facts.find((x) => x.id === "SF-workers-limits-free-requests")?.context).toBe("| Requests | 100,000/day | No limit |");
-    // No recorded page: the quote stands for its context.
-    const skill = facts.find((x) => x.id === "SF-skill-verify-docs-before-relying");
-    expect(skill?.context).toBe(skill?.quote);
+    // The official skill page is recorded too (byte-identical to the research copy), so its table rows come from it.
+    expect(facts.find((x) => x.id === "SF-skill-cli-choice-cf-default")?.context).toBe("Use the Cloudflare CLI (cf) unless the project already uses Wrangler or the user asks for Wrangler.");
+    // No recorded page: the quote as sync reads it stands for its context, without code marks and padding.
+    const mcp = facts.find((x) => x.id === "SF-mcp-tool-docs");
+    expect(mcp?.quote).toBe("| `docs`    | Search Cloudflare developer documentation                                     |");
+    expect(mcp?.context).toBe("| docs | Search Cloudflare developer documentation |");
   });
 
-  it("a first sync against the recorded page changes none of the 148 facts that have one", () => {
-    const pageOf = new Map(research.topics.flatMap((t) => t.facts).flatMap((f) => (f.verified && f.raw_sha256 && pages.has(f.raw_sha256) ? [[seedId(f.id), pages.get(f.raw_sha256)!] as const] : [])));
-    expect(pageOf.size).toBe(148);
-    const now = "2026-12-07T00:00:00.000Z";
+  const pageOf = new Map(research.topics.flatMap((t) => t.facts).flatMap((f) => (f.verified && f.raw_sha256 && pages.has(f.raw_sha256) ? [[seedId(f.id), pages.get(f.raw_sha256)!] as const] : [])));
+  const now = "2026-12-07T00:00:00.000Z";
+
+  it("a first sync against the recorded page changes none of the 168 facts that have one", () => {
+    expect(pageOf.size).toBe(168);
     for (const f of facts) {
       const page = pageOf.get(f.id);
       if (page !== undefined) expect(refreshFact(f, page, now), f.id).toEqual({ ...f, fetched_at: now });
     }
+  });
+
+  // These include the fetchable raw.githubusercontent.com/cloudflare/mcp seeds. A quote that is only part of a sentence
+  // on its live page (at least 2 of those) still gets its first real context, and needs_review, from the first sync.
+  it("a first sync changes none of the 74 facts without a recorded page, wherever the quote is a whole sentence or row", () => {
+    const without = facts.filter((f) => !pageOf.has(f.id));
+    expect(without).toHaveLength(74);
+    for (const f of without) expect(refreshFact(f, `# ${f.section}\n\n${f.quote}\n`, now), f.id).toEqual({ ...f, fetched_at: now });
   });
 
   it("marks a missing applies_to as unspecified instead of guessing a scope", () => {

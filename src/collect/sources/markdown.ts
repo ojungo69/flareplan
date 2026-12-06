@@ -31,6 +31,14 @@ export function toPlainText(md: string): string {
   );
 }
 
+// Controls, bidi controls and zero-width characters never reach a record (spec §13.2); tabs and line breaks are
+// whitespace. They go before whitespace is collapsed: "ten.\u200b Ignore" must still end a sentence after "ten.".
+const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const norm = (s: string) => s.normalize("NFC").replace(HIDDEN, "").replace(/[ \t\r\n\u00a0]+/g, " ").trim();
+
+/** A quote as findQuote matches it: projected, cleaned and whitespace-normalized. */
+export const projectQuote = (quote: string) => norm(toPlainText(quote));
+
 export interface Section {
   heading: string;
   level: number;
@@ -49,7 +57,7 @@ export function splitSections(md: string): Section[] {
     if (h) {
       // Closing #s are cut after the match: in one regex with a lazy title, a long run of spaces is quadratic.
       const title = line.slice(h[0].length).trimEnd().replace(/(?:^|[ \t])#+$/, "");
-      out.push({ heading: toPlainText(title).trim(), level: h[1]!.length, text: "" });
+      out.push({ heading: norm(toPlainText(title)), level: h[1]!.length, text: "" });
       lines.push([]);
     } else lines.at(-1)!.push(line);
   }
@@ -63,7 +71,6 @@ interface Unit {
   row: boolean;
 }
 
-const norm = (s: string) => s.normalize("NFC").replace(/[ \t\r\n ]+/g, " ").trim();
 
 function units(md: string): Unit[] {
   const out: Unit[] = [];
@@ -103,11 +110,22 @@ function ends(text: string): number[] {
 }
 
 const CONTEXT_MAX = 1500; // SourceFact.context
+const SECTION_MAX = 200; // A heading is page text of any length; the record keeps its start.
+
+// Never ends on half of a surrogate pair.
+const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, /[\ud800-\udbff]/.test(s[max - 1]!) ? max - 1 : max));
 
 function contextOf(u: Unit, from: number, to: number): string {
-  const e = ends(u.text);
-  const start = u.row ? 0 : Math.max(0, ...e.filter((p) => p <= from));
-  const end = u.row ? u.text.length : (e.find((p) => p >= to) ?? u.text.length);
+  let start = 0;
+  let end = u.text.length;
+  // A loop, not Math.max(...ends): spreading 300k sentence ends of one paragraph overflows the call stack.
+  for (const e of u.row ? [] : ends(u.text)) {
+    if (e <= from) start = e;
+    else if (e >= to) {
+      end = e;
+      break;
+    }
+  }
   // A quote is at most 600 characters, so a window of CONTEXT_MAX around it always contains it.
   const lo = Math.max(start, Math.min(from, end - CONTEXT_MAX));
   return u.text.slice(lo, Math.min(end, lo + CONTEXT_MAX)).trim();
@@ -152,12 +170,12 @@ function similarity(a: Set<string>, b: Set<string>): number {
  * sentences: page text, which callers must treat as untrusted.
  */
 export function findQuote(md: string, quote: string): QuoteMatch {
-  const q = norm(toPlainText(quote));
+  const q = projectQuote(quote);
   const all = units(md);
   if (q === "") return { found: false, section: null, context: null, nearest: [] };
   for (const u of all) {
     const at = u.text.indexOf(q);
-    if (at >= 0) return { found: true, section: u.heading, context: contextOf(u, at, at + q.length), nearest: [] };
+    if (at >= 0) return { found: true, section: clip(u.heading, SECTION_MAX), context: contextOf(u, at, at + q.length), nearest: [] };
   }
   const target = trigrams(q);
   const nearest = all

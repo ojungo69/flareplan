@@ -1,3 +1,5 @@
+import { toPlainText } from "./markdown.ts";
+
 // Instruction-like text aimed at whoever reads a fetched page (spec §8.3, §14). FlarePlan only marks such a page;
 // it never acts on page text. The patterns target injection signatures, not setup steps: real docs say "run this
 // command" everywhere, and their front matter carries a benign `agent: instructions:` block.
@@ -20,5 +22,9 @@ const NOISE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f­؜​-‏‪-‮⁠-⁩
 
 export function isSuspicious(text: string): boolean {
   const t = text.replace(NOISE, "").replace(/[ \t ]+/g, " ");
-  return PATTERNS.some((p) => p.test(t));
+  // Markup the reader never sees (`_Ignore_`, `<b>`, link syntax) can split a phrase too, so the projected text is
+  // checked as well, once: projecting a 5 MB page per pattern would be slow.
+  if (PATTERNS.some((p) => p.test(t))) return true;
+  const plain = toPlainText(t);
+  return PATTERNS.some((p) => p.test(plain));
 }

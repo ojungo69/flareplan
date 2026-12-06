@@ -57,21 +57,66 @@ const within = (a: Set<string>, b: Set<string>) => [...a].every((n) => b.has(n))
 
 /**
  * Facts on one topic whose quotes state numbers that neither contains are in conflict (spec §8.3). Both stay recorded
- * with their own fetched_at, and FlarePlan never picks one. A stale fact (quote confirmed gone) no longer disagrees;
- * an unavailable one still does, so a failed fetch never clears a conflict. Returns the freshness of every fact of the
- * topic; only current and conflict facts change.
+ * with their own fetched_at, and FlarePlan never picks one. A conflict is never resolved automatically: a stale or
+ * unavailable fact keeps its own freshness, but its last verified quote still disagrees, so neither a quote leaving
+ * its page nor a failed fetch turns the other side current. Returns the freshness of every fact of the topic; only
+ * current and conflict facts change.
  */
 export function markConflicts(facts: readonly Pick<SourceFact, "id" | "origin" | "quote" | "freshness">[], topicKey: string): Map<string, Freshness> {
-  const mine = facts.filter((f) => topicOf(f) === topicKey);
-  const voices = mine.filter((f) => f.freshness !== "stale").map((f) => ({ f, n: numbersOf(f.quote) }));
+  const mine = facts.filter((f) => topicOf(f) === topicKey).map((f) => ({ f, n: numbersOf(f.quote) }));
   return new Map(
-    mine.map((f) => {
-      const me = voices.find((v) => v.f === f);
-      if (!me || f.freshness === "unavailable") return [f.id, f.freshness];
-      const clash = voices.some((o) => o !== me && me.n.size > 0 && o.n.size > 0 && !within(me.n, o.n) && !within(o.n, me.n));
+    mine.map(({ f, n }) => {
+      if (f.freshness === "stale" || f.freshness === "unavailable") return [f.id, f.freshness];
+      const clash = mine.some((o) => o.f !== f && n.size > 0 && o.n.size > 0 && !within(n, o.n) && !within(o.n, n));
       return [f.id, clash ? "conflict" : "current"];
     }),
   );
+}
+
+const isRevisionConflict = (e: unknown): e is FlareplanError => e instanceof FlareplanError && e.code === "E_REVISION_CONFLICT";
+
+/**
+ * Runs `attempt`, and once more from a fresh read when another writer changed a fact in between (Review Focus 3).
+ * A second clash stops with exit 3 and a fix asking for a new `sources sync`, which re-marks every topic it touches.
+ */
+async function withOneRetry<T>(attempt: () => Promise<T>): Promise<T> {
+  try {
+    return await attempt();
+  } catch (e) {
+    if (!isRevisionConflict(e)) throw e;
+  }
+  try {
+    return await attempt();
+  } catch (e) {
+    if (!isRevisionConflict(e)) throw e;
+    const { code: _code, ...info } = e.info;
+    throw new FlareplanError("E_REVISION_CONFLICT", {
+      ...info,
+      fix: makeAction("sources.sync", {
+        kind: "fetch_source",
+        actor: "agent",
+        template: "facts_written_concurrently",
+        argv: ["sources", "sync"],
+        doneWhen: "sources sync finishes without a revision conflict",
+      }),
+    });
+  }
+}
+
+// Re-marks conflicts on `topics` from a fresh read and writes each fact whose freshness changed.
+function remark(ledger: Ledger, topics: ReadonlySet<string>, now: string): Promise<void> {
+  return withOneRetry(async () => {
+    const { facts, rev } = await factState(ledger);
+    const byId = new Map(facts.map((x) => [x.id, x]));
+    for (const topic of topics) {
+      for (const [id, freshness] of markConflicts(facts, topic)) {
+        const before = byId.get(id)!;
+        if (freshness !== before.freshness) {
+          await ledger.write("SourceFact", contentOf({ ...before, freshness }), { expectRevision: rev.get(id) ?? null, actor: "flareplan", now });
+        }
+      }
+    }
+  });
 }
 
 const AddInput = z.strictObject({
@@ -132,16 +177,13 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
     review: "unreviewed",
     origin: "added",
   };
-  const others = facts.filter((x) => x.id !== id);
-  const fresh = markConflicts([...others, fact], topicOf(fact));
-  const written = await ledger.write("SourceFact", { ...fact, freshness: fresh.get(id)! }, { expectRevision: rev.get(id) ?? null, actor: "agent", now });
-  for (const o of others) {
-    const freshness = fresh.get(o.id);
-    if (freshness !== undefined && freshness !== o.freshness) {
-      await ledger.write("SourceFact", contentOf({ ...o, freshness }), { expectRevision: rev.get(o.id) ?? null, actor: "flareplan", now });
-    }
-  }
-  return written;
+  const topic = topicOf(fact);
+  const freshness = markConflicts([...facts.filter((x) => x.id !== id), fact], topic).get(id)!;
+  // A concurrent re-add of this same fact makes this write fail with E_REVISION_CONFLICT (exit 3): one writer wins.
+  await ledger.write("SourceFact", { ...fact, freshness }, { expectRevision: rev.get(id) ?? null, actor: "agent", now });
+  // The peers are re-marked from a fresh read, which also sees a fact another `sources add` wrote since the read above.
+  await remark(ledger, new Set([topic]), now);
+  return (await ledger.read("SourceFact", id))!;
 }
 
 /**
@@ -183,45 +225,65 @@ export interface SyncRow {
   reason?: string;
 }
 
+type Page = string | { reason: string };
+
 /**
  * `sources sync`: re-fetches the page of every ledger fact and of every seed fact a decision cites (each URL once),
  * then re-marks conflicts on the topics involved. Writes only records that changed.
  */
 export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promise<SyncRow[]> {
-  const { facts, rev } = await factState(ledger);
-  const cited = citedFacts(await ledger.list("Decision"));
-  const targets = new Set(facts.filter((x) => rev.has(x.id) || cited.has(x.id)).map((x) => x.id));
-  const pages = new Map<string, Promise<string | { reason: string }>>();
-  const next = new Map(facts.map((x) => [x.id, x]));
-  const reasons = new Map<string, string>();
-  for (const fact of facts.filter((x) => targets.has(x.id))) {
-    if (!pages.has(fact.url)) {
-      pages.set(
-        fact.url,
-        fetchPage(f, fact.url).then(
-          (p) => p.body,
-          (e: unknown) => {
-            if (e instanceof FlareplanError) return { reason: e.info.got ?? e.code };
-            throw e;
-          },
-        ),
+  // Fetched once per URL, also when a revision clash makes the pass below run again from a fresh read.
+  const pages = new Map<string, Promise<Page>>();
+  const pageOf = (url: string): Promise<Page> => {
+    let page = pages.get(url);
+    if (page === undefined) {
+      page = fetchPage(f, url).then(
+        (p) => p.body,
+        (e: unknown) => {
+          if (e instanceof FlareplanError) return { reason: e.info.got ?? e.code };
+          throw e;
+        },
       );
+      pages.set(url, page);
     }
-    const page = await pages.get(fact.url)!;
-    if (typeof page !== "string") reasons.set(fact.id, page.reason);
-    next.set(fact.id, refreshFact(fact, page, now));
-  }
-  for (const topic of new Set(facts.filter((x) => targets.has(x.id)).map(topicOf))) {
-    for (const [id, freshness] of markConflicts([...next.values()], topic)) next.set(id, { ...next.get(id)!, freshness });
-  }
-  const rows: SyncRow[] = [];
-  for (const before of facts) {
-    const after = next.get(before.id)!;
-    const changed = !sameFact(before, after);
-    if (!changed && !targets.has(before.id)) continue;
-    if (changed) await ledger.write("SourceFact", contentOf(after), { expectRevision: rev.get(before.id) ?? null, actor: "flareplan", now });
-    const reason = reasons.get(before.id);
-    rows.push({ id: before.id, freshness: after.freshness, needs_review: after.needs_review, changed, ...(reason === undefined ? {} : { reason }) });
-  }
-  return rows;
+    return page;
+  };
+  const written = new Set<string>();
+  return withOneRetry(async () => {
+    const { facts, rev } = await factState(ledger);
+    const cited = citedFacts(await ledger.list("Decision"));
+    const targets = facts.filter((x) => rev.has(x.id) || cited.has(x.id));
+    const next = new Map(facts.map((x) => [x.id, x]));
+    const reasons = new Map<string, string>();
+    for (const fact of targets) {
+      let page = await pageOf(fact.url);
+      let after: SourceFact;
+      try {
+        after = refreshFact(fact, page, now);
+      } catch {
+        // A page the matcher cannot take is unreadable for this fact, never the end of the run. No error text is kept.
+        page = { reason: "unreadable_page" };
+        after = refreshFact(fact, page, now);
+      }
+      if (typeof page !== "string") reasons.set(fact.id, page.reason);
+      next.set(fact.id, after);
+    }
+    for (const topic of new Set(targets.map(topicOf))) {
+      for (const [id, freshness] of markConflicts([...next.values()], topic)) next.set(id, { ...next.get(id)!, freshness });
+    }
+    const isTarget = new Set(targets.map((x) => x.id));
+    const rows: SyncRow[] = [];
+    for (const before of facts) {
+      const after = next.get(before.id)!;
+      if (!sameFact(before, after)) {
+        await ledger.write("SourceFact", contentOf(after), { expectRevision: rev.get(before.id) ?? null, actor: "flareplan", now });
+        written.add(before.id);
+      }
+      if (!isTarget.has(before.id) && !written.has(before.id)) continue;
+      const reason = reasons.get(before.id);
+      // `changed` also covers a write made by the first pass, before a clash made this pass re-read the ledger.
+      rows.push({ id: before.id, freshness: after.freshness, needs_review: after.needs_review, changed: written.has(before.id), ...(reason === undefined ? {} : { reason }) });
+    }
+    return rows;
+  });
 }

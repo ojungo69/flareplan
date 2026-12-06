@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findQuote } from "../src/collect/sources/markdown.ts";
+import { findQuote, projectQuote } from "../src/collect/sources/markdown.ts";
 import { canonicalize, digest, digestText, sha256Hex } from "../src/core/canonical.ts";
 import { SourceFact } from "../src/core/schema/records.ts";
 
@@ -38,8 +38,9 @@ export function readRawPages(dir: string): Map<string, string> {
 function toSourceFact(f: ResearchFact, pages: ReadonlyMap<string, string>): SourceFact {
   const page = f.raw_sha256 === undefined ? undefined : pages.get(f.raw_sha256);
   // The context comes from the page the same way `sources sync` reads it, so a first sync of an unchanged page
-  // reports no change. Without a recorded page, the quote is its own context.
-  let context = f.quote;
+  // reports no change. Without a recorded page it is the quote as sync reads it (Markdown marks and runs of spaces
+  // gone), which a first sync keeps whenever the quote is a whole sentence or table row of its page.
+  let context = projectQuote(f.quote);
   if (page !== undefined) {
     const hit = findQuote(page, f.quote);
     // The quote was verified on exactly this page: a miss means the projection broke, never the fact.

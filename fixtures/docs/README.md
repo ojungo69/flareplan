@@ -5,3 +5,8 @@ from developers.cloudflare.com with `Accept: text/markdown`, used only as offlin
 fixtures (the tool never needs network access in tests). Content belongs to Cloudflare;
 see https://github.com/cloudflare/cloudflare-docs for its license terms.
 `raw/<topic>--<page>.md` mirrors the research collection in `docs/research/`.
+
+One page comes from GitHub instead: `raw/official-skill-baseline--cloudflare-skill.md` is
+`skills/cloudflare/SKILL.md` of https://github.com/cloudflare/skills (main, Apache-2.0),
+byte-identical to the research copy (sha256 `0a1b70b5…b1061`). The page of the
+`cloudflare/mcp` README facts is not recorded.

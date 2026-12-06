@@ -23,4 +23,17 @@ describe("parseDirectory", () => {
   it("ignores links that are not product entries on developers.cloudflare.com", () => {
     expect(parseDirectory("[Skip to content](#main-content)\n\n[**Evil** x](https://evil.example/x/)\n")).toEqual([]);
   });
+
+  // `[**` and 320k stars once took minutes on one line; a 5 MB page of such lines must stay fast.
+  it("reads adversarial pages in linear time", { timeout: 10_000 }, () => {
+    const pages = [
+      `[**${"*".repeat(5_000_000)}`,
+      `[**a**${"](https://developers.cloudflare.com/".repeat(130_000)}`,
+      `[**${"a".repeat(5_000_000)}**](https://developers.cloudflare.com/x/)`,
+      `[**a**${"x".repeat(2_500)}](https://developers.cloudflare.com/x/)\n`.repeat(2_000),
+    ];
+    const started = performance.now();
+    for (const page of pages) expect(parseDirectory(page)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
 });
