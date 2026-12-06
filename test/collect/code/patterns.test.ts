@@ -1095,3 +1095,15 @@ describe("per-message ack with effects the scanner could not follow", () => {
     expect(consumer("for (const m of batch.messages) await send(m.body); for (const m of batch.messages) m.ack();")).toMatchObject({ complete: false, per_message_ack: false });
   });
 });
+
+describe("kv.flag-read cache time read through a same-file helper", () => {
+  const flag = (text: string) => scan(text, { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var", SESSION_TTL: "var" }).facts.find((f) => f.kind === "kv.flag-read");
+  it("finds the var a directly called helper reads", () => {
+    const text = 'export function cacheMs(env) { return Number.parseInt(env.KILL_SWITCH_CACHE_MS ?? "", 10); }\nexport async function readSwitch(env) { const ttl = cacheMs(env); return env.FLAGS.get("control:kill-switch"); }';
+    expect(flag(text)).toMatchObject({ fn: "readSwitch", cache_ms_var: "KILL_SWITCH_CACHE_MS" });
+  });
+  it("still ignores a TTL read by a function the flag read never calls", () => {
+    const text = 'export function session(env) { return Number(env.SESSION_TTL); }\nexport async function readSwitch(env) { return env.FLAGS.get("control:kill-switch"); }';
+    expect(flag(text)).toMatchObject({ fn: "readSwitch", cache_ms_var: null });
+  });
+});

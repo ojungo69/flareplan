@@ -1,4 +1,4 @@
-import { type BindingCall, bindingCall, type Ctx, type Draft, type Fn, locAt, type N, outerOf, sourceOf, unitName, unitOf } from "../ast.ts";
+import { type BindingCall, bindingCall, type Ctx, type Draft, type Fn, locAt, type N, nodesWithin, outerOf, sourceOf, unitName, unitOf, unwrap } from "../ast.ts";
 import type { EnvUse } from "./env-use.ts";
 
 export const KV_METHODS = new Set(["get", "put", "delete", "list", "getWithMetadata"]);
@@ -56,10 +56,23 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       }
     }
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
-      // The function's own var first, else one read by module-level code; another function's TTL says nothing here.
+      // The function's own var first, then one read by a same-file function it calls directly (a `cacheMs(env)`
+      // helper), else one read by module-level code; an unrelated function's TTL says nothing here.
       const cacheIn = (fn: Fn) => uses.find((u) => unitOf(u.fn) === fn && CACHE_VAR.test(u.binding));
+      const cacheInCallee = () => {
+        if (!unit.node) return undefined;
+        for (const n of nodesWithin(ctx, unit.node)) {
+          if (n.type !== "CallExpression") continue;
+          const callee = unwrap(n.callee);
+          if (callee.type !== "Identifier" || ctx.imported.has(callee.name)) continue;
+          const target = ctx.functions.get(callee.name);
+          const hit = target ? uses.find((u) => unitOf(u.fn).node === target && CACHE_VAR.test(u.binding)) : undefined;
+          if (hit) return hit;
+        }
+        return undefined;
+      };
       const module = ctx.fnOf.get(ctx.nodes[0]!)!;
-      const cache = cacheIn(unit) ?? cacheIn(module);
+      const cache = cacheIn(unit) ?? cacheInCallee() ?? cacheIn(module);
       drafts.push({
         symbol: fn,
         at: o.call.start,
