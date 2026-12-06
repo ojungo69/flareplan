@@ -554,6 +554,30 @@ describe("queue consumer", () => {
     expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
   });
 
+  // A same-file function called in several places runs where each call runs it, with what each call gives it.
+  it("places a helper's effects at each call, so an ack in the loop that calls it again counts", () => {
+    const r = scan(`const URL = "https://hooks.example.invalid";
+      async function post(body) { await fetch(URL, { method: "POST", body: JSON.stringify(body) }); }
+      export default { async queue(batch, env) { await post({ size: batch.messages.length }); for (const m of batch.messages) { await post(m.body); m.ack(); } } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+  });
+
+  it("places code a helper does not show at each call, so an ack in the loop that calls it again counts", () => {
+    const r = scan(`import { notify } from "./notify";
+      async function tell(m) { await notify(m); }
+      export default { async queue(batch, env) { await tell(batch.messages[0]); for (const m of batch.messages) { await tell(m); m.ack(); } } };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], per_message_ack: true, complete: false });
+  });
+
+  it("follows a helper again when a later call gives it a binding where the first gave a local", () => {
+    const r = scan(
+      "async function save(store, m) { await store.put(m.id, m.body); }\nexport default { async queue(batch, env) { const local = new Map(); for (const m of batch.messages) { await save(local, m); await save(env.FILES, m); m.ack(); } } };",
+      { FILES: "r2" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ complete: false });
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+  });
+
   it("keeps a consumer whole when what is set again is known, and follows a handler written in place in it", () => {
     const r = scan(`const URL = "https://hooks.example.invalid";
       export default { async queue(batch, env) {

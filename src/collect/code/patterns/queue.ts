@@ -246,7 +246,6 @@ function returned(ctx: Ctx, fn: N): N[] {
  */
 function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<string>): { scope: { node: N; at: number }[]; unseen: number[] } {
   const out: { node: N; at: number }[] = [];
-  const seen = new Set<N>([root]);
   const writes = writesOf(ctx);
   // The member writes each node makes, so a visit checks them as it walks its nodes.
   const memberWrites = new Map<N, Write[]>();
@@ -262,7 +261,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
   // Whether a reference may change a top-level value (see changes): the same seen from any scope it is outside.
   const changing = new Map<N, boolean>();
   const unseen: number[] = [];
-  // Whether all a same-file function returns is known, by function and the names given known values (returnsPlain).
+  // A same-file function the way a call runs it: the function, and which of its parameters get known values.
+  const keyOf = (t: Target) => `${ctx.index.get(t.fn)}\0${[...t.given].sort().join("\0")}`;
+  // Whether all a same-file function returns is known, by keyOf (returnsPlain).
   const returns = new Map<string, boolean>();
   /**
    * What function `f` holds and knows: its nodes, the names bound in it, and what can be told about the values in it.
@@ -669,7 +670,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
    * (its locals, and the parameters given known values), so `pick(env)` returning an import is not known.
    */
   const returnsPlain = (t: Target, depth: number): boolean => {
-    const key = `${ctx.index.get(t.fn)}\0${[...t.given].sort().join("\0")}`;
+    const key = keyOf(t);
     const done = returns.get(key);
     if (done !== undefined) return done;
     // A recursive call meets this entry while it is worked out: it counts as not known, which is safe.
@@ -679,10 +680,33 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
     returns.set(key, ok);
     return ok;
   };
+  /**
+   * What following a same-file function added, by function and the names given known values (keyOf): the nodes it
+   * reached, its own and those of the functions it followed in turn, and whether it ran code not seen. A later call
+   * with the same key adds them again at its own position, so an effect or unseen code counts where each call runs
+   * it; a call that gives other names known values is followed again. "open" while it is followed: a recursive call
+   * adds nothing more.
+   */
+  const followed = new Map<string, { nodes: N[]; unseen: boolean } | "open">();
+  // Keys met while open: a function followed meanwhile missed that one's nodes.
+  const cut = new Set<string>();
   const follow = (t: Target, at: number) => {
-    if (seen.has(t.fn)) return;
-    seen.add(t.fn);
+    if (t.fn === root) return;
+    const key = keyOf(t);
+    const done = followed.get(key);
+    if (done === "open") return void cut.add(key);
+    if (done) {
+      for (const node of done.nodes) out.push({ node, at });
+      if (done.unseen) unseen.push(at);
+      return;
+    }
+    followed.set(key, "open");
+    const [o, u] = [out.length, unseen.length];
     visit(t.fn, at, t.given);
+    cut.delete(key);
+    // Mutual recursion: what this visit reached lacks a function still open, so it is followed again at its next call.
+    if ([...cut].some((k) => followed.get(k) === "open")) followed.delete(key);
+    else followed.set(key, { nodes: out.slice(o).map((x) => x.node), unseen: unseen.length > u });
   };
   const visit = (f: N, at: number | null, names: Set<string>) => {
     const s = scopeOf(f, names);
@@ -694,7 +718,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<strin
       if (!CALLS.has(n.type)) continue;
       const target = s.targetOf(n);
       // A same-file function first followed from this call shows itself what it does with what the call gives it.
-      const shows = target !== null && target !== "seen" && !seen.has(target.fn);
+      const shows = target !== null && target !== "seen" && target.fn !== root && !followed.has(keyOf(target));
       if (target === null) unseen.push(at ?? n.start);
       else if (target !== "seen") follow(target, at ?? n.start);
       // A same-file function handed over as a callback (`batch.messages.map(handle)`) runs too; so does each one an
