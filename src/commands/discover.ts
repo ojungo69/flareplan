@@ -45,6 +45,14 @@ export const discover: Command = (argv, ctx) =>
     if (result.capabilities.length === 0) {
       actions.push(makeAction(id, { kind: "fill_requirement", actor: "agent", template: "discover.no-capabilities", params: { requirement: id }, argv: ["next"], doneWhen: "the requirement lists at least one capability" }));
     }
+    if (result.capabilities_source === "guessed" && result.capabilities.length > 0) {
+      actions.push(makeAction(id, { kind: "fill_requirement", actor: "agent", template: "discover.confirm-capabilities", params: { requirement: id, capabilities: result.capabilities.join(",") }, argv: ["next"], doneWhen: "the requirement lists the confirmed capabilities" }));
+    }
+    // An unverified capability with no fact behind it is a catalog gap, not a finding: ask for a seed fact.
+    const unbacked = [...new Set(result.candidates.flatMap((c) => c.unverified.filter((u) => (c.facts.find((f) => f.capability === u)?.fact_ids.length ?? 0) === 0)))];
+    for (const capability of unbacked) {
+      actions.push(makeAction(`${id}-${capability}`, { kind: "fetch_source", actor: "agent", template: "discover.seed-fact-needed", params: { capability }, argv: ["discover", id], doneWhen: "a seed fact backs this capability" }));
+    }
     // Directory names are third-party text: they stay in the data and in untrusted[], never in an Action.
     const untrusted: Untrusted[] = result.unclassified_products.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
     return {

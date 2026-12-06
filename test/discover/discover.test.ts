@@ -25,7 +25,7 @@ function model(over: Partial<Model> = {}): Model {
   return {
     settings: fx("ProjectSettings"),
     config,
-    code: { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [] },
+    code: { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [], scope: { examined: [], not_examined: [] } },
     account: null,
     requirements: [],
     decisions: [],
@@ -103,11 +103,55 @@ describe("discover", () => {
     expect(discover(req({ ...text, capabilities: [] }), model()).capabilities).toEqual(["single-winner"]);
   });
 
-  it("keeps a capability nobody claims missing, with an empty fact list", () => {
+  it("keeps a capability nobody claims or denies unverified, not missing (Workers do run on cron)", () => {
     const r = discover(req({ capabilities: ["scheduled-execution"] }), model({ config: configWith([d1]) }));
-    expect(by(r, "status-quo").missing).toEqual(["scheduled-execution"]);
+    expect(by(r, "status-quo").missing).toEqual([]);
+    expect(by(r, "status-quo").unverified).toEqual(["scheduled-execution"]);
     expect(by(r, "status-quo").facts).toEqual([{ capability: "scheduled-execution", fact_ids: [] }]);
     expect(r.candidates.map((c) => c.kind)).toEqual(["status-quo", "minimal-change"]);
+  });
+
+  it("reports declared capabilities as declared and lexicon guesses as guessed", () => {
+    const text = { title: "Booking", statement: "When two customers book at the same moment, exactly one wins." };
+    expect(discover(req({ ...text, capabilities: ["single-winner"] }), model()).capabilities_source).toBe("declared");
+    expect(discover(req({ ...text, capabilities: [] }), model()).capabilities_source).toBe("guessed");
+  });
+
+  it("rejects declared capability ids outside the vocabulary instead of dropping or guessing", () => {
+    const text = { title: "Booking", statement: "exactly one wins at the same moment" };
+    expect(() => discover(req({ ...text, capabilities: ["single-winer"] }), model())).toThrow(/E_VALIDATION|capabilit/i);
+    try {
+      discover(req({ ...text, capabilities: ["single-winer", "ai-inference"] }), model());
+      expect.unreachable();
+    } catch (e) {
+      expect((e as { info: unknown }).info).toMatchObject({ did_you_mean: ["single-winner"] });
+    }
+  });
+
+  it.each([
+    ["English", { title: "No double booking", statement: "When two customers book at the same moment, exactly one wins." }],
+    ["Japanese", { title: "二重予約の防止", statement: "同時に予約が来ても、1件だけ成功する。" }],
+  ])("goes from a text-only %s requirement to D1 and Durable Objects candidates on a KV design", (_n, text) => {
+    const r = discover(req({ ...text, capabilities: [] }), model({ config: configWith([kv]) }));
+    expect(r.capabilities).toEqual(["single-winner"]);
+    expect(by(r, "status-quo").missing).toEqual(["single-winner"]);
+    const products = r.candidates.flatMap((c) => c.products);
+    expect(products).toEqual(expect.arrayContaining(["d1", "durable-objects"]));
+  });
+
+  it("does not call anything missing when part of the repo was not examined", () => {
+    const code = { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [], scope: { examined: [], not_examined: [{ item: "src/generated", reason: "too_large" as const }] } };
+    const sq = by(discover(req(), model({ config: configWith([kv]), code })), "status-quo");
+    expect(sq.missing).toEqual([]);
+    expect(sq.unverified).toEqual(["single-winner", "atomic-conditional-write"]);
+  });
+
+  it("does not treat a product bound in only one environment as status quo", () => {
+    const base = configWith([kv]);
+    const config = ProjectConfig.parse({ ...base, environments: [base.environments[0]!, { ...base.environments[0]!, name: "staging", bindings: [kv, d1] }] });
+    const sq = by(discover(req(), model({ config })), "status-quo");
+    expect(sq.products).toEqual(["kv"]);
+    expect(sq.missing).toEqual([]);
   });
 
   it("covers two missing capabilities with a combination, preferring products that close most", () => {

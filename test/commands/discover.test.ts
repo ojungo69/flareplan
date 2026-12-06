@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,5 +67,46 @@ describe("flareplan discover", () => {
   it("rejects a malformed or missing ID as a usage error", async () => {
     expect((await run(["not-an-id"], notFound)).env.errors[0].code).toBe("E_BAD_ID");
     expect((await run([], notFound)).env.errors[0].code).toBe("E_VALIDATION");
+  });
+
+  const reqFile = () => join(repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+  async function withCapabilities(line: string, fn: () => Promise<void>) {
+    const orig = await readFile(reqFile(), "utf8");
+    await writeFile(reqFile(), orig.replace(/^capabilities:.*$/m, line));
+    try {
+      await fn();
+    } finally {
+      await writeFile(reqFile(), orig);
+    }
+  }
+  const md = () => readFile(root("fixtures/docs/directory.md"), "utf8");
+
+  it("asks the agent to confirm capabilities the lexicon guessed, and not ones it declared", async () => {
+    const declared = await run(["REQ-no-double-booking"], page(await md()));
+    expect(declared.env.results[0].capabilities_source).toBe("declared");
+    expect(declared.env.actions.map((a: { why: { template: string } }) => a.why.template)).not.toContain("discover.confirm-capabilities");
+    await withCapabilities("capabilities: []", async () => {
+      const { exit, env } = await run(["REQ-no-double-booking"], page(await md()));
+      expect(exit).toBe(4);
+      expect(env.results[0]).toMatchObject({ capabilities: ["single-winner"], capabilities_source: "guessed" });
+      expect(env.actions).toContainEqual(expect.objectContaining({ kind: "fill_requirement", why: { template: "discover.confirm-capabilities", params: { requirement: "REQ-no-double-booking", capabilities: "single-winner" } } }));
+    });
+  });
+
+  it("fails on a capability id that is not in the vocabulary, listing the allowed ones", async () => {
+    await withCapabilities("capabilities: [single-winer]", async () => {
+      const { exit, env } = await run(["REQ-no-double-booking"], page(await md()));
+      expect(exit).toBe(exitCodeFor("E_VALIDATION"));
+      expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", did_you_mean: ["single-winner"] });
+      expect(env.errors[0].allowed).toContain("single-winner");
+    });
+  });
+
+  it("asks for a seed fact when a capability has no basis, instead of calling it missing", async () => {
+    await withCapabilities("capabilities: [scheduled-execution]", async () => {
+      const { env } = await run(["REQ-no-double-booking"], page(await md()));
+      expect(env.results[0].candidates[0].missing).toEqual([]);
+      expect(env.actions).toContainEqual(expect.objectContaining({ kind: "fetch_source", why: { template: "discover.seed-fact-needed", params: { capability: "scheduled-execution" } } }));
+    });
   });
 });
