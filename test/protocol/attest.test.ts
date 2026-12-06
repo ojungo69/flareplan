@@ -129,6 +129,12 @@ describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
     expect(readSummary(out, "test/log.test.ts")).toEqual({ counted: 1, failed: 0, files: 1 });
   });
 
+  it("reads the runner's own block when a node test prints a fake vitest summary before it", async () => {
+    const out = await runnerOutput("node-fake-vitest");
+    expect(out).toContain("Tests  5 passed (5)");
+    expect(readSummary(out, "test/fake.test.mjs")).toEqual({ counted: 0, failed: 0, files: null });
+  });
+
   it("does not count the test node makes up for a file that registers none", async () => {
     expect(await read("node-pass", "test/pass.test.mjs")).toEqual({ counted: 2, failed: 0, files: null });
     expect(await read("node-fail", "test/fail.test.mjs")).toEqual({ counted: 2, failed: 1, files: null });

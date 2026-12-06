@@ -147,6 +147,7 @@ export const EXIT: Record<string, number | null> = {
   "node-empty": 0,
   "node-throw": 1,
   "node-skip": 0,
+  "node-fake-vitest": 0,
 };
 
 export const runnerOutput = (name: string) => readFile(fixture(`attest/runner-output/${name}.txt`), "utf8");
