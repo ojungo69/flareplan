@@ -2,8 +2,11 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
+import type { ExecFn } from "../../src/core/io.ts";
+import type { EnvConfig } from "../../src/core/schema/config.ts";
+import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
-import { readSummary } from "../../src/protocol/attest.ts";
+import { readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
 import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
 
@@ -144,6 +147,24 @@ describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
   });
 });
 
+describe("remoteRefusal with a computed part in the config", () => {
+  const OBL = "OBL-single-winner-0001";
+  const env = (name: string, unresolved: string[]): EnvConfig => ({ name, bindings: [], unresolved: unresolved.map((key) => ({ key, reason: "r" })) }) as unknown as EnvConfig;
+  const refusal = (...environments: EnvConfig[]) =>
+    remoteRefusal({ config: { file: "cloudflare.config.ts", environments, dynamic: [{ path: "x", line: 1 }] } } as unknown as Model, [], new Set(), OBL);
+
+  it("runs when no computed part can hide a binding", () => {
+    expect(refusal(env("default", ["vars", "compatibility_flags", "main"]))).toBeNull();
+  });
+
+  it("refuses for a computed binding key, a computed env map (named environments vanish) or a computed whole", () => {
+    for (const [key, path] of [["services", "cloudflare.config.ts#env.staging.services"], ["env", "cloudflare.config.ts#env"], ["*", "cloudflare.config.ts#*"]] as const) {
+      const e = key === "services" ? env("staging", [key]) : env("default", [key]);
+      expect(refusal(env("default", []), e)?.infos).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", path, got: "config_unresolved", fix: expect.objectContaining({ why: { template: "attest_config_dynamic", params: { keys: key } } }) })]);
+    }
+  });
+});
+
 describe("flareplan attest", () => {
   let s: Sandbox;
   let calls: ExecCall[];
@@ -250,11 +271,39 @@ describe("flareplan attest", () => {
     expect(env.results[0]).toMatchObject({ obligation: { status: "failed", strength: "none", last_run: { exit_code: 1, tests_counted: 2, negative_control: "not_run" } }, reason: "tests_failed", control_reason: "main_run_failed" });
   });
 
-  it("a run killed at the timeout is failed", async () => {
+  it("a run killed at the timeout is failed, and the agent is asked to run it again", async () => {
+    await writeUserConfig(s);
+    const { decision, obligation } = await seedDecision(s);
+    const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", killed: true }));
+    expect(env.results[0]).toMatchObject({ obligation: { status: "failed", last_run: { exit_code: -1, tests_counted: 0 } }, reason: "killed" });
+    // A pending Action turns exit 1 into 4.
+    expect(exit).toBe(4);
+    expect(env.actions).toEqual([expect.objectContaining({ kind: "run_obligation", actor: "agent", blocking: [decision.id], do: { argv: ["flareplan", "attest", obligation.id] } })]);
+  });
+
+  it("a run whose summary FlarePlan cannot read asks the user for a runner it can read", async () => {
     await writeUserConfig(s);
     const { obligation } = await seedDecision(s);
-    const { env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", killed: true }));
-    expect(env.results[0]).toMatchObject({ obligation: { status: "failed", last_run: { exit_code: -1, tests_counted: 0 } }, reason: "killed" });
+    const unreadable: ExecFn = async () => ({ stdout: "all good, 3 tests passed\n", stderr: "", code: 0, signal: null });
+    const { exit, env } = await run(s, ["attest", obligation.id], unreadable);
+    expect(env.results[0]).toMatchObject({ obligation: { status: "failed" }, reason: "summary_unreadable" });
+    expect(exit).toBe(4);
+    expect(env.state).toBe("blocked_on_human");
+    expect(env.actions).toEqual([expect.objectContaining({ kind: "ask_user", actor: "user", blocking: [obligation.id], why: { template: "attest_summary_unreadable", params: { runner: "vitest" } } })]);
+  });
+
+  it("a run of more than the registered file asks for a path that matches one file", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const twoFiles: ExecFn = async () => ({ stdout: " Test Files  2 passed (2)\n      Tests  3 passed (3)\n", stderr: "", code: 0, signal: null });
+    const { exit, env } = await run(s, ["attest", obligation.id], twoFiles);
+    const [r] = env.results as { obligation: { status: string }; reason: string; decision: { id: string; revision: string } }[];
+    expect(r).toMatchObject({ obligation: { status: "failed" }, reason: "test_files_mismatch" });
+    expect(exit).toBe(4);
+    // An update of the decision names the revision attest just wrote.
+    expect(env.actions).toEqual([
+      expect.objectContaining({ kind: "resolve_conflict", actor: "agent", why: { template: "attest_test_files_mismatch", params: { existing: r!.decision.id, expect_revision: r!.decision.revision } }, do: { argv: ["flareplan", "review", "<proposal.json>"] } }),
+    ]);
   });
 
   it("rejects echo-style args, eval flags and pipes, and runs nothing", async () => {
@@ -387,6 +436,30 @@ describe("flareplan attest", () => {
     expect(exit).toBe(2);
     expect(env.errors[0]).toMatchObject({ code: "E_REMOTE_BINDING", got: "config_unresolved", fix: { kind: "ask_user", actor: "user" } });
     expect(calls).toHaveLength(0);
+  });
+
+  it("a computed part refuses only when it can hide a binding, and the Action names the keys to make literal", async () => {
+    await writeUserConfig(s);
+    const ts = (id: string, retries: string) =>
+      `const ID = "0000000000000000000000000000000a";\nexport default {\n  name: "booking-api",\n  main: "src/index.ts",\n  compatibility_date: "2026-11-01",\n  kv_namespaces: [{ binding: "BOOKINGS", id: ${id} }],\n  vars: { RETRIES: ${retries} },\n};\n`;
+    await writeFile(join(s.repo, "cloudflare.config.ts"), ts('"0000000000000000000000000000000a"', "String(3)"));
+    const settings = join(s.repo, ".flareplan/flareplan.yaml");
+    await writeFile(settings, (await readFile(settings, "utf8")).replace("config: wrangler.jsonc", "config: cloudflare.config.ts"));
+    const { obligation } = await seedDecision(s);
+    // A computed var holds no binding that reaches a real resource: every binding is still known.
+    expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
+    expect(calls).toHaveLength(2);
+
+    await writeFile(join(s.repo, "cloudflare.config.ts"), ts("ID", "3"));
+    const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({
+      code: "E_REMOTE_BINDING",
+      path: "cloudflare.config.ts#kv_namespaces",
+      got: "config_unresolved",
+      fix: { kind: "ask_user", actor: "user", why: { template: "attest_config_dynamic", params: { keys: "kv_namespaces" } }, do: { argv: ["flareplan", "attest", obligation.id] } },
+    });
+    expect(calls).toHaveLength(2);
   });
 
   it("a test file changed since it was registered must be registered again", async () => {

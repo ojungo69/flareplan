@@ -25,7 +25,7 @@ export const next: Command = (argv, ctx) =>
     const impacts = await (await openLedger(root)).list("ChangeImpact");
     const pending = nextActions(m, results, { impacts });
     const plan = nextActions(m, results, { impacts, ...(limit === undefined ? {} : { limit }), ...(forReq === undefined ? {} : { for: forReq }) });
-    const shown = await countAttempts(root, [...plan.agent, ...plan.waiting_on_user], new Set([...pending.agent, ...pending.waiting_on_user].map((a) => a.id)));
+    const shown = await countAttempts(root, m, [...plan.agent, ...plan.waiting_on_user], new Set([...pending.agent, ...pending.waiting_on_user].map((a) => a.id)));
     const agent = shown.filter((a) => a.actor !== "user");
     const user = shown.filter((a) => a.actor === "user");
     const stuck = shown.filter((a) => a.attempts >= STUCK_AFTER).map((a) => a.id);

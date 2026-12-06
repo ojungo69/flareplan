@@ -8,6 +8,8 @@ import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const MAX_SETTINGS_BYTES = 256 * 1024;
+/** registry.ts reads config.json with the same cap. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
 
 async function settingsDigest(root: StateRoot): Promise<Digest> {
   return digestText(await readFileCapped(await safePath(root.root, "flareplan.yaml"), MAX_SETTINGS_BYTES));
@@ -16,12 +18,16 @@ async function settingsDigest(root: StateRoot): Promise<Digest> {
 /** Records the repository and the digest of its flareplan.yaml in config.json trusted[], replacing an older entry. */
 export async function trustRepo(root: StateRoot): Promise<{ repo: string; settings_digest: Digest }> {
   const entry = { repo: root.repo, settings_digest: await settingsDigest(root) };
-  // A malformed config.json stops here rather than being overwritten; its runners are kept.
-  const config = (await loadUserConfig()) ?? { version: 1 as const, runners: {}, trusted: [] };
-  const updated = UserConfig.parse({ ...config, trusted: [...config.trusted.filter((t) => t.repo !== root.repo), entry] });
   const home = flareplanHome();
+  const path = await safePath(home, "config.json");
+  // A malformed config.json stops here rather than being overwritten. The schema drops keys it does not know, so
+  // they are taken from the file itself: the runners and anything else a person put there are kept.
+  const config = await loadUserConfig();
+  const raw: object = config ? JSON.parse(await readFileCapped(path, MAX_CONFIG_BYTES)) : {};
+  const base = config ?? { version: 1 as const, runners: {}, trusted: [] };
+  const updated = { ...raw, ...UserConfig.parse({ ...base, trusted: [...base.trusted.filter((t) => t.repo !== root.repo), entry] }) };
   await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFileAtomic(await safePath(home, "config.json"), `${JSON.stringify(updated, null, 2)}\n`, 0o600);
+  await writeFileAtomic(path, `${JSON.stringify(updated, null, 2)}\n`, 0o600);
   return entry;
 }
 

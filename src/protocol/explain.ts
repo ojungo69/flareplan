@@ -85,16 +85,11 @@ export interface Explanation {
 const refs = (ev: { fact?: string; code?: string; observation?: string }[]) =>
   ev.length === 0 ? "" : ` [${ev.map((e) => e.fact ?? e.code ?? e.observation).join(", ")}]`;
 
-/** What the stored counts say about a run; FlarePlan never keeps the output itself. */
-function runReason(o: Obligation): string | null {
-  const r = o.last_run;
-  if (!r) return null;
-  if (r.exit_code === -1) return "killed";
-  if (r.tests_counted === 0) return "zero_tests";
-  return r.exit_code === 0 ? null : "tests_failed";
-}
-
-export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyMap<string, Digest>; localRuns?: ReadonlySet<string> } = {}): Explanation {
+/**
+ * `localRuns`: the runs this machine recorded, each with its recorded reason (null: it passed). The reason of a run
+ * made elsewhere is not in the repository, and guessing it from the counts would mislabel it.
+ */
+export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyMap<string, Digest>; localRuns?: ReadonlyMap<string, string | null> } = {}): Explanation {
   const selected = d.candidates.find((c) => c.key === d.selected);
   // Claims and judgments are the agent's reasoning (provenance inferred), quoted as recorded, never re-judged here.
   const why = [
@@ -129,7 +124,7 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
         exit_code: o.last_run.exit_code,
         tests_counted: o.last_run.tests_counted,
         negative_control: o.last_run.negative_control,
-        reason: runReason(o),
+        reason: opts.localRuns?.has(o.last_run.run) ? (opts.localRuns.get(o.last_run.run) ?? null) : "not recorded here",
         where: where(o.last_run.run),
       },
     })),

@@ -30,7 +30,10 @@ export interface NextOptions {
   impacts?: readonly ChangeImpact[];
 }
 
-/** Actions about the records that no rule asks for: obligations to run, decisions to review, impacts to triage. */
+/**
+ * Actions about the records: obligations to run (unless a rule already asks), weak passes that need a control,
+ * decisions to review, impacts to triage.
+ */
 function recordActions(m: Model, results: readonly CheckResult[], impacts: readonly ChangeImpact[]): Action[] {
   const asked = new Set(actionsOf(results).flatMap((a) => (a.do.argv[1] === "attest" ? [a.do.argv[2]] : [])));
   const out: Action[] = [];
@@ -38,7 +41,26 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
     if (DEAD.has(d.status)) continue;
     for (const o of d.obligations) {
       // A waiver is a person's call and is not undone here; a strong pass needs nothing more.
-      if (o.candidate !== d.selected || o.status === "waived" || (o.status === "passed" && o.strength === "strong") || asked.has(o.id)) continue;
+      if (o.candidate !== d.selected || o.status === "waived" || (o.status === "passed" && o.strength === "strong")) continue;
+      // A pass stays weak without a control that fails, however often it runs: only a review of the test changes it.
+      const noControl = o.negative_control === null;
+      if (o.status === "passed" && (noControl || o.last_run?.negative_control === "passed_unexpectedly")) {
+        out.push(
+          makeAction(`next:${o.id}:control`, {
+            // As in protocol/attest.ts, an Action that sends the agent back to `review` is a resolve_conflict.
+            kind: "resolve_conflict",
+            actor: "agent",
+            blocking: [d.id],
+            template: noControl ? "obligation_control_missing" : "obligation_control_passed",
+            // An update of a recorded decision names it and the revision it is based on (spec §6.7).
+            params: { existing: d.id, expect_revision: d.revision },
+            argv: ["review", "<proposal.json>"],
+            doneWhen: `${o.id} has a negative control under which its test fails`,
+          }),
+        );
+        continue;
+      }
+      if (asked.has(o.id)) continue;
       out.push(
         makeAction(`next:${o.id}`, {
           kind: "run_obligation",
@@ -154,13 +176,23 @@ export function templatesFor(m: Model, results: readonly CheckResult[], shown: r
 // --- attempts (spec §13.3) ----------------------------------------------------------------------------------------
 
 const ATTEMPTS = "next/attempts.json";
-const Attempts = z.record(z.string(), z.int().min(0));
+/** Per action: the attempts so far and the last run of its obligation when `next` last listed it. */
+const Attempts = z.record(z.string(), z.object({ n: z.int().min(0), run: z.string().nullable() }));
+
+/** The run an `attest` action last left on its obligation; null for other actions and for one that never ran. */
+function lastRun(m: Model, a: Action): string | null {
+  if (a.do.argv[1] !== "attest") return null;
+  return m.decisions.flatMap((d) => d.obligations).find((o) => o.id === a.do.argv[2])?.last_run?.run ?? null;
+}
 
 /**
- * Counts, per action, how many times `next` handed it out before: 0 the first time. Counts of actions that are no
- * longer pending are dropped, so a resolved action starts over. Kept in privateDir, outside the repository.
+ * Counts, per action, the attempts that left it pending: an `attest` run recorded since `next` last listed it (spec
+ * §13.3). Listing an action again is no attempt. The other verbs leave no trace FlarePlan can tell apart, and an
+ * action for the user is not the agent's to retry, so those stay at 0. Counts of actions that are no longer pending
+ * are dropped, so a resolved action starts over. Kept in privateDir, outside the repository.
  */
-export async function countAttempts(root: StateRoot, shown: readonly Action[], pending: ReadonlySet<string>): Promise<Action[]> {
+// shortcut: two runs between two listings count once; read the runs under privateDir/attest if that hides a loop.
+export async function countAttempts(root: StateRoot, m: Model, shown: readonly Action[], pending: ReadonlySet<string>): Promise<Action[]> {
   const path = await safePath(root.privateDir, ATTEMPTS);
   let text: string | null = null;
   try {
@@ -168,18 +200,21 @@ export async function countAttempts(root: StateRoot, shown: readonly Action[], p
   } catch (e) {
     if (!(e instanceof FlareplanError && e.code === "E_NOT_FOUND")) throw e;
   }
-  let prev: Record<string, number> = {};
+  let prev: z.infer<typeof Attempts> = {};
   try {
     const r = Attempts.safeParse(JSON.parse(text ?? "{}"));
     if (r.success) prev = r.data;
   } catch {
     // A torn counter starts over: it is a hint, not evidence.
   }
-  const counts: Record<string, number> = {};
-  for (const [id, n] of Object.entries(prev)) if (pending.has(id)) counts[id] = n;
+  const counts: z.infer<typeof Attempts> = {};
+  for (const [id, c] of Object.entries(prev)) if (pending.has(id)) counts[id] = c;
   const out = shown.map((a) => {
-    const n = prev[a.id] === undefined ? 0 : prev[a.id]! + 1;
-    counts[a.id] = n;
+    if (a.actor === "user") return a;
+    const run = lastRun(m, a);
+    const before = prev[a.id];
+    const n = before === undefined ? 0 : before.n + (run !== null && run !== before.run ? 1 : 0);
+    counts[a.id] = { n, run };
     return { ...a, attempts: n };
   });
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });

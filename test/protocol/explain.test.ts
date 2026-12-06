@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluatePredicate } from "../../src/changes/predicates.ts";
@@ -84,9 +84,30 @@ describe("explainDecision", () => {
     const here = explainDecision(d, m, { localRuns: await localRuns(root, [runId]) });
     expect(here.obligations[0]!.last_run).toMatchObject({ where: "here", negative_control: "failed_as_expected", reason: null });
     expect(here.open_obligations).toEqual([]);
-    // The same record read on another machine: the run is only in the repository.
-    const elsewhere = explainDecision(d, m, { localRuns: new Set() });
-    expect(elsewhere.obligations[0]!.last_run!.where).toBe("elsewhere, not run here");
+    // The same record read on another machine: the run is only in the repository, and so is not its reason.
+    const elsewhere = explainDecision(d, m, { localRuns: new Map() });
+    expect(elsewhere.obligations[0]!.last_run).toMatchObject({ where: "elsewhere, not run here", reason: "not recorded here" });
+  });
+
+  it("shows the reason this machine recorded for a run, never one guessed from the counts", async () => {
+    await writeUserConfig(s);
+    // Two test files ran (stored as 0 tests counted), and a summary with a failure but exit code 0.
+    const outputs = [" Test Files  2 passed (2)\n      Tests  3 passed (3)\n", " Test Files  1 failed (1)\n      Tests  1 failed | 1 passed (2)\n"];
+    const root = await s.root();
+    for (const [i, stdout] of outputs.entries()) {
+      const { decision, obligation } = await seedDecision(s, { key: `reason-${i}` });
+      await run(s, ["attest", obligation.id], async () => ({ stdout, stderr: "", code: 0, signal: null }));
+      const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
+      const d = m.decisions.find((x) => x.id === decision.id)!;
+      const ex = explainDecision(d, m, { localRuns: await localRuns(root, [d.obligations[0]!.last_run!.run]) });
+      expect(ex.obligations[0]!.last_run).toMatchObject({ where: "here", exit_code: 0, reason: ["test_files_mismatch", "tests_failed"][i] });
+    }
+    // A private record whose reason FlarePlan does not know is not believed.
+    const [file] = await readdir(join(root.privateDir, "attest"));
+    const path = join(root.privateDir, "attest", file!);
+    await writeFile(path, (await readFile(path, "utf8")).replace(/"reason":"[a-z_]+"/, '"reason":"all fine"'));
+    const runs = await localRuns(root, [`sha256:${file!.replace(".json", "")}`]);
+    expect([...runs.values()]).toEqual(["not recorded here"]);
   });
 });
 

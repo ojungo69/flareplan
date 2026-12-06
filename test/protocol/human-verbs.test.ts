@@ -1,4 +1,4 @@
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isTrusted } from "../../src/commands/trust.ts";
@@ -110,6 +110,22 @@ describe("flareplan trust", () => {
     expect(await isTrusted(root)).toBe(true);
     // One entry per repository.
     expect(JSON.parse(await readFile(join(s.home, "config.json"), "utf8")).trusted).toHaveLength(1);
+  });
+
+  it("keeps the keys of config.json it does not know, and leaves a malformed one untouched", async () => {
+    await mkdir(s.home, { recursive: true });
+    const extra = { version: 1, runners: RUNNERS, trusted: [], editor: "example-editor", notes: { by: "a person" } };
+    await writeFile(join(s.home, "config.json"), JSON.stringify(extra));
+    expect((await withTty(true, () => run(s, ["trust"]))).exit).toBe(0);
+    expect(JSON.parse(await readFile(join(s.home, "config.json"), "utf8"))).toMatchObject({ editor: "example-editor", notes: { by: "a person" }, runners: RUNNERS, trusted: [{ repo: (await s.root()).repo }] });
+
+    for (const torn of ["{ torn", JSON.stringify({ version: 2, runners: {}, trusted: [] })]) {
+      await writeFile(join(s.home, "config.json"), torn);
+      const { exit, env } = await withTty(true, () => run(s, ["trust"]));
+      expect(exit).toBe(2);
+      expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: "config.json" });
+      expect(await readFile(join(s.home, "config.json"), "utf8")).toBe(torn);
+    }
   });
 
   it("creates config.json when there is none", async () => {

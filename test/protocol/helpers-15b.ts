@@ -165,12 +165,12 @@ export const noExec: ExecFn = async () => {
   throw new Error("this test never runs a program");
 };
 
-export async function run(s: Sandbox, argv: string[], exec: ExecFn = noExec): Promise<{ exit: number; env: Envelope; raw: string }> {
+export async function run(s: Sandbox, argv: string[], exec: ExecFn = noExec, now = NOW): Promise<{ exit: number; env: Envelope; raw: string }> {
   const [name, ...rest] = argv;
   let out = "";
   const exit = await COMMANDS[name!]!([...rest, "--json"], {
     cwd: s.repo,
-    now: NOW,
+    now,
     exec,
     fetcher: async () => {
       throw new Error("this test never fetches");

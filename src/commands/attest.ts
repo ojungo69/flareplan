@@ -1,5 +1,5 @@
 import { FlareplanError } from "../core/errors.ts";
-import { type AttestOutcome, attest as attestObligation, RemoteBindingRefusal, testLabel } from "../protocol/attest.ts";
+import { type AttestOutcome, attest as attestObligation, followUp, RemoteBindingRefusal, testLabel } from "../protocol/attest.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding>[,<binding>…]]";
@@ -30,7 +30,7 @@ export const attest: Command = (argv, ctx) =>
     return {
       parts: {
         results: [{ obligation: o, decision: { id: out.decision.id, revision: out.decision.revision }, reason: out.reason, control_reason: out.control_reason, test_label: label, ran_here: true }],
-        actions: [],
+        actions: followUp(out.decision, o, out.reason),
         errors: [],
         summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}`,
         failed: o.status === "failed",

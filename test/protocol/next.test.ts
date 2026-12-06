@@ -4,12 +4,12 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS } from "../../src/commands/index.ts";
 import { makeAction } from "../../src/core/actions.ts";
-import type { Action, ActionKind } from "../../src/core/schema/actions.ts";
+import type { Action } from "../../src/core/schema/actions.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, Obligation } from "../../src/core/schema/records.ts";
 import { countAttempts, nextActions, STUCK_AFTER } from "../../src/protocol/next.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
-import { run, type Sandbox, sandbox, seedDecision } from "./helpers-15b.ts";
+import { fakeRunner, run, type Sandbox, sandbox, seedDecision, writeUserConfig } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
@@ -87,12 +87,16 @@ describe("nextActions ordering and split (spec §13.3)", () => {
   });
 
   it("asks to run open, failed and weak obligations of the selected candidate, and to review draft decisions", () => {
+    const control = { env: { BOOKING_IMPL: "kv" }, expect: "fail" as const };
+    const run = (negative_control: "not_run" | "passed_unexpectedly") => ({ run: ZERO, at: "2026-12-06T12:00:00.000Z", exit_code: 0, tests_counted: 2, output_digest: ZERO, inputs_digest: ZERO, negative_control, local: true });
     const d = decision("DEC-x-0001", {
       review: "draft",
+      revision: ZERO,
       obligations: [
         obl("OBL-open-0001"),
         obl("OBL-failed-0001", { status: "failed" }),
-        obl("OBL-weak-0001", { status: "passed", strength: "weak" }),
+        // The control did not run (it crashed or counted no test): running again can still make it strong.
+        obl("OBL-weak-0001", { status: "passed", strength: "weak", negative_control: control, last_run: run("not_run") }),
         obl("OBL-strong-0001", { status: "passed", strength: "strong" }),
         obl("OBL-waived-0001", { status: "waived", waived_reason: "covered by the staging soak test" }),
         obl("OBL-other-0001", { candidate: "not-chosen" }),
@@ -106,6 +110,26 @@ describe("nextActions ordering and split (spec §13.3)", () => {
       ["run_obligation", ["attest", "OBL-weak-0001"], ["DEC-x-0001"]],
     ]);
     expect(plan.waiting_on_user).toEqual([expect.objectContaining({ kind: "review_decision", actor: "user", blocking: [], do: { argv: ["flareplan", "decision", "review", "DEC-x-0001"] } })]);
+  });
+
+  it("a weak obligation without a control, or whose control passed, goes back to review: attest alone cannot make it strong", () => {
+    const control = { env: { BOOKING_IMPL: "kv" }, expect: "fail" as const };
+    const passed = { run: ZERO, at: "2026-12-06T12:00:00.000Z", exit_code: 0, tests_counted: 2, output_digest: ZERO, inputs_digest: ZERO, local: true };
+    const d = decision("DEC-x-0001", {
+      revision: ZERO,
+      obligations: [
+        obl("OBL-no-control-0001", { status: "passed", strength: "weak", last_run: { ...passed, negative_control: "not_run" } }),
+        obl("OBL-control-passed-0001", { status: "passed", strength: "weak", negative_control: control, last_run: { ...passed, negative_control: "passed_unexpectedly" } }),
+      ],
+    });
+    // Even when a rule asks to attest it, the way out is a control that fails.
+    const fromRule = act("rule", { kind: "run_obligation", blocking: ["DEC-x-0001"], argv: ["attest", "OBL-no-control-0001"] });
+    const plan = nextActions(model({ decisions: [d] }), [res({ status: "unknown", actions: [fromRule] })]);
+    expect(plan.agent.map((a) => [a.why.template, a.do.argv.slice(1), a.why.params])).toEqual([
+      ["t", ["attest", "OBL-no-control-0001"], {}],
+      ["obligation_control_missing", ["review", "<proposal.json>"], { existing: "DEC-x-0001", expect_revision: ZERO }],
+      ["obligation_control_passed", ["review", "<proposal.json>"], { existing: "DEC-x-0001", expect_revision: ZERO }],
+    ]);
   });
 
   it("does not repeat an obligation a rule already asks to attest", () => {
@@ -144,22 +168,43 @@ describe("attempts", () => {
   });
   afterEach(() => s.cleanup());
 
-  it("counts how often an action was handed out, and forgets actions that went away", async () => {
+  // The state after `attest` ran n times on OBL-a-0001 (n = 0: never).
+  const ranTimes = (n: number) => {
+    const run = n === 0 ? null : { run: `sha256:${String(n).repeat(64)}`, at: "2026-12-06T12:00:00.000Z", exit_code: 1, tests_counted: 2, output_digest: ZERO, inputs_digest: ZERO, negative_control: "not_run", local: true };
+    return model({ decisions: [decision("DEC-x-0001", { obligations: [obl("OBL-a-0001", { status: n === 0 ? "open" : "failed", last_run: run as Obligation["last_run"] })] })] });
+  };
+  const attestA = act("attest-a", { kind: "run_obligation", argv: ["attest", "OBL-a-0001"] });
+
+  it("counts an attest run that left its action pending, not the times next listed it", async () => {
     const root = await s.root();
-    const a = act("a");
-    const b = act("b");
-    expect((await countAttempts(root, [a, b], new Set([a.id, b.id]))).map((x) => x.attempts)).toEqual([0, 0]);
-    expect((await countAttempts(root, [a], new Set([a.id, b.id]))).map((x) => x.attempts)).toEqual([1]);
-    // b is no longer pending: resolved, so it starts over if it ever comes back.
-    await countAttempts(root, [a], new Set([a.id]));
-    expect((await countAttempts(root, [a, b], new Set([a.id, b.id]))).map((x) => x.attempts)).toEqual([3, 0]);
+    const pending = new Set([attestA.id]);
+    const count = async (n: number) => (await countAttempts(root, ranTimes(n), [attestA], pending))[0]!.attempts;
+    expect(await count(0)).toBe(0);
+    expect(await count(0)).toBe(0);
+    expect(await count(1)).toBe(1);
+    expect(await count(1)).toBe(1);
+    expect(await count(2)).toBe(2);
+    // Resolved (no longer pending): it starts over if it ever comes back.
+    await countAttempts(root, ranTimes(2), [], new Set());
+    expect(await count(3)).toBe(0);
+  });
+
+  it("never counts what FlarePlan cannot see the agent run, nor what waits on the user", async () => {
+    const root = await s.root();
+    const other = act("other", { argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
+    const forUser = act("for-user", { kind: "review_decision", actor: "user", argv: ["attest", "OBL-a-0001"] });
+    const pending = new Set([other.id, forUser.id]);
+    for (const n of [0, 1, 2, 3, 4]) {
+      expect((await countAttempts(root, ranTimes(n), [other, forUser], pending)).map((a) => a.attempts)).toEqual([0, 0]);
+    }
   });
 
   it("starts over from a torn counter file", async () => {
     const root = await s.root();
-    await countAttempts(root, [act("a")], new Set());
+    const pending = new Set([attestA.id]);
+    await countAttempts(root, ranTimes(1), [attestA], pending);
     await writeFile(join(root.privateDir, "next/attempts.json"), "{ torn");
-    expect((await countAttempts(root, [act("a")], new Set()))[0]!.attempts).toBe(0);
+    expect((await countAttempts(root, ranTimes(2), [attestA], pending))[0]!.attempts).toBe(0);
   });
 });
 
@@ -170,11 +215,18 @@ describe("flareplan next", () => {
   });
   afterEach(() => s.cleanup());
 
-  it("returns ranked actions whose verbs are registered, and reports an action as stuck after repeated hand-outs", async () => {
+  it("returns ranked actions whose verbs are registered; an action is stuck only after attest runs that left it pending", async () => {
+    await writeUserConfig(s);
     const { decision: d, obligation } = await seedDecision(s);
-    let last;
-    for (let i = 0; i <= STUCK_AFTER; i++) last = await run(s, ["next"]);
-    const { exit, env } = last!;
+    // Listing an action is not an attempt.
+    for (let i = 0; i <= STUCK_AFTER; i++) await run(s, ["next"]);
+    let last = await run(s, ["next"]);
+    expect(last.env.actions.map((a) => a.attempts)).toEqual(last.env.actions.map(() => 0));
+    for (let i = 1; i <= STUCK_AFTER; i++) {
+      await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-fail" }), `2026-12-06T12:0${i}:00.000Z`);
+      last = await run(s, ["next"]);
+    }
+    const { exit, env } = last;
     expect(exit).toBe(4);
     const verbs = Object.keys(COMMANDS);
     for (const a of env.actions) expect(verbs).toContain(a.do.argv[1]);
@@ -184,8 +236,11 @@ describe("flareplan next", () => {
     expect(attest[0]).toMatchObject({ kind: "run_obligation", blocking: [d.id], do: { argv: ["flareplan", "attest", obligation.id] }, attempts: STUCK_AFTER });
     expect(env.actions[0]!.id).toBe(attest[0]!.id);
     const [r] = env.results as { agent: string[]; waiting_on_user: string[]; stuck: string[] }[];
-    expect(r!.stuck).toContain(attest[0]!.id);
-    expect(r!.waiting_on_user).toContain(env.actions.find((a) => a.kind === "review_decision")!.id);
+    expect(r!.stuck).toEqual([attest[0]!.id]);
+    // What waits on the user is never the agent's attempt.
+    const review = env.actions.find((a) => a.kind === "review_decision")!;
+    expect(r!.waiting_on_user).toContain(review.id);
+    expect(review.attempts).toBe(0);
     expect(env.summary).toContain("stuck");
   });
 
@@ -240,26 +295,6 @@ describe("flareplan next --for REQ hands out obligation templates", () => {
 });
 
 describe("every Action names a registered verb", () => {
-  // The verb each kind stands for (spec §13.1–13.2); typed over every kind, so a new kind must be added here.
-  const KIND_VERB: Record<ActionKind, string> = {
-    ask_user: "req",
-    fill_requirement: "req",
-    link_code: "req",
-    fetch_source: "sources",
-    retry_with_quote: "sources",
-    run_obligation: "attest",
-    grant_permission: "inspect",
-    confirm_account: "inspect",
-    refresh_snapshot: "inspect",
-    triage_change: "change",
-    resolve_conflict: "sources",
-    review_decision: "decision",
-  };
-
-  it("each kind's verb is in the command table", () => {
-    for (const verb of Object.values(KIND_VERB)) expect(Object.keys(COMMANDS)).toContain(verb);
-  });
-
   it("every literal argv in src starts with a registered verb", async () => {
     const src = fileURLToPath(new URL("../../src", import.meta.url));
     const files = (await readdir(src, { recursive: true })).filter((f) => f.endsWith(".ts"));

@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, posix } from "node:path";
+import { BINDING_KEYS } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
@@ -10,7 +11,7 @@ import { openLedger } from "../core/ledger.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import { redactOutput } from "../core/redact.ts";
 import { loadUserConfig } from "../core/registry.ts";
-import type { ErrorInfo, Untrusted } from "../core/schema/actions.ts";
+import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import type { Binding } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Decision, Obligation, ObligationRun } from "../core/schema/records.ts";
@@ -32,7 +33,8 @@ const SECRETS_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
 // s, so `.DEV.VARS` and `.dev.varſ` open `.dev.vars` too: the name is compared after NFKC and lower case.
 export const isSecretsFile = (path: string): boolean => SECRETS_FILE.test(posix.basename(posix.normalize(path)).normalize("NFKC").toLowerCase());
 
-export type RunReason = "killed" | "summary_unreadable" | "test_files_mismatch" | "zero_tests" | "tests_failed";
+const RUN_REASONS = ["killed", "summary_unreadable", "test_files_mismatch", "zero_tests", "tests_failed"] as const;
+export type RunReason = (typeof RUN_REASONS)[number];
 
 export interface AttestOutcome {
   decision: Decision;
@@ -224,6 +226,8 @@ function resourceOf(b: Binding): string {
 // Wrangler's schema lets services and queue producers be remote, but their normalized form does not keep the flag:
 // unknown is refused like remote, never read as "not remote". Once the form carries `remote`, the flag decides.
 const REMOTE_UNKNOWN: ReadonlySet<Binding["type"]> = new Set(["service", "queue_producer"]);
+// Vars never reach a real resource, so a computed var hides nothing.
+const HIDES_BINDINGS: ReadonlySet<string> = new Set(["*", "env", ...BINDING_KEYS.filter((k) => k !== "vars")]);
 
 /** Whether a run would reach a real resource through this binding; null when it would not. */
 function reachOf(b: Binding, flag: boolean): "remote" | "remote_unknown" | null {
@@ -238,14 +242,30 @@ function reachOf(b: Binding, flag: boolean): "remote" | "remote_unknown" | null 
  */
 export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string): RemoteBindingRefusal | null {
   const config = m.config;
-  if (!config || config.dynamic.length > 0) {
-    const items = config ? config.dynamic.map((d) => `${config.file}#${d.path}`) : ["flareplan.yaml#config"];
-    const infos = items.map((path, i): ErrorInfo => ({
+  const expected = "a Wrangler config FlarePlan can read, so the bindings a test can reach are known";
+  if (!config) {
+    return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected, got: "config_unresolved", fix: configUnreadableAction() }], []);
+  }
+  // A computed part empties the key it sits in (collect/config/normalize.ts), so only a key that can hold a binding
+  // hides one: `*` (everything), `env` (every named environment) or a binding key other than `vars`.
+  const hidden = config.environments.flatMap((env) => env.unresolved.filter((u) => HIDES_BINDINGS.has(u.key)).map((u) => ({ env: env.name, key: u.key })));
+  if (hidden.length > 0) {
+    const keys = [...new Set(hidden.map((h) => h.key))];
+    const fix = makeAction(`attest:${obligation}:config`, {
+      kind: "ask_user",
+      actor: "user",
+      blocking: [obligation],
+      template: "attest_config_dynamic",
+      params: { keys: keys.join(",") },
+      argv: ["attest", obligation],
+      doneWhen: `the Wrangler config gives ${keys.join(", ")} as literal values, so every binding a test can reach is known`,
+    });
+    const infos = hidden.map((h, i): ErrorInfo => ({
       code: "E_REMOTE_BINDING",
-      path: path.slice(0, 300),
-      expected: "a Wrangler config FlarePlan can read, so the bindings a test can reach are known",
+      path: `${config.file}#${h.env === "default" ? "" : `env.${h.env}.`}${h.key}`.slice(0, 300),
+      expected,
       got: "config_unresolved",
-      ...(i === 0 ? { fix: configUnreadableAction() } : {}),
+      ...(i === 0 ? { fix } : {}),
     }));
     return new RemoteBindingRefusal(infos, []);
   }
@@ -331,18 +351,65 @@ async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Prom
 /** privateDir/attest/<run>.json: this machine ran it (spec §9.5). Counts and hashes only. */
 const runRel = (run: Digest) => `attest/${run.slice("sha256:".length)}.json`;
 
-/** The runs recorded under this machine's private state; a run only in the repository ran elsewhere. */
-export async function localRuns(root: StateRoot, runs: readonly Digest[]): Promise<Set<Digest>> {
-  const out = new Set<Digest>();
+/**
+ * The runs recorded under this machine's private state, each with the reason recorded for it (null: it passed); a
+ * run only in the repository ran elsewhere. A record whose reason FlarePlan does not know reads "not recorded here".
+ */
+export async function localRuns(root: StateRoot, runs: readonly Digest[]): Promise<Map<Digest, RunReason | "not recorded here" | null>> {
+  const out = new Map<Digest, RunReason | "not recorded here" | null>();
   for (const run of runs) {
+    let text: string;
     try {
-      await readFileCapped(await safePath(root.privateDir, runRel(run)), 64 * 1024);
-      out.add(run);
+      text = await readFileCapped(await safePath(root.privateDir, runRel(run)), 64 * 1024);
     } catch (e) {
       if (!(e instanceof FlareplanError)) throw e;
+      continue;
     }
+    let reason: unknown;
+    try {
+      reason = (JSON.parse(text) as { reason?: unknown }).reason;
+    } catch {
+      reason = undefined;
+    }
+    out.set(run, reason === null || RUN_REASONS.includes(reason as RunReason) ? (reason as RunReason | null) : "not recorded here");
   }
   return out;
+}
+
+const runnerParam = (runner: string) => (/^[A-Za-z0-9_.-]{1,60}$/.test(runner) ? runner : "<runner>");
+
+/** What to do after a run that gave no verdict on the code; running it again as it is helps only after a timeout. */
+export function followUp(d: Decision, o: Obligation, reason: RunReason | null): Action[] {
+  if (reason === "killed") {
+    return [makeAction(`attest:${o.id}:killed`, { kind: "run_obligation", actor: "agent", blocking: [d.id], template: "attest_killed", argv: ["attest", o.id], doneWhen: `${o.id} has a run that finished within 300 s` })];
+  }
+  if (reason === "summary_unreadable") {
+    return [
+      makeAction(`attest:${o.id}:summary`, {
+        kind: "ask_user",
+        actor: "user",
+        blocking: [o.id],
+        template: "attest_summary_unreadable",
+        params: { runner: runnerParam(o.test.runner) },
+        argv: ["attest", o.id],
+        doneWhen: "config.json lists this runner as vitest run or node --test, whose summary FlarePlan reads",
+      }),
+    ];
+  }
+  if (reason === "test_files_mismatch") {
+    return [
+      makeAction(`attest:${o.id}:files`, {
+        kind: "resolve_conflict",
+        actor: "agent",
+        blocking: [d.id],
+        template: "attest_test_files_mismatch",
+        params: { existing: d.id, expect_revision: d.revision },
+        argv: ["review", "<proposal.json>"],
+        doneWhen: `${o.id} names a test file path that vitest matches to that one file only`,
+      }),
+    ];
+  }
+  return [];
 }
 
 /** Runs the obligation's registered test and its negative control, then records the run on the decision. */
@@ -369,7 +436,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
         actor: "user",
         blocking: [o.id],
         template: config ? "attest_runner_not_allowed" : "attest_no_runner_config",
-        params: { runner: /^[A-Za-z0-9_.-]{1,60}$/.test(o.test.runner) ? o.test.runner : "<runner>" },
+        params: { runner: runnerParam(o.test.runner) },
         argv: ["attest", o.id],
         doneWhen: "config.json under FLAREPLAN_HOME lists this runner",
       }),
