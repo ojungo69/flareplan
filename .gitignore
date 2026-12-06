@@ -2,3 +2,4 @@ node_modules/
 dist/
 .flareplan/private/
 coverage/
+.claude/worktrees/

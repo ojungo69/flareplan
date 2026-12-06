@@ -61,6 +61,12 @@ export function summaryOf(results: readonly CheckResult[], actions: readonly Act
   return `${prefix}fail ${n("fail")}, unknown ${n("unknown")}, pass ${n("pass")}, not_applicable ${n("not_applicable")}, reused ${reused} of ${results.length}, actions ${actions.length}`;
 }
 
+/** Raw values a command must never print; runCommand redacts them from every output, including errors. */
+export interface Known {
+  accountIds: string[];
+  canaries: string[];
+}
+
 export interface CommandOutput {
   parts: EnvelopeParts;
   /** Text-mode rendering; without it the envelope's own text form is printed. */
@@ -73,22 +79,24 @@ export async function runCommand(
   command: string,
   argv: string[],
   own: Record<string, FlagType>,
-  body: (args: { flags: Flags; positionals: string[] }) => Promise<CommandOutput>,
+  body: (args: { flags: Flags; positionals: string[]; known: Known }) => Promise<CommandOutput>,
 ): Promise<number> {
   // Known before parsing, so a usage error still prints in the requested format.
   const json = argv.includes("--json");
+  // Filled by the body as soon as it holds a raw value (e.g. account IDs from `cf auth whoami`), so the error path
+  // redacts them too (spec §14).
+  const known: Known = { accountIds: [], canaries: [] };
   let built: { envelope: Envelope; exitCode: number };
   let render: CommandOutput["render"];
   try {
     const args = parseFlags(argv, own);
-    const out = await body(args);
+    const out = await body({ ...args, known });
     built = buildEnvelope(command, out.parts, { allowNeeds: args.flags["allow-needs"] === true });
     render = out.render;
   } catch (e) {
     const errors: ErrorInfo[] = e instanceof FlareplanError ? [...e.infos] : [{ code: "E_INTERNAL" }];
     built = buildEnvelope(command, { results: [], actions: [], errors, summary: e instanceof FlareplanError ? e.code : "internal error" });
   }
-  const known = { accountIds: [] };
   ctx.stdout(json || !render ? printEnvelope(built.envelope, json ? "json" : "text", known) : redactOutput(`${render(built.envelope)}\n`, known));
   return built.exitCode;
 }
