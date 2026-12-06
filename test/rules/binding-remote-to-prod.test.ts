@@ -105,13 +105,13 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
 // spread may set `remote: true` and production's id, so the staging binding is neither local nor known.
 describe("a binding entry with a spread, from cloudflare.config.ts to the rule and to attest", () => {
   const OBL = "OBL-single-winner-0001";
-  const configOf = (staging: string) => {
+  const configOf = (staging: string, other = "") => {
     const text = `const shared = { id: "00000000000000000000000000000003", remote: true };
 export default {
   name: "example-app",
   kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000001" }],
   env: {
-    staging: { kv_namespaces: [${staging}] },
+    staging: { ${other} kv_namespaces: [${staging}] },
     production: { kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000003" }] },
   },
 };`;
@@ -136,6 +136,12 @@ export default {
   it("reads a remote flag written after the spread", () => {
     const c = configOf('{ ...shared, binding: "BOOKINGS", id: "00000000000000000000000000000002", remote: false }');
     expect(staging(c).bindings).toEqual([{ type: "kv", name: "BOOKINGS", id: "00000000000000000000000000000002", remote: false }]);
+  });
+
+  it("says nothing for a spread in an entry of a kind that cannot be remote (a Workflow)", () => {
+    const c = configOf('{ binding: "BOOKINGS", id: "00000000000000000000000000000002" }', 'workflows: [{ ...shared, binding: "FLOW" }],');
+    expect(staging(c).bindings).toContainEqual({ type: "other", name: "FLOW", config_key: "workflows", remote: false });
+    expect(run(model({ config: c }))).toEqual([]);
   });
 
   it("is refused by attest, which reads a flag that is not known as one that may be remote", () => {

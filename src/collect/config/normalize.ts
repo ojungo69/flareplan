@@ -31,8 +31,15 @@ export const BINDING_KEYS: string[] = [
   "kv_namespaces", "d1_databases", "r2_buckets", "queues", "durable_objects", "services", "unsafe", "vars",
   ...Object.keys(OTHER_BINDING_KEYS), ...NAME_MAP_KEYS,
 ];
-/** The keys whose entries keep a `remote` flag in the normalized form. */
-export const REMOTE_KEYS: ReadonlySet<string> = new Set(["kv_namespaces", "d1_databases", "r2_buckets", ...Object.keys(OTHER_BINDING_KEYS)]);
+/**
+ * The keys whose entries may set `remote` in Wrangler's schema and keep it here (a service binding's flag is not kept).
+ * A test checks this set against the vendored schema.
+ */
+export const REMOTE_KEYS: ReadonlySet<string> = new Set([
+  ...["kv_namespaces", "d1_databases", "r2_buckets", "agent_memory", "ai", "ai_search", "ai_search_namespaces", "analytics", "analytics_engine_datasets"],
+  ...["artifacts", "browser", "dispatch_namespaces", "flagship", "hyperdrive", "images", "k2", "media", "mtls_certificates", "pipelines", "realtimekit"],
+  ...["send_email", "stream", "vectorize", "vpc_networks", "vpc_services"],
+]);
 
 const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
 
@@ -59,18 +66,19 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
       else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) unresolved.push({ key, reason: "an entry has no literal binding name" });
     }
   };
-  // Left out, `remote` is false (Wrangler's default); in a cleared entry it is not known unless written after the spread.
-  const remote = (b: Obj) => (Object.hasOwn(b, "remote") ? b.remote === true : cleared.has(b) ? null : false);
-  each("kv_namespaces", objs(v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b) }));
+  // Left out, `remote` is false (Wrangler's default). In a cleared entry of a kind that can be remote, it is not known
+  // unless written after the spread.
+  const remote = (b: Obj, key: string) => (Object.hasOwn(b, "remote") ? b.remote === true : cleared.has(b) && REMOTE_KEYS.has(key) ? null : false);
+  each("kv_namespaces", objs(v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
   each("d1_databases", objs(v.d1_databases), "binding", (b, name) => ({
     type: "d1",
     name,
     database_id: str(b.database_id),
     database_name: str(b.database_name),
     migrations_dir: str(b.migrations_dir),
-    remote: remote(b),
+    remote: remote(b, "d1_databases"),
   }));
-  each("r2_buckets", objs(v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), remote: remote(b) }));
+  each("r2_buckets", objs(v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), remote: remote(b, "r2_buckets") }));
   const queues = isObj(v.queues) ? v.queues : {};
   each("queues", objs(queues.producers), "binding", (b, name) => ({ type: "queue_producer", name, queue: str(b.queue) ?? "" }));
   const durable = isObj(v.durable_objects) ? v.durable_objects : {};
@@ -85,7 +93,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     const raw = v[key];
     if (raw === undefined) continue;
     // A single object (ai, browser, ...) or a list of them.
-    each(key, isObj(raw) ? [raw] : objs(raw), nameKey, (b, name) => ({ type: "other", name, config_key: key, remote: remote(b) }));
+    each(key, isObj(raw) ? [raw] : objs(raw), nameKey, (b, name) => ({ type: "other", name, config_key: key, remote: remote(b, key) }));
   }
   each("unsafe", objs((isObj(v.unsafe) ? v.unsafe : {}).bindings), "name", (b, name) => ({ type: "other", name, config_key: "unsafe", remote: false }));
   for (const key of NAME_MAP_KEYS) for (const name of Object.keys(isObj(v[key]) ? (v[key] as Obj) : {})) out.push({ type: "other", name, config_key: key, remote: false });
