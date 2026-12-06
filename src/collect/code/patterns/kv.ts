@@ -46,6 +46,8 @@ export function kvOps(ctx: Ctx): KvOp[] {
 }
 
 const COMPARE = new Set(["<", "<=", ">", ">="]);
+const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
+const DEPENDENCY_LIMIT = 4096;
 
 /** `Date.now()`, `performance.now()`, `new Date()`: the clock a cached value's age or expiry is read from. */
 function isClock(n: N): boolean {
@@ -78,6 +80,8 @@ function returnValues(fn: N, ctx: Ctx): N[] {
 function valueFlow(ctx: Ctx, uses: EnvUse[]) {
   const usesAt = new Map(uses.map((u) => [u.at, u]));
   const writes = new Map<Declaration, { node: N; value: N | null; definite: boolean }[]>();
+  const crossFunctionWrites = new Set<Declaration>();
+  const loopWrites = new Map<N, Map<Declaration, number>>();
   const returns = new Map<N, N[]>();
   for (const n of ctx.nodes) {
     const target = n.type === "AssignmentExpression" ? unwrap(n.left)
@@ -90,6 +94,12 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     const { cur, parent } = outerOf(n, ctx);
     const definite = target === root && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
     (writes.get(d) ?? writes.set(d, []).get(d)!).push({ node: n, value: definite ? n.right : null, definite });
+    if (ctx.fnOf.get(d.site) !== ctx.fnOf.get(n)) crossFunctionWrites.add(d);
+    for (let p = ctx.parent.get(n); p && p !== ctx.fnOf.get(n)?.node; p = ctx.parent.get(p)) {
+      if (!LOOPS.has(p.type)) continue;
+      const last = loopWrites.get(p) ?? loopWrites.set(p, new Map()).get(p)!;
+      last.set(d, Math.max(n.end, last.get(d) ?? 0));
+    }
   }
 
   const initial = (d: Declaration, id: N): N | null => {
@@ -110,7 +120,13 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     const list = writes.get(d);
     if (!list?.length) return initial(d, id);
     // For an assignment inside another function, source order does not tell when it can execute.
-    if (!local || ctx.fnOf.get(list[0]!.node) !== fn || ctx.fnOf.get(list.at(-1)!.node) !== fn) return null;
+    if (!local || crossFunctionWrites.has(d)) return null;
+    for (let p = ctx.parent.get(id); p && p !== fn?.node; p = ctx.parent.get(p)) {
+      if ((loopWrites.get(p)?.get(d) ?? 0) <= id.start) continue;
+      const declaration = d.site.type === "VariableDeclarator" && d.site.init ? ctx.parent.get(d.site) : null;
+      if (declaration && within(declaration, p.body) && afterStatement(declaration, id, ctx)) continue;
+      return null;
+    }
     let lo = 0;
     let hi = list.length;
     while (lo < hi) {
@@ -213,11 +229,12 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     const value = propertyValue(unwrap(values[0]!.value), key);
     return value ? [value] : [];
   };
-  const dependencies = (root: Value, followCache = false): Value[] => {
+  const dependencies = (root: Value, followCache = false): Value[] | null => {
     const seen = new Map<Frame | null, Set<N>>();
     const out: Value[] = [];
     const pending = [root];
     for (const expression of pending) {
+      if (pending.length > DEPENDENCY_LIMIT) return null;
       const { frame } = expression;
       const n = unwrap(expression.node);
       const visited = seen.get(frame) ?? seen.set(frame, new Set()).get(frame)!;
@@ -249,7 +266,36 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     }
     return out;
   };
-  return { dependencies, option, binding };
+  const cacheField = ({ node, frame }: Value): { owner: Declaration; name: string } | null => {
+    if (node.type !== "MemberExpression") return null;
+    const name = memberName(node);
+    if (name === null) return null;
+    let base: Value = { node: unwrap(node.object), frame };
+    const seen = new Set<N>();
+    while (base.node.type === "Identifier" && !seen.has(base.node)) {
+      seen.add(base.node);
+      const arg = argument(base);
+      const init = valueOf(base.node);
+      if (arg) base = { ...arg, node: unwrap(arg.node) };
+      else if (init && unwrap(init).type === "Identifier") base = { ...base, node: unwrap(init) };
+      else {
+        const owner = declarationOf(base.node, ctx);
+        return owner ? { owner, name } : null;
+      }
+    }
+    return null;
+  };
+  return { dependencies, option, binding, cacheField };
+}
+
+/** A cache hit must leave the function on this branch whenever the branch is taken. */
+function branchReturn(branch: N | null): N | null {
+  if (branch?.type === "ReturnStatement") return branch.argument;
+  if (branch?.type !== "BlockStatement") return null;
+  const statements = branch.body as N[];
+  if (!statements.slice(0, -1).every((n) => n.type === "VariableDeclaration" || n.type === "ExpressionStatement")) return null;
+  const last = statements.at(-1);
+  return last?.type === "ReturnStatement" ? last.argument : null;
 }
 
 function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
@@ -257,22 +303,28 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
   for (const guard of nodesWithin(ctx, scope)) {
     const block = ctx.parent.get(guard);
     if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope) continue;
-    const returned = [guard.consequent, guard.alternate].flatMap((branch: N | null) =>
-      branch ? nodesWithin(ctx, branch).filter((n) => n.type === "ReturnStatement" && n.argument && ctx.fnOf.get(n)?.node === scope) : []);
-    const caches = new Set<Declaration>();
-    for (const ret of returned) for (const { node } of flow.dependencies({ node: ret.argument, frame: null })) {
-      if (node.type !== "Identifier") continue;
-      const d = declarationOf(node, ctx);
-      if (d) caches.add(d);
-    }
-    if (caches.size === 0) continue;
+    const yes = branchReturn(guard.consequent);
+    const no = branchReturn(guard.alternate);
+    if (!!yes === !!no) continue;
+    const returned = flow.dependencies({ node: (yes ?? no)!, frame: null });
+    if (!returned) continue;
+    const caches = returned.flatMap((value) => flow.cacheField(value) ?? []);
+    if (caches.length === 0) continue;
+    const tests = flow.dependencies({ node: guard.test, frame: null });
+    if (!tests) continue;
     const vars = new Set<string>();
-    for (const comparison of flow.dependencies({ node: guard.test, frame: null })) {
+    for (const comparison of tests) {
       const n = comparison.node;
       if (n.type !== "BinaryExpression" || !COMPARE.has(n.operator)) continue;
       const made = flow.dependencies(comparison, true);
-      if (!made.some(({ node }) => isClock(node)) ||
-        !made.some(({ node }) => node.type === "Identifier" && caches.has(declarationOf(node, ctx)!))) continue;
+      if (!made) {
+        vars.clear();
+        break;
+      }
+      if (!made.some(({ node }) => isClock(node))) continue;
+      const clocks = made.flatMap((value) => flow.cacheField(value) ?? []);
+      if (!caches.some(({ owner, name }) => clocks.some((field) => field.owner === owner) &&
+        !clocks.some((field) => field.owner === owner && field.name === name))) continue;
       for (const v of made) {
         const name = flow.binding(v);
         if (name && CACHE_VAR.test(name)) vars.add(name);
@@ -342,7 +394,12 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       drafts.push({
         symbol: fn,
         at: o.call.start,
-        fact: { kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, cache_ms_var: cache ?? (option?.ms ? option.name : null), ...(option && !option.ms ? { cache_ttl_var: option.name } : {}), loc },
+        fact: {
+          kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, loc,
+          cache_ms_var: cache ?? (option?.ms ? option.name : null),
+          ...(option && !option.ms ? { cache_ttl_var: option.name } : {}),
+          ...(cache && option?.ms ? { cache_ttl_ms_var: option.name } : {}),
+        },
       });
     }
   }

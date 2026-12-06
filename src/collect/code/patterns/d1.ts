@@ -11,6 +11,7 @@ import {
   literalString,
   locAt,
   memberName,
+  namesOnly,
   type N,
   type NotExamined,
   outerOf,
@@ -85,12 +86,12 @@ function variables(ctx: Ctx): Variables {
   const keyOf = (id: N) => keys.get(id) ?? null;
   const memberPath = (expr: N) => {
     let e = unwrap(expr);
-    const path: string[] = [];
-    while (e.type === "MemberExpression" && !e.computed) {
-      path.unshift(memberName(e)!);
+    const path: (string | null)[] = [];
+    while (e.type === "MemberExpression") {
+      path.push(memberName(e));
       e = unwrap(e.object);
     }
-    return { key: e.type === "Identifier" ? keyOf(e) : null, path };
+    return { key: e.type === "Identifier" ? keyOf(e) : null, path: path.reverse() };
   };
   const targets: N[] = [];
   const looped = new Set<string>();
@@ -103,7 +104,7 @@ function variables(ctx: Ctx): Variables {
       d.site.init && unwrap(d.site.init).type === "ObjectExpression" &&
       references.get(key)?.every((n) => n === owner || n === d.site.id);
   };
-  // `const a = x` and `a = x`: two names for one object, so a member set through either is set for both.
+  // A variable may also hold a member of another variable, such as `const key = row.key`.
   const aliases: [N, N][] = [];
   for (const n of ctx.nodes) {
     if (n.type === "VariableDeclarator") {
@@ -114,10 +115,10 @@ function variables(ctx: Ctx): Variables {
         for (const id of rootsOf(n.id)) if (keyOf(id) !== null) looped.add(keyOf(id)!);
         break;
       }
-      if (n.id.type === "Identifier" && n.init && unwrap(n.init).type === "Identifier") aliases.push([n.id, unwrap(n.init)]);
+      if (n.id.type === "Identifier" && n.init) aliases.push([n.id, n.init]);
     } else if (n.type === "AssignmentExpression") {
       targets.push(n.left);
-      if (unwrap(n.left).type === "Identifier" && unwrap(n.right).type === "Identifier") aliases.push([unwrap(n.left), unwrap(n.right)]);
+      if (unwrap(n.left).type === "Identifier") aliases.push([unwrap(n.left), n.right]);
       else if (unwrap(n.left).type === "MemberExpression" && !privateStore(unwrap(n.left))) escaped.push(n.right);
     } else if (n.type === "UpdateExpression") targets.push(n.argument);
     else if (n.type === "UnaryExpression" && n.operator === "delete") targets.push(n.argument);
@@ -136,11 +137,17 @@ function variables(ctx: Ctx): Variables {
   // A member set (`x.y = …`, `x.n++`), through the variable or through another name for its object.
   const membersSet = new Set(keysOf(targets.flatMap((t) => rootsOf(t)).filter((id) => !bound.has(id))));
   const near = new Map<string, string[]>();
+  const projections = new Map<string, { key: string; path: (string | null)[]; intoMember: boolean }[]>();
+  const project = (from: string, key: string, path: (string | null)[], intoMember: boolean) =>
+    (projections.get(from) ?? projections.set(from, []).get(from)!).push({ key, path, intoMember });
   for (const [a, b] of aliases) {
-    const [x, y] = [keyOf(a), keyOf(b)];
+    const x = keyOf(a);
+    const { key: y, path } = memberPath(b);
     if (x === null || y === null) continue;
     (near.get(x) ?? near.set(x, []).get(x)!).push(y);
     (near.get(y) ?? near.set(y, []).get(y)!).push(x);
+    project(x, y, path, true);
+    project(y, x, path, false);
   }
   const queue = [...membersSet];
   for (const k of queue) {
@@ -153,7 +160,7 @@ function variables(ctx: Ctx): Variables {
   // A member of a variable is set anywhere in the file when the variable is (`x = …`, `x++`, `for (x of …)`) or the
   // member is: it may hold another value at each read.
   const changing = new Set([...rebound, ...membersSet]);
-  const escapes = new Map<string, string[][]>();
+  const escapes = new Map<string, (string | null)[][]>();
   for (const expr of escaped) {
     const n = unwrap(expr);
     if (n.type === "ConditionalExpression") escaped.push(n.consequent, n.alternate);
@@ -162,19 +169,32 @@ function variables(ctx: Ctx): Variables {
     const { key, path } = memberPath(n.type === "SpreadElement" || n.type === "AwaitExpression" ? n.argument : n);
     if (key !== null) (escapes.get(key) ?? escapes.set(key, []).get(key)!).push(path);
   }
-  const grouped = new Set<string>();
-  for (const key of near.keys()) {
-    if (grouped.has(key)) continue;
-    const group = [key];
-    grouped.add(key);
-    for (const member of group) for (const alias of near.get(member) ?? []) {
-      if (grouped.has(alias)) continue;
-      grouped.add(alias);
-      group.push(alias);
+  const prefixOf = (prefix: (string | null)[], path: (string | null)[]) =>
+    prefix.every((part, i) => part === null || path[i] === null || part === path[i]);
+  const escapeMemo = new Map<string, boolean>();
+  const mayEscape = (key: string, path: (string | null)[]) => {
+    const signature = JSON.stringify([key, ...path]);
+    if (escapeMemo.has(signature)) return escapeMemo.get(signature)!;
+    const pending = [{ key, path }];
+    const seen = new Set<string>();
+    let uncertain = false;
+    for (const state of pending) {
+      const id = JSON.stringify([state.key, ...state.path]);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      // Aliases such as `a = a.next` can keep adding path components.
+      if (pending.length > 256 || escapes.get(state.key)?.some((p) => p.length < state.path.length && prefixOf(p, state.path))) {
+        uncertain = true;
+        break;
+      }
+      for (const p of projections.get(state.key) ?? []) {
+        if (p.intoMember) pending.push({ key: p.key, path: [...p.path, ...state.path] });
+        else if (p.path.length < state.path.length && prefixOf(p.path, state.path)) pending.push({ key: p.key, path: state.path.slice(p.path.length) });
+      }
     }
-    const paths = group.flatMap((member) => escapes.get(member) ?? []);
-    for (const member of group) escapes.set(member, paths);
-  }
+    escapeMemo.set(signature, uncertain);
+    return uncertain;
+  };
   return {
     keyOf,
     references,
@@ -183,9 +203,9 @@ function variables(ctx: Ctx): Variables {
       const a = unwrap(arg);
       if (a.type === "Literal" && ["string", "number", "boolean"].includes(typeof a.value)) return `=${JSON.stringify(a.value)}`;
       const { key, path } = memberPath(a);
-      if (key === null || (path.length === 0 ? rebound : changing).has(key)) return null;
+      if (key === null || path.includes(null) || (path.length === 0 ? rebound : changing).has(key)) return null;
       // A call can mutate the object passed to it, including members reached through another name for that object.
-      if (escapes.get(key)?.some((prefix) => prefix.length < path.length && prefix.every((part, i) => part === path[i]))) return null;
+      if (path.length > 0 && mayEscape(key, path)) return null;
       return JSON.stringify([key, ...path]);
     },
   };
@@ -200,6 +220,7 @@ interface Reads {
   ctx: Ctx;
   vars: Variables;
   calls: Map<N, N[]>;
+  escapes: Set<N>;
   firstEffect: Map<Fn, N>;
   handlers: Set<N>;
 }
@@ -208,9 +229,10 @@ function returned(from: N, r: Reads, hops: number, direct = true): boolean {
   const unit = r.ctx.fnOf.get(from)!;
   const fn = unit.node;
   if (!fn) return false;
-  if ((r.firstEffect.get(unit)?.start ?? Infinity) < from.start) return false;
+  // The caller receives an outcome only after evaluating the whole return expression.
+  if ((r.firstEffect.get(unit)?.start ?? Infinity) < from.end) return false;
   const calls = r.calls.get(fn);
-  if (calls) return direct && hops > 0 && calls.every((call) => decides(call, r, hops - 1));
+  if (calls) return !r.escapes.has(fn) && direct && hops > 0 && calls.every((call) => decides(call, r, hops - 1));
   if (r.handlers.has(fn)) return true;
   // A public function can report the winner as its result, including through an aggregation it returns.
   for (let n: N | undefined = fn; n; n = r.ctx.parent.get(n)) {
@@ -283,6 +305,9 @@ function kept(target: N, path: ResultPath, r: Reads, hops: number): boolean {
   if (target.type === "AssignmentPattern") return kept(target.left, path, r, hops);
   if (target.type === "ObjectPattern") {
     return path.length > 0 && target.properties.some((p: N) => p.type === "Property" && path[0]!.includes(keyName(p.key, p.computed) ?? "") && kept(p.value, path.slice(1), r, hops));
+  }
+  if (target.type === "ArrayPattern") {
+    return target.elements.some((e: N | null, i: number) => e && path[0]?.includes(String(i)) && kept(e, path.slice(1), r, hops));
   }
   const key = target.type === "Identifier" && hops > 0 ? r.vars.keyOf(target) : null;
   if (key === null || !r.vars.fixed(key)) return false;
@@ -375,6 +400,7 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
   );
   const execs = group(ctx.nodes.filter((n) => n.type === "CallExpression" && EXEC.has(memberName(unwrap(n.callee)) ?? "")));
   const directCalls = new Map<N, N[]>();
+  const callees = new Set<N>();
   const firstEffect = new Map<Fn, N>();
   for (const n of ctx.nodes) {
     if (n.type !== "CallExpression") continue;
@@ -387,9 +413,23 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     const callee = unwrap(n.callee);
     const site = callee.type === "Identifier" ? declarationOf(callee, ctx)?.site : null;
     const target = site?.type === "VariableDeclarator" && site.init ? unwrap(site.init) : site;
-    if (isFunction(target)) (directCalls.get(target) ?? directCalls.set(target, []).get(target)!).push(n);
+    if (isFunction(target)) {
+      callees.add(callee);
+      (directCalls.get(target) ?? directCalls.set(target, []).get(target)!).push(n);
+    }
   }
-  const reads: Reads = { ctx, vars, calls: directCalls, firstEffect, handlers: new Set([...ctx.handlers.values()].flatMap((h) => h.fn ? [h.fn] : [])) };
+  const handlers = new Set([...ctx.handlers.values()].flatMap((h) => h.fn ? [h.fn] : []));
+  const escapes = new Set<N>(handlers);
+  for (const fn of directCalls.keys()) {
+    const { cur, parent } = outerOf(fn, ctx);
+    const held = parent?.type === "VariableDeclarator" && parent.init === cur ? parent : null;
+    const id = fn.type === "FunctionDeclaration" ? fn.id : held?.id;
+    const key = id?.type === "Identifier" ? vars.keyOf(id) : null;
+    const owner = held ? ctx.parent.get(ctx.parent.get(held)!) : parent;
+    if (key === null || !vars.fixed(key) || owner?.type.startsWith("Export") ||
+      vars.references.get(key)?.some((ref) => ref !== id && !namesOnly(ctx, ref) && !callees.has(ref))) escapes.add(fn);
+  }
+  const reads: Reads = { ctx, vars, calls: directCalls, escapes, firstEffect, handlers };
   const out: D1Stmt[] = [];
   for (const c of calls) {
     if (!NO_SQL.has(c.method)) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
@@ -416,8 +456,15 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
       // A batch's results are not read per statement here, so a batch run is never a checked one.
       ...keys.flatMap((k) => batches.get(k) ?? []).map((item) => ({ node: batchOf.get(item)!, at: item.start, checked: false, args: argsOf(item) })),
     ].sort((a, b) => a.at - b.at);
-    const unused = parent?.type === "ExpressionStatement" || stable && vars.references.get(heldKey)?.every((ref) => ref === id);
-    const executionUnseen = runs.length === 0 && !unused;
+    const refs = stable ? vars.references.get(heldKey) ?? [] : [];
+    const recognized = new Set(keys.flatMap((k) => [
+      ...(execs.get(k) ?? []).map((e) => chainRoot(unwrap(e.callee).object)),
+      ...(batches.get(k) ?? []).map(chainRoot),
+    ]));
+    const executionUnseen = stable
+      ? ctx.parent.get(ctx.parent.get(parent!)!)?.type === "ExportNamedDeclaration" ||
+        refs.some((ref) => ref !== id && !namesOnly(ctx, ref) && !recognized.has(ref))
+      : runs.length === 0 && (parent?.type !== "ExpressionStatement" || parent.expression !== cur);
     if (executionUnseen && sql !== null) notes.push({ item: spot(ctx, c.call), reason: "orm_or_dynamic_sql" });
     out.push({ ...c, sql, shape, checksChanges: runs.some((r) => r.checked), inBatch: keys.some((k) => batches.has(k)), runs, executionUnseen });
   }
@@ -472,7 +519,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     if (!read) continue;
     // The runs after the check are the ones that race: a changes check names a winner only if each of them makes one.
     const after = firstRun(read);
-    const checked = runs.every((x) => x.at < after || x.checked);
+    const checked = !s.executionUnseen && runs.every((x) => x.at < after || x.checked);
     // A DELETE, or an UPDATE that sets a column the check pins, run between the check and an INSERT lets a second
     // request clear the first one's row: both INSERTs then succeed and see `changes` 1, so no conflict, condition,
     // changes check or UNIQUE names one winner.
@@ -502,7 +549,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       if (conditional && s.shape.returning && checked) mitigations.push("returning");
       if (s.shape.ignoresDuplicate && checked) mitigations.push("on_conflict");
     }
-    const same = s.shape.op === "insert" && !cleared ? sameValues(read, s, after, last) : [];
+    const same = s.shape.op === "insert" && !cleared && !read.executionUnseen && !s.executionUnseen ? sameValues(read, s, after, last) : [];
     drafts.push({
       symbol: fn,
       at: s.call.start,

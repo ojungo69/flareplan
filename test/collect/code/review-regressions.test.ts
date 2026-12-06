@@ -6,7 +6,7 @@ import { analyzeConfig } from "../../../src/collect/code/config-literal.ts";
 import { d1Statements } from "../../../src/collect/code/patterns/d1.ts";
 import { consumerDrafts } from "../../../src/collect/code/patterns/queue.ts";
 import { classifySql, migratedTables, pinnedValues } from "../../../src/collect/code/sql.ts";
-import type { CodeFact } from "../../../src/core/schema/code.ts";
+import { CodeFact } from "../../../src/core/schema/code.ts";
 import { kvFlagPropagation } from "../../../src/rules/kv-flag-propagation.ts";
 import { heuristicModel } from "../../rules/heuristic-model.ts";
 
@@ -24,6 +24,35 @@ const facts = <K extends CodeFact["kind"]>(text: string, kind: K) =>
   scan(text).facts.filter((f): f is Extract<CodeFact, { kind: K }> => f.kind === kind);
 
 describe("scanner review regressions", () => {
+  it("R2 SCAN-2 distinguishes a local process from the build-time process", () => {
+    const r = scan(`process.env.FLAGS.get("build");
+      export default { fetch(req, env) {
+        const process = { env }; return process.env.FLAGS.get("flag");
+      } };
+      function other(process) { return process.env.FLAGS.get("unknown"); }`);
+    expect(r.facts.filter((f) => f.kind === "kv.op").map((f) => f.key_expr)).toEqual(['"flag"']);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:5", reason: "other" }]);
+  });
+
+  it("R2 SCAN-7 resolves var redeclarations that retain the same binding", () => {
+    const read = (second: string) => facts(`export default { fetch(req, env) {
+      var kv = env.FLAGS; ${second} return kv.get("flag");
+    } };`, "kv.op");
+    expect(read("var kv = env.FLAGS;")).toHaveLength(1);
+    expect(read("var kv = mock;")).toHaveLength(0);
+    expect(read("var kv = env.FLAGS; kv = mock;")).toHaveLength(0);
+  });
+
+  it("R2 SCAN-15 preserves a parameter across a var redeclaration without an initializer", () => {
+    const read = (redeclare: string) => facts(`export default { fetch(req, env) {
+      ${redeclare} return env.FLAGS.get("flag");
+    } };`, "kv.op");
+    expect(read("var env;")).toHaveLength(1);
+    expect(read("var env = mock;")).toHaveLength(0);
+    expect(read("var env; ({ env } = mocks);")).toHaveLength(0);
+    expect(read("for (var env of mocks) {}")).toHaveLength(0);
+  });
+
   it("SCAN-1/30 respects a local or parameter named env", () => {
     const text = `function read(env) { return env.FLAGS.get("mock parameter"); }
       export default { fetch(req, bindings) {
@@ -88,6 +117,50 @@ const write = 'const r = await env.DB.prepare("INSERT OR IGNORE INTO claims(id) 
 const d1 = (body: string) => `export async function claim(env: Env, id, key) { ${body} }`;
 
 describe("D1 review regressions", () => {
+  it("R2 SCAN-3 does not count a returned outcome when evaluating the return also sends a request", () => {
+    const body = d1(`${read} ${write} return { posted: await fetch(url), won: r.meta.changes !== 0 };`);
+    expect(facts(body, "d1.statement").find((f) => f.op === "insert")?.checks_changes).toBe(false);
+  });
+
+  it("R2 SCAN-9 treats writes and escapes through aliases of members as possibly changing a bound value", () => {
+    const body = (between: string) => d1(`const row = key; const alias = row.key;
+      if (await env.DB.prepare("SELECT id FROM claims WHERE id = ?").bind(row.key.id).first()) return;
+      ${between}
+      await env.DB.prepare("INSERT INTO claims(id) VALUES (?)").bind(row.key.id).run();`);
+    expect(facts(body('alias.id = "B";'), "d1.check-then-act")[0]?.same_value_columns).toBeUndefined();
+    expect(facts(body('mutate(alias);'), "d1.check-then-act")[0]?.same_value_columns).toBeUndefined();
+    expect(facts(body('log(alias.id);'), "d1.check-then-act")[0]?.same_value_columns).toEqual(["id"]);
+  });
+
+  it("R2 SCAN-19 reports a prepared statement's escape even when a local run is visible", () => {
+    const r = scan(`import { helper } from "./helper";
+      export default { async queue(batch, env) {
+        const stmt = env.DB.prepare("INSERT INTO claims(id) VALUES (1)");
+        await stmt.run();
+        await helper(stmt);
+      } };`);
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts:3", reason: "orm_or_dynamic_sql" });
+    expect(r.facts.find((f) => f.kind === "queue.consumer")).toMatchObject({ complete: false, side_effects: ["d1_write"] });
+  });
+
+  it("R2 SCAN-19 reports a prepared statement exported after a local run", () => {
+    const r = scan(`export const stmt = env.DB.prepare("INSERT INTO claims(id) VALUES (1)");
+      await stmt.run();`);
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts:1", reason: "orm_or_dynamic_sql" });
+  });
+
+  it.each(["export { claim };", "register(claim);"])("R2 SCAN-20 keeps a returned outcome unproven when the helper escapes via %s", (escape) => {
+    const helper = `async function claim(env: Env, id) { ${read} ${write} return r.meta.changes > 0; }`;
+    const caller = 'export default { async fetch(req, env) { if (!(await claim(env, "a"))) return; await fetch(url); } };';
+    const checked = (extra: string) => facts(`${helper} ${extra} ${caller}`, "d1.statement").find((f) => f.op === "insert")?.checks_changes;
+    expect(checked("")).toBe(true);
+    expect(checked(escape)).toBe(false);
+  });
+
+  it("R2 SCAN-23 reads SQL keywords adjacent to quoted identifiers", () => {
+    expect(classifySql('UPDATE flags SET used=1 WHERE"used"=0 RETURNING"id"')).toMatchObject({ conditional: true, returning: true });
+  });
+
   it("SCAN-22 avoids repeatedly scanning unrelated references for each result", () => {
     const writes = Array.from({ length: 250 }, (_, i) => `const r${i} = await env.DB.prepare("UPDATE claims SET v = 1").run(); if (!r${i}.meta.changes) return;`).join("\n");
     const ctx = index(d1(writes));
@@ -162,6 +235,48 @@ const flag = (body: string, top = "") =>
 const get = 'return env.FLAGS.get("flag");';
 
 describe("KV review regressions", () => {
+  it("R2 SCAN-5 drops a cache guard whose dependency expansion exceeds the scan budget", () => {
+    const helpers = Array.from({ length: 13 }, (_, i) => `function h${i}() { return h${i + 1}() + h${i + 1}(); }`).join("\n");
+    const ttl = (expr: string) => flag(`if (cached && Date.now() - cached.at < env.FLAG_CACHE_MS + ${expr}) return cached.value; ${get}`,
+      `${helpers} function h13() { return 1; }`)?.cache_ms_var;
+    expect(ttl("h12()")).toBe("FLAG_CACHE_MS");
+    expect(ttl("h0()")).toBeNull();
+  });
+
+  it.each([
+    ["Number(env.FLAG_CACHE_MS)", "ttl", "cache_ttl_var", undefined],
+    ["env.FLAG_CACHE_MS", "ttl / 1000", "cache_ms_var", null],
+  ] as const)("R2 SCAN-6/13 skips a loop-carried TTL initialized with %s", (init, expr, field, expected) => {
+    const read = `await env.FLAGS.get("flag", { cacheTtl: ${expr} });`;
+    expect(flag(`let ttl = ${init}; while (retry()) { ${read} ttl = 60000; }`)?.[field]).toBe(expected);
+    expect(flag(`let ttl = ${init}; ${read} ttl = 60000;`)?.[field]).toBe("FLAG_CACHE_MS");
+  });
+
+  it("R2 SCAN-8 notices a write in another function between two local writes", () => {
+    const read = 'return env.FLAGS.get("flag", { cacheTtl: ttl });';
+    expect(flag(`let ttl; ttl = 30; function reset() { ttl = 60; } ttl = Number(env.FLAG_CACHE_MS); reset(); ${read}`)?.cache_ttl_var).toBeUndefined();
+    expect(flag(`let ttl; ttl = 30; ttl = Number(env.FLAG_CACHE_MS); ${read}`)?.cache_ttl_var).toBe("FLAG_CACHE_MS");
+  });
+
+  it.each(["{ if (debug) return cached.at; }", "return cached.at;"])("R2 SCAN-17 does not infer a flag cache from %s", (branch) => {
+    expect(flag(`if (cached && Date.now() - cached.at < env.FLAG_CACHE_MS) ${branch} ${get}`)?.cache_ms_var).toBeNull();
+  });
+
+  it("R2 SCAN-18 preserves both millisecond cache variables through the schema and propagation rule", () => {
+    const f = CodeFact.parse(flag(`if (cached && Date.now() - cached.at < env.FLAG_CACHE_MS) return cached.value;
+      return env.FLAGS.get("flag", { cacheTtl: Number(env.OTHER_TTL) / 1000 });`));
+    expect(f).toMatchObject({ cache_ms_var: "FLAG_CACHE_MS", cache_ttl_ms_var: "OTHER_TTL" });
+    const model = heuristicModel("flag-short");
+    model.code.facts = [f];
+    model.config!.environments[0]!.bindings = [
+      { type: "var", name: "FLAG_CACHE_MS", kept_value: "1000", value_type: "number", length: 4 },
+      { type: "var", name: "OTHER_TTL", kept_value: "120000", value_type: "number", length: 6 },
+    ];
+    model.requirements[0]!.input.links = { code: [f.key] };
+    model.requirements[0]!.input.semantics.max_propagation_seconds = 90;
+    expect(kvFlagPropagation.evaluate(model)[0]?.status).toBe("fail");
+  });
+
   it("SCAN-31 evaluates cacheTtl vars in seconds against a linked limit", () => {
     const f = flag('return env.FLAGS.get("flag", { cacheTtl: Number(env.OTHER_TTL) });')!;
     const model = heuristicModel("flag-short");
@@ -193,7 +308,7 @@ describe("KV review regressions", () => {
 
   it("SCAN-21 follows returned expressions in a cache guard", () => {
     expect(flag(`if (cached && Date.now() - cached.at < env.FLAG_CACHE_MS) return cached.value ?? false; ${get}`)?.cache_ms_var).toBe("FLAG_CACHE_MS");
-    expect(flag(`if (cached && Date.now() - cached.at < env.FLAG_CACHE_MS) { if (verbose) return cached.value; } ${get}`)?.cache_ms_var).toBe("FLAG_CACHE_MS");
+    expect(flag(`if (cached && Date.now() - cached.at < env.FLAG_CACHE_MS) { if (verbose) return cached.value; } ${get}`)?.cache_ms_var).toBeNull();
   });
 
   it("SCAN-24 follows the helper's returned value, not its unrelated TTL reads", () => {
@@ -210,6 +325,47 @@ const claim = (suffix: string, method = "run") =>
 const send = 'await fetch("https://example.invalid");';
 
 describe("Queue review regressions", () => {
+  it("R2 SCAN-1 propagates only helper returns that determine what its caller sees on a duplicate", () => {
+    const key = 'INSERT INTO claims(id) VALUES (?) ON CONFLICT DO NOTHING';
+    const run = (outcome: string) => facts(`async function claim(env: Env, id) {
+      const r = await env.DB.prepare("${key}").bind(id).run();
+      ${outcome}
+    }
+    ${queue(`if (!(await claim(env, m.id))) continue; ${send}`)}`, "queue.consumer")[0]?.dedup_signals;
+    expect(run("if (r.meta.changes) return r.meta.changes; return 1;")).not.toContain("dedup_key_before_effect");
+    expect(run("return r.meta.changes;")).toContain("dedup_key_before_effect");
+  });
+
+  it.each(["batch.messages[0].id", "other.id", "m.id.length", "m.body.id.length"])("R2 SCAN-4/14 rejects the wrong message or a lossy key: %s", (key) => {
+    const request = (value: string) => `await fetch(url, { body: JSON.stringify(m.body), headers: { "Idempotency-Key": ${value} } });`;
+    const body = key === "other.id" ? `for (const other of batch.messages) { ${request(key)} }` : request(key);
+    expect(consumer(body).dedup_signals).not.toContain("idempotency_header");
+    expect(consumer(`const msg = m; const key = msg.id; ${request("key")}`).dedup_signals).toContain("idempotency_header");
+  });
+
+  it("R2 SCAN-11 follows a defaulted changes count", () => {
+    const run = (fallback: string) => consumer(`${claim("")} const { meta: { changes = ${fallback} } } = r;
+      if (!changes) continue; ${send}`).dedup_signals;
+    expect(run("0")).toContain("dedup_key_before_effect");
+    expect(run("1")).toContain("dedup_key_before_effect");
+  });
+
+  it("R2 SCAN-21 uses undefined for the absent first RETURNING row", () => {
+    const run = (test: string, row = "row") => consumer(`${claim(" RETURNING id", "all")} const { results: [${row}] } = r;
+      if (r.meta.changes > 100) console.log("unexpected");
+      if (${test}) { ${send} }`).dedup_signals;
+    expect(run("row !== 0")).not.toContain("dedup_key_before_effect");
+    expect(run("row != null")).toContain("dedup_key_before_effect");
+    expect(run("row", "row = true")).not.toContain("dedup_key_before_effect");
+    expect(run("row", "row = false")).toContain("dedup_key_before_effect");
+  });
+
+  it("R2 SCAN-22 detects a write in a top-level helper given the Worker environment", () => {
+    const text = `async function consume(msg, env) { await env.FLAGS.put("flag", msg.body); }
+      ${queue("await consume(m, env);")}`;
+    expect(facts(text, "queue.consumer")[0]).toMatchObject({ side_effects: ["kv_write"], complete: true });
+  });
+
   it("SCAN-16 records repeated calls without copying the accumulated positions", () => {
     const calls = "await post();".repeat(250);
     const ctx = index(`async function post() { await fetch("https://example.invalid"); }

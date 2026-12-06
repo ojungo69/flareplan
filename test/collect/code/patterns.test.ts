@@ -508,8 +508,6 @@ describe("queue consumer", () => {
     ["an imported class and a call on its instance", `import { Notifier } from "./notifier";
       export default { async queue(batch, env) { const n = new Notifier(env); for (const m of batch.messages) await n.send(m.body); } };`],
     ["this.method() that is not there", "export default { async queue(batch, env) { for (const m of batch.messages) await this.deliver(m, env); } };"],
-    ["env handed to a helper under another name", `async function save(m, e) { await e.OUT.send(m.body); }
-      export default { async queue(batch, env) { for (const m of batch.messages) await save(m, env); } };`],
     ["a service binding, whose effects are not modelled", "export default { async queue(batch, env) { for (const m of batch.messages) await env.AUTH.fetch(m.body.url); } };"],
     ["a client made by an unknown function", "export default { async queue(batch, env) { const client = makeClient(); for (const m of batch.messages) await client.post(m.body); } };"],
     ["a field of the class", `export default class extends WorkerEntrypoint {
@@ -518,12 +516,20 @@ describe("queue consumer", () => {
     ["a module loaded with import()", 'export default { async queue(batch, env) { const mod = await import("./mailer"); for (const m of batch.messages) await mod.send(m.body); } };'],
     ["an imported template tag", `import { sql } from "./db";
       export default { async queue(batch, env) { for (const m of batch.messages) await sql\`INSERT INTO sent VALUES (\${m.id})\`; } };`],
-    ["env bound to a helper under another name", `async function save(e, m) { await e.OUT.send(m.body); }
-      export default { async queue(batch, env) { batch.messages.forEach(save.bind(null, env)); } };`],
   ])("reports a consumer that reaches %s", (_, text) => {
     const r = scan(text, { OUT: "queue_producer", AUTH: "service" });
     expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: false });
     expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+  });
+
+  it.each([
+    ["a direct call", "for (const m of batch.messages) await save(env, m);", true],
+    ["a bound callback", "batch.messages.forEach(save.bind(null, env));", false],
+  ])("detects queue sends when %s passes the Worker env to a helper", (_, body, complete) => {
+    const r = scan(`async function save(e, m) { await e.OUT.send(m.body); }
+      export default { async queue(batch, env) { ${body} } };`, { OUT: "queue_producer" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], complete });
+    if (!complete) expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
   });
 
   // A function from code not examined, handed to a call that runs it: the call is seen, what it runs is not.

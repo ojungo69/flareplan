@@ -1,4 +1,5 @@
 import { makeAction } from "../core/actions.ts";
+import type { CodeFact } from "../core/schema/code.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { codeScope, factRefs, withProof } from "./heuristic-support.ts";
@@ -12,13 +13,13 @@ const USUAL_SECONDS = 60;
  * The cache time in seconds when the code names a var that the config gives as digits; null when unknown. The same
  * code runs in every environment with that environment's value, so the longest one is the one that can break a limit.
  */
-function cacheSeconds(m: Model, msVar: string | null, ttlVar: string | undefined): number | null {
+function cacheSeconds(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number | null {
   const values = (m.config?.environments ?? []).flatMap((env) =>
     env.bindings.flatMap((b) => {
       if (b.type !== "var" || b.kept_value === null || !/^\d+$/.test(b.kept_value)) return [];
       const value = Number(b.kept_value);
-      if (b.name === ttlVar && value >= 30) return [value];
-      return b.name === msVar ? [value / 1000] : [];
+      if (b.name === f.cache_ttl_var && value >= 30) return [value];
+      return b.name === f.cache_ms_var || b.name === f.cache_ttl_ms_var && value >= 30000 ? [value / 1000] : [];
     }),
   );
   return values.length > 0 ? Math.max(...values) : null;
@@ -48,10 +49,10 @@ export const kvFlagPropagation: Rule = {
         return typeof max === "number" && r.input.links?.code?.includes(f.key) ? [{ id: r.id, max }] : [];
       });
       const tightest = limits.sort((a, b) => a.max - b.max)[0];
-      const cache = cacheSeconds(m, f.cache_ms_var, f.cache_ttl_var);
+      const cache = cacheSeconds(m, f);
       // With an unknown cache time only the usual 60 seconds is certain, so a limit above it stays unknown.
       const tooShort = tightest !== undefined && tightest.max < USUAL_SECONDS + (cache ?? 0);
-      const cacheNote = f.cache_ms_var === null && f.cache_ttl_var === undefined ? " The code has no cache time that FlarePlan could find." : cache === null ? " The cache time in the code could not be resolved." : " The code also caches the flag for its own time.";
+      const cacheNote = f.cache_ms_var === null && f.cache_ttl_var === undefined && f.cache_ttl_ms_var === undefined ? " The code has no cache time that FlarePlan could find." : cache === null ? " The cache time in the code could not be resolved." : " The code also caches the flag for its own time.";
       const evidence = [{ type: "code" as const, key: f.key }, ...factRefs("SF-kv-eventual-60s")];
       if (tooShort) {
         out.push(result(kvFlagPropagation, {
