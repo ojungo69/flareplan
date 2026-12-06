@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { analyzeConfig } from "../../src/collect/code/config-literal.ts";
+import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
+import { normalizeConfig } from "../../src/collect/config/normalize.ts";
+import { digestText } from "../../src/core/canonical.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
+import { remoteRefusal } from "../../src/protocol/attest.ts";
 import { bindingRemoteToProd } from "../../src/rules/binding-remote-to-prod.ts";
 import { ProjectConfig } from "../../src/core/schema/config.ts";
 import { config, model, settings, withEnv } from "./deterministic-model.ts";
@@ -66,15 +71,17 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     expect(r).toMatchObject({ subject: "staging.BOOKINGS", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user" }] });
   });
 
-  // A pass says no production resource is the same one: that needs every production resource of the kind read.
+  // A pass says no production resource is the same one: that needs every production resource of the kind read. What
+  // production does not show literally may itself hold a remote binding, so it is asked about too.
   it.each([
-    ["a production environment whose own keys could not all be read", { unresolved: [{ key: "*", reason: "dynamic" }] }],
-    ["a production environment whose KV list could not be read", { unresolved: [{ key: "kv_namespaces", reason: "dynamic" }] }],
-    ["a production KV binding whose id is not a literal", { bindings: [{ type: "kv" as const, name: "BOOKINGS", id: null, remote: false }] }],
-  ])("is unknown, never pass, with %s", (_, patch) => {
+    ["a production environment whose own keys could not all be read", { unresolved: [{ key: "*", reason: "dynamic" }] }, ["production.*"]],
+    ["a production environment whose KV list could not be read", { unresolved: [{ key: "kv_namespaces", reason: "dynamic" }] }, ["production.kv_namespaces"]],
+    ["a production KV binding whose id is not a literal", { bindings: [{ type: "kv" as const, name: "BOOKINGS", id: null, remote: false }] }, []],
+  ])("is unknown, never pass, with %s", (_, patch, hidden) => {
     const prod = withEnv("production", patch);
     const both = ProjectConfig.parse({ ...prod, environments: prod.environments.map((e) => (e.name === "staging" ? { ...e, bindings: [kv("00000000000000000000000000000002", true)] } : e)) });
-    expect(run(model({ config: both }))).toMatchObject([{ subject: "staging.BOOKINGS", status: "unknown", actions: [{ kind: "ask_user" }] }]);
+    const rs = run(model({ config: both }));
+    expect(rs).toMatchObject([{ subject: "staging.BOOKINGS", status: "unknown", actions: [{ kind: "ask_user" }] }, ...hidden.map((subject) => ({ subject, status: "unknown", severity: "critical" }))]);
   });
 
   // Only KV, D1 and R2 resources are read and compared: a pass for another kind would claim a comparison nothing made.
@@ -91,5 +98,53 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     const b = (key: string) => ({ type: "other" as const, name: null, config_key: key, remote: true });
     const subjects = run(model({ config: withEnv("staging", { bindings: [b("a"), b("b")] }) })).map((r) => r.subject);
     expect(new Set(subjects).size).toBe(2);
+  });
+});
+
+// A cloudflare.config.ts read by the parser child's own reader and normalized, then given to the rule and to attest. The
+// spread may set `remote: true` and production's id, so the staging binding is neither local nor known.
+describe("a binding entry with a spread, from cloudflare.config.ts to the rule and to attest", () => {
+  const OBL = "OBL-single-winner-0001";
+  const configOf = (staging: string) => {
+    const text = `const shared = { id: "00000000000000000000000000000003", remote: true };
+export default {
+  name: "example-app",
+  kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000001" }],
+  env: {
+    staging: { kv_namespaces: [${staging}] },
+    production: { kv_namespaces: [{ binding: "BOOKINGS", id: "00000000000000000000000000000003" }] },
+  },
+};`;
+    const p = analyzeConfig({ path: "cloudflare.config.ts", text });
+    return normalizeConfig({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare.config.ts", "cloudflare-config-ts", loadInheritanceTable(), digestText(text));
+  };
+  const staging = (c: ProjectConfig) => c.environments.find((e) => e.name === "staging")!;
+
+  it("reads the flag as not known, and the rule asks once instead of saying nothing", () => {
+    const c = configOf('{ ...shared, binding: "BOOKINGS" }');
+    expect(staging(c).bindings).toEqual([{ type: "kv", name: "BOOKINGS", id: null, remote: null }]);
+    const rs = run(model({ config: c }));
+    expect(rs).toMatchObject([{ subject: "staging.BOOKINGS", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user" }] }]);
+  });
+
+  it("asks about an entry that lost its name to the spread, which never becomes a binding", () => {
+    const c = configOf('{ binding: "BOOKINGS", ...shared }');
+    expect(staging(c).bindings).toEqual([]);
+    expect(run(model({ config: c }))).toMatchObject([{ subject: "staging.kv_namespaces", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user" }] }]);
+  });
+
+  it("reads a remote flag written after the spread", () => {
+    const c = configOf('{ ...shared, binding: "BOOKINGS", id: "00000000000000000000000000000002", remote: false }');
+    expect(staging(c).bindings).toEqual([{ type: "kv", name: "BOOKINGS", id: "00000000000000000000000000000002", remote: false }]);
+  });
+
+  it("is refused by attest, which reads a flag that is not known as one that may be remote", () => {
+    const c = configOf('{ ...shared, binding: "BOOKINGS" }');
+    expect(remoteRefusal(model({ config: c }), [], new Set(), OBL)?.infos).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", got: "config_unresolved" })]);
+    // Without the computed parts listed, only the binding's own flag is left to say it may be remote.
+    const bare = { ...c, dynamic: [], environments: c.environments.map((e) => ({ ...e, unresolved: [] })) };
+    expect(remoteRefusal(model({ config: bare }), [], new Set(), OBL)?.infos).toEqual([
+      expect.objectContaining({ code: "E_REMOTE_BINDING", path: "cloudflare.config.ts#env.staging.kv_namespaces", expected: expect.stringContaining("cannot tell"), got: "BOOKINGS" }),
+    ]);
   });
 });

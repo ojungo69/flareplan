@@ -1,3 +1,4 @@
+import { REMOTE_KEYS } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -5,9 +6,12 @@ import { configKeyOf } from "./binding-declared-vs-used.ts";
 import { resourceKey } from "./env-resource-mapping.ts";
 import { result, type Rule } from "./types.ts";
 
+const askUser = (subject: string, template: string, params: Record<string, string>, doneWhen: string) =>
+  makeAction(`binding.remote-to-prod:${subject}`, { kind: "ask_user", actor: "user", template, params, argv: ["check"], doneWhen });
+
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
-  version: 2,
+  version: 3,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -30,11 +34,27 @@ export const bindingRemoteToProd: Rule = {
     const scope = { examined: [config.file, "flareplan.yaml"], not_examined: [] };
     const out: CheckResult[] = [];
     for (const env of config.environments) {
+      // The keys of the bindings whose remote flag the config does not state, each asked about below.
+      const unread = new Set<string>();
       env.bindings.forEach((b, i) => {
-        if (!("remote" in b) || !b.remote) return;
+        if (!("remote" in b) || b.remote === false) return;
         const subject = `${env.name}.${b.name ?? `${b.type}#${i}`}`;
         const evidence = [{ type: "config" as const, file: config.file, path: configKeyOf(b) }];
         const base = { subject, provenance: "observed" as const, freshness: "current" as const, evidence, scope };
+        if (b.remote === null) {
+          // A spread or computed part in its entry may set `remote: true` and a production resource.
+          unread.add(configKeyOf(b));
+          out.push(
+            result(bindingRemoteToProd, {
+              ...base,
+              status: "unknown",
+              severity: "critical",
+              message: `${subject} is written with a spread or a computed part, so whether it is remote, and which resource it uses, is not known: if it is remote, a local run uses the real resource, which may be production's.`.slice(0, 500),
+              actions: [askUser(subject, "remote_binding_flag_unknown", { env: env.name }, "the config writes this binding's remote flag and resource literally")],
+            }),
+          );
+          return;
+        }
         const key = resourceKey(b);
         const inProd = prodEnvs.has(env.name);
         // The config alone proves sharing, so it fails even when the environment is missing from the mapping.
@@ -119,6 +139,27 @@ export const bindingRemoteToProd: Rule = {
           );
         }
       });
+      // An entry with no literal name never becomes a binding, and a spread over the whole environment may add any: what
+      // the config does not show may be remote and use a production resource. A key a binding above asks about is not
+      // asked again.
+      for (const key of new Set(env.unresolved.map((u) => u.key))) {
+        if ((key !== "*" && !REMOTE_KEYS.has(key)) || unread.has(key)) continue;
+        const subject = `${env.name}.${key}`;
+        const part = key === "*" ? `the ${env.name} environment` : `${key} in the ${env.name} environment`;
+        out.push(
+          result(bindingRemoteToProd, {
+            subject,
+            provenance: "observed",
+            freshness: "current",
+            evidence: [{ type: "config", file: config.file, path: key }],
+            scope,
+            status: "unknown",
+            severity: "critical",
+            message: `Part of ${part} is not written literally, so a binding there may be remote and use a production resource; whether a local run can write to production is not known.`.slice(0, 500),
+            actions: [askUser(subject, "remote_binding_unread", { env: env.name, key }, `the config writes every binding of ${part} literally`)],
+          }),
+        );
+      }
     }
     return out;
   },

@@ -31,6 +31,8 @@ export const BINDING_KEYS: string[] = [
   "kv_namespaces", "d1_databases", "r2_buckets", "queues", "durable_objects", "services", "unsafe", "vars",
   ...Object.keys(OTHER_BINDING_KEYS), ...NAME_MAP_KEYS,
 ];
+/** The keys whose entries keep a `remote` flag in the normalized form. */
+export const REMOTE_KEYS: ReadonlySet<string> = new Set(["kv_namespaces", "d1_databases", "r2_buckets", ...Object.keys(OTHER_BINDING_KEYS)]);
 
 const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
 
@@ -47,7 +49,8 @@ function varBinding(name: string, value: unknown): Binding {
   };
 }
 
-function bindingsOf(v: Obj, unresolved: Unresolved): Binding[] {
+/** `cleared`: entries a spread or computed part emptied (see clearContainer), whose keys not written after it are unknown. */
+function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Binding[] {
   const out: Binding[] = [];
   const each = (key: string, list: Obj[], nameKey: string, make: (b: Obj, name: string) => Binding) => {
     for (const b of list) {
@@ -56,7 +59,8 @@ function bindingsOf(v: Obj, unresolved: Unresolved): Binding[] {
       else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) unresolved.push({ key, reason: "an entry has no literal binding name" });
     }
   };
-  const remote = (b: Obj) => b.remote === true;
+  // Left out, `remote` is false (Wrangler's default); in a cleared entry it is not known unless written after the spread.
+  const remote = (b: Obj) => (Object.hasOwn(b, "remote") ? b.remote === true : cleared.has(b) ? null : false);
   each("kv_namespaces", objs(v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b) }));
   each("d1_databases", objs(v.d1_databases), "binding", (b, name) => ({
     type: "d1",
@@ -90,7 +94,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved): Binding[] {
 }
 
 /** `open`: the environment's own keys are not all known (a spread, a non-literal value), so its name may be set unseen. */
-function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, open = false): EnvConfig {
+function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, open = false): EnvConfig {
   const queues = isObj(v.queues) ? v.queues : {};
   const exportsMap = isObj(v.exports) ? v.exports : {};
   const topName = str(top.name);
@@ -101,7 +105,7 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, open = fa
     // The documented env-worker-name rule is a naming convention, not something the config states.
     worker_name_provenance: own ? "documented" : "inferred",
     account_id_hash: typeof v.account_id === "string" ? digestText(v.account_id) : null,
-    bindings: bindingsOf(v, unresolved),
+    bindings: bindingsOf(v, unresolved, cleared),
     queue_consumers: objs(queues.consumers).map((c) => ({
       queue: str(c.queue) ?? "",
       max_retries: Number.isInteger(c.max_retries) ? (c.max_retries as number) : null,
@@ -160,8 +164,11 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
   // Keys cleared by a non-literal part, per scope (null = top level, string = environment name); "*" means any key.
   const lost = new Map<string | null, Set<string>>();
   const lose = (scope: string | null, key: string) => lost.set(scope, (lost.get(scope) ?? new Set()).add(key));
+  const cleared = new WeakSet<Obj>();
   for (const d of read.dynamic) {
     const parent = clearContainer(root, parsePathKey(d.path), d.kept);
+    const held = valueAt(root, parent);
+    if (isObj(held)) cleared.add(held);
     const inEnv = parent[0] === "env" && typeof parent[1] === "string";
     const rel = inEnv ? parent.slice(2) : parent;
     const scope = inEnv ? (parent[1] as string) : null;
@@ -169,7 +176,7 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
   }
 
   const envsRaw = isObj(root.env) ? root.env : {};
-  const topEnv = envOf("default", root, root, []);
+  const topEnv = envOf("default", root, root, [], cleared);
   for (const k of lost.get(null) ?? []) topEnv.unresolved.push({ key: k, reason: DYNAMIC_REASON });
   if (root.env !== undefined && !isObj(root.env)) topEnv.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
 
@@ -191,7 +198,7 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
     if (lostTop.has("*")) unresolved.push({ key: "*", reason: DYNAMIC_REASON });
     for (const k of lost.get(name) ?? []) unresolved.push({ key: k, reason: DYNAMIC_REASON });
     // An environment whose own keys are not all known may set its own name: none is guessed for it.
-    return envOf(name, effective, root, unresolved, !isObj(raw) || (lost.get(name)?.has("*") ?? false));
+    return envOf(name, effective, root, unresolved, cleared, !isObj(raw) || (lost.get(name)?.has("*") ?? false));
   });
 
   const keyLines = (obj: Obj, prefix: (string | number)[]) =>

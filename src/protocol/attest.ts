@@ -256,7 +256,8 @@ function computedKeys(dynamic: readonly { path: string }[]): Set<string> {
 /** Whether a run would reach a real resource through this binding; null when it would not. */
 function reachOf(b: Binding, flag: boolean): "remote" | "remote_unknown" | null {
   if (("remote" in b && b.remote === true) || (b.type === "other" && REMOTE_BY_DEFAULT.has(b.config_key)) || (flag && b.type !== "var")) return "remote";
-  return !("remote" in b) && REMOTE_UNKNOWN.has(b.type) ? "remote_unknown" : null;
+  // A flag the config does not state (null: a spread or computed part in the entry) may be `true`, never read as local.
+  return ("remote" in b ? b.remote === null : REMOTE_UNKNOWN.has(b.type)) ? "remote_unknown" : null;
 }
 
 const REACH_EXPECTED = {
