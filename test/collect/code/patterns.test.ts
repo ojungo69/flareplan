@@ -57,6 +57,28 @@ describe("env.use", () => {
     expect(r.notExamined).toEqual([{ item: "src/index.ts:2", reason: "other" }]);
   });
 
+  it.each([
+    ["through a conditional", "save(c ? env.KV : env.KV2);"],
+    ["through a logical fallback", "save(env.KV ?? env.KV2);"],
+    ["in an array", "saveAll([env.KV]);"],
+    ["spread from an array", "saveAll(...[env.KV]);"],
+    ["returned through a conditional", "return c ? env.KV : null;"],
+  ])("reports a binding handed to other code %s", (_, body) => {
+    const r = scan(`export async function f(env, c) {\n  ${body}\n}\n`, { KV: "kv", KV2: "kv" });
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts:2", reason: "other" });
+  });
+
+  it("does not report a binding only tested by a conditional", () => {
+    expect(scan("export function f(env) { return env.KV ? 1 : 0; }\n", { KV: "kv" }).notExamined).toEqual([]);
+  });
+
+  // Pins the shortcut in ast.ts envTyped: an untyped env under another name is not followed.
+  it("does not see the env in an untyped parameter under another name (known limit)", () => {
+    const r = scan("export async function claim(e, slot) {\n  const v = await e.KV.get(slot);\n  if (!v) await e.KV.put(slot, '1');\n}\n", { KV: "kv" });
+    expect(r.facts).toEqual([]);
+    expect(r.notExamined).toEqual([]);
+  });
+
   it("reports env[name] with a computed name instead of guessing", () => {
     const r = scan("export function f(env, name) { return env[name]; }\n");
     expect(ofKind(r.facts, "env.use")).toEqual([]);
@@ -139,10 +161,45 @@ describe("queue consumer", () => {
         side_effects: ["external_fetch"],
         per_message_ack: false,
         dedup_signals: [],
+        complete: true,
         loc: { file: "src/index.ts", line: 20, column: 8 },
       },
     ]);
     expect(ofKind(facts, "queue.produce").map((f) => f.key)).toEqual(["queue.produce:src/index.ts#fetch"]);
+  });
+
+  it("tells a consumer it could not follow apart from one with no side effects", () => {
+    const none = scan("export default { async queue(batch) { for (const m of batch.messages) { console.log(m.id); m.ack(); } } };");
+    expect(ofKind(none.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: true });
+    expect(none.notExamined).toEqual([]);
+    const hidden = scan('import { deliver } from "./deliver";\nexport default { async queue(batch, env) { for (const m of batch.messages) { await deliver(m, env); m.ack(); } } };');
+    expect(ofKind(hidden.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: false });
+    expect(hidden.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
+  });
+
+  it.each([
+    ["an imported handler", 'import { handleQueue } from "./consumer";\nexport default { async fetch() { return new Response(); }, queue: handleQueue };'],
+    ["a member of another object", 'import { worker } from "./worker";\nexport default { queue: worker.queue };'],
+  ])("still gives %s a consumer fact, marked incomplete", (_, text) => {
+    const r = scan(text);
+    expect(ofKind(r.facts, "queue.consumer")).toEqual([
+      {
+        kind: "queue.consumer",
+        key: "queue.consumer:src/index.ts#queue",
+        fn: "queue",
+        side_effects: [],
+        per_message_ack: false,
+        dedup_signals: [],
+        complete: false,
+        loc: expect.objectContaining({ file: "src/index.ts", line: 2 }),
+      },
+    ]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
+  });
+
+  it("the snapshot schema still accepts a consumer fact without `complete` (older records)", () => {
+    const old = { kind: "queue.consumer", key: "queue.consumer:src/index.ts#queue", fn: "queue", side_effects: [], per_message_ack: false, dedup_signals: [] };
+    expect(CodeFact.parse({ ...old, loc: { file: "src/index.ts", line: 1, column: 0 } })).not.toHaveProperty("complete");
   });
 
   it("a dedup row written with ON CONFLICT DO NOTHING before fetch is a dedup signal; acks are seen", () => {
@@ -163,7 +220,55 @@ describe("queue consumer", () => {
       side_effects: ["external_fetch", "d1_write"],
       per_message_ack: true,
       dedup_signals: ["dedup_key_before_effect", "on_conflict", "idempotency_header"],
+      complete: true,
     });
+  });
+
+  // Each of these still repeats the fetch when a message comes twice: none is a sign of deduplication.
+  it.each([
+    ["an unchecked ON CONFLICT DO NOTHING before the fetch", "await env.DB.prepare('INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING').bind(m.body.id).run(); await fetch(URL);"],
+    ["an unchecked INSERT OR IGNORE before the fetch", "await env.DB.prepare('INSERT OR IGNORE INTO sent (id) VALUES (?)').bind(m.body.id).run(); await fetch(URL);"],
+    ["an upsert after the fetch", "await fetch(URL); await env.DB.prepare('INSERT INTO sent (id) VALUES (?) ON CONFLICT(id) DO UPDATE SET at = 1').bind(m.body.id).run();"],
+    ["a checked DO NOTHING after the fetch", "await fetch(URL); const r = await env.DB.prepare('INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING').bind(m.body.id).run(); if (r.meta.changes === 0) return;"],
+    ["a checked upsert before the fetch", "const r = await env.DB.prepare('INSERT OR REPLACE INTO sent (id) VALUES (?)').bind(m.body.id).run(); if (r.meta.changes === 0) continue; await fetch(URL);"],
+  ])("gives no dedup signal for %s", (_, body) => {
+    const r = scan(`const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} } } };`, { DB: "d1" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch", "d1_write"], dedup_signals: [], complete: true });
+  });
+
+  it("counts ON CONFLICT DO NOTHING when such inserts are all the consumer does", () => {
+    const r = scan("export default { async queue(batch, env) { for (const m of batch.messages) await env.DB.prepare('INSERT OR IGNORE INTO seen (id) VALUES (?)').bind(m.body.id).run(); } };", {
+      DB: "d1",
+    });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], dedup_signals: ["on_conflict"] });
+  });
+
+  it("an ack in a loop of its own, after the effects, is not a per-message ack", () => {
+    const r = scan(`export default {
+      async queue(batch, env) {
+        for (const m of batch.messages) await fetch("https://hooks.example.invalid", { body: String(m.id) });
+        batch.messages.forEach((m) => m.ack());
+      },
+    };`);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: false, complete: true });
+  });
+
+  // SQL that is not a literal SELECT may write; it counts as a write, as exec() does.
+  it.each([
+    ["SQL kept in a const", "const sql = 'INSERT INTO sent (id) VALUES (?)'; await env.DB.prepare(sql).bind(m.id).run();", true],
+    ["a template with a substitution", "await env.DB.prepare(`INSERT INTO ${TABLE} (id) VALUES (?)`).bind(m.id).run();", true],
+    ["a CTE write", "await env.DB.prepare('WITH v AS (SELECT ? AS id) INSERT INTO sent (id) SELECT id FROM v').bind(m.id).run();", false],
+  ])("counts D1 SQL it cannot classify (%s) as a write in a consumer", (_, body, reported) => {
+    const r = scan(`const TABLE = "sent";\nexport default { async queue(batch, env) { for (const m of batch.messages) { ${body} m.ack(); } } };`, { DB: "d1" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], per_message_ack: true, complete: true });
+    expect(r.notExamined).toEqual(reported ? [{ item: "src/index.ts:2", reason: "orm_or_dynamic_sql" }] : []);
+  });
+
+  it("a literal SELECT in a consumer is a read, not a side effect", () => {
+    const r = scan("export default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.prepare('SELECT 1 FROM sent WHERE id = ?').bind(m.id).first(); m.ack(); } } };", {
+      DB: "d1",
+    });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: true });
   });
 
   it("follows same-file helpers, and reports a call into imported code", () => {
@@ -177,7 +282,7 @@ describe("queue consumer", () => {
       };`,
       { OUT: "queue_producer" },
     );
-    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, dedup_signals: ["message_id_check"] });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, dedup_signals: ["message_id_check"], complete: false });
     expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
   });
 
@@ -190,7 +295,7 @@ describe("queue consumer", () => {
       }`,
       { FILES: "r2" },
     );
-    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ key: "queue.consumer:src/index.ts#queue", side_effects: ["r2_write"], per_message_ack: false });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ key: "queue.consumer:src/index.ts#queue", side_effects: ["r2_write"], per_message_ack: false, complete: false });
     expect(r.notExamined).toEqual([{ item: "src/index.ts#queue", reason: "other" }]);
   });
 
@@ -199,13 +304,13 @@ describe("queue consumer", () => {
       async queue(batch, env) { for (const m of batch.messages) { await this.process(m, env); m.ack(); } },
       async process(m, env) { await fetch("https://hooks.example.invalid", { method: "POST", body: JSON.stringify(m.body) }); },
     };`);
-    expect(ofKind(sibling.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true });
+    expect(ofKind(sibling.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
     expect(sibling.notExamined).toEqual([]);
     const helper = scan(`const svc = { async handle(m, env) { await env.OUT.send(m.body); }, log: (m) => console.log(m.id) };
     export default { async queue(batch, env) { for (const m of batch.messages) { await svc.handle(m, env); svc.log(m); } } };`, {
       OUT: "queue_producer",
     });
-    expect(ofKind(helper.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"] });
+    expect(ofKind(helper.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], complete: true });
     expect(helper.notExamined).toEqual([]);
   });
 
@@ -220,7 +325,7 @@ describe("queue consumer", () => {
     const r = scan(`async function handle(m, env) { await fetch("https://hooks.example.invalid", { body: String(m.id) }); }
       const svc = { handle, run: handle };
       export default { async queue(batch, env) { ${body} } };`);
-    expect(ofKind(r.facts, "queue.consumer")[0]?.side_effects).toEqual(["external_fetch"]);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], complete: true });
     expect(r.notExamined).toEqual([]);
   });
 
@@ -243,7 +348,7 @@ describe("queue consumer", () => {
       export default { async queue(batch, env) { batch.messages.forEach(save.bind(null, env)); } };`],
   ])("reports a consumer that reaches %s", (_, text) => {
     const r = scan(text, { OUT: "queue_producer", AUTH: "service" });
-    expect(ofKind(r.facts, "queue.consumer")[0]?.side_effects).toEqual([]);
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: [], complete: false });
     expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
   });
 
@@ -276,7 +381,7 @@ describe("queue consumer", () => {
       };`,
       { WEBHOOK_URL: "var" },
     );
-    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
     expect(r.notExamined).toEqual([]);
   });
 
@@ -284,7 +389,7 @@ describe("queue consumer", () => {
     const r = scan('export default { async queue(batch, env) { for (const m of batch.messages) { await env.DB.exec("INSERT INTO log VALUES (1)"); m.ack(); } } };', {
       DB: "d1",
     });
-    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], per_message_ack: true });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], per_message_ack: true, complete: true });
     expect(r.notExamined).toEqual([{ item: "src/index.ts:1", reason: "orm_or_dynamic_sql" }]);
   });
 });
@@ -527,6 +632,89 @@ describe("handlers, classes, imports, keys", () => {
     expect(ofKind(r.facts, "do.class")[0]?.uses_block_concurrency).toBe(true);
     expect(r.imports).toEqual(["./helper.js", "./room", "./lazy"]);
     expect(r.notExamined).toEqual([{ item: "src/index.ts:6", reason: "dynamic_import" }]);
+  });
+
+  const consumer = (text: string, kinds: BindingKinds = {}) => {
+    const r = scan(text, kinds);
+    return { handlers: ofKind(r.facts, "handler").map((f) => f.handler), consumer: ofKind(r.facts, "queue.consumer")[0], notExamined: r.notExamined };
+  };
+  const QUEUE = "async queue(batch, env) { for (const m of batch.messages) { await env.OUT.send(m.body); m.ack(); } }";
+
+  it("finds the handlers of a default export wrapped by Sentry.withSentry(options, handler)", () => {
+    const r = consumer(
+      `import * as Sentry from "@sentry/cloudflare";
+      export default Sentry.withSentry(
+        (env) => ({ dsn: env.SENTRY_DSN, tracesSampleRate: 1.0 }),
+        { async fetch(request, env) { return new Response("ok"); }, ${QUEUE} } satisfies ExportedHandler<Env>,
+      );`,
+      { OUT: "queue_producer" },
+    );
+    expect(r).toEqual({
+      handlers: ["fetch", "queue"],
+      consumer: expect.objectContaining({ key: "queue.consumer:src/index.ts#queue", side_effects: ["queue_send"], per_message_ack: true, complete: true }),
+      notExamined: [],
+    });
+  });
+
+  it("finds the handlers of instrument(handler, config) through top-level names, and of export { worker as default }", () => {
+    const instrumented = consumer(
+      `import { instrument } from "@microlabs/otel-cf-workers";
+      const handler = { ${QUEUE} } satisfies ExportedHandler<Env>;
+      const config = (env, trigger) => ({ exporter: { url: "https://otel.example.invalid" }, service: { name: "example-worker" } });
+      export default instrument(handler, config);`,
+      { OUT: "queue_producer" },
+    );
+    expect(instrumented).toMatchObject({ handlers: ["queue"], consumer: { side_effects: ["queue_send"], complete: true }, notExamined: [] });
+    // A tracing config's `fetch: { … }` is data, not a second fetch handler.
+    const literalConfig = consumer(`const worker = { async fetch() { return new Response(); } };
+      export default instrument(worker, { service: { name: "example-worker" }, fetch: { includeTraceContext: false } });`);
+    expect(literalConfig).toMatchObject({ handlers: ["fetch"], notExamined: [] });
+    const named = consumer(`const worker = { ${QUEUE} };\nexport { worker as default };`, { OUT: "queue_producer" });
+    expect(named).toMatchObject({ handlers: ["queue"], consumer: { side_effects: ["queue_send"], complete: true }, notExamined: [] });
+  });
+
+  it("finds a handler held in a class field of a default-exported class", () => {
+    const r = consumer(
+      `export default class extends WorkerEntrypoint {
+        queue = async (batch) => { for (const m of batch.messages) { await this.env.OUT.send(m.body); m.ack(); } };
+        static fetch = () => new Response();
+      }`,
+      { OUT: "queue_producer" },
+    );
+    expect(r).toMatchObject({ handlers: ["queue"], consumer: { key: "queue.consumer:src/index.ts#queue", side_effects: ["queue_send"], complete: true }, notExamined: [] });
+  });
+
+  // Each of these may hold a queue handler the file does not show: never silently "no consumer".
+  it.each([
+    ["a wrapper around an imported handler", 'import { handler } from "./handler";\nexport default withTracing(handler);'],
+    ["an app object made by new", 'import { Hono } from "hono";\nconst app = new Hono();\nexport default app;'],
+    ["a member of another object", 'import { workers } from "./workers";\nexport default workers.main;'],
+    ["a named import passed on", 'import { worker } from "./worker";\nexport default worker;'],
+    ["a named re-export", 'export { worker as default } from "./worker";'],
+    ["a spread into the handler object", 'import { base } from "./base";\nexport default { ...base, async fetch() { return new Response(); } };'],
+  ])("reports a default export whose handlers it cannot see: %s", (_, text) => {
+    const r = consumer(text, { OUT: "queue_producer" });
+    expect(r.consumer).toBeUndefined();
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts#default", reason: "other" });
+  });
+
+  it("keeps a queue handler two wrapper arguments both offer as a consumer it could not follow", () => {
+    const r = consumer(`export default merge({ ${QUEUE} }, { async queue(batch) {} });`, { OUT: "queue_producer" });
+    expect(r.handlers).toEqual(["queue"]);
+    expect(r.consumer).toMatchObject({ key: "queue.consumer:src/index.ts#queue", side_effects: [], complete: false });
+    expect(r.notExamined).toEqual([
+      { item: "src/index.ts#default", reason: "other" },
+      { item: "src/index.ts#queue", reason: "other" },
+    ]);
+  });
+
+  it.each([
+    ["a default-exported helper function", "export default function slugify(s) { return s.toLowerCase(); }"],
+    ["a default-exported literal", 'export default "example";'],
+    ["the default export of a relative module, passed on", 'import worker from "./worker";\nexport default worker;'],
+    ["a default re-export of a relative module", 'export { default } from "./worker";'],
+  ])("does not report %s, which holds no handlers of this file", (_, text) => {
+    expect(consumer(text).notExamined).toEqual([]);
   });
 
   it("keeps keys when lines are added above, and numbers repeats in source order", () => {

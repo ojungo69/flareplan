@@ -88,7 +88,17 @@ function handedOff(ctx: Ctx, notes: NotExamined): void {
     const b = bindingOf(n, ctx.fnOf.get(n)!);
     const kind = b ? ctx.kinds.get(b.name) : undefined;
     if (kind === undefined || !WATCHED.has(kind)) continue;
-    const { cur, parent } = outerOf(n, ctx);
+    let { cur, parent } = outerOf(n, ctx);
+    // The value flows on through `c ? KV : KV2` (not its test), `KV ?? KV2`, `[KV]` and `...KV`.
+    while (
+      parent &&
+      ((parent.type === "ConditionalExpression" && parent.test !== cur) ||
+        parent.type === "LogicalExpression" ||
+        parent.type === "ArrayExpression" ||
+        parent.type === "SpreadElement")
+    ) {
+      ({ cur, parent } = outerOf(parent, ctx));
+    }
     const leaves =
       ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent.arguments.includes(cur)) ||
       (parent?.type === "Property" && parent.value === cur && ctx.parent.get(parent)?.type === "ObjectExpression") ||
@@ -118,6 +128,8 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
     if (parsed.errors.some((e) => String(e.severity) === "Error")) return failed();
     const ctx = indexProgram(parsed.program as unknown as N, file, new Map(Object.entries(kinds)));
     const notes: NotExamined = [];
+    // Handlers hidden behind the default export (a wrapper, an import, a spread) may include a queue consumer.
+    if (ctx.opaqueDefault) notes.push({ item: `${file.path}#default`.slice(0, 300), reason: "other" });
     const uses = envUses(ctx, notes);
     const ops = kvOps(ctx);
     const stmts = d1Statements(ctx, notes);

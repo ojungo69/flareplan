@@ -80,6 +80,17 @@ describe("code snapshot: config and digests", () => {
     expect(s.scope.not_examined).toContainEqual({ item: "wrangler.jsonc, wrangler.toml", reason: "not_configured" });
     expect(s.scope.not_examined).toContainEqual({ item: "src/linked.ts", reason: "outside_root" });
   });
+
+  it("cuts a scope item longer than 300 characters instead of failing the snapshot", async () => {
+    await writeFile(join(repo, "wrangler.jsonc"), '{ "name": "example-worker" }');
+    const dir = `${"a".repeat(150)}/${"b".repeat(150)}`;
+    await mkdir(join(repo, dir), { recursive: true });
+    await symlink(join(base, "elsewhere.ts"), join(repo, dir, "linked.ts"));
+    const item = `${dir}/linked.ts`;
+    expect(item.length).toBeGreaterThan(300);
+    const s = await buildCodeSnapshot(repo, settings, NOW);
+    expect(s.scope.not_examined).toContainEqual({ item: item.slice(0, 300), reason: "outside_root" });
+  });
 });
 
 describe("code snapshot: facts from the fixtures", () => {
@@ -115,10 +126,11 @@ describe("code snapshot: facts from the fixtures", () => {
     expect(ofKind(s.facts, "queue.produce").map((f) => f.binding)).toEqual(["NOTIFY_QUEUE"]);
   });
 
-  it("booking-d1: reads UNIQUE/PRIMARY KEY constraints from migrations_dir and records the migration's digest", async () => {
+  it("booking-d1: reads migrations_dir, records the migration's digest, and lists no primary key as a UNIQUE constraint", async () => {
     await useFixture("booking-d1");
     const s = await buildCodeSnapshot(repo, settings, NOW);
-    expect(s.unique_constraints).toEqual([{ table: "slots", columns: ["id"] }]);
+    // slots.id is a PRIMARY KEY only: the list holds UNIQUE constraints (spec §8.1).
+    expect(s.unique_constraints).toEqual([]);
     expect(s.files.map((f) => f.path)).toContain("migrations/0001_slots.sql");
     expect(ofKind(s.facts, "d1.statement").map((f) => [f.key, f.op, f.conditional, f.returning])).toEqual([["d1.statement:src/booking.ts#claimSlot", "update", true, true]]);
     expect(ofKind(s.facts, "d1.check-then-act")).toEqual([]);
@@ -145,11 +157,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       ].join("\n"),
     );
     const s = await buildCodeSnapshot(repo, settings, NOW);
-    expect(s.unique_constraints).toEqual([
-      { table: "slots", columns: ["id"] },
-      { table: "holds", columns: ["id"] },
-      { table: "holds", columns: ["slot"] },
-    ]);
+    expect(s.unique_constraints).toEqual([{ table: "holds", columns: ["slot"] }]);
     expect(ofKind(s.facts, "d1.check-then-act").map((f) => [f.fn, f.mitigations])).toEqual([
       ["claimSlot", ["unique_constraint"]],
       ["remark", []],
@@ -188,6 +196,13 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (${columns});\n`);
     await claimWith(select, insert);
     expect(await mitigations()).toEqual([[]]);
+  });
+
+  it("a primary key the SELECT pins and the INSERT supplies is a mitigation, though not listed as UNIQUE", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT PRIMARY KEY, user TEXT);\n");
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["unique_constraint"]]);
+    expect((await buildCodeSnapshot(repo, settings, NOW)).unique_constraints).toEqual([]);
   });
 
   it("counts a composite UNIQUE when the SELECT tests every column of it with =", async () => {

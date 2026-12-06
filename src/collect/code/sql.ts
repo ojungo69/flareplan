@@ -150,24 +150,27 @@ function splitTop(body: string): string[] {
   return parts;
 }
 
-/** UNIQUE and PRIMARY KEY constraints (column or table level) and CREATE UNIQUE INDEX, from migration SQL. */
-export function uniqueConstraints(sqlText: string): { table: string; columns: string[] }[] {
+/**
+ * UNIQUE and PRIMARY KEY constraints (column or table level) and CREATE UNIQUE INDEX, from migration SQL.
+ * `primaryKey` marks a PRIMARY KEY that is not also declared UNIQUE.
+ */
+export function uniqueConstraints(sqlText: string): { table: string; columns: string[]; primaryKey: boolean }[] {
   const s = strip(sqlText);
-  const out: { table: string; columns: string[] }[] = [];
+  const out: { table: string; columns: string[]; primaryKey: boolean }[] = [];
   const createTable = new RegExp(String.raw`\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s*\(`, "gi");
   for (const m of s.matchAll(createTable)) {
     const table = unquote(m[1] ?? "");
     for (const raw of splitTop(balanced(s, m.index + m[0].length - 1))) {
       const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
-      const tableLevel = /^(?:UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
-      if (tableLevel) out.push({ table, columns: columns(tableLevel[1] ?? "") });
+      const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
+      if (tableLevel) out.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? "") });
       else if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(part)) {
         const column = new RegExp(`^${IDENT}`).exec(part)?.[0];
-        if (column) out.push({ table, columns: [unquote(column).toLowerCase()] });
+        if (column) out.push({ table, columns: [unquote(column).toLowerCase()], primaryKey: !/\bUNIQUE\b/i.test(part) });
       }
     }
   }
   const uniqueIndex = new RegExp(String.raw`\bCREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(([^)]*)\)`, "gi");
-  for (const m of s.matchAll(uniqueIndex)) out.push({ table: unquote(m[2] ?? ""), columns: columns(m[3] ?? "") });
+  for (const m of s.matchAll(uniqueIndex)) out.push({ table: unquote(m[2] ?? ""), columns: columns(m[3] ?? ""), primaryKey: false });
   return out;
 }

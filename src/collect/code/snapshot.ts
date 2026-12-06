@@ -35,12 +35,13 @@ function notExaminedReason(r: ParsedFile): NotExamined[number]["reason"] {
 }
 
 /**
- * UNIQUE and PRIMARY KEY constraints from each D1 binding's `migrations_dir/*.sql` (spec §8.1): all of them for the
- * snapshot, and by binding name, since a table of one database says nothing about another's.
+ * Constraints from each D1 binding's `migrations_dir/*.sql` (spec §8.1): the UNIQUE ones for the snapshot's list,
+ * and every UNIQUE and PRIMARY KEY by binding name for the per-fact mitigation, since a table of one database says
+ * nothing about another's.
  */
 async function readMigrations(repo: string, config: ProjectConfig | null, configDir: string, notExamined: NotExamined) {
   const files: { path: string; digest: Digest }[] = [];
-  const constraints: Unique[] = [];
+  const constraints: ReturnType<typeof uniqueConstraints> = [];
   const explicitDirs = new Map<string, boolean>();
   const dirsOf = new Map<string, Set<string>>();
   for (const b of bindingsOf(config)) {
@@ -55,7 +56,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     const paths = await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES);
     // The default directory may simply not exist; a configured one that is missing is reported.
     notExamined.push(...found.filter((f) => explicit || f.item !== dir));
-    const here: Unique[] = [];
+    const here: ReturnType<typeof uniqueConstraints> = [];
     for (const path of paths) {
       const text = await readInside(repo, path, WALK_LIMITS.maxFileBytes, notExamined);
       if (text === null) continue;
@@ -65,7 +66,10 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     inDir.set(dir, here);
     constraints.push(...here);
   }
-  const unique = new Map(constraints.map((c) => [`${c.table.toLowerCase()}\0${c.columns.join(",")}`, c]));
+  // Primary keys stay out of the list: nearly every table has one, and the schema field means UNIQUE (spec §8.1).
+  const unique = new Map(
+    constraints.flatMap((c): [string, Unique][] => (c.primaryKey ? [] : [[`${c.table.toLowerCase()}\0${c.columns.join(",")}`, { table: c.table, columns: c.columns }]])),
+  );
   // shortcut: a binding whose environments use different migrations dirs gets no constraint; intersect them if that hides real ones.
   const byBinding = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (inDir.get([...dirs][0]!) ?? []) : []]));
   return { files, constraints: [...unique.values()], byBinding };
@@ -142,9 +146,11 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`
   // that names a declaration file is read twice; it is listed once.
   const read = [...new Map(files.map((f) => [f.path, f])).values()].sort((a, b) => byText(a.path, b.path));
+  // The schema caps a scope item at 300 characters: a long path is cut here, once, so it can never fail the snapshot.
+  const skipped = notExamined.map((n) => ({ item: n.item.slice(0, 300), reason: n.reason }));
   const scope = {
     examined: read.flatMap((f) => (unparsed.has(f.path) ? [] : [f.path])),
-    not_examined: [...new Map(notExamined.map((n) => [`${n.item}\0${n.reason}`, n])).values()].sort((a, b) => byText(`${a.item}\0${a.reason}`, `${b.item}\0${b.reason}`)),
+    not_examined: [...new Map(skipped.map((n) => [`${n.item}\0${n.reason}`, n])).values()].sort((a, b) => byText(`${a.item}\0${a.reason}`, `${b.item}\0${b.reason}`)),
   };
   const body = {
     files: read,

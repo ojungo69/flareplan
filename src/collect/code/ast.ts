@@ -35,6 +35,8 @@ export interface Ctx {
   fnOf: Map<N, Fn>;
   /** Worker handlers by name: the function when this file defines it, and the node that names it. */
   handlers: Map<HandlerName, { fn: N | null; at: N }>;
+  /** The default export may hold handlers this file does not show (a wrapper call, an import, a spread). */
+  opaqueDefault: boolean;
   /** Top-level functions of this file by name, so calls into them can be followed. */
   functions: Map<string, N>;
   /** Local names bound by value imports: calls into them are not followed. */
@@ -232,30 +234,81 @@ export function topLevel(program: N, name: string): N | null {
   return null;
 }
 
-/** Handlers of the default export (object or class, possibly through a top-level name) and exported handler functions. */
-function handlersOf(program: N): Ctx["handlers"] {
+const HOLDERS = new Set(["ObjectExpression", "ClassDeclaration", "ClassExpression"]);
+// A member holding one of these is data, not a handler: the `fetch: { … }` of a tracing config.
+const DATA = new Set(["ObjectExpression", "ArrayExpression", "Literal", "TemplateLiteral"]);
+// Names and wrapper calls followed: `withSentry(options, instrument(handler, config))` is two calls deep.
+const HOLDER_DEPTH = 4;
+const isRelative = (spec: unknown) => typeof spec === "string" && /^\.\.?(?:\/|$)/.test(spec);
+
+/** Whether `name` is the default import of a relative module, whose default export is examined in that file. */
+const importsRelativeDefault = (program: N, name: string): boolean =>
+  program.body.some(
+    (s: N) => s.type === "ImportDeclaration" && isRelative(s.source.value) && s.specifiers.some((sp: N) => sp.type === "ImportDefaultSpecifier" && sp.local.name === name),
+  );
+
+/**
+ * The objects and classes a default export takes its handlers from: the value, a top-level name, or the arguments
+ * of a wrapper call (`Sentry.withSentry(options, handler)`, `instrument(handler, config)`); function arguments are
+ * options, not handlers. `opaque` when it can hide handlers: a call or `new` with no such argument, a member, a
+ * name not declared here. A function or a literal holds none.
+ */
+function defaultHolders(program: N, value: N, depth: number): { holders: N[]; opaque: boolean } {
+  const x = unwrap(value);
+  if (HOLDERS.has(x.type)) return { holders: [x], opaque: false };
+  if (x.type === "Identifier") {
+    const top = depth < HOLDER_DEPTH ? topLevel(program, x.name) : null;
+    return top ? defaultHolders(program, top, depth + 1) : { holders: [], opaque: !importsRelativeDefault(program, x.name) };
+  }
+  if ((x.type === "CallExpression" || x.type === "NewExpression") && depth < HOLDER_DEPTH) {
+    const holders = x.arguments.flatMap((a: N) => (isFunction(unwrap(a)) ? [] : defaultHolders(program, a, depth + 1).holders));
+    return { holders, opaque: holders.length === 0 };
+  }
+  return { holders: [], opaque: !(FUNCTIONS.has(x.type) || x.type === "Literal" || x.type === "TemplateLiteral") };
+}
+
+/**
+ * Handlers of the default export (`export default`, `export { x as default }`; see defaultHolders) and exported
+ * handler functions. A handler two holders both offer is kept without a body, and the default export is opaque.
+ */
+function handlersOf(program: N): { handlers: Ctx["handlers"]; opaqueDefault: boolean } {
   const out: Ctx["handlers"] = new Map();
   const fnOrRef = (v: N): N | null => {
     const x = unwrap(v);
     const target = x.type === "Identifier" ? topLevel(program, x.name) : x;
     return isFunction(target) ? target : null;
   };
-  for (const s of program.body) {
-    if (s.type === "ExportDefaultDeclaration") {
-      let d = unwrap(s.declaration);
-      if (d.type === "Identifier") d = topLevel(program, d.name) ?? d;
-      if (d.type === "ObjectExpression") {
-        for (const p of d.properties) {
-          const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
-          if (isHandlerName(name)) out.set(name, { fn: fnOrRef(p.value), at: p.key });
-        }
-      } else if (d.type === "ClassDeclaration" || d.type === "ClassExpression") {
-        for (const m of d.body.body) {
-          const name = m.type === "MethodDefinition" && m.kind === "method" && !m.static ? keyName(m.key, m.computed) : null;
-          if (isHandlerName(name)) out.set(name, { fn: m.value, at: m.key });
-        }
+  let opaque = false;
+  const offered = new Map<HandlerName, { fn: N | null; at: N }[]>();
+  const offer = (name: HandlerName, h: { fn: N | null; at: N }) => offered.set(name, [...(offered.get(name) ?? []), h]);
+  const take = ({ holders, opaque: hidden }: { holders: N[]; opaque: boolean }) => {
+    opaque ||= hidden;
+    for (const h of holders) {
+      for (const m of h.type === "ObjectExpression" ? h.properties : h.body.body) {
+        const name = m.type === "Property" || ((m.type === "MethodDefinition" || m.type === "PropertyDefinition") && !m.static) ? keyName(m.key, m.computed) : null;
+        // A spread or a computed key can add any handler.
+        if (name === null && (m.type === "SpreadElement" || m.computed)) opaque = true;
+        else if (!isHandlerName(name) || (m.type === "MethodDefinition" && m.kind !== "method") || !m.value || DATA.has(unwrap(m.value).type)) continue;
+        else offer(name, { fn: m.type === "MethodDefinition" ? m.value : fnOrRef(m.value), at: m.key });
       }
     }
+  };
+  for (const s of program.body) {
+    if (s.type === "ExportDefaultDeclaration") take(defaultHolders(program, s.declaration, 0));
+    if (s.type !== "ExportNamedDeclaration") continue;
+    for (const sp of s.specifiers ?? []) {
+      if ((sp.exported.name ?? sp.exported.value) !== "default") continue;
+      // `export { default } from "./worker"` passes on a default export that is examined in that module.
+      if (s.source) opaque ||= !(isRelative(s.source.value) && (sp.local.name ?? sp.local.value) === "default");
+      else take(defaultHolders(program, sp.local, 0));
+    }
+  }
+  for (const [name, list] of offered) {
+    // Which one runs is not known: the handler is kept, with no body to examine.
+    out.set(name, list.length === 1 ? list[0]! : { fn: null, at: list[0]!.at });
+    if (list.length > 1) opaque = true;
+  }
+  for (const s of program.body) {
     const d = s.type === "ExportNamedDeclaration" ? s.declaration : null;
     if (d?.type === "FunctionDeclaration" && isHandlerName(d.id?.name) && !out.has(d.id.name)) out.set(d.id.name, { fn: d, at: d.id });
     if (d?.type === "VariableDeclaration") {
@@ -265,7 +318,7 @@ function handlersOf(program: N): Ctx["handlers"] {
       }
     }
   }
-  return out;
+  return { handlers: out, opaqueDefault: opaque };
 }
 
 function topFunctions(program: N): Map<string, N> {
@@ -309,7 +362,12 @@ function bindEnvParam(param: N | undefined, fn: Fn, ctx: Ctx): void {
   else if (p.type === "ObjectPattern") destructureEnv(p, fn, ctx);
 }
 
-/** A parameter typed `Env`, `BookingEnv`, …: it holds the Worker env whatever its name (`claim(bindings: Env)`). */
+/**
+ * A parameter typed `Env`, `BookingEnv`, …: it holds the Worker env whatever its name (`claim(bindings: Env)`).
+ * shortcut: an untyped parameter under another name (`claim(e, slot)` called as `claim(env, slot)`) is not seen as
+ * the env, so its binding calls give no facts and no scope entry; bind the parameters of called same-file functions
+ * if JavaScript Workers lose facts this way.
+ */
 function envTyped(param: N): boolean {
   const p = param.type === "AssignmentPattern" ? param.left : param;
   const t = p.typeAnnotation?.typeAnnotation;
@@ -347,6 +405,7 @@ export function lineStartsOf(text: string): number[] {
 /** Walks the program once, iteratively, so a long `a + a + …` chain cannot overflow the stack. */
 export function indexProgram(program: N, file: { path: string; text: string }, kinds: ReadonlyMap<string, Binding["type"]>): Ctx {
   const module: Fn = { node: null, name: "<module>", parent: null, envNames: new Set(), aliases: new Map() };
+  const { handlers, opaqueDefault } = handlersOf(program);
   const ctx: Ctx = {
     path: file.path,
     text: file.text,
@@ -356,7 +415,8 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     subtreeEnd: [],
     parent: new Map(),
     fnOf: new Map(),
-    handlers: handlersOf(program),
+    handlers,
+    opaqueDefault,
     functions: topFunctions(program),
     imported: importedNames(program),
     envPatterns: new Set(),

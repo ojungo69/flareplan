@@ -58,9 +58,14 @@ export interface ParsedConfig {
 
 /** Reads cloudflare.config.ts without running it: the parser child extracts only literal values (spec §8.1). */
 export async function runConfigParser(file: { path: string; text: string }, opts: { timeoutMs: number }): Promise<ParsedConfig> {
+  return parseConfig(file, opts);
+}
+
+/** runConfigParser with the child's script open, as parseSources has it, so a stand-in can crash or hang in tests. */
+export async function parseConfig(file: { path: string; text: string }, opts: { timeoutMs: number; worker?: string }): Promise<ParsedConfig> {
   const failed = (reason: NonNullable<ParsedConfig["reason"]>): ParsedConfig => ({ ok: false, reason, value: null, dynamic: [], lines: {} });
   if (bracketDepth(file.text) > MAX_BRACKET_DEPTH) return failed("too_deep");
-  const run = await runChild(WORKER, { mode: "config", file }, opts.timeoutMs);
+  const run = await runChild(opts.worker ?? WORKER, { mode: "config", file }, opts.timeoutMs);
   const got = ConfigLine.safeParse(run.lines[0]);
   return got.success ? (got.data as ParsedConfig) : failed(run.failure ?? "parser_crash");
 }

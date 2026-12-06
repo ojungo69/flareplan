@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { bracketDepth, parseSources, runConfigParser, runParser, type SourceFile, workerPath } from "../../../src/collect/code/scan.ts";
+import { bracketDepth, parseConfig, parseSources, runConfigParser, runParser, type SourceFile, workerPath } from "../../../src/collect/code/scan.ts";
 
 const FAKE = fileURLToPath(new URL("../../../fixtures/code/fake-worker.mjs", import.meta.url));
 const file = (path: string, text: string): SourceFile => ({ path, text, lang: "ts" });
@@ -148,6 +148,20 @@ describe("runConfigParser", () => {
       expect(await read(`export default ${call};\n`)).toEqual({ ok: true, value: { name: "x" }, dynamic: [{ path: "", line: 1 }], lines: { name: 1 } });
     },
   );
+
+  // A stand-in child that would answer `ok` shows the guard turns the file away before any child starts.
+  it("turns away a config nested deeper than 1,000 brackets before starting the child", async () => {
+    const config = { path: "cloudflare.config.ts", text: `export default { a: ${"[".repeat(1001)}${"]".repeat(1001)} };\n` };
+    expect(await parseConfig({ ...config, text: "export default {};\n" }, { ...opts, worker: FAKE })).toEqual({ ok: true, value: {}, dynamic: [], lines: {} });
+    expect(await parseConfig(config, { ...opts, worker: FAKE })).toEqual({ ok: false, reason: "too_deep", value: null, dynamic: [], lines: {} });
+    expect(await runConfigParser(config, opts)).toMatchObject({ ok: false, reason: "too_deep" });
+  });
+
+  it("reports a child that crashes as parser_crash and one that never answers as timeout, with no value", async () => {
+    const config = (text: string) => ({ path: "cloudflare.config.ts", text });
+    expect(await parseConfig(config("CRASH"), { ...opts, worker: FAKE })).toEqual({ ok: false, reason: "parser_crash", value: null, dynamic: [], lines: {} });
+    expect(await parseConfig(config("HANG"), { timeoutMs: 1500, worker: FAKE })).toEqual({ ok: false, reason: "timeout", value: null, dynamic: [], lines: {} });
+  });
 
   it("says when there is no default-exported object", async () => {
     expect(await read("const config = {};\nexport default config;\n")).toMatchObject({ ok: false, reason: "no_default_export" });

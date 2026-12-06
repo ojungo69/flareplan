@@ -46,6 +46,12 @@ export const CodeFact = z.discriminatedUnion("kind", [
     side_effects: z.array(SideEffect),
     per_message_ack: z.boolean(),
     dedup_signals: z.array(DedupSignal),
+    /**
+     * False when the scanner could not follow the whole consumer (its body is in another file, or it calls code
+     * that was not examined): `side_effects` then lists only what was seen, and an empty list does not mean "none".
+     * The scanner always sets it; a record without it predates the field and says nothing either way.
+     */
+    complete: z.boolean().optional(),
     loc: Loc,
   }),
   z.object({ kind: z.literal("queue.produce"), key: CodeKey, binding: z.string(), fn: z.string(), loc: Loc }),
@@ -94,6 +100,11 @@ export const CodeSnapshot = z.object({
   config: ProjectConfig.nullable(),
   facts: z.array(CodeFact),
   secret_names: z.array(z.object({ name: z.string(), source: RelPath })),
+  /**
+   * UNIQUE constraints and unique indexes from the D1 migrations (spec §8.1), PRIMARY KEYs left out. A table listed
+   * here is not protected from a check-then-act unless the constraint covers what the check tests: the per-fact
+   * `unique_constraint` mitigation of `d1.check-then-act` says that, per database.
+   */
   unique_constraints: z.array(z.object({ table: z.string(), columns: z.array(z.string()) })),
   scope: Scope,
   digest: Digest,

@@ -41,14 +41,15 @@ export function produceDrafts(ctx: Ctx): Draft[] {
 function effectsByCall(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[]): Map<N, SideEffect> {
   const out = new Map<N, SideEffect>();
   for (const o of kv) if (o.op === "put" || o.op === "delete") out.set(o.call, "kv_write");
-  for (const s of stmts) if (s.shape.op === "insert" || s.shape.op === "update" || s.shape.op === "delete") out.set(s.call, "d1_write");
+  const reads = new Set(stmts.flatMap((s) => (s.shape.op === "select" ? [s.call] : [])));
   for (const n of ctx.nodes) {
     if (isGlobalFetch(n)) out.set(n, "external_fetch");
     const c = bindingCall(n, ctx);
     if (c?.kind === "queue_producer" && SEND.has(c.method)) out.set(n, "queue_send");
     else if (c?.kind === "r2" && R2_WRITE.has(c.method)) out.set(n, "r2_write");
-    // exec() runs SQL text that is not classified (reported by d1Statements): counted as a write to be safe.
-    else if (c?.kind === "d1" && c.method === "exec") out.set(n, "d1_write");
+    // Any SQL but a literal SELECT may write, and counts as a write to be safe: exec() text, SQL kept in a variable
+    // or built at run time (both reported by d1Statements), and SQL that is neither a read nor a known write (a CTE).
+    else if (c?.kind === "d1" && (c.method === "exec" || (c.method === "prepare" && !reads.has(n)))) out.set(n, "d1_write");
     else if (c?.kind === "durable_object" && DO_STUB.has(c.method)) out.set(n, "do_call");
   }
   return out;
@@ -104,11 +105,11 @@ const CHAIN_MAX = 100;
 /**
  * The consumer's nodes plus those of the same-file functions and methods it calls, each with the position in the
  * consumer where it runs. Any call whose target is not seen (imported code, an unknown `this.x()`, a method of an
- * object of unknown origin, a binding kind whose effects are not modelled) makes the consumer partial and is
- * reported, so a part never examined does not read as "no side effects". `known` holds names whose values come
- * from examined code: the batch, the execution context, parameters given such values.
+ * object of unknown origin, a binding kind whose effects are not modelled) makes the consumer partial, so a part
+ * never examined does not read as "no side effects". `known` holds names whose values come from examined code: the
+ * batch, the execution context, parameters given such values.
  */
-function reach(ctx: Ctx, root: N, label: string, notes: NotExamined, effectOf: Map<N, SideEffect>, known: Set<string>): { node: N; at: number }[] {
+function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, known: Set<string>): { scope: { node: N; at: number }[]; partial: boolean } {
   const out: { node: N; at: number }[] = [];
   const seen = new Set<N>([root]);
   const methods = siblingMethods(ctx, root);
@@ -248,8 +249,7 @@ function reach(ctx: Ctx, root: N, label: string, notes: NotExamined, effectOf: M
     }
   };
   visit(root, null, known);
-  if (partial) notes.push({ item: `${ctx.path}#${label}`.slice(0, 300), reason: "other" });
-  return out;
+  return { scope: out, partial };
 }
 
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */
@@ -286,40 +286,46 @@ const isIdent = (e: N, name: string) => unwrap(e).type === "Identifier" && unwra
 export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: NotExamined): Draft[] {
   const handler = ctx.handlers.get("queue");
   if (!handler) return [];
-  if (!handler.fn) {
-    // `queue: worker.queue` and the like: the consumer's body is not in this file.
-    notes.push({ item: `${ctx.path}#queue`, reason: "other" });
-    return [];
-  }
+  // Null for `queue: importedHandler`, `queue: worker.queue` and the like: the consumer's body is not in this file.
   const consumer = handler.fn;
-  const fn = unitName(ctx.fnOf.get(consumer)!);
+  const fn = consumer ? unitName(ctx.fnOf.get(consumer)!) : "queue";
   const effectOf = effectsByCall(ctx, kv, stmts);
   const stmtOf = new Map(stmts.map((s) => [s.call, s]));
   // The batch and the execution context come from the runtime; the env parameter is recognised on its own.
-  const scope = reach(ctx, consumer, fn, notes, effectOf, new Set([consumer.params[0], consumer.params[2]].flatMap(boundNames)));
+  const known = consumer ? new Set([consumer.params[0], consumer.params[2]].flatMap(boundNames)) : new Set<string>();
+  const { scope, partial } = consumer ? reach(ctx, consumer, effectOf, known) : { scope: [], partial: true };
+  // Reported, and marked on the fact: what was not followed may hold effects, so an empty list is not "none".
+  if (partial) notes.push({ item: `${ctx.path}#${fn}`.slice(0, 300), reason: "other" });
   const effects = scope.flatMap(({ node, at }) => {
     const e = effectOf.get(node);
     return e ? [{ e, at, node }] : [];
   });
-  const loops = messageLoops(ctx, consumer);
-  const own = nodesWithin(ctx, consumer);
-  const inLoop = (pred: (n: N, variable: string) => boolean) => loops.some((l) => own.some((n) => within(n, l.body) && pred(n, l.variable)));
+  const loops = consumer ? messageLoops(ctx, consumer) : [];
+  const own = consumer ? nodesWithin(ctx, consumer) : [];
+  const inLoop = (l: { variable: string; body: N }, pred: (n: N, variable: string) => boolean) => own.some((n) => within(n, l.body) && pred(n, l.variable));
 
-  // A D1 insert that skips or detects a duplicate, before any other effect: a dedup key claimed first.
-  const isClaim = (s: D1Stmt | undefined) => s?.shape.op === "insert" && (s.shape.ignoresDuplicate || s.checksChanges);
+  // A dedup key claimed first: an insert whose result is checked, so a duplicate can skip what follows. An unchecked
+  // insert does not stop the effects after it, and one that overwrites on conflict claims nothing.
+  const isClaim = (s: D1Stmt | undefined) => s?.shape.op === "insert" && s.checksChanges && (!s.shape.onConflict || s.shape.ignoresDuplicate);
   const claims = effects.filter((x) => isClaim(stmtOf.get(x.node)));
-  const others = effects.filter((x) => !claims.includes(x));
+  const firstOther = Math.min(...effects.filter((x) => !claims.includes(x)).map((x) => x.at));
   const signals = new Set<DedupSignal>();
-  if (claims.length > 0 && others.length > 0 && Math.min(...claims.map((x) => x.at)) < Math.min(...others.map((x) => x.at))) {
-    signals.add("dedup_key_before_effect");
+  if (firstOther < Infinity && claims.some((x) => x.at < firstOther)) signals.add("dedup_key_before_effect");
+  // ON CONFLICT DO NOTHING or INSERT OR IGNORE skips a duplicate. It guards other effects only as a claim made before
+  // them; unchecked, it counts only when such inserts are all the consumer does. An upsert skips nothing.
+  const ignoring = effects.filter((x) => stmtOf.get(x.node)?.shape.ignoresDuplicate);
+  if ((ignoring.length > 0 && ignoring.length === effects.length) || ignoring.some((x) => claims.includes(x) && x.at < firstOther)) {
+    signals.add("on_conflict");
   }
-  if (scope.some(({ node }) => stmtOf.get(node)?.shape.onConflict)) signals.add("on_conflict");
   if (scope.some(({ node }) => node.type === "Literal" && typeof node.value === "string" && /^idempotency-key$/i.test(node.value))) {
     signals.add("idempotency_header");
   }
   // Weak: message IDs change when a producer sends the same notice twice (spec §8.1).
-  if (inLoop((n, v) => n.type === "MemberExpression" && memberName(n) === "id" && isIdent(n.object, v))) signals.add("message_id_check");
-  const acks = inLoop((n, v) => n.type === "CallExpression" && memberName(unwrap(n.callee)) === "ack" && isIdent(unwrap(n.callee).object, v));
+  if (loops.some((l) => inLoop(l, (n, v) => n.type === "MemberExpression" && memberName(n) === "id" && isIdent(n.object, v)))) signals.add("message_id_check");
+  // An ack counts only in a loop that reaches an effect (by where the effect runs, so helpers count): acks in a loop
+  // of their own, after the effects, leave one failure free to send the whole batch again (spec §9.3).
+  const isAck = (n: N, v: string) => n.type === "CallExpression" && memberName(unwrap(n.callee)) === "ack" && isIdent(unwrap(n.callee).object, v);
+  const acks = loops.some((l) => effects.some((x) => x.at >= l.body.start && x.at < l.body.end) && inLoop(l, isAck));
   return [
     {
       symbol: fn,
@@ -330,6 +336,7 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
         side_effects: SIDE_EFFECTS.filter((k) => effects.some((x) => x.e === k)),
         per_message_ack: acks,
         dedup_signals: SIGNALS.filter((s) => signals.has(s)),
+        complete: !partial,
         loc: locAt(ctx, handler.at.start),
       },
     },
