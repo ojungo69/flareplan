@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { fixtureTransport } from "../../../src/collect/account/fixture.ts";
-import { type AccountTarget, resolveAccountTarget, unconfirmedLabelAction } from "../../../src/collect/account/identity.ts";
+import { type AccountTarget, confirmAccountLabel, labelAction, resolveAccountTarget, unconfirmedLabelAction } from "../../../src/collect/account/identity.ts";
 import type { Identity } from "../../../src/collect/account/transport.ts";
 import { COMMANDS } from "../../../src/commands/index.ts";
 import { digestText } from "../../../src/core/canonical.ts";
@@ -38,24 +38,35 @@ function action(v: unknown): Action {
   const text = JSON.stringify(a);
   for (const raw of [A, B, "example-account"]) expect(text).not.toContain(raw);
   expect(Object.keys(COMMANDS)).toContain(a.do.argv[1]);
-  expect(a).toMatchObject({ actor: "user", blocking: ["account-snapshot"] });
+  // The scope token of the account snapshot (plan, wave-2 pinned decisions), not a record ID.
+  expect(a).toMatchObject({ actor: "user", blocking: ["account"] });
   return a;
 }
 
-const REMEDIES = ["wrangler-account-id", "single-account-cf-profile"];
+const CONFIRM_MAIN = ["flareplan", "inspect", "--account", "--confirm-label", "main"];
+/** Two environments on two labels and no default one: inspect cannot tell which account to read. */
+const perEnv: ProjectSettings = {
+  project: "booking-app",
+  environments: { staging: { account: "main", deployed: true }, production: { account: "prod", deployed: true, production: true } },
+  accounts: { main: { cf_profile: "default" }, prod: { cf_profile: "prod" } },
+};
 
 describe("resolveAccountTarget", () => {
   it("two accounts and no mapping: asks the user with a count only, never IDs or names", async () => {
     const identity = await fixtureTransport(fileURLToPath(new URL("../../../fixtures/account/two-accounts", import.meta.url))).whoami();
     expect(identity).toMatchObject(two);
     const a = action(resolveAccountTarget(bare, configWith(null), identity, noRegistry));
-    expect(a).toMatchObject({ kind: "ask_user", actor: "user", why: { params: { count: 2 } }, options: REMEDIES });
+    expect(a).toMatchObject({ kind: "ask_user", actor: "user", why: { params: { count: 2 } } });
+    // Options stand for values of an argv placeholder (spec §13.2); the remedies are in done_when.
+    expect(a.options).toBeUndefined();
   });
 
   it("two accounts with a settings label but no registry hash: names remedies that work, not the mapping it already has", () => {
     const a = action(resolveAccountTarget(mapped, configWith(null), two, noRegistry));
-    expect(a).toMatchObject({ kind: "ask_user", why: { template: "account_ambiguous", params: { count: 2 } }, options: REMEDIES });
+    expect(a).toMatchObject({ kind: "ask_user", why: { template: "account_ambiguous", params: { count: 2 } } });
     expect(a.done_when).toMatch(/^the Wrangler config sets account_id/);
+    // The settings label can be confirmed once a cf_profile reaches only that account.
+    expect(a.done_when).toMatch(/--confirm-label main/);
     expect(a.done_when).not.toContain("maps the default environment");
   });
 
@@ -65,10 +76,51 @@ describe("resolveAccountTarget", () => {
       { label: "elsewhere", hash: digestText("0000000000000000000000000000ffff") },
     ]);
     const a = action(resolveAccountTarget(bare, null, two, reg));
-    expect(a).toMatchObject({ kind: "ask_user", why: { params: { count: 2, labels: "main" } }, options: ["main", ...REMEDIES] });
+    expect(a).toMatchObject({ kind: "ask_user", why: { params: { count: 2, labels: "main" } } });
     // Naming an offered label works because registry.json already maps it; done_when says so.
     expect(a.done_when).toMatch(/offered labels/);
     expect(action(resolveAccountTarget(bare, null, two, noRegistry)).done_when).not.toMatch(/offered labels/);
+  });
+
+  it("several labels and no default environment: asks before any account is read, with the labels only", () => {
+    // Without a default label, the only reachable account would have been listed and saved as the project's (§8.2, §14).
+    for (const config of [configWith(null), configWith(A)]) {
+      const a = action(resolveAccountTarget(perEnv, config, one, noRegistry));
+      expect(a).toMatchObject({ kind: "confirm_account", why: { template: "account_per_environment_ambiguous", params: { count: 2, labels: "main, prod" } } });
+      expect(a.do.argv).toEqual(["flareplan", "inspect", "--account"]);
+    }
+    expect(labelAction(perEnv)).toEqual(action(resolveAccountTarget(perEnv, null, two, noRegistry)));
+    // An unconfirmed snapshot cannot pass for any of them either.
+    expect(action(unconfirmedLabelAction(perEnv, "unlabeled")).why.template).toBe("account_per_environment_ambiguous");
+    // One label for every environment, or a default one, settles it.
+    const oneLabel: ProjectSettings = { ...perEnv, environments: { staging: { account: "main", deployed: true }, production: { account: "main", deployed: true } } };
+    expect(labelAction(oneLabel)).toBeNull();
+    expect(labelAction({ ...perEnv, environments: { ...perEnv.environments, default: { account: "main", deployed: true } } })).toBeNull();
+    expect(labelAction(bare)).toBeNull();
+  });
+
+  it("keeps labels that are not keys out of the ambiguous-label params", () => {
+    const odd: ProjectSettings = { ...perEnv, environments: { staging: { account: "main", deployed: true }, production: { account: "Prod Account‮", deployed: true } } };
+    const a = action(labelAction(odd));
+    expect(a.why.params).toEqual({ count: 2, labels: "main" });
+    expect(JSON.stringify(a)).not.toContain("Prod Account");
+  });
+
+  it("a config whose account_id is not a literal is never resolved to the only account", () => {
+    // spec §8.1: a non-literal value is unknown. Wrangler's account_id or cf's accountId (cloudflare.config.ts).
+    const dynamicTop = (path: string): ProjectConfig => ({ ...configWith(null), dynamic: [{ path, line: 2 }], environments: [{ ...configWith(null).environments[0]!, unresolved: [{ key: "*", reason: "not a literal" }] }] });
+    const literalAccountId: ProjectConfig = { ...configWith(null), unknown_keys: [{ path: "accountId", line: 3 }] };
+    for (const config of [dynamicTop("account_id"), dynamicTop("accountId"), dynamicTop(""), literalAccountId]) {
+      const a = action(resolveAccountTarget(mapped, config, one, noRegistry));
+      expect(a).toMatchObject({ kind: "confirm_account", why: { template: "config_account_unreadable", params: { label: "main" } } });
+      expect(a.do.argv).toEqual(CONFIRM_MAIN);
+      expect(action(resolveAccountTarget(bare, config, one, noRegistry)).do.argv).toEqual(["flareplan", "inspect", "--account"]);
+      // A label a person confirmed in registry.json resolves it (spec §8.2: the mapping comes first).
+      expect(resolveAccountTarget(mapped, config, two, registry([{ label: "main", hash: digestText(B) }]))).toEqual({ label: "main", accountId: B, profile: "default" });
+    }
+    // A non-literal part elsewhere in the config leaves the account alone.
+    const otherDynamic: ProjectConfig = { ...configWith(null), dynamic: [{ path: "kv_namespaces[0].id", line: 4 }] };
+    expect(resolveAccountTarget(mapped, otherDynamic, one, noRegistry)).toMatchObject({ label: "unlabeled", accountId: A });
   });
 
   it("the config's account_id wins over the only-account rule and labels the target from the settings", () => {
@@ -84,12 +136,15 @@ describe("resolveAccountTarget", () => {
   it("a config account that the registry maps to another label's account is a conflict", () => {
     const a = action(resolveAccountTarget(mapped, configWith(A), two, registry([{ label: "main", hash: digestText(B) }])));
     expect(a).toMatchObject({ kind: "confirm_account", why: { template: "account_mapping_conflict" } });
+    // Only a person re-confirming the label (or a corrected config) can change registry.json.
+    expect(a.do.argv).toEqual(CONFIRM_MAIN);
   });
 
   it("without account_id, the settings label maps to an account through the registry", () => {
     expect(resolveAccountTarget(mapped, configWith(null), two, registry([{ label: "main", hash: digestText(B) }]))).toEqual({ label: "main", accountId: B, profile: "default" });
     const a = action(resolveAccountTarget(mapped, null, one, registry([{ label: "main", hash: digestText(B) }])));
     expect(a).toMatchObject({ kind: "confirm_account", why: { template: "mapped_account_not_accessible" } });
+    expect(a.do.argv).toEqual(CONFIRM_MAIN);
   });
 
   it("without account_id or a mapping, the only account is the target, but never under the settings label", () => {
@@ -112,6 +167,9 @@ describe("resolveAccountTarget", () => {
     const a = action(unconfirmedLabelAction(mapped, labelOf(mapped, null)));
     expect(a).toMatchObject({ kind: "confirm_account", why: { template: "account_label_unconfirmed", params: { label: "unlabeled", expected: "main" } } });
     expect(a.done_when).toMatch(/account_id/);
+    // The registry's only writer: a person confirms the label in a terminal (plan, wave-2 pinned decisions).
+    expect(a.do.argv).toEqual(CONFIRM_MAIN);
+    expect(a.done_when).toMatch(/registry\.json/);
     expect(unconfirmedLabelAction(mapped, labelOf(mapped, configWith(A)))).toBeNull();
     // Settings that name no label claim no account: nothing to confirm, and inspect does not block.
     expect(unconfirmedLabelAction(bare, labelOf(bare, null))).toBeNull();
@@ -133,7 +191,7 @@ describe("resolveAccountTarget", () => {
     }
     // A registry label that is not a key is neither offered nor given to a snapshot.
     const reg = registry([{ label: "Bad Label\u202e", hash: digestText(A) }]);
-    expect(action(resolveAccountTarget(bare, null, two, reg))).toMatchObject({ why: { params: { count: 2 } }, options: REMEDIES });
+    expect(action(resolveAccountTarget(bare, null, two, reg)).why.params).toEqual({ count: 2 });
     expect(resolveAccountTarget(bare, null, one, reg)).toEqual({ label: "unlabeled", accountId: A, profile: null });
   });
 
@@ -159,5 +217,49 @@ describe("resolveAccountTarget", () => {
 
   it("a sign-in with no accounts asks the user to confirm the account", () => {
     expect(action(resolveAccountTarget(bare, null, { authenticated: true, accounts: [] }, noRegistry))).toMatchObject({ kind: "confirm_account", why: { params: { count: 0 } } });
+  });
+
+  it("whoami output FlarePlan cannot read is cf drift, not a sign-in to repeat", () => {
+    const a = action(resolveAccountTarget(mapped, configWith(A), { authenticated: false, accounts: [], reason: "unexpected_output" }, noRegistry));
+    expect(a).toMatchObject({ kind: "ask_user", why: { template: "cf_whoami_unrecognized", params: { reason: "unexpected_output", profile: "default" } } });
+    expect(a.done_when).not.toMatch(/sign in/);
+  });
+});
+
+describe("confirmAccountLabel (inspect --account --confirm-label, human-only)", () => {
+  const confirm = (identity: Identity, reg: Registry = noRegistry, config: ProjectConfig | null = configWith(null), settings: ProjectSettings = mapped) =>
+    confirmAccountLabel(settings, config, "main", identity, reg);
+
+  it("maps the label to the single account its cf_profile reaches, by hash only", () => {
+    const reg = registry([{ label: "prod", hash: digestText(B) }]);
+    const projects = [{ repo: "/repo", project: "booking-app", account_label: "main" }];
+    const out = confirm(one, { ...reg, projects });
+    expect(out).toEqual({ version: 1, projects, accounts: [{ label: "prod", hash: digestText(B) }, { label: "main", hash: digestText(A) }] });
+    expect(JSON.stringify(out)).not.toContain(A);
+    // The input registry is left as it was: loadRegistry hands out one shared empty registry.
+    expect(reg.accounts).toHaveLength(1);
+  });
+
+  it("replaces the label's earlier mapping, leaving other labels alone", () => {
+    const out = confirm(one, registry([{ label: "main", hash: digestText(B) }, { label: "other", hash: digestText(A) }]));
+    expect(out).toMatchObject({ accounts: [{ label: "other", hash: digestText(A) }, { label: "main", hash: digestText(A) }] });
+  });
+
+  it("refuses unless exactly one account is reachable, and writes nothing", () => {
+    expect(action(confirm(two))).toMatchObject({ kind: "confirm_account", why: { template: "confirm_label_not_single", params: { label: "main", count: 2 } }, do: { argv: CONFIRM_MAIN } });
+    expect(action(confirm({ authenticated: true, accounts: [] }))).toMatchObject({ why: { params: { count: 0 } } });
+    expect(action(confirm({ authenticated: false, accounts: [], reason: "not_signed_in" }))).toMatchObject({ kind: "grant_permission", why: { template: "cf_sign_in_unconfirmed" } });
+  });
+
+  it("refuses an account that the Wrangler config's account_id for the label's environment contradicts", () => {
+    expect(action(confirm(one, noRegistry, configWith(B)))).toMatchObject({ why: { template: "account_mapping_conflict", params: { label: "main" } } });
+    expect(confirm(one, noRegistry, configWith(A))).toMatchObject({ accounts: [{ label: "main", hash: digestText(A) }] });
+    // The config's account for another label's environment says nothing about this one.
+    const [top, staging] = configWith(B).environments;
+    const prodElsewhere: ProjectConfig = { ...configWith(B), environments: [top!, { ...staging!, account_id_hash: null }, { ...staging!, name: "production" }] };
+    expect(confirm(one, noRegistry, prodElsewhere, perEnv)).toMatchObject({ accounts: [{ label: "main", hash: digestText(A) }] });
+    // An environment whose own account the config does not state as a literal is what confirming is for.
+    const unreadable: ProjectConfig = { ...configWith(B), environments: [{ ...top!, unresolved: [{ key: "*", reason: "not a literal" }] }] };
+    expect(confirm(one, noRegistry, unreadable)).toMatchObject({ accounts: [{ label: "main", hash: digestText(A) }] });
   });
 });

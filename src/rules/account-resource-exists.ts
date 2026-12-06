@@ -1,3 +1,4 @@
+import { configAccountUnreadable } from "../collect/account/identity.ts";
 import { makeAction } from "../core/actions.ts";
 import type { OpName, Resource } from "../core/schema/account.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -75,7 +76,7 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 1,
+  version: 2,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
@@ -117,7 +118,10 @@ export const accountResourceExists: Rule = {
         examined: [m.config.file, `account snapshot ${account.id}`],
         not_examined: skipped.map((item) => ({ item: item.slice(0, 300), reason: "other" as const })),
       };
-      const problem = accountProblem(m, env, account);
+      // With no settings label, the config's hash decides; it proves nothing when the config does not state the
+      // environment's own account (an emptied environment keeps the top level's inherited account_id).
+      const unmapped = m.settings.environments?.[env.name] === undefined;
+      const problem = accountProblem(m, env, account) ?? (unmapped && configAccountUnreadable(m.config, env) ? "account_unresolved" : null);
       if (problem) {
         out.push(
           result(accountResourceExists, {
@@ -173,7 +177,7 @@ export const accountResourceExists: Rule = {
               severity: "high",
               message: `${w.type} could not be checked: ${w.op} was ${coverage ? `not complete (${coverage.status})` : "not taken"}.`,
               evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
-              actions: [coverageAction(w.op, coverage?.status ?? "skipped")],
+              actions: [coverageAction(w.op, coverage, account.cf_version)],
             }),
           );
           continue;

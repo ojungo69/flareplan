@@ -44,8 +44,10 @@ describe("ALLOWLIST", () => {
       const { fact, requiredPermission } = ALLOWLIST[op];
       if (fact !== null) expect(seed.get(fact), op).toContain(`\`${requiredPermission}\``);
     }
-    // No seed fact quotes these permissions yet: /workers/workers (what `cf workers list` reads), DO namespaces, Worker settings.
-    expect(OpName.options.filter((op) => ALLOWLIST[op].fact === null)).toEqual(["workers.list", "workers.settings", "do.namespaces.list"]);
+    // Only these may lack a seed fact: /workers/workers (what `cf workers list` reads) and DO namespaces until the
+    // wave-2 sources owner adds their facts, and Worker settings, which cf cannot list. No other listing may lose its fact.
+    const factless = OpName.options.filter((op) => ALLOWLIST[op].fact === null);
+    expect(factless.filter((op) => !["workers.list", "workers.settings", "do.namespaces.list"].includes(op))).toEqual([]);
   });
 });
 

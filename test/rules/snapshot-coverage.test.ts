@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { ALLOWLIST } from "../../src/collect/account/allowlist.ts";
 import { actionsOf } from "../../src/core/actions.ts";
-import { AccountSnapshot } from "../../src/core/schema/account.ts";
+import { AccountSnapshot, type OpCoverage, OpName } from "../../src/core/schema/account.ts";
 import { snapshotCoverage } from "../../src/rules/snapshot-coverage.ts";
 import { account, model, withBindings, withOp } from "./deterministic-model.ts";
 
 const run = (over: Parameters<typeof model>[0]) => snapshotCoverage.evaluate(model(over));
+/** The snapshot with one listing's coverage patched (status, reason, codes). */
+const withCoverage = (op: OpName, patch: Partial<OpCoverage>) => AccountSnapshot.parse({ ...account, operations: account.operations.map((o) => (o.op === op ? { ...o, ...patch } : o)) });
 
 describe("snapshot.coverage (spec §9.2)", () => {
   it("gives one result per referenced listing, and passes when all are complete", () => {
@@ -50,9 +53,37 @@ describe("snapshot.coverage (spec §9.2)", () => {
     expect(run({ account: missing }).find((x) => x.subject === "d1.databases.list")).toMatchObject({ status: "unknown", actions: [{ kind: "refresh_snapshot", why: { template: "listing_not_taken" } }] });
   });
 
-  it("asks the user, never to refresh, for a denied listing whose permission no fact names", () => {
-    const r = run({ account: withOp("do.namespaces.list", "denied") }).find((x) => x.subject === "do.namespaces.list");
-    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", actor: "user", why: { template: "listing_denied_unknown_permission" } }] });
+  it.each<[OpName]>([["kv.namespaces.list"], ["workers.list"], ["do.namespaces.list"]])("names the permission and fact of a denied %s from ALLOWLIST, as inspect does", (op) => {
+    // One table for both: inspect and check never disagree on what to grant (the wave-1 review's two tables).
+    const { requiredPermission: permission, fact } = ALLOWLIST[op];
+    const r = run({ account: withOp(op, "denied") }).find((x) => x.subject === op);
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "grant_permission", actor: "user", why: { template: "listing_denied" } }] });
+    expect(r?.actions[0]?.why.params).toEqual({ op, permission, ...(fact === null ? {} : { fact }) });
+  });
+
+  it("asks the user, never the agent, about a listing that re-running cannot complete", () => {
+    // Drift, a missing page echo or FlarePlan's page limit come back on every inspect: a refresh would loop.
+    for (const [status, reason, template] of [
+      ["unsupported", "unparseable_stdout", "cf_output_unrecognized"],
+      ["error", "exit_nonzero", "cf_output_unrecognized"],
+      ["partial", "total_unknown", "cf_output_unrecognized"],
+      ["partial", "max_pages", "listing_limit"],
+    ] as const) {
+      const r = run({ account: withCoverage("kv.namespaces.list", { status, reason }) }).find((x) => x.subject === "kv.namespaces.list");
+      expect(r, reason).toMatchObject({ status: "unknown", freshness: "unavailable", actions: [{ kind: "ask_user", actor: "user", why: { template, params: { op: "kv.namespaces.list", status, reason } } }] });
+    }
+  });
+
+  it("lets the agent refresh a listing that failed for a transient reason", () => {
+    for (const [status, reason, codes] of [["partial", "timeout", []], ["partial", "count_mismatch", []], ["error", "exit_nonzero", [7003]]] as const) {
+      const r = run({ account: withCoverage("kv.namespaces.list", { status, reason, error_codes: [...codes] }) }).find((x) => x.subject === "kv.namespaces.list");
+      expect(r?.actions, reason).toMatchObject([{ kind: "refresh_snapshot", actor: "agent", why: { template: "listing_incomplete" } }]);
+    }
+  });
+
+  it("cites every permission fact ALLOWLIST names", () => {
+    const facts = OpName.options.flatMap((op) => (ALLOWLIST[op].fact === null ? [] : [ALLOWLIST[op].fact]));
+    expect([...snapshotCoverage.sources].sort()).toEqual([...new Set(facts)].sort());
   });
 
   it("is unknown, with the config question, when no config could be read", () => {

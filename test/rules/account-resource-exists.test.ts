@@ -3,9 +3,11 @@ import { actionsOf } from "../../src/core/actions.ts";
 import { AccountSnapshot, type OpCoverage } from "../../src/core/schema/account.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { accountResourceExists } from "../../src/rules/account-resource-exists.ts";
+import { snapshotCoverage } from "../../src/rules/snapshot-coverage.ts";
 import { account, model, settings, withBindings, withEnv, withOp, withoutResources } from "./deterministic-model.ts";
 
 const run = (over: Parameters<typeof model>[0]) => accountResourceExists.evaluate(model(over));
+const withCoverage = (op: OpCoverage["op"], patch: Partial<OpCoverage>) => AccountSnapshot.parse({ ...account, operations: account.operations.map((o) => (o.op === op ? { ...o, ...patch } : o)) });
 const find = (over: Parameters<typeof model>[0], subject: string) => run(over).find((r) => r.subject === subject);
 const kv = (id: string) => ({ type: "kv" as const, name: "BOOKINGS", id, remote: false });
 
@@ -33,11 +35,35 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
     expect(gone?.status).toBe("fail");
   });
 
-  it.each<[OpCoverage["status"]]>([["denied"], ["partial"], ["error"], ["unsupported"], ["skipped"]])("is unknown, never fail, when the listing is %s", (status) => {
-    const r = find({ account: withOp("kv.namespaces.list", status), config: withBindings("staging", [kv("00000000000000000000000000000099")]) }, "staging.BOOKINGS");
+  it.each<[OpCoverage["status"], string | null, string]>([
+    ["denied", "requires Workers KV Storage Metadata Read", "grant_permission"],
+    ["partial", "timeout", "refresh_snapshot"],
+    ["partial", "max_pages", "ask_user"],
+    ["error", "exit_nonzero", "ask_user"],
+    ["unsupported", "unparseable_stdout", "ask_user"],
+    ["skipped", "identity_changed", "refresh_snapshot"],
+  ])("is unknown, never fail, when the listing is %s (%s)", (status, reason, kind) => {
+    const r = find({ account: withCoverage("kv.namespaces.list", { status, reason }), config: withBindings("staging", [kv("00000000000000000000000000000099")]) }, "staging.BOOKINGS");
     expect(r).toMatchObject({ status: "unknown", freshness: "unavailable" });
     expect(r?.actions).toHaveLength(1);
-    expect(r?.actions[0]?.kind).toBe(status === "denied" ? "grant_permission" : "refresh_snapshot");
+    // Only a transient failure is the agent's to retry; drift and limits repeat on every inspect.
+    expect(r?.actions[0]).toMatchObject({ kind, actor: kind === "refresh_snapshot" ? "agent" : "user" });
+  });
+
+  it("gives the same Action as snapshot.coverage for the same listing, so check shows it once", () => {
+    const m = { account: withCoverage("kv.namespaces.list", { status: "partial", reason: "max_pages" }) };
+    const coverage = snapshotCoverage.evaluate(model(m)).find((r) => r.subject === "kv.namespaces.list");
+    expect(find(m, "default.BOOKINGS")?.actions).toEqual(coverage?.actions);
+  });
+
+  it("does not take an inherited account_id for an environment whose own account the config does not state", () => {
+    // normalizeConfig empties an environment with a non-literal part and then copies the top level's inherited
+    // account_id into it, so the hash matches the snapshot although the environment's own account is unknown.
+    const unmapped = ProjectSettings.parse({ ...settings, environments: { default: settings.environments!.default! } });
+    const dynamicStaging = withEnv("staging", { account_id_hash: account.account.hash, unresolved: [{ key: "*", reason: "contains a value that is not a literal" }] });
+    expect(find({ settings: unmapped, config: dynamicStaging }, "staging.account")).toMatchObject({ status: "unknown", actions: [{ kind: "confirm_account", why: { template: "account_unresolved" } }] });
+    // A settings label still resolves it (spec §8.2: the mapping comes first).
+    expect(find({ config: dynamicStaging }, "staging.account")).toBeUndefined();
   });
 
   it("names the permission to grant for a denied listing, from the facts", () => {
