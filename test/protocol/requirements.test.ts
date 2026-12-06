@@ -102,7 +102,9 @@ describe("parallel edits (Review Focus 3)", () => {
   });
 
   it.each([
-    ["older than 60 s", () => ({ pid: process.pid, at: new Date(Date.now() - 120_000).toISOString() })],
+    // core/lock.ts: a lock whose owner is alive is never taken over (a suspended writer keeps it); one with no
+    // readable pid ages out after 60 s.
+    ["with no pid, older than 60 s", () => ({ at: new Date(Date.now() - 120_000).toISOString() })],
     ["whose process is gone", () => ({ pid: spawnSync(process.execPath, ["-e", ""]).pid, at: new Date().toISOString() })],
   ])("take over a lock %s", async (_label, holder) => {
     const lock = join(t.root.privateDir, "requirements/.edit.lock");
