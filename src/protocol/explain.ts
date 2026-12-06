@@ -6,7 +6,7 @@ import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Decision, DecisionDeps, DecisionJudgment, Obligation } from "../core/schema/records.ts";
 import { ALL_RULES } from "../rules/index.ts";
-import { isSecretsFile, testLabel } from "./attest.ts";
+import { isSecretsFile, runLocation, testLabel } from "./attest.ts";
 import { acceptance } from "./packet.ts";
 
 // flareplan explain DEC: why the decision was made, whether its reconsider-when conditions fired, and what is
@@ -124,7 +124,7 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
   const cur = currentDeps(d, m, opts.files ?? new Map(m.code.files.map((f) => [f.path, f.digest])));
   const reconsider = d.not_selected.flatMap((n) => n.reconsider_when.map((p) => ({ candidate: n.candidate, predicate: p, status: evaluatePredicate(p, d.deps, cur, m) })));
   const mine = d.obligations.filter((o) => o.candidate === d.selected);
-  const where = (run: Digest): "here" | "elsewhere, not run here" | "unknown" => (opts.localRuns === undefined ? "unknown" : opts.localRuns.has(run) ? "here" : "elsewhere, not run here");
+  const where = (run: Digest) => runLocation(opts.localRuns, run);
   return {
     decision: { id: d.id, title: d.title, status: d.status, review: d.review, selected: d.selected },
     why,

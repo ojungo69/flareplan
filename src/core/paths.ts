@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { chmod, link, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { makeAction } from "./actions.ts";
 import { sha256Hex } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
 
@@ -107,18 +108,30 @@ async function refuseNonFile(path: string): Promise<void> {
   if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: st.isSymbolicLink() ? "symlink" : "not_a_regular_file" });
 }
 
-/** Temp file in the same directory, then rename. The final path must be absent or a regular file, never a symlink. */
-export async function writeFileAtomic(path: string, data: string, mode = 0o644): Promise<void> {
-  await refuseNonFile(path);
+/** Write and sync an exclusively owned temporary file before publishing it. */
+async function writeTemp(path: string, data: string, mode: number): Promise<string> {
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+  // If open fails (including a name collision), do not unlink a file we did not create.
+  const fh = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try {
-    const fh = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
     try {
       await fh.writeFile(data, "utf8");
       await fh.sync();
     } finally {
       await fh.close();
     }
+    return tmp;
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
+}
+
+/** Temp file in the same directory, then rename. The final path must be absent or a regular file, never a symlink. */
+export async function writeFileAtomic(path: string, data: string, mode = 0o644): Promise<void> {
+  await refuseNonFile(path);
+  const tmp = await writeTemp(path, data, mode);
+  try {
     await rename(tmp, path);
   } catch (e) {
     await unlink(tmp).catch(() => {});
@@ -126,46 +139,44 @@ export async function writeFileAtomic(path: string, data: string, mode = 0o644):
   }
 }
 
-/** Writes a file that must not exist yet, never through a link (EEXIST when something is there). */
-async function writeNew(path: string, data: string, mode: number): Promise<void> {
-  const fh = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
-  try {
-    await fh.writeFile(data, "utf8");
-    await fh.sync();
-  } finally {
-    await fh.close();
-  }
-}
-
 /** What link() gives on a volume without hard links (exFAT, some network mounts). */
 const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV"]);
 
 /**
- * Creates `path` with `data` only if nothing is there, as one step: a complete temp file is hard-linked into place,
- * so a reader sees no file or all of it. False when the path exists (a link included; it is never followed).
- * shortcut: on a volume without hard links the file is written in place, so a reader can see it half written. Between
- * link and unlink the file has a second name, so another process's read in that moment is refused as a hard link
- * (not seen in 90 parallel inits), and a crash there leaves the name until the `.<name>.*.tmp` beside it is removed.
- * Use an exclusive rename instead once Node offers one.
+ * Creates `path` only if absent by linking a complete temp file. An exclusive rename would also avoid the
+ * interval in which readers reject the two links, and the orphaned temp name if the writer crashes there.
  */
 export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
-  await writeNew(tmp, data, mode);
+  const tmp = await writeTemp(path, data, mode);
   try {
     await link(tmp, path);
     return true;
   } catch (e) {
-    if (errno(e) === "EEXIST") return false;
-    if (!NO_HARD_LINKS.has(errno(e) ?? "")) throw e;
+    const code = errno(e);
+    if (code === "EEXIST") return false;
+    if (!NO_HARD_LINKS.has(code ?? "")) throw e;
+    // Some filesystems refuse the link operation before testing whether the destination exists.
+    try {
+      await lstat(path);
+      return false;
+    } catch (e) {
+      if (errno(e) !== "ENOENT") throw e;
+    }
+    throw new FlareplanError("E_NOT_ALLOWED", {
+      path: basename(path),
+      expected: "a state filesystem that supports atomic exclusive publication with hard links",
+      got: "link_unavailable",
+      fix: makeAction("state:exclusive-publication", {
+        kind: "resolve_conflict",
+        actor: "user",
+        template: "state_filesystem",
+        argv: [],
+        options: ["Use --state-dir under FLAREPLAN_HOME on a filesystem that supports hard links, then retry the original command."],
+        doneWhen: "the original command can create the complete state file",
+      }),
+    });
   } finally {
     await unlink(tmp).catch(() => {});
-  }
-  try {
-    await writeNew(path, data, mode);
-    return true;
-  } catch (e) {
-    if (errno(e) === "EEXIST") return false;
-    throw e;
   }
 }
 
@@ -193,10 +204,10 @@ export async function appendFileSafe(path: string, line: string): Promise<void> 
  * second name. Every read, since an agent can place a file anywhere FlarePlan reads, and a hard link to .dev.vars
  * passes every check on its own name and its realpath, then is parsed and may be echoed in an error.
  */
-export async function readFileCapped(path: string, maxBytes: number): Promise<string> {
+export async function openReadableFile(path: string) {
   let fh;
   try {
-    // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it. O_NOFOLLOW closes the window after safePath's lstat.
+    // O_NONBLOCK avoids hanging on a FIFO. O_NOFOLLOW closes the window after safePath's lstat.
     fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   } catch (e) {
     if (errno(e) === "ENOENT") throw new FlareplanError("E_NOT_FOUND", { path });
@@ -208,18 +219,37 @@ export async function readFileCapped(path: string, maxBytes: number): Promise<st
     if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
     // 0 is a file deleted since the open (a lock just released), not a second name.
     if (st.nlink > 1) throw new FlareplanError("E_NOT_ALLOWED", { path, expected: "a file with one name (a hard link can give a secrets file another)", got: "hard_link" });
-    const tooLarge = () => new FlareplanError("E_VALIDATION", { path, expected: `at most ${maxBytes} bytes`, got: "too_large" });
-    if (st.size > maxBytes) throw tooLarge();
-    // Never buffer more than maxBytes + 1: a file that grew after fstat must not be read whole.
-    const buf = Buffer.alloc(maxBytes + 1);
-    let len = 0;
+    return { fh, size: st.size };
+  } catch (e) {
+    await fh.close();
+    throw e;
+  }
+}
+
+export async function readFileCapped(path: string, maxBytes: number): Promise<string> {
+  const { fh, size } = await openReadableFile(path);
+  const tooLarge = () => new FlareplanError("E_VALIDATION", { path, expected: `at most ${maxBytes} bytes`, got: "too_large" });
+  try {
+    if (size > maxBytes) throw tooLarge();
+    const chunks: Buffer[] = [];
+    let buf = Buffer.alloc(size + 1);
+    let offset = 0;
+    let total = 0;
     for (;;) {
-      const { bytesRead } = await fh.read(buf, len, buf.length - len, null);
-      if (bytesRead === 0) break;
-      len += bytesRead;
-      if (len > maxBytes) throw tooLarge();
+      const { bytesRead } = await fh.read(buf, offset, buf.length - offset, null);
+      if (bytesRead === 0) {
+        return chunks.length === 0 ? buf.toString("utf8", 0, offset) : Buffer.concat([...chunks, buf.subarray(0, offset)], total).toString("utf8");
+      }
+      total += bytesRead;
+      offset += bytesRead;
+      if (total > maxBytes) throw tooLarge();
+      if (offset === buf.length) {
+        // The file grew after fstat. Read at most one byte past the cap.
+        chunks.push(buf);
+        buf = Buffer.alloc(Math.min(64 * 1024, maxBytes + 1 - total));
+        offset = 0;
+      }
     }
-    return buf.toString("utf8", 0, len);
   } finally {
     await fh.close();
   }

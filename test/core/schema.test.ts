@@ -55,6 +55,16 @@ function thrown(fn: () => unknown): FlareplanError {
   throw new Error("expected a FlareplanError");
 }
 
+it("loads existing requirements and decisions whose code keys include a quote or backtick", () => {
+  for (const key of ["kv.read:src/it's.ts#read", "kv.read:src/a`b.ts#read"]) {
+    const req = { key: "booking", title: "Booking", statement: "Hold a slot", priority: "must", capabilities: [], semantics: {}, links: { code: [key] } };
+    expect(RequirementInput.safeParse(req).success).toBe(true);
+    const d = JSON.parse(readFileSync(new URL("../../fixtures/schema/Decision.json", import.meta.url), "utf8"));
+    d.candidates[0].claims[0].evidence = [{ code: key }];
+    expect(Decision.safeParse(d).success).toBe(true);
+  }
+});
+
 describe("fixtures", () => {
   it("cover every top-level schema and nothing else", () => {
     const files = readdirSync(fixtureDir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));

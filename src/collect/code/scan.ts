@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as z from "zod";
@@ -124,8 +125,13 @@ const ConfigLine = z.object({
 
 type Failure = "parser_crash" | "timeout";
 
+/** The hook's deadline spans config parsing, source batches and retries within one scan. */
+export const parserCancellation = new AsyncLocalStorage<AbortSignal>();
+
 /** Runs one child: the env holds only PATH, stderr is dropped (it can quote the source), output is capped. */
 function runChild(worker: string, input: unknown, timeoutMs: number): Promise<{ lines: unknown[]; failure: Failure | null }> {
+  const signal = parserCancellation.getStore();
+  signal?.throwIfAborted();
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [worker], {
       env: { PATH: process.env.PATH ?? "", NAPI_RS_ENFORCE_VERSION_CHECK: "1" },
@@ -135,14 +141,17 @@ function runChild(worker: string, input: unknown, timeoutMs: number): Promise<{ 
     let size = 0;
     let failure: Failure | null = null;
     let settled = false;
-    const timer = setTimeout(() => {
+    const stop = () => {
       failure = "timeout";
       child.kill("SIGKILL");
-    }, timeoutMs);
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener("abort", stop, { once: true });
     const settle = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
       // The last piece is "" after a final newline, or a line cut off by a crash.
       const lines = Buffer.concat(chunks).toString("utf8").split("\n").slice(0, -1);
       resolve({

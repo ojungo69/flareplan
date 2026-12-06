@@ -121,7 +121,7 @@ async function canRead(path: string): Promise<boolean> {
 }
 
 /** lstat every entry; a symlink or special file is reported and never followed. `private` also checks the mode bits. */
-export async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivate: boolean, skip: string | readonly string[] | null = null, limits = { entries: MAX_ENTRIES, depth: MAX_DEPTH }): Promise<void> {
+export async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivate: boolean, skip: ((full: string, rel: string) => boolean) | null = null, limits = { entries: MAX_ENTRIES, depth: MAX_DEPTH }): Promise<void> {
   let names: string[];
   try {
     names = (await readdir(dir)).sort();
@@ -147,11 +147,36 @@ export async function walk(dir: string, rel: string, depth: number, acc: Walk, i
     if (st.isSymbolicLink()) acc.problems.push({ problem: "symlink", path });
     else if (!st.isDirectory() && !st.isFile()) acc.problems.push({ problem: "special_file", path });
     else if (isPrivate && (st.mode & 0o077) !== 0) acc.problems.push({ problem: "permissions", path });
-    if (st.isDirectory() && !(typeof skip === "string" ? full === skip : skip?.includes(full))) {
+    if (st.isDirectory() && !skip?.(full, path)) {
       if (depth < limits.depth) await walk(full, path, depth + 1, acc, isPrivate, skip, limits);
       else acc.problems.push({ problem: "depth_limit", path });
     }
   }
+}
+
+export async function walkHome(root: StateRoot, limits = { entries: MAX_ENTRIES, depth: MAX_DEPTH }): Promise<Walk> {
+  // The private home holds raw account IDs in snapshots, so its mode bits matter (spec §6.1). It is walked
+  // whether or not the state root exists yet: another project's snapshots live there too.
+  const priv: Walk = { problems: [], entries: 0 };
+  // The check cache and the attest records grow with every edit; each gets its own entry budget so they cannot hide snapshots/.
+  const bulk = new Map<string, string>();
+  await walk(root.home, "", 0, priv, true, (full, rel) => {
+    if (full === root.root) return true; // the state root has its own pass above
+    if (!/^state\/[a-f0-9]{16}\/(checks|attest)$/.test(rel)) return false;
+    bulk.set(full, rel);
+    return true;
+  }, limits);
+  for (const [dir, rel] of bulk) {
+    // A link here was already reported by the walk above; never follow it.
+    if (!(await lstat(dir).catch(() => null))?.isDirectory()) continue;
+    const sub: Walk = { problems: [], entries: 0 };
+    await walk(dir, rel, 0, sub, true, (full) => full === root.root, limits);
+    priv.problems.push(...sub.problems);
+    priv.entries += sub.entries;
+  }
+  const homeMode = ((await lstat(root.home).catch(() => null))?.mode ?? 0) & 0o077;
+  if (homeMode !== 0) priv.problems.push({ problem: "permissions", path: "." });
+  return priv;
 }
 
 /** flareplan doctor: the state root and the private home, checked without following any link (spec §14). */
@@ -189,22 +214,7 @@ export const doctor: Command = (argv, ctx) =>
         found.push(...acc.problems, ...(await ledgerProblems(root)));
         entries += acc.entries;
       }
-      // The private home holds raw account IDs in snapshots, so its mode bits matter (spec §6.1). It is walked
-      // whether or not the state root exists yet: another project's snapshots live there too.
-      const priv: Walk = { problems: [], entries: 0 };
-      // The check cache and the attest records grow with every edit; each gets its own entry budget so they cannot hide snapshots/.
-      const bulk = ["checks", "attest"].map((d) => join(root.privateDir, d));
-      await walk(root.home, "", 0, priv, true, [root.root, ...bulk]); // the state root has its own pass above
-      for (const dir of bulk) {
-        // A link here was already reported by the walk above; never follow it.
-        if (!(await lstat(dir).catch(() => null))?.isDirectory()) continue;
-        const sub: Walk = { problems: [], entries: 0 };
-        await walk(dir, dir.slice(root.home.length + 1), 0, sub, true);
-        priv.problems.push(...sub.problems);
-        priv.entries += sub.entries;
-      }
-      const homeMode = ((await lstat(root.home).catch(() => null))?.mode ?? 0) & 0o077;
-      if (homeMode !== 0) priv.problems.push({ problem: "permissions", path: "." });
+      const priv = await walkHome(root);
       found.push(...priv.problems.map((p) => ({ ...p, path: p.path === "." ? "<home>" : `<home>/${p.path}` })));
       entries += priv.entries;
     }

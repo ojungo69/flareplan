@@ -237,10 +237,43 @@ def aggregate(task: str, judged: list, expected: dict | None = None) -> dict:
             "false_claims": false, "must_not_claim": len(claim), "splits": sum(i["B"] == "split" or i["C"] == "split" for i in items), "outcome": outcome}
 
 
+def reference_files(frozen: Path) -> dict:
+    return {
+        "facts.json": frozen / "docs/research/2026-12-06-source-facts.json",
+        "review-checklist.md": HERE / "reference/review-checklist.md",
+        "adr-template.md": HERE / "reference/adr-template.md",
+    }
+
+
+def file_hash(path: Path):
+    try:
+        return [path.stat().st_mode, sha256_bytes(path.read_bytes())]
+    except FileNotFoundError:
+        return None
+
+
+def worktree_inputs(frozen: Path) -> dict:
+    # The launcher prefers the TypeScript source. The packaged CLI uses dist when src is absent.
+    entry = "src" if (frozen / "src/cli.ts").is_file() else "dist"
+    inputs = [frozen / name for name in ("plugin", "catalog", entry)]
+    files = [*(p for tree in inputs for p in tree.rglob("*") if p.is_file()),
+             frozen / "package.json", frozen / "pnpm-lock.yaml"]
+    return {str(p.relative_to(frozen)): file_hash(p) for p in files}
+
+
 def conditions(frozen: Path, heldout: Path, task: str, arm: str, prompt: str) -> dict:
-    """What an arm's answer depends on: the frozen commit, the task files and the prompt it was given."""
+    """Fingerprint the worktree the plugin uses and the inputs staged for this arm."""
     head = subprocess.run(["git", "-C", str(frozen), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True).stdout.strip()
-    return {"tree": head, "fixtures": sha256_bytes(json.dumps(file_hashes(heldout / "tasks" / task)).encode()), "prompt": sha256_bytes(prompt.encode())}
+    def hash_manifest(value) -> str:
+        return sha256_bytes(json.dumps(value, sort_keys=True).encode())
+    return {
+        "tree": head,
+        "worktree": hash_manifest(worktree_inputs(frozen)) if arm == "C" else None,
+        "reference": hash_manifest({name: file_hash(p) for name, p in reference_files(frozen).items()}),
+        "fixtures": hash_manifest(file_hashes(heldout / "tasks" / task)),
+        "prompt": sha256_bytes(prompt.encode()),
+        "solver_config": hash_manifest({name: file_hash(HERE / name) for name in ("answer.schema.json", "mcp-docs.json")}),
+    }
 
 
 def main() -> None:
@@ -277,17 +310,18 @@ def main() -> None:
         prompts = {"B": prompt_b, "C": prompt_b + (HERE / "prompt-c-extra.md").read_text().replace("{LAUNCHER}", str(launcher))}
         only = {tuple(x.split(":")) for x in a.only.split(",") if x}
         jobs = []
+        started = {}
         for task in tasks:
             for arm in ("B", "C"):
                 if only and (task, arm) not in only:
                     continue
+                started[task, arm] = conditions(a.frozen, a.heldout, task, arm, prompts[arm])
                 sandbox = roots[arm] / task
                 copy_task(a.heldout / "tasks" / task, sandbox)
                 ref = sandbox / "reference"
                 ref.mkdir()
-                shutil.copy2(a.frozen / "docs/research/2026-12-06-source-facts.json", ref / "facts.json")
-                for f in ("review-checklist.md", "adr-template.md"):
-                    shutil.copy2(HERE / "reference" / f, ref / f)
+                for name, file in reference_files(a.frozen).items():
+                    shutil.copy2(file, ref / name)
                 home = out / f"h{secrets.token_hex(4)}"
                 home.mkdir(mode=0o700)
                 jobs.append({"task": task, "arm": arm, "sandbox": str(sandbox), "home": str(home), "stub": str(stub),
@@ -300,7 +334,10 @@ def main() -> None:
             # Every other sandbox root under --out, earlier runs' included.
             others = [str(p) for p in out.glob("w*") if str(p) != own]
             forbidden = common + others + ([str(a.frozen)] if r["arm"] == "B" else [])
-            r["conditions"] = conditions(a.frozen, a.heldout, r["task"], r["arm"], prompts[r["arm"]])
+            task, arm = r["task"], r["arm"]
+            r["conditions"] = started[task, arm]
+            if r["conditions"] != conditions(a.frozen, a.heldout, task, arm, prompts[arm]):
+                raise SystemExit(f"solver inputs changed during the run: {task}:{arm}")
             r["audit"] = audit(r, forbidden)
             r["valid"] = bool(r.get("ok")) and not r["audit"]["hits"]
             arms[f"{r['task']}:{r['arm']}"] = r
@@ -322,13 +359,13 @@ def main() -> None:
         bad = [k for k in (f"{t}:{x}" for t in tasks for x in ("B", "C")) if not arms.get(k, {}).get("valid")]
         if bad:
             raise SystemExit(f"not judging: runs missing or invalid: {', '.join(bad)}")
-        # --only keeps earlier answers: they must come from the same commit, task files and prompt, or the judging compares unlike runs.
+        # --only keeps earlier answers. Compare only runs with matching solver inputs.
         prompt_b = (HERE / "prompt-b.md").read_text()
         launcher = a.frozen / "plugin" / "scripts" / "flareplan"
         now_prompts = {"B": prompt_b, "C": prompt_b + (HERE / "prompt-c-extra.md").read_text().replace("{LAUNCHER}", str(launcher))}
         stale = [f"{t}:{x}" for t in tasks for x in ("B", "C") if arms[f"{t}:{x}"].get("conditions") != conditions(a.frozen, a.heldout, t, x, now_prompts[x])]
         if stale:
-            raise SystemExit(f"not judging: runs made under other conditions (commit, task files or prompt): {', '.join(stale)}")
+            raise SystemExit(f"not judging: runs made under other conditions (checkout, reference files, task files or prompt): {', '.join(stale)}")
         grading = grading_text(a.heldout)
         template = (HERE / "judge-prompt.md").read_text()
         jobs, answerable, key_counts = [], {}, {}

@@ -55,6 +55,36 @@ describe("evals/bc/run.py", () => {
     expect(out.hits).toContain("no transcript found");
   });
 
+  it("fingerprints the source, plugin, and facts from the checkout the solver uses", async () => {
+    const frozen = join(dir, "frozen");
+    const heldout = join(dir, "heldout");
+    const files = ["src/cli.ts", "plugin/scripts/flareplan", "docs/research/2026-12-06-source-facts.json"];
+    for (const f of files) {
+      const file = join(frozen, f);
+      await mkdir(join(file, ".."), { recursive: true });
+      await writeFile(file, "first");
+    }
+    const conditions = () => py('m.conditions(m.Path(D[0]), m.Path(D[1]), "p1", "C", "prompt")', [frozen, heldout]);
+    for (const f of files) {
+      const before = conditions();
+      await writeFile(join(frozen, f), "second");
+      expect(conditions()).not.toEqual(before);
+    }
+  });
+
+  it("fingerprints both reference documents staged for each arm", async () => {
+    const ref = join(dir, "reference");
+    await mkdir(ref);
+    const files = ["review-checklist.md", "adr-template.md"];
+    for (const f of files) await writeFile(join(ref, f), "first");
+    const conditions = () => py('setattr(m, "HERE", m.Path(D)) or m.conditions(m.Path(D), m.Path(D), "p1", "B", "prompt")', dir);
+    for (const f of files) {
+      const before = conditions();
+      await writeFile(join(ref, f), "second");
+      expect(conditions()).not.toEqual(before);
+    }
+  });
+
   it("refuses to judge arms recorded under other conditions, and resolves a relative --frozen", async () => {
     const heldout = join(dir, "heldout");
     for (const t of ["p1", "p2", "p3"]) await mkdir(join(heldout, "tasks", t), { recursive: true });

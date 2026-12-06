@@ -53,14 +53,17 @@ export type Loc = z.infer<typeof Loc>;
 export const UNSAFE_CHARS = "\\p{Cc}\\p{Cf}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}";
 
 /**
- * `<kind>:<path>#<symbol>[~n]`, e.g. kv.read-then-write:src/booking.ts#claimSlot (spec §6.4). The path holds no quote
- * or backtick, so a key pasted into the shell in single quotes cannot break out of them.
+ * `<kind>:<path>#<symbol>[~n]`, e.g. kv.read-then-write:src/booking.ts#claimSlot (spec §6.4).
+ * Requirements and the ledger can contain legacy keys for paths the current scanner skips.
  */
 export const CodeKey = z
   .string()
-  .regex(new RegExp(`^[a-z0-9.-]+:[^#\\s'\`${UNSAFE_CHARS}]+#[A-Za-z0-9_$<>~.-]+$`, "u"))
+  .regex(new RegExp(`^[a-z0-9.-]+:[^#\\s${UNSAFE_CHARS}]+#[A-Za-z0-9_$<>~.-]+$`, "u"))
   .max(300);
 export type CodeKey = z.infer<typeof CodeKey>;
+
+/** The scanner excludes quotes and backticks so these keys can be pasted into single-quoted shell arguments. */
+export const ScannedCodeKey = CodeKey.refine((key) => !/['`]/.test(key));
 
 export const EvidenceRef = z.discriminatedUnion("type", [
   z.object({ type: z.literal("fact"), id: SfId }),

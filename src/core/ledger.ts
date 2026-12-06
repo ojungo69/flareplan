@@ -1,11 +1,12 @@
 import { mkdir, readdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import type * as z from "zod";
+import { makeAction } from "./actions.ts";
 import { canonicalize, type Digest, digest } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
 import { assertId, type IdKind } from "./ids.ts";
 import { acquireLock } from "./lock.ts";
-import { appendFileSafe, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
+import { appendFileSafe, openReadableFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
 import { parseInput } from "./schema/parse.ts";
 import { ChangeImpact, Decision, LedgerEvent, SourceFact, type UpdatedBy } from "./schema/records.ts";
 
@@ -44,7 +45,8 @@ const KINDS: Record<LedgerKind, { dir: string; prefix: IdKind; schema: z.ZodType
   ChangeImpact: { dir: "impacts", prefix: "IMP", schema: ChangeImpact },
 };
 const MAX_RECORD_BYTES = 5 * 1024 * 1024;
-const MAX_EVENTS_BYTES = 64 * 1024 * 1024;
+const MAX_EVENT_BYTES = 64 * 1024;
+const EVENTS_REL = "ledger/events.jsonl";
 const PLACEHOLDER: Digest = `sha256:${"0".repeat(64)}`;
 
 // The only place that maps a record ID to its file (spec §6.3).
@@ -89,7 +91,7 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } = {}): Promise<Ledger> {
   const lockWaitMs = opts.lockWaitMs ?? 5000;
 
-  async function readRecord<K extends LedgerKind>(kind: K, id: string, opts: { skipMismatchedId?: boolean } = {}): Promise<RecordOf<K> | null> {
+  async function readRecord<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null> {
     const rel = recordRel(kind, id);
     let text: string;
     try {
@@ -106,9 +108,17 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     if (!r.success) throw new FlareplanError("E_VALIDATION", { path: rel, expected: `a valid ${kind} record`, got: "bad_schema" });
     const record = r.data as RecordOf<K>;
     if (record.id !== id) {
-      // Listing can omit the mismatched file because verify() reports it. A targeted read or write must fail.
-      if (opts.skipMismatchedId) return null;
-      throw new FlareplanError("E_VALIDATION", { path: rel, expected: "a record ID matching the file name", got: "bad_id" });
+      throw new FlareplanError("E_VALIDATION", {
+        path: rel, expected: "a record ID matching the file name", got: "bad_id",
+        fix: makeAction("ledger:bad-id", {
+          kind: "resolve_conflict",
+          actor: "user",
+          template: "state_bad_id",
+          argv: [],
+          options: ["Run flareplan doctor to locate the mismatched record, then restore its correct file name and contents from git."],
+          doneWhen: "doctor reports no ledger.bad_id for the record",
+        }),
+      });
     }
     return record;
   }
@@ -123,21 +133,84 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     }
   }
 
-  async function events(): Promise<LedgerEvent[]> {
-    const rel = "ledger/events.jsonl";
-    let text: string;
+  async function* eventsInOrder(): AsyncGenerator<LedgerEvent> {
+    let opened;
     try {
-      text = await readFileCapped(await safePath(root.root, rel), MAX_EVENTS_BYTES);
+      opened = await openReadableFile(await safePath(root.root, EVENTS_REL));
     } catch (e) {
-      if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return [];
+      if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return;
       throw e;
     }
-    return text.split("\n").flatMap((line, i) => {
-      if (line.trim() === "") return [];
-      const r = LedgerEvent.safeParse(parseJsonObject(line));
-      if (!r.success) throw new FlareplanError("E_VALIDATION", { path: `${rel}:${i + 1}`, expected: "a ledger event", got: "bad_schema" });
-      return [r.data];
-    });
+    const { fh, size } = opened;
+    let pending: Buffer = Buffer.alloc(0);
+    let lineNumber = 1;
+    const parseLine = (line: Buffer): LedgerEvent | null => {
+      if (line.length <= MAX_EVENT_BYTES) {
+        const text = line.toString("utf8");
+        if (text.trim() === "") return null;
+        const event = LedgerEvent.safeParse(parseJsonObject(text));
+        if (event.success) return event.data;
+      }
+      throw new FlareplanError("E_VALIDATION", { path: `${EVENTS_REL}:${lineNumber}`, expected: "a ledger event", got: "bad_schema" });
+    };
+    try {
+      if (size === 0) return;
+      for await (const chunk of fh.createReadStream({ end: size - 1, autoClose: false }) as AsyncIterable<Buffer>) {
+        const bytes = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+        let start = 0;
+        for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, start)) {
+          const event = parseLine(bytes.subarray(start, end));
+          if (event !== null) yield event;
+          lineNumber++;
+          start = end + 1;
+        }
+        pending = bytes.subarray(start);
+        if (pending.length > MAX_EVENT_BYTES) parseLine(pending);
+      }
+      const last = parseLine(pending);
+      if (last !== null) yield last;
+    } finally {
+      await fh.close();
+    }
+  }
+
+  async function lock(): Promise<() => Promise<void>> {
+    const rel = "ledger/.lock";
+    return acquireLock(await safePath(root.root, rel), lockWaitMs, rel);
+  }
+
+  async function verifyRecords(): Promise<LedgerProblem[]> {
+    const problems: LedgerProblem[] = [];
+    // The writer publishes the record before it appends the event. Keep only the revisions we need to see.
+    const pending = new Map<string, LedgerProblem>();
+    for (const kind of Object.keys(KINDS) as LedgerKind[]) {
+      const { dirRel, names } = await listIds(kind);
+      for (const name of names) {
+        if (name.startsWith(".")) continue; // temp files of interrupted atomic writes
+        const file = `${dirRel}/${name}`;
+        const id = name.endsWith(".json") ? name.slice(0, -5) : name;
+        if (!name.endsWith(".json") || !isIdOf(id, KINDS[kind].prefix)) {
+          problems.push({ id, file, problem: "bad_id" });
+          continue;
+        }
+        // Unreadable (symlink, FIFO, oversized) counts as bad_schema: it cannot be a valid record.
+        const text = await readFileCapped(await safePath(root.root, file), MAX_RECORD_BYTES).catch(() => null);
+        const rec = text === null ? null : parseJsonObject(text);
+        const { _generated, ...body } = rec ?? {};
+        if (!rec || !KINDS[kind].schema.safeParse(body).success) problems.push({ id, file, problem: "bad_schema" });
+        else if (rec.id !== id) problems.push({ id, file, problem: "bad_id" });
+        // Hash the raw JSON, not the parsed record: zod strips unknown keys, which would hide added fields.
+        else if (revisionOf(rec) !== rec.revision) problems.push({ id, file, problem: "out_of_band_edit" });
+        else pending.set(`${kind}\0${id}\0${String(rec.revision)}`, { id, file, problem: "missing_event" });
+      }
+    }
+    try {
+      for await (const event of eventsInOrder()) pending.delete(`${event.kind}\0${event.id}\0${event.to}`);
+    } catch (e) {
+      if (!(e instanceof FlareplanError)) throw e;
+      return [{ id: "events", file: EVENTS_REL, problem: "bad_schema" }, ...problems];
+    }
+    return [...problems, ...pending.values()];
   }
 
   return {
@@ -149,7 +222,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       const ids = names.filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)).filter((id) => isIdOf(id, KINDS[kind].prefix));
       const out: RecordOf<K>[] = [];
       for (const id of ids) {
-        const rec = await readRecord(kind, id, { skipMismatchedId: true });
+        const rec = await readRecord(kind, id);
         if (rec) out.push(rec);
       }
       return out;
@@ -158,10 +231,9 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     async write(kind, content, opts) {
       const rel = recordRel(kind, content.id);
       const path = await safePath(root.root, rel);
-      const lockPath = await safePath(root.root, "ledger/.lock");
-      const eventsPath = await safePath(root.root, "ledger/events.jsonl");
+      const eventsPath = await safePath(root.root, EVENTS_REL);
       await mkdir(dirname(path), { recursive: true });
-      const release = await acquireLock(lockPath, lockWaitMs, "ledger/.lock");
+      const release = await lock();
       try {
         const current = (await readRecord(kind, content.id))?.revision ?? null;
         if (current !== opts.expectRevision) {
@@ -182,41 +254,24 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       }
     },
 
-    events,
+    async events() {
+      return Array.fromAsync(eventsInOrder());
+    },
 
     async verify() {
-      const problems: LedgerProblem[] = [];
-      // write() renames the record before it appends the event; a record whose revision no event names is an interrupted write.
-      const logged = new Set<string>();
+      let release;
       try {
-        for (const e of await events()) logged.add(`${e.id}\0${e.to}`);
+        release = await lock();
       } catch (e) {
-        if (!(e instanceof FlareplanError)) throw e;
-        problems.push({ id: "events", file: "ledger/events.jsonl", problem: "bad_schema" });
-        logged.add("*");
+        // Before the first write, there may be no ledger directory to lock.
+        if (errno(e) === "ENOENT") return [];
+        throw e;
       }
-      for (const kind of Object.keys(KINDS) as LedgerKind[]) {
-        const { dirRel, names } = await listIds(kind);
-        for (const name of names) {
-          if (name.startsWith(".")) continue; // temp files of interrupted atomic writes
-          const file = `${dirRel}/${name}`;
-          const id = name.endsWith(".json") ? name.slice(0, -5) : name;
-          if (!name.endsWith(".json") || !isIdOf(id, KINDS[kind].prefix)) {
-            problems.push({ id, file, problem: "bad_id" });
-            continue;
-          }
-          // Unreadable (symlink, FIFO, oversized) counts as bad_schema: it cannot be a valid record.
-          const text = await readFileCapped(await safePath(root.root, file), MAX_RECORD_BYTES).catch(() => null);
-          const rec = text === null ? null : parseJsonObject(text);
-          const { _generated, ...body } = rec ?? {};
-          if (!rec || !KINDS[kind].schema.safeParse(body).success) problems.push({ id, file, problem: "bad_schema" });
-          else if (rec.id !== id) problems.push({ id, file, problem: "bad_id" });
-          // Hash the raw JSON, not the parsed record: zod strips unknown keys, which would hide added fields.
-          else if (revisionOf(rec) !== rec.revision) problems.push({ id, file, problem: "out_of_band_edit" });
-          else if (!logged.has("*") && !logged.has(`${id}\0${String(rec.revision)}`)) problems.push({ id, file, problem: "missing_event" });
-        }
+      try {
+        return await verifyRecords();
+      } finally {
+        await release();
       }
-      return problems;
     },
   };
 }

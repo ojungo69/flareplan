@@ -157,8 +157,12 @@ describe("explainDecision", () => {
     const [file] = await readdir(join(root.privateDir, "attest"));
     const path = join(root.privateDir, "attest", file!);
     await writeFile(path, (await readFile(path, "utf8")).replace(/"reason":"[a-z_]+"/, '"reason":"all fine"'));
-    const runs = await localRuns(root, [`sha256:${file!.replace(".json", "")}`]);
+    const runId = `sha256:${file!.replace(".json", "")}` as const;
+    const runs = await localRuns(root, [runId]);
     expect([...runs.values()]).toEqual(["not recorded here"]);
+    // A valid-looking reason alone is not a record of this run.
+    await writeFile(path, JSON.stringify({ reason: null }));
+    expect((await localRuns(root, [runId])).get(runId)).toBe("not recorded here");
   });
 });
 

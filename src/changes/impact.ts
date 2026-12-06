@@ -2,7 +2,7 @@ import { matchesGlob } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { canonicalize, type Digest, digest, sha256Hex } from "../core/canonical.ts";
-import { makeId } from "../core/ids.ts";
+import { legacyId, makeId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
@@ -155,6 +155,9 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
       const salt = `${d.id}\0${key}\0${pl.before}\0${pl.after}${pl.notify ? "" : "\0silent"}`;
       const id = makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
       if (await ledger.read("ChangeImpact", id)) continue;
+      const old = await ledger.read("ChangeImpact", legacyId(id));
+      if (old?.decision === d.id && old.before === pl.before && old.after === pl.after &&
+          old.notify === pl.notify && canonicalize(old.trigger) === canonicalize(pl.trigger)) continue;
       const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
       const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);
       written.push(

@@ -4,7 +4,7 @@ import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { KEY_RE, makeId } from "../core/ids.ts";
+import { KEY_RE, legacyId, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
 import { acquireLock } from "../core/lock.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
@@ -52,7 +52,7 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   }
 }
 
-async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: string): Promise<Obligation[]> {
+async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: string, previous: readonly Obligation[]): Promise<Obligation[]> {
   const out: Obligation[] = [];
   for (const [i, c] of p.candidates.entries()) {
     for (const [j, o] of (c.obligations ?? []).entries()) {
@@ -70,8 +70,11 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
       const path = await safePath(root.repo, o.test.file).catch(missing);
       if (isSecretsFile(await realpath(path).catch(() => path))) throw secrets();
       const text = await readFileCapped(path, MAX_TEST_BYTES).catch(missing);
+      const freshId = makeId("OBL", o.key, `${decisionId}\0${c.key}`);
+      const oldId = legacyId(freshId);
+      const old = previous.find((prev) => prev.id === oldId && prev.candidate === c.key);
       out.push({
-        id: makeId("OBL", o.key, `${decisionId}\0${c.key}`),
+        id: old?.id ?? freshId,
         candidate: c.key,
         statement: o.statement,
         level: o.level,
@@ -274,10 +277,15 @@ export async function reviewProposal(
   }
 
   const proposalDigest = digest(p);
-  const id = existing ?? makeId("DEC", p.decision.key, proposalDigest);
-  const obligations = await obligationsOf(root, p, id);
   const ledger = await openLedger(root);
-  const current = await ledger.read("Decision", id);
+  const freshId = existing ?? makeId("DEC", p.decision.key, proposalDigest);
+  let current = await ledger.read("Decision", freshId);
+  if (existing === null && current === null) {
+    const old = await ledger.read("Decision", legacyId(freshId));
+    if (old?.key === p.decision.key && old.inputs_digest === decisionInputsDigest(proposalDigest, old.deps)) current = old;
+  }
+  const id = current?.id ?? freshId;
+  const obligations = await obligationsOf(root, p, id, current?.obligations ?? []);
   // Only a write that accepts the current inputs (--rebase, an update) keeps a skipped file's old digest: a plain
   // re-review of the same proposal is still refused, naming the file that could not be examined.
   const cited = depsOf(p, model, obligations, opts.rebase || existing ? current?.deps : undefined);

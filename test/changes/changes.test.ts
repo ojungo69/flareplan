@@ -126,6 +126,17 @@ describe("computeImpacts", () => {
     expect(await computeImpacts(root, model(), NOW)).toEqual([]);
     expect(await (await openLedger(root)).list("ChangeImpact")).toHaveLength(1);
   });
+  it("keeps a triaged four-character impact without opening the same change again", async () => {
+    const [created] = await computeImpacts(root, model(), NOW);
+    const { kind: _k, schema_version: _s, revision: _r, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = created!;
+    const id = content.id.slice(0, -4);
+    const ledger = await openLedger(root);
+    await rm(join(root.ledger, "impacts", `${content.id}.json`));
+    await ledger.write("ChangeImpact", { ...content, id, triage: "dismissed" }, { expectRevision: null, actor: "human", now: NOW });
+    expect(await computeImpacts(root, model(), NOW)).toEqual([]);
+    expect(await notifyingImpacts(root, model(), NOW)).toMatchObject({ open: [] });
+  });
+
   it("lists the other rejected candidates and open obligations as remaining concerns", async () => {
     const dec = decision({
       not_selected: [
