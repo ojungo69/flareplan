@@ -143,9 +143,10 @@ const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV"]);
 /**
  * Creates `path` with `data` only if nothing is there, as one step: a complete temp file is hard-linked into place,
  * so a reader sees no file or all of it. False when the path exists (a link included; it is never followed).
- * shortcut: on a volume without hard links the file is written in place, so a reader can see it half written; and a
- * crash between link and unlink leaves it with a second name, which every read refuses until the `.<name>.*.tmp`
- * beside it is removed. Use an exclusive rename instead once Node offers one.
+ * shortcut: on a volume without hard links the file is written in place, so a reader can see it half written. Between
+ * link and unlink the file has a second name, so another process's read in that moment is refused as a hard link
+ * (not seen in 90 parallel inits), and a crash there leaves the name until the `.<name>.*.tmp` beside it is removed.
+ * Use an exclusive rename instead once Node offers one.
  */
 export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
