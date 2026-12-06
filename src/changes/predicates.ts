@@ -46,14 +46,16 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
     if (!allowedCodeGlob(p.code_changed)) return "not_evaluated";
     const keys = codeMatches(p.code_changed, prev);
     const changed = (key: string) => prev.code[key] !== cur.code[key];
+    const observedChange = () => keys.some((key) => cur.code[key] !== undefined && changed(key));
     if (prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
       const before = prev.code_globs[p.code_changed];
       const after = codeWatchDigest(m, p.code_changed);
       // Recorded dependencies also include files outside the source scan, such as a registered test.
-      if (before == null || after === null) return keys.some((key) => cur.code[key] !== undefined && changed(key)) ? "fired" : "not_evaluated";
+      if (before == null || after === null) return observedChange() ? "fired" : "not_evaluated";
       return before !== after || keys.some(changed) ? "fired" : "not_fired";
     }
     // Older records can compare recorded files. A new matching path has no known baseline.
+    if (m.code.scope.not_examined.length > 0) return observedChange() ? "fired" : "not_evaluated";
     if (keys.some(changed)) return "fired";
     const known = new Set(keys.map(pathOfCodeDep));
     return keys.length === 0 || m.code.files.some((f) => !known.has(f.path) && matchesCodeGlob(f.path, p.code_changed)) ? "not_evaluated" : "not_fired";

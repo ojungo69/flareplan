@@ -2,6 +2,7 @@ import { addSuppression, migrateSuppressions } from "../changes/suppress.ts";
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { redactOutput } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -11,7 +12,7 @@ const HIDDEN = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 
 /** Both writing and reauthorizing suppressions require a terminal (spec §12, §13.1). */
 export const suppress: Command = (argv, ctx) =>
-  runCommand(ctx, "suppress", argv, { decision: "string", fact: "string", reason: "string", until: "string", "until-fact-changes": "boolean", "confirm-digest": "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "suppress", argv, { decision: "string", fact: "string", reason: "string", until: "string", "until-fact-changes": "boolean", "confirm-digest": "string" }, async ({ flags, positionals, known }) => {
     const [verb] = positionals;
     if (positionals.length !== 1 || (verb !== "add" && verb !== "migrate")) {
       throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "suppress add or suppress migrate", allowed: ["add", "migrate"] });
@@ -34,7 +35,8 @@ export const suppress: Command = (argv, ctx) =>
         doneWhen: "the user has reviewed these entries and confirmed this digest at a terminal",
       })];
       const untrusted = entries.flatMap((entry, i) => {
-        const visible = JSON.stringify(entry).replace(HIDDEN, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+        const preview = JSON.stringify(entry, (_, value: unknown) => typeof value === "string" ? redactOutput(value, known) : value);
+        const visible = preview.replace(HIDDEN, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
         return (visible.match(/.{1,140}/gu) ?? []).map((text) => ({ source: `suppressions.json entry ${i + 1}`, provenance: "observed" as const, text }));
       });
       return { parts: { results, actions, errors: [], untrusted, summary: `review ${entries.length} suppression entries before confirming their digest` } };

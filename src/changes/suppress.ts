@@ -94,9 +94,13 @@ async function withStore<T>(root: StateRoot, use: (store: { path: string; sealPa
     // An interrupted rename leaves either the old authorized body or the pending authorized body.
     // Settle on the one present. A failed seal cleanup still leaves a verifiable body.
     let current = seal.current;
-    if (seal.pending !== undefined) {
-      const actual = text === null ? null : digestText(text);
-      if (actual === null || actual === current || actual === seal.pending) {
+    if (text === null) {
+      // Deletion cancels authorization. Commit that before reporting an empty store.
+      if (current !== null || seal.pending !== undefined) await writeSeal(sealPath, { current: null });
+      current = null;
+    } else if (seal.pending !== undefined) {
+      const actual = digestText(text);
+      if (actual === current || actual === seal.pending) {
         if (actual === seal.pending) current = seal.pending;
         await writeSeal(sealPath, { current }).catch(() => {});
       }

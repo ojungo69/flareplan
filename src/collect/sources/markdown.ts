@@ -22,7 +22,11 @@ function dropComments(md: string): string {
   let from = 0;
   for (let token = tokens.exec(md); token; token = tokens.exec(md)) {
     if (token[1] !== undefined) {
-      fence = nextFence(fence, token[1], token[2]!);
+      const tail = token[2]!;
+      const next = nextFence(fence, token[1], tail);
+      // A rejected opener is ordinary Markdown. Resume at its tail to look for comments there.
+      if (!fence && !next) tokens.lastIndex -= tail.length;
+      fence = next;
       continue;
     }
     if (fence) continue;
@@ -41,12 +45,12 @@ function dropComments(md: string): string {
  * A link opens at an unescaped `[`, and its text cannot hold `[`, so each `[` of a run (`[[[`, `\[\[\[`) fails at
  * once instead of scanning its window; the inner link of `[a [b](u)` still matches, and stray brackets go below.
  */
-export function toPlainText(md: string): string {
-  return projectText(dropComments(md));
+export function toPlainText(md: string, preserveTabs = false): string {
+  return projectText(dropComments(md), preserveTabs);
 }
 
 /** Inline projection of text whose HTML comments have already been handled. */
-function projectText(md: string): string {
+function projectText(md: string, preserveTabs = false): string {
   return (
     md
       .replace(/<sup\b[^<>]{0,100}>[^<]{0,100}<\/sup>/gi, "")
@@ -65,7 +69,7 @@ function projectText(md: string): string {
       .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|(?:[-*+]|\d+[.)])[ \t]+)/gm, "")
       .replace(/\\([!-/:-@[-`{-~])/g, "$1")
       .replace(/&(amp|lt|gt|quot|apos|#39|nbsp);/g, (_, e: string) => ENTITIES[e]!)
-      .replace(/[ \t ]+/g, " ")
+      .replace(preserveTabs ? /[  ]+/g : /[ \t ]+/g, " ")
   );
 }
 
