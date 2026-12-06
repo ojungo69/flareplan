@@ -1,4 +1,4 @@
-import { type BindingCall, bindingCall, type Ctx, type Draft, locAt, type N, outerOf, sourceOf, unitName, unitOf } from "../ast.ts";
+import { type BindingCall, bindingCall, type Ctx, type Draft, type Fn, locAt, type N, outerOf, sourceOf, unitName, unitOf } from "../ast.ts";
 import type { EnvUse } from "./env-use.ts";
 
 export const KV_METHODS = new Set(["get", "put", "delete", "list", "getWithMetadata"]);
@@ -56,7 +56,10 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       }
     }
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
-      const cache = uses.find((u) => unitOf(u.fn) === unit && CACHE_VAR.test(u.binding)) ?? uses.find((u) => CACHE_VAR.test(u.binding));
+      // The function's own var first, else one read by module-level code; another function's TTL says nothing here.
+      const cacheIn = (fn: Fn) => uses.find((u) => unitOf(u.fn) === fn && CACHE_VAR.test(u.binding));
+      const module = ctx.fnOf.get(ctx.nodes[0]!)!;
+      const cache = cacheIn(unit) ?? cacheIn(module);
       drafts.push({
         symbol: fn,
         at: o.call.start,

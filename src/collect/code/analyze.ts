@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, keyName, literalString, type N, type NotExamined, outerOf, spot } from "./ast.ts";
+import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, isEnvRoot, keyName, literalString, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -109,6 +109,33 @@ function handedOff(ctx: Ctx, notes: NotExamined): void {
   }
 }
 
+// A specifier that names a package: not a relative path, and not a platform module such as cloudflare:workers.
+const isPackage = (spec: unknown) => typeof spec === "string" && !/^\.\.?(?:\/|$)/.test(spec) && !/^[a-z][a-z0-9+.-]*:/i.test(spec);
+
+/**
+ * The env handed to a package (`book(env, req)`, `svc.book(env)`, `new Booking(env)`, `book({ env })`): the package
+ * uses its bindings where the scanner cannot see. Same-file and relative code is followed or examined on its own.
+ */
+function envToPackage(ctx: Ctx, notes: NotExamined): void {
+  const packages = new Set<string>();
+  for (const s of ctx.nodes[0]!.body) {
+    if (s.type !== "ImportDeclaration" || s.importKind === "type" || !isPackage(s.source.value)) continue;
+    for (const sp of s.specifiers) if (sp.importKind !== "type") packages.add(sp.local.name);
+  }
+  if (packages.size === 0) return;
+  for (const n of ctx.nodes) {
+    if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
+    let base = unwrap(n.callee);
+    while (base.type === "MemberExpression") base = unwrap(base.object);
+    if (base.type !== "Identifier" || !packages.has(base.name)) continue;
+    const fn = ctx.fnOf.get(n)!;
+    const holdsEnv = (a: N): boolean =>
+      isEnvRoot(a.type === "SpreadElement" ? a.argument : a, fn) ||
+      (unwrap(a).type === "ObjectExpression" && unwrap(a).properties.some((p: N) => p.type === "Property" && isEnvRoot(p.value, fn)));
+    if (n.arguments.some(holdsEnv)) notes.push({ item: spot(ctx, n), reason: "other" });
+  }
+}
+
 /** A binding the config does not type, called with a kind-specific method: its facts cannot be kept. */
 function untypedBindings(ctx: Ctx, notes: NotExamined): void {
   const seen = new Set<string>();
@@ -134,6 +161,7 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
     const ops = kvOps(ctx);
     const stmts = d1Statements(ctx, notes);
     handedOff(ctx, notes);
+    envToPackage(ctx, notes);
     untypedBindings(ctx, notes);
     const drafts = [
       ...envUseDrafts(ctx, uses),

@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { type Digest, digestText } from "../../core/canonical.ts";
 import type { Scope } from "../../core/schema/common.ts";
+import { CONFIG_NAMES } from "../config/detect.ts";
 import { parseSources } from "./scan.ts";
 import { listFiles, PARSE_TIMEOUT_MS, readInside, WALK_LIMITS } from "./walk.ts";
 
@@ -11,8 +12,9 @@ const MAX_DECLARATION_FILES = 200;
 
 /**
  * Secret names only, never values (spec §8.1): the names in `.dev.vars.example` and the string members of
- * `interface Env` in `*.d.ts` files under `dir`, minus the names the config declares. `.dev.vars` and `.env*`
- * hold real values and are never opened; dot files are skipped by name, and only the example file is read.
+ * `interface Env` in `*.d.ts` files under `dir` (not in another Worker's sub-directory), minus the names the config
+ * declares. `.dev.vars` and `.env*` hold real values and are never opened; dot files are skipped by name, and only
+ * the example file is read.
  * Each file read is added to `read` with its digest (spec §8.1 records the hash), `parsed` false when it did
  * not parse and so gave no names.
  */
@@ -37,7 +39,9 @@ export async function collectSecretNames(
     const name = NAME_LINE.exec(line)?.[1];
     if (name) add(name, example);
   }
-  const paths = await listFiles(repo, dir, (n) => DECLARATION.test(n), notExamined, MAX_DECLARATION_FILES);
+  // A sub-directory with its own Wrangler or cf config is another Worker: its `interface Env` names its secrets.
+  const otherWorker = (names: string[]) => CONFIG_NAMES.some((c) => names.includes(c));
+  const paths = await listFiles(repo, dir, (n) => DECLARATION.test(n), notExamined, MAX_DECLARATION_FILES, otherWorker);
   const files = [];
   for (const path of paths) {
     const t = await readInside(repo, path, WALK_LIMITS.maxFileBytes, notExamined);

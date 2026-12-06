@@ -68,6 +68,25 @@ describe("env.use", () => {
     expect(r.notExamined).toContainEqual({ item: "src/index.ts:2", reason: "other" });
   });
 
+  // A workspace package that receives the env uses its bindings where the scanner cannot see.
+  it.each([
+    ["a named import", 'import { book } from "@acme/booking";', "return book(env, req);"],
+    ["a member of a namespace import", 'import * as svc from "booking-lib";', "return svc.book(req, env);"],
+    ["a class from a package", 'import { Booking } from "@acme/booking";', "return new Booking(env).run(req);"],
+    ["an object holding it", 'import { book } from "@acme/booking";', "return book({ env, req });"],
+    ["this.env", 'import { book } from "@acme/booking";', "return book(this.env, req);"],
+  ])("reports the env handed to a package through %s", (_, imports, body) => {
+    const r = scan(`${imports}\nexport default {\n  async fetch(req, env) {\n    ${body}\n  },\n};\n`);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
+  });
+
+  it("does not report the env handed to same-file or relative code, or to the platform", () => {
+    const r = scan(
+      'import { book } from "./booking";\nimport { DurableObject } from "cloudflare:workers";\nfunction local(e) { return e; }\nexport default { async fetch(req, env) { local(env); return book(env, req); } };\nexport class Room extends DurableObject { constructor(ctx, env) { super(ctx, env); } }\n',
+    );
+    expect(r.notExamined).toEqual([]);
+  });
+
   it("does not report a binding only tested by a conditional", () => {
     expect(scan("export function f(env) { return env.KV ? 1 : 0; }\n", { KV: "kv" }).notExamined).toEqual([]);
   });
@@ -140,6 +159,15 @@ describe("KV", () => {
         loc: { file: "src/index.ts", line: 4, column: 25 },
       },
     ]);
+  });
+
+  // An unrelated TTL elsewhere would add its time to the 60 s floor and could turn the rule into a wrong fail.
+  it("does not take a cache time var that another function reads", () => {
+    const { facts } = scan('export async function session(env) { return Number(env.SESSION_TTL); }\nexport async function gate(env) { return env.FEATURE_FLAGS.get("checkout"); }\n', {
+      FEATURE_FLAGS: "kv",
+      SESSION_TTL: "var",
+    });
+    expect(ofKind(facts, "kv.flag-read").map((f) => [f.fn, f.cache_ms_var])).toEqual([["gate", null]]);
   });
 
   it("treats every read of a namespace named like a flag store as a flag read", () => {
