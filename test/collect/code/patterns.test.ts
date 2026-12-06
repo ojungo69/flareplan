@@ -1590,6 +1590,8 @@ describe("queue consumer: a claim guards only effects after its result decides w
     ["handed back by a helper and tested after the fetch", HELPER, `const fresh = await claim(env, m.body.id); await fetch(URL, { method: "POST" }); if (!fresh) console.log("dup");`],
     ["tested after the fetch, a callback's parameter of the same name read before it", "", `const r = await ${RUN}; [1].forEach((r) => console.log(r)); await fetch(URL, { method: "POST" }); if (r.meta.changes === 0) console.log("dup");`],
     ["only logged before the fetch", "", `const r = await ${RUN}; console.log(r.meta.changes); await fetch(URL, { method: "POST" });`],
+    ["given a default with ?? and tested after the fetch", "", `const r = await ${RUN}; const n = r.meta.changes ?? 0; await fetch(URL, { method: "POST" }); if (n === 0) console.log("dup");`],
+    ["turned into a label with ?: and tested after the fetch", "", `const r = await ${RUN}; const label = r.meta.changes ? "new" : "dup"; await fetch(URL, { method: "POST" }); if (label === "dup") console.log("dup");`],
   ])("gives no dedup signal for a claim's result %s", (_, top, body) => {
     expect(signals(top, body)).toEqual([]);
   });
@@ -1599,6 +1601,7 @@ describe("queue consumer: a claim guards only effects after its result decides w
     ["kept in a local tested before the fetch", "", `const r = await ${RUN}; const fresh = r.meta.changes > 0; if (!fresh) continue; await fetch(URL, { method: "POST" });`],
     ["handed back by a helper and tested before the fetch", HELPER, `if (!(await claim(env, m.body.id))) continue; await fetch(URL, { method: "POST" });`],
     ["handed back by a helper written in place and tested before the fetch", "", `const claim = async (id) => { const r = await env.DB.prepare('${CLAIM}').bind(id).run(); return r.meta.changes > 0; }; if (!(await claim(m.body.id))) continue; await fetch(URL, { method: "POST" });`],
+    ["choosing with && whether the fetch runs", "", `const r = await ${RUN}; r.meta.changes > 0 && (await fetch(URL, { method: "POST" }));`],
   ])("keeps the dedup signals of a claim's result %s", (_, top, body) => {
     expect(signals(top, body)).toEqual(["dedup_key_before_effect", "on_conflict"]);
   });

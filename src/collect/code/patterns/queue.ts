@@ -207,7 +207,7 @@ function boundThrough(p: N, keep: (member: string | null) => boolean): N[] {
   return p.properties.flatMap((q: N) => (q.type === "Property" && keep(keyName(q.key, q.computed)) ? boundThrough(q.value, keep) : []));
 }
 
-// Statements and expressions whose test decides what runs next (`?:`, `&&`, `||` and `??` are told apart in decisions).
+// Statements whose test decides what runs next (`?:`, `&&`, `||` and `??` are told apart in decisions).
 const TESTS = new Set(["IfStatement", "WhileStatement", "DoWhileStatement", "ForStatement", "SwitchCase"]);
 
 /**
@@ -889,10 +889,11 @@ function reach(
     }
   }
   /**
-   * Where a value first decides what runs next, as positions in the consumer: the end of the test of an `if`, a loop,
-   * a `switch` or `?:`, or of the left side of `&&`, `||` or `??`. The value is followed through the members `keep`
-   * allows, operators, awaits, the locals it is kept in (each reference resolved to its declaration, after the write)
-   * and the direct calls of a function that returns it. A test in a same-file function, or in one written in place
+   * Where a value first decides what runs next, as positions in the consumer: the end of the test of an `if`, a loop
+   * or a `switch`, or of the test of `?:` or the left side of `&&`, `||` or `??` whose value is thrown away. The value
+   * is followed through the members `keep` allows, operators, those choices when their value is kept, awaits, the
+   * locals it is kept in (each reference resolved to its declaration, after the write) and the direct calls of a
+   * function that returns it. A test in a same-file function, or in one written in place
    * that runs where it is called, decides only what that function runs, so it is none of the consumer's.
    * shortcut: such a test, and a value handed to a call, count as no decision, so a claim a helper checks itself (and
    * then throws or returns early) gives no dedup signal; follow those if consumers check their claims that way.
@@ -911,8 +912,15 @@ function reach(
           if (keep(memberName(p))) continue;
           return;
         }
-        if ((p.type === "LogicalExpression" && p.right === cur) || (p.type === "ConditionalExpression" && p.test !== cur)) continue;
-        if (p.type === "LogicalExpression" || p.type === "ConditionalExpression" || (TESTS.has(p.type) && p.test === cur) || (p.type === "SwitchStatement" && p.discriminant === cur)) {
+        if ((p.type === "LogicalExpression" && p.left === cur) || (p.type === "ConditionalExpression" && p.test === cur)) {
+          // Thrown away (`fresh && send()`), the value only chose what ran; kept (`changes ?? 0`, `c ? "new" : "dup"`),
+          // the choice goes on with it and decides where that is tested.
+          if (outerOf(p, ctx).parent?.type !== "ExpressionStatement") continue;
+          if (own(cur)) out.push(cur.end);
+          return;
+        }
+        if (p.type === "LogicalExpression" || p.type === "ConditionalExpression") continue;
+        if ((TESTS.has(p.type) && p.test === cur) || (p.type === "SwitchStatement" && p.discriminant === cur)) {
           if (own(cur)) out.push(cur.end);
           return;
         }
