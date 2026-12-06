@@ -5,6 +5,9 @@ import * as z from "zod";
 import { analyzeFile } from "../../../src/collect/code/analyze.ts";
 import type { BindingKinds } from "../../../src/collect/code/scan.ts";
 import { CodeFact } from "../../../src/core/schema/code.ts";
+import { queuesBatchRedelivery } from "../../../src/rules/queues-batch-redelivery.ts";
+import { queuesIdempotency } from "../../../src/rules/queues-idempotency.ts";
+import { heuristicModel } from "../../rules/heuristic-model.ts";
 
 const fixture = (p: string) => readFileSync(new URL(`../../../fixtures/workers/${p}`, import.meta.url), "utf8");
 const scan = (text: string, kinds: BindingKinds = {}, path = "src/index.ts") => {
@@ -1307,5 +1310,80 @@ describe("a name means its innermost declaration", () => {
   it("does not count self.fetch() on a local named self as a request leaving the Worker", () => {
     const r = scan("export class Room extends DurableObject { async run(req) { const self = this; return self.fetch(req); } }");
     expect(ofKind(r.facts, "fetch.external")).toEqual([]);
+  });
+});
+
+// Code reached in ways the scan does not follow: the consumer is partial, and both queue rules give unknown with a run
+// obligation, from the scanner's own fact, never "no side effects".
+describe("queue consumers that reach code the scan does not follow", () => {
+  const unknownByBothRules = (top: string, body: string, kinds: BindingKinds = {}) => {
+    const r = scan(`import { sendEmail } from "./email";\nimport { sendSms } from "./sms";\nimport { client } from "./client";\n${top}\nexport default { async queue(batch, env) { ${body} } };`, kinds);
+    const fact = ofKind(r.facts, "queue.consumer")[0]!;
+    expect(fact).toMatchObject({ side_effects: [], complete: false, per_message_ack: false });
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
+    const m = heuristicModel("notify-queue");
+    const hidden = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact : f)) } };
+    for (const rule of [queuesBatchRedelivery, queuesIdempotency]) {
+      expect(rule.evaluate(hidden), rule.id).toMatchObject([{ subject: fact.key, status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+    }
+  };
+
+  // What a callback returns comes back through the call that runs it (`map`, `then`, `reduce`, `Array.from`).
+  it.each([
+    ["a dispatch table entry a map callback returns", "const handlers = { email: sendEmail, sms: sendSms };", "const tasks = batch.messages.map((msg) => ({ msg, handler: handlers[msg.body.type] })); for (const t of tasks) await t.handler(t.msg.body);"],
+    ["handlers a map returns, run by a second map", "const handlers = { email: sendEmail, sms: sendSms };", "const fns = batch.messages.map((msg) => handlers[msg.body.type]); await Promise.all(fns.map((fn, i) => fn(batch.messages[i].body)));"],
+    ["an import a map returns, run by forEach", "", "batch.messages.map(() => sendEmail).forEach((fn, i) => fn(batch.messages[i]));"],
+    ["an import a then() callback returns in an object", "", "const o = await Promise.resolve(1).then(() => ({ run: sendEmail })); for (const m of batch.messages) await o.run(m);"],
+    ["an import a reduce callback returns", "", "const o = batch.messages.reduce(() => ({ run: sendEmail }), null); for (const m of batch.messages) await o.run(m);"],
+    ["an import Array.from's map function returns", "", "const fns = Array.from(batch.messages, () => sendEmail); for (const m of batch.messages) await fns[0](m);"],
+    ["an import a JSON.parse reviver returns", "", 'const o = JSON.parse("{}", () => ({ run: sendEmail })); for (const m of batch.messages) await o.run(m);'],
+    ["an import found in what a map returns", "", "const h = batch.messages.map(() => ({ run: sendEmail })).find(Boolean); for (const m of batch.messages) await h.run(m);"],
+    ["an import run through call() on what a map returns", "", "const fns = batch.messages.map(() => sendEmail); for (const m of batch.messages) await fns[0].call(null, m);"],
+    ["an import a same-file function handed to map returns", "function pick(msg) { return sendEmail; }", "const fns = batch.messages.map(pick); for (const m of batch.messages) await fns[0](m);"],
+  ])("is unknown for a consumer that runs %s", (_, top, body) => unknownByBothRules(top, body));
+
+  it("keeps a consumer whole when what its callbacks return is known", () => {
+    const r = scan(
+      'export default { async queue(batch, env) { const bodies = batch.messages.map((m) => m.body); await env.DB.batch(batch.messages.map((m) => env.DB.prepare("INSERT INTO sent (id) VALUES (?)").bind(m.id))); console.log(bodies.length); } };',
+      { DB: "d1" },
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["d1_write"], complete: true });
+  });
+
+  // ast.ts tells the env and a binding alias by name; a write after the declaration may hold anything else.
+  it.each([
+    ["sets the env to an import", "", "env = client; for (const m of batch.messages) await env.KV.put(m.id, m.body);"],
+    ["sets a binding alias to an import", "", "let kv = env.KV; kv = client; for (const m of batch.messages) await kv.put(m.id, m.body);"],
+    ["gives a binding alias an import by ??=", "", "let kv = env.KV; kv ??= client; for (const m of batch.messages) await kv.put(m.id, m.body);"],
+    ["destructures a binding with an import as its default", "", "const { KV = client } = env; for (const m of batch.messages) await KV.put(m.id, m.body);"],
+    ["calls a helper that sets its env parameter to an import", "async function put(env, m) { env = client; await env.KV.put(m.id, m.body); }", "for (const m of batch.messages) await put(env, m);"],
+    ["calls a helper whose env parameter defaults to an import, without it", "async function put(m, env = client) { await env.KV.put(m.id, m.body); }", "for (const m of batch.messages) await put(m);"],
+    ["hands the env, set to an import, to a helper", "async function put(env, m) { await env.KV.put(m.id, m.body); }", "env = client; for (const m of batch.messages) await put(env, m);"],
+  ])("is unknown for a consumer that %s", (_, top, body) => unknownByBothRules(top, body, { KV: "kv" }));
+
+  // A thrown value may be caught and called anywhere: one that may hold code not examined is not seen.
+  it.each([
+    ["throws an import and calls what it catches", "", "try { throw sendEmail; } catch (fn) { for (const m of batch.messages) await fn(m); }"],
+    ["throws an object holding an import", "", "try { throw { run: sendEmail }; } catch (e) { for (const m of batch.messages) await e.run(m); }"],
+    ["calls a helper that throws an object holding an import", "function fail() { throw { run: sendEmail }; }", "try { fail(); } catch (e) { for (const m of batch.messages) await e.run(m); }"],
+  ])("is unknown for a consumer that %s", (_, top, body) => unknownByBothRules(top, body));
+
+  it("keeps a consumer whole that throws an Error and retries what it catches", () => {
+    const r = scan(
+      'export default { async queue(batch, env) { for (const m of batch.messages) { try { if (!m.body) throw new Error("empty"); await fetch("https://hooks.example.invalid", { method: "POST" }); m.ack(); } catch (e) { console.error(e.message); m.retry(); } } } };',
+    );
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["external_fetch"], per_message_ack: true, complete: true });
+  });
+
+  // A callback gets what the call that runs it passes, not the env, whatever its parameter is called.
+  it.each([
+    ["a same-file callback whose parameter named env it reads", 'async function handle(env) { await env.KV.put("k", "v"); }', "batch.messages.forEach(handle);"],
+    ["a bound callback whose later parameter named env it reads", 'async function handle(m, env) { await env.KV.put(m.id, "v"); }', "batch.messages.forEach(handle.bind(null));"],
+  ])("is unknown for a consumer that runs %s", (_, top, body) => unknownByBothRules(top, body, { KV: "kv" }));
+
+  it("still follows a callback that is given the env, or that does not read a parameter named env", () => {
+    const top = 'async function save(env, m) { await env.KV.put(m.id, "v"); }\nasync function log(m, env) { console.log(m.id); }';
+    const r = scan(`${top}\nexport default { async queue(batch, env) { batch.messages.forEach(save.bind(null, env)); batch.messages.forEach(log); } };`, { KV: "kv" });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["kv_write"], complete: true });
   });
 });
