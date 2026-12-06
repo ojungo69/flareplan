@@ -1,0 +1,100 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXPLANATIONS } from "../../src/commands/explain-code.ts";
+import { ERROR_CODES, exitCodeFor } from "../../src/core/errors.ts";
+import { BOOKING_KV, PROPOSAL, sandbox, type Sandbox } from "../cli/helpers.ts";
+
+let sb: Sandbox;
+beforeEach(async () => {
+  sb = await sandbox(BOOKING_KV);
+});
+afterEach(() => sb.cleanup());
+
+type Content = { format: string; lang: string; content: unknown };
+const reportOf = (r: { env: { results: unknown[] } | null }) => (r.env?.results[0] as { report: Content }).report;
+
+describe("report", () => {
+  beforeEach(async () => {
+    await sb.run(["review", PROPOSAL, "--json"]);
+  });
+
+  it("json: a stable document with the decision and the results, in either language", async () => {
+    const r = await sb.run(["report", "--format", "json", "--json"]);
+    expect(r.exit).toBe(0);
+    const { format, lang, content } = reportOf(r);
+    expect([format, lang]).toEqual(["json", "en"]);
+    const doc = content as { decisions: unknown[]; results: unknown[] };
+    expect(doc).toMatchObject({ schema_version: 1, project: "booking-app", generated_at: "2026-12-06T10:00:00.000Z" });
+    expect(doc.decisions).toHaveLength(1);
+    expect(doc.results.length).toBeGreaterThan(0);
+    // The status axes stay separate fields in every result.
+    expect(doc.results[0]).toHaveProperty("freshness");
+    expect(doc.results[0]).toHaveProperty("provenance");
+  });
+
+  it("md: English by default, Japanese with --lang ja, record text unchanged", async () => {
+    const en = reportOf(await sb.run(["report", "--json"])).content as string;
+    expect(en).toContain("## Decisions");
+    expect(en).toContain("| Rule | Subject | Status | Freshness | Provenance | Severity | Message |");
+    const ja = reportOf(await sb.run(["report", "--lang", "ja", "--json"])).content as string;
+    expect(ja).toContain("## 判断");
+    expect(ja).toContain("## 検査の結果");
+    // Record text is shown as written, in both languages.
+    const doc = reportOf(await sb.run(["report", "--format", "json", "--json"])).content as { decisions: { drivers: string[]; title: string }[] };
+    expect(doc.decisions[0]!.drivers.length).toBeGreaterThan(0);
+    for (const text of [en, ja]) {
+      expect(text).toContain(doc.decisions[0]!.title);
+      expect(text).toContain(doc.decisions[0]!.drivers[0]!);
+    }
+    for (const text of [en, ja]) {
+      expect(text).not.toContain("FLAREPLAN_CANARY_TOKEN_0001");
+      expect(text).not.toContain("00000000000000000000000000000001");
+    }
+  });
+
+  it("text mode prints the Markdown itself; html is refused with the allowed formats", async () => {
+    const text = await sb.run(["report"]);
+    expect(text.out.startsWith("# FlarePlan report: booking-app")).toBe(true);
+    const html = await sb.run(["report", "--format", "html", "--json"]);
+    expect(html.exit).toBe(2);
+    expect(html.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "html", allowed: ["md", "json"] });
+  });
+
+  it("writes nothing", async () => {
+    const list = async () => (await readdir(join(sb.repo, ".flareplan"), { recursive: true })).sort();
+    const before = await list();
+    await sb.run(["report", "--json"]);
+    expect(await list()).toEqual(before);
+  });
+});
+
+describe("explain-code", () => {
+  it("has an English and a Japanese explanation for every error code", () => {
+    expect(Object.keys(EXPLANATIONS).sort()).toEqual([...ERROR_CODES].sort());
+    for (const code of ERROR_CODES) {
+      for (const t of [EXPLANATIONS[code].en, EXPLANATIONS[code].ja]) {
+        expect(t.meaning.length).toBeGreaterThan(10);
+        expect(t.fix.length).toBeGreaterThan(5);
+      }
+      // The Japanese text really is Japanese.
+      expect(EXPLANATIONS[code].ja.meaning).toMatch(/[぀-ヿ一-鿿]/);
+    }
+  });
+
+  it.each([...ERROR_CODES])("%s prints both languages and its exit code", async (code) => {
+    const r = await sb.run(["explain-code", code, "--json"]);
+    expect(r.exit).toBe(0);
+    expect(r.env?.results).toEqual([{ code, exit_code: exitCodeFor(code), en: EXPLANATIONS[code].en, ja: EXPLANATIONS[code].ja }]);
+  });
+
+  it("--lang ja renders the Japanese text; an unknown code gets did_you_mean", async () => {
+    const ja = await sb.run(["explain-code", "E_REVISION_CONFLICT", "--lang", "ja"]);
+    expect(ja.out).toContain("直し方");
+    expect(ja.out).toContain("終了コード 3");
+    const bad = await sb.run(["explain-code", "E_REVISION_CONFLCT", "--json"]);
+    expect(bad.exit).toBe(2);
+    expect(bad.env?.errors[0]).toMatchObject({ code: "E_VALIDATION", did_you_mean: ["E_REVISION_CONFLICT"] });
+    expect((await sb.run(["explain-code", "--json"])).exit).toBe(2);
+  });
+});

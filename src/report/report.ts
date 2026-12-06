@@ -1,0 +1,135 @@
+import type { Model } from "../core/schema/model.ts";
+import type { CheckResult, Decision } from "../core/schema/records.ts";
+
+export type ReportLang = "en" | "ja";
+
+/** The stable JSON report (spec §17): records and check results as they are, nothing merged into a score. */
+export interface ReportDocument {
+  schema_version: 1;
+  generated_at: string;
+  lang: ReportLang;
+  project: string;
+  decisions: {
+    id: string;
+    key: string;
+    title: string;
+    status: Decision["status"];
+    review: Decision["review"];
+    revision: string;
+    selected: string;
+    requirements: string[];
+    context: string;
+    drivers: string[];
+    candidates: { key: string; title: string }[];
+    not_selected: { candidate: string; state: string; reason: string }[];
+    obligations: Record<Decision["obligations"][number]["status"], number>;
+  }[];
+  results: CheckResult[];
+}
+
+export function buildReport(model: Model, results: readonly CheckResult[], lang: ReportLang): ReportDocument {
+  return {
+    schema_version: 1,
+    generated_at: model.now,
+    lang,
+    project: model.settings.project,
+    decisions: model.decisions.map((d) => ({
+      id: d.id,
+      key: d.key,
+      title: d.title,
+      status: d.status,
+      review: d.review,
+      revision: d.revision,
+      selected: d.selected,
+      requirements: d.requirements,
+      context: d.context,
+      drivers: d.drivers,
+      candidates: d.candidates.map((c) => ({ key: c.key, title: c.title })),
+      not_selected: d.not_selected.map((n) => ({ candidate: n.candidate, state: n.state, reason: n.reason })),
+      obligations: {
+        open: d.obligations.filter((o) => o.status === "open").length,
+        passed: d.obligations.filter((o) => o.status === "passed").length,
+        failed: d.obligations.filter((o) => o.status === "failed").length,
+        waived: d.obligations.filter((o) => o.status === "waived").length,
+      },
+    })),
+    results: [...results],
+  };
+}
+
+const LABELS = {
+  en: {
+    title: "FlarePlan report",
+    generated: "Generated",
+    decisions: "Decisions",
+    none: "No decisions recorded yet.",
+    status: "Status",
+    review: "Review",
+    selected: "Selected",
+    revision: "Revision",
+    requirements: "Requirements",
+    context: "Context",
+    drivers: "Decision drivers",
+    candidates: "Considered options",
+    notSelected: "Not selected",
+    obligations: "Proof obligations",
+    results: "Check results",
+    noResults: "No check results.",
+    cols: ["Rule", "Subject", "Status", "Freshness", "Provenance", "Severity", "Message"],
+    next: "Next",
+  },
+  ja: {
+    title: "FlarePlan レポート",
+    generated: "生成日時",
+    decisions: "判断",
+    none: "記録された判断はまだありません。",
+    status: "状態",
+    review: "レビュー",
+    selected: "選んだ案",
+    revision: "revision",
+    requirements: "要件",
+    context: "背景",
+    drivers: "判断の要因",
+    candidates: "検討した案",
+    notSelected: "選ばなかった案",
+    obligations: "証明義務",
+    results: "検査の結果",
+    noResults: "検査の結果はありません。",
+    cols: ["ルール", "対象", "status", "鮮度", "出所", "重大度", "メッセージ"],
+    next: "次にやること",
+  },
+} as const;
+
+// Records hold agent-written text. One line, no controls: a value can never open a heading or a table row.
+const line = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+const cell = (s: string) => line(s).replaceAll("\\", "\\\\").replaceAll("|", "\\|");
+const quote = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " ").split("\n").map((l) => `> ${l}`).join("\n");
+
+export function renderReportMarkdown(doc: ReportDocument): string {
+  const t = LABELS[doc.lang];
+  const out = [`# ${t.title}: ${line(doc.project)}`, "", `${t.generated}: ${doc.generated_at}`, "", `## ${t.decisions}`, ""];
+  if (doc.decisions.length === 0) out.push(t.none, "");
+  for (const d of doc.decisions) {
+    out.push(`### ${line(d.title)} (${d.id})`, "");
+    out.push(`- ${t.status}: ${d.status}`, `- ${t.review}: ${d.review}`, `- ${t.selected}: ${line(d.selected)}`, `- ${t.revision}: ${d.revision}`);
+    out.push(`- ${t.requirements}: ${d.requirements.map(line).join(", ")}`);
+    const o = d.obligations;
+    out.push(`- ${t.obligations}: open ${o.open}, passed ${o.passed}, failed ${o.failed}, waived ${o.waived}`, "");
+    if (d.context !== "") out.push(`#### ${t.context}`, "", quote(d.context), "");
+    if (d.drivers.length > 0) out.push(`#### ${t.drivers}`, "", ...d.drivers.map((x) => `- ${line(x)}`), "");
+    out.push(`#### ${t.candidates}`, "", ...d.candidates.map((c) => `- ${line(c.title)} (${line(c.key)})${c.key === d.selected ? " *" : ""}`), "");
+    if (d.not_selected.length > 0) out.push(`#### ${t.notSelected}`, "", ...d.not_selected.map((n) => `- ${line(n.candidate)} (${n.state}): ${line(n.reason)}`), "");
+  }
+  out.push(`## ${t.results}`, "");
+  if (doc.results.length === 0) out.push(t.noResults, "");
+  else {
+    out.push(`| ${t.cols.join(" | ")} |`, `|${t.cols.map(() => "---").join("|")}|`);
+    for (const r of doc.results) {
+      out.push(`| ${[r.rule, r.subject, r.status, r.freshness, r.provenance, r.severity, r.message].map(cell).join(" | ")} |`);
+    }
+    out.push("");
+    const argvs = [...new Set(doc.results.flatMap((r) => r.actions.map((a) => `${a.actor}: ${a.do.argv.join(" ")}`)))];
+    if (argvs.length > 0) out.push(`## ${t.next}`, "", ...argvs.map((a) => `- ${line(a)}`), "");
+  }
+  return out.join("\n");
+}

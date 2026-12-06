@@ -1,4 +1,165 @@
-import { notYet } from "./stub.ts";
+import { lstat, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { actionsOf, makeAction } from "../core/actions.ts";
+import { digest } from "../core/canonical.ts";
+import { FlareplanError } from "../core/errors.ts";
+import { type LedgerProblem, openLedger } from "../core/ledger.ts";
+import type { StateRoot } from "../core/paths.ts";
+import type { CheckResult } from "../core/schema/records.ts";
+import { hasCountedFail } from "../rules/index.ts";
+import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
 
-// Owner: plan Task 16. Replace this stub with the real command (spec §13.1); keep the export name.
-export const doctor = notYet("doctor", "plan Task 16");
+export type Problem = "symlink" | "special_file" | "unreadable" | "permissions" | "state_root_outside" | "too_many_entries" | LedgerProblem["problem"];
+
+const MAX_ENTRIES = 20_000;
+const MAX_DEPTH = 8;
+
+const MESSAGES: Record<Problem, string> = {
+  symlink: "A symbolic link inside the state root. FlarePlan never follows it; remove it or replace it with a regular file.",
+  special_file: "Not a regular file or directory (a pipe, socket or device). Remove it.",
+  unreadable: "FlarePlan could not read this entry, so its content is unchecked.",
+  permissions: "Group or other users can access this private FlarePlan path. Run chmod go-rwx on it.",
+  state_root_outside: "The state root resolves outside the repository and the FlarePlan home. Fix the symlink or --state-dir.",
+  too_many_entries: "The state root holds more entries than doctor scans, so the rest is unchecked.",
+  out_of_band_edit: "This ledger file was edited outside FlarePlan: its content no longer matches its revision. Restore it from git, or re-run review to write it again.",
+  bad_schema: "This ledger file is not a valid FlarePlan record. Restore it from git.",
+  bad_id: "This ledger file name is not a valid record ID, or does not match its content. Remove or rename it.",
+};
+const SEVERITY: Record<Problem, CheckResult["severity"]> = {
+  symlink: "high",
+  special_file: "high",
+  unreadable: "medium",
+  permissions: "medium",
+  state_root_outside: "high",
+  too_many_entries: "low",
+  out_of_band_edit: "high",
+  bad_schema: "high",
+  bad_id: "medium",
+};
+const LEDGER: ReadonlySet<Problem> = new Set(["out_of_band_edit", "bad_schema", "bad_id"]);
+
+// A file name is external text: no control or bidi characters, and bounded.
+const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/g, "?").slice(0, 300);
+
+/** One fail result per problem. The path is the subject only, never part of an Action. */
+export function problemResult(problem: Problem, path: string): CheckResult {
+  const rule = LEDGER.has(problem) ? `ledger.${problem}` : "doctor.state-root";
+  const subject = printable(path);
+  const action = makeAction(`${problem}:${path}`, {
+    kind: "resolve_conflict",
+    actor: "user",
+    template: `state_${problem}`,
+    argv: ["doctor"],
+    doneWhen: `doctor reports no ${problem} for this path`,
+    ...(problem === "out_of_band_edit" ? { options: ["restore-from-git", "review-again"] } : {}),
+  });
+  return {
+    rule,
+    rule_version: 1,
+    rule_kind: "deterministic",
+    subject,
+    status: "fail",
+    freshness: "current",
+    provenance: "observed",
+    severity: SEVERITY[problem],
+    message: MESSAGES[problem],
+    evidence: [],
+    scope: { examined: [subject], not_examined: [] },
+    actions: [action],
+    inputs_digest: digest({ rule, problem, path }),
+    reused: false,
+  };
+}
+
+/** ledger.verify as results. An unreadable ledger directory (a symlink) is itself a problem, not a crash. */
+export async function ledgerProblems(root: StateRoot): Promise<{ problem: Problem; path: string }[]> {
+  try {
+    return (await (await openLedger(root)).verify()).map((p) => ({ problem: p.problem, path: p.file }));
+  } catch (e) {
+    if (e instanceof FlareplanError && e.code === "E_SYMLINK") return [{ problem: "unreadable", path: "ledger" }];
+    throw e;
+  }
+}
+
+interface Walk {
+  problems: { problem: Problem; path: string }[];
+  entries: number;
+}
+
+/** lstat every entry; a symlink or special file is reported and never followed. `private` also checks the mode bits. */
+async function walk(dir: string, rel: string, depth: number, acc: Walk, isPrivate: boolean, skip: string | null = null): Promise<void> {
+  let names: string[];
+  try {
+    names = (await readdir(dir)).sort();
+  } catch {
+    acc.problems.push({ problem: "unreadable", path: rel || "." });
+    return;
+  }
+  for (const name of names) {
+    if (++acc.entries > MAX_ENTRIES) {
+      if (acc.entries === MAX_ENTRIES + 1) acc.problems.push({ problem: "too_many_entries", path: rel || "." });
+      return;
+    }
+    const path = rel === "" ? name : `${rel}/${name}`;
+    const full = join(dir, name);
+    let st;
+    try {
+      st = await lstat(full);
+    } catch {
+      acc.problems.push({ problem: "unreadable", path });
+      continue;
+    }
+    if (st.isSymbolicLink()) acc.problems.push({ problem: "symlink", path });
+    else if (!st.isDirectory() && !st.isFile()) acc.problems.push({ problem: "special_file", path });
+    else if (isPrivate && (st.mode & 0o077) !== 0) acc.problems.push({ problem: "permissions", path });
+    if (st.isDirectory() && depth < MAX_DEPTH && full !== skip) await walk(full, path, depth + 1, acc, isPrivate, skip);
+  }
+}
+
+const NOT_INITIALIZED = makeAction("not-initialized", {
+  kind: "ask_user",
+  actor: "agent",
+  template: "state_root_missing",
+  argv: ["init"],
+  doneWhen: "flareplan.yaml exists in the state root",
+});
+
+/** flareplan doctor: the state root and the private home, checked without following any link (spec §14). */
+export const doctor: Command = (argv, ctx) =>
+  runCommand(ctx, "doctor", argv, {}, async ({ flags, positionals }) => {
+    if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ") });
+    const found: { problem: Problem; path: string }[] = [];
+    let entries = 0;
+    let root: StateRoot | null = null;
+    try {
+      root = await stateRootFor(flags, ctx);
+    } catch (e) {
+      // A state root that is a link or points elsewhere cannot be resolved; that is the finding.
+      if (!(e instanceof FlareplanError && (e.code === "E_STATE_ROOT" || e.code === "E_SYMLINK"))) throw e;
+      found.push({ problem: e.code === "E_SYMLINK" ? "symlink" : "state_root_outside", path: ".flareplan" });
+    }
+    let initialized = true;
+    if (root) {
+      const top = await lstat(root.root).catch(() => null);
+      if (top === null) initialized = false;
+      else {
+        const acc: Walk = { problems: [], entries: 0 };
+        await walk(root.root, "", 0, acc, false);
+        // The private home holds raw account IDs in snapshots, so its mode bits matter (spec §6.1).
+        const priv: Walk = { problems: [], entries: 0 };
+        await walk(root.home, "", 0, priv, true, root.root); // the state root has its own pass above
+        const homeMode = (await lstat(root.home)).mode & 0o077;
+        if (homeMode !== 0) priv.problems.push({ problem: "permissions", path: "." });
+        found.push(...acc.problems, ...(await ledgerProblems(root)), ...priv.problems.map((p) => ({ ...p, path: `~/.flareplan/${p.path}` })));
+        entries = acc.entries + priv.entries;
+      }
+    }
+    const results = found.map((f) => problemResult(f.problem, f.path));
+    const actions = [...actionsOf(results), ...(initialized ? [] : [NOT_INITIALIZED])];
+    const summary = !initialized
+      ? "state root does not exist yet"
+      : results.length === 0
+        ? `no problems (${entries} entries checked)`
+        : summaryOf(results, actions, `${results.length} problems: `);
+    return { parts: { results, actions, errors: [], summary, failed: hasCountedFail(results, false) } };
+  });
