@@ -116,7 +116,8 @@ export default {
   },
 };`;
     const p = analyzeConfig({ path: "cloudflare.config.ts", text });
-    return normalizeConfig({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare.config.ts", "cloudflare-config-ts", loadInheritanceTable(), digestText(text));
+    // Through the schema, as a stored snapshot is read back: a flag that is not known must still parse.
+    return ProjectConfig.parse(normalizeConfig({ value: p.value, dynamic: p.dynamic, lineOf: () => null, errors: [] }, "cloudflare.config.ts", "cloudflare-config-ts", loadInheritanceTable(), digestText(text)));
   };
   const staging = (c: ProjectConfig) => c.environments.find((e) => e.name === "staging")!;
 
