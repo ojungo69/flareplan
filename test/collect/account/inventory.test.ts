@@ -149,6 +149,16 @@ describe("account snapshot store", () => {
     expect(await loadLatestAccountSnapshot(root)).not.toBeNull();
   });
 
+  it("offers registry repair when a valid snapshot cannot be linked to the current account label", async () => {
+    await saveAccountSnapshot(root, await snapshot());
+    await writeFile(join(root.home, "registry.json"), "{not json");
+    await expect(loadLatestAccountSnapshot(root)).rejects.toMatchObject({
+      code: "E_VALIDATION", info: { path: "registry.json", got: "registry_unreadable", fix: { kind: "resolve_conflict", actor: "user" } },
+    });
+    await saveRegistry({ version: 1, accounts: [], projects: [] });
+    expect(await loadLatestAccountSnapshot(root)).toMatchObject({ account: { label: "main" } });
+  });
+
   it("refuses a snapshot edited outside FlarePlan instead of trusting it", async () => {
     await saveAccountSnapshot(root, await snapshot());
     const text = await readFile(file(), "utf8");

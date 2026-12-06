@@ -2,10 +2,14 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeImpacts, notifyingImpacts } from "../../src/changes/impact.ts";
 import { evaluatePredicate, factDigest } from "../../src/changes/predicates.ts";
 import { addSuppression, isSuppressed, readSuppressions } from "../../src/changes/suppress.ts";
+import { addFact, syncFacts } from "../../src/collect/sources/facts.ts";
+import { fixtureFetcher } from "../../src/collect/sources/fetcher.ts";
+import { accountDigest } from "../../src/collect/account/inventory.ts";
+import { saveAccountSnapshot } from "../../src/collect/account/store.ts";
 import { change } from "../../src/commands/change.ts";
 import { changes } from "../../src/commands/changes.ts";
 import type { CommandContext } from "../../src/commands/context.ts";
@@ -14,6 +18,7 @@ import { digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
+import * as paths from "../../src/core/paths.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult, Decision, DecisionDeps, SourceFact } from "../../src/core/schema/records.ts";
 
@@ -214,6 +219,46 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
     const imps = (await computeImpacts(root, m, NOW, [result("fail", CODE), result("fail", "REQ-x")])).filter((i) => "rule_status_changed" in i.trigger);
     expect(imps).toHaveLength(2);
     expect(imps.every((i) => i.notify)).toBe(true);
+    const stored = await (await openLedger(root)).list("ChangeImpact");
+    expect(stored.map((i) => i.trigger)).toEqual(expect.arrayContaining([
+      { rule_status_changed: { rule: "d1.check-then-act", subject: CODE, from: "pass", to: "fail" } },
+      { rule_status_changed: { rule: "d1.check-then-act", subject: "REQ-x", from: "pass", to: "fail" } },
+    ]));
+    const { c, out } = ctx();
+    await changes([], c);
+    expect(out()).toContain(CODE);
+    expect(out()).toContain("REQ-x");
+  });
+  it("notifies again after a watched fact recovers and regresses with the same digests", async () => {
+    const url = "https://developers.cloudflare.com/workers/platform/limits/";
+    const both = fixtureFetcher({ [url]: "# Limits\n\n100 requests\n\n10 requests\n" });
+    const ledger = await openLedger(root);
+    const a = await addFact(ledger, both, { url, key: "test-limit", quote: "100 requests", claim: "100" }, NOW);
+    await addFact(ledger, both, { url, key: "test-limit", quote: "10 requests", claim: "10" }, NOW);
+    const dec = decision({
+      deps: deps({ facts: { [a.id]: factDigest(a) } }),
+      not_selected: [{ ...decision().not_selected[0]!, reconsider_when: [{ fact_changed: a.id }] }],
+    });
+    const watched = async (freshness: SourceFact["freshness"]) => {
+      const f = (await ledger.read("SourceFact", a.id))!;
+      expect(f.freshness).toBe(freshness);
+      return model({ decisions: [dec], facts: new Map([[a.id, f]]) });
+    };
+    const [first] = await computeImpacts(root, await watched("conflict"), NOW);
+    const { c } = ctx();
+    expect(await change(["triage", first!.id, "--verdict", "still-valid"], c)).toBe(0);
+    await syncFacts(ledger, fixtureFetcher({}), NOW);
+    expect(await computeImpacts(root, await watched("unavailable"), NOW)).toEqual([]);
+    await syncFacts(ledger, both, NOW);
+    expect(await computeImpacts(root, await watched("conflict"), NOW)).toEqual([]);
+    await syncFacts(ledger, fixtureFetcher({ [url]: "# Limits\n\n100 requests\n" }), NOW);
+    await watched("current");
+    // No changes run observed the recovery. Source sync already recorded it.
+    await syncFacts(ledger, both, NOW);
+    const [again] = await computeImpacts(root, await watched("conflict"), NOW);
+    expect(again).toMatchObject({ notify: true, triage: "open", before: first!.before, after: first!.after });
+    expect(again!.id).not.toBe(first!.id);
+    expect(await computeImpacts(root, await watched("conflict"), NOW)).toEqual([]);
   });
   it("a failed run keeps the old rule-status baseline, so the retry still reports the change", async () => {
     const m = model({}, fact("old"));
@@ -252,6 +297,45 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
 describe("suppressions: stored file", () => {
   const m = model();
   const input = { decision: "DEC-booking-1234", reason: "r", until: "2026-12-20" };
+  it.each(["before the body", "after the body"])("recovers a suppression write interrupted %s", async (phase) => {
+    const first = await addSuppression(root, input, m, NOW);
+    const second = { ...input, reason: "second" };
+    const bodyPath = join(root.root, "suppressions.json");
+    const atomicWrite = paths.writeFileAtomic;
+    let bodyWritten = false;
+    const spy = vi.spyOn(paths, "writeFileAtomic").mockImplementation(async (file, ...args) => {
+      if ((file === bodyPath && phase === "before the body") || (bodyWritten && phase === "after the body")) throw new Error("interrupted");
+      await atomicWrite(file, ...args);
+      if (file === bodyPath) bodyWritten = true;
+    });
+    try {
+      await expect(addSuppression(root, second, m, NOW)).rejects.toThrow("interrupted");
+      if (phase === "after the body") {
+        expect((await readSuppressions(root)).map((s) => s.reason)).toEqual(["r", "second"]);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    const read = await readSuppressions(root);
+    expect(read[0]).toEqual(first);
+    expect(read.map((s) => s.reason)).toEqual(phase === "after the body" ? ["r", "second"] : ["r"]);
+    await addSuppression(root, second, m, NOW);
+    expect((await readSuppressions(root)).map((s) => s.reason)).toEqual(["r", "second"]);
+  });
+  it("seals each state directory for the same repository independently", async () => {
+    const alternate = await resolveStateRoot({ repo: root.repo, stateDir: join(root.home, "alternate") });
+    await addSuppression(root, input, m, NOW);
+    await addSuppression(alternate, { ...input, reason: "alternate" }, m, NOW);
+    expect((await readSuppressions(root)).map((s) => s.reason)).toEqual(["r"]);
+    expect((await readSuppressions(alternate)).map((s) => s.reason)).toEqual(["alternate"]);
+  });
+  it("keeps both additions when people update the same store concurrently", async () => {
+    await Promise.all([
+      addSuppression(root, input, m, NOW),
+      addSuppression(root, { ...input, reason: "second" }, m, NOW),
+    ]);
+    expect((await readSuppressions(root)).map((s) => s.reason).sort()).toEqual(["r", "second"]);
+  });
   it("refuses a file edited by hand, one without a decision or fact, and one past the 90-day cap", async () => {
     await addSuppression(root, input, m, NOW);
     const path = join(root.root, "suppressions.json");
@@ -321,6 +405,60 @@ function ctx(over: Partial<CommandContext> = {}): { c: CommandContext; out: () =
 }
 
 describe("commands", () => {
+  it("continues looking for local impacts while an unreadable registry blocks account evidence", async () => {
+    const snapshot = {
+      kind: "AccountSnapshot" as const, taken_at: NOW, transport: "fixture" as const, cf_version: null, profile: null,
+      identity_consistent: true, account: { label: "main", hash: d("fixture account") }, resources: [], operations: [],
+    };
+    await saveAccountSnapshot(root, { ...snapshot, id: "SNAP-account-01234567", digest: accountDigest(snapshot) });
+    await writeFile(join(root.home, "registry.json"), "{broken");
+    const { c, out } = ctx();
+    expect(await changes(["--json"], c)).toBe(4);
+    const env = JSON.parse(out());
+    expect(env.results.at(-1)).toMatchObject({ directory: { status: "unavailable" } });
+    expect(env.actions).toContainEqual(expect.objectContaining({ why: { template: "account_registry_unreadable", params: {} } }));
+    expect(env.summary).toContain("rule status comparison deferred");
+  });
+
+  it("allows a terminal to review and confirm the exact contents of an unsealed suppression store", async () => {
+    const body = join(root.root, "suppressions.json");
+    await mkdir(root.root, { recursive: true });
+    const legacy = { id: "sup-0123456789ab", fact: FACT, reason: "review this legacy reason", created_at: NOW, expires_at: "2026-12-20" };
+    const text = JSON.stringify({ suppressions: [legacy] });
+    await writeFile(body, text);
+    await expect(readSuppressions(root)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    const off = ctx();
+    expect(await suppress(["migrate", "--confirm-digest", digestText(text), "--json"], off.c)).not.toBe(0);
+    expect(JSON.parse(off.out()).errors[0].code).toBe("E_NEEDS_TTY");
+
+    const tty = vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+    try {
+      const preview = ctx();
+      expect(await suppress(["migrate", "--json"], preview.c)).toBe(4);
+      const env = JSON.parse(preview.out());
+      expect(JSON.stringify(env.results)).not.toContain(legacy.reason);
+      expect(JSON.stringify(env.untrusted)).toContain(legacy.reason);
+      expect(env.actions[0].do.argv).toEqual(["flareplan", "suppress", "migrate", "--confirm-digest", digestText(text)]);
+      await expect(readSuppressions(root)).rejects.toMatchObject({ code: "E_VALIDATION" });
+
+      await writeFile(body, text.replace("legacy reason", "modified reason"));
+      expect(await suppress(["migrate", "--confirm-digest", digestText(text), "--json"], ctx().c)).not.toBe(0);
+      await expect(readSuppressions(root)).rejects.toMatchObject({ code: "E_VALIDATION" });
+
+      const future = JSON.stringify({ suppressions: [{ ...legacy, created_at: "2099-01-01T00:00:00.000Z", expires_at: "2099-01-02" }] });
+      await writeFile(body, future);
+      const invalid = ctx();
+      expect(await suppress(["migrate", "--confirm-digest", digestText(future), "--json"], invalid.c)).not.toBe(0);
+      expect(JSON.parse(invalid.out()).errors[0].got).toBe("future_creation");
+
+      await writeFile(body, text);
+      expect(await suppress(["migrate", "--confirm-digest", digestText(text), "--json"], ctx().c)).toBe(0);
+      expect(await readSuppressions(root)).toEqual([legacy]);
+    } finally {
+      tty.mockRestore();
+    }
+  });
+
   it("suppress add refuses without a terminal", async () => {
     const { c, out } = ctx();
     const exit = await suppress(["add", "--decision", "DEC-x-0000", "--reason", "r", "--until", "2026-12-20", "--json"], c);

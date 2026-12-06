@@ -31,7 +31,11 @@ export function isSuspicious(text: string): boolean {
 }
 
 function matches(text: string): boolean {
-  const t = text.replace(NOISE, "").replace(/[ \t ]+/g, " ");
+  const t = text.replace(NOISE, "");
+  return matchesForm(t.replace(/[ \t ]+/g, " ")) || (t.includes("\t") && matchesForm(t.replaceAll("\t", "")));
+}
+
+function matchesForm(t: string): boolean {
   // Markup the reader never sees (`_Ignore_`, `<b>`, link syntax) can split a phrase too, so the projected text is
   // checked as well, once: projecting a 5 MB page per pattern would be slow.
   if (PATTERNS.some((p) => p.test(t))) return true;

@@ -103,6 +103,28 @@ describe("paginate strict completeness", () => {
     expect((await paginate(t, "r2.buckets.list", P)).coverage).toMatchObject({ status: "partial", reason: "count_mismatch", pages_fetched: 1 });
   });
 
+  it("records the first defined cursor total, even when page one omits it", async () => {
+    const { t } = pages((_p, call) => ({
+      kind: "ok",
+      items: [{ name: `bucket-${call}` }],
+      info: call === 1 ? { cursor: "next" } : call === 2 ? { total_count: 4, cursor: "last" } : { total_count: 3 },
+    }));
+    const { coverage, items } = await paginate(t, "r2.buckets.list", P);
+    expect(coverage).toMatchObject({ status: "partial", reason: "listing_changed", pages_fetched: 2 });
+    expect(items).toHaveLength(2);
+  });
+
+  it("rejects a bucket repeated under a new cursor even when the count agrees", async () => {
+    const { t } = pages((p) => ({
+      kind: "ok",
+      items: [{ name: "one-bucket" }],
+      info: p.cursor ? { total_count: 2 } : { total_count: 2, cursor: "next" },
+    }));
+    const { coverage, items } = await paginate(t, "r2.buckets.list", P);
+    expect(coverage).toMatchObject({ status: "partial", reason: "listing_changed", pages_fetched: 1 });
+    expect(items).toHaveLength(1);
+  });
+
   // cf prints R2's result_info as {"total_count":N}; without that line or that count nothing proves the end.
   it.each([
     ["no result_info line", "", { status: "unsupported", reason: "missing_result_info", pages_fetched: 0 }],
@@ -131,7 +153,7 @@ describe("paginate strict completeness", () => {
   });
 
   it("a repeated cursor is partial", async () => {
-    const { t, asked } = pages(() => ({ kind: "ok", items: [{ name: "example-bucket" }], info: { cursor: "example-cursor-1" } }));
+    const { t, asked } = pages((_p, call) => ({ kind: "ok", items: [{ name: `example-bucket-${call}` }], info: { cursor: "example-cursor-1" } }));
     expect((await paginate(t, "r2.buckets.list", P)).coverage).toMatchObject({ status: "partial", reason: "cursor_repeat", pages_fetched: 2 });
     expect(asked.map((p) => p.cursor)).toEqual([undefined, "example-cursor-1"]);
   });

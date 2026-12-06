@@ -3,6 +3,12 @@ import type { OpCoverage, OpName, Resource } from "../../core/schema/account.ts"
 import { ALLOWLIST, PER_PAGE } from "./allowlist.ts";
 import type { PageParams, Transport } from "./transport.ts";
 
+function resourceKey(resource: Resource): string {
+  if ("id" in resource) return `${resource.type}/${resource.id}`;
+  if ("name" in resource) return `${resource.type}/${resource.name}`;
+  return `${resource.type}/${resource.worker}`;
+}
+
 /**
  * Lists one operation and records how much of it was seen (spec §8.2). "complete" needs every page, each
  * confirmed by its echoed number, up to total_pages (or ceil(total_count / per_page)), or the cursor's end with
@@ -23,9 +29,9 @@ export async function paginate(
   const items: Resource[] = [];
   const seenCursors = new Set<string>();
   const seen = new Set<string>();
-  let firstTotals: (number | undefined)[] | undefined;
   let fetched = 0;
   let total: number | null = null;
+  let totalPages: number | undefined;
   let totalCount: number | undefined;
   let raw = 0;
   let unmapped = 0;
@@ -56,24 +62,28 @@ export async function paginate(
     // drift comes back on every run, unlike a repeated R2 cursor, so it has its own reason.
     if (page !== undefined && r.info.page !== page) return done("partial", r.info.page === undefined ? "page_unconfirmed" : "page_mismatch");
     // A listing that changed between pages may skip or repeat an item (page numbers are offsets) while the last page's
-    // totals still agree with the count: its totals moving from the first page's, or an item coming back, says so.
-    // The changed page is dropped, like a repeated one. (A cursor that comes back is cursor_repeat, below.)
-    const totals = [r.info.total_pages, r.info.total_count];
-    firstTotals ??= totals;
-    if (totals.some((n, i) => n !== undefined && firstTotals![i] !== undefined && n !== firstTotals![i])) return done("partial", "listing_changed");
+    // totals still agree with the count: compare them to the first reported totals, even if a page omits them.
+    const { total_pages, total_count, per_page } = r.info;
+    if ((total_pages !== undefined && totalPages !== undefined && total_pages !== totalPages) ||
+        (total_count !== undefined && totalCount !== undefined && total_count !== totalCount)) return done("partial", "listing_changed");
     const mapped = r.items.map((x) => spec.mapItem(x));
-    const ids = mapped.flatMap((x) => (x ? [`${x.type}/${"id" in x ? x.id : "name" in x ? x.name : x.worker}`] : []));
-    if (page !== undefined && ids.some((id, i) => seen.has(id) || ids.indexOf(id) !== i)) return done("partial", "listing_changed");
+    const keys = new Set<string>();
+    for (const resource of mapped) {
+      if (!resource) continue;
+      const key = resourceKey(resource);
+      if (seen.has(key) || keys.has(key)) return done("partial", "listing_changed");
+      keys.add(key);
+    }
     fetched++;
     raw += r.items.length;
     for (const resource of mapped) {
       if (resource) items.push(resource);
       else unmapped++;
     }
-    for (const id of ids) seen.add(id);
-    totalCount = r.info.total_count ?? totalCount;
+    for (const key of keys) seen.add(key);
+    totalPages ??= total_pages;
+    totalCount ??= total_count;
     if (spec.pagination === "page") {
-      const { per_page, total_pages, total_count } = r.info;
       total = total_pages ?? (total_count !== undefined && per_page ? Math.ceil(total_count / per_page) : null);
       // A short page suggests the end, but without a total nothing proves it (spec §8.2: strict completeness).
       if (total === null) return done("partial", r.items.length < (per_page ?? PER_PAGE) ? "short_page_inferred" : "total_unknown");

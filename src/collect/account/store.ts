@@ -12,6 +12,27 @@ import { accountDigest } from "./inventory.ts";
 const FILE = "snapshots/account.json";
 const MAX_BYTES = 16 * 1024 * 1024;
 
+export class AccountRegistryUnreadableError extends FlareplanError {
+  readonly repair = this.info.fix!;
+
+  constructor() {
+    super("E_VALIDATION", {
+      path: "registry.json",
+      expected: "a readable registry to check the saved snapshot's account label",
+      got: "registry_unreadable",
+      fix: makeAction("account-snapshot:repair-registry", {
+        kind: "resolve_conflict",
+        actor: "user",
+        blocking: ["account"],
+        template: "account_registry_unreadable",
+        argv: [],
+        options: ["Restore registry.json in FLAREPLAN_HOME from a known-good copy, or repair it so it is a readable regular file with valid registry JSON. Then rerun the original command."],
+        doneWhen: "registry.json can be read and the snapshot can be checked against its account mapping",
+      }),
+    });
+  }
+}
+
 const bad = (got: "bad_schema" | "bad_digest") =>
   new FlareplanError("E_VALIDATION", {
     path: FILE,
@@ -69,6 +90,10 @@ export async function loadLatestAccountSnapshot(root: StateRoot): Promise<Accoun
   }
   const snapshot = verified(value);
   const { label, hash } = snapshot.account;
-  const repointed = (await loadRegistry()).accounts.some((a) => a.label === label && a.hash !== hash);
+  const registry = await loadRegistry().catch(() => {
+    // The digest establishes the snapshot's contents, but cannot establish what its label names now.
+    throw new AccountRegistryUnreadableError();
+  });
+  const repointed = registry.accounts.some((a) => a.label === label && a.hash !== hash);
   return repointed ? null : snapshot;
 }

@@ -5,6 +5,7 @@ import { canonicalize, type Digest, digest, sha256Hex } from "../core/canonical.
 import { makeId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { Status } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
@@ -52,7 +53,7 @@ async function readStatuses(root: StateRoot): Promise<Record<string, string> | n
   }
 }
 
-interface StatusChange { rule: string; from: string; to: string; after: Digest }
+interface StatusChange { rule: string; from: CheckResult["status"]; to: CheckResult["status"]; after: Digest }
 
 /**
  * Last status per rule and subject, kept in the private state dir so a status change can be told from "unchanged" (spec §7 step 5).
@@ -65,7 +66,7 @@ async function statusChanges(root: StateRoot, results: readonly CheckResult[]): 
   for (const r of results) {
     const k = statusKey(r.rule, r.subject);
     next[k] = r.status;
-    const from = prev?.[k];
+    const from = Status.safeParse(prev?.[k]).data;
     if (from !== undefined && from !== r.status) changed.set(r.subject, [...(changed.get(r.subject) ?? []), { rule: r.rule, from, to: r.status, after: r.inputs_digest }]);
   }
   const save = async () => {
@@ -133,12 +134,14 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
     };
     // A rule result whose status differs from the last run notifies, even when no predicate watches it (spec §7 step 5, §12).
     // A result is attached to a decision the way the MADR does (report/madr.ts): its own ID, its facts, requirements and
-    // code, and the code its requirements link. The trigger has no subject field, so the subject goes into the key and the ID salt.
+    // code, and the code its requirements link. Keep the old key for records written before the trigger carried its subject.
     const reqCode = d.requirements.flatMap((id) => m.requirements.find((r) => r.id === id)?.input.links?.code ?? []);
     for (const subject of new Set([d.id, ...Object.keys(d.deps.facts), ...d.requirements, ...Object.keys(d.deps.code), ...reqCode])) {
       for (const c of statusChanged.get(subject) ?? []) {
-        const trigger = { rule_status_changed: { rule: c.rule, from: c.from, to: c.to } } as ChangeImpact["trigger"];
-        planned.set(`${canonicalize(trigger)}\0${subject}`, { trigger, before: null, after: c.after, reasons: [d.context], notify: true });
+        const transition = { rule: c.rule, from: c.from, to: c.to };
+        const key = `${canonicalize({ rule_status_changed: transition })}\0${subject}`;
+        const trigger = { rule_status_changed: { ...transition, subject } };
+        planned.set(key, { trigger, before: null, after: c.after, reasons: [d.context], notify: true });
       }
     }
     for (const id of Object.keys(d.deps.facts)) if (d.deps.facts[id] !== cur.facts[id]) silent({ fact_changed: id });
@@ -152,7 +155,8 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
 
     for (const [key, pl] of planned) {
       // A silent record never shares an ID with the notifying one for the same change, or the notice would be skipped.
-      const salt = `${d.id}\0${key}\0${pl.before}\0${pl.after}${pl.notify ? "" : "\0silent"}`;
+      const occurrence = pl.notify && "fact_changed" in pl.trigger ? m.facts.get(pl.trigger.fact_changed)?.freshness_episode?.recoveries : undefined;
+      const salt = `${d.id}\0${key}\0${pl.before}\0${pl.after}${pl.notify ? "" : "\0silent"}${occurrence ? `\0${occurrence}` : ""}`;
       const id = makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
       if (await ledger.read("ChangeImpact", id)) continue;
       const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));

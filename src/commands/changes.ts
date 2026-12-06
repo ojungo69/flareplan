@@ -2,8 +2,13 @@ import { makeAction } from "../core/actions.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { FlareplanError } from "../core/errors.ts";
-import type { Action, Untrusted } from "../core/schema/actions.ts";
+import { printEnvelope } from "../core/output.ts";
+import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
+import { UNSAFE_CHARS } from "../core/schema/common.ts";
+import type { ChangeImpact } from "../core/schema/records.ts";
 import { computeImpacts, notifyingImpacts } from "../changes/impact.ts";
+import { suppressionRecovery } from "../changes/suppress.ts";
+import { AccountRegistryUnreadableError, loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
 import { unclassifiedProducts } from "../discover/discover.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -32,8 +37,14 @@ export const changes: Command = (argv, ctx) =>
   runCommand(ctx, "changes", argv, {}, async ({ flags, positionals }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ").slice(0, 80) });
     const root = await stateRootFor(flags, ctx);
-    const model = await loadModel(root, { now: ctx.now });
-    const created = await computeImpacts(root, model, ctx.now, await runChecks(model, ALL_RULES, fileCheckCache(root)));
+    const { account, repair } = await loadLatestAccountSnapshot(root).then((account) => ({ account, repair: null })).catch((error: unknown) => {
+      if (!(error instanceof AccountRegistryUnreadableError)) throw error;
+      return { account: null, repair: error.repair };
+    });
+    const model = await loadModel(root, { now: ctx.now, account });
+    // Missing account evidence here is a registry problem, not a change in the account or in any linked rule result.
+    const results = repair ? undefined : await runChecks(model, ALL_RULES, fileCheckCache(root));
+    const created = await computeImpacts(root, model, ctx.now, results);
     const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
     const { state, entries } = await readDirectory(ctx.fetcher);
     const fresh = unclassifiedProducts(entries, model.catalog);
@@ -50,9 +61,8 @@ export const changes: Command = (argv, ctx) =>
         doneWhen: "the impact is triaged",
       }),
     );
-    if (suppressionsInvalid) {
-      actions.push(makeAction("suppressions", { kind: "resolve_conflict", actor: "user", template: "changes.suppressions-invalid", argv: ["changes"], doneWhen: "suppressions.json is valid again, or removed" }));
-    }
+    if (repair) actions.push(repair);
+    if (suppressionsInvalid) actions.push(suppressionRecovery());
     if (state.status === "unavailable") {
       actions.push(makeAction("directory", { kind: "fetch_source", actor: "agent", template: "changes.directory-unavailable", params: { reason: state.reason }, argv: ["changes"], doneWhen: "directory.status is ok" }));
     }
@@ -64,7 +74,20 @@ export const changes: Command = (argv, ctx) =>
         actions,
         errors: [],
         untrusted,
-        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}. Note: the Directory diff is against the catalog, not a stored snapshot; suppressions.json is sealed by a digest in the private state dir; a hand-edited file is refused.`,
+        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}.${repair ? " Account registry unreadable; rule status comparison deferred." : ""} Directory diff is against the catalog.`,
       },
+      render: renderChanges,
     };
   });
+
+const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+
+function renderChanges(env: Envelope): string {
+  const lines = [printEnvelope(env, "text").trimEnd()];
+  for (const r of env.results as (ChangeImpact | { directory: DirectoryState })[]) {
+    if (!("trigger" in r) || !("rule_status_changed" in r.trigger)) continue;
+    const { rule, subject, from, to } = r.trigger.rule_status_changed;
+    if (subject !== undefined) lines.push(`${r.id} ${rule} on ${subject}: ${from} → ${to}`.replace(UNSAFE, ""));
+  }
+  return lines.join("\n");
+}

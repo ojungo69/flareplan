@@ -256,6 +256,19 @@ describe("addFact", () => {
 });
 
 describe("conflicts", () => {
+  it("a stored added fact with a legacy suffix conflicts with seed and current IDs on the same topic", () => {
+    const usage = (id: string, origin: SourceFact["origin"], quote: string) => ({
+      id, origin, quote, url: `https://developers.cloudflare.com/${id}/`, freshness: "current" as const,
+    });
+    const legacy = usage("SF-limit-abcd", "added", "10 requests");
+    const seed = usage("SF-limit", "seed", "100 requests");
+    const added = usage("SF-limit-12345678", "added", "100 requests");
+    expect(disagreeing([legacy, seed, added], legacy).map((f) => f.id)).toEqual([seed.id, added.id]);
+    expect(Object.fromEntries(markConflicts([legacy, seed, added], "limit"))).toEqual({
+      [legacy.id]: "conflict", [seed.id]: "conflict", [added.id]: "conflict",
+    });
+  });
+
   const LIMITS_URL = "https://developers.cloudflare.com/workers/platform/limits/";
   const SKILL_URL = "https://raw.githubusercontent.com/cloudflare/skills/000000000000000000000000000000000000a001/skills/cloudflare/SKILL.md";
   const LIMITS = doc("raw/pricing-limits--workers-limits.md");
@@ -687,6 +700,38 @@ describe("resolveConflict under a concurrent resolve", () => {
   const LIMITS_URL = "https://developers.cloudflare.com/workers/platform/limits/";
   const SKILL_URL = "https://raw.githubusercontent.com/cloudflare/skills/000000000000000000000000000000000000a001/skills/cloudflare/SKILL.md";
   const pages = fixtureFetcher({ [LIMITS_URL]: doc("raw/pricing-limits--workers-limits.md"), [SKILL_URL]: "# Cloudflare\n\n## Limits\n\n- Workers Free plan: 10,000 requests per day\n" });
+  it("two opposite resolves cannot set aside both facts after both kept-fact writes commit", async () => {
+    const a = await add({ url: SKILL_URL, key: "workers-free-daily-requests", quote: "Workers Free plan: 10,000 requests per day", claim: "10,000." }, pages, T0);
+    const b = await add({ url: LIMITS_URL, key: "workers-free-daily-requests", quote: "Accounts on the Workers Free plan have a daily request limit of 100,000 requests", claim: "100,000." }, pages, T1);
+    const writes = Promise.withResolvers<void>();
+    const keeps: { id: string; before: string | null; after: string }[] = [];
+    function pauseAfterFirstWrite(): Ledger {
+      let first = true;
+      return {
+        ...ledger,
+        write: (async (...args: Parameters<Ledger["write"]>) => {
+          const result = await ledger.write(...args);
+          if (first) {
+            first = false;
+            keeps.push({ id: result.id, before: args[2].expectRevision, after: result.revision });
+            if (keeps.length === 2) writes.resolve();
+            await writes.promise;
+          }
+          return result;
+        }) as Ledger["write"],
+      };
+    }
+    await Promise.allSettled([
+      resolveConflict(pauseAfterFirstWrite(), a.id, "keep first", T2),
+      resolveConflict(pauseAfterFirstWrite(), b.id, "keep second", T2),
+    ]);
+    expect(keeps.map((k) => k.id).sort()).toEqual([a.id, b.id].sort());
+    expect(keeps.every((k) => k.before !== k.after)).toBe(true);
+    const sides = (await listFacts(ledger)).filter((f) => f.id === a.id || f.id === b.id);
+    expect(sides).toHaveLength(2);
+    expect(sides.some((f) => !f.set_aside)).toBe(true);
+  });
+
   it("never sets both sides of a conflict aside: the second resolve is refused", async () => {
     const a = await add({ url: SKILL_URL, key: "workers-free-daily-requests", quote: "Workers Free plan: 10,000 requests per day", claim: "10,000." }, pages, T0);
     const b = await add({ url: LIMITS_URL, key: "workers-free-daily-requests", quote: "Accounts on the Workers Free plan have a daily request limit of 100,000 requests", claim: "100,000." }, pages, T1);

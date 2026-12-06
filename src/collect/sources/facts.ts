@@ -45,10 +45,24 @@ function contentOf(f: SourceFact): RecordContent<"SourceFact"> {
   return content;
 }
 
-/** The matter a fact is about: an added fact's key (its ID minus the hex suffix), or a seed fact's ID minus "SF-". */
+/** Only committed freshness counts. An unavailable page neither starts nor ends a regression. */
+function freshnessEpisode(before: SourceFact | undefined, freshness: Freshness): SourceFact["freshness_episode"] {
+  const previous = before?.freshness_episode;
+  const wasRegressed = before?.freshness === "unavailable"
+    ? previous?.regressed === true
+    : before?.freshness === "stale" || before?.freshness === "conflict";
+  const regressed = freshness === "unavailable" ? wasRegressed : freshness !== "current";
+  const recoveries = (previous?.recoveries ?? 0) + (wasRegressed && !regressed ? 1 : 0);
+  // Freshness itself identifies the first episode except while verification is unavailable.
+  return recoveries > 0 || (freshness === "unavailable" && regressed) ? { regressed, recoveries } : undefined;
+}
+
+const ADDED_SUFFIX = new RegExp(`-(?:[0-9a-f]{4}|[0-9a-f]{${ID_SUFFIX_LEN}})$`);
+
+/** The matter a fact is about: an added fact's key (minus its legacy or current suffix), or a seed fact's ID minus "SF-". */
 export function topicOf(f: Pick<SourceFact, "id" | "origin">): string {
   const rest = f.id.slice("SF-".length);
-  return f.origin === "added" ? rest.replace(new RegExp(`-[0-9a-f]{${ID_SUFFIX_LEN}}$`), "") : rest;
+  return f.origin === "added" ? rest.replace(ADDED_SUFFIX, "") : rest;
 }
 
 // The numbers a quote states; "100,000" and "100000" are one number.
@@ -145,7 +159,8 @@ function remark(ledger: Ledger, topics: ReadonlySet<string>, now: string): Promi
       for (const [id, freshness] of markConflicts(facts, topic)) {
         const before = byId.get(id)!;
         if (freshness !== before.freshness) {
-          await ledger.write("SourceFact", contentOf({ ...before, freshness }), { expectRevision: rev.get(id) ?? null, actor: "flareplan", now });
+          const after = { ...before, freshness, freshness_episode: freshnessEpisode(before, freshness) };
+          await ledger.write("SourceFact", contentOf(after), { expectRevision: rev.get(id) ?? null, actor: "flareplan", now });
         }
       }
     }
@@ -256,7 +271,7 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
   const topic = topicOf(fact);
   const freshness = markConflicts([...facts.filter((x) => x.id !== id), fact], topic).get(id)!;
   // A concurrent re-add of this same fact makes this write fail with E_REVISION_CONFLICT (exit 3): one writer wins.
-  await ledger.write("SourceFact", { ...fact, freshness }, { expectRevision: rev.get(id) ?? null, actor: "agent", now });
+  await ledger.write("SourceFact", { ...fact, freshness, freshness_episode: freshnessEpisode(taken, freshness) }, { expectRevision: rev.get(id) ?? null, actor: "agent", now });
   // The peers are re-marked from a fresh read, which also sees a fact another `sources add` wrote since the read above.
   await remark(ledger, new Set([topic]), now);
   return (await ledger.read("SourceFact", id))!;
@@ -295,7 +310,8 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
     for (const f of facts) {
       if (!losers.has(f.id) || f.set_aside) continue;
       const set_aside = { at: now, kept: keep.id, reason: why };
-      await ledger.write("SourceFact", contentOf({ ...f, freshness: "stale", set_aside }), { expectRevision: rev.get(f.id) ?? null, actor: "human", now });
+      const after = { ...f, freshness: "stale" as const, freshness_episode: freshnessEpisode(f, "stale"), set_aside };
+      await ledger.write("SourceFact", contentOf(after), { expectRevision: rev.get(f.id) ?? null, actor: "human", now });
     }
   });
   await remark(ledger, new Set([topicOf(keep)]), now);
@@ -429,7 +445,8 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     const isTarget = new Set(targets.map((x) => x.id));
     const rows: SyncRow[] = [];
     for (const before of facts) {
-      const after = next.get(before.id)!;
+      const refreshed = next.get(before.id)!;
+      const after = { ...refreshed, freshness_episode: freshnessEpisode(before, refreshed.freshness) };
       if (!sameFact(before, after)) {
         await ledger.write("SourceFact", contentOf(after), { expectRevision: rev.get(before.id) ?? null, actor: "flareplan", now });
         written.add(before.id);

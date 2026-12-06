@@ -1,5 +1,4 @@
 import { realpath } from "node:fs/promises";
-import { join } from "node:path";
 import { FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath } from "../core/paths.ts";
 import { loadRegistry } from "../core/registry.ts";
@@ -52,4 +51,5 @@ export async function projectsOfAccount(repo: string): Promise<{ label: string; 
 }
 
 /** Usage lives with the project's own inputs; another project's state directory is not known, so its default one is used. */
-export const DEFAULT_USAGE_REL = join(".flareplan", "inputs", "usage.yaml");
+export const DEFAULT_USAGE_REL = ".flareplan/inputs/usage.yaml";
+export const UNREGISTERED_USAGE_FILE = "unregistered-usage.yaml";

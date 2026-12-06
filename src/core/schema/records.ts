@@ -53,6 +53,8 @@ export const SourceFact = RecordEnvelope.extend({
   context_digest: Digest,
   quote_digest: Digest,
   freshness: Freshness,
+  /** Tracks confirmed recoveries across syncs, even when nobody ran changes while the fact was current. */
+  freshness_episode: z.strictObject({ regressed: z.boolean(), recoveries: z.int().nonnegative() }).optional(),
   needs_review: z.boolean(),
   suspicious_content: z.boolean(),
   review: z.enum(["unreviewed", "reviewed"]),
@@ -172,7 +174,8 @@ export const CheckResult = z
 export type CheckResult = z.infer<typeof CheckResult>;
 
 export const RuleStatusChanged = z.strictObject({
-  rule_status_changed: z.strictObject({ rule: z.string(), from: Status, to: Status }),
+  // Older impacts recorded only rule and statuses. Keep those records readable.
+  rule_status_changed: z.strictObject({ rule: z.string(), from: Status, to: Status, subject: z.string().max(300).optional() }),
 });
 export type RuleStatusChanged = z.infer<typeof RuleStatusChanged>;
 

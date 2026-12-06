@@ -3,16 +3,34 @@
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: " " };
 
-// From each `<!--` to the first `-->` after it. A scan, not a pattern: a pattern pays its whole window again at
-// every unclosed `<!--`, tens of seconds on a 5 MB page of them.
+type Fence = { ch: string; len: number };
+
+function nextFence(fence: Fence | null, run: string, tail: string): Fence | null {
+  const ch = run[0]!;
+  if (fence) return ch === fence.ch && run.length >= fence.len && tail.trim() === "" ? null : fence;
+  if (ch === "`" && tail.includes("`")) return null;
+  return { ch, len: run.length };
+}
+
+// Scan fence markers and comment starts in source order. Jump past a comment in one step, so headings and
+// fences inside it are ignored and an unclosed comment never scans the same tail again.
 function dropComments(md: string): string {
+  if (!md.includes("<!--")) return md;
+  const tokens = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)|<!--/gm;
+  let fence: Fence | null = null;
   let out = "";
   let from = 0;
-  for (let open = md.indexOf("<!--"); open >= 0; open = md.indexOf("<!--", from)) {
-    const close = md.indexOf("-->", open + 4);
+  for (let token = tokens.exec(md); token; token = tokens.exec(md)) {
+    if (token[1] !== undefined) {
+      fence = nextFence(fence, token[1], token[2]!);
+      continue;
+    }
+    if (fence) continue;
+    const close = md.indexOf("-->", token.index + 4);
     if (close < 0) break;
-    out += md.slice(from, open);
+    out += md.slice(from, token.index);
     from = close + 3;
+    tokens.lastIndex = from;
   }
   return out + md.slice(from);
 }
@@ -24,8 +42,13 @@ function dropComments(md: string): string {
  * once instead of scanning its window; the inner link of `[a [b](u)` still matches, and stray brackets go below.
  */
 export function toPlainText(md: string): string {
+  return projectText(dropComments(md));
+}
+
+/** Inline projection of text whose HTML comments have already been handled. */
+function projectText(md: string): string {
   return (
-    dropComments(md)
+    md
       .replace(/<sup\b[^<>]{0,100}>[^<]{0,100}<\/sup>/gi, "")
       // [text](url "title") and ![alt](url): keep the text; URLs may hold one level of parentheses.
       .replace(/(?<!\\)!?\[((?:\\.|[^\\[\]\n]){0,300})\]\((?:[^()\s]|\([^()\s]{0,300}\)){0,1000}(?:\s+"[^"\n]{0,300}")?\)/g, "$1")
@@ -68,20 +91,15 @@ export function splitSections(md: string): Section[] {
   const lines: string[][] = [[]];
   // An open fence is closed only by the same character, at least as long, with nothing after it (CommonMark): a
   // ```js or a shorter run inside a longer fence is code, and a `# x` line in that code is no heading.
-  let fence: { ch: string; len: number } | null = null;
-  // A comment can span lines, paragraphs and headings, so it goes before the page is split.
+  let fence: Fence | null = null;
   for (const line of dropComments(md).split(/\r?\n/)) {
     const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (f) {
-      const [ch, len] = [f[1]![0]!, f[1]!.length];
-      if (fence === null) fence = { ch, len };
-      else if (ch === fence.ch && len >= fence.len && f[2]!.trim() === "") fence = null;
-    }
+    if (f) fence = nextFence(fence, f[1]!, f[2]!);
     const h = fence === null && !f ? /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(line) : null;
     if (h) {
       // Closing #s are cut after the match: in one regex with a lazy title, a long run of spaces is quadratic.
       const title = line.slice(h[0].length).trimEnd().replace(/(?:^|[ \t])#+$/, "");
-      out.push({ heading: norm(toPlainText(title)), level: h[1]!.length, text: "" });
+      out.push({ heading: norm(projectText(title)), level: h[1]!.length, text: "" });
       lines.push([]);
     } else lines.at(-1)!.push(line);
   }
@@ -101,7 +119,7 @@ export function pageUnits(md: string): Unit[] {
   for (const s of splitSections(md)) {
     let buf: string[] = [];
     const push = (raw: string, row: boolean) => {
-      const text = norm(toPlainText(raw));
+      const text = norm(projectText(raw));
       if (text) out.push({ heading: s.heading, text, row });
     };
     // A heading can be quoted too; like a row, it is its own whole context.
