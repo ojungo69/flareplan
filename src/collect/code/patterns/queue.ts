@@ -14,6 +14,7 @@ import {
   type N,
   type NotExamined,
   nodesWithin,
+  outerOf,
   topLevel,
   unitName,
   unwrap,
@@ -837,8 +838,19 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const isClaim = (r: { s: D1Stmt; checked: boolean } | undefined) => !!r && r.checked && r.s.shape.op === "insert" && (!r.s.shape.onConflict || r.s.shape.ignoresDuplicate);
   const claims = effects.filter((x) => isClaim(runOf.get(x.node)));
   const firstOther = Math.min(...effects.filter((x) => !claims.includes(x)).map((x) => x.at));
-  // Code not examined that runs before the claim may repeat its own effects on a duplicate, so the claim guards less.
-  const guarded = (x: { at: number }) => x.at < firstOther && unseen.every((u) => x.at < u);
+  // A duplicate can turn back only where the claim's result is read: `.changes` off the run itself, else the first
+  // read of the name it is stored under. A claim in a same-file function is read where that function runs.
+  const readAt = (x: { node: N; at: number }): number => {
+    const { cur, parent } = outerOf(x.node, ctx);
+    if (x.at !== x.node.start || parent?.type !== "VariableDeclarator" || parent.init !== cur) return x.at;
+    const names = new Set(boundNames(parent.id));
+    return Math.min(...own.filter((n) => n.type === "Identifier" && names.has(n.name) && n.start > parent.end && !namesOnly(ctx, n)).map((n) => n.start));
+  };
+  // Code not examined that runs before the claim is read may repeat its own effects on a duplicate: the claim guards less.
+  const guarded = (x: { node: N; at: number }) => {
+    const read = readAt(x);
+    return read < firstOther && unseen.every((u) => read < u);
+  };
   const signals = new Set<DedupSignal>();
   if (firstOther < Infinity && claims.some(guarded)) signals.add("dedup_key_before_effect");
   // ON CONFLICT DO NOTHING or INSERT OR IGNORE skips a duplicate. It guards other effects only as a claim made before
