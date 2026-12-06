@@ -1,7 +1,7 @@
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
 import { testLabel } from "../protocol/attest.ts";
-import { decisionSubjects, md } from "./madr.ts";
+import { citedRefs, code, decisionSubjects, md } from "./madr.ts";
 
 export type ReportLang = "en" | "ja";
 
@@ -36,10 +36,10 @@ export interface ReportDocument {
 
 export interface ReportDetail {
   requirements: { id: string; key: string; title: string }[];
-  /** Page text: untrusted, shown escaped and only ever as a quote. */
+  /** Page text: untrusted, always shown escaped (the quote as a block quote, the section as inline text). */
   facts: { id: string; url: string; section: string; quote: string; freshness: string; needs_review: boolean; suspicious_content: boolean }[];
   /** `subjects`: what a check result can be about for this decision (see decisionSubjects); `proof.candidate` is the option the test belongs to. */
-  by_decision: Record<string, { facts: string[]; code: string[]; subjects: string[]; proof: { id: string; statement: string; status: string; strength: string; test: string; label: string; candidate: string }[] }>;
+  by_decision: Record<string, { facts: string[]; code: string[]; subjects: string[]; proof: { id: string; statement: string; status: string; strength: string; test: string; label: string; candidate: string; last_run: { at: string; where: "here" | "elsewhere, not run here" | "unknown" } | null }[] }>;
 }
 
 function countObligations(d: Pick<Decision, "obligations" | "selected">) {
@@ -55,6 +55,8 @@ export function buildReport(
   lang: ReportLang,
   ledgerLoaded = true,
   withDetail = false,
+  /** The runs this machine recorded (see protocol/attest localRuns); absent: where a proof last ran is "unknown". */
+  localRuns?: ReadonlyMap<string, unknown>,
 ): ReportDocument {
   const doc: ReportDocument = {
     schema_version: 1,
@@ -81,7 +83,8 @@ export function buildReport(
   };
   if (!withDetail) return doc;
   const facts = model.facts ?? new Map();
-  const cited = [...new Set(model.decisions.flatMap((d) => Object.keys(d.deps.facts)))];
+  const factsOf = (d: (typeof model.decisions)[number]) => citedRefs(d).facts;
+  const cited = [...new Set(model.decisions.flatMap(factsOf))];
   doc.detail = {
     requirements: (model.requirements ?? []).map((r) => ({ id: r.id, key: r.input.key, title: r.input.title })),
     facts: cited.flatMap((id) => {
@@ -92,10 +95,10 @@ export function buildReport(
       model.decisions.map((d) => [
         d.id,
         {
-          facts: Object.keys(d.deps.facts),
+          facts: factsOf(d),
           code: Object.keys(d.deps.code),
           subjects: [...decisionSubjects(d, model.requirements ?? [])],
-          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, label: testLabel(o), candidate: o.candidate, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
+          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, label: testLabel(o), candidate: o.candidate, last_run: o.last_run ? { at: o.last_run.at, where: localRuns === undefined ? "unknown" : localRuns.has(o.last_run.run) ? "here" : "elsewhere, not run here" } : null, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
         },
       ]),
     ),
@@ -148,11 +151,16 @@ export const LABELS = {
   },
 } as const;
 
-// Records hold agent-written text: every value goes through md() (no HTML, links, headings or table breaks), as in the ADR.
-const line = (s: string) => md(s.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/g, " "));
-const quote = (s: string) => s.replace(/\r\n?/g, "\n").split("\n").map((l) => `> ${line(l)}`).join("\n");
+/** Controls and zero-width or bidi marks become spaces, so redaction and escaping see the text a reader sees (newlines survive). */
+export const normalize = (s: string): string => s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ");
 
-export function renderReportMarkdown(doc: ReportDocument): string {
+/**
+ * Records hold agent-written text: every value is normalized, redacted, then escaped with md() (no HTML, links, headings
+ * or table breaks), in that order, so md() never rewrites a secret before the redaction sees it.
+ */
+export function renderReportMarkdown(doc: ReportDocument, redact: (s: string) => string = (s) => s): string {
+  const line = (s: string) => md(redact(normalize(s)));
+  const quote = (s: string) => redact(normalize(s.replace(/\r\n?/g, "\n"))).split("\n").map((l) => `> ${md(l)}`).join("\n");
   const t = LABELS[doc.lang];
   const out = [`# ${t.title}: ${line(doc.project)}`, "", `${t.generated}: ${doc.generated_at}`, "", `## ${t.decisions}`, ""];
   if (!doc.ledger_loaded) out.push(t.notLoaded, "");
@@ -176,8 +184,9 @@ export function renderReportMarkdown(doc: ReportDocument): string {
       out.push(`| ${[r.rule, r.subject, r.status, r.freshness, r.provenance, r.severity, r.message].map(line).join(" | ")} |`);
     }
     out.push("");
-    const argvs = [...new Set(doc.results.flatMap((r) => r.actions.map((a) => `${a.actor}: ${a.do.argv.join(" ")}`)))];
-    if (argvs.length > 0) out.push(`## ${t.next}`, "", ...argvs.map((a) => `- ${line(a)}`), "");
+    // A command is a code span: copyable, and no renderer reads it as HTML or a link.
+    const argvs = [...new Set(doc.results.flatMap((r) => r.actions.map((a) => `${line(a.actor)}: ${code(redact(normalize(a.do.argv.join(" "))))}`)))];
+    if (argvs.length > 0) out.push(`## ${t.next}`, "", ...argvs.map((a) => `- ${a}`), "");
   }
   return out.join("\n");
 }

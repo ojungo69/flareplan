@@ -37,7 +37,7 @@ describe("planted canaries and the commands no dev case runs", () => {
     try {
       await cp(join(DEV, "06-env-resource-mapping/overlay/wrangler.jsonc"), join(sb.repo, "wrangler.jsonc"));
       const outs: string[] = [];
-      for (const argv of [["init"], ["review", PROPOSAL], ["doctor"], ["check", "--full"], ["report", "--format", "json"], ["report", "--lang", "ja"], ["explain-code", "E_INTERNAL"]]) {
+      for (const argv of [["init"], ["review", PROPOSAL], ["doctor"], ["check", "--full"], ["report", "--format", "json"], ["report", "--format", "html"], ["report", "--lang", "ja"], ["explain-code", "E_INTERNAL"]]) {
         for (const extra of [[], ["--json"]]) outs.push((await sb.run([...argv, ...extra])).out);
       }
       for (const out of outs) for (const canary of CANARIES) expect(out.includes(canary)).toBe(false);

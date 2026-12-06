@@ -1,26 +1,29 @@
 import { checkUrl } from "../collect/sources/fetcher.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { resultsAbout } from "./madr.ts";
-import { LABELS, type ReportDocument } from "./report.ts";
+import { LABELS, normalize, type ReportDocument } from "./report.ts";
 
 // The HTML report (spec §17): one static file, no script, no external resource. Every string goes through esc().
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 
 const EXTRA = {
-  en: { facts: "Cited facts", proof: "Proof obligations", graph: "Dependency graph", source: "Source", quote: "Quote", test: "Test", strength: "Strength", code: "Code", general: "Other check results", none: "-", missing: "not found", optionNote: "not the selected option", option: "Option", label: "Test label", needsReview: "needs review", suspicious: "suspicious content" },
-  ja: { facts: "引用した事実", proof: "証明義務", graph: "依存のグラフ", source: "出所", quote: "引用", test: "テスト", strength: "強さ", code: "コード", general: "その他の検査の結果", none: "-", missing: "見つからない", optionNote: "選ばなかった案", option: "案", label: "テストの区分", needsReview: "要レビュー", suspicious: "疑わしい内容" },
+  en: { facts: "Cited facts", graph: "Dependency graph", source: "Source", statement: "Statement", test: "Test", strength: "Strength", code: "Code", general: "Other check results", missing: "not found", optionNote: "not the selected option", option: "Option", label: "Test label", needsReview: "needs review", suspicious: "suspicious content", edited: "hand-edited record", lastRun: "Last run", here: "here", elsewhere: "elsewhere, not run here", unknown: "unknown", never: "never run" },
+  ja: { facts: "引用した事実", graph: "依存のグラフ", source: "出所", statement: "記述", test: "テスト", strength: "強さ", code: "コード", general: "その他の検査の結果", missing: "見つからない", optionNote: "選ばなかった案", option: "案", label: "テストの区分", needsReview: "要レビュー", suspicious: "疑わしい内容", edited: "手で編集された記録", lastRun: "最後の実行", here: "ここ", elsewhere: "別の場所（ここでは未実行）", unknown: "不明", never: "未実行" },
 } as const;
 
-/** The only escaper, made once per render. `redact` runs first so a marker such as <redacted> comes out as text, not a tag. Controls and bidi marks (incl. U+061C) become spaces; newlines survive for pre-wrap blocks. */
-const makeEsc = (redact: (s: string) => string) => (s: string): string =>
-  redact(s)
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+/**
+ * The text pipeline, made once per render: `clean` normalizes (controls and bidi marks become spaces) and then redacts,
+ * on the whole string; `esc` escapes a cleaned string. Every value is shown as esc(clean(x)), and a label is shortened
+ * between the two (short() on the redacted text), so a secret is never cut before redaction and a marker such as
+ * <redacted> comes out as text, not a tag.
+ */
+const makeEsc = (redact: (s: string) => string) => {
+  const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  const clean = (s: string): string => redact(normalize(s));
+  return { clean, esc: (s: string): string => esc(clean(s)), label: (s: string, n?: number): string => esc(short(clean(s), n)) };
+};
 type Esc = (s: string) => string;
+type Label = (s: string, n?: number) => string;
 
 /** A link only when the URL passes the docs fetcher's gates (https, allowed host, default port, no userinfo) and has no query; else text. */
 function link(raw: string, esc: Esc): string {
@@ -39,19 +42,19 @@ const short = (s: string, n = 36) => {
   return cps.length > n ? `${cps.slice(0, n - 1).join("")}…` : s;
 };
 
-function graph(title: string, cols: { label: string; items: string[] }[], esc: Esc): string {
+function graph(title: string, cols: { label: string; items: string[] }[], esc: Esc, label: Label): string {
   const rowH = 22;
   const colX = [260, 560, 860];
   const rows = Math.max(1, ...cols.map((c) => c.items.length));
   const h = rows * rowH + 40;
-  const out = [`<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="${h}" viewBox="0 0 1160 ${h}" role="img" aria-label="${esc(short(title, 80))}">`];
-  out.push(`<rect x="8" y="${h / 2 - 12}" width="230" height="24" fill="#e8eef7" stroke="#345"/><text x="14" y="${h / 2 + 4}" font-size="12">${esc(short(title))}</text>`);
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="${h}" viewBox="0 0 1160 ${h}" role="img" aria-label="${label(title, 80)}">`];
+  out.push(`<rect x="8" y="${h / 2 - 12}" width="230" height="24" fill="#e8eef7" stroke="#345"/><text x="14" y="${h / 2 + 4}" font-size="12">${label(title)}</text>`);
   cols.forEach((c, ci) => {
     out.push(`<text x="${colX[ci]}" y="12" font-size="11" font-weight="bold">${esc(c.label)}</text>`);
     c.items.forEach((item, i) => {
       const y = 28 + i * rowH;
       out.push(`<line x1="238" y1="${h / 2}" x2="${colX[ci]! - 4}" y2="${y + 8}" stroke="#99a"/>`);
-      out.push(`<text x="${colX[ci]}" y="${y + 12}" font-size="12" font-family="monospace">${esc(short(item))}</text>`);
+      out.push(`<text x="${colX[ci]}" y="${y + 12}" font-size="12" font-family="monospace">${label(item)}</text>`);
     });
   });
   out.push("</svg>");
@@ -60,7 +63,7 @@ function graph(title: string, cols: { label: string; items: string[] }[], esc: E
 
 /** `redact` is the output redaction of the command (account IDs, tokens); it runs inside esc(), before escaping. */
 export function renderReportHtml(doc: ReportDocument, redact: (s: string) => string = (s) => s): string {
-  const esc = makeEsc(redact);
+  const { esc, label } = makeEsc(redact);
   const t = LABELS[doc.lang];
   const x = EXTRA[doc.lang];
   const resultsTable = (rs: readonly CheckResult[]) =>
@@ -78,10 +81,12 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
     const dd = detail?.by_decision[d.id];
     const mine = resultsAbout(d.id, new Set(dd?.subjects ?? [d.id]), doc.results);
     for (const r of mine) owned.add(r);
+    // A record changed outside FlarePlan: what is shown from it is not trusted, so say so next to it.
+    const edited = (path: string) => mine.some((r) => r.rule === "ledger.out_of_band_edit" && r.subject === path);
     const reqs = d.requirements.map((id) => reqTitle.get(id));
     const o = d.obligations;
     const parts = [
-      `<section><h3>${esc(d.title)} <small>(${esc(d.id)})</small></h3>`,
+      `<section><h3>${esc(d.title)} <small>(${esc(d.id)})</small>${edited(`ledger/decisions/${d.id}.json`) ? ` <strong>[${esc(x.edited)}]</strong>` : ""}</h3>`,
       `<ul><li>${esc(t.status)}: ${esc(d.status)}</li><li>${esc(t.review)}: ${esc(d.review)}</li><li>${esc(t.selected)}: ${esc(d.selected)}</li><li>${esc(t.revision)}: ${esc(d.revision)}</li></ul>`,
       `<h4>${esc(t.requirements)}</h4><ul>${d.requirements.map((id, i) => `<li>${esc(id)}: ${reqs[i] ? esc(reqs[i]!.title) : esc(x.missing)}</li>`).join("")}</ul>`,
     ];
@@ -91,12 +96,12 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
     if (d.not_selected.length > 0) parts.push(`<h4>${esc(t.notSelected)}</h4><ul>${d.not_selected.map((n) => `<li>${esc(n.candidate)} (${esc(n.state)}): ${esc(n.reason)}</li>`).join("")}</ul>`);
     parts.push(`<h4>${esc(t.obligations)}</h4><p>open ${o.open}, passed ${o.passed}, weak ${o.weak}, failed ${o.failed}, waived ${o.waived}</p>`);
     if (dd && dd.proof.length > 0) {
-      parts.push(`<table><tr><th>ID</th><th>${esc(x.proof)}</th><th>${esc(t.status)}</th><th>${esc(x.strength)}</th><th>${esc(x.test)}</th><th>${esc(x.label)}</th><th>${esc(x.option)}</th></tr>${dd.proof.map((p) => `<tr>${[p.id, p.statement, p.status, p.strength, p.test, p.label, p.candidate === d.selected ? p.candidate : `${p.candidate} (${x.optionNote})`].map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table>`);
+      parts.push(`<table><tr><th>ID</th><th>${esc(x.statement)}</th><th>${esc(t.status)}</th><th>${esc(x.strength)}</th><th>${esc(x.test)}</th><th>${esc(x.label)}</th><th>${esc(x.option)}</th><th>${esc(x.lastRun)}</th></tr>${dd.proof.map((p) => `<tr>${[p.id, p.statement, p.status, p.strength, p.test, p.label, p.candidate === d.selected ? p.candidate : `${p.candidate} (${x.optionNote})`, p.last_run ? `${p.last_run.where === "here" ? x.here : p.last_run.where === "unknown" ? x.unknown : x.elsewhere} (${p.last_run.at})` : x.never].map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table>`);
     }
     if (dd && dd.facts.length > 0) {
       parts.push(`<h4>${esc(x.facts)}</h4><ul>${dd.facts.map((id) => {
         const f = factById.get(id);
-        const marks = f ? [f.needs_review ? x.needsReview : "", f.suspicious_content ? x.suspicious : ""].filter((m) => m !== "").map((m) => ` <strong>[${esc(m)}]</strong>`).join("") : "";
+        const marks = f ? [f.needs_review ? x.needsReview : "", f.suspicious_content ? x.suspicious : "", edited(`ledger/facts/${id}.json`) ? x.edited : ""].filter((m) => m !== "").map((m) => ` <strong>[${esc(m)}]</strong>`).join("") : "";
         return f ? `<li>${esc(id)} (${esc(f.freshness)})${marks} ${esc(x.source)}: ${link(f.url, esc)}, ${esc(f.section)}<blockquote>${esc(f.quote)}</blockquote></li>` : `<li>${esc(id)}: ${esc(x.missing)}</li>`;
       }).join("")}</ul>`);
     }
@@ -107,7 +112,7 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
         { label: t.requirements, items: d.requirements.map((id) => reqTitle.get(id)?.key ?? id) },
         { label: x.facts, items: dd.facts },
         { label: x.code, items: dd.code },
-      ], esc));
+      ], esc, label));
     }
     parts.push("</section>");
     return parts.join("");

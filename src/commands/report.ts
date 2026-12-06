@@ -1,6 +1,7 @@
 import { fileCheckCache, loadModel, loadSettings, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { redactOutput } from "../core/redact.ts";
+import { localRuns } from "../protocol/attest.ts";
 import { renderReportHtml } from "../report/html.ts";
 import { buildReport, renderReportMarkdown } from "../report/report.ts";
 import { ALL_RULES } from "../rules/index.ts";
@@ -30,10 +31,13 @@ export const report: Command = (argv, ctx) =>
     const model = broken ? null : await loadModel(root, { now: ctx.now });
     // The settings file is separate from the ledger and usually still readable; if not, the name stays unknown.
     const settings = model?.settings ?? (await loadSettings(root).catch(() => null));
-    const doc = buildReport(model ?? { settings: { project: settings?.project ?? "unknown" }, decisions: [], now: ctx.now }, [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])], lang, model !== null, format === "html");
+    // Where each proof last ran (here / elsewhere), for the HTML proof table only.
+    const runs = format === "html" && model ? await localRuns(root, model.decisions.flatMap((d) => d.obligations.flatMap((o) => (o.last_run ? [o.last_run.run] : [])))) : undefined;
+    const doc = buildReport(model ?? { settings: { project: settings?.project ?? "unknown" }, decisions: [], now: ctx.now }, [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])], lang, model !== null, format === "html", runs);
+    const redact = (t: string) => redactOutput(t, known);
     // The HTML carries documentation text (quotes, headings): list it in untrusted[] like review does (spec §13.2).
     const untrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
-    const markdown = format === "md" ? renderReportMarkdown(doc) : format === "html" ? renderReportHtml(doc, (t) => redactOutput(t, known)) : null;
+    const markdown = format === "md" ? renderReportMarkdown(doc, redact) : format === "html" ? renderReportHtml(doc, redact) : null;
     return {
       parts: { results: [{ report: { format, lang, content: markdown ?? doc } }], actions: [], errors: [], untrusted, summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results` },
       render: () => markdown ?? JSON.stringify(doc, null, 2),

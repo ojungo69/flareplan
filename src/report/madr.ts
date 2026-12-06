@@ -1,4 +1,5 @@
 import { stringify } from "yaml";
+import { checkUrl } from "../collect/sources/fetcher.ts";
 import { GENERATED } from "../core/ledger.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -77,6 +78,7 @@ export function md(s: string): string {
     .replaceAll("|", "\\|")
     .replaceAll("[", "\\[")
     .replaceAll("]", "\\]")
+    .replaceAll("@", "\\@") // GFM autolinks an email and mailto:/xmpp: forms
     .replaceAll("://", "\\://") // GFM autolinks a bare URL
     .replaceAll("www.", "www\\.")
     .trim();
@@ -86,7 +88,7 @@ export function md(s: string): string {
 }
 
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
-const code = (s: string) => `\`${s.replace(/[\u0000-\u001f\u007f-\u009f`]+/g, " ")}\``;
+export const code = (s: string) => `\`${s.replace(/[\u0000-\u001f\u007f-\u009f`]+/g, " ")}\``;
 const predicate = (p: Predicate) => Object.entries(p).map(([k, v]) => `${k} ${typeof v === "string" ? v : JSON.stringify(v)}`).join("");
 
 function claimLines(claims: readonly Claim[], t: (typeof LABELS)[MadrLang]): string[] {
@@ -109,11 +111,33 @@ export function madrLangOf(text: string): MadrLang | null {
   return end < 0 ? null : ((/^ {2}lang: (en|ja)$/m.exec(text.slice(0, end))?.[1] as MadrLang | undefined) ?? null);
 }
 
-/** The names a check result can be about for this decision: its ID, its requirements, the code it cites or its requirements link. */
-export function decisionSubjects(d: Pick<Decision, "id" | "requirements" | "candidates" | "judgments">, requirements: readonly Pick<Model["requirements"][number], "id" | "input">[]): Set<string> {
+type Cited = Pick<Decision, "candidates" | "judgments"> & Partial<Pick<Decision, "deps">>;
+
+/** The facts and code keys a decision cites in its claims and judgments (and, for facts, in its review-time deps). */
+export function citedRefs(d: Cited): { facts: string[]; code: string[] } {
   const refs = [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)];
-  const codeKeys = refs.flatMap((e) => ("code" in e ? [e.code] : []));
-  return new Set([d.id, ...d.requirements, ...codeKeys, ...d.requirements.flatMap((id) => requirements.find((x) => x.id === id)?.input.links?.code ?? [])]);
+  return { facts: uniq([...Object.keys(d.deps?.facts ?? {}), ...refs.flatMap((e) => ("fact" in e ? [e.fact] : []))]), code: uniq(refs.flatMap((e) => ("code" in e ? [e.code] : []))) };
+}
+
+/**
+ * The names a check result can be about for this decision: its ID, its requirements, the code it cites or its
+ * requirements link, and the exact ledger paths of its own record and of the facts it cites (a hand-edited record is
+ * reported against its path). Exact strings only: another record's path never matches.
+ */
+export function decisionSubjects(d: Pick<Decision, "id" | "requirements"> & Cited, requirements: readonly Pick<Model["requirements"][number], "id" | "input">[]): Set<string> {
+  const { facts, code: codeKeys } = citedRefs(d);
+  return new Set([d.id, `ledger/decisions/${d.id}.json`, ...facts.map((f) => `ledger/facts/${f}.json`), ...d.requirements, ...codeKeys, ...d.requirements.flatMap((id) => requirements.find((x) => x.id === id)?.input.links?.code ?? [])]);
+}
+
+/** An https link only for a URL the docs fetcher would fetch (allowed host, no query); anything else is a code span, so it is not a link. */
+function mdUrl(raw: string): string {
+  try {
+    const u = checkUrl(raw);
+    if (u.search === "") return `<${u.href}>`;
+  } catch {
+    // not fetchable: shown as code below
+  }
+  return code(raw);
 }
 
 /** Results about a decision (shared by the MADR and HTML views): an exact subject match, or an action that blocks it. */
@@ -123,9 +147,7 @@ export const resultsAbout = (id: string, subjects: ReadonlySet<string>, results:
 export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: readonly CheckResult[]): string {
   const t = LABELS[lang];
   const reqs = d.requirements.map((id) => ({ id, r: m.requirements.find((x) => x.id === id) }));
-  const refs = [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)];
-  const facts = uniq(refs.flatMap((e) => ("fact" in e ? [e.fact] : [])));
-  const codeKeys = uniq(refs.flatMap((e) => ("code" in e ? [e.code] : [])));
+  const { facts, code: codeKeys } = citedRefs({ candidates: d.candidates, judgments: d.judgments });
   const mine = results && resultsAbout(d.id, decisionSubjects(d, m.requirements), results);
   const front = {
     status: d.status,
@@ -189,7 +211,7 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
   if (facts.length === 0) out.push(`- ${t.none}`);
   for (const id of facts) {
     const f = m.facts.get(id);
-    out.push(f ? `- ${id}: ${md(f.section)} (${md(f.url)}), ${f.freshness}` : `- ${id}: ${t.missing}`);
+    out.push(f ? `- ${id}: ${md(f.section)} (${mdUrl(f.url)}), ${f.freshness}` : `- ${id}: ${t.missing}`);
   }
   out.push("", `${t.code}:`, "", ...(codeKeys.length > 0 ? codeKeys.map((k) => `- ${code(k)}`) : [`- ${t.none}`]), "");
   out.push(`${t.record}: ${d.id}, ${d.revision}`, "");

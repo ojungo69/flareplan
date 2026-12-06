@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { redactOutput } from "../../src/core/redact.ts";
 import { renderReportHtml } from "../../src/report/html.ts";
 import { buildReport, type ReportDocument } from "../../src/report/report.ts";
 
@@ -43,7 +44,7 @@ const hostileDoc = (url: string) =>
           facts: ["sf_1"],
           code: [HOSTILE, "src/a.ts"],
           subjects: ["dec_1", "req_1", "src/a.ts"],
-          proof: [{ id: "obl_1", statement: HOSTILE, status: "passed", strength: "strong", test: HOSTILE, label: "agent-authored, unreviewed", candidate: "other" }],
+          proof: [{ id: "obl_1", statement: HOSTILE, status: "passed", strength: "strong", test: HOSTILE, label: "agent-authored, unreviewed", candidate: "other", last_run: null }],
         },
       },
     },
@@ -161,5 +162,65 @@ describe("renderReportHtml", () => {
     const d = { id: "DEC-a", key: "k", title: "T", status: "accepted", review: "draft", revision: "r", selected: "keep", requirements: [], context: "", drivers: [], candidates: [], not_selected: [], judgments: [], obligations: [o], deps: { facts: {}, code: {} } };
     const out = buildReport({ settings: { project: "p" }, now: "2026-12-06T10:00:00.000Z", decisions: [d] } as unknown as Parameters<typeof buildReport>[0], [], "en", true, true);
     expect(out.detail?.by_decision["DEC-a"]?.proof[0]).toMatchObject({ label: "agent-authored, unreviewed", candidate: "other" });
+  });
+
+  describe("redaction runs on the whole string, before shortening and escaping", () => {
+    const TOKEN = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+    const redact = (t: string) => redactOutput(t, { accountIds: [] });
+    const tokDoc = () => {
+      const base = hostileDoc("https://developers.cloudflare.com/kv/");
+      const d = { ...base.decisions[0]!, title: TOKEN };
+      return { ...base, project: "p", decisions: [d], results: [], detail: { ...base.detail!, requirements: [{ id: "req_1", key: TOKEN, title: "t" }], by_decision: { dec_1: { ...base.detail!.by_decision.dec_1!, code: [`src/x.ts#${TOKEN}`] } } } };
+    };
+    it("leaves no 12-character prefix of a token in a label, a heading, a code key or the aria-label", () => {
+      const out = redact(renderReportHtml(tokDoc(), redact));
+      expect(out).toContain("<svg");
+      expect(out).not.toContain(TOKEN.slice(0, 12));
+    });
+    it("redacts a Bearer token hidden behind U+200B, U+0001 or U+0085 without writing a raw tag", () => {
+      for (const sep of ["\u200b", "\u0001", "\u0085"]) {
+        const out = redact(renderReportHtml({ ...hostileDoc("https://developers.cloudflare.com/kv/"), decisions: [{ ...hostileDoc("https://developers.cloudflare.com/kv/").decisions[0]!, context: `auth: Bearer${sep}abc123def456 end` }] }, redact));
+        expect(out).not.toContain("abc123def456");
+        expect(out).not.toContain("<redacted>");
+        expect(out).toContain("Bearer &lt;redacted&gt; end");
+      }
+    });
+  });
+
+  describe("cited facts, tamper findings and local runs", () => {
+    const ev = (e: object) => ({ evidence: [e] });
+    const claim = (e: object) => ({ about: "REQ-1", verdict: "supports", text: "t", by: "agent", provenance: "inferred", ...ev(e) });
+    const dec = (over: object = {}) => ({ id: "DEC-a", key: "k", title: "T", status: "accepted", review: "draft", revision: "r", selected: "keep", requirements: ["REQ-1"], context: "", drivers: [], not_selected: [], judgments: [{ about: { requirement: "REQ-1", candidate: "keep" }, verdict: "supports", reasoning: "r", evidence: [{ fact: "SF-judged" }], accepted: true }],
+      candidates: [{ key: "keep", title: "K", kind: "x", products: [], claims: [claim({ fact: "SF-claimed" })] }],
+      obligations: [{ id: "OBL-a", statement: "s", status: "passed", strength: "strong", candidate: "keep", reviewed_by_human: false, test: { runner: "vitest", file: "t.ts", args: [] }, last_run: { run: "sha256:r1", at: "2026-12-05T00:00:00.000Z" } }, { id: "OBL-b", statement: "s", status: "passed", strength: "strong", candidate: "keep", reviewed_by_human: false, test: { runner: "vitest", file: "t.ts", args: [] }, last_run: { run: "sha256:r2", at: "2026-12-05T00:00:00.000Z" } }, { id: "OBL-c", statement: "s", status: "open", strength: "none", candidate: "keep", reviewed_by_human: false, test: { runner: "vitest", file: "t.ts", args: [] }, last_run: null }],
+      deps: { facts: { "SF-dep": "sha256:x" }, code: {} }, ...over });
+    const model = (d: object) => ({ settings: { project: "p" }, now: "2026-12-06T10:00:00.000Z", decisions: [d], requirements: [{ id: "REQ-1", input: { key: "r1", title: "R" } }], facts: new Map(["SF-dep", "SF-claimed", "SF-judged"].map((id) => [id, { url: "https://developers.cloudflare.com/kv/", section: "s", quote: `q-${id}`, freshness: "fresh", needs_review: false, suspicious_content: false }])) }) as unknown as Parameters<typeof buildReport>[0];
+    const fail = (subject: string) => ({ rule: "ledger.out_of_band_edit", rule_version: 1, rule_kind: "deterministic", subject, status: "fail", freshness: "current", provenance: "observed", severity: "high", message: "m", evidence: [], scope: "project", actions: [], inputs_digest: "sha256:aa", reused: false }) as unknown as ReportDocument["results"][number];
+
+    it("lists the facts cited by claims and judgments as well as by deps", () => {
+      const out = renderReportHtml(buildReport(model(dec()), [], "en", true, true));
+      for (const id of ["SF-dep", "SF-claimed", "SF-judged"]) expect(out).toContain(`q-${id}`);
+      const gone = renderReportHtml(buildReport({ ...model(dec()), facts: new Map() } as never, [], "en", true, true));
+      expect(gone).toContain("SF-claimed: not found");
+    });
+    it("puts a finding about the decision record or a cited fact record in that decision's section, with a mark", () => {
+      const out = renderReportHtml(buildReport(model(dec()), [fail("ledger/decisions/DEC-a.json"), fail("ledger/facts/SF-judged.json"), fail("ledger/decisions/DEC-b.json"), fail("ledger/decisions/DEC-a.json.bak")], "en", true, true));
+      const [sec, rest] = out.split("</section>");
+      expect(sec).toContain("ledger/decisions/DEC-a.json");
+      expect(sec).toContain("ledger/facts/SF-judged.json");
+      expect(sec).toContain("[hand-edited record]");
+      expect(sec).not.toContain("DEC-b");
+      expect(rest).toContain("DEC-b.json");
+      expect(rest).toContain("DEC-a.json.bak");
+    });
+    it("says where each proof last ran, and Statement heads the statement column", () => {
+      const local = new Map([["sha256:r1", null]]);
+      const out = renderReportHtml(buildReport(model(dec()), [], "en", true, true, local));
+      expect(out).toMatch(/OBL-a<\/td>[\s\S]*?here \(2026-12-05/);
+      expect(out).toMatch(/OBL-b<\/td>[\s\S]*?elsewhere, not run here/);
+      expect(out).toMatch(/OBL-c<\/td>[\s\S]*?never run/);
+      expect(out).toContain("<th>Statement</th>");
+      expect(renderReportHtml(buildReport(model(dec()), [], "en", true, true))).toContain("unknown (2026-12-05");
+    });
   });
 });
