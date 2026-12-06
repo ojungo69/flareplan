@@ -1,5 +1,13 @@
+import * as z from "zod";
 import type { Envelope } from "../core/schema/actions.ts";
 import { CheckResult } from "../core/schema/records.ts";
+
+const JudgmentRows = z.object({
+  judgments: z.array(
+    z.object({ about: z.object({ requirement: z.string(), candidate: z.string() }), verdict: z.string(), effective_verdict: z.string(), reason: z.string().nullable() }),
+  ),
+});
+const Adr = z.object({ adr: z.string() });
 
 // One escaper for every table cell: no line breaks or controls, and a pipe cannot end the cell.
 const cell = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replaceAll("\\", "\\\\").replaceAll("|", "\\|");
@@ -18,6 +26,20 @@ export function renderSummary(env: Envelope): string {
       lines.push(`| ${row.map(cell).join(" | ")} |`);
     }
     lines.push("");
+  }
+  // review --judgments: the agent's verdicts and what FlarePlan counted, apart from its own checks (spec §9.4).
+  const judged = env.results.flatMap((r) => {
+    const parsed = JudgmentRows.safeParse(r);
+    return parsed.success ? parsed.data.judgments : [];
+  });
+  if (judged.length > 0) {
+    lines.push("## Judgments (by agent, provenance inferred)", "", "| Requirement | Candidate | Verdict | Counted as | Reason |", "|---|---|---|---|---|");
+    for (const j of judged) lines.push(`| ${[j.about.requirement, j.about.candidate, j.verdict, j.effective_verdict, j.reason ?? ""].map(cell).join(" | ")} |`);
+    lines.push("");
+  }
+  for (const r of env.results) {
+    const adr = Adr.safeParse(r);
+    if (adr.success) lines.push(`ADR: ${cell(adr.data.adr)}`, "");
   }
   if (env.actions.length > 0) {
     lines.push("## Next", "");

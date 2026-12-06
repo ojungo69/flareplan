@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { answerRequirement, linkRequirement, requirementQuestions } from "../../src/protocol/requirements.ts";
 import { start } from "../../src/protocol/start.ts";
-import { rejects, T1, type TempRepo, tempRepo } from "./helpers.ts";
+import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const EN = "When two customers try to book the same table at the same moment, exactly one of them may get it.";
 const REQ = "REQ-two-customers-try-book-same";

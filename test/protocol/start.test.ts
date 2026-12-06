@@ -1,9 +1,9 @@
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { keyFromText, start } from "../../src/protocol/start.ts";
-import { rejects, T1, type TempRepo, tempRepo } from "./helpers.ts";
+import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const JA = "同じ予約枠に同時に要求が来ても、確定するのは 1 件だけにする。";
 const EN = "When two customers try to book the same table at the same moment, exactly one of them may get it.";
@@ -93,7 +93,8 @@ describe("start", () => {
   it.each([
     ["empty text", "   "],
     ["text over 2000 characters", "x ".repeat(1001)],
-  ])("refuses %s", async (_label, text) => {
+  ])("refuses %s before it initializes anything", async (_label, text) => {
+    await rm(join(t.root.root, "flareplan.yaml"));
     expect(await rejects(start(t.root, text, T1))).toMatchObject({ code: "E_VALIDATION", info: { path: "argv" } });
   });
 

@@ -77,11 +77,12 @@ export interface StartResult {
  * the requirement and the scaffold, so the agent's edits survive.
  */
 export async function start(root: StateRoot, text: string, now: string): Promise<StartResult> {
-  await ensureInitialized(root, { now });
   const statement = text.trim();
+  // Checked before init, so a bad call leaves no .flareplan/ behind.
   if (statement.length === 0 || statement.length > 2000) {
     throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "the requirement in 1 to 2000 characters", got: `${statement.length} characters` });
   }
+  await ensureInitialized(root, { now });
   const { key, created } = await draftRequirement(root, statement);
   const m = await loadModel(root, { now });
   const id = makeId("REQ", key);

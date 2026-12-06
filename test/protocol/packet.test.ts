@@ -6,7 +6,7 @@ import { loadModel } from "../../src/core/engine.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import type { Decision } from "../../src/core/schema/records.ts";
 import { applyJudgments, buildPacket } from "../../src/protocol/packet.ts";
-import { rejects, T1, type TempRepo, tempRepo } from "./helpers.ts";
+import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
 const REQ = "REQ-no-double-booking";

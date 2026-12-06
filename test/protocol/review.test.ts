@@ -5,7 +5,7 @@ import { digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { newProposal } from "../../src/protocol/proposal.ts";
-import { T1, type TempRepo, tempRepo } from "./helpers.ts";
+import { T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const FILE = ".flareplan/inputs/proposals/booking-path.json";
 const CODE = "kv.read-then-write:src/booking.ts#claimSlot";

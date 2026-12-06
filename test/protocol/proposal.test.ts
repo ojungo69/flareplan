@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadModel } from "../../src/core/engine.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { newProposal, validateProposal } from "../../src/protocol/proposal.ts";
-import { rejects, T1, type TempRepo, tempRepo } from "./helpers.ts";
+import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 const PROPOSAL = ".flareplan/inputs/proposals/booking-write-path.json";
 
