@@ -1,0 +1,9 @@
+key: notify-once
+title: 予約の確認は 1 回だけ送る
+statement: 予約ごとに確認の通知を 1 回だけ送る。同じ通知を 2 回送らない。
+priority: must
+capabilities: [async-messaging, at-least-once-delivery]
+semantics:
+  no_message_loss: true
+links:
+  code: ["queue.consumer:src/index.ts#queue"]

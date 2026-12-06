@@ -1,0 +1,60 @@
+{
+  "proposal_version": 1,
+  "decision": { "key": "booking-write-path", "existing": null },
+  "title": "予約の書き込み経路",
+  "requirements": ["REQ-no-double-booking"],
+  "context": "予約の確定はいま KV の get→put で行っている。",
+  "drivers": ["二重予約を防ぐ", "構成を大きく変えない"],
+  "candidates": [
+    {
+      "key": "status-quo",
+      "kind": "status-quo",
+      "title": "いまの KV の get→put のまま",
+      "products": ["kv"],
+      "claims": [
+        {
+          "about": "REQ-no-double-booking",
+          "verdict": "contradicts",
+          "text": "KV は原子的な読み書きに向かず、同じキーへの同時の書き込みは後勝ちになる。",
+          "evidence": [{ "fact": "SF-kv-no-atomic" }, { "fact": "SF-kv-last-write-wins" }]
+        }
+      ]
+    },
+    {
+      "key": "d1-conditional-update",
+      "kind": "minimal-change",
+      "title": "D1 の条件付き UPDATE で確定する",
+      "products": ["d1"],
+      "claims": [
+        {
+          "about": "REQ-no-double-booking",
+          "verdict": "supports",
+          "text": "確かめと書き込みを一つの UPDATE … WHERE … RETURNING で行えば、勝者を 1 件にできる。",
+          "evidence": [{ "fact": "SF-d1-conditional-update" }]
+        }
+      ]
+    },
+    {
+      "key": "do-coordinator",
+      "kind": "new-service",
+      "title": "Durable Object で枠ごとに直列化する",
+      "products": ["durable-objects"],
+      "claims": []
+    }
+  ],
+  "selected": "d1-conditional-update",
+  "not_selected": [
+    {
+      "candidate": "status-quo",
+      "state": "rejected",
+      "reason": "単一の勝者を保証できない。",
+      "reconsider_when": [{ "fact_changed": "SF-kv-no-atomic" }]
+    },
+    {
+      "candidate": "do-coordinator",
+      "state": "deferred",
+      "reason": "枠ごとの協調は、いまの要件では要らない。",
+      "reconsider_when": [{ "requirement_changed": "REQ-no-double-booking" }]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+// Booking API fixture backed by D1. Every ID is fake; account_id and API_TOKEN are canaries.
+{
+  "name": "booking-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "account_id": "00000000000000000000000000000001",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bookings",
+      "database_id": "00000000-0000-4000-8000-0000000000d1",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "vars": {
+    "API_TOKEN": "FLAREPLAN_CANARY_TOKEN_0001",
+  },
+}

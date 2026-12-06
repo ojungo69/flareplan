@@ -1,0 +1,173 @@
+import { readFileSync } from "node:fs";
+import { mkdir, readdir } from "node:fs/promises";
+import { dirname } from "node:path";
+import * as z from "zod";
+import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
+import type { ModelPart, Rule } from "../rules/types.ts";
+import { type Digest, digest, merkle } from "./canonical.ts";
+import { didYouMean, FlareplanError } from "./errors.ts";
+import { makeId } from "./ids.ts";
+import { openLedger } from "./ledger.ts";
+import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
+import type { ErrorInfo } from "./schema/actions.ts";
+import type { AccountSnapshot } from "./schema/account.ts";
+import { InheritanceTable } from "./schema/config.ts";
+import { ProjectSettings, RequirementInput } from "./schema/inputs.ts";
+import { Catalog, type Model } from "./schema/model.ts";
+import { parseInput, type PositionOf, readYaml } from "./schema/parse.ts";
+import { CheckResult, type Requirement, SourceFact } from "./schema/records.ts";
+
+const MAX_INPUT_BYTES = 256 * 1024;
+const MAX_CACHE_BYTES = 16 * 1024 * 1024;
+
+const PARTS: Record<ModelPart, (m: Model) => Digest> = {
+  settings: (m) => digest(m.settings),
+  config: (m) => digest(m.config),
+  code: (m) => m.code.digest,
+  account: (m) => m.account?.digest ?? digest(null),
+  requirements: (m) => merkle(m.requirements.map((r) => [r.id, r.digest] as const)),
+  decisions: (m) => merkle(m.decisions.map((d) => [d.id, d.revision] as const)),
+  facts: (m) => merkle([...m.facts.values()].map((f) => [f.id, f.revision] as const)),
+  catalog: (m) => digest(m.catalog),
+  inheritance: (m) => digest(m.inheritance),
+};
+
+/** Hashes only what the rule reads, plus its ID and version. `now` is never an input, so the clock alone cannot block reuse. */
+export function ruleInputsDigest(rule: Rule, m: Model): Digest {
+  return merkle([["rule", digest({ id: rule.id, version: rule.version })], ...rule.reads.map((p) => [`part:${p}`, PARTS[p](m)] as const)]);
+}
+
+export interface CheckCache {
+  get(rule: string, d: Digest): Promise<CheckResult[] | null>;
+  put(rule: string, d: Digest, r: CheckResult[]): Promise<void>;
+}
+
+/** Results are reused only when a rule's inputs digest is unchanged, and are then marked reused. */
+export async function runChecks(m: Model, rules: readonly Rule[], cache: CheckCache): Promise<CheckResult[]> {
+  const out: CheckResult[] = [];
+  for (const rule of rules) {
+    const d = ruleInputsDigest(rule, m);
+    const cached = await cache.get(rule.id, d);
+    if (cached) {
+      out.push(...cached.map((r) => ({ ...r, inputs_digest: d, reused: true })));
+      continue;
+    }
+    const fresh = rule.evaluate(m).map((r) => ({ ...r, inputs_digest: d, reused: false }));
+    await cache.put(rule.id, d, fresh);
+    out.push(...fresh);
+  }
+  return out;
+}
+
+const RULE_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
+/** privateDir/checks/<rule>/<digest-hex>.json: outside the repo, so a planted cache file cannot skip a check (spec §6.1). */
+export function fileCheckCache(root: StateRoot): CheckCache {
+  const rel = (rule: string, d: Digest) => {
+    if (!RULE_ID.test(rule)) throw new FlareplanError("E_VALIDATION", { expected: "a rule id", got: rule });
+    return `checks/${rule}/${d.slice("sha256:".length)}.json`;
+  };
+  return {
+    async get(rule, d) {
+      let text: string;
+      try {
+        text = await readFileCapped(await safePath(root.privateDir, rel(rule, d)), MAX_CACHE_BYTES);
+      } catch {
+        return null;
+      }
+      try {
+        const r = z.array(CheckResult).safeParse(JSON.parse(text));
+        return r.success ? r.data : null;
+      } catch {
+        return null; // A torn or edited cache file is a miss, never a result.
+      }
+    },
+    async put(rule, d, results) {
+      const path = await safePath(root.privateDir, rel(rule, d));
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await writeFileAtomic(path, JSON.stringify(results), 0o600);
+    },
+  };
+}
+
+// Packaged catalog files, read once: they ship with the tool and do not change while it runs.
+let catalogCache: Catalog | undefined;
+let seedCache: SourceFact[] | undefined;
+const catalogFile = (name: string) => readFileSync(new URL(`../../catalog/${name}`, import.meta.url), "utf8");
+
+function loadCatalog(): Catalog {
+  // shortcut: no products until Task 13 adds catalog/products.json and its own loader.
+  catalogCache ??= Catalog.parse({ products: [], capabilities: JSON.parse(catalogFile("capabilities.json")) });
+  return catalogCache;
+}
+
+function seedFacts(): SourceFact[] {
+  seedCache ??= z.array(SourceFact).parse(JSON.parse(catalogFile("facts.seed.json")));
+  return seedCache;
+}
+
+// shortcut: an empty table makes every key's inheritance unknown; Task 7 replaces it with loadInheritanceTable().
+const NO_INHERITANCE = InheritanceTable.parse({ wrangler_version: "none", schema_sha256: "none", keys: {} });
+
+function errno(e: unknown): string | undefined {
+  return (e as NodeJS.ErrnoException | null)?.code;
+}
+
+async function readInput(root: StateRoot, rel: string): Promise<{ value: unknown; positions: PositionOf }> {
+  return readYaml(await readFileCapped(await safePath(root.root, rel), MAX_INPUT_BYTES), rel);
+}
+
+async function loadSettings(root: StateRoot): Promise<ProjectSettings> {
+  const { value, positions } = await readInput(root, "flareplan.yaml");
+  return parseInput(ProjectSettings, value, "flareplan.yaml", positions);
+}
+
+/** inputs/requirements/<key>.yaml. The file name must equal the key, so two files cannot claim one ID. */
+export async function loadRequirements(root: StateRoot, catalog: Catalog): Promise<Requirement[]> {
+  const dir = "inputs/requirements";
+  let names: string[];
+  try {
+    names = (await readdir(await safePath(root.root, dir))).filter((n) => n.endsWith(".yaml")).sort();
+  } catch (e) {
+    if (errno(e) === "ENOENT") return [];
+    throw e;
+  }
+  const known = catalog.capabilities.map((c) => c.id);
+  const out: Requirement[] = [];
+  for (const name of names) {
+    const file = `${dir}/${name}`;
+    const { value, positions } = await readInput(root, file);
+    const input = parseInput(RequirementInput, value, file, positions);
+    const at = (path: (string | number)[]) => {
+      const pos = positions(path);
+      return `/${path.join("/")}${pos ? ` (${file}:${pos.line}:${pos.col})` : ""}`;
+    };
+    const problems: ErrorInfo[] = [];
+    if (`${input.key}.yaml` !== name) problems.push({ code: "E_VALIDATION", path: at(["key"]), expected: name.slice(0, -".yaml".length), got: input.key });
+    for (const [i, c] of input.capabilities.entries()) {
+      if (!known.includes(c)) {
+        problems.push({ code: "E_VALIDATION", path: at(["capabilities", i]), expected: "a capability id from catalog/capabilities.json", got: c, allowed: known, did_you_mean: didYouMean(c, known) });
+      }
+    }
+    const [first, ...rest] = problems;
+    if (first) throw new FlareplanError(first.code, first, rest);
+    out.push({ id: makeId("REQ", input.key), digest: digest(input), input, file });
+  }
+  return out;
+}
+
+export async function loadModel(root: StateRoot, opts: { now: string; account?: AccountSnapshot | null }): Promise<Model> {
+  const settings = await loadSettings(root);
+  const catalog = loadCatalog();
+  const ledger = await openLedger(root);
+  const [code, requirements, decisions, ledgerFacts] = await Promise.all([
+    buildCodeSnapshot(root.repo, settings, opts.now),
+    loadRequirements(root, catalog),
+    ledger.list("Decision"),
+    ledger.list("SourceFact"),
+  ]);
+  const facts = new Map(seedFacts().map((f) => [f.id, f]));
+  // A ledger copy of a seed fact (synced or re-reviewed) supersedes the packaged one.
+  for (const f of ledgerFacts) facts.set(f.id, f);
+  return { settings, config: code.config, code, account: opts.account ?? null, requirements, decisions, facts, catalog, inheritance: NO_INHERITANCE, now: opts.now };
+}

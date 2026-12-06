@@ -1,0 +1,19 @@
+id: "01"
+title: Capability discovery from a requirement that names no product
+domain: discovery
+answerable: true
+owner: Task 13 + Task 15
+red: true
+repo: ../../../fixtures/workers/booking-kv
+steps:
+  - run: [start, "When two customers try to book the same table at the same moment, exactly one of them may get it."]
+expect:
+  - result: { capabilities: [single-winner] }
+    spec: "§10 (capabilities are guessed from the requirement text; no product is named)"
+  - result: { candidates: [{ kind: status-quo, missing: [single-winner] }] }
+    basis: [SF-kv-no-atomic, SF-kv-last-write-wins]
+  - result: { candidates: [{ satisfies: [single-winner] }] }
+    basis: [SF-d1-conditional-update, SF-do-unique-single-threaded, SF-r2-conditional-write]
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

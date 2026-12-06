@@ -1,0 +1,29 @@
+id: "04"
+title: Atomic booking confirmation with KV alone
+domain: review
+answerable: true
+owner: Task 12 + Task 13
+red: true
+repo: ../../../fixtures/workers/booking-kv
+overlay: overlay
+steps:
+  - run: [review, .flareplan/inputs/proposals/booking-kv-only.json]
+  - run: [discover, REQ-no-double-booking]
+expect:
+  - rule: kv.atomic-requirement
+    status: fail
+    step: 1
+    basis: [SF-kv-no-atomic, SF-kv-last-write-wins]
+  - action_kind: run_obligation
+    step: 1
+    basis: [SF-kv-last-write-wins]
+    spec: "§9.3 (a heuristic finding carries a proof obligation)"
+  - result: { candidates: [{ products: [d1] }] }
+    step: 2
+    basis: [SF-d1-conditional-update]
+  - result: { candidates: [{ products: [durable-objects] }] }
+    step: 2
+    basis: [SF-do-unique-single-threaded, SF-do-storage-strong]
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

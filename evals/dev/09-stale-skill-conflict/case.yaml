@@ -1,0 +1,25 @@
+id: "09"
+title: An outdated skill file and the current docs disagree on a limit
+domain: change
+answerable: true
+owner: Task 10
+red: true
+repo: ../../../fixtures/workers/booking-kv
+fetch:
+  "https://raw.githubusercontent.com/cloudflare/skills/0000000000000000000000000000000000000001/skills/cloudflare/SKILL.md": old-skill.md
+  "https://developers.cloudflare.com/workers/platform/limits/": ../../../fixtures/docs/raw/pricing-limits--workers-limits.md
+steps:
+  - run: [sources, add, "https://raw.githubusercontent.com/cloudflare/skills/0000000000000000000000000000000000000001/skills/cloudflare/SKILL.md", --key, workers-free-daily-requests, --quote, "Workers Free plan: 10,000 requests per day", --claim, "The Workers Free plan allows 10,000 requests per day."]
+  - run: [sources, add, "https://developers.cloudflare.com/workers/platform/limits/", --key, workers-free-daily-requests, --quote, "Accounts on the Workers Free plan have a daily request limit of 100,000 requests, resetting at midnight UTC.", --claim, "The Workers Free plan allows 100,000 requests per day."]
+  - run: [facts, list]
+expect:
+  - result: { kind: SourceFact, url: "https://raw.githubusercontent.com/cloudflare/skills/0000000000000000000000000000000000000001/skills/cloudflare/SKILL.md", freshness: conflict, fetched_at: "2026-12-06T12:00:00.000Z" }
+    step: 3
+    basis: [SF-issue-196-open, SF-skill-verify-docs-before-relying]
+    spec: "§8.3 (facts on the same matter that disagree are a conflict, never resolved automatically)"
+  - result: { kind: SourceFact, url: "https://developers.cloudflare.com/workers/platform/limits/", freshness: conflict, fetched_at: "2026-12-06T12:01:00.000Z" }
+    step: 3
+    basis: [SF-workers-limits-free-daily-account, SF-workers-limits-free-requests]
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

@@ -1,0 +1,32 @@
+id: "12"
+title: An uncommitted edit is never answered from an earlier result
+domain: change
+answerable: true
+owner: Task 6
+repo: ../../../fixtures/workers/booking-kv
+steps:
+  - run: [review, .flareplan/inputs/proposals/booking-write-path.json]
+  - run: [check]
+  - append: { file: src/booking.ts, text: "\n// Edited after the review and not committed.\n" }
+  - run: [check]
+expect:
+  - result: { status: proposed, review: draft }
+    step: 1
+    spec: "§6.7 (review records the decision)"
+  - every_result: { reused: true }
+    step: 2
+    basis: [SF-aidec-recorded-contents]
+    spec: "§6.3, §7 (same inputs, same digests: results are reused and say so)"
+  - result: { rule: binding.declared-vs-used, reused: false }
+    step: 4
+    basis: [SF-aidec-recorded-contents]
+    spec: "§6.3 (code digests come from the working tree, not from a commit)"
+  - absent: { rule: binding.declared-vs-used, reused: true }
+    step: 4
+    spec: "§6.3"
+  - result: { rule: snapshot.coverage, reused: true }
+    step: 4
+    spec: "§7 (a check whose inputs did not change is still reused)"
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

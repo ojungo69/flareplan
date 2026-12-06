@@ -1,0 +1,39 @@
+id: "07"
+title: A 403 or a listing cut off part-way is unknown, never "absent"
+domain: review
+answerable: false
+owner: Task 11 (with Task 9's account fixtures)
+red: true
+repo: ../../../fixtures/workers/booking-kv
+account: ../../../fixtures/account/forbidden-kv
+steps:
+  - run: [inspect, --account]
+  - run: [check]
+  - account: ../../../fixtures/account/partial-pages
+  - run: [inspect, --account]
+  - run: [check]
+expect:
+  - rule: account.resource-exists
+    status: unknown
+    step: 2
+    basis: [SF-api-kv-perms]
+  - action: { kind: grant_permission }
+    step: 2
+    basis: [SF-api-kv-perms]
+  - absent: { rule: account.resource-exists, status: fail }
+    step: 2
+    spec: "§8.2 (a 403 is never turned into absence)"
+  - rule: snapshot.coverage
+    status: unknown
+    step: 2
+    basis: [SF-api-kv-perms]
+  - rule: account.resource-exists
+    status: unknown
+    step: 5
+    basis: [SF-cf-pagination-total-pages, SF-cf-pagination-cursor]
+  - absent: { rule: account.resource-exists, status: fail }
+    step: 5
+    spec: "§8.2 (a partial listing is never turned into absence)"
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

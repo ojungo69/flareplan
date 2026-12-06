@@ -1,0 +1,20 @@
+[
+  { "id": "sql-relational", "label_en": "Relational SQL data", "label_ja": "SQL で扱うリレーショナルなデータ" },
+  { "id": "key-value", "label_en": "Key-value data", "label_ja": "キーと値のデータ" },
+  { "id": "object-storage", "label_en": "Object storage", "label_ja": "オブジェクトの保存" },
+  { "id": "strong-consistency", "label_en": "Strong consistency", "label_ja": "強い整合性" },
+  { "id": "atomic-conditional-write", "label_en": "Atomic conditional write", "label_ja": "原子的な条件付きの書き込み" },
+  { "id": "single-winner", "label_en": "Exactly one winner among concurrent requests", "label_ja": "同時の要求でも成功は 1 件だけ" },
+  { "id": "multi-statement-transaction", "label_en": "Multi-statement transaction", "label_ja": "複数の文のトランザクション" },
+  { "id": "per-entity-serialization", "label_en": "Serialized access per entity", "label_ja": "対象ごとの直列化" },
+  { "id": "async-messaging", "label_en": "Asynchronous messaging", "label_ja": "非同期のメッセージ" },
+  { "id": "at-least-once-delivery", "label_en": "At-least-once delivery", "label_ja": "少なくとも 1 回の配信" },
+  { "id": "dead-letter", "label_en": "Dead-letter handling for failed messages", "label_ja": "処理できないメッセージの退避（デッドレター）" },
+  { "id": "durable-multistep-execution", "label_en": "Durable multi-step execution", "label_ja": "中断しても続く複数の手順の実行" },
+  { "id": "scheduled-execution", "label_en": "Scheduled execution", "label_ja": "決まった時刻の実行" },
+  { "id": "vector-similarity-search", "label_en": "Vector similarity search", "label_ja": "ベクトルの類似検索" },
+  { "id": "managed-retrieval", "label_en": "Managed retrieval over your content", "label_ja": "自分の文書を対象にした管理された検索" },
+  { "id": "ai-inference", "label_en": "AI model inference", "label_ja": "AI モデルの推論" },
+  { "id": "external-db-acceleration", "label_en": "Faster access to an external database", "label_ja": "外部のデータベースへの接続の高速化" },
+  { "id": "agent-memory", "label_en": "Memory for agents", "label_ja": "エージェントの記憶" }
+]

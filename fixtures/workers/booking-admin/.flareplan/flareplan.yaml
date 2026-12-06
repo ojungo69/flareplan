@@ -1,0 +1,6 @@
+project: booking-admin
+config: wrangler.jsonc
+environments:
+  default: { account: main, deployed: true }
+accounts:
+  main: { cf_profile: default }

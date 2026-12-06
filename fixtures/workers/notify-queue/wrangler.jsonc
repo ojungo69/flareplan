@@ -1,0 +1,15 @@
+// Notification Worker fixture. Every ID is fake; account_id and API_TOKEN are canaries.
+{
+  "name": "notify-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "account_id": "00000000000000000000000000000001",
+  "queues": {
+    "producers": [{ "binding": "NOTIFY_QUEUE", "queue": "booking-notices" }],
+    "consumers": [{ "queue": "booking-notices", "max_batch_size": 10 }],
+  },
+  "vars": {
+    "WEBHOOK_URL": "https://hooks.example.invalid/notify",
+    "API_TOKEN": "FLAREPLAN_CANARY_TOKEN_0001",
+  },
+}

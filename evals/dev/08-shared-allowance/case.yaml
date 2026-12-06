@@ -1,0 +1,22 @@
+id: "08"
+title: Two projects on one account share its included usage
+domain: review
+answerable: true
+owner: Task 14
+red: true
+repo: ../../../fixtures/workers/booking-kv
+overlay: overlay
+repos:
+  admin: ../../../fixtures/workers/booking-admin
+home: home
+steps:
+  - run: [cost, --account]
+expect:
+  - result: { metric: workers.requests, usage: 13000000, included: 10000000, billable: 3000000, scope_basis: inferred }
+    basis: [SF-workers-standard-req-cpu, SF-workers-included-monthly, SF-workers-spend-limit-account-wide]
+    spec: "§11 (the allowance is applied once per account; its account scope is inferred for Workers requests)"
+  - result: { metric: d1.storage_gb, usage: 7, included: 5, billable: 2, scope_basis: documented }
+    basis: [SF-d1-storage, SF-d1-storage-account-sum]
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

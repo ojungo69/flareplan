@@ -1,0 +1,26 @@
+{
+  "proposal_version": 1,
+  "decision": { "key": "booking-kv-only", "existing": null },
+  "title": "KV だけで予約を確定する",
+  "requirements": ["REQ-no-double-booking"],
+  "context": "予約の確定を、いまの KV の get→put のまま保ちたい。",
+  "drivers": ["構成を増やさない"],
+  "candidates": [
+    {
+      "key": "kv-get-put",
+      "kind": "status-quo",
+      "title": "KV の get→put で空きを確かめてから書く",
+      "products": ["kv"],
+      "claims": [
+        {
+          "about": "REQ-no-double-booking",
+          "verdict": "supports",
+          "text": "書く前に空きを確かめるので、二重予約は起きない。",
+          "evidence": [{ "code": "kv.read-then-write:src/booking.ts#claimSlot" }]
+        }
+      ]
+    }
+  ],
+  "selected": "kv-get-put",
+  "not_selected": []
+}

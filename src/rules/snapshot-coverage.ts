@@ -1,0 +1,103 @@
+import { makeAction } from "../core/actions.ts";
+import type { OpName } from "../core/schema/account.ts";
+import type { Binding } from "../core/schema/config.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { CheckResult } from "../core/schema/records.ts";
+import { result, type Rule } from "./types.ts";
+
+const OP_OF: Partial<Record<Binding["type"], OpName>> = {
+  kv: "kv.namespaces.list",
+  d1: "d1.databases.list",
+  r2: "r2.buckets.list",
+  queue_producer: "queues.list",
+  durable_object: "do.namespaces.list",
+};
+
+// The least-privileged read permission each listing accepts, from the api-*-perms facts. No fact covers DO listing.
+const PERMISSION: Record<OpName, { name: string; fact: string } | null> = {
+  "workers.list": { name: "Workers Scripts Read", fact: "SF-api-workers-scripts-perms" },
+  "workers.settings": { name: "Workers Scripts Read", fact: "SF-api-workers-scripts-perms" },
+  "kv.namespaces.list": { name: "Workers KV Storage Metadata Read", fact: "SF-api-kv-perms" },
+  "d1.databases.list": { name: "D1 Metadata Read", fact: "SF-api-d1-perms" },
+  "r2.buckets.list": { name: "Workers R2 Storage Metadata Read", fact: "SF-api-r2-perms" },
+  "queues.list": { name: "Queues Metadata Read", fact: "SF-api-queues-perms" },
+  "do.namespaces.list": null,
+};
+
+const refresh = (template: string, params: Record<string, string> = {}) =>
+  makeAction("snapshot.coverage:account", {
+    kind: "refresh_snapshot",
+    actor: "agent",
+    template,
+    params,
+    argv: ["inspect", "--account"],
+    doneWhen: "an account snapshot lists every resource kind the config references",
+  });
+
+export const snapshotCoverage: Rule = {
+  id: "snapshot.coverage",
+  version: 1,
+  kind: "deterministic",
+  maturity: "reviewed",
+  products: ["workers"],
+  sources: ["SF-api-workers-scripts-perms", "SF-api-kv-perms", "SF-api-d1-perms", "SF-api-r2-perms", "SF-api-queues-perms"],
+  limitations: ["Task 6 slice: only the default environment's bindings decide which listings are needed."],
+  reads: ["config", "account"],
+  evaluate(m: Model): CheckResult[] {
+    const env = m.config?.environments[0];
+    if (!env) return [];
+    const ops = new Set<OpName>();
+    if (env.worker_name) ops.add("workers.list");
+    for (const b of env.bindings) {
+      const op = OP_OF[b.type];
+      if (op) ops.add(op);
+    }
+    if (env.queue_consumers.length > 0) ops.add("queues.list");
+    const account = m.account;
+    const scope = {
+      examined: [m.config!.file, ...(account ? [`account snapshot ${account.id}`] : [])],
+      not_examined: account ? [] : [{ item: "account", reason: "not_configured" as const }],
+    };
+    return [...ops].sort().map((op) => {
+      const coverage = account?.operations.find((o) => o.op === op);
+      // Only a complete listing is current evidence; anything else means the listing itself is unavailable.
+      const freshness = coverage?.status === "complete" ? ("current" as const) : ("unavailable" as const);
+      const base = { subject: op, freshness, provenance: "observed" as const, scope };
+      if (!account || !coverage) {
+        return result(snapshotCoverage, {
+          ...base,
+          status: "unknown",
+          severity: "medium",
+          message: `${op} has not been observed${account ? " in the account snapshot" : ": there is no account snapshot"}.`,
+          evidence: [],
+          actions: [refresh(account ? "listing_not_taken" : "no_account_snapshot", { op })],
+        });
+      }
+      const evidence = [{ type: "observation" as const, snapshot: account.id, resource: op }];
+      if (coverage.status === "complete") {
+        return result(snapshotCoverage, { ...base, status: "pass", severity: "info", message: `${op} was listed completely.`, evidence, actions: [] });
+      }
+      const permission = PERMISSION[op];
+      // A denied or cut-off listing is never read as "the resource is absent" (spec §8.2).
+      const action =
+        coverage.status === "denied" && permission
+          ? makeAction(`snapshot.coverage:${op}`, {
+              kind: "grant_permission",
+              actor: "user",
+              template: "listing_denied",
+              params: { op, permission: permission.name, fact: permission.fact },
+              argv: ["inspect", "--account"],
+              doneWhen: `${op} is listed completely`,
+            })
+          : refresh("listing_incomplete", { op, status: coverage.status });
+      return result(snapshotCoverage, {
+        ...base,
+        status: "unknown",
+        severity: "medium",
+        message: `${op} was not listed completely (${coverage.status}); resources missing from it may still exist.`,
+        evidence,
+        actions: [action],
+      });
+    });
+  },
+};

@@ -1,0 +1,94 @@
+import { resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import type { ExecFn, Fetcher } from "../core/io.ts";
+import { buildEnvelope, type EnvelopeParts, printEnvelope } from "../core/output.ts";
+import { resolveStateRoot, type StateRoot } from "../core/paths.ts";
+import { redactOutput } from "../core/redact.ts";
+import type { Action, Envelope, ErrorInfo } from "../core/schema/actions.ts";
+import type { CheckResult } from "../core/schema/records.ts";
+
+/** Everything a command may touch besides the filesystem; tests inject fakes (spec §8.2, §8.3). */
+export interface CommandContext {
+  cwd: string;
+  now: string;
+  exec: ExecFn;
+  fetcher: Fetcher;
+  stdout: (s: string) => void;
+}
+
+/** `argv` is everything after the command word. Returns the exit code. */
+export type Command = (argv: string[], ctx: CommandContext) => Promise<number>;
+
+type FlagType = "boolean" | "string";
+export type Flags = Record<string, string | boolean>;
+
+const GLOBAL_FLAGS: Record<string, FlagType> = { json: "boolean", repo: "string", "state-dir": "string", "allow-needs": "boolean" };
+
+/** Unknown flags and missing values become E_VALIDATION with the offending flag, never Node's own error text. */
+export function parseFlags(argv: string[], own: Record<string, FlagType>): { flags: Flags; positionals: string[] } {
+  const spec = { ...GLOBAL_FLAGS, ...own };
+  const options = Object.fromEntries(Object.entries(spec).map(([name, type]) => [name, { type }]));
+  const { tokens } = parseArgs({ args: argv, options, strict: false, allowPositionals: true, tokens: true });
+  const flags: Flags = {};
+  const positionals: string[] = [];
+  const errors: ErrorInfo[] = [];
+  const known = Object.keys(spec).map((n) => `--${n}`);
+  for (const t of tokens) {
+    if (t.kind === "positional") positionals.push(t.value);
+    if (t.kind !== "option") continue;
+    const type = spec[t.name];
+    if (!type) errors.push({ code: "E_VALIDATION", path: "argv", expected: "a known flag", got: t.rawName, allowed: known, did_you_mean: didYouMean(t.rawName, known) });
+    else if (type === "string" ? typeof t.value !== "string" : t.value !== undefined) {
+      errors.push({ code: "E_VALIDATION", path: "argv", expected: type === "string" ? `${t.rawName} <value>` : `${t.rawName} without a value`, got: t.rawName });
+    } else flags[t.name] = t.value ?? true;
+  }
+  const [first, ...rest] = errors;
+  if (first) throw new FlareplanError(first.code, first, rest);
+  return { flags, positionals };
+}
+
+const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
+
+export function stateRootFor(flags: Flags, ctx: CommandContext): Promise<StateRoot> {
+  const stateDir = str(flags["state-dir"]);
+  return resolveStateRoot({ repo: resolve(ctx.cwd, str(flags.repo) ?? "."), stateDir: stateDir === undefined ? undefined : resolve(ctx.cwd, stateDir) });
+}
+
+export function summaryOf(results: readonly CheckResult[], actions: readonly Action[], prefix = ""): string {
+  const n = (s: CheckResult["status"]) => results.filter((r) => r.status === s).length;
+  const reused = results.filter((r) => r.reused).length;
+  return `${prefix}fail ${n("fail")}, unknown ${n("unknown")}, pass ${n("pass")}, not_applicable ${n("not_applicable")}, reused ${reused} of ${results.length}, actions ${actions.length}`;
+}
+
+export interface CommandOutput {
+  parts: EnvelopeParts;
+  /** Text-mode rendering; without it the envelope's own text form is printed. */
+  render?: (env: Envelope) => string;
+}
+
+/** Runs a command body and always prints exactly one envelope; nothing thrown escapes, and no third-party error text is printed. */
+export async function runCommand(
+  ctx: CommandContext,
+  command: string,
+  argv: string[],
+  own: Record<string, FlagType>,
+  body: (args: { flags: Flags; positionals: string[] }) => Promise<CommandOutput>,
+): Promise<number> {
+  // Known before parsing, so a usage error still prints in the requested format.
+  const json = argv.includes("--json");
+  let built: { envelope: Envelope; exitCode: number };
+  let render: CommandOutput["render"];
+  try {
+    const args = parseFlags(argv, own);
+    const out = await body(args);
+    built = buildEnvelope(command, out.parts, { allowNeeds: args.flags["allow-needs"] === true });
+    render = out.render;
+  } catch (e) {
+    const errors: ErrorInfo[] = e instanceof FlareplanError ? [...e.infos] : [{ code: "E_INTERNAL" }];
+    built = buildEnvelope(command, { results: [], actions: [], errors, summary: e instanceof FlareplanError ? e.code : "internal error" });
+  }
+  const known = { accountIds: [] };
+  ctx.stdout(json || !render ? printEnvelope(built.envelope, json ? "json" : "text", known) : redactOutput(`${render(built.envelope)}\n`, known));
+  return built.exitCode;
+}
