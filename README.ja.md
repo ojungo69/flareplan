@@ -106,7 +106,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 - `state`: `complete`、`needs_input`（Action が残る）、`blocked_on_human`（人の判断が要る）、`failed`。`ok` は道具が動いたことだけを示し、判定ではありません。
 - `actions[]`: `actor` が `agent` ならエージェントが `do.argv` を実行し、`user` ならエージェントが人に尋ねます。
 - 終了コード: 0 完了、1 数えた `fail` がある、2 使い方か入力の誤り（`errors[]` に `did_you_mean` と `fix`）、3 版の衝突（読み直してからやり直す）、4 Action が残る（`--allow-needs` で 0 にする）、5 内部の誤り。
-- `decision review`、`obligation waive`、`suppress add`、`trust`、`facts resolve`、`facts review`、`inspect --account --confirm-label` は、人が端末からだけ実行できます。端末が無いと拒みます。
+- `decision review`、`obligation waive`、`suppress add`、`suppress migrate`、`trust`、`facts resolve`、`facts review`、`inspect --account --confirm-label` は、人が端末からだけ実行できます。端末が無いと拒みます。
 
 ## 置き場所
 
@@ -134,7 +134,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | `cost` | `usage.yaml` からの料金表の見積もり（請求書ではない）。 |
 | `report` | 記録を Markdown、JSON、HTML で出す。 |
 | `doctor` | 状態の置き場所、非公開のホーム、台帳の壊れや手での書き換えを確かめる。 |
-| `decision review`、`obligation waive`、`suppress add`、`trust` | 人だけの操作。 |
+| `decision review`、`obligation waive`、`suppress add`、`suppress migrate`、`trust` | 人だけの操作。 |
 
 ## 評価
 

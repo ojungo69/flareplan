@@ -124,8 +124,8 @@ With `--json`, every command prints one envelope:
 - Exit codes: 0 complete, 1 a counted `fail`, 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`),
   3 revision conflict (read again, then retry), 4 Actions remain (`--allow-needs` turns this into 0), 5 internal
   error.
-- Only a person, in a terminal, may run `decision review`, `obligation waive`, `suppress add`, `trust`,
-  `facts resolve`, `facts review` and `inspect --account --confirm-label`. They refuse to run without one.
+- Only a person, in a terminal, may run `decision review`, `obligation waive`, `suppress add`, `suppress migrate`,
+  `trust`, `facts resolve`, `facts review` and `inspect --account --confirm-label`. They refuse to run without one.
 
 ## Where FlarePlan keeps things
 
@@ -157,7 +157,7 @@ With `--json`, every command prints one envelope:
 | `cost` | A price-list estimate from `usage.yaml`, never an invoice. |
 | `report` | The records as Markdown, JSON or HTML. |
 | `doctor` | Checks the state root, the private home and the ledger for damage or hand edits. |
-| `decision review`, `obligation waive`, `suppress add`, `trust` | Person-only steps. |
+| `decision review`, `obligation waive`, `suppress add`, `suppress migrate`, `trust` | Person-only steps. |
 
 ## Evaluation
 
