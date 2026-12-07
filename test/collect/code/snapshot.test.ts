@@ -563,6 +563,17 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
     ],
     [
+      "a main trigger created with IF NOT EXISTS after a same-named trigger on a TEMP table (S0-4)",
+      [
+        "CREATE TABLE bookings (slot TEXT, user TEXT);",
+        "CREATE TEMP TABLE scratch (x INT);",
+        "CREATE TRIGGER guard BEFORE INSERT ON temp.scratch BEGIN SELECT 1; END;",
+        "CREATE TRIGGER IF NOT EXISTS guard BEFORE INSERT ON bookings BEGIN SELECT 1; END;",
+        "DROP TRIGGER temp.guard;",
+      ].join("\n"),
+      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
       "an unparsed CREATE TRIGGER whose target table cannot be established",
       "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER weird_syntax BEFORE INSERT bookings BEGIN SELECT 1; END;",
       "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
@@ -588,7 +599,41 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(d1CheckThenAct.evaluate({ ...m, code: snapshot })).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
   });
 
+  it("uses truthful wording when an unparsed trigger prevents ruling out an INSERT trigger (S0-6)", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER bad AFTER UPDATE bookings BEGIN SELECT 1; END;");
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    const snapshot = await buildCodeSnapshot(repo, settings, NOW);
+    const facts = ofKind(snapshot.facts, "d1.check-then-act");
+    const m = heuristicModel("d1-race-linked");
+    m.requirements[0]!.input.links = { code: [facts[0]!.key] };
+    const [res] = d1CheckThenAct.evaluate({ ...m, code: snapshot });
+    expect(res).toMatchObject({ status: "unknown", actions: [{ kind: "run_obligation" }] });
+    expect(res?.message).toMatch(/could not rule out/i);
+  });
+
   it.each([
+    [
+      "a table-level FOREIGN KEY referencing a table named unique$ (S0-1)",
+      "CREATE TABLE bookings (`foreign` TEXT, slot TEXT, user TEXT, FOREIGN KEY (slot) REFERENCES unique$(id));",
+      null,
+      "INSERT OR IGNORE INTO bookings (`foreign`, user) VALUES (?, ?)",
+    ],
+    [
+      "a TEMP table with UNIQUE dropped with DROP TABLE temp.bookings leaving main.bookings unconstrained (S0-2)",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TEMP TABLE bookings (slot TEXT UNIQUE, user TEXT); DROP TABLE temp.bookings;",
+      null,
+    ],
+    [
+      "a DROP INDEX followed by an unterminated block comment at EOF (S0-3)",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE UNIQUE INDEX u_slot ON bookings(slot); DROP INDEX u_slot /* note",
+      null,
+    ],
+    [
+      "a table created in migrations with a partial index and then renamed (S0-5)",
+      "CREATE TABLE old_bookings (slot TEXT, user TEXT); CREATE UNIQUE INDEX u_none ON old_bookings(slot) WHERE 0; ALTER TABLE old_bookings RENAME TO bookings;",
+      null,
+      "INSERT INTO bookings (slot, user) VALUES (?, ?)",
+    ],
     [
       "a BEFORE INSERT trigger dropped by a later migration (C1)",
       "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) BEGIN SELECT RAISE(IGNORE); END;",
@@ -614,10 +659,10 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       ].join("\n"),
       null,
     ],
-  ])("still fails a linked single-winner requirement for %s", async (_, firstSql, secondSql) => {
+  ])("still fails a linked single-winner requirement for %s", async (_, firstSql, secondSql, insertSql = "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)") => {
     await put("migrations/0002_bookings.sql", firstSql);
     if (secondSql) await put("migrations/0003_drop.sql", secondSql);
-    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    await ignoringClaim(insertSql);
     const snapshot = await buildCodeSnapshot(repo, settings, NOW);
     const facts = ofKind(snapshot.facts, "d1.check-then-act");
     expect(facts).toMatchObject([{ mitigations: [] }]);

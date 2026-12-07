@@ -32,7 +32,7 @@ const NAME = String.raw`(${IDENT}(?:\s*\.\s*${IDENT})?)`;
  */
 function strip(sql: string): string {
   return sql
-    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60[^\x60]*\x60|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === "-" || m[0] === "/" ? " " : m[0] === "'" ? "''" : m))
+    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60[^\x60]*\x60|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g, (m) => (m[0] === "-" || m[0] === "/" ? " " : m[0] === "'" ? "''" : m))
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -335,7 +335,7 @@ const columnClauses = (s: string): string => {
 };
 
 // Statements of a migration that change which tables and constraints exist, each anchored at a statement's start.
-const CREATE_TABLE = new RegExp(String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(IF\s+NOT\s+EXISTS\s+)?${NAME}\s*(\()?`, "i");
+const CREATE_TABLE = new RegExp(String.raw`^CREATE\s+(?:(TEMP(?:ORARY)?)\s+)?TABLE\s+(IF\s+NOT\s+EXISTS\s+)?${NAME}\s*(\()?`, "i");
 const INDEX = new RegExp(String.raw`^CREATE\s+(UNIQUE\s+)?INDEX\s+(IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(`, "i");
 // An indexed column of a unique index that is a plain column, not an expression such as `lower(slot)`.
 const PLAIN_COLUMN = new RegExp(String.raw`^${IDENT}(?:\s+COLLATE\s+\w+)?(?:\s+(?:ASC|DESC))?$`, "i");
@@ -375,8 +375,10 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
   for (const raw of splitTop(body)) {
     const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
     const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
-    const ownConflict = /\bON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(columnClauses(part));
+    const partClauses = columnClauses(part);
+    const ownConflict = /\bON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(partClauses);
     if (tableLevel) constraints.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? ""), ownConflict });
+    else if (/^(?:CHECK\b|FOREIGN\s+KEY\b)/i.test(partClauses)) continue;
     else {
       // Read after the column's name, so a column named "unique" declares nothing.
       const column = new RegExp(`^${IDENT}`).exec(part)?.[0] ?? "";
@@ -384,7 +386,9 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
       const col = unquote(column).toLowerCase();
       const rest = part.slice(column.length);
       const clauses = columnClauses(rest);
-      if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(clauses)) constraints.push({ table, columns: [col], primaryKey: !/\bUNIQUE\b/i.test(clauses), ownConflict });
+      if (/(?<![\w$])(?:UNIQUE|PRIMARY\s+KEY)(?![\w$])/i.test(clauses)) {
+        constraints.push({ table, columns: [col], primaryKey: !/(?<![\w$])UNIQUE(?![\w$])/i.test(clauses), ownConflict });
+      }
       const gen = /\bAS\b/i.exec(clauses);
       const generated = Boolean(gen && rest.slice(gen.index + gen[0].length).trimStart().startsWith("("));
       const value = generated ? "unknown" : columnDefault(rest, clauses);
@@ -402,21 +406,25 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
  */
 export function migratedSchema(sqlTexts: string[]) {
   type TableState = {
+    created: boolean;
     whole: boolean;
     constraints: (Constraint & { index?: string })[];
     defaults: Map<string, ColumnDefault>;
     hasInsertTrigger: boolean;
   };
   const emptyTable = (): TableState => ({
+    created: false,
     whole: false,
     constraints: [],
     defaults: new Map<string, ColumnDefault>(),
     hasInsertTrigger: false,
   });
   const tables = new Map<string, TableState>();
-  // Every index and trigger, by lower-case name -> its table. Trigger names are keyed by schema (`main`/`temp`).
+  const tempTables = new Set<string>();
+  // Indexes and triggers for persistent tables; temp tables/indexes stay separate so they never shadow main.
   const indexes = new Map<string, string>();
-  const triggers = new Map<string, { table: string; isInsert: boolean }>();
+  const tempIndexes = new Map<string, string>();
+  const triggers = new Map<string, { table: string; tableSchema: string; isInsert: boolean }>();
   let unknownTriggers = false;
   for (const text of sqlTexts) {
     const split = splitStatements(strip(text));
@@ -425,45 +433,67 @@ export function migratedSchema(sqlTexts: string[]) {
       if (!s) continue;
       let m: RegExpExecArray | null;
       if ((m = CREATE_TABLE.exec(s))) {
-        const table = unquote(m[2] ?? "");
+        const tq = splitQualified(m[3] ?? "");
+        const table = tq.name;
+        const lower = table.toLowerCase();
+        const isTemp = Boolean(m[1]) || tq.schema?.toLowerCase() === "temp";
+        if (isTemp) {
+          if (!m[2] || !tempTables.has(lower)) tempTables.add(lower);
+          continue;
+        }
         // IF NOT EXISTS on a table that is already there changes nothing.
-        if (m[1] && tables.has(table.toLowerCase())) continue;
-        tables.set(table.toLowerCase(), {
+        if (m[2] && tables.has(lower)) continue;
+        tables.set(lower, {
           ...emptyTable(),
-          whole: !!m[3],
-          ...tableDefinition(table, m[3] ? balanced(s, m[0].length - 1) : ""),
+          created: true,
+          whole: !!m[4],
+          ...tableDefinition(table, m[4] ? balanced(s, m[0].length - 1) : ""),
         });
       } else if ((m = INDEX.exec(s))) {
-        const index = unquote(m[3] ?? "").toLowerCase();
+        const iq = splitQualified(m[3] ?? "");
+        const tq = splitQualified(m[4] ?? "");
+        const index = iq.name.toLowerCase();
+        const table = tq.name;
+        const lower = table.toLowerCase();
+        const onTemp = iq.schema?.toLowerCase() === "temp" || tq.schema?.toLowerCase() === "temp" || (!iq.schema && !tq.schema && tempTables.has(lower));
+        if (onTemp) {
+          if (!m[2] || !tempIndexes.has(index)) tempIndexes.set(index, lower);
+          continue;
+        }
         // IF NOT EXISTS on a name an index already has changes nothing.
         if (m[2] && indexes.has(index)) continue;
-        const table = unquote(m[4] ?? "");
-        indexes.set(index, table.toLowerCase());
+        indexes.set(index, lower);
         if (!m[1]) continue;
-        const t = tables.get(table.toLowerCase()) ?? emptyTable();
+        const t = tables.get(lower) ?? emptyTable();
         const open = m.index + m[0].length - 1;
         const list = balanced(s, open);
         // One on an expression or a partial one (WHERE) makes some duplicates conflict, but on no columns read here.
         if (/\bWHERE\b/i.test(s.slice(open + list.length + 2)) || !splitTop(list).every((c) => PLAIN_COLUMN.test(c.trim()))) t.whole = false;
         else t.constraints.push({ table, columns: columns(list), primaryKey: false, ownConflict: false, index });
-        tables.set(table.toLowerCase(), t);
+        tables.set(lower, t);
       } else if ((m = DROP.exec(s))) {
         // A table's indexes and triggers go with it.
         const kind = (m[1] ?? "").toUpperCase();
         const q = splitQualified(m[2] ?? "");
         const name = q.name.toLowerCase();
         if (kind === "TABLE") {
-          const dropTempOnly = q.schema?.toLowerCase() === "temp";
-          if (!dropTempOnly) {
+          const dropTemp = q.schema?.toLowerCase() === "temp" || (!q.schema && tempTables.has(name));
+          if (dropTemp) {
+            tempTables.delete(name);
+            for (const [index, table] of tempIndexes) if (table === name) tempIndexes.delete(index);
+            for (const [key, tr] of triggers) if (tr.tableSchema === "temp" && tr.table === name) triggers.delete(key);
+          } else {
             tables.delete(name);
             for (const [index, table] of indexes) if (table === name) indexes.delete(index);
-          }
-          for (const [key, tr] of triggers) {
-            if (tr.table === name && (!dropTempOnly || key.startsWith("temp\0"))) triggers.delete(key);
+            for (const [key, tr] of triggers) if (tr.tableSchema !== "temp" && tr.table === name) triggers.delete(key);
           }
         } else if (kind === "INDEX") {
-          indexes.delete(name);
-          for (const t of tables.values()) t.constraints = t.constraints.filter((c) => c.index !== name);
+          if (q.schema?.toLowerCase() === "temp" || (!q.schema && tempIndexes.has(name))) {
+            tempIndexes.delete(name);
+          } else {
+            indexes.delete(name);
+            for (const t of tables.values()) t.constraints = t.constraints.filter((c) => c.index !== name);
+          }
         } else if (q.schema) {
           triggers.delete(`${q.schema.toLowerCase()}\0${name}`);
         } else if (triggers.has(`temp\0${name}`)) {
@@ -472,20 +502,40 @@ export function migratedSchema(sqlTexts: string[]) {
           triggers.delete(`main\0${name}`);
         }
       } else if ((m = ADD_COLUMN.exec(s))) {
-        const name = unquote(m[1] ?? "");
-        const t = tables.get(name.toLowerCase());
-        if (t) for (const [col, value] of tableDefinition(name, s.slice(m[0].length)).defaults) t.defaults.set(col, value);
+        const tq = splitQualified(m[1] ?? "");
+        const lower = tq.name.toLowerCase();
+        if (tq.schema?.toLowerCase() === "temp" || (!tq.schema && tempTables.has(lower))) continue;
+        const t = tables.get(lower);
+        if (t) for (const [col, value] of tableDefinition(tq.name, s.slice(m[0].length)).defaults) t.defaults.set(col, value);
       } else if ((m = DROP_COLUMN.exec(s))) {
-        tables.get(unquote(m[1]!).toLowerCase())?.defaults.delete(unquote(m[2]!).toLowerCase());
+        const tq = splitQualified(m[1]!);
+        const lower = tq.name.toLowerCase();
+        if (tq.schema?.toLowerCase() === "temp" || (!tq.schema && tempTables.has(lower))) continue;
+        tables.get(lower)?.defaults.delete(unquote(m[2]!).toLowerCase());
       } else if ((m = TRIGGER.exec(s))) {
         const q = splitQualified(m[3] ?? "");
-        const schema = m[1] ? "temp" : (q.schema?.toLowerCase() ?? "main");
+        const tq = splitQualified(m[5] ?? "");
+        const target = tq.name.toLowerCase();
+        const trigSchema = m[1] ? "temp" : q.schema?.toLowerCase();
+        const onTemp = tq.schema?.toLowerCase() === "temp" || (!tq.schema && trigSchema !== "main" && tempTables.has(target));
+        const schema = trigSchema ?? (onTemp ? "temp" : "main");
         const key = `${schema}\0${q.name.toLowerCase()}`;
         if (m[2] && triggers.has(key)) continue;
-        triggers.set(key, { table: unquote(m[5] ?? "").toLowerCase(), isInsert: /^INSERT$/i.test(m[4] ?? "") });
+        triggers.set(key, { table: target, tableSchema: tq.schema?.toLowerCase() ?? (onTemp ? "temp" : "main"), isInsert: /^INSERT$/i.test(m[4] ?? "") });
       } else if ((m = RENAME.exec(s))) {
-        const from = unquote(m[1] ?? "").toLowerCase();
+        const fq = splitQualified(m[1] ?? "");
+        const from = fq.name.toLowerCase();
         const to = unquote(m[3] ?? "");
+        const isTemp = fq.schema?.toLowerCase() === "temp" || (!fq.schema && tempTables.has(from));
+        if (isTemp) {
+          if (!m[2]) {
+            tempTables.delete(from);
+            tempTables.add(to.toLowerCase());
+            for (const [index, table] of tempIndexes) if (table === from) tempIndexes.set(index, to.toLowerCase());
+            for (const tr of triggers.values()) if (tr.tableSchema === "temp" && tr.table === from) tr.table = to.toLowerCase();
+          }
+          continue;
+        }
         const t = tables.get(from);
         if (m[2]) {
           const [a, b] = [unquote(m[2]).toLowerCase(), to.toLowerCase()];
@@ -501,13 +551,14 @@ export function migratedSchema(sqlTexts: string[]) {
         // A table renamed from outside these migrations may already carry an INSERT trigger.
         tables.set(to.toLowerCase(), {
           ...emptyTable(),
+          created: t?.created ?? false,
           whole: t?.whole ?? false,
           constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })),
           defaults: t?.defaults ?? new Map(),
-          hasInsertTrigger: !t?.whole || t.hasInsertTrigger,
+          hasInsertTrigger: !t?.created || t.hasInsertTrigger,
         });
         for (const [index, table] of indexes) if (table === from) indexes.set(index, to.toLowerCase());
-        for (const tr of triggers.values()) if (tr.table === from) tr.table = to.toLowerCase();
+        for (const tr of triggers.values()) if (tr.tableSchema !== "temp" && tr.table === from) tr.table = to.toLowerCase();
       } else if (CREATE_TRIGGER_START.test(s) || DROP_TRIGGER_OR_TABLE_START.test(s) || (ALTER_TABLE_START.test(s) && /\bRENAME\b/i.test(maskNames(s)))) {
         unknownTriggers = true;
       }
@@ -518,7 +569,7 @@ export function migratedSchema(sqlTexts: string[]) {
     }
   }
   for (const tr of triggers.values()) {
-    if (!tr.isInsert) continue;
+    if (!tr.isInsert || tr.tableSchema === "temp") continue;
     const t = tables.get(tr.table) ?? emptyTable();
     t.hasInsertTrigger = true;
     tables.set(tr.table, t);
