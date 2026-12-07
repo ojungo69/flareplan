@@ -285,6 +285,40 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
     expect(await computeImpacts(root, m, NOW)).toEqual([]);
   });
 
+  it("R3-1/R3-3 keeps a dismissed four-character notice for an older digest pair", async () => {
+    const watch = { code_changed: "src/**/*.ts" };
+    const oldFiles = { "src/a.ts": d("old") };
+    const newFiles = { "src/a.ts": d("edited") };
+    const baseline = digest(oldFiles);
+    const dec = decision({
+      deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: baseline } }),
+      not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
+    });
+    const before = digest({ scan: baseline, dependencies: oldFiles });
+    const after = digest({ scan: null, dependencies: newFiles });
+    const salt = `${dec.id}\0${canonicalize(watch)}\0${before}\0${after}`;
+    await (await openLedger(root)).write("ChangeImpact", {
+      id: legacyId(makeId("IMP", sha256Hex(salt).slice(0, 12), salt)), decision: dec.id, trigger: watch, before, after,
+      previous_reason: "r", remaining_concerns: [], verify_with: [], triage: "dismissed", notify: true,
+    }, { expectRevision: null, actor: "human", now: NOW });
+    const m = model({ decisions: [dec], code: { ...model().code, files: [{ path: "src/a.ts", digest: newFiles["src/a.ts"] }] } });
+    expect(await computeImpacts(root, m, NOW)).toEqual([]);
+  });
+
+  it("R3-2 keeps one notice for a code-key edit when scan coverage changes", async () => {
+    const watch = { code_changed: "src/**/*.ts" };
+    const path = "src/a.ts";
+    const key = "kv.flag-read:src/a.ts#read";
+    const dec = decision({
+      deps: deps({ code: { [key]: d("old") }, code_globs: { [watch.code_changed]: digest({ [path]: d("old") }) } }),
+      not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
+    });
+    const code = { files: [{ path, digest: d("edited") }], facts: [{ key }] as Model["code"]["facts"], scope: { examined: [path], not_examined: [] } };
+    expect(await computeImpacts(root, model({ decisions: [dec], code: { ...model().code, ...code } }), NOW)).toHaveLength(1);
+    const scope: Scope = { examined: [path], not_examined: [{ item: "src/b.ts", reason: "parser_crash" }] };
+    expect(await computeImpacts(root, model({ decisions: [dec], code: { ...model().code, ...code, scope } }), NOW)).toEqual([]);
+  });
+
   it("a status change of a result about the decision's code key or requirement notifies, once per subject", async () => {
     const dec = decision({ ...noWatch, deps: deps({ code: { [CODE]: d("c") } }), requirements: ["REQ-x"] } as Partial<Decision>);
     const m = model({ decisions: [dec], code: { files: [{ path: "src/b.ts", digest: d("c") }], facts: [{ key: CODE }] } } as unknown as Partial<Model>, fact("old"));

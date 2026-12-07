@@ -256,13 +256,8 @@ describe("start in a shared state root", () => {
     });
     const starting = start(t.root, EN, T1);
     await entered.promise;
-    const answer = answerRequirement(t.root, "REQ-two-customers-try-book-same", "Q-capabilities", "key-value");
-    const editFinished = await Promise.race([
-      answer.then(() => true),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 400)),
-    ]).finally(release.resolve);
+    const answer = answerRequirement(t.root, "REQ-two-customers-try-book-same", "Q-capabilities", "key-value").finally(release.resolve);
     const [result] = await Promise.all([starting, answer]);
-    expect(editFinished).toBe(true);
     expect(result.discover).toMatchObject({ capabilities: ["key-value"], capabilities_source: "declared" });
   });
   it("keeps the guess where another checkout sees it: a different privateDir still reads the capabilities as guessed", async () => {

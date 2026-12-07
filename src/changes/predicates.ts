@@ -1,9 +1,10 @@
+import { lstat } from "node:fs/promises";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
-import type { DecisionDeps, SourceFact } from "../core/schema/records.ts";
+import type { Decision, DecisionDeps, SourceFact } from "../core/schema/records.ts";
 import { allowedCodeGlob, codeWatchDigest, entrypointLimitsWatch, matchesCodeGlob } from "../protocol/code-watch.ts";
 
 // The signature is the contract that explain and check --full call (spec §7.1).
@@ -27,7 +28,7 @@ function codeMatches(glob: string, deps: DecisionDeps): string[] {
   }
 }
 
-export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: DecisionDeps, m: Model): PredicateStatus {
+export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: DecisionDeps, m: Model, absent?: ReadonlySet<string>): PredicateStatus {
   if ("fact_changed" in p) {
     const s = compare(prev.facts[p.fact_changed], cur.facts[p.fact_changed]);
     if (s === "not_evaluated") return s;
@@ -46,7 +47,7 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
     if (!allowedCodeGlob(p.code_changed)) return "not_evaluated";
     const keys = codeMatches(p.code_changed, prev);
     const changed = (key: string) => prev.code[key] !== cur.code[key];
-    const observedChange = () => keys.some((key) => cur.code[key] !== undefined && changed(key));
+    const observedChange = () => keys.some((key) => changed(key) && (cur.code[key] !== undefined || absent?.has(pathOfCodeDep(key))));
     if (prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
       const before = prev.code_globs[p.code_changed];
       const after = codeWatchDigest(m, p.code_changed);
@@ -55,7 +56,7 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
       return before !== after || keys.some(changed) ? "fired" : "not_fired";
     }
     // Older records can compare recorded files. A new matching path has no known baseline.
-    if (entrypointLimitsWatch(m, p.code_changed)) return keys.some((key) => cur.code[key] !== undefined && changed(key)) ? "fired" : "not_evaluated";
+    if (entrypointLimitsWatch(m, p.code_changed)) return observedChange() ? "fired" : "not_evaluated";
     if (m.code.scope.not_examined.length > 0) return observedChange() ? "fired" : "not_evaluated";
     if (keys.some(changed)) return "fired";
     const known = new Set(keys.map(pathOfCodeDep));
@@ -70,6 +71,29 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
   }
   // usage_over, plan_is and manual are accepted but never judged here (spec §7.1).
   return "not_evaluated";
+}
+
+/** Check missing watched dependencies without treating an unreadable or unscanned file as deleted. */
+export async function absentWatchedPaths(root: StateRoot, d: Decision, cur: DecisionDeps, m: Model): Promise<Set<string>> {
+  const absent = new Set<string>();
+  const paths = new Set<string>();
+  for (const { reconsider_when } of d.not_selected) {
+    for (const p of reconsider_when) {
+      if (!("code_changed" in p)) continue;
+      for (const key of codeMatches(p.code_changed, d.deps)) {
+        if (cur.code[key] === undefined) paths.add(pathOfCodeDep(key));
+      }
+    }
+  }
+  if (paths.size === 0 || m.code.scope.not_examined.length > 0) return absent;
+  for (const path of paths) {
+    try {
+      await lstat(await safePath(root.repo, path));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") absent.add(path);
+    }
+  }
+  return absent;
 }
 
 /** Recomputes a decision's recorded dependencies from the current model; a dependency that is gone is left out. */

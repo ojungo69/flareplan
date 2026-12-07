@@ -69,8 +69,19 @@ function assertedBound(text: string, title: string): number | null {
   const body = callbackBody(test?.arguments[1]);
   if (test?.arguments.length !== 2 || name?.type !== "Literal" || name.value !== title || !body) return null;
   // A return, branch, loop or try/catch could bypass the bound. Put polling in a helper or await it in a declaration.
-  const simpleSetup = body.slice(0, -1).every((node) => node.type === "ExpressionStatement" || (node.type === "VariableDeclaration" && node.declarations.every((decl) => decl.id.type === "Identifier" && !named(decl.id, "MAX_SECONDS"))));
-  return simpleSetup && hasBoundGuard(body.at(-1)) ? limit : null;
+  let measured = false;
+  for (const node of body.slice(0, -1)) {
+    if (node.type === "ExpressionStatement") continue;
+    if (node.type !== "VariableDeclaration") return null;
+    for (const decl of node.declarations) {
+      if (decl.id.type !== "Identifier" || named(decl.id, "MAX_SECONDS")) return null;
+      if (!named(decl.id, "seconds")) continue;
+      // A lexical const cannot be replaced by setup code, including a closure called before the guard.
+      if (node.kind !== "const" || !decl.init || measured) return null;
+      measured = true;
+    }
+  }
+  return measured && hasBoundGuard(body.at(-1)) ? limit : null;
 }
 
 let input = "";

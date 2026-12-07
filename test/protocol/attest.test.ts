@@ -17,11 +17,12 @@ import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type S
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
 
-it("does not use an older matcher-based attestation to verify a numeric propagation requirement", () => {
+it.each([undefined, "native_comparison"] as const)("does not use an older attestation (%s) to verify a numeric propagation requirement", (boundCheck) => {
   const m = heuristicModel("clean-flag");
   const code = { ...m.code, files: [...m.code.files, { path: "src/flags.ts", digest: `sha256:${"7".repeat(64)}` as const }] };
   const legacy = withProof({ ...m, code }, { kind: "propagation-measure", subject: "kv.flag-read:src/flags.ts#isKilled", maxSeconds: 120, boundChecked: false });
   legacy.decisions[0]!.obligations[0]!.last_run!.bound_checked = true;
+  legacy.decisions[0]!.obligations[0]!.last_run!.bound_check = boundCheck;
   expect(kvFlagPropagation.evaluate(legacy)).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
 });
 
@@ -325,7 +326,7 @@ describe("flareplan attest", () => {
     const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
     const { obligation } = await seedDecision(s, { file, testText: content.replace("const seconds: number = notFilledIn();", "const seconds = NEGATIVE_CONTROL ? 60 : 20;") });
     const { env } = await run(s, ["attest", obligation.id], propagationReport);
-    expect(env.results[0]).toMatchObject({ obligation: { strength: "strong", last_run: { max_seconds: 30, bound_check: "native_comparison" } } });
+    expect(env.results[0]).toMatchObject({ obligation: { strength: "strong", last_run: { max_seconds: 30, bound_check: "immutable_native_comparison" } } });
   });
 
   it("recognizes a top-level polling helper in the passing propagation template", async () => {
@@ -356,6 +357,15 @@ describe("flareplan attest", () => {
     expect((env.results[0] as { obligation: { last_run: unknown } }).obligation.last_run).not.toHaveProperty("bound_checked");
   });
 
+  it.each(["seconds = 0;", "const reset = () => { seconds = 0; }; reset();"])("R3-24 does not record a propagation bound from a rewritten measurement: %s", async (setup) => {
+    await writeUserConfig(s);
+    const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
+    const testText = content.replace("const seconds: number = notFilledIn();", `let seconds: number = notFilledIn();\n    ${setup}`);
+    const { obligation } = await seedDecision(s, { file, testText });
+    const { env } = await run(s, ["attest", obligation.id], propagationReport);
+    expect(env.results[0]).toMatchObject({ obligation: { status: "passed", last_run: expect.not.objectContaining({ bound_checked: true }) } });
+  });
+
   it("does not use a passing title from another suite to credit a skipped propagation test", async () => {
     await writeUserConfig(s);
     const { file, content } = obligationTemplate("propagation-measure", { subject: "kv.flag-read:src/flags.ts#read", maxSeconds: 30 });
@@ -370,7 +380,7 @@ describe("flareplan attest", () => {
     expect((env.results[0] as { obligation: { last_run: unknown } }).obligation.last_run).not.toHaveProperty("bound_checked");
   });
 
-  it("offers a Vitest registration action when Node passes without establishing the required propagation bound", async () => {
+  it.each([false, true])("R3-23 offers a Vitest registration action when Node passes without a required propagation bound (custom registration: %s)", async (custom) => {
     const subject = "kv.flag-read:src/flags.ts#read";
     const req = join(s.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
     const original = await readFile(req, "utf8");
@@ -378,8 +388,9 @@ describe("flareplan attest", () => {
       .replace(/  code: .*\n/, `  code: ["${subject}"]\n`));
     await writeUserConfig(s);
     const { obligation } = await seedDecision(s, {
+      subject,
       runner: "node-test", file: "test/pass.test.mjs",
-      obligation: { id: makeId("OBL", obligationKey("propagation-measure", subject), "seed") },
+      obligation: { id: makeId("OBL", custom ? "my-flag-measurement" : obligationKey("propagation-measure", subject), "seed") },
     });
     const { env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "node-pass", control: "node-fail" }));
     expect(env.errors).toEqual([]);

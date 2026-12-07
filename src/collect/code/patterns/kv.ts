@@ -45,7 +45,6 @@ export function kvOps(ctx: Ctx): KvOp[] {
   return out;
 }
 
-const COMPARE = new Set(["<", "<=", ">", ">="]);
 const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
 const DEPENDENCY_LIMIT = 4096;
 
@@ -61,14 +60,17 @@ function isClock(n: N): boolean {
 type Declaration = NonNullable<ReturnType<typeof declarationOf>>;
 type Frame = { call: N; fn: N; parent: Frame | null };
 type Value = { node: N; frame: Frame | null };
+type CacheAccess = { owner: Declaration; path: string[] };
 
-function propertyValue(object: N, key: string): N | null {
+/** Undefined means absent; null means the property could not be read statically. */
+function propertyValue(object: N, key: string): N | null | undefined {
   if (object.type !== "ObjectExpression") return null;
   const p = (object.properties as N[]).findLast((p) => {
     const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
     return name === null || name === key;
   });
-  return p?.type === "Property" && p.kind === "init" && !p.method && keyName(p.key, p.computed) === key ? p.value : null;
+  if (!p) return undefined;
+  return p.type === "Property" && p.kind === "init" && !p.method && keyName(p.key, p.computed) === key ? p.value : null;
 }
 
 /** A same-file function's return expressions, excluding nested functions. */
@@ -171,7 +173,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     }
     return null;
   };
-  const resolve = (root: Value, convertValue = false): Value => {
+  const resolve = (root: Value, mode?: "duration" | "condition"): Value => {
     const seen = new Set<N>();
     let v = root;
     while (!seen.has(v.node)) {
@@ -187,13 +189,17 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
           if (arg) v = arg;
           else return v;
         }
-      } else if (convertValue && node.type === "CallExpression") {
-        const other = convert(node);
+      } else if (mode && node.type === "CallExpression") {
+        const other = mode === "duration" ? convert(node) : null;
         if (other) v = { ...v, node: other };
         else {
           const results = returned(node, v.frame);
-          if (results.length !== 1) return v;
-          v = results[0]!;
+          const result = results.length === 1 ? results[0] : undefined;
+          if (!result) return v;
+          const body = result.frame!.fn.body;
+          if (mode === "condition" && body.type === "BlockStatement" &&
+              (body.body.at(-1)?.argument !== result.node || !body.body.slice(0, -1).every((n: N) => n.type === "VariableDeclaration" || n.type === "ExpressionStatement"))) return v;
+          v = result;
         }
       } else return v;
     }
@@ -206,30 +212,62 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     const base = resolve({ node: node.object, frame }).node;
     return isEnvRoot(base, ctx.fnOf.get(base)!) ? name : undefined;
   };
-  const option = (arg: N) => {
-    const value = propertyValue(resolve({ node: arg, frame: null }).node, "cacheTtl");
-    if (!value) return null;
-    let amount = resolve({ node: value, frame: null }, true);
+  const option = (arg: N | undefined) => {
+    if (!arg) return {};
+    const options = resolve({ node: arg, frame: null }).node;
+    if (options.type === "Literal" && (options.value === null || typeof options.value === "string")) return {};
+    const value = propertyValue(options, "cacheTtl");
+    if (value === undefined) return {};
+    if (value === null) return { cache_ttl_seconds: null };
+    let amount = resolve({ node: value, frame: null }, "duration");
     const { node } = amount;
     const ms = node.type === "BinaryExpression" && node.operator === "/" && unwrap(node.right).type === "Literal" && unwrap(node.right).value === 1000;
-    if (ms) amount = resolve({ ...amount, node: node.left }, true);
+    if (ms) amount = resolve({ ...amount, node: node.left }, "duration");
     const name = binding(amount);
-    return name ? { name, ms } : null;
+    if (name) return ms ? { cache_ttl_ms_var: name } : { cache_ttl_var: name };
+    const raw = amount.node.type === "Literal" ? amount.node.value : null;
+    return { cache_ttl_seconds: typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw / (ms ? 1000 : 1) : null };
+  };
+  const cacheAccess = (value: Value): CacheAccess | null => {
+    const path: string[] = [];
+    const seen = new Set<N>();
+    let base = value;
+    while (seen.size < DEPENDENCY_LIMIT) {
+      const node = unwrap(base.node);
+      if (seen.has(node)) return null;
+      seen.add(base.node);
+      if (node.type === "MemberExpression") {
+        const name = memberName(node);
+        if (name === null || node.optional) return null;
+        path.unshift(name);
+        base = { node: node.object, frame: base.frame };
+      } else if (node.type === "Identifier") {
+        const arg = argument({ ...base, node });
+        const init = valueOf(node);
+        if (arg) base = arg;
+        else if (init && ["Identifier", "MemberExpression"].includes(unwrap(init).type)) base = { node: init, frame: base.frame };
+        else {
+          const owner = declarationOf(node, ctx);
+          return owner ? { owner, path } : null;
+        }
+      } else return null;
+    }
+    return null;
   };
   // A captured cache can be populated after a read, for the next invocation. Follow only the expiry property,
   // never later writes to a local TTL or to the current read's options.
-  const cacheProperty = (n: N): N[] => {
-    if (n.type !== "MemberExpression") return [];
-    const base = unwrap(n.object);
-    const d = base.type === "Identifier" ? declarationOf(base, ctx) : null;
-    const key = memberName(n);
-    if (!d || key === null || d.scope !== ctx.nodes[0]) return [];
-    const values = writes.get(d);
-    if (values?.length !== 1 || !values[0]!.value || ctx.fnOf.get(values[0]!.node) !== ctx.fnOf.get(n)) return [];
-    const value = propertyValue(unwrap(values[0]!.value), key);
-    return value ? [value] : [];
+  const cacheExpiry = (field: CacheAccess, at: Value): Value | null => {
+    if (field.owner.scope !== ctx.nodes[0] || field.path.length === 0) return null;
+    const values = writes.get(field.owner);
+    if (values?.length !== 1 || !values[0]!.value || ctx.fnOf.get(values[0]!.node) !== ctx.fnOf.get(at.node)) return null;
+    let node: N | null | undefined = values[0]!.value;
+    for (const key of field.path) {
+      if (!node) return null;
+      node = propertyValue(unwrap(node), key);
+    }
+    return node ? { ...at, node } : null;
   };
-  const dependencies = (root: Value, followCache = false): Value[] | null => {
+  const dependencies = (root: Value, followMembers = true): Value[] | null => {
     const seen = new Map<Frame | null, Set<N>>();
     const out: Value[] = [];
     const pending = [root];
@@ -251,10 +289,9 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
           if (arg) pending.push(arg);
         }
       } else if (n.type === "MemberExpression") {
-        if (binding(value)) continue;
+        if (!followMembers || binding(value)) continue;
         add(n.object);
         if (n.computed) add(n.property);
-        if (followCache) add(...cacheProperty(n));
       } else if (n.type === "CallExpression") {
         const conversion = convert(n);
         if (conversion) add(conversion);
@@ -266,26 +303,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     }
     return out;
   };
-  const cacheField = ({ node, frame }: Value): { owner: Declaration; name: string } | null => {
-    if (node.type !== "MemberExpression") return null;
-    const name = memberName(node);
-    if (name === null) return null;
-    let base: Value = { node: unwrap(node.object), frame };
-    const seen = new Set<N>();
-    while (base.node.type === "Identifier" && !seen.has(base.node)) {
-      seen.add(base.node);
-      const arg = argument(base);
-      const init = valueOf(base.node);
-      if (arg) base = { ...arg, node: unwrap(arg.node) };
-      else if (init && unwrap(init).type === "Identifier") base = { ...base, node: unwrap(init) };
-      else {
-        const owner = declarationOf(base.node, ctx);
-        return owner ? { owner, name } : null;
-      }
-    }
-    return null;
-  };
-  return { dependencies, option, binding, cacheField };
+  return { dependencies, option, binding, cacheAccess, cacheExpiry, resolve };
 }
 
 /** A cache hit must leave the function on this branch whenever the branch is taken. */
@@ -298,6 +316,50 @@ function branchReturn(branch: N | null): N | null {
   return last?.type === "ReturnStatement" ? last.argument : null;
 }
 
+/** Only comparisons that must be true to reach the cache return can establish freshness. */
+function requiredComparisons(test: N, truth: boolean, flow: ReturnType<typeof valueFlow>): { low: Value; high: Value }[] {
+  const pending = [{ value: { node: test, frame: null } as Value, truth }];
+  const out: { low: Value; high: Value }[] = [];
+  for (const path of pending) {
+    if (pending.length > DEPENDENCY_LIMIT) return [];
+    const value = flow.resolve(path.value, "condition");
+    const { node } = value;
+    const at = (node: N) => ({ ...value, node });
+    if (node.type === "UnaryExpression" && node.operator === "!") {
+      pending.push({ value: at(node.argument), truth: !path.truth });
+    } else if (node.type === "LogicalExpression" && node.operator === (path.truth ? "&&" : "||")) {
+      pending.push({ value: at(node.left), truth: path.truth }, { value: at(node.right), truth: path.truth });
+    } else if (path.truth && node.type === "BinaryExpression") {
+      if (node.operator === "<" || node.operator === "<=") out.push({ low: at(node.left), high: at(node.right) });
+      if (node.operator === ">" || node.operator === ">=") out.push({ low: at(node.right), high: at(node.left) });
+    }
+  }
+  return out;
+}
+
+function cacheBound(low: Value, high: Value, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value } | null {
+  const age = flow.resolve(low, "duration");
+  if (age.node.type === "BinaryExpression" && age.node.operator === "-" && isClock(flow.resolve({ ...age, node: age.node.left }, "duration").node)) {
+    const field = flow.cacheAccess({ ...age, node: age.node.right });
+    if (field?.path.length) return { field, duration: high };
+  }
+  if (!isClock(age.node)) return null;
+  const field = flow.cacheAccess(high);
+  const expiry = field && flow.cacheExpiry(field, high);
+  if (!field || !expiry) return null;
+  const { node } = expiry;
+  if (node.type !== "BinaryExpression" || node.operator !== "+") return null;
+  if (isClock(flow.resolve({ ...expiry, node: node.left }, "duration").node)) return { field, duration: { ...expiry, node: node.right } };
+  if (isClock(flow.resolve({ ...expiry, node: node.right }, "duration").node)) return { field, duration: { ...expiry, node: node.left } };
+  return null;
+}
+
+const belongsToCache = (value: CacheAccess, clock: CacheAccess) => {
+  const parent = clock.path.slice(0, -1);
+  return value.owner === clock.owner && parent.every((key, i) => key === value.path[i]) &&
+    (value.path.length === parent.length || (value.path.length === clock.path.length && value.path.at(-1) !== clock.path.at(-1)));
+};
+
 function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
   const blocks = new Map<N, { guard: N; vars: Set<string> }[]>();
   for (const guard of nodesWithin(ctx, scope)) {
@@ -306,25 +368,19 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     const yes = branchReturn(guard.consequent);
     const no = branchReturn(guard.alternate);
     if (!!yes === !!no) continue;
-    const returned = flow.dependencies({ node: (yes ?? no)!, frame: null });
+    const returned = flow.dependencies({ node: (yes ?? no)!, frame: null }, false);
     if (!returned) continue;
-    const caches = returned.flatMap((value) => flow.cacheField(value) ?? []);
+    const caches = returned.flatMap((value) => flow.cacheAccess(value) ?? []);
     if (caches.length === 0) continue;
-    const tests = flow.dependencies({ node: guard.test, frame: null });
-    if (!tests) continue;
     const vars = new Set<string>();
-    for (const comparison of tests) {
-      const n = comparison.node;
-      if (n.type !== "BinaryExpression" || !COMPARE.has(n.operator)) continue;
-      const made = flow.dependencies(comparison, true);
+    for (const { low, high } of requiredComparisons(guard.test, yes !== null, flow)) {
+      const bound = cacheBound(low, high, flow);
+      if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
+      const made = flow.dependencies(bound.duration);
       if (!made) {
         vars.clear();
         break;
       }
-      if (!made.some(({ node }) => isClock(node))) continue;
-      const clocks = made.flatMap((value) => flow.cacheField(value) ?? []);
-      if (!caches.some(({ owner, name }) => clocks.some((field) => field.owner === owner) &&
-        !clocks.some((field) => field.owner === owner && field.name === name))) continue;
       for (const v of made) {
         const name = flow.binding(v);
         if (name && CACHE_VAR.test(name)) vars.add(name);
@@ -389,7 +445,7 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
       const own = o.fn.node;
       if (own && !units.has(own)) units.set(own, cacheGuards(ctx, own, flow));
-      const option = o.call.arguments[1] && flow.option(o.call.arguments[1]);
+      const option = o.call.arguments.some((arg: N) => arg.type === "SpreadElement") ? { cache_ttl_seconds: null } : flow.option(o.call.arguments[1]);
       const cache = own ? units.get(own)!(o.call) : null;
       drafts.push({
         symbol: fn,
@@ -397,7 +453,7 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
         fact: {
           kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, loc,
           cache_ms_var: cache,
-          ...(option ? (option.ms ? { cache_ttl_ms_var: option.name } : { cache_ttl_var: option.name }) : {}),
+          ...option,
         },
       });
     }

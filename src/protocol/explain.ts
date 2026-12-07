@@ -102,7 +102,7 @@ const refs = (ev: { fact?: string; code?: string; observation?: string }[]) =>
  * `localRuns`: the runs this machine recorded, each with its recorded reason (null: it passed). The reason of a run
  * made elsewhere is not in the repository, and guessing it from the counts would mislabel it.
  */
-export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyMap<string, Digest>; localRuns?: ReadonlyMap<string, string | null> } = {}): Explanation {
+export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyMap<string, Digest>; absent?: ReadonlySet<string>; localRuns?: ReadonlyMap<string, string | null> } = {}): Explanation {
   const selected = d.candidates.find((c) => c.key === d.selected);
   // FlarePlan's acceptance was judged against the facts as they were then; a cited fact may have gone stale since.
   const accepted = (j: DecisionJudgment) => {
@@ -122,7 +122,7 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
     ...d.not_selected.map((n) => `${n.state} ${n.candidate}: ${n.reason}`),
   ];
   const cur = currentDeps(d, m, opts.files ?? new Map(m.code.files.map((f) => [f.path, f.digest])));
-  const reconsider = d.not_selected.flatMap((n) => n.reconsider_when.map((p) => ({ candidate: n.candidate, predicate: p, status: evaluatePredicate(p, d.deps, cur, m) })));
+  const reconsider = d.not_selected.flatMap((n) => n.reconsider_when.map((p) => ({ candidate: n.candidate, predicate: p, status: evaluatePredicate(p, d.deps, cur, m, opts.absent) })));
   const mine = d.obligations.filter((o) => o.candidate === d.selected);
   const where = (run: Digest) => runLocation(opts.localRuns, run);
   return {

@@ -13,7 +13,7 @@ describe("scripts/clean-corpus.sh", () => {
     try {
       await writeFile(join(bin, "node"), "#!/bin/sh\nexit 3\n");
       await chmod(join(bin, "node"), 0o755);
-      const r = spawnSync("zsh", [SCRIPT], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+      const r = spawnSync(SCRIPT, [], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
       expect(r.status).toBe(1);
       expect(r.stderr).toMatch(/clean-corpus: init of .+ failed/);
       expect(r.stdout).toBe("");

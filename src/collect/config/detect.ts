@@ -4,7 +4,6 @@ import { safePath } from "../../core/paths.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
 
 export const CONFIG_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml", "cloudflare.config.ts"];
-const ROOT_TOOL_DIRS = new Set(["dist", "build", "coverage", "out", "target", "vendor", "venv", "python_modules"]);
 const MAX_DIRS = 2000;
 
 type Format = ProjectConfig["format"];
@@ -20,12 +19,8 @@ export function formatOf(file: string): Format | null {
 async function namesIn(repo: string, rel: string): Promise<{ files: string[]; dirs: string[] }> {
   const entries = await readdir(await safePath(repo, rel || "."), { withFileTypes: true });
   const files = CONFIG_NAMES.filter((n) => entries.some((e) => e.name === n && e.isFile()));
-  // Skip conventional root tool trees and a Worker's local dist. Names like apps/vendor can still be projects.
   // Symlinks are neither files nor directories here, so they are never followed.
-  const dirs = entries.filter((e) =>
-    e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules" &&
-    !(rel === "" && ROOT_TOOL_DIRS.has(e.name)) && !(e.name === "dist" && files.length > 0),
-  );
+  const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules");
   return {
     files: files.map((name) => posix.join(rel, name)),
     dirs: dirs.map((e) => posix.join(rel, e.name)).sort(),

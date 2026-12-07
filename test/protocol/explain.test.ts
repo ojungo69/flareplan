@@ -11,7 +11,8 @@ import { fakeRunner, KV_SUBJECT, run, type Sandbox, sandbox, seedDecision, write
 vi.setConfig({ testTimeout: 30_000 });
 
 // The predicate evaluator belongs to the changes owner; explain must only pass each condition through it.
-vi.mock("../../src/changes/predicates.ts", () => ({
+vi.mock(import("../../src/changes/predicates.ts"), async (original) => ({
+  ...await original(),
   evaluatePredicate: vi.fn((p: Record<string, unknown>) => ("fact_changed" in p ? "fired" : "not_evaluated")),
 }));
 

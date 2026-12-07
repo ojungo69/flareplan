@@ -1007,10 +1007,20 @@ function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMess
     return undefined;
   };
   const isKey = (name: string) => /^idempotency-key$/i.test(name);
-  const messageAt = (expr: N, visit: string | null) => {
+  const messageAt = (expr: N, visit: string | null): string | null => {
     const n = initOf(expr);
     if (!isMessage(n, visit)) return null;
-    return n.type === "Identifier" ? declarationOf(n, ctx) ?? null : n;
+    const parts: string[] = [];
+    let base = n;
+    while (base.type === "MemberExpression") {
+      const name = memberName(base);
+      if (name === null || base.optional) return null;
+      parts.unshift(name);
+      if (parts.length > CHAIN_MAX) return null;
+      base = initOf(base.object);
+    }
+    const decl = base.type === "Identifier" ? declarationOf(base, ctx) : undefined;
+    return decl ? JSON.stringify([decl.site.start, base.name, ...parts]) : null;
   };
   const currentMessage = (request: N, visit: string | null) => {
     for (let n = ctx.parent.get(request); n; n = ctx.parent.get(n)) {
@@ -1025,33 +1035,44 @@ function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMess
     }
     return null;
   };
-  const matchesMessage = (message: NonNullable<ReturnType<typeof messageAt>>, request: N, visit: string | null, payload: N[], hasBody: boolean) => {
+  const originsOf = (expr: N, visit: string | null): Set<string> | null => {
     const seen = new Set<N>();
-    const origins = new Set<NonNullable<ReturnType<typeof messageAt>>>();
-    for (const expr of payload) {
-      if (payload.length > CHAIN_MAX) return false;
-      const n = initOf(expr);
+    const origins = new Set<string>();
+    const pending = [expr];
+    for (const value of pending) {
+      if (pending.length > CHAIN_MAX) return null;
+      const n = initOf(value);
       if (seen.has(n)) continue;
       seen.add(n);
       for (const part of nodesWithin(ctx, n)) {
         if (part.type !== "MemberExpression" && (part.type !== "Identifier" || namesOnly(ctx, part))) continue;
         const origin = messageAt(part, visit);
         if (origin) origins.add(origin);
-        if (part.type === "Identifier" && initOf(part) !== part) payload.push(initOf(part));
+        if (part.type === "Identifier" && initOf(part) !== part) pending.push(initOf(part));
       }
     }
-    if (origins.size > 0) return origins.size === 1 && origins.has(message);
-    return !hasBody && currentMessage(request, visit) === message;
+    return origins;
   };
+  const fixedBody = (n: N) => n.type === "Literal" && typeof n.value === "string" || n.type === "TemplateLiteral" && n.expressions.length === 0;
+  const replacesBody = (n: N) => n.type === "Literal" && n.value !== null || n.type === "TemplateLiteral" ||
+    n.type === "LogicalExpression" && (n.operator === "??" || n.operator === "||") && fixedBody(initOf(n.right));
   const plumbing = new Map<string | null, Set<N>>();
   const forRequest = ({ node, visit }: Placed) => {
     const used = new Set<N>();
-    const payload: N[] = [];
-    let hasBody = false;
-    const recordBody = (opts: N | undefined) => {
-      const body = prop(opts, (name) => name === "body");
-      if (body) payload.push(body);
-      if (body !== undefined) hasBody = true;
+    const sent = (call: N, depth: number, readBody = true): { url: N; bodies: N[] } | null => {
+      if (!call.arguments[0] || depth > CHAIN_MAX) return null;
+      const body = readBody ? prop(call.arguments[1], (name) => name === "body") : undefined;
+      if (body === null) return null;
+      const value = body && initOf(body);
+      const inherits = !value || (value.type === "Literal" && value.value === null) ||
+        (isIdent(value, "undefined") && declarationOf(value, ctx) === undefined) ||
+        (value.type === "UnaryExpression" && value.operator === "void");
+      const input = initOf(call.arguments[0]);
+      const request = isNew(input, "Request");
+      if (request) used.add(input);
+      const payload = request ? sent(input, depth + 1, readBody && (inherits || !replacesBody(value!))) : { url: input, bodies: [] };
+      if (payload && value && !inherits) payload.bodies.push(value);
+      return payload;
     };
     const keyAt = (origin: N, boundary: N, key: N | null | undefined): N | null | undefined => {
       if (ctx.fnOf.get(origin) !== ctx.fnOf.get(boundary) || (origin.end > boundary.start && !within(origin, boundary))) return null;
@@ -1086,19 +1107,17 @@ function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMess
     const fromRequest = (req: N, boundary: N, depth: number): N | null | undefined => {
       const headers = prop(req.arguments[1], (name) => name === "headers");
       if (headers === null || depth > CHAIN_MAX) return null;
-      recordBody(req.arguments[1]);
       const input = req.arguments[0] ? initOf(req.arguments[0]) : null;
-      if (input && !isNew(input, "Request")) payload.push(input);
       const key = headers ? fromHeaders(headers, req, depth + 1)
         : input && isNew(input, "Request") ? fromRequest(input, req, depth + 1) : undefined;
       return keyAt(req, boundary, key);
     };
     const headers = prop(node.arguments[1], (name) => name === "headers");
     if (headers === null) return false;
-    recordBody(node.arguments[1]);
+    const payload = sent(node, 0);
+    if (!payload) return false;
     const input = node.arguments[0] ? initOf(node.arguments[0]) : null;
     const requestKey = input && isNew(input, "Request") ? fromRequest(input, node, 0) : undefined;
-    if (input && !isNew(input, "Request")) payload.push(input);
     const key = headers ? fromHeaders(headers, node, 0) : requestKey;
     if (!key || ctx.fnOf.get(key) !== ctx.fnOf.get(node)) return false;
     const expr = initOf(key);
@@ -1108,7 +1127,16 @@ function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMess
     // The actual ID or a direct application key in the body is evidence. Accessing part of that value is not.
     const message = memberName(base) === "body" && (member === "id" || member === "key")
       ? messageAt(base.object, visit) : member === "id" ? messageAt(base, visit) : null;
-    if (!message || !matchesMessage(message, node, visit, payload, hasBody)) return false;
+    if (!message) return false;
+    const origins = originsOf(payload.url, visit);
+    if (!origins) return false;
+    for (const body of payload.bodies) {
+      const bodyOrigins = originsOf(body, visit);
+      if (!bodyOrigins || (bodyOrigins.size === 0 && !fixedBody(body))) return false;
+      for (const origin of bodyOrigins) origins.add(origin);
+    }
+    const matches = origins.size === 0 ? currentMessage(node, visit) === message : origins.size === 1 && origins.has(message);
+    if (!matches) return false;
     const examined = plumbing.get(visit) ?? plumbing.set(visit, new Set()).get(visit)!;
     for (const n of used) examined.add(n);
     return true;

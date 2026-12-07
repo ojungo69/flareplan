@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/bin/sh
 # Runs `flareplan init` and `flareplan check --json` over a copy of each clean-corpus template (spec §15.2) and prints
 # one JSON line per template. State lives in a temp FLAREPLAN_HOME outside the copies; the templates are never run.
 # Exits 1 if any step failed (copy, init, check, or reading the result); check's own exit 1 (fails) and 4 (needs input) are results.

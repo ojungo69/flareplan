@@ -235,6 +235,48 @@ const flag = (body: string, top = "") =>
 const get = 'return env.FLAGS.get("flag");';
 
 describe("KV review regressions", () => {
+  it("R3-5 recognizes a cache hit that returns the whole cached object", () => {
+    const text = `let cached;
+      export async function read(env: Env) {
+        if (cached && Date.now() < cached.expires) return cached;
+        const value = await env.FLAGS.get("flag");
+        cached = { value, expires: Date.now() + Number(env.FLAG_CACHE_MS) };
+        return cached;
+      }`;
+    expect(facts(text, "kv.flag-read")[0]?.cache_ms_var).toBe("FLAG_CACHE_MS");
+  });
+
+  it.each([
+    "if (Date.now() - cached.at > env.FLAG_CACHE_MS) return cached.value;",
+    "if (Date.now() - cached.at < env.FLAG_CACHE_MS) log(); else return cached.value;",
+    "if (force || Date.now() - cached.at < env.FLAG_CACHE_MS) return cached.value;",
+    "if (fresh(env)) return cached.value;",
+  ])("R3-6/R3-7 rejects a cache return that can bypass freshness: %s", (guard) => {
+    const helper = "function fresh(env: Env) { return force || Date.now() - cached.at < env.FLAG_CACHE_MS; }";
+    expect(flag(`${guard} ${get}`, helper)?.cache_ms_var).toBeNull();
+  });
+
+  it("R3-8 traces the nested entry's clock and value without matching siblings", () => {
+    const cache = (entry: string) => flag(`if (cached && Date.now() - cached.entry.at < env.FLAG_CACHE_MS) return cached.${entry}.value; ${get}`)?.cache_ms_var;
+    expect(cache("entry")).toBe("FLAG_CACHE_MS");
+    expect(cache("other")).toBeNull();
+  });
+
+  it.each([
+    ['{ cacheTtl: 30 }', 45, "unknown", 30],
+    ['{ cacheTtl: 90 }', 80, "fail", 90],
+    ['{ cacheTtl: setting() }', 45, "unknown", null],
+    ['options()', 45, "unknown", null],
+    ['{ type: "text" }', 45, "fail", undefined],
+  ] as const)("R3-27 respects the TTL evidence from %s", (options, limit, status, seconds) => {
+    const f = CodeFact.parse(flag(`return env.FLAGS.get("flag", ${options});`));
+    const m = heuristicModel("flag-short");
+    m.code.facts = [f];
+    m.requirements[0]!.input.links = { code: [f.key] };
+    m.requirements[0]!.input.semantics.max_propagation_seconds = limit;
+    expect(kvFlagPropagation.evaluate(m)[0]?.status).toBe(status);
+    expect(f).toMatchObject(seconds === undefined ? { cache_ms_var: null } : { cache_ttl_seconds: seconds });
+  });
   it("R2 SCAN-5 drops a cache guard whose dependency expansion exceeds the scan budget", () => {
     const helpers = Array.from({ length: 13 }, (_, i) => `function h${i}() { return h${i + 1}() + h${i + 1}(); }`).join("\n");
     const ttl = (expr: string) => flag(`if (cached && Date.now() - cached.at < env.FLAG_CACHE_MS + ${expr}) return cached.value; ${get}`,
@@ -331,6 +373,39 @@ const claim = (suffix: string, method = "run") =>
 const send = 'await fetch("https://example.invalid");';
 
 describe("Queue review regressions", () => {
+  it("R3-9 uses the outer body and inherits a Request body only when the override is null or absent", () => {
+    const request = 'const first = batch.messages[0]; const req = new Request("https://example.invalid", { method: "POST", body: JSON.stringify(first.body) });';
+    const signal = (body: string) => consumer(`${request} await fetch(req, { ${body} headers: { "Idempotency-Key": m.id } });`).dedup_signals;
+    expect(signal('body: JSON.stringify(m.body) ?? "null",')).toContain("idempotency_header");
+    expect(signal("body: JSON.stringify(m.body),")).not.toContain("idempotency_header");
+    expect(signal("body: null,")).not.toContain("idempotency_header");
+    expect(signal("")).not.toContain("idempotency_header");
+  });
+
+  it("R3-10 matches a direct indexed message with a const alias of the same element", () => {
+    const signal = (index: number) => consumer(`const first = batch.messages[${index}];
+      await fetch("https://example.invalid", { method: "POST", body: JSON.stringify(batch.messages[0].body), headers: { "Idempotency-Key": first.id } });`).dedup_signals;
+    expect(signal(0)).toContain("idempotency_header");
+    expect(signal(1)).not.toContain("idempotency_header");
+  });
+
+  it("R3-12 does not use a borrowed header's Request body as the sent message", () => {
+    expect(consumer(`const first = batch.messages[0];
+      const req = new Request("https://example.invalid", { method: "POST", body: JSON.stringify(first.body), headers: { "Idempotency-Key": first.id } });
+      await fetch("https://example.invalid", { method: "POST", body: "fixed", headers: req.headers });`).dedup_signals).not.toContain("idempotency_header");
+  });
+
+  it("R3-13 accepts a fixed sent body and the current message's key, but leaves an opaque body unresolved", () => {
+    const signal = (body: string) => consumer(`const fixed = "fixed"; await fetch("https://example.invalid", { method: "POST", body: ${body}, headers: { "Idempotency-Key": m.id } });`).dedup_signals;
+    expect(signal("fixed")).toContain("idempotency_header");
+    expect(signal("makeBody()")).not.toContain("idempotency_header");
+  });
+
+  it("R3-11 does not treat a destructured batch changes count as a duplicate guard", () => {
+    expect(consumer(`const [{ meta: { changes } }] = await env.DB.batch([
+      env.DB.prepare("INSERT INTO claims(id) VALUES (?) ON CONFLICT DO NOTHING").bind(m.id),
+    ]); if (changes == null) continue; ${send}`).dedup_signals).not.toContain("dedup_key_before_effect");
+  });
   it("R2 SCAN-1 propagates only helper returns that determine what its caller sees on a duplicate", () => {
     const key = 'INSERT INTO claims(id) VALUES (?) ON CONFLICT DO NOTHING';
     const run = (outcome: string) => facts(`async function claim(env: Env, id) {

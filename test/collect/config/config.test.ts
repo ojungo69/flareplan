@@ -109,32 +109,45 @@ describe("detectConfig", () => {
     expect(await detectConfig(repo)).toEqual({ chosen: { format: "wrangler-toml", file: "wrangler.toml" }, candidates: ["wrangler.toml"] });
   });
 
-  it.each(["venv", "vendor"])("keeps the scan budget for the project when root %s is large", async (dir) => {
+  it.each(["build", "vendor", "apps/worker/dist"])("R3-16 treats a config in %s as a project candidate", async (dir) => {
+    const file = `${dir}/wrangler.toml`;
+    await mkdir(join(repo, dir), { recursive: true });
+    await writeFile(join(repo, file), "");
+    expect(await detectConfig(repo)).toMatchObject({ chosen: { file }, candidates: [file] });
+    await writeFile(join(repo, "wrangler.toml"), "");
+    if (dir.includes("/")) await writeFile(join(repo, "apps/worker/wrangler.toml"), "");
+    expect(await detectConfig(repo)).toMatchObject({ chosen: null, candidates: expect.arrayContaining(["wrangler.toml", file]) });
+  });
+
+  it.each(["venv", "vendor"])("requires an explicit config when root %s exhausts the scan budget", async (dir) => {
     await mkdir(join(repo, dir));
     await writeFile(join(repo, "wrangler.toml"), "");
     for (let i = 0; i < 2000; i++) await mkdir(join(repo, dir, String(i)));
-    expect(await detectConfig(repo)).toEqual({ chosen: { format: "wrangler-toml", file: "wrangler.toml" }, candidates: ["wrangler.toml"] });
+    expect(await detectConfig(repo)).toEqual({ chosen: null, candidates: ["wrangler.toml"] });
+    expect(await detectConfig(repo, "wrangler.toml")).toMatchObject({ chosen: { file: "wrangler.toml" } });
   });
 
-  it.each(["json", "jsonc"])("loads the source config when dist contains a generated wrangler.%s, unless explicitly requested", async (ext) => {
+  it.each(["json", "jsonc"])("needs an explicit config when dist contains another wrangler.%s", async (ext) => {
     const generated = `dist/wrangler.${ext}`;
     await mkdir(join(repo, "dist"));
     await writeFile(join(repo, generated), '{"name": "generated-worker"}');
     await writeFile(join(repo, "wrangler.toml"), 'name = "source-worker"');
     expect(await loadProjectConfig(repo, { project: "p" })).toMatchObject({
-      config: { file: "wrangler.toml", candidates: ["wrangler.toml"] },
+      config: null,
+      notExamined: [{ item: "wrangler.toml", reason: "not_configured" }, { item: generated, reason: "not_configured" }],
     });
     expect(await loadProjectConfig(repo, { project: "p", config: generated })).toMatchObject({
-      config: { file: generated, candidates: [generated, "wrangler.toml"] },
+      config: { file: generated, candidates: ["wrangler.toml", generated] },
     });
   });
 
-  it("does not count a nested Worker's own dist config as a second Worker", async () => {
+  it("preserves ambiguity between a nested Worker and a config in its dist directory", async () => {
     await mkdir(join(repo, "apps/worker/dist"), { recursive: true });
     await writeFile(join(repo, "apps/worker/wrangler.toml"), 'name = "source-worker"');
     await writeFile(join(repo, "apps/worker/dist/wrangler.jsonc"), '{"name": "generated-worker"}');
     expect(await loadProjectConfig(repo, { project: "p" })).toMatchObject({
-      config: { file: "apps/worker/wrangler.toml", candidates: ["apps/worker/wrangler.toml"] },
+      config: null,
+      notExamined: [{ item: "apps/worker/wrangler.toml", reason: "not_configured" }, { item: "apps/worker/dist/wrangler.jsonc", reason: "not_configured" }],
     });
   });
 

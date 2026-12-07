@@ -465,6 +465,24 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
   });
 
+  it("R3-14 preserves uncertainty about a composite unique key supplied by a default expression", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT, tenant TEXT DEFAULT (lower('ACME')), UNIQUE(slot, tenant));");
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    const snapshot = await buildCodeSnapshot(repo, settings, NOW);
+    const facts = ofKind(snapshot.facts, "d1.check-then-act");
+    expect(facts).toMatchObject([{ mitigations: [], conflict_default_unknown: true }]);
+    const m = heuristicModel("d1-race-linked");
+    m.requirements[0]!.input.links = { code: [facts[0]!.key] };
+    expect(d1CheckThenAct.evaluate({ ...m, code: snapshot })).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  it("R3-15 forgets the default of a dropped column even if the name is reused", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT); ALTER TABLE bookings ADD COLUMN owner TEXT DEFAULT 'x';");
+    await put("migrations/0003_owner.sql", "ALTER TABLE bookings DROP COLUMN owner; ALTER TABLE bookings ADD COLUMN owner TEXT; CREATE UNIQUE INDEX by_owner ON bookings(owner);");
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    expect(await mitigations()).toEqual([[]]);
+  });
+
   // drizzle-kit and Prisma change a SQLite table by rebuilding it, so the constraints of the new table end up under the
   // old name; a later migration may move it across files. Fed to the rule, the claim the UNIQUE guards stays silent.
   it.each([

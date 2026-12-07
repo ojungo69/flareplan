@@ -41,6 +41,7 @@ export const CodeFact = z.discriminatedUnion("kind", [
     // The KV cacheTtl variable, supplied in seconds or converted from milliseconds by the read.
     cache_ttl_var: z.string().optional(),
     cache_ttl_ms_var: z.string().optional(),
+    cache_ttl_seconds: z.number().nonnegative().nullable().optional(),
     loc: Loc,
   }),
   z.object({
@@ -82,6 +83,7 @@ export const CodeFact = z.discriminatedUnion("kind", [
     select_loc: Loc,
     write_loc: Loc,
     mitigations: z.array(D1Mitigation),
+    conflict_default_unknown: z.literal(true).optional(),
     /**
      * Columns, lower case, that the check pins with `=` and the write, an INSERT, sets to that same value: one variable
      * never set again (or a member of it) or one number. Only on these does a UNIQUE constraint fail the second INSERT.

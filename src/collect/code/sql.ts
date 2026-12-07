@@ -246,24 +246,28 @@ const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX)\s+(?:IF\s+EXISTS\s+)?${
 // `RENAME TO t` renames the table; `RENAME [COLUMN] a TO b` a column.
 const RENAME = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+RENAME\s+(?:(?:COLUMN\s+)?${NAME}\s+)?TO\s+${NAME}`, "i");
 const ADD_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+ADD\s+(?:COLUMN\s+)?`, "i");
+const DROP_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+DROP\s+(?:COLUMN\s+)?${NAME}$`, "i");
 
 // Only a fixed non-null literal establishes that competing inserts receive the same omitted value.
 const DEFAULT_LITERAL = /^(?:x?''|"(?:[^"]|"")*"|[+-]?\s*(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)|TRUE|FALSE)(?=\s|$)/i;
 
-function fixedDefault(rest: string, clauses: string): boolean {
+export type ColumnDefault = "fixed" | "unknown";
+
+function columnDefault(rest: string, clauses: string): ColumnDefault | undefined {
   const clause = [...clauses.matchAll(/\b(SET\s+)?DEFAULT\b/gi)].find((m) => !m[1]);
-  if (!clause) return false;
+  if (!clause) return undefined;
   const tail = rest.slice(clause.index + clause[0].length).trimStart();
-  if (!tail.startsWith("(")) return DEFAULT_LITERAL.test(tail);
-  const value = balanced(tail, 0);
-  const literal = DEFAULT_LITERAL.exec(value.trim());
-  return !!literal && literal[0] === value.trim();
+  const wrapped = tail.startsWith("(");
+  const value = wrapped ? balanced(tail, 0).trim() : tail;
+  const literal = /^(?:NULL)(?=\s|$)/i.exec(value) ?? DEFAULT_LITERAL.exec(value);
+  if (!literal || (wrapped && literal[0] !== value)) return "unknown";
+  return literal[0].toUpperCase() === "NULL" ? undefined : "fixed";
 }
 
 /** The column and table constraints in the body of a CREATE TABLE. */
-function tableDefinition(table: string, body: string): { constraints: Constraint[]; defaults: Set<string> } {
+function tableDefinition(table: string, body: string): { constraints: Constraint[]; defaults: Map<string, ColumnDefault> } {
   const constraints: Constraint[] = [];
-  const defaults = new Set<string>();
+  const defaults = new Map<string, ColumnDefault>();
   for (const raw of splitTop(body)) {
     const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
     const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
@@ -277,7 +281,8 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
       const rest = part.slice(column.length);
       const clauses = columnClauses(rest);
       if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(clauses)) constraints.push({ table, columns: [col], primaryKey: !/\bUNIQUE\b/i.test(clauses), ownConflict });
-      if (fixedDefault(rest, clauses)) defaults.add(col);
+      const value = columnDefault(rest, clauses);
+      if (value) defaults.set(col, value);
     }
   }
   return { constraints, defaults };
@@ -293,7 +298,7 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
  * constraints they do not list.
  */
 export function migratedTables(sqlTexts: string[]) {
-  const tables = new Map<string, { whole: boolean; constraints: (Constraint & { index?: string })[]; defaults: Set<string> }>();
+  const tables = new Map<string, { whole: boolean; constraints: (Constraint & { index?: string })[]; defaults: Map<string, ColumnDefault> }>();
   // Every index, unique or not, by lower-case name → its table: index names are schema-wide.
   const indexes = new Map<string, string>();
   for (const s of sqlTexts.flatMap((text) => splitTop(strip(text), ";").map((x) => x.trim()))) {
@@ -310,7 +315,7 @@ export function migratedTables(sqlTexts: string[]) {
       const table = unquote(m[4] ?? "");
       indexes.set(index, table.toLowerCase());
       if (!m[1]) continue;
-      const t = tables.get(table.toLowerCase()) ?? { whole: false, constraints: [], defaults: new Set<string>() };
+      const t = tables.get(table.toLowerCase()) ?? { whole: false, constraints: [], defaults: new Map<string, ColumnDefault>() };
       const open = m.index + m[0].length - 1;
       const list = balanced(s, open);
       // One on an expression or a partial one (WHERE) makes some duplicates conflict, but on no columns read here.
@@ -330,7 +335,9 @@ export function migratedTables(sqlTexts: string[]) {
     } else if ((m = ADD_COLUMN.exec(s))) {
       const name = unquote(m[1] ?? "");
       const t = tables.get(name.toLowerCase());
-      if (t) for (const col of tableDefinition(name, s.slice(m[0].length)).defaults) t.defaults.add(col);
+      if (t) for (const [col, value] of tableDefinition(name, s.slice(m[0].length)).defaults) t.defaults.set(col, value);
+    } else if ((m = DROP_COLUMN.exec(s))) {
+      tables.get(unquote(m[1]!).toLowerCase())?.defaults.delete(unquote(m[2]!).toLowerCase());
     } else if ((m = RENAME.exec(s))) {
       const from = unquote(m[1] ?? "").toLowerCase();
       const to = unquote(m[3] ?? "");
@@ -338,11 +345,15 @@ export function migratedTables(sqlTexts: string[]) {
       if (m[2]) {
         const [a, b] = [unquote(m[2]).toLowerCase(), to.toLowerCase()];
         for (const c of t?.constraints ?? []) c.columns = c.columns.map((col) => (col === a ? b : col));
-        if (t?.defaults.delete(a)) t.defaults.add(b);
+        const value = t?.defaults.get(a);
+        if (t && value) {
+          t.defaults.delete(a);
+          t.defaults.set(b, value);
+        }
         continue;
       }
       tables.delete(from);
-      tables.set(to.toLowerCase(), { whole: t?.whole ?? false, constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })), defaults: t?.defaults ?? new Set() });
+      tables.set(to.toLowerCase(), { whole: t?.whole ?? false, constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })), defaults: t?.defaults ?? new Map() });
       for (const [index, table] of indexes) if (table === from) indexes.set(index, to.toLowerCase());
     }
   }

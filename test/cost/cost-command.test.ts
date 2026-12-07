@@ -12,7 +12,7 @@ interface Env {
   summary: string;
   errors: { code: string; got?: string }[];
   actions: unknown[];
-  results: { scenario: string; scope: string; base: Record<string, unknown>[]; notes: string[]; limits_exceeded: unknown[] }[];
+  results: { scenario: string; scope: string; base: Record<string, unknown>[]; notes: string[]; limits_exceeded: unknown[]; partial_metrics: string[]; total_complete: boolean }[];
 }
 
 const runText = async (cwd: string, argv: string[]) => {
@@ -126,6 +126,19 @@ describe("cost command", () => {
 });
 
 describe("cost command: what the result states", () => {
+  it.each(["project", "unregistered Workers"])("R3-17/R3-18 marks every computed metric partial when the %s file is missing", async (missing) => {
+    const a = await repo(base, "a", allUsage());
+    const b = await repo(base, "b", missing === "project" ? null : allUsage());
+    if (missing === "project") await writeFile(join(a, ".flareplan", "inputs", "unregistered-usage.yaml"), allUsage());
+    await register([{ repo: a, project: "a", account_label: "main" }, { repo: b, project: "b", account_label: "main" }]);
+    const { exit, env } = await run(a, ["--account"]);
+    expect(exit).toBe(4);
+    for (const result of env.results) {
+      expect(result.base.length).toBeGreaterThan(0);
+      expect(result.partial_metrics).toEqual(result.base.map(({ metric }) => metric));
+      expect(result.total_complete).toBe(false);
+    }
+  });
   it.each(["project", "unregistered Workers"])("reports partial usage when %s omit a metric another input supplies", async (missing) => {
     const a = await repo(base, "a", allUsage());
     const b = await repo(base, "b", allUsage(missing === "project" ? "workers.requests" : undefined));
@@ -203,7 +216,7 @@ describe("cost command: retry text", () => {
 
   // The shell runs a stub that prints arguments. It never runs the CLI or any project code.
   function retryArgs(line: string): string[] {
-    return execFileSync("zsh", ["-f", "-c", `flareplan() { printf '%s\\0' "$@"; }\n${line}`], { encoding: "utf8", env: {} }).split("\0").slice(0, -1);
+    return execFileSync("bash", ["-f", "-c", `flareplan() { printf '%s\\0' "$@"; }\n${line}`], { encoding: "utf8", env: {} }).split("\0").slice(0, -1);
   }
 
   it("passes spaced and quoted paths through a pasted shell command", async () => {
@@ -214,10 +227,11 @@ describe("cost command: retry text", () => {
 
   it("escapes terminal controls in retry text while preserving the selected paths", async () => {
     const repoName = "repo\nnext (user): forged";
-    const stateName = "state\u001b[31m";
+    const stateName = "state\u001b[31m\u202e";
     const line = await retryLine(repoName, stateName);
     const { text } = await runText(base, scope(repoName, stateName));
     expect(text.includes("\u001b")).toBe(false);
+    expect(text.includes("\u202e")).toBe(false);
     expect(text.split("\n").some((entry) => entry.startsWith("next (user): forged"))).toBe(false);
     expect(retryArgs(line)).toEqual(["cost", ...scope(repoName, stateName)]);
   });

@@ -19,8 +19,7 @@ function shellArg(arg: string): string {
   // ANSI-C quoting keeps unusual filenames copyable in zsh and bash without sending controls to the terminal.
   const escaped = arg.replace(SHELL_ESCAPED, (c) => {
     if (c === "'" || c === "\\") return `\\${c}`;
-    const cp = c.codePointAt(0)!;
-    return cp <= 0xffff ? `\\u${cp.toString(16).padStart(4, "0")}` : `\\U${cp.toString(16).padStart(8, "0")}`;
+    return Array.from(Buffer.from(c), (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
   });
   return `$'${escaped}'`;
 }
@@ -88,13 +87,14 @@ export const cost: Command = (argv, ctx) =>
       ...members.map((m, i) => ({ source: `cost project ${i + 1}`, provenance: "observed" as const, text: m.project })),
     ] : [];
     const prices = loadPrices();
+    const missingUsageFile = missing.length > 0 || (account && unregistered === null);
     const results = SCENARIOS.map((scenario) => {
       const est = estimateAccountCost({ plan, projects: usages, unregistered, candidate: null, scenario });
       const omitted = supplied.map(({ index, usage }) => ({ project_index: index, metrics: missingUsageMetrics(usage, scenario) }))
         .filter(({ metrics }) => metrics.length > 0);
       const unregisteredOmissions = unregistered === null ? [] : missingUsageMetrics(unregistered, scenario);
       const omissions = new Set([...omitted.flatMap(({ metrics }) => metrics), ...unregisteredOmissions]);
-      const partialMetrics = est.base.flatMap(({ metric }) => omissions.has(metric) ? [metric] : []);
+      const partialMetrics = est.base.filter(({ metric }) => missingUsageFile || omissions.has(metric)).map(({ metric }) => metric);
       for (const { project_index, metrics } of omitted) {
         actions.push(makeAction(`cost.usage-metrics:${project_index}:${scenario}`, {
           kind: "ask_user", actor: "user", template: "cost.usage_metrics_missing", argv: retry,

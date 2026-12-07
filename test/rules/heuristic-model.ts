@@ -90,7 +90,7 @@ export function withProof(m: Model, p: FakeProof): Model {
     last_run:
       status === "open"
         ? null
-        : { ...(p.maxSeconds === undefined ? {} : { max_seconds: p.maxSeconds, ...(p.boundChecked === false ? {} : { bound_checked: true as const, bound_check: "native_comparison" as const }) }), ...(p.ranOn === null ? {} : { code_digest: p.ranOn ?? sha(5) }), run: sha(2), at: "2026-12-06T05:40:00Z", exit_code: p.exit_code ?? (status === "failed" ? 1 : 0), tests_counted: p.tests_counted ?? 1, output_digest: sha(3), inputs_digest: sha(4), negative_control: p.negative_control ?? "failed_as_expected", local: true },
+        : { ...(p.maxSeconds === undefined ? {} : { max_seconds: p.maxSeconds, ...(p.boundChecked === false ? {} : { bound_checked: true as const, bound_check: "immutable_native_comparison" as const }) }), ...(p.ranOn === null ? {} : { code_digest: p.ranOn ?? sha(5) }), run: sha(2), at: "2026-12-06T05:40:00Z", exit_code: p.exit_code ?? (status === "failed" ? 1 : 0), tests_counted: p.tests_counted ?? 1, output_digest: sha(3), inputs_digest: sha(4), negative_control: p.negative_control ?? "failed_as_expected", local: true },
     strength: p.strength ?? "strong",
     reviewed_by_human: p.reviewedByHuman ?? p.kind === "propagation-measure",
   };

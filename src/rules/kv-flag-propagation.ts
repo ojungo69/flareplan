@@ -22,7 +22,9 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
   const ttlVar = f.cache_ttl_var ?? f.cache_ttl_ms_var;
   const ttlUnits = f.cache_ttl_var === undefined ? 1000 : 1;
   // A configured TTL replaces the default. If its value could not be read, only the minimum valid TTL is known.
-  const fallback = ttlVar === undefined ? DEFAULT_TTL_SECONDS : MIN_TTL_SECONDS;
+  let fallback = MIN_TTL_SECONDS;
+  if (typeof f.cache_ttl_seconds === "number" && Number.isSafeInteger(f.cache_ttl_seconds) && f.cache_ttl_seconds >= MIN_TTL_SECONDS) fallback = f.cache_ttl_seconds;
+  else if (ttlVar === undefined && f.cache_ttl_seconds === undefined) fallback = DEFAULT_TTL_SECONDS;
   return (m.config?.environments ?? []).reduce((longest, env) => {
     const ttl = varSeconds(env, ttlVar, ttlUnits);
     const kv = ttl !== undefined && Number.isSafeInteger(ttl) && ttl >= MIN_TTL_SECONDS ? ttl : fallback;
@@ -33,14 +35,14 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 7,
+  version: 8,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
   sources: ["SF-kv-eventual-60s"],
   limitations: [
     "The documentation states no maximum propagation time, so this rule never states a worst case; only a measurement can show how long it took.",
-    "The rule reads digit-only vars used for application caching or for KV cacheTtl, including TTL vars converted from milliseconds.",
+    "The rule reads literal KV cacheTtl values and digit-only vars used for application caching or for KV cacheTtl, including TTL vars converted from milliseconds.",
     "A fail needs a linked requirement with a limit shorter than the KV cache duration plus any known application cache duration in the same environment.",
     "A test can show the duration of a measured change after a person reviews the measurement and its assertions.",
   ],

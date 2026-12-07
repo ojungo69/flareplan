@@ -266,18 +266,20 @@ describe("verify", () => {
     ]);
   });
 
-  it("checks event coverage when the ledger directory cannot be written", async () => {
+  it("R3-21 does not verify a ledger it cannot lock", async () => {
     const ledger = await openLedger(root);
     const written = await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    if (process.getuid?.() === 0) return; // Root can still create the lock.
     await chmod(root.ledger, 0o555);
     try {
-      expect(await ledger.verify()).toEqual([]);
-      await writeFile(join(root.ledger, "events.jsonl"), "");
-      expect(await ledger.verify()).toEqual([{ id: written.id, file: `ledger/facts/${written.id}.json`, problem: "missing_event" }]);
+      await expect(ledger.verify()).rejects.toMatchObject({ code: "E_LOCKED", info: { fix: { done_when: expect.stringContaining("acquire") } } });
       expect(await readdir(root.ledger)).not.toContain(".lock");
     } finally {
       await chmod(root.ledger, 0o755);
     }
+    expect(await ledger.verify()).toEqual([]);
+    await writeFile(join(root.ledger, "events.jsonl"), "");
+    expect(await ledger.verify()).toEqual([{ id: written.id, file: `ledger/facts/${written.id}.json`, problem: "missing_event" }]);
   });
 
   it("waits for the writer between publishing a record and appending its event", async () => {

@@ -9,7 +9,7 @@ import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
 import { codeWatchDigest, matchesCodeGlob } from "../protocol/code-watch.ts";
-import { currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
+import { absentWatchedPaths, currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
 interface ImpactDigests {
@@ -27,7 +27,7 @@ interface Planned extends ImpactDigests {
 const clip = (s: string, n = 600) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** The recorded and current digest of what a predicate watches, for ChangeImpact.before/after. */
-function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], m: Model, exactPath = false): ImpactDigests & Pick<Planned, "previous"> {
+function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], m: Model, exactPath = false, absent?: ReadonlySet<string>): ImpactDigests & Pick<Planned, "previous"> {
   if ("fact_changed" in p) return { before: prev.facts[p.fact_changed] ?? null, after: cur.facts[p.fact_changed] ?? null };
   if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
   if ("code_changed" in p) {
@@ -41,6 +41,12 @@ function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], 
       const combined = { before: digest({ scan: baseline, dependencies: before }), after: digest({ scan, dependencies: after }) };
       const edits = new Set<string>();
       const editedPaths = new Set<string>();
+      const beforeByPath = new Map<string, Digest>();
+      for (const [key, old] of Object.entries(before)) {
+        const path = pathOfCodeDep(key);
+        beforeByPath.set(path, before[path] ?? old);
+        if (absent?.has(path)) edits.add(canonicalize([path, old, null]));
+      }
       for (const [key, value] of Object.entries(after)) {
         const old = before[key];
         if (old === undefined || old === value) continue;
@@ -51,7 +57,7 @@ function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], 
       if (baseline !== null && scan !== null) {
         // Restore the old content digests in the matching set. A remaining difference is independent evidence
         // of a membership change, and a missing dependency on an unchanged path is independent evidence too.
-        const restored = Object.fromEntries(m.code.files.filter((f) => matches(f.path)).map((f) => [f.path, before[f.path] ?? f.digest]));
+        const restored = Object.fromEntries(m.code.files.filter((f) => matches(f.path)).map((f) => [f.path, beforeByPath.get(f.path) ?? f.digest]));
         if (digest(restored) !== baseline || Object.keys(before).some((key) => !Object.hasOwn(after, key) && !editedPaths.has(pathOfCodeDep(key)))) return combined;
       }
       const previous = [combined];
@@ -158,14 +164,15 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
   for (const d of m.decisions) {
     if (d.status === "superseded" || d.status === "deprecated") continue;
     const cur = await currentDeps(root, d.deps, m);
+    const absent = await absentWatchedPaths(root, d, cur, m);
     const planned = new Map<string, Planned>();
     for (const ns of d.not_selected) {
       for (const p of ns.reconsider_when) {
-        if (evaluatePredicate(p, d.deps, cur, m) !== "fired") continue;
+        if (evaluatePredicate(p, d.deps, cur, m, absent) !== "fired") continue;
         const key = canonicalize(p);
         const hit = planned.get(key);
         if (hit) hit.reasons.push(ns.reason);
-        else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m), reasons: [ns.reason], notify: true });
+        else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m, false, absent), reasons: [ns.reason], notify: true });
       }
     }
     // Changed inputs that no fired predicate covers are still recorded, without notifying.
@@ -202,12 +209,12 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
         return makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
       };
       const id = idFor(pl);
-      if (await ledger.read("ChangeImpact", id)) continue;
-      const old = await ledger.read("ChangeImpact", legacyId(id));
-      if (old?.decision === d.id && old.before === pl.before && old.after === pl.after &&
-          old.notify === pl.notify && sameTrigger(old.trigger, pl.trigger)) continue;
-      for (const previous of pl.previous ?? []) {
-        if (await ledger.read("ChangeImpact", idFor(previous))) continue impacts;
+      for (const candidate of [pl, ...(pl.previous ?? [])]) {
+        const candidateId = idFor(candidate);
+        if (await ledger.read("ChangeImpact", candidateId)) continue impacts;
+        const old = await ledger.read("ChangeImpact", legacyId(candidateId));
+        if (old?.decision === d.id && old.before === candidate.before && old.after === candidate.after &&
+            old.notify === pl.notify && sameTrigger(old.trigger, pl.trigger)) continue impacts;
       }
       const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
       const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);

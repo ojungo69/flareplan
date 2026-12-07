@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import type * as z from "zod";
 import { makeAction } from "./actions.ts";
@@ -179,36 +179,6 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     return acquireLock(await safePath(root.root, LOCK_REL), lockWaitMs, LOCK_REL);
   }
 
-  async function verifyWithoutLock(): Promise<LedgerProblem[]> {
-    const lockPath = await safePath(root.root, LOCK_REL);
-    const busy = () => new FlareplanError("E_LOCKED", {
-      path: LOCK_REL,
-      expected: "a ledger with no writes in progress during verification",
-      fix: makeAction("ledger:verify-busy", {
-        kind: "resolve_conflict",
-        actor: "user",
-        template: "lock_held",
-        argv: [],
-        options: ["Wait for ledger writers to finish and retry. If ledger/.lock persists after you confirm no writer is using it, have someone with write access remove the stale lock and retry."],
-        doneWhen: "verification can read the ledger without concurrent writes",
-      }),
-    });
-    const directoryStamp = async () => {
-      const held = await lstat(lockPath).then(() => true, (e: unknown) => {
-        if (errno(e) === "ENOENT") return false;
-        throw e;
-      });
-      if (held) throw busy();
-      // Creating and releasing the lock both change its directory, including when a writer finishes between reads.
-      const { dev, ino, ctimeNs, mtimeNs } = await lstat(dirname(lockPath), { bigint: true });
-      return `${dev}:${ino}:${ctimeNs}:${mtimeNs}`;
-    };
-    const before = await directoryStamp();
-    const problems = await verifyRecords();
-    if (await directoryStamp() !== before) throw busy();
-    return problems;
-  }
-
   async function verifyRecords(): Promise<LedgerProblem[]> {
     const problems: LedgerProblem[] = [];
     // The writer publishes the record before it appends the event. Keep only the revisions we need to see.
@@ -305,7 +275,21 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         // Before the first write, there may be no ledger directory to lock.
         const code = errno(e);
         if (code === "ENOENT") return [];
-        if (code === "EROFS" || code === "EACCES" || code === "EPERM") return verifyWithoutLock();
+        if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
+          throw new FlareplanError("E_LOCKED", {
+            path: LOCK_REL,
+            expected: "exclusive access to verify the ledger",
+            got: "lock_unwritable",
+            fix: makeAction("ledger:verify-permissions", {
+              kind: "resolve_conflict",
+              actor: "user",
+              template: "ledger_lock_unwritable",
+              argv: [],
+              options: ["Use a writable state directory or have its owner restore permission to create the ledger lock, then retry the original command."],
+              doneWhen: "the original command can acquire the ledger lock",
+            }),
+          });
+        }
         throw e;
       }
       try {
