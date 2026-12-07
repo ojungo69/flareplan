@@ -23,7 +23,7 @@ export interface SqlShape {
 /** A `d1.statement` fact keeps at most this much SQL (the schema's cap); longer text is cut. */
 export const SQL_FACT_MAX = 500;
 
-const IDENT = String.raw`(?:"[^"]+"|\x60[^\x60]+\x60|\[[^\]]+\]|[A-Za-z_][\w$]*)`;
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|\x60(?:[^\x60]|\x60\x60)+\x60|\[[^\]]+\]|[A-Za-z_][\w$]*)`;
 const NAME = String.raw`(${IDENT}(?:\s*\.\s*${IDENT})?)`;
 
 /**
@@ -60,10 +60,20 @@ export const paramCount = (sql: string): number => numbered(sql).params;
 // texts if real code pins a key that way.
 const VALUE = String.raw`\?\d+|-?\d+(?:\.\d+)?`;
 
-/** `main."slots"` → `slots`. */
+/** `main."slots"` → `slots`; `"booking.guard"` → `booking.guard`. */
 function unquote(name: string): string {
-  const last = name.split(/\s*\.\s*(?=["`[A-Za-z_])/).pop() ?? name;
-  return last.replace(/^["`[]|["`\]]$/g, "");
+  const trimmed = name.trim();
+  let lastDot = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed[i]!;
+    if (c === '"' || c === "\x60" || c === "[") i = closingQuote(trimmed, i);
+    else if (c === ".") lastDot = i;
+  }
+  const part = (lastDot === -1 ? trimmed : trimmed.slice(lastDot + 1)).trim();
+  if (part.startsWith('"') && part.endsWith('"')) return part.slice(1, -1).replaceAll('""', '"');
+  if (part.startsWith("\x60") && part.endsWith("\x60")) return part.slice(1, -1).replaceAll("\x60\x60", "\x60");
+  if (part.startsWith("[") && part.endsWith("]")) return part.slice(1, -1);
+  return part;
 }
 
 function tableAfter(s: string, keyword: string): string | null {
@@ -236,31 +246,64 @@ function splitStatements(sql: string): string[] {
   let depth = 0;
   let inTrigger = false;
   let caseDepth = 0;
+  let afterSemi = false;
+  let prevNonSpace = "";
   for (let i = 0; i < masked.length; i++) {
     const c = masked[i]!;
-    if (c === "(") depth++;
-    else if (c === ")") depth = Math.max(0, depth - 1);
-    else if (c === ";" && depth === 0 && !inTrigger) {
-      parts.push(sql.slice(start, i));
-      start = i + 1;
+    if (/\s/.test(c)) continue;
+    if (c === "(") {
+      depth++;
+      afterSemi = false;
+      prevNonSpace = c;
+    } else if (c === ")") {
+      depth = Math.max(0, depth - 1);
+      afterSemi = false;
+      prevNonSpace = c;
+    } else if (c === ";") {
+      if (depth === 0 && !inTrigger) {
+        parts.push(sql.slice(start, i));
+        start = i + 1;
+      } else if (depth === 0 && inTrigger) {
+        afterSemi = true;
+      }
+      prevNonSpace = c;
     } else if (c === ":" || c === "@") {
       while (i + 1 < masked.length && IDENT_CHAR.test(masked[i + 1]!)) i++;
+      afterSemi = false;
+      prevNonSpace = "W";
     } else if (IDENT_CHAR.test(c)) {
       let end = i + 1;
       while (end < masked.length && IDENT_CHAR.test(masked[end]!)) end++;
       const word = masked.slice(i, end).toUpperCase();
-      if (!inTrigger) {
-        if (depth === 0 && word === "BEGIN" && CREATE_TRIGGER_START.test(masked.slice(start, i).trimStart())) {
-          inTrigger = true;
-          caseDepth = 0;
+      if (prevNonSpace !== ".") {
+        if (!inTrigger) {
+          if (depth === 0 && word === "BEGIN" && CREATE_TRIGGER_START.test(masked.slice(start, i).trimStart())) {
+            inTrigger = true;
+            caseDepth = 0;
+            afterSemi = false;
+          }
+        } else if (word === "CASE") {
+          caseDepth++;
+          afterSemi = false;
+        } else if (word === "END") {
+          if (caseDepth > 0) {
+            caseDepth--;
+            afterSemi = false;
+          } else if (depth === 0 && afterSemi) {
+            inTrigger = false;
+            afterSemi = false;
+          }
+        } else {
+          afterSemi = false;
         }
-      } else if (word === "CASE") {
-        caseDepth++;
-      } else if (word === "END") {
-        if (caseDepth > 0) caseDepth--;
-        else if (depth === 0) inTrigger = false;
+      } else {
+        afterSemi = false;
       }
+      prevNonSpace = "W";
       i = end - 1;
+    } else {
+      afterSemi = false;
+      prevNonSpace = c;
     }
   }
   parts.push(sql.slice(start));
@@ -271,24 +314,34 @@ function splitStatements(sql: string): string[] {
 function triggerBodyStatements(rest: string, maskedRest: string): string[] | null {
   let depth = 0;
   let beginEnd = -1;
+  let prevNonSpace = "";
   for (let i = 0; i < maskedRest.length; i++) {
     const c = maskedRest[i]!;
-    if (c === "(") depth++;
-    else if (c === ")") depth = Math.max(0, depth - 1);
-    else if (c === ":" || c === "@") {
+    if (/\s/.test(c)) continue;
+    if (c === "(") {
+      depth++;
+      prevNonSpace = c;
+    } else if (c === ")") {
+      depth = Math.max(0, depth - 1);
+      prevNonSpace = c;
+    } else if (c === ":" || c === "@") {
       while (i + 1 < maskedRest.length && IDENT_CHAR.test(maskedRest[i + 1]!)) i++;
+      prevNonSpace = "W";
     } else if (IDENT_CHAR.test(c)) {
       let end = i + 1;
       while (end < maskedRest.length && IDENT_CHAR.test(maskedRest[end]!)) end++;
-      if (depth === 0 && maskedRest.slice(i, end).toUpperCase() === "BEGIN") {
+      if (depth === 0 && prevNonSpace !== "." && maskedRest.slice(i, end).toUpperCase() === "BEGIN") {
         beginEnd = end;
         break;
       }
+      prevNonSpace = "W";
       i = end - 1;
+    } else {
+      prevNonSpace = c;
     }
   }
   if (beginEnd === -1) return null;
-  const body = rest.slice(beginEnd).replace(/(?<![\w$:@\u0080-\uffff])END\s*$/i, "");
+  const body = rest.slice(beginEnd).replace(/(?<![\w$:@\u0080-\uffff.])END\s*$/i, "");
   return splitTop(body, ";")
     .map((x) => x.trim())
     .filter(Boolean);
@@ -372,7 +425,9 @@ function tableDefinition(
       if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(clauses)) constraints.push({ table, columns: [col], primaryKey: !/\bUNIQUE\b/i.test(clauses), ownConflict });
       if (/\b(?:CHECK|NOT\s+NULL)\b/i.test(clauses)) hasChecks = true;
       if (/\bREFERENCES\b/i.test(clauses)) hasForeignKeys = true;
-      const value = columnDefault(rest, clauses);
+      const gen = /\bAS\b/i.exec(clauses);
+      const generated = Boolean(gen && rest.slice(gen.index + gen[0].length).trimStart().startsWith("("));
+      const value = generated ? "unknown" : columnDefault(rest, clauses);
       if (value) defaults.set(col, value);
     }
   }
@@ -395,6 +450,7 @@ export function migratedTables(sqlTexts: string[]) {
     defaults: Map<string, ColumnDefault>;
     hasChecks: boolean;
     hasForeignKeys: boolean;
+    strict: boolean;
     canSkipInsert: boolean;
     canAbortInsert: boolean;
     canAbortNonIgnoreInsert: boolean;
@@ -405,6 +461,7 @@ export function migratedTables(sqlTexts: string[]) {
     defaults: new Map<string, ColumnDefault>(),
     hasChecks: false,
     hasForeignKeys: false,
+    strict: false,
     canSkipInsert: false,
     canAbortInsert: false,
     canAbortNonIgnoreInsert: false,
@@ -427,10 +484,16 @@ export function migratedTables(sqlTexts: string[]) {
       const table = unquote(m[2] ?? "");
       // IF NOT EXISTS on a table that is already there changes nothing.
       if (m[1] && tables.has(table.toLowerCase())) continue;
+      const open = m[0].length - 1;
+      const body = m[3] ? balanced(s, open) : "";
+      const tail = m[3] ? maskNames(s.slice(open + body.length + 2)) : "";
+      const def = tableDefinition(table, body);
       tables.set(table.toLowerCase(), {
         ...emptyTable(),
         whole: !!m[3],
-        ...tableDefinition(table, m[3] ? balanced(s, m[0].length - 1) : ""),
+        ...def,
+        hasChecks: def.hasChecks || /\bWITHOUT\s+ROWID\b/i.test(tail),
+        strict: /\bSTRICT\b/i.test(tail),
       });
     } else if ((m = INDEX.exec(s))) {
       const index = unquote(m[3] ?? "").toLowerCase();
@@ -510,6 +573,7 @@ export function migratedTables(sqlTexts: string[]) {
         defaults: t?.defaults ?? new Map(),
         hasChecks: t?.hasChecks ?? false,
         hasForeignKeys: t?.hasForeignKeys ?? false,
+        strict: t?.strict ?? false,
       });
       for (const [index, table] of indexes) if (table === from) indexes.set(index, to.toLowerCase());
       for (const tr of triggers.values()) if (tr.table === from) tr.table = to.toLowerCase();
@@ -531,17 +595,19 @@ export function migratedTables(sqlTexts: string[]) {
         if (stmtShape.op === "insert" && !/^(?:REPLACE|INSERT\s+OR\s+REPLACE)\b/i.test(stmt)) {
           const destName = stmtShape.table?.toLowerCase();
           const dest = destName ? tables.get(destName) : undefined;
-          // Foreign keys and cascading triggers can abort even under outer INSERT OR IGNORE.
-          if (!dest?.whole || dest.hasForeignKeys || insertTriggerTables.has(destName!)) {
+          // Foreign keys, STRICT type checks and cascading triggers can abort even under outer INSERT OR IGNORE.
+          if (!dest?.whole || dest.hasForeignKeys || dest.strict || insertTriggerTables.has(destName!)) {
             abortsAny = true;
             abortsNonIgnore = true;
             continue;
           }
           // Outer ON CONFLICT DO NOTHING / plain INSERT do not suppress constraints inside a trigger body.
           if (!/^INSERT\s+OR\s+IGNORE\b/i.test(stmt)) {
+            const maskedStmt = maskNames(stmt);
+            const untargetedDoNothing = !/\bON\s+CONFLICT\s*\(/i.test(maskedStmt) && /\bON\s+CONFLICT\s+DO\s+NOTHING\b/i.test(maskedStmt);
             if (dest.hasChecks) {
               abortsNonIgnore = true;
-            } else if (!stmtShape.ignoresDuplicate) {
+            } else if (!untargetedDoNothing) {
               const supplied = insertColumns(stmt);
               if (supplied === null || dest.constraints.some((c) => supplied === "all" || c.columns.every((col) => supplied.includes(col) || dest.defaults.has(col)))) {
                 abortsNonIgnore = true;

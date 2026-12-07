@@ -1070,6 +1070,7 @@ function sendsMessageKeys(
             if (!messageAt(parent, visit)) return null;
             continue;
           }
+          if (memberName(parent) === "queue" && !parent.optional) continue;
           const outer = outerOf(parent, ctx);
           if (roleOf(parent, visit) !== "messages" || outer.parent?.type !== "MemberExpression" || outer.parent.object !== outer.cur || !messageAt(outer.parent, visit)) return null;
           continue;
