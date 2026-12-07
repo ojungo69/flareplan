@@ -65,25 +65,24 @@ export const configUnreadableAction = (m?: Model) => {
 
 /**
  * Whether an environment is deployed: the project's mapping first, then a complete workers.list of the environment's
- * own account, under 7 days old. An inferred name can be found, but a deployment under a different name can be
- * missed. null means "not known".
+ * own account, under 7 days old, when the config gives the environment an explicit (documented) Worker name. An
+ * inferred name is only a guess and never establishes deployment. null means "not known".
  */
 export function envDeployed(m: Model, env: EnvConfig): boolean | null {
   const mapped = m.settings.environments?.[env.name]?.deployed;
   if (mapped !== undefined) return mapped;
   const list = m.account?.operations.find((o) => o.op === "workers.list");
-  if (!env.worker_name || list?.status !== "complete") return null;
+  if (!env.worker_name || env.worker_name_provenance !== "documented" || list?.status !== "complete") return null;
   // A listing of some other account says nothing about this environment, and an old one nothing about now.
   if (accountProblem(m, env, m.account!) !== null || snapshotStale(m.account!, m.now)) return null;
-  if (m.account!.resources.some((r) => r.type === "worker" && r.name === env.worker_name)) return true;
-  return env.worker_name_provenance === "inferred" ? null : false;
+  return m.account!.resources.some((r) => r.type === "worker" && r.name === env.worker_name);
 }
 
 const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 8,
+  version: 9,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -210,9 +209,9 @@ export const bindingDeclaredVsUsed: Rule = {
                     ? ask(
                         "env_deployment_unknown",
                         `environments.${env.name}.deployed is set in flareplan.yaml` +
-                          (env.worker_name
-                            ? `, or a complete workers.list of its account, under 7 days old, ${env.worker_name_provenance === "inferred" ? "contains the inferred Worker name" : "shows whether the named Worker exists"}`
-                            : ""),
+                          (env.worker_name && env.worker_name_provenance === "documented"
+                            ? ", or a complete workers.list of its account, under 7 days old, shows whether the named Worker exists"
+                            : ", or the config gives this environment an explicit Worker name and a complete workers.list of its account, under 7 days old, shows whether it exists"),
                         ["deployed", "not-deployed"],
                       )
                     : // Whether it is deployed does not settle this: only a declaration of its own, or a table that knows the key.

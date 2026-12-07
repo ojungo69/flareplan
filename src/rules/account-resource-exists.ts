@@ -61,8 +61,8 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
         break;
       case "durable_object": {
         // Declared in this worker unless script_name says otherwise ("": not stated, so not known); a DO class exists only
-        // once the worker is deployed.
-        const script = b.script_name ?? env.worker_name;
+        // once the worker is deployed, and an inferred worker name is only a guess so it cannot identify the DO script.
+        const script = b.script_name ?? (env.worker_name_provenance === "documented" ? env.worker_name : null);
         if (!script || !b.class_name || deployed !== true) skipped.push(label);
         else wanted.push({ subject, op: "do.namespaces.list", type: "do_namespace", matches: (r) => r.type === "do_namespace" && r.class === b.class_name && r.script === script, configPath });
         break;
@@ -94,7 +94,7 @@ function unresolvedHow(env: string, label: string): string {
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 7,
+  version: 8,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],

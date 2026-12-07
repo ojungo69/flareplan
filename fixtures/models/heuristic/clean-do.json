@@ -4,6 +4,9 @@
       "kind": "do.class",
       "key": "do.class:src/coordinator.ts#SlotCoordinator",
       "class_name": "SlotCoordinator",
+      "exported_names": [
+        "SlotCoordinator"
+      ],
       "uses_block_concurrency": true,
       "loc": {
         "file": "src/coordinator.ts",

@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 5,
+  version: 6,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -22,10 +22,11 @@ export const doClassDeclaration: Rule = {
     const rule = doClassDeclaration;
     const scope = configScope(m);
     const out: CheckResult[] = [];
-    const classes = new Set(m.code.facts.flatMap((f) => (f.kind === "do.class" ? [f.class_name] : [])));
+    const classes = new Set(m.code.facts.flatMap((f) => (f.kind === "do.class" ? (f.exported_names ?? []) : [])));
     for (const env of m.config?.environments ?? []) {
+      const prefix = env.name === "default" ? "" : `env.${env.name}.`;
+      const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
       if (env.do.exports.length > 0 && env.do.migrations.length > 0) {
-        const prefix = env.name === "default" ? "" : `env.${env.name}.`;
         out.push(result(rule, {
           subject: `${env.name}.durable_objects`,
           freshness: "current",
@@ -43,6 +44,62 @@ export const doClassDeclaration: Rule = {
         }));
         continue;
       }
+      if (env.do.migrations.length > 0 && unread("exports")) {
+        // exports behind a spread or a non-literal part may also declare Durable Objects, which is exclusive with migrations.
+        const subject = `${env.name}.durable_objects`;
+        out.push(result(rule, {
+          subject,
+          freshness: "current",
+          provenance: "inferred",
+          scope,
+          status: "unknown",
+          severity: "medium",
+          message: "This environment declares Durable Object migrations, and exports could not be read literally, so whether it uses both declaration forms is not known.",
+          evidence: [
+            { type: "config", file: m.config!.file, path: `${prefix}migrations`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: `${prefix}exports`.slice(0, 200) },
+          ],
+          actions: [
+            makeAction(`${rule.id}:${subject}`, {
+              kind: "ask_user",
+              actor: "user",
+              template: "do_exports_unresolved",
+              params: { env: env.name },
+              argv: ["check"],
+              doneWhen: "exports in the config is written literally, so exports and migrations can be compared",
+            }),
+          ],
+        }));
+        continue;
+      }
+      if (env.do.exports.length > 0 && unread("migrations")) {
+        // migrations behind a spread or a non-literal part may also declare Durable Objects, which is exclusive with exports.
+        const subject = `${env.name}.durable_objects`;
+        out.push(result(rule, {
+          subject,
+          freshness: "current",
+          provenance: "inferred",
+          scope,
+          status: "unknown",
+          severity: "medium",
+          message: "This environment declares Durable Object exports, and migrations could not be read literally, so whether it uses both declaration forms is not known.",
+          evidence: [
+            { type: "config", file: m.config!.file, path: `${prefix}exports`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: `${prefix}migrations`.slice(0, 200) },
+          ],
+          actions: [
+            makeAction(`${rule.id}:${subject}`, {
+              kind: "ask_user",
+              actor: "user",
+              template: "do_migrations_unresolved",
+              params: { env: env.name },
+              argv: ["check"],
+              doneWhen: "migrations in the config is written literally, so exports and migrations can be compared",
+            }),
+          ],
+        }));
+        continue;
+      }
       for (const b of env.bindings) {
         if (b.type !== "durable_object" || b.script_name !== null) continue;
         const subject = `${env.name}.${b.name}`;
@@ -50,51 +107,7 @@ export const doClassDeclaration: Rule = {
         const inMigrations = env.do.migrations.some((mg) => mg.classes.includes(b.class_name));
         const evidence = [{ type: "config" as const, file: m.config!.file, path: "durable_objects.bindings" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, scope };
-        if (inMigrations && env.unresolved.some((u) => u.key === "*" || u.key === "exports")) {
-          // exports behind a spread or a non-literal part may declare the class too, which the two must not both do.
-          out.push(
-            result(rule, {
-              ...base,
-              status: "unknown",
-              provenance: "inferred",
-              severity: "medium",
-              message: `${b.class_name} is declared in migrations, and exports could not be read literally, so whether it is declared in both is not known.`,
-              evidence,
-              actions: [
-                makeAction(`${rule.id}:${subject}`, {
-                  kind: "ask_user",
-                  actor: "user",
-                  template: "do_exports_unresolved",
-                  params: { binding: b.name, env: env.name },
-                  argv: ["check"],
-                  doneWhen: `exports in the config is written literally, so the declarations of ${b.class_name} can be compared`,
-                }),
-              ],
-            }),
-          );
-        } else if (inExports && env.unresolved.some((u) => u.key === "*" || u.key === "migrations")) {
-          // migrations behind a spread or a non-literal part may declare the class too, which the two must not both do.
-          out.push(
-            result(rule, {
-              ...base,
-              status: "unknown",
-              provenance: "inferred",
-              severity: "medium",
-              message: `${b.class_name} is declared in exports, and migrations could not be read literally, so whether it is declared in both is not known.`,
-              evidence,
-              actions: [
-                makeAction(`${rule.id}:${subject}`, {
-                  kind: "ask_user",
-                  actor: "user",
-                  template: "do_migrations_unresolved",
-                  params: { binding: b.name, env: env.name },
-                  argv: ["check"],
-                  doneWhen: `migrations in the config is written literally, so the declarations of ${b.class_name} can be compared`,
-                }),
-              ],
-            }),
-          );
-        } else if (inMigrations) {
+        if (inMigrations) {
           out.push(
             result(rule, {
               ...base,
@@ -112,18 +125,19 @@ export const doClassDeclaration: Rule = {
               ...base,
               status: "not_applicable",
               severity: "info",
-              message: `${b.class_name} is declared in exports and the examined code has a class with that name; nothing to report.`,
+              message: `${b.class_name} is declared in exports and exported by the Worker entrypoint; nothing to report.`,
               evidence: [...evidence, ...factRefs("SF-do-exports-replaces-migrations")],
               actions: [],
             }),
           );
         } else {
           // Never state absence from a list that was not read: "*" is a spread, so neither list was read in full.
-          const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
           const notRead = [unread("exports") ? "exports" : null, unread("migrations") ? "migrations" : null].filter((x) => x !== null);
           let message = `${b.class_name} has no declaration in exports or migrations.`;
           if (inExports) {
-            message = `${b.class_name} is declared in exports, but the examined code has no class with that name.`;
+            message = m.config!.main === null
+              ? `${b.class_name} is declared in exports, but the config has no readable entrypoint (main), so whether the Worker exports that class is not known.`
+              : `${b.class_name} is declared in exports, but the Worker entrypoint does not export a Durable Object class with that name.`;
           } else if (notRead.length > 0) {
             message = `${b.class_name} is not declared in the parts of exports and migrations that were read, and ${notRead.join(" and ")} could not be read literally, so whether it is declared there is not known.`;
           }

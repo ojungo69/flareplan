@@ -114,7 +114,7 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: De
       const f = m.facts.get(ev.fact);
       if (f) facts[ev.fact] = factDigest(f);
     } else if ("code" in ev) {
-      const d = codeKeys.has(ev.code) ? files.get(codeFile(ev.code)) : notExamined(m, codeFile(ev.code)) ? keep?.code[ev.code] : undefined;
+      const d = codeKeys.has(ev.code) ? files.get(codeFile(ev.code)) : notExamined(m, codeFile(ev.code), true) ? keep?.code[ev.code] : undefined;
       if (d) code[ev.code] = d;
     }
   }
@@ -213,7 +213,7 @@ function depsChanges(was: DecisionDeps, now: DecisionDeps, m: Model): ErrorInfo[
     for (const k of new Set([...Object.keys(was[part]), ...Object.keys(now[part])])) {
       const [a, b] = [was[part][k], now[part][k]];
       // Code deps are code keys or, for obligations, test file paths.
-      const skipped = part === "code" && notExamined(m, k.includes("#") ? codeFile(k) : k);
+      const skipped = part === "code" && notExamined(m, k.includes("#") ? codeFile(k) : k, k.includes("#"));
       if (a !== b) out.push({ code: "E_REVISION_CONFLICT", path: k, expected, got: b === undefined ? (skipped ? "not_examined" : "removed") : a === undefined ? "added" : "changed" });
     }
   }

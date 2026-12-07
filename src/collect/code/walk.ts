@@ -60,6 +60,49 @@ export async function readInside(repo: string, rel: string, maxBytes: number, no
   }
 }
 
+const WALK_CAP = /^(.+?) and later files(?: under (.+?))?: (?:file|entry|omission) cap \d+ reached$/;
+
+function atOrAfter(file: string, firstSkipped: string): boolean {
+  if (firstSkipped === ".") return true;
+  const a = file.split("/");
+  const b = firstSkipped.split("/");
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    if (a[i] !== b[i]) return a[i]! > b[i]!;
+  }
+  return a.length >= b.length;
+}
+
+/**
+ * Whether `code.scope.not_examined` leaves `file` unexamined: exact file, parent directory, root ".",
+ * walk file/entry/omission cap when the file is absent from `code.files`, or (when `includeInFile`) an in-file gap.
+ */
+export function isFileNotExamined(
+  code: { files: readonly { path: string }[]; scope: { not_examined: readonly { item: string; reason: string }[] } },
+  file: string,
+  opts?: { includeInFile?: boolean; skipNotConfigured?: boolean },
+): boolean {
+  const norm = posix.normalize(file);
+  const scanned = code.files.some((f) => f.path === norm);
+  const includeInFile = opts?.includeInFile ?? false;
+  const skipNotConfigured = opts?.skipNotConfigured ?? false;
+  return code.scope.not_examined.some(({ item, reason }) => {
+    if (skipNotConfigured && reason === "not_configured") return false;
+    if (item === "." || norm === item || norm.startsWith(`${item}/`)) return true;
+    if (includeInFile && (item.replace(/#.*$|:\d+$/, "") === norm || item.startsWith(`${norm}: `))) return true;
+    if (!scanned) {
+      const cap = WALK_CAP.exec(item);
+      if (cap) {
+        const [, firstSkipped, under] = cap;
+        if (under !== undefined && norm !== under && !norm.startsWith(`${under}/`)) return false;
+        return atOrAfter(norm, firstSkipped!);
+      }
+      if (reason === "too_large" && item.includes(" and later files")) return true;
+    }
+    return false;
+  });
+}
+
 export interface ListFilesOptions {
   recursive?: boolean;
   maxEntries?: number;

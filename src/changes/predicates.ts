@@ -1,4 +1,5 @@
 import { lstat } from "node:fs/promises";
+import { isFileNotExamined } from "../collect/code/walk.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
@@ -105,8 +106,7 @@ export async function absentWatchedPaths(root: StateRoot, d: Decision, cur: Deci
     }
   }
   if (paths.size === 0) return absent;
-  const skipped = (path: string) => m.code.scope.not_examined.some(({ item, reason }) =>
-    reason !== "not_configured" && (item === "." || path === item || path.startsWith(`${item}/`)));
+  const skipped = (path: string) => isFileNotExamined(m.code, path, { skipNotConfigured: true });
   for (const path of paths) {
     if (skipped(path)) continue;
     try {

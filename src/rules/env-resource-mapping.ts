@@ -1,3 +1,4 @@
+import { configAccountUnmapped } from "../collect/account/identity.ts";
 import { makeAction } from "../core/actions.ts";
 import type { Binding, EnvConfig, ProjectConfig } from "../core/schema/config.ts";
 import type { ProjectSettings } from "../core/schema/inputs.ts";
@@ -24,17 +25,20 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
   const label = (e: EnvConfig) => settings.environments?.[e.name]?.account;
   const idsByLabel = new Map<string, Set<string>>();
   for (const env of config.environments) {
+    if (configAccountUnmapped(config, env)) continue;
     const l = label(env);
     if (l !== undefined && env.account_id_hash) idsByLabel.set(l, (idsByLabel.get(l) ?? new Set()).add(env.account_id_hash));
   }
-  // An environment's account: the account_id the config writes for it (hashed), else the one account_id written for the
-  // environments of its flareplan.yaml label, else that label; null when not known. Equal ones are one account and two
-  // account_ids two; any other pair is not known (two labels may name one account).
+  // An environment's account: the account_id the config writes for it (hashed), else (unless the config states an
+  // unmapped accountId FlarePlan cannot compare) the one account_id written for the environments of its flareplan.yaml
+  // label, else that label; null when not known. Equal ones are one account and two account_ids two; any other pair
+  // is not known (two labels may name one account).
   const accounts = new Map(
     config.environments.map((e) => {
+      if (configAccountUnmapped(config, e)) return [e.name, null] as const;
       const l = label(e);
       const ids = l === undefined ? undefined : idsByLabel.get(l);
-      return [e.name, e.account_id_hash ?? (l === undefined || (ids && ids.size > 1) ? null : (ids?.values().next().value ?? `label:${l}`))];
+      return [e.name, e.account_id_hash ?? (l === undefined || (ids && ids.size > 1) ? null : (ids?.values().next().value ?? `label:${l}`))] as const;
     }),
   );
   const accountKey = (env: EnvConfig) => accounts.get(env.name) ?? `env:${env.name}`;
@@ -42,26 +46,15 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
     const [x, y] = [accountKey(a), accountKey(b)];
     return x === y ? true : x.startsWith("sha256:") && y.startsWith("sha256:") ? false : null;
   };
-  const nameOnAccount = (name: string, env: EnvConfig) => JSON.stringify([accountKey(env), name]);
-  const databaseIds = new Map<string, Set<string>>();
-  for (const env of config.environments) {
-    for (const b of env.bindings) {
-      if (b.type !== "d1" || !b.database_id || !b.database_name) continue;
-      const key = nameOnAccount(b.database_name, env);
-      databaseIds.set(key, (databaseIds.get(key) ?? new Set()).add(b.database_id));
-    }
-  }
-  const resolve = (b: Binding, env: EnvConfig): Resource | null => {
+  const resolve = (b: Binding, _env: EnvConfig): Resource | null => {
     switch (b.type) {
       case "kv":
         return b.id ? { kind: "kv", id: b.id } : null;
       case "d1": {
         if (b.database_id) return { kind: "d1", id: b.database_id, name: b.database_name || null };
         if (b.database_id === "" || !b.database_name) return null;
-        // Wrangler looks up an omitted ID by name. A unique ID for it in the same account class can still
-        // establish equality with bindings that only give that ID.
-        const ids = databaseIds.get(nameOnAccount(b.database_name, env));
-        return { kind: "d1", id: ids?.size === 1 ? [...ids][0]! : null, name: b.database_name };
+        // Wrangler resolves an omitted ID by name; an explicit ID elsewhere does not prove its name matches that ID.
+        return { kind: "d1", id: null, name: b.database_name };
       }
       case "r2":
         return b.bucket_name && b.jurisdiction ? { kind: "r2", name: b.bucket_name, jurisdiction: b.jurisdiction } : null;
@@ -88,12 +81,12 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
     }
     return "different";
   };
-  return { resolve, key, compare };
+  return { resolve, key, compare, sameAccount };
 }
 
 export const envResourceMapping: Rule = {
   id: "env.resource-mapping",
-  version: 6,
+  version: 7,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],

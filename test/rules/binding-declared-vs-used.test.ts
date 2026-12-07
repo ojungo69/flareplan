@@ -86,7 +86,7 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
   });
 
   it("2: cites the workers.list it learned deployment from, and does not learn it from a snapshot older than 7 days", () => {
-    const m = (now?: string) => model({ config: withEnv("staging", { bindings: [], worker_name: "example-worker-production", account_id_hash: account.account.hash }), settings: mappedWithout("staging"), code: codeUsing(["BOOKINGS"]), ...(now ? { now } : {}) });
+    const m = (now?: string) => model({ config: withEnv("staging", { bindings: [], worker_name: "example-worker-production", worker_name_provenance: "documented", account_id_hash: account.account.hash }), settings: mappedWithout("staging"), code: codeUsing(["BOOKINGS"]), ...(now ? { now } : {}) });
     expect(run(m(), "staging.BOOKINGS")?.evidence).toContainEqual({ type: "observation", snapshot: account.id, resource: "workers.list" });
     // The worker may have been deployed or deleted since: a month-old listing does not say whether staging runs now.
     const stale = run(m("2027-01-06T12:00:00.000Z"), "staging.BOOKINGS");

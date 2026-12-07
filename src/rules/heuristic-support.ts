@@ -1,3 +1,4 @@
+import { isFileNotExamined } from "../collect/code/walk.ts";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest } from "../core/canonical.ts";
 import type { Action } from "../core/schema/actions.ts";
@@ -18,10 +19,10 @@ export const factRefs = (...ids: string[]): EvidenceRef[] => ids.map((id) => ({ 
 /** The file part of a code fact key (`<kind>:<path>#<fn>`). */
 export const fileOfKey = (key: string): string => key.slice(key.indexOf(":") + 1, key.lastIndexOf("#"));
 
-/** The file of a code key when the code scan skipped it, or a directory above it: the key's absence says nothing then. */
+/** The file of a code key when the code scan skipped it, a directory above it, a walk cap, or an in-file gap: absence says nothing then. */
 export function notExaminedFile(m: Model, key: string): string | null {
   const file = fileOfKey(key);
-  return m.code.scope.not_examined.some(({ item }) => item === "." || file === item || file.startsWith(`${item}/`)) ? file : null;
+  return isFileNotExamined(m.code, file, { includeInFile: true }) ? file : null;
 }
 
 export function codeScope(m: Model): Scope {
@@ -87,15 +88,24 @@ function fingerprint(code: CodeSnapshot) {
   return fingerprint;
 }
 
-function missingDeps(m: Model, d: Decision): string[] {
+function staleDeps(m: Model, d: Decision): { missing: string[]; changed: string[] } {
   const { files } = fingerprint(m.code);
+  const missing = new Set<string>();
+  const changed = new Set<string>();
   // Plain watched paths and registered tests have their own meaning. A claim's code key cites a source file.
-  return [...new Set(Object.keys(d.deps.code).filter((k) => k.includes(":") && k.includes("#"))
-    .map(fileOfKey).filter((file) => !files.has(file)))];
+  for (const [k, recorded] of Object.entries(d.deps.code)) {
+    if (!(k.includes(":") && k.includes("#"))) continue;
+    const file = fileOfKey(k);
+    const now = files.get(file);
+    if (now === undefined) missing.add(file);
+    else if (now !== recorded) changed.add(file);
+  }
+  return { missing: [...missing], changed: [...changed] };
 }
 
 export function depsDigest(m: Model, d: Decision): Digest | undefined {
-  return missingDeps(m, d).length ? undefined : fingerprint(m.code).digest;
+  const { missing, changed } = staleDeps(m, d);
+  return missing.length || changed.length ? undefined : fingerprint(m.code).digest;
 }
 
 /** A proof requires the test as registered, even when the Worker source scan does not include it. */
@@ -124,11 +134,12 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       const run = o.last_run;
       const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
+      const depDrift = staleDeps(m, d);
       if (!run || !(failed || passed)) found.push({ s: "open", d, o });
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
-      // the run must be of the files the decision records, and the registered test must be the one now in the repository.
+      // every cited code dependency must match its recorded digest, and the registered test must be the one now in the repository.
       else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, failed: !!failed, rereview: true });
-      else if (missingDeps(m, d).length) found.push({ s: "stale", d, o, failed: !!failed, rereview: true });
+      else if (depDrift.missing.length || depDrift.changed.length) found.push({ s: "stale", d, o, failed: !!failed, rereview: true });
       else if (gaps.length) found.push({ s: "scan_incomplete", d, o, gaps });
       else if (run.code_digest === undefined || run.code_digest !== currentDigest) found.push({ s: "stale", d, o, failed: !!failed, rereview: false });
       else if (failed) found.push({ s: "failed", d, o, run });
@@ -194,9 +205,10 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
   // A stale proof whose decision records other code or another test is cleared by a review that records the current
   // ones; running the test again would only be stale again.
   const rereview = (p: Extract<Proof, { s: "stale" }>) => {
-    const missing = missingDeps(m, p.d);
+    const { missing, changed } = staleDeps(m, p.d);
     const test = testChanged(m, p.o) ? `. Register a readable current test for ${p.o.test.file}` : "";
-    const repair = missing.length ? `. Replace or remove the citations of missing dependencies (${missing.join(", ")}), or restore those files` : "";
+    const repairMissing = missing.length ? `. Replace or remove the citations of missing dependencies (${missing.join(", ")}), or restore those files` : "";
+    const repairChanged = changed.length ? `. Re-cite or rebase against the current version of changed dependencies (${changed.join(", ")})` : "";
     return makeAction(`${rule.id}:${f.subject}`, {
       kind: "resolve_conflict",
       actor: "agent",
@@ -204,7 +216,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       template: "obligation_stale_decision",
       params: { existing: p.d.id, expect_revision: p.d.revision },
       argv: ["review", "<proposal.json>"],
-      doneWhen: `Update decision.existing ${p.d.id} with expect_revision and cite the current key for ${fileOfKey(f.subject)}${test}${repair}. Then attest the registered test again.`,
+      doneWhen: `Update decision.existing ${p.d.id} with expect_revision and cite the current key for ${fileOfKey(f.subject)}${test}${repairMissing}${repairChanged}. Then attest the registered test again.`,
     });
   };
   // A declared threshold does not establish what a test actually measured or asserted.

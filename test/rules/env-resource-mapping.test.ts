@@ -59,9 +59,9 @@ describe("env.resource-mapping (spec §9.2)", () => {
   const d1 = (database_name: string | null, database_id: string | null) => ({ type: "d1" as const, name: "DB", database_id, database_name, migrations_dir: null, remote: false });
   const r2 = (jurisdiction: string) => ({ type: "r2" as const, name: "FILES", bucket_name: "assets", jurisdiction, remote: false });
 
-  it("finds a D1 database that one environment names by ID and another by name only", () => {
+  it("keeps a D1 pair unknown when one environment names an explicit ID and another gives only a name", () => {
     const U1 = "00000000-0000-0000-0000-0000000000a1";
-    expect(run({ config: pair([d1("app", U1)], [d1("app", null)]) })).toMatchObject([{ status: "fail", subject: "D1:DB@default+staging" }]);
+    expect(run({ config: pair([d1("app", U1)], [d1("app", null)]) })).toMatchObject([{ status: "unknown", subject: "D1?:DB@default+staging", actions: [{ why: { template: "env_resource_database_unknown" } }] }]);
     // Two IDs: two databases, whatever name the config gives them.
     expect(run({ config: pair([d1("app", U1)], [d1("app", "00000000-0000-0000-0000-0000000000a2")]) })).toEqual([]);
   });
@@ -85,11 +85,11 @@ describe("env.resource-mapping (spec §9.2)", () => {
     });
 
     it("takes them for one resource on one account, by account_id or by one label", () => {
-      expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, A]) })).toMatchObject([{ status: "fail", subject: "D1:DB@default+staging" }]);
+      expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, A]) })).toMatchObject([{ status: "unknown", subject: "D1?:DB@default+staging" }]);
       expect(run({ config: on([d1("app", null)], [d1("app", null)], [A, A]) })).toMatchObject([{ status: "fail" }]);
       expect(run({ config: on([r2("default")], [r2("default")], [null, null]) })).toMatchObject([{ status: "fail" }]);
       // An environment without account_id whose label another environment's account_id carries is on that account.
-      expect(run({ config: on([d1("app", U1)], [d1("app", null)], [A, null]) })).toMatchObject([{ status: "fail" }]);
+      expect(run({ config: on([d1("app", null)], [d1("app", null)], [A, null]) })).toMatchObject([{ status: "fail" }]);
     });
 
     it.each([

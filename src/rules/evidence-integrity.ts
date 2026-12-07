@@ -80,7 +80,7 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
-  version: 5,
+  version: 6,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -98,6 +98,8 @@ export const evidenceIntegrity: Rule = {
       const refs = refsOf(d);
       let missing = 0;
       const missingFacts: string[] = [];
+      const missingCode: string[] = [];
+      const missingObs: string[] = [];
       const notCurrent: string[] = [];
       let otherSnapshot = 0; // cites a snapshot that is not the one loaded, or none is
       const partial: Action[] = []; // the listing cannot establish whether the resource is absent
@@ -114,13 +116,20 @@ export const evidenceIntegrity: Rule = {
           if (!codeKeys.has(ref.code)) {
             // A file the scan skipped says nothing about its keys: unknown, never absent.
             const file = notExaminedFile(m, ref.code);
-            if (file === null) missing++;
+            if (file === null) {
+              missing++;
+              missingCode.push(ref.code);
+            }
             else notScanned.push(file);
           }
         } else {
           // Absent from the very snapshot the claim cites means the claim names a resource that is not there.
           const seen = observation(m, d, ref.observation);
-          if (seen.state === "absent") missing++;
+          if (seen.state === "absent") {
+            missing++;
+            const o = OBSERVATION.exec(ref.observation);
+            missingObs.push(o && Object.hasOwn(TYPES, o[2]!) ? o[2]! : "malformed");
+          }
           else if (seen.state === "other_snapshot") otherSnapshot++;
           else if (seen.state === "partial") partial.push(seen.action);
         }
@@ -133,11 +142,15 @@ export const evidenceIntegrity: Rule = {
         scope: { examined: [`decision ${d.id}`, `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined },
       };
       if (missing > 0) {
+        const parts = [`${missing} of ${refs.length} evidence references do not resolve.`];
+        if (missingFacts.length > 0) parts.push(`Missing facts: ${[...new Set(missingFacts)].slice(0, 5).join(", ")}.`);
+        if (missingCode.length > 0) parts.push(`Missing code: ${[...new Set(missingCode)].slice(0, 5).join(", ")}.`);
+        if (missingObs.length > 0) parts.push(`Missing observations (${missingObs.length}): ${[...new Set(missingObs)].slice(0, 5).join(", ")}.`);
         return result(evidenceIntegrity, {
           ...base,
           status: "fail",
           severity: "high",
-          message: `${missing} of ${refs.length} evidence references do not resolve.${missingFacts.length ? ` Missing facts include ${missingFacts.slice(0, 5).join(", ")}.` : ""}`,
+          message: parts.join(" ").slice(0, 500),
           actions: [],
         });
       }

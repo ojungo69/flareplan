@@ -143,10 +143,10 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     expect(run(model({ config }))).toMatchObject([{ status: "fail", severity: "critical" }]);
   });
 
-  it("fails a remote D1 binding written by name only when production gives that name an ID", () => {
+  it("keeps a remote D1 binding written by name unknown against production's explicit ID (stale names do not prove identity)", () => {
     const d1 = (database_id: string | null, remote: boolean) => ({ type: "d1" as const, name: "DB", database_id, database_name: "app", migrations_dir: null, remote });
     const U1 = "00000000-0000-0000-0000-0000000000a1";
-    expect(run(model({ config: remoteBesideProd(d1(null, true), d1(U1, false)) }))).toMatchObject([{ subject: "staging.DB", status: "fail", severity: "critical" }]);
+    expect(run(model({ config: remoteBesideProd(d1(null, true), d1(U1, false)) }))).toMatchObject([{ subject: "staging.DB", status: "unknown", severity: "critical", actions: [{ why: { template: "remote_binding_resource_unknown" } }] }]);
     expect(run(model({ config: remoteBesideProd(d1("00000000-0000-0000-0000-0000000000a2", true), d1(U1, false)) }))).toMatchObject([{ status: "pass" }]);
   });
 

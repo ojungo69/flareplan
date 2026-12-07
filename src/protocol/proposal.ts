@@ -1,6 +1,7 @@
 import { lstat, mkdir, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import * as z from "zod";
+import { isFileNotExamined } from "../collect/code/walk.ts";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
@@ -90,8 +91,8 @@ export async function writeBase(root: StateRoot, key: string, base: ProposalBase
   });
 }
 
-/** Whether the code scan skipped this file, or a directory above it: its digest is then unknown, never absent. */
-export const notExamined = (m: Model, file: string) => m.code.scope.not_examined.some(({ item }) => file === item || file.startsWith(`${item}/`));
+/** Whether the code scan skipped this file, a directory above it, a walk cap, or (when `includeInFile`) an in-file gap. */
+export const notExamined = (m: Model, file: string, includeInFile = false) => isFileNotExamined(m.code, file, { includeInFile });
 
 /**
  * The current digests of these facts and code keys; what no longer exists is left out. A file the scan skipped keeps
@@ -110,7 +111,7 @@ export function currentBase(ids: { facts: Iterable<string>; code: Iterable<strin
     const d = files.get(codeFile(key));
     const kept = keep?.code[key];
     if (d && codeKeys.has(key)) code[key] = d;
-    else if (kept && notExamined(m, codeFile(key))) code[key] = kept;
+    else if (kept && notExamined(m, codeFile(key), true)) code[key] = kept;
   }
   return { facts, code };
 }
