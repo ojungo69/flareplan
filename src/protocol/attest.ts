@@ -753,11 +753,16 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     { ...content, obligations: d.obligations.map((x) => (x.id === o.id ? obligation : x)) },
     { expectRevision: revision, actor: "flareplan", now: opts.now },
   );
+  const isTemplateObligation = /^OBL-(?:concurrent-claims|duplicate-delivery|batch-partial-failure|propagation-measure)-[0-9a-f]{8}-/.test(o.id)
+    || /^flareplan-tests\/(?:concurrent-claims|duplicate-delivery|batch-partial-failure|propagation-measure)-.*-[0-9a-f]{8}\.test\.ts$/.test(o.test.file);
+  const matchesPropagation = (ob: Obligation, key: string) =>
+    ob.id.startsWith(`OBL-${obligationKey("propagation-measure", key)}-`) || ob.test.file === obligationFile("propagation-measure", key);
   const claims = d.candidates.find((c) => c.key === o.candidate)?.claims ?? [];
   const needsBound = reason === null && bound === null && m.requirements.some(({ id, input }) =>
     typeof input.semantics.max_propagation_seconds === "number" && input.links?.code?.some((key) =>
-      o.id.startsWith(`OBL-${obligationKey("propagation-measure", key)}-`) || o.test.file === obligationFile("propagation-measure", key) ||
-      (key.startsWith("kv.flag-read:") && d.requirements.includes(id) && o.candidate === d.selected &&
+      matchesPropagation(o, key) ||
+      (!isTemplateObligation && key.startsWith("kv.flag-read:") && d.requirements.includes(id) && o.candidate === d.selected &&
+        !d.obligations.some((other) => other.candidate === d.selected && other.id !== o.id && matchesPropagation(other, key)) &&
         claims.some((claim) => claim.about === id && claim.evidence.some((ev) => "code" in ev && ev.code === key)))));
   return { decision, obligation, reason, control_reason: control.reason, ...(needsBound ? { propagation_bound_unverified: true } : {}) };
 }

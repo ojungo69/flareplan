@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeImpacts, notifyingImpacts } from "../../src/changes/impact.ts";
-import { evaluatePredicate, factDigest } from "../../src/changes/predicates.ts";
+import { absentWatchedPaths, currentDeps, evaluatePredicate, factDigest } from "../../src/changes/predicates.ts";
 import { addSuppression, isSuppressed, readSuppressions } from "../../src/changes/suppress.ts";
 import { addFact, syncFacts } from "../../src/collect/sources/facts.ts";
 import { fixtureFetcher } from "../../src/collect/sources/fetcher.ts";
@@ -317,6 +317,59 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
     expect(await computeImpacts(root, model({ decisions: [dec], code: { ...model().code, ...code } }), NOW)).toHaveLength(1);
     const scope: Scope = { examined: [path], not_examined: [{ item: "src/b.ts", reason: "parser_crash" }] };
     expect(await computeImpacts(root, model({ decisions: [dec], code: { ...model().code, ...code, scope } }), NOW)).toEqual([]);
+  });
+
+  it("keeps one notice for a watched deletion when scan coverage recovers, and still reports a membership change", async () => {
+    const watch = { code_changed: "src/**/*.ts" };
+    const oldFiles = { "src/deleted.ts": d("old"), "src/keep.ts": d("same") };
+    const dec = decision({
+      deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: digest(oldFiles) } }),
+      not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
+    });
+    const scan = (partial: boolean, added = false) => {
+      const files = [{ path: "src/keep.ts", digest: d("same") }, ...(added ? [{ path: "src/new.ts", digest: d("new") }] : [])];
+      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.ts", reason: "parser_crash" }] : [];
+      return model({ decisions: [dec], code: { ...model().code, files, scope: { examined: files.map((f) => f.path), not_examined } } });
+    };
+    expect(await computeImpacts(root, scan(true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
+    expect(await computeImpacts(root, scan(false), NOW)).toEqual([]);
+    expect(await computeImpacts(root, scan(false, true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
+  });
+
+  it("keeps one notice when a scanned source and an unscanned test are both deleted before scan recovery", async () => {
+    const watch = { code_changed: "**/*.ts" };
+    const scannedBaseline = { "src/deleted.ts": d("old"), "src/keep.ts": d("same") };
+    const allDeps = { ...scannedBaseline, "test/removed.test.ts": d("test") };
+    const dec = decision({
+      deps: deps({ code: allDeps, code_globs: { [watch.code_changed]: digest(scannedBaseline) } }),
+      not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
+    });
+    const scan = (partial: boolean, added = false) => {
+      const files = [{ path: "src/keep.ts", digest: d("same") }, ...(added ? [{ path: "src/new.ts", digest: d("new") }] : [])];
+      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.ts", reason: "parser_crash" }] : [];
+      return model({ decisions: [dec], code: { ...model().code, files, scope: { examined: files.map((f) => f.path), not_examined } } });
+    };
+    expect(await computeImpacts(root, scan(true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
+    expect(await computeImpacts(root, scan(false), NOW)).toEqual([]);
+    expect(await computeImpacts(root, scan(false, true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
+  });
+
+  it.each([
+    ["its own file", "src/sub/watched.ts", "parser_crash" as const],
+    ["a parent directory", "src/sub", "other" as const],
+    ["the repository root", ".", "too_large" as const],
+  ])("never reports a watched path as absent while %s is not examined", async (_, item, reason) => {
+    const watch = { code_changed: "src/sub/watched.ts" };
+    const oldFiles = { "src/sub/watched.ts": d("old") };
+    const dec = decision({
+      deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: digest(oldFiles) } }),
+      not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
+    });
+    const m = model({ decisions: [dec], code: { ...model().code, scope: { examined: [], not_examined: [{ item, reason }] } } });
+    const cur = await currentDeps(root, dec.deps, m);
+    const absent = await absentWatchedPaths(root, dec, cur, m);
+    expect(absent.size).toBe(0);
+    expect(evaluatePredicate(watch, dec.deps, cur, m, absent)).toBe("not_evaluated");
   });
 
   it("a status change of a result about the decision's code key or requirement notifies, once per subject", async () => {

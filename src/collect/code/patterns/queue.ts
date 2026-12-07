@@ -306,7 +306,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   unseen: Placed[];
   acks: Set<N>;
   decisions(start: N, paths: ResultPath[], method: string | null): Decision[];
-  isMessage(ref: N, visit: string | null): boolean;
+  roleOf(ref: N, visit: string | null): Role | undefined;
 } {
   const out: Placed[] = [];
   const writes = writesOf(ctx);
@@ -926,7 +926,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     for (const path of paths) flow(start, path, method === "first" ? null : 0, 0);
     return found;
   };
-  return { scope: out, unseen, acks, decisions, isMessage: (ref, visit) => roleAt.get(visit)?.(ref) === "message" };
+  return {
+    scope: out, unseen, acks, decisions,
+    roleOf: (ref, visit) => roleAt.get(visit)?.(ref),
+  };
 }
 
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */
@@ -959,7 +962,12 @@ function messageLoops(ctx: Ctx, consumer: N): { variable: string; body: N }[] {
 const isIdent = (e: N, name: string) => unwrap(e).type === "Identifier" && unwrap(e).name === name;
 
 /** Every request must carry a key derived from its message, and any unseen calls must be its header plumbing. */
-function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMessage: (ref: N, visit: string | null) => boolean): boolean {
+function sendsMessageKeys(
+  ctx: Ctx,
+  requests: Placed[],
+  unseen: Placed[],
+  roleOf: (ref: N, visit: string | null) => Role | undefined,
+): boolean {
   const writes = writesOf(ctx);
   const same = (a: N, b: N) => declarationOf(a, ctx) === declarationOf(b, ctx);
   const initOf = (expr: N): N => {
@@ -1009,7 +1017,7 @@ function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMess
   const isKey = (name: string) => /^idempotency-key$/i.test(name);
   const messageAt = (expr: N, visit: string | null): string | null => {
     const n = initOf(expr);
-    if (!isMessage(n, visit)) return null;
+    if (roleOf(n, visit) !== "message") return null;
     const parts: string[] = [];
     let base = n;
     while (base.type === "MemberExpression") {
@@ -1048,6 +1056,14 @@ function sendsMessageKeys(ctx: Ctx, requests: Placed[], unseen: Placed[], isMess
         if (part.type !== "MemberExpression" && (part.type !== "Identifier" || namesOnly(ctx, part))) continue;
         const origin = messageAt(part, visit);
         if (origin) origins.add(origin);
+        else {
+          if (roleOf(initOf(part), visit) === "message") return null;
+          if (part.type === "MemberExpression" && part.computed && (roleOf(part.object, visit) === "messages" || roleOf(part.object, visit) === "batch")) return null;
+          const role = roleOf(part, visit);
+          const { cur, parent } = outerOf(part, ctx);
+          const asObject = parent?.type === "MemberExpression" && parent.object === cur;
+          if (!asObject && (role === "messages" || role === "batch")) return null;
+        }
         if (part.type === "Identifier" && initOf(part) !== part) pending.push(initOf(part));
       }
     }
@@ -1157,9 +1173,9 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   for (const s of stmts) {
     for (const r of s.runs) if (memberName(unwrap(r.node.callee)) !== "batch") runOf.set(r.node, { s, checked: r.checked });
   }
-  const { scope, unseen, acks: ackCalls, decisions, isMessage } = consumer
+  const { scope, unseen, acks: ackCalls, decisions, roleOf } = consumer
     ? reach(ctx, consumer, effectOf, new Set(stmts.filter((s) => s.executionUnseen).map((s) => s.call)))
-    : { scope: [], unseen: [], acks: new Set<N>(), decisions: () => [], isMessage: () => false };
+    : { scope: [], unseen: [], acks: new Set<N>(), decisions: () => [], roleOf: () => undefined };
   if (handler.wrapper) unseen.push({ node: handler.wrapper, at: -1, visit: null });
   const partial = !consumer || unseen.length > 0;
   // An empty effect list from a partial scan does not establish that the consumer has no effects.
@@ -1209,7 +1225,7 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   const onlyIgnoring = !partial && ignoring.length > 0 && ignoring.length === effects.length;
   if (onlyIgnoring || (firstOther < Infinity && ignoring.some((x) => claims.includes(x) && guarded(x)))) signals.add("on_conflict");
   const covered = signals.has("dedup_key_before_effect") ? other : effects;
-  if (covered.length > 0 && covered.every((p) => p.e === "external_fetch") && sendsMessageKeys(ctx, covered, unseen, isMessage)) signals.add("idempotency_header");
+  if (covered.length > 0 && covered.every((p) => p.e === "external_fetch") && sendsMessageKeys(ctx, covered, unseen, roleOf)) signals.add("idempotency_header");
   // Weak: message IDs change when a producer sends the same notice twice (spec §8.1).
   if (loops.some((l) => inLoop(l, (n, v) => n.type === "MemberExpression" && memberName(n) === "id" && isIdent(n.object, v)))) signals.add("message_id_check");
   // An ack counts only in a loop that reaches an effect (by where the effect runs, so helpers count) or a call that was

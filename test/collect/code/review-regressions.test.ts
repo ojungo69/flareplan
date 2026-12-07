@@ -246,6 +246,37 @@ describe("KV review regressions", () => {
     expect(facts(text, "kv.flag-read")[0]?.cache_ms_var).toBe("FLAG_CACHE_MS");
   });
 
+  it("follows expiry stored in a local variable and in a freshness helper", () => {
+    const local = `let cached;
+      export async function read(env: Env) {
+        if (cached && Date.now() < cached.expires) return cached.value;
+        const value = await env.FLAGS.get("flag");
+        const expires = Date.now() + Number(env.FLAG_CACHE_MS);
+        cached = { value, expires };
+        return value;
+      }`;
+    const helper = `let cached;
+      function isFresh(c: { expires: number }) { return Date.now() < c.expires; }
+      export async function read(env: Env) {
+        if (cached && isFresh(cached)) return cached.value;
+        const value = await env.FLAGS.get("flag");
+        cached = { value, expires: Date.now() + Number(env.FLAG_CACHE_MS) };
+        return value;
+      }`;
+    expect(facts(local, "kv.flag-read")[0]?.cache_ms_var).toBe("FLAG_CACHE_MS");
+    expect(facts(helper, "kv.flag-read")[0]?.cache_ms_var).toBe("FLAG_CACHE_MS");
+    const mutated = `let cached;
+      export async function read(env: Env) {
+        if (cached && Date.now() < cached.expires) return cached.value;
+        const value = await env.FLAGS.get("flag");
+        const next = { value, expires: Date.now() + Number(env.FLAG_CACHE_MS) };
+        Object.assign(next, { expires: 0 });
+        cached = next;
+        return value;
+      }`;
+    expect(facts(mutated, "kv.flag-read")[0]?.cache_ms_var).toBeNull();
+  });
+
   it.each([
     "if (Date.now() - cached.at > env.FLAG_CACHE_MS) return cached.value;",
     "if (Date.now() - cached.at < env.FLAG_CACHE_MS) log(); else return cached.value;",
@@ -276,6 +307,19 @@ describe("KV review regressions", () => {
     m.requirements[0]!.input.semantics.max_propagation_seconds = limit;
     expect(kvFlagPropagation.evaluate(m)[0]?.status).toBe(status);
     expect(f).toMatchObject(seconds === undefined ? { cache_ms_var: null } : { cache_ttl_seconds: seconds });
+  });
+
+  it.each([
+    "function ttl(prod: boolean) { if (prod) return 90; }",
+    "function ttl(prod: boolean) { if (!prod) return; return 90; }",
+  ])("does not infer a literal cacheTtl from a conditional return: %s", (helper) => {
+    const f = CodeFact.parse(flag('return env.FLAGS.get("flag", { cacheTtl: ttl(false) });', helper));
+    expect(f).toMatchObject({ cache_ttl_seconds: null });
+    const m = heuristicModel("flag-short");
+    m.code.facts = [f];
+    m.requirements[0]!.input.links = { code: [f.key] };
+    m.requirements[0]!.input.semantics.max_propagation_seconds = 75;
+    expect(kvFlagPropagation.evaluate(m)[0]?.status).toBe("unknown");
   });
   it("R2 SCAN-5 drops a cache guard whose dependency expansion exceeds the scan budget", () => {
     const helpers = Array.from({ length: 13 }, (_, i) => `function h${i}() { return h${i + 1}() + h${i + 1}(); }`).join("\n");
@@ -399,6 +443,17 @@ describe("Queue review regressions", () => {
     const signal = (body: string) => consumer(`const fixed = "fixed"; await fetch("https://example.invalid", { method: "POST", body: ${body}, headers: { "Idempotency-Key": m.id } });`).dedup_signals;
     expect(signal("fixed")).toContain("idempotency_header");
     expect(signal("makeBody()")).not.toContain("idempotency_header");
+  });
+
+  it.each([
+    'await fetch(`https://example.invalid/${batch.messages?.[0]?.id}`, { method: "POST", headers: { "Idempotency-Key": m.id } });',
+    'await fetch("https://example.invalid", { method: "POST", body: JSON.stringify({ a: m.body, b: batch.messages?.[0]?.body }), headers: { "Idempotency-Key": m.id } });',
+    'const last = batch.messages[batch.messages.length - 1]; await fetch(last.body.url, { method: "POST", headers: { "Idempotency-Key": m.id } });',
+    'await fetch("https://example.invalid", { method: "POST", body: JSON.stringify({ a: m.body, b: batch.messages[batch.messages.length - 1].body }), headers: { "Idempotency-Key": m.id } });',
+    'await fetch("https://example.invalid", { method: "POST", body: JSON.stringify({ current: m.body, batch: batch.messages }), headers: { "Idempotency-Key": m.body.id } });',
+    'await fetch("https://example.invalid", { method: "POST", body: JSON.stringify({ current: m.body, batch }), headers: { "Idempotency-Key": m.body.id } });',
+  ])("rejects unidentifiable message accesses in url or body: %s", (code) => {
+    expect(consumer(code).dedup_signals).not.toContain("idempotency_header");
   });
 
   it("R3-11 does not treat a destructured batch changes count as a duplicate guard", () => {

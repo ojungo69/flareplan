@@ -45,7 +45,10 @@ function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], 
       for (const [key, old] of Object.entries(before)) {
         const path = pathOfCodeDep(key);
         beforeByPath.set(path, before[path] ?? old);
-        if (absent?.has(path)) edits.add(canonicalize([path, old, null]));
+        if (absent?.has(path)) {
+          edits.add(canonicalize([path, old, null]));
+          editedPaths.add(path);
+        }
       }
       for (const [key, value] of Object.entries(after)) {
         const old = before[key];
@@ -58,7 +61,23 @@ function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], 
         // Restore the old content digests in the matching set. A remaining difference is independent evidence
         // of a membership change, and a missing dependency on an unchanged path is independent evidence too.
         const restored = Object.fromEntries(m.code.files.filter((f) => matches(f.path)).map((f) => [f.path, beforeByPath.get(f.path) ?? f.digest]));
-        if (digest(restored) !== baseline || Object.keys(before).some((key) => !Object.hasOwn(after, key) && !editedPaths.has(pathOfCodeDep(key)))) return combined;
+        const missing = [...(absent ?? [])].filter((path) => beforeByPath.has(path) && !Object.hasOwn(restored, path));
+        const matchesBaseline = () => {
+          if (digest(restored) === baseline) return true;
+          if (missing.length === 0) return false;
+          if (missing.length <= 8) {
+            for (let mask = 1; mask < 1 << missing.length; mask++) {
+              const candidate = { ...restored };
+              for (let i = 0; i < missing.length; i++) if (mask & (1 << i)) candidate[missing[i]!] = beforeByPath.get(missing[i]!)!;
+              if (digest(candidate) === baseline) return true;
+            }
+            return false;
+          }
+          const withAbsent = { ...restored };
+          for (const path of missing) withAbsent[path] = beforeByPath.get(path)!;
+          return digest(withAbsent) === baseline;
+        };
+        if (!matchesBaseline() || Object.keys(before).some((key) => !Object.hasOwn(after, key) && !editedPaths.has(pathOfCodeDep(key)))) return combined;
       }
       const previous = [combined];
       // Older notices could include the same dependencies with no full-scan digest yet.

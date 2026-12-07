@@ -483,6 +483,31 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(await mitigations()).toEqual([[]]);
   });
 
+  it("strips mitigations for a columnless INSERT OR IGNORE when the table has no unique or primary key", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT);");
+    await ignoringClaim("INSERT OR IGNORE INTO bookings VALUES (?, ?)");
+    expect(await mitigations()).toEqual([[]]);
+  });
+
+  it("keeps mitigations when an INSERT trigger on the table can skip duplicates", async () => {
+    await put(
+      "migrations/0002_bookings.sql",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) BEGIN SELECT RAISE(IGNORE); END;",
+    );
+    await ignoringClaim("INSERT OR IGNORE INTO bookings VALUES (?, ?)");
+    expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
+  });
+
+  it("parses parenthesized column defaults written without a space after DEFAULT", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT, tenant TEXT DEFAULT(lower('ACME')), UNIQUE(slot, tenant));");
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    const unknownSnap = await buildCodeSnapshot(repo, settings, NOW);
+    expect(ofKind(unknownSnap.facts, "d1.check-then-act")).toMatchObject([{ mitigations: [], conflict_default_unknown: true }]);
+
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT, tenant TEXT DEFAULT('ACME'), UNIQUE(slot, tenant));");
+    expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
+  });
+
   // drizzle-kit and Prisma change a SQLite table by rebuilding it, so the constraints of the new table end up under the
   // old name; a later migration may move it across files. Fed to the rule, the claim the UNIQUE guards stays silent.
   it.each([

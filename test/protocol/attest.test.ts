@@ -402,6 +402,54 @@ describe("flareplan attest", () => {
     }));
   });
 
+  it("does not ask for a propagation bound when attesting another kind of obligation on a decision with a flag claim", async () => {
+    const flagSubject = "kv.flag-read:src/flags.ts#read";
+    const bookingSubject = "kv.read-then-write:src/booking.ts#claimSlot";
+    const req = join(s.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    const original = await readFile(req, "utf8");
+    await writeFile(req, original.replace("max_propagation_seconds: null", "max_propagation_seconds: 80")
+      .replace(/  code: .*\n/, `  code: ["${flagSubject}", "${bookingSubject}"]\n`));
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s, {
+      subject: flagSubject,
+      runner: "node-test", file: obligationFile("concurrent-claims", bookingSubject),
+      obligation: { id: makeId("OBL", obligationKey("concurrent-claims", bookingSubject), "seed") },
+    });
+    const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "node-pass", control: "node-fail" }));
+    expect(exit).toBe(0);
+    expect(env.errors).toEqual([]);
+    expect(env.actions).toEqual([]);
+  });
+
+  it("does not ask for a propagation bound on a custom obligation when the decision already has a recognized propagation obligation", async () => {
+    const flagSubject = "kv.flag-read:src/flags.ts#read";
+    const req = join(s.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+    const original = await readFile(req, "utf8");
+    await writeFile(req, original.replace("max_propagation_seconds: null", "max_propagation_seconds: 80")
+      .replace(/  code: .*\n/, `  code: ["${flagSubject}"]\n`));
+    await writeUserConfig(s);
+    const { decision, obligation } = await seedDecision(s, {
+      subject: flagSubject,
+      runner: "node-test", file: "test/pass.test.mjs",
+      obligation: { id: makeId("OBL", "other-check", "seed") },
+    });
+    const { revision, parent_revision: _p, updated_at: _u, updated_by: _b, schema_version: _s, kind: _k, ...content } = decision;
+    const propObligation = {
+      ...obligation,
+      id: makeId("OBL", obligationKey("propagation-measure", flagSubject), "seed"),
+      test: { ...obligation.test, file: obligationFile("propagation-measure", flagSubject) },
+    };
+    await (await openLedger(await s.root())).write(
+      "Decision",
+      { ...content, obligations: [obligation, propObligation] },
+      { expectRevision: revision, actor: "agent", now: NOW },
+    );
+    const { exit, env } = await run(s, ["attest", obligation.id], fakeRunner({ main: "node-pass", control: "node-fail" }));
+    expect(exit).toBe(0);
+    expect(env.errors).toEqual([]);
+    expect(env.actions).toEqual([]);
+  });
+
   it.each([[], ["--"]])("passes Node reporter options before the file and option terminator (%j)", async (...tail: string[]) => {
     await writeUserConfig(s, { "node-test": ["node", "--test", ...tail] });
     const { obligation } = await seedDecision(s, { runner: "node-test", file: "test/pass.test.mjs", args: ["--test-reporter=tap"] });

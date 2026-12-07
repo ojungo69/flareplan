@@ -231,7 +231,7 @@ const columnClauses = (s: string): string => {
   let depth = 0;
   for (const c of masked) {
     if (c === "(") depth++;
-    out += depth > 0 ? "_" : c;
+    out += depth > 0 ? "~" : c;
     if (c === ")") depth--;
   }
   return out;
@@ -247,6 +247,7 @@ const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX)\s+(?:IF\s+EXISTS\s+)?${
 const RENAME = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+RENAME\s+(?:(?:COLUMN\s+)?${NAME}\s+)?TO\s+${NAME}`, "i");
 const ADD_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+ADD\s+(?:COLUMN\s+)?`, "i");
 const DROP_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+DROP\s+(?:COLUMN\s+)?${NAME}$`, "i");
+const TRIGGER = new RegExp(String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?${NAME}\s+(?:(?:BEFORE|AFTER|INSTEAD\s+OF)\s+)?INSERT\s+ON\s+${NAME}\b`, "i");
 
 // Only a fixed non-null literal establishes that competing inserts receive the same omitted value.
 const DEFAULT_LITERAL = /^(?:x?''|"(?:[^"]|"")*"|[+-]?\s*(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)|TRUE|FALSE)(?=\s|$)/i;
@@ -338,6 +339,12 @@ export function migratedTables(sqlTexts: string[]) {
       if (t) for (const [col, value] of tableDefinition(name, s.slice(m[0].length)).defaults) t.defaults.set(col, value);
     } else if ((m = DROP_COLUMN.exec(s))) {
       tables.get(unquote(m[1]!).toLowerCase())?.defaults.delete(unquote(m[2]!).toLowerCase());
+    } else if ((m = TRIGGER.exec(s))) {
+      // An INSERT trigger (for example BEFORE INSERT ... RAISE(IGNORE)) can skip duplicates without a table constraint.
+      const table = unquote(m[2] ?? "").toLowerCase();
+      const t = tables.get(table) ?? { whole: false, constraints: [], defaults: new Map<string, ColumnDefault>() };
+      t.whole = false;
+      tables.set(table, t);
     } else if ((m = RENAME.exec(s))) {
       const from = unquote(m[1] ?? "").toLowerCase();
       const to = unquote(m[3] ?? "");

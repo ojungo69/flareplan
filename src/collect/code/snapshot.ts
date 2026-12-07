@@ -134,10 +134,10 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     const supplied = insertColumns(write.sql);
     const constraints = (byBinding.get(f.binding) ?? []).filter((c) => c.table.toLowerCase() === f.table.toLowerCase());
     const defaults = tables.get(f.binding)?.get(f.table.toLowerCase());
-    if (shape.ignoresDuplicate && !shape.conditional && defaults && supplied !== null && supplied !== "all") {
-      const hasKnownKey = constraints.some((c) => c.columns.every((col) => supplied.includes(col) || defaults.get(col) === "fixed"));
+    if (shape.ignoresDuplicate && !shape.conditional && defaults && supplied !== null) {
+      const hasKnownKey = constraints.some((c) => supplied === "all" || c.columns.every((col) => supplied.includes(col) || defaults.get(col) === "fixed"));
       if (!hasKnownKey) {
-        const hasPossibleKey = constraints.some((c) => c.columns.every((col) => supplied.includes(col) || defaults.has(col)));
+        const hasPossibleKey = supplied !== "all" && constraints.some((c) => c.columns.every((col) => supplied.includes(col) || defaults.has(col)));
         const mitigations = f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict");
         f = { ...f, mitigations, ...(hasPossibleKey && mitigations.length < f.mitigations.length ? { conflict_default_unknown: true as const } : {}) };
       }

@@ -197,7 +197,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
           const result = results.length === 1 ? results[0] : undefined;
           if (!result) return v;
           const body = result.frame!.fn.body;
-          if (mode === "condition" && body.type === "BlockStatement" &&
+          if (body.type === "BlockStatement" &&
               (body.body.at(-1)?.argument !== result.node || !body.body.slice(0, -1).every((n: N) => n.type === "VariableDeclaration" || n.type === "ExpressionStatement"))) return v;
           v = result;
         }
@@ -235,7 +235,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     while (seen.size < DEPENDENCY_LIMIT) {
       const node = unwrap(base.node);
       if (seen.has(node)) return null;
-      seen.add(base.node);
+      seen.add(node);
       if (node.type === "MemberExpression") {
         const name = memberName(node);
         if (name === null || node.optional) return null;
@@ -256,16 +256,16 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
   };
   // A captured cache can be populated after a read, for the next invocation. Follow only the expiry property,
   // never later writes to a local TTL or to the current read's options.
-  const cacheExpiry = (field: CacheAccess, at: Value): Value | null => {
+  const cacheExpiry = (field: CacheAccess, scope: N): Value | null => {
     if (field.owner.scope !== ctx.nodes[0] || field.path.length === 0) return null;
     const values = writes.get(field.owner);
-    if (values?.length !== 1 || !values[0]!.value || ctx.fnOf.get(values[0]!.node) !== ctx.fnOf.get(at.node)) return null;
+    if (values?.length !== 1 || !values[0]!.value || ctx.fnOf.get(values[0]!.node)?.node !== scope) return null;
     let node: N | null | undefined = values[0]!.value;
     for (const key of field.path) {
       if (!node) return null;
       node = propertyValue(unwrap(node), key);
     }
-    return node ? { ...at, node } : null;
+    return node ? { node, frame: null } : null;
   };
   const dependencies = (root: Value, followMembers = true): Value[] | null => {
     const seen = new Map<Frame | null, Set<N>>();
@@ -337,7 +337,7 @@ function requiredComparisons(test: N, truth: boolean, flow: ReturnType<typeof va
   return out;
 }
 
-function cacheBound(low: Value, high: Value, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value } | null {
+function cacheBound(low: Value, high: Value, scope: N, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value } | null {
   const age = flow.resolve(low, "duration");
   if (age.node.type === "BinaryExpression" && age.node.operator === "-" && isClock(flow.resolve({ ...age, node: age.node.left }, "duration").node)) {
     const field = flow.cacheAccess({ ...age, node: age.node.right });
@@ -345,8 +345,9 @@ function cacheBound(low: Value, high: Value, flow: ReturnType<typeof valueFlow>)
   }
   if (!isClock(age.node)) return null;
   const field = flow.cacheAccess(high);
-  const expiry = field && flow.cacheExpiry(field, high);
-  if (!field || !expiry) return null;
+  const rawExpiry = field && flow.cacheExpiry(field, scope);
+  if (!field || !rawExpiry) return null;
+  const expiry = flow.resolve(rawExpiry, "duration");
   const { node } = expiry;
   if (node.type !== "BinaryExpression" || node.operator !== "+") return null;
   if (isClock(flow.resolve({ ...expiry, node: node.left }, "duration").node)) return { field, duration: { ...expiry, node: node.right } };
@@ -374,7 +375,7 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     if (caches.length === 0) continue;
     const vars = new Set<string>();
     for (const { low, high } of requiredComparisons(guard.test, yes !== null, flow)) {
-      const bound = cacheBound(low, high, flow);
+      const bound = cacheBound(low, high, scope, flow);
       if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
       const made = flow.dependencies(bound.duration);
       if (!made) {

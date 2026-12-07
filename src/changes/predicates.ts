@@ -85,8 +85,11 @@ export async function absentWatchedPaths(root: StateRoot, d: Decision, cur: Deci
       }
     }
   }
-  if (paths.size === 0 || m.code.scope.not_examined.length > 0) return absent;
+  if (paths.size === 0) return absent;
+  const skipped = (path: string) => m.code.scope.not_examined.some(({ item, reason }) =>
+    reason !== "not_configured" && (item === "." || path === item || path.startsWith(`${item}/`)));
   for (const path of paths) {
+    if (skipped(path)) continue;
     try {
       await lstat(await safePath(root.repo, path));
     } catch (e) {

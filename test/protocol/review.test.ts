@@ -379,6 +379,20 @@ describe("what a reconsider-when watches is a dependency too", () => {
     expect(await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2)).toContainEqual(expect.objectContaining({ trigger: predicate, notify: true }));
   });
 
+  it("reports a watched deletion even while the entrypoint still imports it", async () => {
+    const predicate = { code_changed: "src/watched.ts" };
+    const entry = join(t.repo, "src/index.ts");
+    const watched = join(t.repo, predicate.code_changed);
+    await writeFile(watched, "export const value = 1;\n");
+    await appendFile(entry, '\nimport "./watched";\n');
+    await editProposal((p) => p.not_selected[0].reconsider_when.push(predicate));
+    const id = decisionOf((await t.run(["review", FILE])).env).id;
+    await rm(watched);
+    const { env } = await t.run(["explain", id], T2);
+    expect(env.results[0]).toMatchObject({ reconsider_when: expect.arrayContaining([{ candidate: expect.any(String), predicate, status: "fired" }]) });
+    expect(await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2)).toContainEqual(expect.objectContaining({ trigger: predicate, notify: true }));
+  });
+
   it("R3-20 explains how to clear scan gaps before rebaselining an entrypoint-limited watch", async () => {
     const entry = join(t.repo, "src/index.ts");
     await appendFile(entry, '\nimport "./missing";\n');
