@@ -123,7 +123,7 @@ describe("D1 review regressions", () => {
   });
 
   it("R2 SCAN-9 treats writes and escapes through aliases of members as possibly changing a bound value", () => {
-    const body = (between: string) => d1(`const row = key; const alias = row.key;
+    const body = (between: string) => d1(`const row = JSON.parse(key); const alias = row.key;
       if (await env.DB.prepare("SELECT id FROM claims WHERE id = ?").bind(row.key.id).first()) return;
       ${between}
       await env.DB.prepare("INSERT INTO claims(id) VALUES (?)").bind(row.key.id).run();`);
@@ -200,11 +200,12 @@ describe("D1 review regressions", () => {
   });
 
   it("SCAN-27 doesn't equate members of objects handed to other code", () => {
-    const body = (between: string) => d1(`if (await env.DB.prepare("SELECT id FROM claims WHERE id = ?").bind(key.id).first()) return;
-      ${between} await env.DB.prepare("INSERT INTO claims(id) VALUES (?)").bind(key.id).run();`);
-    expect(facts(body("mutate(key);"), "d1.check-then-act")[0]?.same_value_columns).toBeUndefined();
-    expect(facts(body("const alias = key; mutate(alias);"), "d1.check-then-act")[0]?.same_value_columns).toBeUndefined();
-    expect(facts(body("log(key.id);"), "d1.check-then-act")[0]?.same_value_columns).toEqual(["id"]);
+    const body = (between: string) => d1(`const parsed = JSON.parse(key);
+      if (await env.DB.prepare("SELECT id FROM claims WHERE id = ?").bind(parsed.id).first()) return;
+      ${between} await env.DB.prepare("INSERT INTO claims(id) VALUES (?)").bind(parsed.id).run();`);
+    expect(facts(body("mutate(parsed);"), "d1.check-then-act")[0]?.same_value_columns).toBeUndefined();
+    expect(facts(body("const alias = parsed; mutate(alias);"), "d1.check-then-act")[0]?.same_value_columns).toBeUndefined();
+    expect(facts(body("log(parsed.id);"), "d1.check-then-act")[0]?.same_value_columns).toEqual(["id"]);
   });
 
   it("SCAN-28 doesn't credit a returned outcome when the same-file caller ignores it", () => {

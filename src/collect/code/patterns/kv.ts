@@ -49,12 +49,19 @@ const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "Whil
 const DEPENDENCY_LIMIT = 4096;
 
 /** `Date.now()`, `performance.now()`, `new Date()`: the clock a cached value's age or expiry is read from. */
-function isClock(n: N): boolean {
+function isClock(n: N, ctx: Ctx): boolean {
   if (n.type !== "CallExpression" && n.type !== "NewExpression") return false;
   const callee = unwrap(n.callee);
-  if (n.type === "NewExpression") return callee.type === "Identifier" && callee.name === "Date";
+  if (n.type === "NewExpression") {
+    return callee.type === "Identifier" && callee.name === "Date" && !declared(callee, ctx.fnOf.get(callee)!) && n.arguments.length === 0;
+  }
   const base = callee.type === "MemberExpression" ? unwrap(callee.object) : null;
-  return memberName(callee) === "now" && base?.type === "Identifier" && (base.name === "Date" || base.name === "performance");
+  return (
+    memberName(callee) === "now" &&
+    base?.type === "Identifier" &&
+    (base.name === "Date" || base.name === "performance") &&
+    !declared(base, ctx.fnOf.get(base)!)
+  );
 }
 
 type Declaration = NonNullable<ReturnType<typeof declarationOf>>;
@@ -79,28 +86,63 @@ function returnValues(fn: N, ctx: Ctx): N[] {
   return nodesWithin(ctx, fn.body).flatMap((n) => n.type === "ReturnStatement" && n.argument && ctx.fnOf.get(n)?.node === fn ? [n.argument] : []);
 }
 
-function valueFlow(ctx: Ctx, uses: EnvUse[]) {
+function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
   const usesAt = new Map(uses.map((u) => [u.at, u]));
+  const kvOptionArgs = new Set<N>(ops.flatMap((o) => (isRead(o) && o.call.arguments[1] ? [unwrap(o.call.arguments[1])] : [])));
   const writes = new Map<Declaration, { node: N; value: N | null; definite: boolean }[]>();
   const crossFunctionWrites = new Set<Declaration>();
   const loopWrites = new Map<N, Map<Declaration, number>>();
   const returns = new Map<N, N[]>();
+  const objectAliases = new Map<Declaration, Declaration[]>();
+  const mutatedObjects = new Set<Declaration>();
+  const linkAlias = (a: Declaration, b: Declaration) => {
+    (objectAliases.get(a) ?? objectAliases.set(a, []).get(a)!).push(b);
+    (objectAliases.get(b) ?? objectAliases.set(b, []).get(b)!).push(a);
+  };
+  const baseDecl = (expr: N): Declaration | null => {
+    let e = unwrap(expr);
+    while (e.type === "MemberExpression") e = unwrap(e.object);
+    return e.type === "Identifier" ? (declarationOf(e, ctx) ?? null) : null;
+  };
   for (const n of ctx.nodes) {
+    if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.init) {
+      const a = declarationOf(n.id, ctx);
+      const b = baseDecl(n.init);
+      if (a && b) linkAlias(a, b);
+    } else if (n.type === "AssignmentExpression" && unwrap(n.left).type === "Identifier") {
+      const a = declarationOf(unwrap(n.left), ctx);
+      const b = baseDecl(n.right);
+      if (a && b) linkAlias(a, b);
+    } else if (n.type === "CallExpression" || n.type === "NewExpression") {
+      for (const arg of n.arguments as N[]) {
+        const inner = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
+        if (kvOptionArgs.has(inner)) continue;
+        const d = baseDecl(inner);
+        if (d) mutatedObjects.add(d);
+      }
+    }
     const target = n.type === "AssignmentExpression" ? unwrap(n.left)
-      : n.type === "UpdateExpression" ? unwrap(n.argument) : null;
+      : n.type === "UpdateExpression" ? unwrap(n.argument)
+      : n.type === "UnaryExpression" && n.operator === "delete" ? unwrap(n.argument) : null;
     if (!target) continue;
     let root = target;
     while (root.type === "MemberExpression") root = unwrap(root.object);
     const d = root.type === "Identifier" ? declarationOf(root, ctx) : null;
     if (!d) continue;
+    if (target !== root) mutatedObjects.add(d);
     const { cur, parent } = outerOf(n, ctx);
-    const definite = target === root && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
+    const definite = target === root && n.type === "AssignmentExpression" && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
     (writes.get(d) ?? writes.set(d, []).get(d)!).push({ node: n, value: definite ? n.right : null, definite });
     if (ctx.fnOf.get(d.site) !== ctx.fnOf.get(n)) crossFunctionWrites.add(d);
     for (let p = ctx.parent.get(n); p && p !== ctx.fnOf.get(n)?.node; p = ctx.parent.get(p)) {
       if (!LOOPS.has(p.type)) continue;
       const last = loopWrites.get(p) ?? loopWrites.set(p, new Map()).get(p)!;
       last.set(d, Math.max(n.end, last.get(d) ?? 0));
+    }
+  }
+  for (const d of [...mutatedObjects]) {
+    for (const alias of objectAliases.get(d) ?? []) {
+      if (!mutatedObjects.has(alias)) mutatedObjects.add(alias);
     }
   }
 
@@ -154,13 +196,47 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     const inner = { call, fn, parent: frame };
     return returns.get(fn)!.map((node) => ({ node, frame: inner }));
   };
-  const convert = (call: N): N | null => {
+  const convertKind = (call: N): { arg: N; kind: "Number" | "parseInt10" } | null => {
     if (call.type !== "CallExpression" || !call.arguments[0] || call.arguments[0].type === "SpreadElement") return null;
     const callee = unwrap(call.callee);
     const base = callee.type === "MemberExpression" ? unwrap(callee.object) : callee;
     if (base.type !== "Identifier" || declared(base, ctx.fnOf.get(base)!)) return null;
-    if (callee === base && (base.name === "Number" || base.name === "parseInt" && call.arguments[1]?.value === 10)) return call.arguments[0];
-    return base.name === "Number" && memberName(callee) === "parseInt" && call.arguments[1]?.value === 10 ? call.arguments[0] : null;
+    if (callee === base && base.name === "Number") return { arg: call.arguments[0], kind: "Number" };
+    if (callee === base && base.name === "parseInt" && call.arguments[1]?.value === 10) return { arg: call.arguments[0], kind: "parseInt10" };
+    if (base.name === "Number" && memberName(callee) === "parseInt" && call.arguments[1]?.value === 10) return { arg: call.arguments[0], kind: "parseInt10" };
+    return null;
+  };
+  const convert = (call: N): N | null => convertKind(call)?.arg ?? null;
+  const evalStaticNumber = (root: Value, depth = 0): number | null => {
+    if (depth > 32) return null;
+    const node = unwrap(root.node);
+    if (node.type === "Literal") {
+      return typeof node.value === "number" && Number.isFinite(node.value) ? node.value : null;
+    }
+    if (node.type === "Identifier") {
+      if (usesAt.has(node)) return null;
+      const other = valueOf(node);
+      if (other) return evalStaticNumber({ ...root, node: other }, depth + 1);
+      const arg = argument(root);
+      return arg ? evalStaticNumber(arg, depth + 1) : null;
+    }
+    if (node.type === "CallExpression") {
+      const conv = convertKind(node);
+      if (conv) {
+        const inner = resolve({ ...root, node: conv.arg });
+        const innerNode = unwrap(inner.node);
+        const raw =
+          innerNode.type === "Literal" && (typeof innerNode.value === "number" || typeof innerNode.value === "string")
+            ? innerNode.value
+            : evalStaticNumber(inner, depth + 1);
+        if (raw === null) return null;
+        const converted = conv.kind === "parseInt10" ? Number.parseInt(String(raw), 10) : Number(raw);
+        return Number.isFinite(converted) ? converted : null;
+      }
+      const single = singleReturn(node, root.frame);
+      return single ? evalStaticNumber(single, depth + 1) : null;
+    }
+    return null;
   };
   const argument = ({ node, frame }: Value): Value | null => {
     const d = declarationOf(node, ctx);
@@ -225,6 +301,9 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
   };
   const option = (arg: N | undefined) => {
     if (!arg) return {};
+    const argNode = unwrap(arg);
+    const argDecl = argNode.type === "Identifier" ? declarationOf(argNode, ctx) : null;
+    if (argDecl && mutatedObjects.has(argDecl)) return { cache_ttl_seconds: null };
     const options = resolve({ node: arg, frame: null }).node;
     if (options.type === "Literal" && (options.value === null || typeof options.value === "string")) return {};
     const value = propertyValue(options, "cacheTtl");
@@ -233,11 +312,12 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     let amount = resolve({ node: value, frame: null }, "duration");
     const { node } = amount;
     const ms = node.type === "BinaryExpression" && node.operator === "/" && unwrap(node.right).type === "Literal" && unwrap(node.right).value === 1000;
-    if (ms) amount = resolve({ ...amount, node: node.left }, "duration");
+    const rawTarget = ms ? { ...amount, node: node.left } : { node: value, frame: null };
+    if (ms) amount = resolve(rawTarget, "duration");
     const name = binding(amount);
     if (name) return ms ? { cache_ttl_ms_var: name } : { cache_ttl_var: name };
-    const raw = amount.node.type === "Literal" ? amount.node.value : null;
-    return { cache_ttl_seconds: typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw / (ms ? 1000 : 1) : null };
+    const raw = evalStaticNumber(rawTarget);
+    return { cache_ttl_seconds: raw !== null && Number.isFinite(raw) && raw >= 0 ? raw / (ms ? 1000 : 1) : null };
   };
   const cacheAccess = (value: Value): CacheAccess | null => {
     const path: string[] = [];
@@ -322,6 +402,9 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
           if (!single) return null;
           pending.push(single);
         } else pending.push(...returned(n, frame));
+      } else if (n.type === "NewExpression") {
+        if (!unconditional) add(...(n.arguments as N[]).filter((a) => a.type !== "SpreadElement"));
+        else return null;
       } else if (n.type === "BinaryExpression") {
         if (!unconditional || n.operator === "+") add(n.left, n.right);
         else return null;
@@ -369,29 +452,36 @@ function requiredComparisons(test: N, truth: boolean, flow: ReturnType<typeof va
       pending.push({ value: at(node.argument), truth: !path.truth });
     } else if (node.type === "LogicalExpression" && node.operator === (path.truth ? "&&" : "||")) {
       pending.push({ value: at(node.left), truth: path.truth }, { value: at(node.right), truth: path.truth });
-    } else if (path.truth && node.type === "BinaryExpression") {
-      if (node.operator === "<" || node.operator === "<=") out.push({ low: at(node.left), high: at(node.right) });
-      if (node.operator === ">" || node.operator === ">=") out.push({ low: at(node.right), high: at(node.left) });
+    } else if (node.type === "BinaryExpression") {
+      const op = path.truth
+        ? node.operator
+        : node.operator === "<" ? ">="
+        : node.operator === "<=" ? ">"
+        : node.operator === ">" ? "<="
+        : node.operator === ">=" ? "<"
+        : null;
+      if (op === "<" || op === "<=") out.push({ low: at(node.left), high: at(node.right) });
+      if (op === ">" || op === ">=") out.push({ low: at(node.right), high: at(node.left) });
     }
   }
   return out;
 }
 
-function cacheBound(low: Value, high: Value, scope: N, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value } | null {
+function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value } | null {
   const age = flow.resolve(low, "duration");
-  if (age.node.type === "BinaryExpression" && age.node.operator === "-" && isClock(flow.resolve({ ...age, node: age.node.left }, "duration").node)) {
+  if (age.node.type === "BinaryExpression" && age.node.operator === "-" && isClock(flow.resolve({ ...age, node: age.node.left }, "duration").node, ctx)) {
     const field = flow.cacheAccess({ ...age, node: age.node.right });
     if (field?.path.length) return { field, duration: high };
   }
-  if (!isClock(age.node)) return null;
+  if (!isClock(age.node, ctx)) return null;
   const field = flow.cacheAccess(high);
   const rawExpiry = field && flow.cacheExpiry(field, scope);
   if (!field || !rawExpiry) return null;
   const expiry = flow.resolve(rawExpiry, "duration");
   const { node } = expiry;
   if (node.type !== "BinaryExpression" || node.operator !== "+") return null;
-  if (isClock(flow.resolve({ ...expiry, node: node.left }, "duration").node)) return { field, duration: { ...expiry, node: node.right } };
-  if (isClock(flow.resolve({ ...expiry, node: node.right }, "duration").node)) return { field, duration: { ...expiry, node: node.left } };
+  if (isClock(flow.resolve({ ...expiry, node: node.left }, "duration").node, ctx)) return { field, duration: { ...expiry, node: node.right } };
+  if (isClock(flow.resolve({ ...expiry, node: node.right }, "duration").node, ctx)) return { field, duration: { ...expiry, node: node.left } };
   return null;
 }
 
@@ -402,7 +492,7 @@ const belongsToCache = (value: CacheAccess, clock: CacheAccess) => {
 };
 
 function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
-  const blocks = new Map<N, { guard: N; vars: Set<string> }[]>();
+  const blocks = new Map<N, { guard: N; refreshBranch: N | null; vars: Set<string> }[]>();
   for (const guard of nodesWithin(ctx, scope)) {
     const block = ctx.parent.get(guard);
     if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope) continue;
@@ -415,7 +505,7 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     if (caches.length === 0) continue;
     const vars = new Set<string>();
     for (const { low, high } of requiredComparisons(guard.test, yes !== null, flow)) {
-      const bound = cacheBound(low, high, scope, flow);
+      const bound = cacheBound(ctx, low, high, scope, flow);
       if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
       const made = flow.dependencies(bound.duration, false, true);
       if (!made) {
@@ -427,7 +517,8 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
         if (name && CACHE_VAR.test(name)) vars.add(name);
       }
     }
-    if (vars.size > 0) (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({ guard, vars });
+    const refreshBranch = yes !== null ? guard.alternate : guard.consequent;
+    if (vars.size > 0) (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({ guard, refreshBranch, vars });
   }
   return (read: N): string | null => {
     let nearest: { guard: N; vars: Set<string> } | undefined;
@@ -441,10 +532,11 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
         if (list[mid]!.guard.start < read.start) lo = mid + 1;
         else hi = mid;
       }
-      // At most one preceding guard can contain this read. It is not a guard that falls through to it.
+      const matches = (entry: { guard: N; refreshBranch: N | null; vars: Set<string> } | undefined) =>
+        Boolean(entry && (afterStatement(entry.guard, read, ctx) || (entry.refreshBranch && within(read, entry.refreshBranch))));
       const hit = list[lo - 1];
-      const candidate = hit && afterStatement(hit.guard, read, ctx) ? hit : list[lo - 2];
-      if (candidate && afterStatement(candidate.guard, read, ctx) && (!nearest || candidate.guard.end > nearest.guard.end)) nearest = candidate;
+      const candidate = matches(hit) ? hit : matches(list[lo - 2]) ? list[lo - 2] : undefined;
+      if (candidate && (!nearest || candidate.guard.end > nearest.guard.end)) nearest = candidate;
     }
     return nearest?.vars.size === 1 ? [...nearest.vars][0]! : null;
   };
@@ -462,7 +554,7 @@ const isRead = (o: KvOp) => o.op === "get" || o.op === "getWithMetadata";
 
 export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
   const drafts: Draft[] = [];
-  const flow = valueFlow(ctx, uses);
+  let flow: ReturnType<typeof valueFlow> | null = null;
   const units = new Map<N, ReturnType<typeof cacheGuards>>();
   for (const [i, o] of ops.entries()) {
     const unit = unitOf(o.fn);
@@ -484,6 +576,7 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       }
     }
     if (isRead(o) && (FLAG.test(o.binding) || FLAG.test(o.keyText) || FLAG.test(receiver(o.call, ctx) ?? ""))) {
+      flow ??= valueFlow(ctx, uses, ops);
       const own = o.fn.node;
       if (own && !units.has(own)) units.set(own, cacheGuards(ctx, own, flow));
       const option = o.call.arguments.some((arg: N) => arg.type === "SpreadElement") ? { cache_ttl_seconds: null } : flow.option(o.call.arguments[1]);

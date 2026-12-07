@@ -188,8 +188,10 @@ function boundThrough(p: N, path: ResultPath, duplicate: ValueOnDuplicate): { id
   if (p.type === "ArrayPattern") return p.elements.flatMap((e: N | null, i: number) =>
     e && path[0]?.includes(String(i)) ? boundThrough(e, path.slice(1), undefined) : []);
   if (p.type !== "ObjectPattern") return [];
-  return p.properties.flatMap((q: N) => q.type === "Property" && path[0]?.includes(keyName(q.key, q.computed) ?? "")
-    ? boundThrough(q.value, path.slice(1), duplicate) : []);
+  return p.properties.flatMap((q: N) => {
+    const k = q.type === "Property" ? keyName(q.key, q.computed) : null;
+    return k !== null && path[0]?.includes(k) ? boundThrough(q.value, path.slice(1), k === "0" ? undefined : duplicate) : [];
+  });
 }
 
 function comparedOnDuplicate(bin: N, cur: N, duplicate: ValueOnDuplicate): boolean | undefined {
@@ -297,6 +299,7 @@ function directFunction(fn: N, ctx: Ctx): boolean {
 }
 
 type Placed = { node: N; at: number; visit: string | null; effect?: SideEffect };
+type PlacedAck = { node: N; at: number; visit: string | null };
 type Decision = { node: N; duplicate: boolean; consumer: boolean };
 type ValueOnDuplicate = number | string | null | undefined | boolean;
 
@@ -304,7 +307,7 @@ type ValueOnDuplicate = number | string | null | undefined | boolean;
 function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen: Set<N>): {
   scope: Placed[];
   unseen: Placed[];
-  acks: Set<N>;
+  acks: PlacedAck[];
   decisions(start: N, paths: ResultPath[], method: string | null): Decision[];
   roleOf(ref: N, visit: string | null): Role | undefined;
 } {
@@ -355,7 +358,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     for (const name of boundNames(n.id)) {
       if (scope === program) topValues.set(name, unwrap(n.init));
       if (source === null) continue;
-      for (const decl of fn.names.get(name) ?? []) if (decl.scope === scope) {
+      for (const decl of fn.names.get(name)?.get(scope) ?? []) {
         link(decl, source);
         link(source, decl);
       }
@@ -704,8 +707,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (allowedPrimitive(n)) return true;
       if (t && unwrap(n.callee).type === "Identifier" && directFunction(t.fn, ctx)) return n.arguments.every((a: N) => plainArgument(a));
       if (!messageIterator(n) || n.arguments.length !== 1) return false;
-      const cb = unwrap(n.arguments[0]);
-      return isFunction(cb) && !cb.generator || cb.type === "Identifier" && !!fnRef(cb) && directFunction(fnRef(cb)!, ctx);
+      const method = memberName(unwrap(n.callee));
+      const cb: N = unwrap(n.arguments[0]);
+      const inline = isFunction(cb);
+      const targetFn = inline ? cb : (cb as N).type === "Identifier" ? fnRef(cb as N) : null;
+      if (!targetFn || targetFn.generator) return false;
+      if (method === "forEach" && targetFn.async) return false;
+      return inline || directFunction(targetFn, ctx);
     };
     const effect = (n: N): SideEffect | undefined => {
       if (n.type !== "CallExpression") return undefined;
@@ -735,12 +743,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
    * keeps its own nodes and whether it runs code not seen; `callers` keeps where it is called from, a position in the
    * consumer or the key of a function that calls it. A call that gives other names known values is followed again.
    */
-  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[] };
+  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[]; acks: N[] };
   type Lexical = { key: string | null; scope: ReturnType<typeof scopeOf>; parts: Set<N>; parent?: Lexical };
   const followed = new Map<string, Visit>();
   const callers = new Map<string, (number | string)[]>();
   const callsTo = new Map<N, Set<N>>();
-  const acks = new Set<N>();
+  const acks: PlacedAck[] = [];
   const roleAt = new Map<string | null, (n: N) => Role | undefined>();
   const lexicalParts = new Set<N>();
   const deferred: { fn: N; owner: Lexical }[] = [];
@@ -755,7 +763,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const key = part ? `${part}:${keyOf(t)}` : keyOf(t);
     (callers.get(key) ?? callers.set(key, []).get(key)!).push(from);
     if (followed.has(key)) return;
-    const own: Visit = { nodes: [], unseen: [] };
+    const own: Visit = { nodes: [], unseen: [], acks: [] };
     followed.set(key, own);
     visit(t.fn, key, own, t.given, owner);
   };
@@ -785,8 +793,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const run = (t: Target) => follow(t, key ?? n.start, lexical);
       const effect = s.effect(n);
       if (effect || !effectOf.has(n)) {
-        if (own) own.nodes.push({ node: n, effect });
-        else out.push({ node: n, at: n.start, visit: null, effect });
+        if (own) {
+          if (effect) own.nodes.push({ node: n, effect });
+        } else out.push({ node: n, at: n.start, visit: null, effect });
       } else notSeen();
       const read = n.type === "Identifier" && !namesOnly(ctx, n) && !(ctx.parent.get(n)?.type === "VariableDeclarator" && ctx.parent.get(n)!.id === n);
       const unsupported = UNSUPPORTED.has(n.type) ||
@@ -802,7 +811,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       // Still collect effects from callbacks we can name when the caller itself is outside the allowlist.
       if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
-      if (n.type === "CallExpression" && s.isAck(n)) acks.add(n);
+      if (n.type === "CallExpression" && s.isAck(n)) {
+        if (own) own.acks.push(n);
+        else acks.push({ node: n, at: n.start, visit: null });
+      }
       const messages = s.messageIterator(n);
       const takesData = s.allowed(n, null) && !messages;
       for (const [i, arg] of n.arguments.entries()) {
@@ -844,6 +856,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     for (const at of runsAt.get(key)!) {
       for (const item of own.nodes) out.push({ ...item, at, visit: key });
       for (const node of own.unseen) unseen.push({ node, at, visit: key });
+      for (const node of own.acks) acks.push({ node, at, visit: key });
     }
   }
   const returns = new Map<N, N | null>();
@@ -952,7 +965,9 @@ function messageLoops(ctx: Ctx, consumer: N): { variable: string; body: N }[] {
     } else if (n.type === "CallExpression") {
       const callee = unwrap(n.callee);
       const cb = n.arguments[0] ? unwrap(n.arguments[0]) : null;
-      if (callee.type !== "MemberExpression" || !LOOP_METHODS.has(memberName(callee) ?? "") || !isMessages(callee.object) || !isFunction(cb)) continue;
+      const method = callee.type === "MemberExpression" ? memberName(callee) : null;
+      if (!method || !LOOP_METHODS.has(method) || !isMessages(callee.object) || !isFunction(cb)) continue;
+      if (method === "forEach" && cb.async) continue;
       if (cb.params[0]?.type === "Identifier") out.push({ variable: cb.params[0].name, body: cb.body });
     }
   }
@@ -1002,17 +1017,27 @@ function sendsMessageKeys(
     const origin = instance(callee.object);
     if (origin) (mutations.get(origin) ?? mutations.set(origin, []).get(origin)!).push(n);
   }
-  // Undefined means a known absent property, null means an object whose own properties cannot be established.
+  // Undefined means a known absent property, null means an object whose own properties cannot be established
+  // or whose case-variant keys would both be appended to Headers.
   const prop = (expr: N | undefined, match: (name: string) => boolean): N | null | undefined => {
     if (!expr) return undefined;
     const obj = initOf(expr);
     if (obj.type !== "ObjectExpression") return null;
-    for (const p of (obj.properties as N[]).toReversed()) {
+    const own = new Map<string, N | null>();
+    for (const p of obj.properties as N[]) {
       const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
       if (name === null) return null;
-      if (match(name)) return p.kind === "init" && !p.method ? p.value : null;
+      own.set(name, p.kind === "init" && !p.method ? p.value : null);
     }
-    return undefined;
+    let hit: N | null | undefined = undefined;
+    let count = 0;
+    for (const [name, value] of own) {
+      if (!match(name)) continue;
+      count++;
+      if (count > 1) return null;
+      hit = value;
+    }
+    return hit;
   };
   const isKey = (name: string) => /^idempotency-key$/i.test(name);
   const messageAt = (expr: N, visit: string | null): string | null => {
@@ -1186,7 +1211,7 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   }
   const { scope, unseen, acks: ackCalls, decisions, roleOf } = consumer
     ? reach(ctx, consumer, effectOf, new Set(stmts.filter((s) => s.executionUnseen).map((s) => s.call)))
-    : { scope: [], unseen: [], acks: new Set<N>(), decisions: () => [], roleOf: () => undefined };
+    : { scope: [] as Placed[], unseen: [] as Placed[], acks: [] as PlacedAck[], decisions: () => [] as Decision[], roleOf: () => undefined };
   if (handler.wrapper) unseen.push({ node: handler.wrapper, at: -1, visit: null });
   const partial = !consumer || unseen.length > 0;
   // An empty effect list from a partial scan does not establish that the consumer has no effects.
@@ -1242,9 +1267,18 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   // An ack counts only in a loop that reaches an effect (by where the effect runs, so helpers count) or a call that was
   // not followed (its effects are unknown but run in that loop): acks in a loop of their own, after the effects, leave
   // one failure free to send the whole batch again (spec §9.3).
-  const isAck = (n: N, v: string) => ackCalls.has(n) && isIdent(unwrap(n.callee).object, v);
   const inBody = (l: { body: N }, at: number) => at >= l.body.start && at < l.body.end;
-  const acks = loops.some((l) => (effects.some((x) => inBody(l, x.at)) || unseen.some((u) => inBody(l, u.at))) && inLoop(l, isAck));
+  const loopAck = (l: { variable: string; body: N }) =>
+    ackCalls.some((a) => {
+      if (a.visit === null) return within(a.node, l.body) && isIdent(unwrap(a.node.callee).object, l.variable);
+      if (!inBody(l, a.at)) return false;
+      if (within(a.node, l.body)) return isIdent(unwrap(a.node.callee).object, l.variable);
+      const anchor = anchors.get(a.at);
+      if (anchor?.type !== "CallExpression") return false;
+      const msgArgs = (anchor.arguments as N[]).filter((arg) => roleOf(arg, null) === "message");
+      return msgArgs.length > 0 && msgArgs.every((arg) => isIdent(arg, l.variable));
+    });
+  const acks = loops.some((l) => (effects.some((x) => inBody(l, x.at)) || unseen.some((u) => inBody(l, u.at))) && loopAck(l));
   return [
     {
       symbol: fn,

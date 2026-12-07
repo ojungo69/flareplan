@@ -19,6 +19,8 @@ export interface ParsedFile {
   facts: CodeFact[];
   /** Members of `interface Env` that can hold a string (secret candidates). */
   envMembers?: string[];
+  /** Named and star module exports, used to establish whether a DO class is exported by `config.main`. */
+  exports?: { named: { exported: string; local: string | null; from: string | null }[]; star: string[] };
   /** Parts of an examined file the scanner could not follow: a computed import, SQL that is not a literal, an untyped binding. */
   notExamined?: Scope["not_examined"];
 }
@@ -112,6 +114,10 @@ const FileLine = z.object({
   imports: z.array(z.string()),
   facts: z.array(CodeFact),
   envMembers: z.array(z.string()).optional(),
+  exports: z.object({
+    named: z.array(z.object({ exported: z.string(), local: z.string().nullable(), from: z.string().nullable() })),
+    star: z.array(z.string()),
+  }).optional(),
   notExamined: z.array(z.object({ item: z.string().max(300), reason: NotExaminedReason })).optional(),
 });
 

@@ -430,7 +430,7 @@ describe("queue consumer", () => {
       async function send(env: Env, m) { await env.OUT.send(m.body); }
       export default {
         async queue(batch, env) {
-          batch.messages.forEach(async (m) => { await send(env, m); await notify(m); if (m.id) m.ack(); });
+          await Promise.all(batch.messages.map(async (m) => { await send(env, m); await notify(m); if (m.id) m.ack(); }));
         },
       };`,
       { OUT: "queue_producer" },

@@ -1,9 +1,11 @@
 import type { D1Mitigation } from "../../../core/schema/code.ts";
 import {
+  afterStatement,
   type BindingCall,
   bindingCall,
   type Ctx,
   declarationOf,
+  declared,
   type Draft,
   type Fn,
   isFunction,
@@ -20,13 +22,17 @@ import {
   unitOf,
   unwrap,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, type SqlShape, updatedColumns } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, sqlLower, type SqlShape, updatedColumns } from "../sql.ts";
 import { isGlobalFetch } from "./handlers.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
 // D1 methods that run no SQL of their own here (batch runs prepared statements, seen where they are prepared).
 // Any other, `exec` first, runs SQL this scanner does not classify or returns a handle it does not follow.
 const NO_SQL = new Set(["prepare", "batch", "withSession", "getBookmark"]);
+
+export type BindArg = { value: string | null; nonNull: boolean };
+
+export type D1Run = { node: N; unit: Fn; at: number; checked: boolean; checkedRows: boolean; args: BindArg[] | null };
 
 export interface D1Stmt extends BindingCall {
   /** Null when the SQL is not a literal (reported as not examined): it still runs, and may write. */
@@ -41,7 +47,7 @@ export interface D1Stmt extends BindingCall {
    * statements in the order it lists them. `args` names the value of each `.bind()` argument of the run (see
    * Variables.valueOf), null where it is not known; `args` itself is null after a spread.
    */
-  runs: { node: N; at: number; checked: boolean; args: (string | null)[] | null }[];
+  runs: D1Run[];
 }
 
 /**
@@ -65,8 +71,118 @@ interface Variables {
   /** Whether the variable keeps the value it is declared with: never assigned, declared again, or a `var` in a loop. */
   fixed(key: string): boolean;
   references: Map<string, N[]>;
-  /** What a `.bind()` argument holds, the same string wherever it holds the same value; null when not known. */
-  valueOf(arg: N): string | null;
+  /** What a `.bind()` argument holds, the same string wherever it holds the same value, and whether it is proven non-null. */
+  valueOf(arg: N, runNode: N): BindArg;
+}
+
+function canonicalNumber(n: number): string | null {
+  if (!Number.isFinite(n)) return null;
+  if (Number.isInteger(n) && !Number.isSafeInteger(n)) return null;
+  return `=N:${Object.is(n, -0) ? 0 : n}`;
+}
+
+function numericLiteral(node: N): number | null {
+  const a = unwrap(node);
+  if (a.type === "Literal" && typeof a.value === "number") return a.value;
+  if (a.type === "UnaryExpression" && (a.operator === "-" || a.operator === "+")) {
+    const inner = unwrap(a.argument);
+    if (inner.type === "Literal" && typeof inner.value === "number") return a.operator === "-" ? -inner.value : inner.value;
+  }
+  return null;
+}
+
+function isPlainObjectLiteral(node: N): boolean {
+  if (node.type !== "ObjectExpression") return false;
+  return (node.properties as N[]).every((p) => p.type === "Property" && p.kind === "init" && keyName(p.key, p.computed) !== null);
+}
+
+function isJsonDataSource(node: N, ctx: Ctx): boolean {
+  const e = unwrap(node);
+  if (e.type === "CallExpression") {
+    const callee = unwrap(e.callee);
+    if (callee.type === "MemberExpression" && memberName(callee) === "parse") {
+      const obj = unwrap(callee.object);
+      if (obj.type === "Identifier" && obj.name === "JSON" && !declared(obj, ctx.fnOf.get(obj)!)) return true;
+    }
+  }
+  if (e.type === "AwaitExpression") {
+    const inner = unwrap(e.argument);
+    if (inner.type === "CallExpression" && memberName(unwrap(inner.callee)) === "json") return true;
+  }
+  return false;
+}
+
+function isNonNullInit(node: N, ctx: Ctx): boolean {
+  const e = unwrap(node);
+  if (numericLiteral(e) !== null) return true;
+  if (e.type === "Literal" && (typeof e.value === "string" || typeof e.value === "boolean")) return true;
+  if (e.type === "TemplateLiteral") return true;
+  if (e.type === "CallExpression") {
+    const callee = unwrap(e.callee);
+    if (callee.type === "Identifier" && (callee.name === "String" || callee.name === "Number" || callee.name === "Boolean") && !declared(callee, ctx.fnOf.get(callee)!)) {
+      return true;
+    }
+    if (callee.type === "MemberExpression" && memberName(callee) === "randomUUID") {
+      const obj = unwrap(callee.object);
+      if (obj.type === "Identifier" && obj.name === "crypto" && !declared(obj, ctx.fnOf.get(obj)!)) return true;
+    }
+  }
+  return false;
+}
+
+function alwaysExits(stmt: N | null | undefined): boolean {
+  if (!stmt) return false;
+  if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
+  if (stmt.type === "BlockStatement") {
+    const body = stmt.body as N[];
+    return body.length > 0 && alwaysExits(body.at(-1));
+  }
+  return false;
+}
+
+function nullGuardedVar(test: N, keyOf: (id: N) => string | null): string | null {
+  const e = unwrap(test);
+  if (e.type === "UnaryExpression" && e.operator === "!") {
+    const arg = unwrap(e.argument);
+    return arg.type === "Identifier" ? keyOf(arg) : null;
+  }
+  if (e.type === "BinaryExpression" && (e.operator === "==" || e.operator === "===")) {
+    const left = unwrap(e.left);
+    const right = unwrap(e.right);
+    const isNullish = (n: N) => (n.type === "Literal" && n.value === null) || (e.operator === "==" && n.type === "Identifier" && n.name === "undefined");
+    if (left.type === "Identifier" && isNullish(right)) return keyOf(left);
+    if (right.type === "Identifier" && isNullish(left)) return keyOf(right);
+  }
+  if (e.type === "BinaryExpression" && e.operator === "!==") {
+    const left = unwrap(e.left);
+    const right = unwrap(e.right);
+    const checkTypeof = (a: N, b: N) => {
+      if (a.type !== "UnaryExpression" || a.operator !== "typeof" || b.type !== "Literal") return null;
+      if (b.value !== "string" && b.value !== "number" && b.value !== "boolean") return null;
+      const arg = unwrap(a.argument);
+      return arg.type === "Identifier" ? keyOf(arg) : null;
+    };
+    return checkTypeof(left, right) ?? checkTypeof(right, left);
+  }
+  if (e.type === "LogicalExpression" && e.operator === "||") {
+    const checkEq = (n: N, target: "null" | "undefined") => {
+      const x = unwrap(n);
+      if (x.type !== "BinaryExpression" || (x.operator !== "===" && x.operator !== "==")) return null;
+      const match = (a: N, b: N) => {
+        if (a.type !== "Identifier") return null;
+        if (target === "null" ? b.type === "Literal" && b.value === null : b.type === "Identifier" && b.name === "undefined") return keyOf(a);
+        return null;
+      };
+      return match(unwrap(x.left), unwrap(x.right)) ?? match(unwrap(x.right), unwrap(x.left));
+    };
+    const lNull = checkEq(e.left, "null");
+    const rUndef = checkEq(e.right, "undefined");
+    if (lNull && lNull === rUndef) return lNull;
+    const lUndef = checkEq(e.left, "undefined");
+    const rNull = checkEq(e.right, "null");
+    if (lUndef && lUndef === rNull) return lUndef;
+  }
+  return null;
 }
 
 const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
@@ -106,7 +222,13 @@ function variables(ctx: Ctx): Variables {
   };
   // A variable may also hold a member of another variable, such as `const key = row.key`.
   const aliases: [N, N][] = [];
+  const inits = new Map<string, N>();
+  const nonNullGuards = new Map<string, N[]>();
   for (const n of ctx.nodes) {
+    if (n.type === "IfStatement" && alwaysExits(n.consequent)) {
+      const guarded = nullGuardedVar(n.test, keyOf);
+      if (guarded) (nonNullGuards.get(guarded) ?? nonNullGuards.set(guarded, []).get(guarded)!).push(n);
+    }
     if (n.type === "VariableDeclarator") {
       const decl = ctx.parent.get(n)!;
       // Declared once, a `var` in a loop is set on every pass.
@@ -115,7 +237,11 @@ function variables(ctx: Ctx): Variables {
         for (const id of rootsOf(n.id)) if (keyOf(id) !== null) looped.add(keyOf(id)!);
         break;
       }
-      if (n.id.type === "Identifier" && n.init) aliases.push([n.id, n.init]);
+      if (n.id.type === "Identifier" && n.init) {
+        aliases.push([n.id, n.init]);
+        const k = keyOf(n.id);
+        if (k !== null) inits.set(k, n.init);
+      }
     } else if (n.type === "AssignmentExpression") {
       targets.push(n.left);
       if (unwrap(n.left).type === "Identifier") aliases.push([unwrap(n.left), n.right]);
@@ -195,18 +321,68 @@ function variables(ctx: Ctx): Variables {
     escapeMemo.set(signature, uncertain);
     return uncertain;
   };
+  // Establish whether a member path reads only plain data properties (JSON.parse, await *.json(), or plain object literals).
+  const isPlainData = (key: string, path: string[], seen = new Set<string>()): boolean => {
+    if (rebound.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    const init = inits.get(key);
+    if (!init) return false;
+    const e = unwrap(init);
+    if (isJsonDataSource(e, ctx)) return true;
+    if (isPlainObjectLiteral(e)) {
+      let cur: N = e;
+      for (let i = 0; i < path.length; i++) {
+        if (!isPlainObjectLiteral(cur)) return false;
+        const prop = (cur.properties as N[]).findLast((p) => p.type === "Property" && keyName(p.key, p.computed) === path[i]);
+        if (!prop) return true;
+        if (i + 1 < path.length) {
+          const val = unwrap(prop.value);
+          if (isJsonDataSource(val, ctx)) return true;
+          if (isPlainObjectLiteral(val)) {
+            cur = val;
+            continue;
+          }
+          const mp = memberPath(val);
+          if (mp.key !== null && !mp.path.includes(null)) return isPlainData(mp.key, [...(mp.path as string[]), ...path.slice(i + 1)], seen);
+          return false;
+        }
+      }
+      return true;
+    }
+    const mp = memberPath(e);
+    if (mp.key !== null && !mp.path.includes(null)) return isPlainData(mp.key, [...(mp.path as string[]), ...path], seen);
+    return false;
+  };
+  const varIsNonNull = (key: string, runNode: N, seen = new Set<string>()): boolean => {
+    if (rebound.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    if ((nonNullGuards.get(key) ?? []).some((stmt) => afterStatement(stmt, runNode, ctx))) return true;
+    const init = inits.get(key);
+    if (!init) return false;
+    const e = unwrap(init);
+    if (isNonNullInit(e, ctx)) return true;
+    if (e.type === "Identifier") {
+      const k = keyOf(e);
+      if (k !== null) return varIsNonNull(k, runNode, seen);
+    }
+    return false;
+  };
   return {
     keyOf,
     references,
     fixed: (key) => !rebound.has(key),
-    valueOf(arg) {
+    valueOf(arg, runNode) {
       const a = unwrap(arg);
-      if (a.type === "Literal" && ["string", "number", "boolean"].includes(typeof a.value)) return `=${JSON.stringify(a.value)}`;
+      const num = numericLiteral(a);
+      if (num !== null) return { value: canonicalNumber(num), nonNull: true };
+      if (a.type === "Literal" && (typeof a.value === "string" || typeof a.value === "boolean")) {
+        return { value: `=${JSON.stringify(a.value)}`, nonNull: true };
+      }
       const { key, path } = memberPath(a);
-      if (key === null || path.includes(null) || (path.length === 0 ? rebound : changing).has(key)) return null;
-      // A call can mutate the object passed to it, including members reached through another name for that object.
-      if (path.length > 0 && mayEscape(key, path)) return null;
-      return JSON.stringify([key, ...path]);
+      if (key === null || path.includes(null) || (path.length === 0 ? rebound : changing).has(key)) return { value: null, nonNull: false };
+      if (path.length > 0 && (mayEscape(key, path) || !isPlainData(key, path as string[]))) return { value: null, nonNull: false };
+      const nonNull = path.length === 0 && varIsNonNull(key, runNode);
+      return { value: JSON.stringify([key, ...path]), nonNull };
     },
   };
 }
@@ -363,9 +539,15 @@ export function resultPaths(method: string | null, returning: boolean): ResultPa
   return returning ? [CHANGES, ROWS] : [CHANGES];
 }
 
-/** Whether a statement's result is checked: what tells whether the run changed a row is read where it decides something (spec §8.1). */
-function resultChecked(exec: N, r: Reads, returning: boolean): boolean {
-  return resultPaths(memberName(unwrap(exec.callee)), returning).some((path) => reaches(exec, path, r, 4));
+/** Whether a statement's result is checked: meta.changes and RETURNING rows are tracked separately (spec §8.1). */
+function resultChecked(exec: N, r: Reads, returning: boolean): { changes: boolean; rows: boolean } {
+  const method = memberName(unwrap(exec.callee));
+  if (method === "first") return { changes: false, rows: returning && reaches(exec, [], r, 4) };
+  if (method !== "run" && method !== "all") return { changes: false, rows: false };
+  return {
+    changes: reaches(exec, CHANGES, r, 4),
+    rows: returning && reaches(exec, ROWS, r, 4),
+  };
 }
 
 /** `<D1 binding>.prepare(<literal SQL>)` statements; a non-literal SQL string is a spot not examined. */
@@ -445,16 +627,22 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
     const keys: (N | string)[] = stable ? [c.call, heldKey] : [c.call];
     const shape = classifySql(sql ?? "");
     // A run binds its own arguments, or runs with those the kept statement was bound with.
-    const argsOf = (from: N) => {
+    const argsOf = (from: N, runNode: N): BindArg[] | null => {
       const list = bindOf(from) ?? (stable ? bindOf(prepared) : null) ?? [];
-      return list.some((a) => a.type === "SpreadElement") ? null : list.map((a) => vars.valueOf(a));
+      return list.some((a) => a.type === "SpreadElement") ? null : list.map((a) => vars.valueOf(a, runNode));
     };
-    const runs = [
+    const runs: D1Run[] = [
       ...keys
         .flatMap((k) => execs.get(k) ?? [])
-        .map((e) => ({ node: e, at: e.start, checked: shape.op !== "select" && resultChecked(e, reads, shape.returning), args: argsOf(unwrap(e.callee).object) })),
+        .map((e) => {
+          const res = shape.op !== "select" ? resultChecked(e, reads, shape.returning) : { changes: false, rows: false };
+          return { node: e, unit: unitOf(ctx.fnOf.get(e)!), at: e.start, checked: res.changes || res.rows, checkedRows: res.rows, args: argsOf(unwrap(e.callee).object, e) };
+        }),
       // A batch's results are not read per statement here, so a batch run is never a checked one.
-      ...keys.flatMap((k) => batches.get(k) ?? []).map((item) => ({ node: batchOf.get(item)!, at: item.start, checked: false, args: argsOf(item) })),
+      ...keys.flatMap((k) => batches.get(k) ?? []).map((item) => {
+        const batchNode = batchOf.get(item)!;
+        return { node: batchNode, unit: unitOf(ctx.fnOf.get(batchNode)!), at: item.start, checked: false, checkedRows: false, args: argsOf(item, batchNode) };
+      }),
     ].sort((a, b) => a.at - b.at);
     const refs = stable ? vars.references.get(heldKey) ?? [] : [];
     const recognized = new Set(keys.flatMap((k) => [
@@ -473,22 +661,28 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
 
 export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
   const drafts: Draft[] = [];
-  // The literal SELECTs of each function: a check-then-act pairs a write with one that runs before it there. And its
-  // literal DELETEs and UPDATEs, which may clear the key between the two.
-  const reads = new Map<Fn, D1Stmt[]>();
-  const clears = new Map<Fn, D1Stmt[]>();
+  // Group executed SELECTs and clears by their execution unit (not prepare scope) so separate functions sharing
+  // module-prepared statements never pair falsely.
+  type UnitStmt = { stmt: D1Stmt; runs: D1Run[] };
+  const reads = new Map<Fn, UnitStmt[]>();
+  const clears = new Map<Fn, UnitStmt[]>();
+  const runsByUnit = (runs: D1Run[]) => {
+    const m = new Map<Fn, D1Run[]>();
+    for (const r of runs) (m.get(r.unit) ?? m.set(r.unit, []).get(r.unit)!).push(r);
+    return m;
+  };
   for (const r of stmts) {
     const into = r.sql === null ? null : r.shape.op === "select" ? reads : r.shape.op === "delete" || r.shape.op === "update" ? clears : null;
     if (!into || !r.runs.length) continue;
-    const unit = unitOf(r.fn);
-    (into.get(unit) ?? into.set(unit, []).get(unit)!).push(r);
+    for (const [unit, unitRuns] of runsByUnit(r.runs)) {
+      (into.get(unit) ?? into.set(unit, []).get(unit)!).push({ stmt: r, runs: unitRuns });
+    }
   }
-  const firstRun = (s: D1Stmt) => s.runs[0]!.at;
   for (const s of stmts) {
     if (s.sql === null) continue;
-    const fn = unitName(s.fn);
+    const prepFn = unitName(s.fn);
     drafts.push({
-      symbol: fn,
+      symbol: prepFn,
       at: s.call.start,
       fact: {
         kind: "d1.statement",
@@ -500,91 +694,98 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         checks_changes: s.checksChanges,
         returning: s.shape.returning,
         in_batch: s.inBatch,
-        fn,
+        fn: prepFn,
         loc: locAt(ctx, s.call.start),
       },
     });
     const table = s.shape.table;
     if ((s.shape.op !== "insert" && s.shape.op !== "update") || table === null || !s.runs.length) continue;
-    // A SELECT on the same table that runs before the write in the same function: two requests can both pass the
-    // check. Each run counts, since a statement prepared once can run before the check and again after it; two run
-    // by one batch() run in the order it lists them.
-    const runs = s.runs;
-    const last = runs.at(-1)!.at;
-    let read: D1Stmt | null = null;
-    for (const r of reads.get(unitOf(s.fn)) ?? []) {
-      const before = r.binding === s.binding && r.shape.table?.toLowerCase() === table.toLowerCase() && firstRun(r) < last;
-      if (before && (read === null || firstRun(r) > firstRun(read))) read = r;
+    for (const [execUnit, runs] of runsByUnit(s.runs)) {
+      const last = runs.at(-1)!.at;
+      let read: UnitStmt | null = null;
+      for (const r of reads.get(execUnit) ?? []) {
+        const before = r.stmt.binding === s.binding && sqlLower(r.stmt.shape.table ?? "") === sqlLower(table) && r.runs[0]!.at < last;
+        if (before && (read === null || r.runs[0]!.at > read.runs[0]!.at)) read = r;
+      }
+      if (!read) continue;
+      // The runs after the check are the ones that race: a changes check names a winner only if each of them makes one.
+      const after = read.runs[0]!.at;
+      const checked = !s.executionUnseen && runs.every((x) => x.at < after || x.checked);
+      const checkedRows = !s.executionUnseen && runs.every((x) => x.at < after || x.checkedRows);
+      const keyed = [...predicateColumns(read.stmt.sql ?? "")];
+      const cleared =
+        s.shape.op === "insert" &&
+        (clears.get(execUnit) ?? []).some(
+          (t) =>
+            t.stmt.binding === s.binding &&
+            sqlLower(t.stmt.shape.table ?? "") === sqlLower(table) &&
+            (t.stmt.shape.op === "delete" || keyed.some((c) => updatedColumns(t.stmt.sql ?? "").has(c))) &&
+            t.runs.some((x) => x.at > after && x.at < last),
+        );
+      const overwrites = s.shape.onConflict && !s.shape.ignoresDuplicate;
+      const conditional = s.shape.conditional || s.shape.ignoresDuplicate;
+      const mitigations: D1Mitigation[] = [];
+      if (!overwrites && !cleared) {
+        if (s.shape.conditional) mitigations.push("conditional_where");
+        if (conditional && checked) mitigations.push("checks_changes");
+        // A returned row names the winner only to code that actually reads returned rows.
+        if (conditional && s.shape.returning && checkedRows) mitigations.push("returning");
+        if (s.shape.ignoresDuplicate && checked) mitigations.push("on_conflict");
+      }
+      const { same, nonNull } =
+        s.shape.op === "insert" && !cleared && !read.stmt.executionUnseen && !s.executionUnseen
+          ? sameValues(read.stmt, read.runs, s, runs, after, last)
+          : { same: [], nonNull: [] };
+      const execFn = unitName(execUnit);
+      drafts.push({
+        symbol: execFn,
+        at: execUnit === unitOf(s.fn) ? s.call.start : runs[0]!.at,
+        fact: {
+          kind: "d1.check-then-act",
+          binding: s.binding,
+          table,
+          fn: execFn,
+          select_loc: locAt(ctx, read.stmt.call.start),
+          write_loc: locAt(ctx, s.call.start),
+          mitigations,
+          ...(same.length > 0 ? { same_value_columns: same } : {}),
+          ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
+        },
+      });
     }
-    if (!read) continue;
-    // The runs after the check are the ones that race: a changes check names a winner only if each of them makes one.
-    const after = firstRun(read);
-    const checked = !s.executionUnseen && runs.every((x) => x.at < after || x.checked);
-    // A DELETE, or an UPDATE that sets a column the check pins, run between the check and an INSERT lets a second
-    // request clear the first one's row: both INSERTs then succeed and see `changes` 1, so no conflict, condition,
-    // changes check or UNIQUE names one winner.
-    // shortcut: every such DELETE counts, even one whose WHERE cannot match the new row (an expiry sweep), which errs
-    // toward reporting; a clear by code not followed here (a helper, SQL that is not a literal) is not seen, which errs
-    // toward silence. Compare the DELETE's key, and read helpers, if real code needs it.
-    const keyed = [...predicateColumns(read.sql ?? "")];
-    const cleared =
-      s.shape.op === "insert" &&
-      (clears.get(unitOf(s.fn)) ?? []).some(
-        (t) =>
-          t.binding === s.binding &&
-          t.shape.table?.toLowerCase() === table.toLowerCase() &&
-          (t.shape.op === "delete" || keyed.some((c) => updatedColumns(t.sql ?? "").has(c))) &&
-          t.runs.some((x) => x.at > after && x.at < last),
-      );
-    // batch() is not a mitigation: it runs fixed statements in order, and an UPDATE that hits no row does not roll it back (spec §9.3).
-    // A changes check or RETURNING names a winner only on a conditional write: otherwise every racer gets `changes` 1
-    // and a row back. An INSERT that overwrites (OR REPLACE, DO UPDATE) lets the last writer replace the first winner.
-    const overwrites = s.shape.onConflict && !s.shape.ignoresDuplicate;
-    const conditional = s.shape.conditional || s.shape.ignoresDuplicate;
-    const mitigations: D1Mitigation[] = [];
-    if (!overwrites && !cleared) {
-      if (s.shape.conditional) mitigations.push("conditional_where");
-      if (conditional && checked) mitigations.push("checks_changes");
-      // A returned row names the winner only to code that reads it.
-      if (conditional && s.shape.returning && checked) mitigations.push("returning");
-      if (s.shape.ignoresDuplicate && checked) mitigations.push("on_conflict");
-    }
-    const same = s.shape.op === "insert" && !cleared && !read.executionUnseen && !s.executionUnseen ? sameValues(read, s, after, last) : [];
-    drafts.push({
-      symbol: fn,
-      at: s.call.start,
-      fact: {
-        kind: "d1.check-then-act",
-        binding: s.binding,
-        table,
-        fn,
-        select_loc: locAt(ctx, read.call.start),
-        write_loc: locAt(ctx, s.call.start),
-        mitigations,
-        ...(same.length > 0 ? { same_value_columns: same } : {}),
-      },
-    });
   }
   return drafts;
 }
 
 /**
  * The columns every applicable check and INSERT pins to the same value (see
- * Variables.valueOf), sorted. A run whose arguments are not one per parameter tests or writes values not seen.
+ * Variables.valueOf), sorted, along with the subset proven non-null on the JS/SQL side.
  */
-function sameValues(check: D1Stmt, write: D1Stmt, after: number, last: number): string[] {
-  const argsOf = (s: D1Stmt, r: D1Stmt["runs"][number]) => (r.args?.length === paramCount(s.sql ?? "") ? r.args : null);
-  const valueOf = (token: string, args: (string | null)[] | null) => (token.startsWith("?") ? (args?.[Number(token.slice(1)) - 1] ?? null) : token);
-  const tests = check.runs.filter((r) => r.at < last).map((r) => argsOf(check, r));
-  const writes = write.runs.filter((r) => r.at > after).map((r) => argsOf(write, r));
+function sameValues(check: D1Stmt, checkRuns: D1Run[], write: D1Stmt, writeRuns: D1Run[], after: number, last: number): { same: string[]; nonNull: string[] } {
+  const argsOf = (s: D1Stmt, r: D1Run) => (r.args?.length === paramCount(s.sql ?? "") ? r.args : null);
+  const resolveToken = (token: string, args: BindArg[] | null): BindArg => {
+    if (token.startsWith("?")) return args?.[Number(token.slice(1)) - 1] ?? { value: null, nonNull: false };
+    return { value: canonicalNumber(Number(token)) ?? token, nonNull: true };
+  };
+  const tests = checkRuns.filter((r) => r.at < last).map((r) => argsOf(check, r));
+  const writes = writeRuns.filter((r) => r.at > after).map((r) => argsOf(write, r));
   const given = insertedValues(write.sql ?? "");
-  return [...pinnedValues(check.sql ?? "")]
-    .filter(([column, token]) => {
-      const value = valueOf(token, tests[0] ?? null);
-      const set = given.get(column);
-      return tests.length > 0 && value !== null && set !== undefined && tests.every((args) => valueOf(token, args) === value) &&
-        writes.length > 0 && writes.every((args) => valueOf(set, args) === value);
-    })
-    .map(([column]) => column)
-    .sort();
+  const same: string[] = [];
+  const nonNull: string[] = [];
+  for (const [column, token] of pinnedValues(check.sql ?? "")) {
+    const first = resolveToken(token, tests[0] ?? null);
+    const set = given.get(column);
+    if (
+      tests.length > 0 &&
+      first.value !== null &&
+      set !== undefined &&
+      tests.every((args) => resolveToken(token, args).value === first.value) &&
+      writes.length > 0 &&
+      writes.every((args) => resolveToken(set, args).value === first.value)
+    ) {
+      same.push(column);
+      if (writes.every((args) => resolveToken(set, args).nonNull)) nonNull.push(column);
+    }
+  }
+  return { same: same.sort(), nonNull: nonNull.sort() };
 }

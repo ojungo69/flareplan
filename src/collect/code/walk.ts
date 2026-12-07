@@ -41,13 +41,13 @@ function reasonOf(e: unknown): NotExamined[number]["reason"] {
 
 // Files that hold real values (`.dev.vars`, `.dev.vars.staging`, `.env.local`, …): only the two example files are
 // read, by exact name (spec §8.1). Matched in lower case, since macOS volumes open `.DEV.VARS` as `.dev.vars`.
-const SECRET_FILE = /^\.(?:dev\.vars|env)(?:\..*)?$/;
+const SECRET_FILE = /^\.(?:dev\.vars(?:\..*)?|env)/;
 const EXAMPLE_FILES = new Set([".dev.vars.example", ".env.example"]);
 
 /** A file under the repo, never through a symlink (spec §8.1); null and a scope entry when it cannot be read. */
 export async function readInside(repo: string, rel: string, maxBytes: number, notExamined: NotExamined): Promise<string | null> {
   // The single read path, so a config `main` or an import cannot point it at a secrets file.
-  const name = posix.basename(posix.normalize(rel));
+  const name = posix.basename(posix.normalize(rel.replaceAll("\\", "/")));
   if (SECRET_FILE.test(name.toLowerCase()) && !EXAMPLE_FILES.has(name)) {
     notExamined.push({ item: rel.slice(0, 300), reason: "other" });
     return null;
@@ -60,9 +60,16 @@ export async function readInside(repo: string, rel: string, maxBytes: number, no
   }
 }
 
+export interface ListFilesOptions {
+  recursive?: boolean;
+  maxEntries?: number;
+  maxNotExamined?: number;
+}
+
 /**
  * Files under `dir` that `accept` takes, skipping dot entries, node_modules and symlinks; at most `max`. A
- * sub-directory whose entry names `skipDir` takes is left out whole.
+ * sub-directory whose entry names `skipDir` takes is left out whole. Visited entries and omission notes are also
+ * bounded independently of accepted files so huge trees of symlinks or unkeyable names cannot grow unboundedly.
  */
 export async function listFiles(
   repo: string,
@@ -71,15 +78,35 @@ export async function listFiles(
   notExamined: NotExamined,
   max: number,
   skipDir: (names: string[]) => boolean = () => false,
+  opts: ListFilesOptions = {},
 ): Promise<string[]> {
   const out: string[] = [];
+  const recursive = opts.recursive ?? true;
+  const maxEntries = opts.maxEntries ?? Math.max(max * 10, 50_000);
+  const maxNotExamined = opts.maxNotExamined ?? 500;
   let capped = false;
+  let visited = 0;
+  let omissions = 0;
+  const under = dir === "." ? "" : ` under ${dir}`;
+  const noteCap = (path: string, kind: "file" | "entry" | "omission", limit: number) => {
+    notExamined.push({ item: `${path} and later files${under}: ${kind} cap ${limit} reached`, reason: "too_large" });
+    capped = true;
+  };
+  const pushNote = (path: string, item: string, reason: NotExamined[number]["reason"]): boolean => {
+    if (omissions >= maxNotExamined) {
+      noteCap(path, "omission", maxNotExamined);
+      return false;
+    }
+    omissions++;
+    notExamined.push({ item, reason });
+    return true;
+  };
   const walk = async (rel: string): Promise<void> => {
     let entries;
     try {
       entries = await readdir(await safePath(repo, rel), { withFileTypes: true });
     } catch (e) {
-      notExamined.push({ item: rel, reason: reasonOf(e) });
+      pushNote(rel, rel, reasonOf(e));
       return;
     }
     if (rel !== dir && skipDir(entries.map((e) => e.name))) return;
@@ -88,16 +115,21 @@ export async function listFiles(
       const path = rel === "." ? e.name : posix.join(rel, e.name);
       // Dot entries hold .dev.vars, .env and .git; none of them is ever read (spec §8.1).
       if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      if (visited >= maxEntries) {
+        noteCap(path, "entry", maxEntries);
+        return;
+      }
+      visited++;
       // shortcut: every symlink counts as outside the repo, even one that points inside; resolve them if that hides code.
-      if (e.isSymbolicLink()) notExamined.push({ item: path, reason: "outside_root" });
-      else if (e.isDirectory()) await walk(path);
-      else if (e.isFile() && accept(e.name)) {
+      if (e.isSymbolicLink()) pushNote(path, path, "outside_root");
+      else if (e.isDirectory()) {
+        if (recursive) await walk(path);
+      } else if (e.isFile() && accept(e.name)) {
         if (out.length >= max) {
           // One entry for the rest: the walk stops here, so a huge tree cannot grow the scope without bound.
-          notExamined.push({ item: `${path} and later files: file cap ${max} reached`, reason: "too_large" });
-          capped = true;
+          noteCap(path, "file", max);
           return;
-        } else if (!KEYABLE(path)) notExamined.push({ item: path.slice(0, 300), reason: "other" });
+        } else if (!KEYABLE(path)) pushNote(path, path.slice(0, 300), "other");
         else out.push(path);
       }
     }
@@ -160,10 +192,11 @@ export async function walkSources(
   entry: string | null,
   limits: { maxFiles: number; maxFileBytes: number; maxDepth: number; maxTotalChars?: number },
   bindings: BindingKinds = {},
-): Promise<{ files: { path: string; text: string }[]; parsed: ParsedFile[]; notExamined: NotExamined }> {
+): Promise<{ files: { path: string; text: string }[]; parsed: ParsedFile[]; notExamined: NotExamined; resolvedImports: Map<string, Map<string, string>> }> {
   const notExamined: NotExamined = [];
   const files: SourceFile[] = [];
   const parsed: ParsedFile[] = [];
+  const resolvedImports = new Map<string, Map<string, string>>();
   const seen = new Set<string>();
   let chars = 0;
   const isSource = (n: string) => SOURCE.test(n) && !DECLARATION.test(n);
@@ -194,12 +227,17 @@ export async function walkSources(
       files.push(batch[i]!);
       parsed.push(r);
       if (entry === null) continue;
+      const edges = new Map<string, string>();
       for (const spec of r.imports) {
         const target = await resolveImport(repo, r.path, spec, notExamined);
-        if (target !== null && !seen.has(target)) next.push(target);
+        if (target !== null) {
+          edges.set(spec, target);
+          if (!seen.has(target)) next.push(target);
+        }
       }
+      if (edges.size > 0) resolvedImports.set(r.path, edges);
     }
     frontier = next;
   }
-  return { files, parsed, notExamined };
+  return { files, parsed, notExamined, resolvedImports };
 }

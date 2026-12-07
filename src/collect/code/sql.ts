@@ -94,9 +94,12 @@ function whereOf(s: string): string {
   return m ? s.slice(m.index + 5, m.index + 5 + m[1]!.length) : "";
 }
 
-/** Names a clause mentions, lower case, qualifiers dropped; text in string literals is skipped. */
+/** SQLite folds only ASCII letters when comparing identifiers (non-ASCII characters stay case-sensitive). */
+export const sqlLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/** Names a clause mentions, ASCII lower case, qualifiers dropped; text in string literals is skipped. */
 const mentioned = (clause: string) =>
-  new Set([...clause.replace(/'(?:[^']|'')*'/g, " ").matchAll(new RegExp(NAME, "g"))].map((m) => unquote(m[1] ?? "").toLowerCase()));
+  new Set([...clause.replace(/'(?:[^']|'')*'/g, " ").matchAll(new RegExp(NAME, "g"))].map((m) => sqlLower(unquote(m[1] ?? ""))));
 
 /** The columns an UPDATE assigns: `SET a = ?, b = b + 1, (c, d) = (?, ?)`. */
 function setColumns(s: string): Set<string> {
@@ -125,7 +128,7 @@ export function pinnedValues(sql: string): Map<string, string> {
   return new Map(
     tests.flatMap((test) => {
       const m = new RegExp(String.raw`^\s*${NAME}\s*==?\s*(${VALUE})\s*$`).exec(test);
-      return m?.[1] && m[2] ? [[unquote(m[1]).toLowerCase(), m[2]] as const] : [];
+      return m?.[1] && m[2] ? [[sqlLower(unquote(m[1])), m[2]] as const] : [];
     }),
   );
 }
@@ -188,12 +191,31 @@ export function insertColumns(sql: string): string[] | "all" | null {
   return m[3] === undefined ? "all" : columns(m[3]);
 }
 
-/** The INSERT names its own conflict handling (`INSERT OR …`, an upsert), which overrides a constraint's ON CONFLICT. */
-export const ownsConflict = (sql: string): boolean => /^(?:INSERT\s+OR\s+\w+|REPLACE)\b|\bON\s+CONFLICT\b/i.test(maskNames(strip(sql)));
+/** The INSERT names conflict handling (`INSERT OR …`, untargeted `ON CONFLICT`, or a matching target) overriding a constraint's ON CONFLICT. */
+export function ownsConflict(sql: string, constraintCols?: readonly string[]): boolean {
+  const s = strip(sql);
+  const masked = maskNames(s);
+  if (/^(?:INSERT\s+OR\s+\w+|REPLACE)\b/i.test(masked)) return true;
+  const re = /\bON\s+CONFLICT\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked))) {
+    const rest = s.slice(m.index + m[0].length).trimStart();
+    if (!rest.startsWith("(")) return true;
+    if (!constraintCols) return true;
+    const target = balanced(rest, 0);
+    const after = maskNames(rest.slice(target.length + 2).trimStart());
+    if (/^WHERE\b/i.test(after)) continue;
+    const parts = splitTop(target);
+    if (!parts.every((c) => PLAIN_COLUMN.test(c.trim()))) continue;
+    const cols = columns(target);
+    if (cols.length === constraintCols.length && constraintCols.every((c) => cols.includes(c))) return true;
+  }
+  return false;
+}
 
-/** The leading name of each entry of a column list, lower case: `a, "b c" COLLATE NOCASE DESC` → `a`, `b c`. */
+/** The leading name of each entry of a column list, ASCII lower case: `a, "b c" COLLATE NOCASE DESC` → `a`, `b c`. */
 function columns(list: string): string[] {
-  return [...list.matchAll(new RegExp(String.raw`(?:^|,)\s*(${IDENT})`, "g"))].map((m) => unquote(m[1] ?? "").toLowerCase());
+  return [...list.matchAll(new RegExp(String.raw`(?:^|,)\s*(${IDENT})`, "g"))].map((m) => sqlLower(unquote(m[1] ?? "")));
 }
 
 /** Index of the quote closing the one at `i`, or the end of `s`. */
@@ -235,7 +257,6 @@ function splitTop(body: string, sep = ","): string[] {
 }
 
 const CREATE_TRIGGER_START = /^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER(?=\s|["\x60\[]|$)/i;
-const DROP_TRIGGER_OR_TABLE_START = /^DROP\s+(?:TRIGGER|TABLE)(?=\s|["\x60\[]|$)/i;
 const ALTER_TABLE_START = /^ALTER\s+TABLE(?=\s|["\x60\[]|$)/i;
 const IDENT_CHAR = /[\w$\u0080-\uffff]/;
 
@@ -277,19 +298,22 @@ function splitStatements(sql: string): { statements: string[]; unclosedTrigger: 
       prevNonSpace = "W";
     } else if (/\d/.test(c) || (c === "." && /\d/.test(masked[i + 1] ?? ""))) {
       let end = i + 1;
+      const scanDigits = (re: RegExp) => {
+        while (end < masked.length && (re.test(masked[end]!) || (masked[end] === "_" && re.test(masked[end + 1] ?? "")))) end++;
+      };
       if (c === "0" && (masked[end] === "x" || masked[end] === "X") && /[0-9a-f]/i.test(masked[end + 1] ?? "")) {
         end += 2;
-        while (end < masked.length && /[0-9a-f]/i.test(masked[end]!)) end++;
+        scanDigits(/[0-9a-f]/i);
       } else {
-        while (end < masked.length && /\d/.test(masked[end]!)) end++;
+        scanDigits(/\d/);
         if (c !== "." && masked[end] === ".") {
           end++;
-          while (end < masked.length && /\d/.test(masked[end]!)) end++;
+          scanDigits(/\d/);
         }
         if ((masked[end] === "e" || masked[end] === "E") && /^[+-]?\d/.test(masked.slice(end + 1, end + 3))) {
           end++;
           if (masked[end] === "+" || masked[end] === "-") end++;
-          while (end < masked.length && /\d/.test(masked[end]!)) end++;
+          scanDigits(/\d/);
         }
       }
       afterSemi = false;
@@ -339,7 +363,14 @@ function splitStatements(sql: string): { statements: string[]; unclosedTrigger: 
  * marks one written with its own ON CONFLICT REPLACE or IGNORE: an INSERT that names no conflict handling of its own
  * then overwrites the row or skips silently instead of failing.
  */
-export type Constraint = { table: string; columns: string[]; primaryKey: boolean; ownConflict: boolean };
+export type Constraint = {
+  table: string;
+  columns: string[];
+  primaryKey: boolean;
+  ownConflict: boolean;
+  rowidAlias?: boolean;
+  allNotNull?: boolean;
+};
 
 /** Hide expressions in parentheses so CHECK, generated values, and REFERENCES arguments are not column clauses. */
 const columnClauses = (s: string): string => {
@@ -362,9 +393,10 @@ const PLAIN_COLUMN = new RegExp(String.raw`^${IDENT}(?:\s+COLLATE\s+\w+)?(?:\s+(
 const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX|TRIGGER)(?:\s+IF\s+EXISTS)?(?:\s+|(?=["\x60\[]))${NAME}\s*$`, "i");
 // `RENAME TO t` renames the table; `RENAME [COLUMN] a TO b` a column.
 const RENAME = new RegExp(
-  String.raw`^ALTER\s+TABLE(?:\s+|(?=["\x60\[]))${NAME}(?:\s+|(?<=["\x60\]]))RENAME\s+(?:(?:COLUMN(?:\s+|(?=["\x60\[])))?${NAME}(?:\s+|(?<=["\x60\]])))?TO(?:\s+|(?=["\x60\[]))${NAME}\s*$`,
+  String.raw`^ALTER\s+TABLE(?:\s+|(?=["\x60\[]))${NAME}(?:\s+|(?<=["\x60\]]))RENAME(?:\s+|(?=["\x60\[]))(?:(?:COLUMN(?:\s+|(?=["\x60\[])))?${NAME}(?:\s+|(?<=["\x60\]])))?TO(?:\s+|(?=["\x60\[]))${NAME}\s*$`,
   "i",
 );
+const TABLE_TARGET = new RegExp(String.raw`^(?:ALTER\s+TABLE|DROP\s+TABLE(?:\s+IF\s+EXISTS)?)(?:\s+|(?=["\x60\[]))${NAME}`, "i");
 const ADD_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+ADD\s+(?:COLUMN\s+)?`, "i");
 const DROP_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+DROP\s+(?:COLUMN\s+)?${NAME}$`, "i");
 const TRIGGER = new RegExp(
@@ -389,25 +421,44 @@ function columnDefault(rest: string, clauses: string): ColumnDefault | undefined
 }
 
 /** The column and table constraints in the body of a CREATE TABLE. */
-function tableDefinition(table: string, body: string): { constraints: Constraint[]; defaults: Map<string, ColumnDefault> } {
+function tableDefinition(
+  table: string,
+  body: string,
+  withoutRowid = false,
+): { constraints: Constraint[]; defaults: Map<string, ColumnDefault>; notNull: Set<string> } {
   const constraints: Constraint[] = [];
+  const tableLevelPks: Constraint[] = [];
   const defaults = new Map<string, ColumnDefault>();
+  const notNull = new Set<string>();
+  const integerCols = new Set<string>();
   for (const raw of splitTop(body)) {
     const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
     const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
-    const partClauses = columnClauses(part);
-    const ownConflict = /\bON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(partClauses);
-    if (tableLevel) constraints.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? ""), ownConflict });
-    else if (/^(?:CHECK|FOREIGN\s+KEY)\s*\(/i.test(part)) continue;
+    if (tableLevel) {
+      const afterCols = columnClauses(part.slice(tableLevel[0].length));
+      const ownConflict = /^\s*ON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(afterCols);
+      const c: Constraint = { table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? ""), ownConflict };
+      constraints.push(c);
+      if (c.primaryKey) tableLevelPks.push(c);
+    } else if (/^(?:CHECK|FOREIGN\s+KEY)\s*\(/i.test(part)) continue;
     else {
       // Read after the column's name, so a column named "unique" declares nothing.
       const column = new RegExp(`^${IDENT}`).exec(part)?.[0] ?? "";
       if (!column) continue;
-      const col = unquote(column).toLowerCase();
+      const col = sqlLower(unquote(column));
       const rest = part.slice(column.length);
       const clauses = columnClauses(rest);
-      if (/(?<![\w$\u0080-\uffff])(?:UNIQUE|PRIMARY\s+KEY)(?![\w$\u0080-\uffff])/i.test(clauses)) {
-        constraints.push({ table, columns: [col], primaryKey: !/(?<![\w$\u0080-\uffff])UNIQUE(?![\w$\u0080-\uffff])/i.test(clauses), ownConflict });
+      const isInteger = /^INTEGER(?=\s+(?:CONSTRAINT|PRIMARY|NOT|UNIQUE|CHECK|DEFAULT|COLLATE|REFERENCES|GENERATED|AS)\b|\s*$)/i.test(rest.trimStart());
+      if (isInteger) integerCols.add(col);
+      if (/(?<![\w$\u0080-\uffff])NOT\s+NULL(?![\w$\u0080-\uffff])/i.test(clauses)) notNull.add(col);
+      for (const pk of clauses.matchAll(/(?<![\w$\u0080-\uffff])PRIMARY\s+KEY(?![\w$\u0080-\uffff])(?:\s+(ASC|DESC))?(?:\s+ON\s+CONFLICT\s+(REPLACE|IGNORE|ABORT|FAIL|ROLLBACK))?/gi)) {
+        const ownConflict = /^(?:REPLACE|IGNORE)$/i.test(pk[2] ?? "");
+        const rowidAlias = !withoutRowid && isInteger && !/^DESC$/i.test(pk[1] ?? "");
+        constraints.push({ table, columns: [col], primaryKey: true, ownConflict, ...(rowidAlias ? { rowidAlias: true } : {}) });
+      }
+      for (const uq of clauses.matchAll(/(?<![\w$\u0080-\uffff])UNIQUE(?![\w$\u0080-\uffff])(?:\s+ON\s+CONFLICT\s+(REPLACE|IGNORE|ABORT|FAIL|ROLLBACK))?/gi)) {
+        const ownConflict = /^(?:REPLACE|IGNORE)$/i.test(uq[1] ?? "");
+        constraints.push({ table, columns: [col], primaryKey: false, ownConflict });
       }
       const gen = /\bAS\b/i.exec(clauses);
       const generated = Boolean(gen && rest.slice(gen.index + gen[0].length).trimStart().startsWith("("));
@@ -415,11 +466,16 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
       if (value) defaults.set(col, value);
     }
   }
-  return { constraints, defaults };
+  if (!withoutRowid) {
+    for (const c of tableLevelPks) {
+      if (c.columns.length === 1 && integerCols.has(c.columns[0]!)) c.rowidAlias = true;
+    }
+  }
+  return { constraints, defaults, notNull };
 }
 
 /**
- * The tables one database's migrations leave, by lower-case name, with their UNIQUE and PRIMARY KEY constraints
+ * The tables one database's migrations leave, by ASCII lower-case name, with their UNIQUE and PRIMARY KEY constraints
  * (column or table level, CREATE UNIQUE INDEX) and whether a surviving INSERT trigger (or an unparsed trigger/rename
  * statement) leaves trigger effects unresolved. Trigger bodies are never analysed: any surviving INSERT trigger makes
  * the mitigation unknown until resolved by an obligation test.
@@ -428,16 +484,22 @@ export function migratedSchema(sqlTexts: string[]) {
   type TableState = {
     created: boolean;
     whole: boolean;
+    withoutRowid: boolean;
     constraints: (Constraint & { index?: string })[];
     defaults: Map<string, ColumnDefault>;
+    notNull: Set<string>;
     hasInsertTrigger: boolean;
+    unknownSchema: boolean;
   };
   const emptyTable = (): TableState => ({
     created: false,
     whole: false,
+    withoutRowid: false,
     constraints: [],
     defaults: new Map<string, ColumnDefault>(),
+    notNull: new Set<string>(),
     hasInsertTrigger: false,
+    unknownSchema: false,
   });
   const tables = new Map<string, TableState>();
   const tempTables = new Set<string>();
@@ -446,6 +508,7 @@ export function migratedSchema(sqlTexts: string[]) {
   const tempIndexes = new Map<string, string>();
   const triggers = new Map<string, { table: string; tableSchema: string; isInsert: boolean }>();
   let unknownTriggers = false;
+  let unknownSchema = false;
   for (const text of sqlTexts) {
     const split = splitStatements(strip(text));
     for (const raw of split.statements) {
@@ -455,27 +518,31 @@ export function migratedSchema(sqlTexts: string[]) {
       if ((m = CREATE_TABLE.exec(s))) {
         const tq = splitQualified(m[3] ?? "");
         const table = tq.name;
-        const lower = table.toLowerCase();
-        const isTemp = Boolean(m[1]) || tq.schema?.toLowerCase() === "temp";
+        const lower = sqlLower(table);
+        const isTemp = Boolean(m[1]) || sqlLower(tq.schema ?? "") === "temp";
         if (isTemp) {
           if (!m[2] || !tempTables.has(lower)) tempTables.add(lower);
           continue;
         }
         // IF NOT EXISTS on a table that is already there changes nothing.
         if (m[2] && tables.has(lower)) continue;
+        const body = m[4] ? balanced(s, m[0].length - 1) : "";
+        const afterBody = m[4] ? s.slice(m[0].length + body.length + 1) : "";
+        const withoutRowid = /\bWITHOUT\s+ROWID\b/i.test(maskNames(afterBody));
         tables.set(lower, {
           ...emptyTable(),
           created: true,
           whole: !!m[4],
-          ...tableDefinition(table, m[4] ? balanced(s, m[0].length - 1) : ""),
+          withoutRowid,
+          ...tableDefinition(table, body, withoutRowid),
         });
       } else if ((m = INDEX.exec(s))) {
         const iq = splitQualified(m[3] ?? "");
         const tq = splitQualified(m[4] ?? "");
-        const index = iq.name.toLowerCase();
+        const index = sqlLower(iq.name);
         const table = tq.name;
-        const lower = table.toLowerCase();
-        const onTemp = iq.schema?.toLowerCase() === "temp" || tq.schema?.toLowerCase() === "temp" || (!iq.schema && !tq.schema && tempTables.has(lower));
+        const lower = sqlLower(table);
+        const onTemp = sqlLower(iq.schema ?? "") === "temp" || sqlLower(tq.schema ?? "") === "temp" || (!iq.schema && !tq.schema && tempTables.has(lower));
         if (onTemp) {
           if (!m[2] || !tempIndexes.has(index)) tempIndexes.set(index, lower);
           continue;
@@ -495,9 +562,10 @@ export function migratedSchema(sqlTexts: string[]) {
         // A table's indexes and triggers go with it.
         const kind = (m[1] ?? "").toUpperCase();
         const q = splitQualified(m[2] ?? "");
-        const name = q.name.toLowerCase();
+        const name = sqlLower(q.name);
+        const qSchema = sqlLower(q.schema ?? "");
         if (kind === "TABLE") {
-          const dropTemp = q.schema?.toLowerCase() === "temp" || (!q.schema && tempTables.has(name));
+          const dropTemp = qSchema === "temp" || (!q.schema && tempTables.has(name));
           if (dropTemp) {
             tempTables.delete(name);
             for (const [index, table] of tempIndexes) if (table === name) tempIndexes.delete(index);
@@ -508,14 +576,14 @@ export function migratedSchema(sqlTexts: string[]) {
             for (const [key, tr] of triggers) if (tr.tableSchema !== "temp" && tr.table === name) triggers.delete(key);
           }
         } else if (kind === "INDEX") {
-          if (q.schema?.toLowerCase() === "temp" || (!q.schema && tempIndexes.has(name))) {
+          if (qSchema === "temp" || (!q.schema && tempIndexes.has(name))) {
             tempIndexes.delete(name);
           } else {
             indexes.delete(name);
             for (const t of tables.values()) t.constraints = t.constraints.filter((c) => c.index !== name);
           }
         } else if (q.schema) {
-          triggers.delete(`${q.schema.toLowerCase()}\0${name}`);
+          triggers.delete(`${qSchema}\0${name}`);
         } else if (triggers.has(`temp\0${name}`)) {
           triggers.delete(`temp\0${name}`);
         } else {
@@ -523,80 +591,115 @@ export function migratedSchema(sqlTexts: string[]) {
         }
       } else if ((m = ADD_COLUMN.exec(s))) {
         const tq = splitQualified(m[1] ?? "");
-        const lower = tq.name.toLowerCase();
-        if (tq.schema?.toLowerCase() === "temp" || (!tq.schema && tempTables.has(lower))) continue;
+        const lower = sqlLower(tq.name);
+        if (sqlLower(tq.schema ?? "") === "temp" || (!tq.schema && tempTables.has(lower))) continue;
         const t = tables.get(lower);
-        if (t) for (const [col, value] of tableDefinition(tq.name, s.slice(m[0].length)).defaults) t.defaults.set(col, value);
+        if (t) {
+          const def = tableDefinition(tq.name, s.slice(m[0].length), t.withoutRowid);
+          for (const [col, value] of def.defaults) t.defaults.set(col, value);
+          for (const col of def.notNull) t.notNull.add(col);
+        }
       } else if ((m = DROP_COLUMN.exec(s))) {
         const tq = splitQualified(m[1]!);
-        const lower = tq.name.toLowerCase();
-        if (tq.schema?.toLowerCase() === "temp" || (!tq.schema && tempTables.has(lower))) continue;
-        tables.get(lower)?.defaults.delete(unquote(m[2]!).toLowerCase());
+        const lower = sqlLower(tq.name);
+        if (sqlLower(tq.schema ?? "") === "temp" || (!tq.schema && tempTables.has(lower))) continue;
+        const col = sqlLower(unquote(m[2]!));
+        tables.get(lower)?.defaults.delete(col);
+        tables.get(lower)?.notNull.delete(col);
       } else if ((m = TRIGGER.exec(s))) {
         const q = splitQualified(m[3] ?? "");
         const tq = splitQualified(m[5] ?? "");
-        const target = tq.name.toLowerCase();
-        const trigSchema = m[1] ? "temp" : q.schema?.toLowerCase();
-        const onTemp = tq.schema?.toLowerCase() === "temp" || (!tq.schema && trigSchema !== "main" && tempTables.has(target));
+        const target = sqlLower(tq.name);
+        const qSchema = q.schema ? sqlLower(q.schema) : undefined;
+        const tSchema = tq.schema ? sqlLower(tq.schema) : undefined;
+        const trigSchema = m[1] ? "temp" : qSchema;
+        const onTemp = tSchema === "temp" || (!tSchema && trigSchema !== "main" && tempTables.has(target));
         const schema = trigSchema ?? (onTemp ? "temp" : "main");
-        const key = `${schema}\0${q.name.toLowerCase()}`;
+        const key = `${schema}\0${sqlLower(q.name)}`;
         if (m[2] && triggers.has(key)) continue;
-        triggers.set(key, { table: target, tableSchema: tq.schema?.toLowerCase() ?? (onTemp ? "temp" : "main"), isInsert: /^INSERT$/i.test(m[4] ?? "") });
+        triggers.set(key, { table: target, tableSchema: tSchema ?? (onTemp ? "temp" : "main"), isInsert: /^INSERT$/i.test(m[4] ?? "") });
       } else if ((m = RENAME.exec(s))) {
         const fq = splitQualified(m[1] ?? "");
-        const from = fq.name.toLowerCase();
+        const from = sqlLower(fq.name);
         const to = unquote(m[3] ?? "");
-        const isTemp = fq.schema?.toLowerCase() === "temp" || (!fq.schema && tempTables.has(from));
+        const toLower = sqlLower(to);
+        const isTemp = sqlLower(fq.schema ?? "") === "temp" || (!fq.schema && tempTables.has(from));
         if (isTemp) {
           if (!m[2]) {
             tempTables.delete(from);
-            tempTables.add(to.toLowerCase());
-            for (const [index, table] of tempIndexes) if (table === from) tempIndexes.set(index, to.toLowerCase());
-            for (const tr of triggers.values()) if (tr.tableSchema === "temp" && tr.table === from) tr.table = to.toLowerCase();
+            tempTables.add(toLower);
+            for (const [index, table] of tempIndexes) if (table === from) tempIndexes.set(index, toLower);
+            for (const tr of triggers.values()) if (tr.tableSchema === "temp" && tr.table === from) tr.table = toLower;
           }
           continue;
         }
         const t = tables.get(from);
         if (m[2]) {
-          const [a, b] = [unquote(m[2]).toLowerCase(), to.toLowerCase()];
+          const [a, b] = [sqlLower(unquote(m[2])), toLower];
           for (const c of t?.constraints ?? []) c.columns = c.columns.map((col) => (col === a ? b : col));
           const value = t?.defaults.get(a);
           if (t && value) {
             t.defaults.delete(a);
             t.defaults.set(b, value);
           }
+          if (t?.notNull.delete(a)) t.notNull.add(b);
           continue;
         }
         tables.delete(from);
         // A table renamed from outside these migrations may already carry an INSERT trigger.
-        tables.set(to.toLowerCase(), {
+        tables.set(toLower, {
           ...emptyTable(),
           created: t?.created ?? false,
           whole: t?.whole ?? false,
+          withoutRowid: t?.withoutRowid ?? false,
           constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })),
           defaults: t?.defaults ?? new Map(),
+          notNull: t?.notNull ?? new Set(),
           hasInsertTrigger: !t?.created || t.hasInsertTrigger,
+          unknownSchema: t?.unknownSchema ?? false,
         });
-        for (const [index, table] of indexes) if (table === from) indexes.set(index, to.toLowerCase());
-        for (const tr of triggers.values()) if (tr.tableSchema !== "temp" && tr.table === from) tr.table = to.toLowerCase();
-      } else if (CREATE_TRIGGER_START.test(s) || DROP_TRIGGER_OR_TABLE_START.test(s) || (ALTER_TABLE_START.test(s) && /\bRENAME\b/i.test(maskNames(s)))) {
+        for (const [index, table] of indexes) if (table === from) indexes.set(index, toLower);
+        for (const tr of triggers.values()) if (tr.tableSchema !== "temp" && tr.table === from) tr.table = toLower;
+      } else if (CREATE_TRIGGER_START.test(s) || /^DROP\s+TRIGGER(?=\s|["\x60\[]|$)/i.test(s)) {
         unknownTriggers = true;
-        if (/^DROP\s+TABLE(?=\s|["\x60\[]|$)/i.test(s) || ALTER_TABLE_START.test(s)) {
+      } else if (/^DROP\s+TABLE(?=\s|["\x60\[]|$)/i.test(s) || (ALTER_TABLE_START.test(s) && /\bRENAME\b/i.test(maskNames(s)))) {
+        const target = TABLE_TARGET.exec(s)?.[1];
+        if (target) {
+          const tq = splitQualified(target);
+          const lower = sqlLower(tq.name);
+          if (sqlLower(tq.schema ?? "") !== "temp" && (tq.schema || !tempTables.has(lower))) {
+            const t = tables.get(lower) ?? emptyTable();
+            t.constraints = [];
+            t.whole = false;
+            t.hasInsertTrigger = true;
+            t.unknownSchema = true;
+            tables.set(lower, t);
+          }
+        } else {
+          unknownTriggers = true;
+          unknownSchema = true;
           for (const t of tables.values()) {
             t.constraints = [];
             t.whole = false;
+            t.unknownSchema = true;
           }
         }
       } else if (/^DROP\s+INDEX(?=\s|["\x60\[]|$)/i.test(s)) {
+        // DROP INDEX can never remove table-defined UNIQUE/PRIMARY KEY constraints, only explicit indexes.
         for (const t of tables.values()) {
-          t.constraints = [];
-          t.whole = false;
+          const before = t.constraints.length;
+          t.constraints = t.constraints.filter((c) => !c.index);
+          if (t.constraints.length < before) t.unknownSchema = true;
         }
       }
     }
     if (split.unclosedTrigger) {
       unknownTriggers = true;
-      for (const t of tables.values()) t.constraints = [];
+      unknownSchema = true;
+      for (const t of tables.values()) {
+        t.constraints = [];
+        t.unknownSchema = true;
+      }
     }
   }
   for (const tr of triggers.values()) {
@@ -605,10 +708,13 @@ export function migratedSchema(sqlTexts: string[]) {
     t.hasInsertTrigger = true;
     tables.set(tr.table, t);
   }
-  if (unknownTriggers) {
-    for (const t of tables.values()) t.hasInsertTrigger = true;
+  for (const t of tables.values()) {
+    if (unknownTriggers) t.hasInsertTrigger = true;
+    for (const c of t.constraints) {
+      c.allNotNull = !c.rowidAlias && (c.columns.every((col) => t.notNull.has(col)) || (c.primaryKey && t.withoutRowid));
+    }
   }
-  return { tables, unknownTriggers };
+  return { tables, unknownTriggers, unknownSchema };
 }
 
 export const migratedTables = (sqlTexts: string[]) => migratedSchema(sqlTexts).tables;

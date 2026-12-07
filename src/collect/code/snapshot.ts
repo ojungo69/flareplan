@@ -8,13 +8,13 @@ import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
-import { classifySql, type ColumnDefault, type Constraint, insertColumns, migratedSchema, ownsConflict, SQL_FACT_MAX } from "./sql.ts";
+import { classifySql, type ColumnDefault, type Constraint, insertColumns, migratedSchema, ownsConflict, SQL_FACT_MAX, sqlLower } from "./sql.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type Unique = CodeSnapshot["unique_constraints"][number];
-type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean };
-type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolean };
+type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean; unknownSchema: boolean };
+type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolean; unknownSchema: boolean };
 
 // Wrangler's default when a D1 binding names no migrations_dir ("wrangler d1 migrations create" makes `migrations`).
 const DEFAULT_MIGRATIONS_DIR = "migrations";
@@ -77,7 +77,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // Wrangler applies `migrations_dir/*.sql`: a sub-directory is never read.
     // shortcut: a symlink in the directory (Wrangler skips it) or a name that cannot be keyed is reported and leaves
     // the history not whole, so the directory gives no constraint; tell them apart if that hides real ones.
-    const paths = (await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES, () => true)).sort(byMigration);
+    const paths = (await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES, () => false, { recursive: false })).sort(byMigration);
     // The default directory may simply not exist; one that cannot be read, or a configured one that is missing, is reported.
     notExamined.push(...found.filter((f) => explicit || f.item !== dir || f.reason !== "not_configured"));
     const texts: string[] = [];
@@ -92,26 +92,27 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       texts.push(text);
     }
     // Replayed in the order the files run, so a later file's rename or drop applies to earlier ones.
-    const { tables, unknownTriggers } = migratedSchema(texts);
+    const { tables, unknownTriggers, unknownSchema } = migratedSchema(texts);
     const here = [...tables.values()].flatMap((t) => t.constraints);
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
       tablesIn.set(dir, {
-        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger }])),
+        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
+        unknownSchema,
       });
       inDir.set(dir, here);
+      constraints.push(...here);
     }
-    constraints.push(...here);
   }
   // Primary keys stay out of the list: nearly every table has one, and the schema field means UNIQUE (spec §8.1).
   const unique = new Map(
-    constraints.flatMap((c): [string, Unique][] => (c.primaryKey ? [] : [[`${c.table.toLowerCase()}\0${c.columns.join(",")}`, { table: c.table, columns: c.columns }]])),
+    constraints.flatMap((c): [string, Unique][] => (c.primaryKey ? [] : [[`${sqlLower(c.table)}\0${c.columns.join(",")}`, { table: c.table, columns: c.columns }]])),
   );
   // shortcut: a binding whose environments use different migrations dirs gets no constraint; intersect them if that hides real ones.
   const byBinding = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (inDir.get([...dirs][0]!) ?? []) : []]));
   // By binding, the tables read from its one migrations dir, when that directory was read whole.
-  const emptyDir: MigrationTables = { tables: new Map(), unknownTriggers: false };
+  const emptyDir: MigrationTables = { tables: new Map(), unknownTriggers: false, unknownSchema: false };
   const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir]));
   return { files, constraints: [...unique.values()], byBinding, tables };
 }
@@ -138,21 +139,34 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     if (!check || !write || check.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) return f;
     const shape = classifySql(write.sql);
     const supplied = insertColumns(write.sql);
-    const constraints = (byBinding.get(f.binding) ?? []).filter((c) => c.table.toLowerCase() === f.table.toLowerCase());
+    const constraints = (byBinding.get(f.binding) ?? []).filter((c) => sqlLower(c.table) === sqlLower(f.table));
     const dirInfo = tables.get(f.binding);
-    const tableInfo = dirInfo?.tables.get(f.table.toLowerCase());
-    if (shape.ignoresDuplicate && !shape.conditional && tableInfo?.whole && supplied !== null) {
-      const hasKnownKey = constraints.some((c) => supplied === "all" || c.columns.every((col) => supplied.includes(col) || tableInfo.defaults.get(col) === "fixed"));
+    const tableInfo = dirInfo?.tables.get(sqlLower(f.table));
+    if (shape.ignoresDuplicate && !shape.conditional && supplied !== null && (tableInfo?.whole || tableInfo?.unknownSchema || dirInfo?.unknownSchema)) {
+      const canConflict = (c: Constraint, mode: "fixed" | "possible") => {
+        if (supplied === "all") return true;
+        if (c.rowidAlias && !c.columns.every((col) => supplied.includes(col))) return false;
+        return c.columns.every((col) => supplied.includes(col) || (mode === "fixed" ? tableInfo?.defaults.get(col) === "fixed" : tableInfo?.defaults.has(col)));
+      };
+      const hasKnownKey = constraints.some((c) => canConflict(c, "fixed"));
       if (!hasKnownKey) {
-        const hasPossibleKey = supplied !== "all" && constraints.some((c) => c.columns.every((col) => supplied.includes(col) || tableInfo.defaults.has(col)));
+        const hasPossibleKey = supplied !== "all" && constraints.some((c) => canConflict(c, "possible"));
         const mitigations = f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict");
-        f = { ...f, mitigations, ...(hasPossibleKey && mitigations.length < f.mitigations.length ? { conflict_default_unknown: true as const } : {}) };
+        const lostCheck = mitigations.length < f.mitigations.length;
+        f = {
+          ...f,
+          mitigations,
+          ...(hasPossibleKey && lostCheck ? { conflict_default_unknown: true as const } : {}),
+          ...(!hasPossibleKey && (tableInfo?.unknownSchema || dirInfo?.unknownSchema) && lostCheck ? { conflict_trigger_unknown: true as const } : {}),
+        };
       }
     }
     if (!(shape.onConflict && !(shape.ignoresDuplicate && write.checks_changes))) {
       const same = f.same_value_columns ?? [];
-      const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql);
-      if (constraints.some((c) => fails(c) && c.columns.every((col) => same.includes(col)))) {
+      const nonNull = f.non_null_columns ?? [];
+      const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql, c.columns);
+      const nonNullEnough = (c: Constraint) => Boolean(c.allNotNull) || c.columns.every((col) => nonNull.includes(col));
+      if (constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)))) {
         const kept = f.mitigations;
         f = { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
       }
@@ -161,6 +175,61 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       f = { ...f, conflict_trigger_unknown: true as const };
     }
     return f;
+  });
+}
+
+/**
+ * Attach `exported_names` to each `do.class` fact that is exported (directly or via re-export chains) by
+ * `config.main`. Without `config.main`, or for unexported / unrelated classes, `exported_names` stays unset.
+ */
+function withEntryExports(
+  facts: CodeFact[],
+  entry: string | null,
+  parsed: ParsedFile[],
+  resolvedImports: Map<string, Map<string, string>>,
+): CodeFact[] {
+  if (entry === null) return facts;
+  const byPath = new Map(parsed.filter((p) => p.ok).map((p) => [p.path, p]));
+  const memo = new Map<string, Map<string, { file: string; local: string }>>();
+  const resolveModule = (filePath: string, visiting: Set<string>): Map<string, { file: string; local: string }> => {
+    const cached = memo.get(filePath);
+    if (cached) return cached;
+    const out = new Map<string, { file: string; local: string }>();
+    if (visiting.has(filePath)) return out;
+    const p = byPath.get(filePath);
+    if (!p?.exports) return out;
+    visiting.add(filePath);
+    for (const e of p.exports.named) {
+      if (e.local === null) continue;
+      if (e.from === null) {
+        out.set(e.exported, { file: filePath, local: e.local });
+      } else {
+        const target = resolvedImports.get(filePath)?.get(e.from);
+        const origin = target ? resolveModule(target, visiting).get(e.local) : undefined;
+        if (origin) out.set(e.exported, origin);
+      }
+    }
+    for (const spec of p.exports.star) {
+      const target = resolvedImports.get(filePath)?.get(spec);
+      if (!target) continue;
+      for (const [expName, origin] of resolveModule(target, visiting)) {
+        if (expName !== "default" && !out.has(expName)) out.set(expName, origin);
+      }
+    }
+    visiting.delete(filePath);
+    memo.set(filePath, out);
+    return out;
+  };
+  const entryExports = resolveModule(posix.normalize(entry), new Set());
+  const byOrigin = new Map<string, Set<string>>();
+  for (const [expName, origin] of entryExports) {
+    const key = `${origin.file}\0${origin.local}`;
+    (byOrigin.get(key) ?? byOrigin.set(key, new Set()).get(key)!).add(expName);
+  }
+  return facts.map((f) => {
+    if (f.kind !== "do.class") return f;
+    const names = byOrigin.get(`${f.loc.file}\0${f.class_name}`);
+    return names && names.size > 0 ? { ...f, exported_names: [...names].sort(byText) } : f;
   });
 }
 
@@ -201,6 +270,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   }
   const migrations = await readMigrations(repo, config, configDir, notExamined);
   files.push(...migrations.files);
+  facts = withEntryExports(facts, entry, walked.parsed, walked.resolvedImports);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`

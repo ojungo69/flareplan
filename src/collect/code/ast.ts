@@ -23,8 +23,12 @@ export interface Fn {
   node: N | null;
   name: string | null;
   parent: Fn | null;
-  /** Names declared here: parameters, locals, caught errors, functions and classes, and the module's imports. */
-  names: Map<string, Name[]>;
+  /** Names declared here, indexed by name and then enclosing scope node. */
+  names: Map<string, Map<N, Name[]>>;
+  /** Self-name of a named FunctionExpression, visible inside the function at lower precedence than parameters/locals. */
+  selfName?: { name: string; entry: Name };
+  /** Shared AST parent links so lookup walks only enclosing scopes. */
+  parentOf: Map<N, N>;
 }
 
 export interface Ctx {
@@ -46,8 +50,6 @@ export interface Ctx {
   opaqueDefault: boolean;
   /** Top-level functions of this file by name, so calls into them can be followed. */
   functions: Map<string, N>;
-  /** Local names bound by value imports: calls into them are not followed. */
-  imported: Set<string>;
   /** Object patterns that destructure the env: `const { KV } = env`, `fetch(req, { KV })`. */
   envPatterns: Set<N>;
   lineStarts: number[];
@@ -146,23 +148,27 @@ function lookup<T>(fn: Fn, get: (f: Fn) => T | undefined): T | undefined {
 }
 
 /** The innermost declarations around a reference in this function. */
-function nameGroupAt(fn: Fn, ref: N): Name[] | undefined {
-  const names = fn.names.get(ref.name);
-  if (!names) return undefined;
-  let group: Name[] = [];
-  for (const d of names) {
-    if (!within(ref, d.scope)) continue;
-    const best = group[0];
-    if (d.scope === best?.scope) group.push(d);
-    else if (!best || within(d.scope, best.scope)) group = [d];
+function nameGroupAt(fn: Fn, name: string, anchor: N): Name[] | undefined {
+  const byScope = fn.names.get(name);
+  if (byScope) {
+    for (let cur: N | undefined = anchor; cur; cur = fn.parentOf.get(cur)) {
+      const hit = byScope.get(cur);
+      if (hit) return hit;
+      if (cur === fn.node) break;
+    }
   }
-  return group.length > 0 ? group : undefined;
+  if (fn.selfName && fn.selfName.name === name && (!fn.node || within(anchor, fn.node))) return [fn.selfName.entry];
+  return undefined;
 }
 
 /** A compatible declaration for this name. Null covers ambiguous redeclarations and undefined covers globals. */
 function nameAt(fn: Fn, ref: N, bindingValue = false): Name | null | undefined {
-  const group = nameGroupAt(fn, ref);
-  if (!group || group.length === 1) return group?.[0];
+  const group = nameGroupAt(fn, ref.name, ref);
+  if (!group) return undefined;
+  if (group.length === 1) {
+    const only = group[0]!;
+    return bindingValue && (only.written || only.iterates) ? null : only;
+  }
   if (!group.every((d) => d.kind === "var" || d.kind === "param")) return null;
   // A bare `var x;` shares the existing binding and performs no assignment.
   if (bindingValue && group.some((d) => d.written || d.iterates)) return null;
@@ -488,15 +494,6 @@ function topFunctions(program: N): Map<string, N> {
   return out;
 }
 
-function importedNames(program: N): Set<string> {
-  const out = new Set<string>();
-  for (const s of program.body) {
-    if (s.type !== "ImportDeclaration" || s.importKind === "type") continue;
-    for (const sp of s.specifiers) if (sp.importKind !== "type") out.add(sp.local.name);
-  }
-  return out;
-}
-
 export const isDurableObjectBase = (s: N | null): boolean => {
   if (!s) return false;
   const x = unwrap(s);
@@ -523,7 +520,8 @@ export function boundNames(p: N | null | undefined): string[] {
 
 function declare(fn: Fn, name: string, scope: N, site: N, kind?: Name["kind"]): Name {
   const entry: Name = { scope, site, env: false, binding: null, kind };
-  (fn.names.get(name) ?? fn.names.set(name, []).get(name)!).push(entry);
+  const byScope = fn.names.get(name) ?? fn.names.set(name, new Map()).get(name)!;
+  (byScope.get(scope) ?? byScope.set(scope, []).get(scope)!).push(entry);
   return entry;
 }
 
@@ -580,7 +578,19 @@ function declareVariable(decl: N, fn: Fn, ctx: Ctx, processEscapes: Set<Name>): 
     if (!pending) return;
     pending = false;
     const init = decl.init ? unwrap(decl.init) : null;
-    if (!init) return;
+    if (!init) {
+      // With parameter defaults, a body `var x` sits in fn.body and is initialized from an unwritten parameter `x`.
+      if (kind === "var" && fn.node && scope === fn.node.body) {
+        for (const [name, entry] of names) {
+          const params = fn.names.get(name)?.get(fn.node)?.filter((d) => d.kind === "param") ?? [];
+          if (params.length === 1 && !params[0]!.written) {
+            entry.env = params[0]!.env;
+            entry.binding = params[0]!.binding;
+          }
+        }
+      }
+      return;
+    }
     const env = isEnvRoot(init, fn);
     if (env && decl.id.type === "ObjectPattern") destructureEnv(decl.id, names, ctx);
     if (decl.id.type === "Identifier") {
@@ -607,7 +617,8 @@ export function lineStartsOf(text: string): number[] {
 
 /** Walks the program once, iteratively, so a long `a + a + …` chain cannot overflow the stack. */
 export function indexProgram(program: N, file: { path: string; text: string }, kinds: ReadonlyMap<string, Binding["type"]>): Ctx {
-  const module: Fn = { node: null, name: "<module>", parent: null, names: new Map() };
+  const parentMap = new Map<N, N>();
+  const module: Fn = { node: null, name: "<module>", parent: null, names: new Map(), parentOf: parentMap };
   const { handlers, opaqueDefault } = handlersOf(program);
   const ctx: Ctx = {
     path: file.path,
@@ -616,12 +627,11 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     nodes: [],
     index: new Map(),
     subtreeEnd: [],
-    parent: new Map(),
+    parent: parentMap,
     fnOf: new Map(),
     handlers,
     opaqueDefault,
     functions: topFunctions(program),
-    imported: importedNames(program),
     envPatterns: new Set(),
     lineStarts: lineStartsOf(file.text),
   };
@@ -638,15 +648,18 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     ctx.nodes.push(node);
     let fn = outer;
     if (isFunction(node)) {
-      fn = { node, name: functionName(node, ctx), parent: outer, names: new Map() };
+      fn = { node, name: functionName(node, ctx), parent: outer, names: new Map(), parentOf: parentMap };
       const envAt = handlerFns.has(node) || isDoConstructor(node, ctx) ? 1 : -1;
       for (const [i, p] of node.params.entries()) {
         if (i === envAt || envTyped(p, ctx)) bindEnvParam(p, fn, ctx);
         else for (const name of boundNames(p)) declare(fn, name, node, p, "param");
       }
-      // A function declaration's name is declared around it; a named function expression's only inside it.
+      // A function declaration's name is declared around it; a named function expression's only inside it,
+      // in an outer lexical record shadowed by parameters and locals.
       if (node.type === "FunctionDeclaration" && node.id) declare(outer, node.id.name, declaredIn(node, ctx), node);
-      if (node.type === "FunctionExpression" && node.id) declare(fn, node.id.name, node, node);
+      if (node.type === "FunctionExpression" && node.id) {
+        fn.selfName = { name: node.id.name, entry: { scope: node, site: node, env: false, binding: null } };
+      }
     }
     ctx.fnOf.set(node, fn);
     // `declare const x` and the like only describe types: no value is bound.
@@ -676,8 +689,7 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
   for (const target of assignments) {
     const fn = ctx.fnOf.get(target)!;
     for (const name of boundNames(target)) {
-      const ref = { type: "Identifier", name, start: target.start, end: target.end };
-      for (const entry of lookup(fn, (f) => nameGroupAt(f, ref)) ?? []) entry.written = true;
+      for (const entry of lookup(fn, (f) => nameGroupAt(f, name, target)) ?? []) entry.written = true;
     }
   }
   for (const ref of processRefs) {

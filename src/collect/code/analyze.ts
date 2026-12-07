@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, type Ctx, type Draft, indexProgram, isBuildEnv, isEnvRoot, keyName, literalString, memberName, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, type Ctx, type Draft, type Fn, indexProgram, isBuildEnv, isEnvRoot, keyName, literalString, memberName, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -150,6 +150,12 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
   }
 }
 
+function fromBuildEnv(expr: N, fn: Fn): boolean {
+  let base = unwrap(expr);
+  while (base.type === "MemberExpression" && !isBuildEnv(base, fn)) base = unwrap(base.object);
+  return isBuildEnv(base, fn);
+}
+
 /**
  * A binding the config declares, read off anything not taken for the env (`e.DB` or `{ DB }` in `book(e)` called as
  * `book(env)` from another file, see ast.ts envTyped; `this.e.DB` in a class that keeps the env under another name):
@@ -158,19 +164,63 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
 function bindingsOffOther(ctx: Ctx, notes: NotExamined): void {
   const watched = (name: string | null) => name !== null && WATCHED.has(ctx.kinds.get(name) ?? "");
   for (const n of ctx.nodes) {
-    const written = ctx.parent.get(n)?.type === "AssignmentExpression" && ctx.parent.get(n)!.left === n;
+    const parent = ctx.parent.get(n);
+    const written = parent?.type === "AssignmentExpression" && parent.left === n && parent.operator === "=";
     if (n.type === "MemberExpression" && !written && watched(memberName(n)) && !isEnvRoot(n.object, ctx.fnOf.get(n)!)) {
-      let base = unwrap(n.object);
-      while (base.type === "MemberExpression" && !isBuildEnv(base, ctx.fnOf.get(n)!)) base = unwrap(base.object);
-      if (!isBuildEnv(base, ctx.fnOf.get(n)!)) notes.push({ item: spot(ctx, n), reason: "other" });
+      if (!fromBuildEnv(n.object, ctx.fnOf.get(n)!)) notes.push({ item: spot(ctx, n), reason: "other" });
     }
     if (n.type !== "ObjectPattern" || ctx.envPatterns.has(n)) continue;
-    const p = ctx.parent.get(n);
-    const source = p?.type === "VariableDeclarator" && p.id === n ? p.init
-      : p?.type === "AssignmentExpression" && p.left === n ? p.right : null;
-    if (source && isBuildEnv(source, ctx.fnOf.get(n)!)) continue;
+    const source = parent?.type === "VariableDeclarator" && parent.id === n ? parent.init
+      : parent?.type === "AssignmentExpression" && parent.left === n ? parent.right : null;
+    if (source && fromBuildEnv(source, ctx.fnOf.get(n)!)) continue;
     for (const p of n.properties) if (p.type === "Property" && watched(keyName(p.key, p.computed))) notes.push({ item: spot(ctx, p), reason: "other" });
   }
+}
+
+/** Named and star exports of a module, resolving local re-exports of imported names to their source specifier. */
+function moduleExports(program: N): NonNullable<ParsedFile["exports"]> {
+  const imports = new Map<string, { imported: string; from: string }>();
+  for (const s of program.body as N[]) {
+    if (s.type !== "ImportDeclaration" || s.importKind === "type" || typeof s.source?.value !== "string") continue;
+    for (const sp of s.specifiers as N[]) {
+      if (sp.importKind === "type") continue;
+      if (sp.type === "ImportSpecifier") {
+        const imported = keyName(sp.imported, false);
+        if (imported) imports.set(sp.local.name, { imported, from: s.source.value });
+      }
+    }
+  }
+  const named: { exported: string; local: string | null; from: string | null }[] = [];
+  const star: string[] = [];
+  for (const s of program.body as N[]) {
+    if (s.type === "ExportAllDeclaration" && s.exportKind !== "type" && typeof s.source?.value === "string") {
+      star.push(s.source.value);
+    } else if (s.type === "ExportNamedDeclaration" && s.exportKind !== "type") {
+      if (s.declaration) {
+        const d = s.declaration;
+        if ((d.type === "ClassDeclaration" || d.type === "FunctionDeclaration") && d.id?.type === "Identifier") {
+          named.push({ exported: d.id.name, local: d.id.name, from: null });
+        } else if (d.type === "VariableDeclaration") {
+          for (const v of d.declarations as N[]) {
+            if (v.id?.type === "Identifier") named.push({ exported: v.id.name, local: v.id.name, from: null });
+          }
+        }
+      }
+      const from = typeof s.source?.value === "string" ? s.source.value : null;
+      for (const sp of (s.specifiers ?? []) as N[]) {
+        if (sp.exportKind === "type") continue;
+        const exported = keyName(sp.exported, false);
+        const local = keyName(sp.local, false);
+        if (!exported || !local) continue;
+        if (from !== null) named.push({ exported, local, from });
+        else {
+          const imp = imports.get(local);
+          named.push(imp ? { exported, local: imp.imported, from: imp.from } : { exported, local, from: null });
+        }
+      }
+    }
+  }
+  return { named, star };
 }
 
 /** A binding the config does not type, called with a kind-specific method: its facts cannot be kept. */
@@ -212,9 +262,10 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
       ...doClassDrafts(ctx),
     ];
     const facts = withKeys(file.path, drafts, notes);
-    const imports = importsOf(ctx, notes);
+    const exportsOf = moduleExports(parsed.program as unknown as N);
+    const imports = [...new Set([...importsOf(ctx, notes), ...exportsOf.named.flatMap((e) => (e.from ? [e.from] : [])), ...exportsOf.star])];
     const notExamined = [...new Map(notes.map((x) => [`${x.reason}\0${x.item}`, x])).values()];
-    return { path: file.path, ok: true, imports, facts, envMembers: envMembers(ctx), notExamined };
+    return { path: file.path, ok: true, imports, facts, envMembers: envMembers(ctx), exports: exportsOf, notExamined };
   } catch (e) {
     // A stack overflow means the tree was too deep to walk; anything else is a crash of this file's scan.
     return failed(e instanceof RangeError ? "too_deep" : "parser_crash");

@@ -91,8 +91,16 @@ export const CodeFact = z.discriminatedUnion("kind", [
      * Left out when there is none, so a record without it, older ones included, shows none.
      */
     same_value_columns: z.array(z.string()).optional(),
+    non_null_columns: z.array(z.string()).optional(),
   }),
-  z.object({ kind: z.literal("do.class"), key: ScannedCodeKey, class_name: z.string(), uses_block_concurrency: z.boolean(), loc: Loc }),
+  z.object({
+    kind: z.literal("do.class"),
+    key: ScannedCodeKey,
+    class_name: z.string(),
+    uses_block_concurrency: z.boolean(),
+    exported_names: z.array(z.string()).optional(),
+    loc: Loc,
+  }),
   z.object({
     kind: z.literal("handler"),
     key: ScannedCodeKey,

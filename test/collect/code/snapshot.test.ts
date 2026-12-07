@@ -221,7 +221,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
   });
 
   it("a primary key the SELECT pins and the INSERT supplies is a mitigation, though not listed as UNIQUE", async () => {
-    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT PRIMARY KEY, user TEXT);\n");
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT NOT NULL PRIMARY KEY, user TEXT);\n");
     await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([["unique_constraint"]]);
     expect((await buildCodeSnapshot(repo, settings, NOW)).unique_constraints).toEqual([]);
@@ -249,14 +249,14 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
   });
 
   it("counts a composite UNIQUE when the SELECT tests every column of it with =", async () => {
-    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (date TEXT, time TEXT, user TEXT, UNIQUE (date, time));\n");
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (date TEXT NOT NULL, time TEXT NOT NULL, user TEXT, UNIQUE (date, time));\n");
     await claimWith("SELECT 1 FROM bookings WHERE date = ? AND \\\"time\\\" = ?", "INSERT INTO bookings (date, time, user) VALUES (?, ?, ?)", "DB", "date, time", "date, time, user");
     expect(await mitigations()).toEqual([["unique_constraint"]]);
   });
 
   // The INSERT's own OR clause overrides the constraint's: the second INSERT fails again.
   it("counts a constraint with its own ON CONFLICT REPLACE for an INSERT OR ABORT", async () => {
-    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT UNIQUE ON CONFLICT REPLACE, user TEXT);\n");
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT NOT NULL UNIQUE ON CONFLICT REPLACE, user TEXT);\n");
     await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT OR ABORT INTO bookings (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([["unique_constraint"]]);
   });
@@ -288,7 +288,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     ["an UPDATE that sets the key's column", "UPDATE bookings SET slot = NULL WHERE slot = ?", []],
     ["an UPDATE of another column", "UPDATE bookings SET user = NULL WHERE slot = ?", ["unique_constraint"]],
   ])("counts unique_constraint with %s between the check and the INSERT only when the key stays", async (_, between, expected) => {
-    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT);\n");
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT NOT NULL UNIQUE, user TEXT);\n");
     await put(
       "src/booking.ts",
       [
@@ -317,7 +317,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
 
   // Wrangler applies `migrations_dir/*.sql`, never a sub-directory, in the order of the files' leading numbers.
   it("replays only the files Wrangler applies, in its order", async () => {
-    await put("migrations/1_bookings.sql", "CREATE TABLE bookings (slot TEXT, user TEXT);\n");
+    await put("migrations/1_bookings.sql", "CREATE TABLE bookings (slot TEXT NOT NULL, user TEXT);\n");
     await put("migrations/2_unique.sql", "CREATE UNIQUE INDEX bookings_slot ON bookings (slot);\n");
     await put("migrations/10_drop.sql", "DROP INDEX bookings_slot;\n");
     await put("migrations/drafts/3_unique.sql", "CREATE UNIQUE INDEX bookings_slot_again ON bookings (slot);\n");
@@ -365,7 +365,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     ["a plain index", "CREATE INDEX idx ON bookings (user);", []],
     ["an index dropped since", "CREATE INDEX idx ON bookings (user);\nDROP INDEX idx;", ["unique_constraint"]],
   ])("reads CREATE UNIQUE INDEX IF NOT EXISTS over %s of that name", async (_, first, expected) => {
-    await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT, user TEXT);\n${first}\n`);
+    await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, user TEXT);\n${first}\n`);
     await put("migrations/0003_unique.sql", "CREATE UNIQUE INDEX IF NOT EXISTS idx ON bookings (slot);\n");
     await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([expected]);
@@ -375,7 +375,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
   it("replays a trigger's body as no change to tables or constraints", async () => {
     await put(
       "migrations/0002_bookings.sql",
-      "CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT UNIQUE, user TEXT);\nCREATE TABLE log (x TEXT);\nCREATE TRIGGER bookings_log AFTER INSERT ON bookings BEGIN INSERT INTO log (x) VALUES (NEW.slot); DELETE FROM log WHERE x IS NULL; END;\n",
+      "CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT NOT NULL UNIQUE, user TEXT);\nCREATE TABLE log (x TEXT);\nCREATE TRIGGER bookings_log AFTER INSERT ON bookings BEGIN INSERT INTO log (x) VALUES (NEW.slot); DELETE FROM log WHERE x IS NULL; END;\n",
     );
     await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
     const s = await buildCodeSnapshot(repo, settings, NOW);
@@ -420,7 +420,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
         "};",
       ].join("\n"),
     );
-    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
+    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT NOT NULL UNIQUE, user TEXT);\n");
     await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([["unique_constraint"]]);
   });
@@ -448,7 +448,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     );
   it.each([
     ["no constraint the INSERT can conflict on", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT", []],
-    ["a UNIQUE column the INSERT supplies", "id INTEGER PRIMARY KEY, slot TEXT UNIQUE, user TEXT", ["checks_changes", "unique_constraint", "on_conflict"]],
+    ["a UNIQUE column the INSERT supplies", "id INTEGER PRIMARY KEY, slot TEXT NOT NULL UNIQUE, user TEXT", ["checks_changes", "unique_constraint", "on_conflict"]],
     ["a UNIQUE column with a non-null DEFAULT (SCAN-37)", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT, singleton INTEGER UNIQUE NOT NULL DEFAULT 1", ["checks_changes", "on_conflict"]],
     ["an FK action and no column default (R2 SCAN-10)", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT, owner TEXT UNIQUE REFERENCES parent(id) ON DELETE SET DEFAULT ON UPDATE CASCADE", []],
     ["a nonconstant default (R2 SCAN-16)", "id INTEGER PRIMARY KEY, slot TEXT, user TEXT, owner INTEGER UNIQUE DEFAULT (random())", []],
@@ -687,7 +687,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
   });
 
   it("recognizes UNIQUE on a column named check$ instead of skipping it as a CHECK constraint (S0R2-2)", async () => {
-    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (check$ TEXT UNIQUE, user TEXT);");
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (check$ TEXT NOT NULL UNIQUE, user TEXT);");
     await put(
       "src/booking.ts",
       [
@@ -707,7 +707,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await put(
       "migrations/0002_bookings.sql",
       [
-        "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT);",
+        "CREATE TABLE bookings (slot TEXT NOT NULL UNIQUE, user TEXT);",
         "CREATE TABLE audit (x INT);",
         "CREATE TRIGGER log AFTER UPDATE ON audit BEGIN SELECT CASE WHEN 1 THEN 1. END; END;",
       ].join("\n"),
@@ -784,7 +784,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       ["checks_changes", "unique_constraint", "on_conflict"],
     ],
   ])("reads a checked INSERT OR IGNORE's table with %s", async (_, more, unique, expected) => {
-    await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT, user TEXT);\n${more}\n`);
+    await put("migrations/0002_bookings.sql", `CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT NOT NULL, user TEXT);\n${more}\n`);
     await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
     const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(s.unique_constraints).toEqual(unique);
@@ -829,7 +829,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       }),
     );
     await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT, user TEXT);\n");
-    await put("audit-migrations/0001_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
+    await put("audit-migrations/0001_holds.sql", "CREATE TABLE holds (slot TEXT NOT NULL UNIQUE, user TEXT);\n");
     await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([[]]);
     await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)", "AUDIT");
@@ -837,7 +837,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
   });
 
   it("gives none when the binding's environments use different migrations dirs", async () => {
-    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT UNIQUE, user TEXT);\n");
+    await put("migrations/0002_holds.sql", "CREATE TABLE holds (slot TEXT NOT NULL UNIQUE, user TEXT);\n");
     await claimWith("SELECT 1 FROM holds WHERE slot = ?", "INSERT INTO holds (slot, user) VALUES (?, ?)");
     expect(await mitigations()).toEqual([["unique_constraint"]]);
     const loaded = await loadProjectConfig(repo, settings);
