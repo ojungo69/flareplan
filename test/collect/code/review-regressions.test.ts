@@ -278,6 +278,85 @@ describe("KV review regressions", () => {
   });
 
   it.each([
+    [
+      "a branching helper that returns FLAG_CACHE_MS on one branch and 0 on the other (C3)",
+      "function duration(env: Env, enabled: boolean) { if (enabled) return Number(env.FLAG_CACHE_MS); return 0; }",
+      "duration(env, false)",
+    ],
+    [
+      "a helper with a conditional early return before returning FLAG_CACHE_MS",
+      "function duration(env: Env, enabled: boolean) { if (!enabled) return; return Number(env.FLAG_CACHE_MS); }",
+      "duration(env, false) ?? 0",
+    ],
+    [
+      "a ternary that can return 0 instead of FLAG_CACHE_MS",
+      "",
+      "enabled ? Number(env.FLAG_CACHE_MS) : 0",
+    ],
+    [
+      "a logical AND guarded by a runtime condition",
+      "",
+      "Number(enabled && env.FLAG_CACHE_MS)",
+    ],
+    [
+      "the fallback branch of nullish coalescing",
+      "",
+      "Number(override ?? env.FLAG_CACHE_MS)",
+    ],
+    [
+      "subtraction or division that can shrink FLAG_CACHE_MS",
+      "",
+      "Number(env.FLAG_CACHE_MS) / 2",
+    ],
+    [
+      "addition of a negative offset that can shrink FLAG_CACHE_MS",
+      "",
+      "Number(env.FLAG_CACHE_MS) + (-30000)",
+    ],
+    [
+      "addition of a branching helper or unknown runtime offset that can shrink FLAG_CACHE_MS",
+      "function delta(enabled: boolean) { if (enabled) return 0; return -30000; }",
+      "Number(env.FLAG_CACHE_MS) + delta(false)",
+    ],
+    [
+      "a member property read off the env var",
+      "",
+      "env.FLAG_CACHE_MS.length",
+    ],
+  ])("C3 leaves propagation unknown with an action when app cache duration comes from %s", (_, helper, expr) => {
+    const text = `let cached;
+      ${helper}
+      export async function read(env: Env, enabled: boolean, override?: string) {
+        if (cached && Date.now() < cached.expires) return cached.value;
+        const value = await env.FLAGS.get("flag");
+        const expires = Date.now() + (${expr});
+        cached = { value, expires };
+        return value;
+      }`;
+    const f = CodeFact.parse(facts(text, "kv.flag-read")[0]);
+    expect(f).toMatchObject({ cache_ms_var: null });
+    const m = heuristicModel("flag-short");
+    m.code.facts = [f];
+    m.config!.environments[0]!.bindings = [{ type: "var", name: "FLAG_CACHE_MS", kept_value: "30000", value_type: "number", length: 5 }];
+    m.requirements[0]!.input.links = { code: [f.key] };
+    m.requirements[0]!.input.semantics.max_propagation_seconds = 75;
+    expect(kvFlagPropagation.evaluate(m)).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  it("still infers app cache duration from an unconditional single-return helper", () => {
+    const text = `let cached;
+      function duration(env: Env) { return Number(env.FLAG_CACHE_MS); }
+      export async function read(env: Env) {
+        if (cached && Date.now() < cached.expires) return cached.value;
+        const value = await env.FLAGS.get("flag");
+        const expires = Date.now() + duration(env);
+        cached = { value, expires };
+        return value;
+      }`;
+    expect(facts(text, "kv.flag-read")[0]?.cache_ms_var).toBe("FLAG_CACHE_MS");
+  });
+
+  it.each([
     "if (Date.now() - cached.at > env.FLAG_CACHE_MS) return cached.value;",
     "if (Date.now() - cached.at < env.FLAG_CACHE_MS) log(); else return cached.value;",
     "if (force || Date.now() - cached.at < env.FLAG_CACHE_MS) return cached.value;",
@@ -431,6 +510,28 @@ describe("Queue review regressions", () => {
       await fetch("https://example.invalid", { method: "POST", body: JSON.stringify(batch.messages[0].body), headers: { "Idempotency-Key": first.id } });`).dedup_signals;
     expect(signal(0)).toContain("idempotency_header");
     expect(signal(1)).not.toContain("idempotency_header");
+  });
+
+  it("C4 recognizes idempotency_header through an alias of batch.messages", () => {
+    const directAlias = `export default { async queue(batch) {
+      const messages = batch.messages;
+      const first = messages[0];
+      await fetch("https://example.invalid", { method: "POST", body: JSON.stringify(first.body), headers: { "Idempotency-Key": first.body.id } });
+    } };`;
+    const indexedAlias = `export default { async queue(batch) {
+      const b = batch;
+      const messages = b.messages;
+      await fetch("https://example.invalid", { method: "POST", body: JSON.stringify(messages[0].body), headers: { "Idempotency-Key": batch.messages[0].body.id } });
+    } };`;
+    const wholeAlias = `export default { async queue(batch) {
+      const messages = batch.messages;
+      for (const m of messages) {
+        await fetch("https://example.invalid", { method: "POST", body: JSON.stringify({ current: m.body, all: messages }), headers: { "Idempotency-Key": m.body.id } });
+      }
+    } };`;
+    expect(facts(directAlias, "queue.consumer")[0]?.dedup_signals).toContain("idempotency_header");
+    expect(facts(indexedAlias, "queue.consumer")[0]?.dedup_signals).toContain("idempotency_header");
+    expect(facts(wholeAlias, "queue.consumer")[0]?.dedup_signals).not.toContain("idempotency_header");
   });
 
   it("R3-12 does not use a borrowed header's Request body as the sent message", () => {

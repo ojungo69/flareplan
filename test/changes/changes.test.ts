@@ -355,6 +355,46 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
   });
 
   it.each([
+    ["with recorded unscanned_code (10 scanned + 2 unscanned deleted)", true],
+    ["for a legacy decision whose unscanned tests come from obligations (8 scanned + 2 unscanned deleted)", false],
+  ])("C5 deduplicates deletion notices across scan recovery regardless of count %s", async (_, recorded) => {
+    const watch = { code_changed: "**/*.ts" };
+    const deletedSources = Object.fromEntries(Array.from({ length: recorded ? 10 : 8 }, (_, i) => [`src/deleted-${i}.ts`, d(`old-${i}`)]));
+    const scannedBaseline = { ...deletedSources, "src/keep.ts": d("same") };
+    const unscannedTests = { "test/a.test.ts": d("test-a"), "test/b.test.ts": d("test-b") };
+    const allDeps = { ...scannedBaseline, ...unscannedTests };
+    const obligations = Object.entries(unscannedTests).map(([file, file_digest], i) => ({
+      id: `OBL-one-winner-${i}000`,
+      candidate: "d1",
+      statement: "Only one winner.",
+      level: 1 as const,
+      test: { runner: "vitest", file, file_digest, args: [] },
+      negative_control: null,
+      status: "open" as const,
+      last_run: null,
+      strength: "none" as const,
+      reviewed_by_human: false,
+    }));
+    const dec = decision({
+      obligations,
+      deps: deps({
+        code: allDeps,
+        code_globs: { [watch.code_changed]: digest(scannedBaseline) },
+        ...(recorded ? { unscanned_code: Object.keys(unscannedTests) } : {}),
+      }),
+      not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
+    });
+    const scan = (partial: boolean, added = false) => {
+      const files = [{ path: "src/keep.ts", digest: d("same") }, ...(added ? [{ path: "src/new.ts", digest: d("new") }] : [])];
+      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.ts", reason: "parser_crash" }] : [];
+      return model({ decisions: [dec], code: { ...model().code, files, scope: { examined: files.map((f) => f.path), not_examined } } });
+    };
+    expect(await computeImpacts(root, scan(true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
+    expect(await computeImpacts(root, scan(false), NOW)).toEqual([]);
+    expect(await computeImpacts(root, scan(false, true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
+  });
+
+  it.each([
     ["its own file", "src/sub/watched.ts", "parser_crash" as const],
     ["a parent directory", "src/sub", "other" as const],
     ["the repository root", ".", "too_large" as const],

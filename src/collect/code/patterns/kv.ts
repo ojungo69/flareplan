@@ -173,6 +173,21 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     }
     return null;
   };
+  const singleReturn = (call: N, frame: Frame | null): Value | null => {
+    const results = returned(call, frame);
+    const result = results.length === 1 ? results[0] : undefined;
+    if (!result) return null;
+    const body = result.frame!.fn.body;
+    if (
+      body.type === "BlockStatement" &&
+      (body.body.at(-1)?.type !== "ReturnStatement" ||
+        body.body.at(-1)?.argument !== result.node ||
+        !body.body.slice(0, -1).every((n: N) => n.type === "VariableDeclaration" || n.type === "ExpressionStatement"))
+    ) {
+      return null;
+    }
+    return result;
+  };
   const resolve = (root: Value, mode?: "duration" | "condition"): Value => {
     const seen = new Set<N>();
     let v = root;
@@ -193,12 +208,8 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
         const other = mode === "duration" ? convert(node) : null;
         if (other) v = { ...v, node: other };
         else {
-          const results = returned(node, v.frame);
-          const result = results.length === 1 ? results[0] : undefined;
+          const result = singleReturn(node, v.frame);
           if (!result) return v;
-          const body = result.frame!.fn.body;
-          if (body.type === "BlockStatement" &&
-              (body.body.at(-1)?.argument !== result.node || !body.body.slice(0, -1).every((n: N) => n.type === "VariableDeclaration" || n.type === "ExpressionStatement"))) return v;
           v = result;
         }
       } else return v;
@@ -267,7 +278,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
     }
     return node ? { node, frame: null } : null;
   };
-  const dependencies = (root: Value, followMembers = true): Value[] | null => {
+  const dependencies = (root: Value, followMembers = true, unconditional = false): Value[] | null => {
     const seen = new Map<Frame | null, Set<N>>();
     const out: Value[] = [];
     const pending = [root];
@@ -287,19 +298,48 @@ function valueFlow(ctx: Ctx, uses: EnvUse[]) {
         else {
           const arg = argument(value);
           if (arg) pending.push(arg);
+          else if (unconditional) return null;
+        }
+      } else if (n.type === "Identifier") {
+        if (unconditional) {
+          const name = binding(value);
+          if (!name || !CACHE_VAR.test(name)) return null;
         }
       } else if (n.type === "MemberExpression") {
-        if (!followMembers || binding(value)) continue;
+        const name = binding(value);
+        if (unconditional) {
+          if (!name || !CACHE_VAR.test(name)) return null;
+          continue;
+        }
+        if (!followMembers || name) continue;
         add(n.object);
         if (n.computed) add(n.property);
       } else if (n.type === "CallExpression") {
         const conversion = convert(n);
         if (conversion) add(conversion);
-        else pending.push(...returned(n, frame));
-      } else if (n.type === "BinaryExpression" || n.type === "LogicalExpression") {
-        add(n.left, n.right);
-      } else if (n.type === "UnaryExpression" || n.type === "AwaitExpression") add(n.argument);
-      else if (n.type === "ConditionalExpression") add(n.consequent, n.alternate);
+        else if (unconditional) {
+          const single = singleReturn(n, frame);
+          if (!single) return null;
+          pending.push(single);
+        } else pending.push(...returned(n, frame));
+      } else if (n.type === "BinaryExpression") {
+        if (!unconditional || n.operator === "+") add(n.left, n.right);
+        else return null;
+      } else if (n.type === "LogicalExpression") {
+        if (!unconditional) add(n.left, n.right);
+        else if (n.operator === "??" || n.operator === "||") add(n.left);
+        else return null;
+      } else if (n.type === "UnaryExpression") {
+        if (!unconditional || n.operator === "+") add(n.argument);
+        else return null;
+      } else if (n.type === "AwaitExpression") {
+        add(n.argument);
+      } else if (n.type === "ConditionalExpression") {
+        if (!unconditional) add(n.consequent, n.alternate);
+        else return null;
+      } else if (unconditional) {
+        if (n.type !== "Literal" || typeof n.value !== "number" || !Number.isFinite(n.value) || n.value < 0) return null;
+      }
     }
     return out;
   };
@@ -377,7 +417,7 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     for (const { low, high } of requiredComparisons(guard.test, yes !== null, flow)) {
       const bound = cacheBound(low, high, scope, flow);
       if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
-      const made = flow.dependencies(bound.duration);
+      const made = flow.dependencies(bound.duration, false, true);
       if (!made) {
         vars.clear();
         break;

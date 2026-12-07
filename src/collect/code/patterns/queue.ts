@@ -1055,14 +1055,18 @@ function sendsMessageKeys(
       for (const part of nodesWithin(ctx, n)) {
         if (part.type !== "MemberExpression" && (part.type !== "Identifier" || namesOnly(ctx, part))) continue;
         const origin = messageAt(part, visit);
-        if (origin) origins.add(origin);
-        else {
-          if (roleOf(initOf(part), visit) === "message") return null;
-          if (part.type === "MemberExpression" && part.computed && (roleOf(part.object, visit) === "messages" || roleOf(part.object, visit) === "batch")) return null;
-          const role = roleOf(part, visit);
+        if (origin) {
+          origins.add(origin);
+          continue;
+        }
+        if (roleOf(initOf(part), visit) === "message") return null;
+        if (part.type === "MemberExpression" && part.computed && (roleOf(part.object, visit) === "messages" || roleOf(part.object, visit) === "batch")) return null;
+        const role = roleOf(part, visit);
+        if (role === "messages" || role === "batch") {
           const { cur, parent } = outerOf(part, ctx);
           const asObject = parent?.type === "MemberExpression" && parent.object === cur;
-          if (!asObject && (role === "messages" || role === "batch")) return null;
+          if (!asObject) return null;
+          continue;
         }
         if (part.type === "Identifier" && initOf(part) !== part) pending.push(initOf(part));
       }

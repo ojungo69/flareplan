@@ -489,13 +489,74 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(await mitigations()).toEqual([[]]);
   });
 
-  it("keeps mitigations when an INSERT trigger on the table can skip duplicates", async () => {
-    await put(
-      "migrations/0002_bookings.sql",
+  it.each([
+    [
+      "an unquoted BEFORE INSERT ... RAISE(IGNORE) trigger",
       "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) BEGIN SELECT RAISE(IGNORE); END;",
-    );
-    await ignoringClaim("INSERT OR IGNORE INTO bookings VALUES (?, ?)");
-    expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
+      "INSERT OR IGNORE INTO bookings VALUES (?, ?)",
+    ],
+    [
+      "a quoted BEFORE INSERT ON \"bookings\" ... RAISE(IGNORE) trigger (C2)",
+      'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON "bookings" WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) BEGIN SELECT RAISE(IGNORE); END;',
+      "INSERT OR IGNORE INTO bookings VALUES (?, ?)",
+    ],
+    [
+      "a multi-statement BEFORE INSERT trigger using CASE ... END and RAISE(IGNORE)",
+      'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TABLE audit (slot TEXT); CREATE TRIGGER guard BEFORE INSERT ON "bookings" BEGIN INSERT INTO audit(slot) VALUES (NEW.slot); SELECT CASE WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) THEN RAISE(IGNORE) END; END;',
+      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
+      "an AFTER INSERT ... RAISE(ABORT) trigger on a plain INSERT",
+      'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard AFTER INSERT ON "bookings" WHEN (SELECT count(*) FROM bookings WHERE slot = NEW.slot) > 1 BEGIN SELECT RAISE(ABORT, \'dup\'); END;',
+      "INSERT INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+  ])("leaves d1.check-then-act unknown with an action for %s", async (_, ddl, insert) => {
+    await put("migrations/0002_bookings.sql", ddl);
+    await ignoringClaim(insert);
+    const snapshot = await buildCodeSnapshot(repo, settings, NOW);
+    const facts = ofKind(snapshot.facts, "d1.check-then-act");
+    expect(facts).toMatchObject([{ mitigations: [], conflict_trigger_unknown: true }]);
+    const m = heuristicModel("d1-race-linked");
+    m.requirements[0]!.input.links = { code: [facts[0]!.key] };
+    expect(d1CheckThenAct.evaluate({ ...m, code: snapshot })).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  it.each([
+    [
+      "an AFTER INSERT audit-log trigger without RAISE (C1)",
+      [
+        "CREATE TABLE bookings (slot TEXT, user TEXT);",
+        "CREATE TABLE audit (slot TEXT);",
+        "CREATE TRIGGER log_booking AFTER INSERT ON bookings BEGIN INSERT INTO audit(slot) VALUES (NEW.slot); END;",
+      ].join("\n"),
+      null,
+    ],
+    [
+      "an AFTER INSERT trigger using RAISE(IGNORE), which cannot skip the already-inserted row",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER noop AFTER INSERT ON bookings BEGIN SELECT RAISE(IGNORE); END;",
+      null,
+    ],
+    [
+      "a BEFORE INSERT ... RAISE(IGNORE) trigger dropped by a later migration (C1)",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) BEGIN SELECT RAISE(IGNORE); END;",
+      "DROP TRIGGER guard;",
+    ],
+    [
+      "a BEFORE INSERT ... RAISE(IGNORE) trigger dropped when the table is rebuilt",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN SELECT RAISE(IGNORE); END;",
+      "CREATE TABLE __new_bookings (slot TEXT, user TEXT); DROP TABLE bookings; ALTER TABLE __new_bookings RENAME TO bookings;",
+    ],
+  ])("still fails a linked single-winner requirement for %s", async (_, firstSql, secondSql) => {
+    await put("migrations/0002_bookings.sql", firstSql);
+    if (secondSql) await put("migrations/0003_drop.sql", secondSql);
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    const snapshot = await buildCodeSnapshot(repo, settings, NOW);
+    const facts = ofKind(snapshot.facts, "d1.check-then-act");
+    expect(facts).toMatchObject([{ mitigations: [] }]);
+    expect(facts[0]).not.toHaveProperty("conflict_trigger_unknown");
+    const m = heuristicModel("d1-race-linked");
+    m.requirements[0]!.input.links = { code: [facts[0]!.key] };
+    expect(d1CheckThenAct.evaluate({ ...m, code: snapshot })).toMatchObject([{ status: "fail" }]);
   });
 
   it("parses parenthesized column defaults written without a space after DEFAULT", async () => {

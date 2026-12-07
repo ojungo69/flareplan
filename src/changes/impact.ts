@@ -27,7 +27,15 @@ interface Planned extends ImpactDigests {
 const clip = (s: string, n = 600) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** The recorded and current digest of what a predicate watches, for ChangeImpact.before/after. */
-function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], m: Model, exactPath = false, absent?: ReadonlySet<string>): ImpactDigests & Pick<Planned, "previous"> {
+function digestsOf(
+  p: Predicate,
+  prev: Decision["deps"],
+  cur: Decision["deps"],
+  m: Model,
+  exactPath = false,
+  absent?: ReadonlySet<string>,
+  obligationTests?: ReadonlySet<string>,
+): ImpactDigests & Pick<Planned, "previous"> {
   if ("fact_changed" in p) return { before: prev.facts[p.fact_changed] ?? null, after: cur.facts[p.fact_changed] ?? null };
   if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
   if ("code_changed" in p) {
@@ -65,17 +73,32 @@ function digestsOf(p: Predicate, prev: Decision["deps"], cur: Decision["deps"], 
         const matchesBaseline = () => {
           if (digest(restored) === baseline) return true;
           if (missing.length === 0) return false;
+          const withMissing = (excluded?: ReadonlySet<string>) => {
+            const candidate = { ...restored };
+            for (const path of missing) if (!excluded?.has(path)) candidate[path] = beforeByPath.get(path)!;
+            return digest(candidate) === baseline;
+          };
+          if (prev.unscanned_code !== undefined) return withMissing(new Set(prev.unscanned_code));
+          if (withMissing()) return true;
+          const extra = obligationTests ? missing.filter((path) => obligationTests.has(path)) : [];
+          if (extra.length > 0) {
+            if (withMissing(new Set(extra))) return true;
+            if (extra.length <= 8) {
+              for (let mask = 1; mask < (1 << extra.length) - 1; mask++) {
+                const excluded = new Set<string>();
+                for (let i = 0; i < extra.length; i++) if (mask & (1 << i)) excluded.add(extra[i]!);
+                if (withMissing(excluded)) return true;
+              }
+            }
+          }
           if (missing.length <= 8) {
-            for (let mask = 1; mask < 1 << missing.length; mask++) {
+            for (let mask = 1; mask < (1 << missing.length) - 1; mask++) {
               const candidate = { ...restored };
               for (let i = 0; i < missing.length; i++) if (mask & (1 << i)) candidate[missing[i]!] = beforeByPath.get(missing[i]!)!;
               if (digest(candidate) === baseline) return true;
             }
-            return false;
           }
-          const withAbsent = { ...restored };
-          for (const path of missing) withAbsent[path] = beforeByPath.get(path)!;
-          return digest(withAbsent) === baseline;
+          return false;
         };
         if (!matchesBaseline() || Object.keys(before).some((key) => !Object.hasOwn(after, key) && !editedPaths.has(pathOfCodeDep(key)))) return combined;
       }
@@ -184,6 +207,7 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
     if (d.status === "superseded" || d.status === "deprecated") continue;
     const cur = await currentDeps(root, d.deps, m);
     const absent = await absentWatchedPaths(root, d, cur, m);
+    const obligationTests = new Set(d.obligations.flatMap((o) => (o.test?.file ? [o.test.file] : [])));
     const planned = new Map<string, Planned>();
     for (const ns of d.not_selected) {
       for (const p of ns.reconsider_when) {
@@ -191,7 +215,7 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
         const key = canonicalize(p);
         const hit = planned.get(key);
         if (hit) hit.reasons.push(ns.reason);
-        else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m, false, absent), reasons: [ns.reason], notify: true });
+        else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m, false, absent, obligationTests), reasons: [ns.reason], notify: true });
       }
     }
     // Changed inputs that no fired predicate covers are still recorded, without notifying.

@@ -120,6 +120,8 @@ export const DecisionDeps = z.object({
   facts: z.record(SfId, Digest),
   code: z.record(z.union([CodeKey, RelPath]), Digest),
   code_globs: z.record(z.string().max(200), Digest.nullable()).optional(),
+  /** Paths in `code` matching a watched glob that were outside the code snapshot's scanned files when recorded. */
+  unscanned_code: z.array(RelPath).optional(),
   snapshot: SnapId.nullable(),
   rules: z.record(z.string(), z.int()),
 });

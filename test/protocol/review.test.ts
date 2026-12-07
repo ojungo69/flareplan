@@ -465,6 +465,38 @@ describe("what a reconsider-when watches is a dependency too", () => {
     expect(status(await loadModel(t.root, { now: T2 }))).toBe("not_fired");
   });
 
+  it("C5 records unscanned watched code deps so deleting 9+ files deduplicates after scan recovery", async () => {
+    const config = join(t.repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace(/^  "main": .*\n/m, ""));
+    for (let i = 0; i < 8; i++) await writeFile(join(t.repo, `src/extra-${i}.ts`), `export const n = ${i};\n`);
+    await mkdir(join(t.repo, "tests"), { recursive: true });
+    await writeFile(join(t.repo, "tests/claim.py"), "assert True\n");
+    await withObligation("tests/claim.py");
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "**/*" }));
+    const first = await t.run(["review", FILE]);
+    expect([0, 1, 4]).toContain(first.exit);
+    const recorded = (await loadModel(t.root, { now: T1 })).decisions[0]!;
+    expect(recorded.deps.unscanned_code).toEqual(["tests/claim.py"]);
+    // Re-reviewing with unchanged inputs is idempotent.
+    const repeat = await t.run(["review", FILE], T2);
+    expect(repeat.env.errors).toEqual([]);
+    expect(decisionOf(repeat.env).revision).toBe(recorded.revision);
+
+    // Delete 8 scanned files + 1 unscanned test while another file makes the scan partial, then recover scan coverage.
+    for (let i = 0; i < 8; i++) await rm(join(t.repo, `src/extra-${i}.ts`));
+    await rm(join(t.repo, "tests/claim.py"));
+    await symlink("missing.ts", join(t.repo, "src/broken.ts"));
+    expect(await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2)).toContainEqual(
+      expect.objectContaining({ trigger: { code_changed: "**/*" }, notify: true }),
+    );
+    await rm(join(t.repo, "src/broken.ts"));
+    expect(await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2)).toEqual([]);
+    await writeFile(join(t.repo, "src/added.ts"), "export const added = 1;\n");
+    expect(await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2)).toContainEqual(
+      expect.objectContaining({ trigger: { code_changed: "**/*" }, notify: true }),
+    );
+  });
+
   it("records a baseline for a watched fact no claim cites and a watched requirement the proposal does not answer", async () => {
     const req = join(t.repo, ".flareplan/inputs/requirements");
     await writeFile(join(req, "audit-log.yaml"), (await readFile(join(req, "no-double-booking.yaml"), "utf8")).replace("key: no-double-booking", "key: audit-log"));

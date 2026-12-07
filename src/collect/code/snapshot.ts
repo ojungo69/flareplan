@@ -13,7 +13,8 @@ import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type Unique = CodeSnapshot["unique_constraints"][number];
-type TableDefaults = Map<string, Map<string, ColumnDefault>>;
+type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; canSkipInsert: boolean; canAbortInsert: boolean };
+type TableMap = Map<string, TableInfo>;
 
 // Wrangler's default when a D1 binding names no migrations_dir ("wrangler d1 migrations create" makes `migrations`).
 const DEFAULT_MIGRATIONS_DIR = "migrations";
@@ -69,8 +70,8 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     }
   }
   const inDir = new Map<string | null, Constraint[]>();
-  // The tables of each directory listed and read whole whose history it shows whole: their constraints are all known.
-  const tablesIn = new Map<string | null, TableDefaults>();
+  // Per-table defaults, completeness and surviving INSERT triggers for directories listed and read whole.
+  const tablesIn = new Map<string | null, TableMap>();
   for (const [dir, explicit] of [...explicitDirs].sort(([a], [b]) => byText(a, b))) {
     const found: NotExamined = [];
     // Wrangler applies `migrations_dir/*.sql`: a sub-directory is never read.
@@ -95,7 +96,10 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     const here = [...tables.values()].flatMap((t) => t.constraints);
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
-      tablesIn.set(dir, new Map([...tables].flatMap(([name, t]) => (t.whole ? [[name, t.defaults]] : []))));
+      tablesIn.set(
+        dir,
+        new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, canSkipInsert: t.canSkipInsert, canAbortInsert: t.canAbortInsert }])),
+      );
       inDir.set(dir, here);
     }
     constraints.push(...here);
@@ -106,8 +110,8 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   );
   // shortcut: a binding whose environments use different migrations dirs gets no constraint; intersect them if that hides real ones.
   const byBinding = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (inDir.get([...dirs][0]!) ?? []) : []]));
-  // By binding, the tables whose constraints are all known: created in its one migrations dir, read whole.
-  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? new Map<string, Map<string, ColumnDefault>>()) : new Map<string, Map<string, ColumnDefault>>()]));
+  // By binding, the tables read from its one migrations dir, when that directory was read whole.
+  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? new Map<string, TableInfo>()) : new Map<string, TableInfo>()]));
   return { files, constraints: [...unique.values()], byBinding, tables };
 }
 
@@ -119,9 +123,10 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
  * IGNORE, nor SQL cut at the fact's length cap, whose end is not seen. An INSERT OR IGNORE / DO NOTHING skips a row
  * only when some UNIQUE or PRIMARY KEY makes it conflict: when the migrations read whole show the table's whole
  * history (see migratedTables) and leave it no constraint that the INSERT supplies, every racer inserts and sees
- * `changes` 1, so the checks that rest on a conflict go.
+ * `changes` 1, so the checks that rest on a conflict go. If a surviving INSERT trigger can skip or abort inserts,
+ * static analysis cannot establish whether it guards duplicates, so the fact is marked `conflict_trigger_unknown`.
  */
-function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constraint[]>, tables: Map<string, TableDefaults>): CodeFact[] {
+function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constraint[]>, tables: Map<string, TableMap>): CodeFact[] {
   const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`;
   const statements = new Map(facts.flatMap((f) => (f.kind === "d1.statement" ? [[at(f.loc), f] as const] : [])));
   return facts.map((fact) => {
@@ -133,21 +138,35 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     const shape = classifySql(write.sql);
     const supplied = insertColumns(write.sql);
     const constraints = (byBinding.get(f.binding) ?? []).filter((c) => c.table.toLowerCase() === f.table.toLowerCase());
-    const defaults = tables.get(f.binding)?.get(f.table.toLowerCase());
-    if (shape.ignoresDuplicate && !shape.conditional && defaults && supplied !== null) {
-      const hasKnownKey = constraints.some((c) => supplied === "all" || c.columns.every((col) => supplied.includes(col) || defaults.get(col) === "fixed"));
+    const tableInfo = tables.get(f.binding)?.get(f.table.toLowerCase());
+    let stripped = false;
+    if (shape.ignoresDuplicate && !shape.conditional && tableInfo?.whole && supplied !== null) {
+      const hasKnownKey = constraints.some((c) => supplied === "all" || c.columns.every((col) => supplied.includes(col) || tableInfo.defaults.get(col) === "fixed"));
       if (!hasKnownKey) {
-        const hasPossibleKey = supplied !== "all" && constraints.some((c) => c.columns.every((col) => supplied.includes(col) || defaults.has(col)));
+        const hasPossibleKey = supplied !== "all" && constraints.some((c) => c.columns.every((col) => supplied.includes(col) || tableInfo.defaults.has(col)));
         const mitigations = f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict");
-        f = { ...f, mitigations, ...(hasPossibleKey && mitigations.length < f.mitigations.length ? { conflict_default_unknown: true as const } : {}) };
+        stripped = mitigations.length < f.mitigations.length;
+        f = { ...f, mitigations, ...(hasPossibleKey && stripped ? { conflict_default_unknown: true as const } : {}) };
       }
     }
-    if (shape.onConflict && !(shape.ignoresDuplicate && write.checks_changes)) return f;
-    const same = f.same_value_columns ?? [];
-    const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql);
-    if (!constraints.some((c) => fails(c) && c.columns.every((col) => same.includes(col)))) return f;
-    const kept = f.mitigations;
-    return { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
+    if (!(shape.onConflict && !(shape.ignoresDuplicate && write.checks_changes))) {
+      const same = f.same_value_columns ?? [];
+      const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql);
+      if (constraints.some((c) => fails(c) && c.columns.every((col) => same.includes(col)))) {
+        const kept = f.mitigations;
+        f = { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
+      }
+    }
+    if (
+      shape.op === "insert" &&
+      f.mitigations.length === 0 &&
+      !f.conflict_default_unknown &&
+      tableInfo &&
+      (tableInfo.canAbortInsert || (tableInfo.canSkipInsert && (shape.ignoresDuplicate ? stripped : write.checks_changes)))
+    ) {
+      f = { ...f, conflict_trigger_unknown: true as const };
+    }
+    return f;
   });
 }
 
