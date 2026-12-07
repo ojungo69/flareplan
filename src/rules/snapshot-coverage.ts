@@ -40,7 +40,7 @@ export function coverageAction(op: OpName, coverage: OpCoverage | undefined, cfV
 
 export const snapshotCoverage: Rule = {
   id: "snapshot.coverage",
-  version: 6,
+  version: 7,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],

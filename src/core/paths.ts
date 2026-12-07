@@ -258,3 +258,13 @@ export async function readFileCapped(path: string, maxBytes: number): Promise<st
     await fh.close();
   }
 }
+
+/** Reads `path` up to `maxBytes`, returning null only when the file does not exist. */
+export async function readOrNull(path: string, maxBytes: number): Promise<string | null> {
+  try {
+    return await readFileCapped(path, maxBytes);
+  } catch (e) {
+    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
+    throw e;
+  }
+}

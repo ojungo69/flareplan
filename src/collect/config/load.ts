@@ -44,13 +44,13 @@ export interface LoadedConfig {
 /** Picks and reads the project's Wrangler or cf config (spec §8.1). Several candidates and no `config:` setting: none is picked. */
 export async function loadProjectConfig(repo: string, settings: ProjectSettings): Promise<LoadedConfig> {
   const notExamined: NotExamined = [];
-  const { chosen, candidates } = await detectConfig(repo, settings.config);
+  const { chosen, candidates, incompleteReason } = await detectConfig(repo, settings.config);
   if (chosen === null) {
     // Several configs, or one from a scan that could not finish, and no `config:` in flareplan.yaml: never pick one
-    // silently. Each candidate is named, so the question to the user can list them; with none found, the item names
-    // no file, so it is never offered as one.
+    // silently. Each candidate is named, so the question to the user can list them; with none found, an incomplete
+    // scan must not report the config as absent (`not_configured`).
     if (settings.config !== undefined) notExamined.push({ item: item(settings.config), reason: "unsupported_syntax" });
-    else if (candidates.length === 0) notExamined.push({ item: "wrangler config", reason: "not_configured" });
+    else if (candidates.length === 0) notExamined.push({ item: "wrangler config", reason: incompleteReason ?? "not_configured" });
     else for (const c of candidates) notExamined.push({ item: item(c), reason: "not_configured" });
     return { config: null, file: null, notExamined };
   }

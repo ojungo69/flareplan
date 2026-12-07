@@ -331,6 +331,27 @@ export async function reviewFact(ledger: Ledger, id: string, now: string): Promi
   const { facts, rev } = await factState(ledger);
   const f = facts.find((x) => x.id === id);
   if (!f) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: id, did_you_mean: didYouMean(id, facts.map((x) => x.id)) });
+  if (f.set_aside || f.freshness === "unavailable" || f.freshness === "stale") {
+    const got = f.set_aside ? "set_aside" : f.freshness;
+    throw new FlareplanError("E_VALIDATION", {
+      path: "argv",
+      expected: "a current fact whose quote is verified on its page, not set aside",
+      got,
+      ...(f.set_aside
+        ? {}
+        : {
+            fix: makeAction(`sources:sync:${f.id}`, {
+              kind: "ask_user",
+              actor: "agent",
+              blocking: [f.id],
+              template: "source_sync_needed",
+              params: { fact: f.id },
+              argv: ["sources", "sync"],
+              doneWhen: `fact ${f.id} is current after sources sync and ready for facts review`,
+            }),
+          }),
+    });
+  }
   if (!f.needs_review && f.review === "reviewed") return f;
   await ledger.write("SourceFact", contentOf({ ...f, needs_review: false, review: "reviewed" }), { expectRevision: rev.get(id) ?? null, actor: "human", now });
   return (await ledger.read("SourceFact", id))!;

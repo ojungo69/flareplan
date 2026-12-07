@@ -1,5 +1,6 @@
 import { evaluatePredicate, type PredicateStatus } from "../changes/predicates.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
+import { FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
@@ -54,9 +55,9 @@ export async function depFiles(root: StateRoot, d: Decision, m: Model): Promise<
     if (files.has(path) || isSecretsFile(path)) continue;
     try {
       files.set(path, digestText(await readFileCapped(await safePath(root.repo, path), MAX_DEP_BYTES)));
-    } catch {
-      // shortcut: a file that is gone, unreadable, a symlink or too large is left out and so reads as changed, as in
-      // changes/predicates.ts; a symlink whose target is unchanged would need following, which state reads never do.
+    } catch (e) {
+      if (!(e instanceof FlareplanError) && typeof (e as NodeJS.ErrnoException | null)?.code !== "string") throw e;
+      // File gone, unreadable, symlink or too large: omitted here so evaluatePredicate checks absentWatchedPaths.
     }
   }
   return files;

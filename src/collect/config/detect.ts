@@ -33,21 +33,24 @@ async function namesIn(repo: string, rel: string): Promise<{ files: string[]; di
  * exactly one candidate and every directory could be listed: several candidates, or a scan that was cut short or hit
  * an unreadable directory, choose nothing so the caller asks which Worker is meant.
  */
-export async function detectConfig(repo: string, explicit?: string): Promise<{ chosen: { format: Format; file: string } | null; candidates: string[] }> {
+export async function detectConfig(
+  repo: string,
+  explicit?: string,
+): Promise<{ chosen: { format: Format; file: string } | null; candidates: string[]; incompleteReason?: "other" | "too_large" }> {
   const root = await namesIn(repo, "").catch(() => null);
   const candidates = [...(root?.files ?? [])];
-  let complete = root !== null;
+  let incompleteReason: "other" | "too_large" | undefined = root === null ? "other" : undefined;
   let level = root?.dirs ?? [];
   let visited = 0;
   while (level.length > 0 && visited <= MAX_DIRS) {
     const next: string[] = [];
     for (const dir of level) {
       if (++visited > MAX_DIRS) {
-        complete = false;
+        incompleteReason ??= "too_large";
         break;
       }
       const found = await namesIn(repo, dir).catch(() => null);
-      if (found === null) complete = false;
+      if (found === null) incompleteReason = "other";
       else {
         candidates.push(...found.files);
         next.push(...found.dirs);
@@ -55,10 +58,12 @@ export async function detectConfig(repo: string, explicit?: string): Promise<{ c
     }
     level = next;
   }
+  const complete = incompleteReason === undefined;
   const file = explicit ?? (complete && candidates.length === 1 ? candidates[0] : undefined);
   const format = file === undefined ? null : formatOf(file);
   return {
     chosen: file !== undefined && format !== null ? { format, file } : null,
     candidates: explicit !== undefined && !candidates.includes(explicit) ? [explicit, ...candidates] : candidates,
+    ...(incompleteReason ? { incompleteReason } : {}),
   };
 }

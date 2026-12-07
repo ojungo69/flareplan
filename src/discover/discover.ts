@@ -11,10 +11,12 @@ type Catalog = Model["catalog"];
 
 const PRE_GA = new Set(["beta", "private-beta"]);
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
-const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) => claim.fact_ids.every((id) => {
-  const fact = facts.get(id);
-  return fact?.freshness === "current" && !fact.set_aside;
-});
+const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) =>
+  claim.fact_ids.length > 0 &&
+  claim.fact_ids.every((id) => {
+    const fact = facts.get(id);
+    return fact?.freshness === "current" && !fact.set_aside;
+  });
 const provides = (p: Product, capability: string, facts: Model["facts"]) => p.capabilities.some((c) => c.capability === capability && currentEvidence(c, facts));
 
 // Wrangler config keys for products that have no typed Binding variant; the config reader reports them as "other".
@@ -51,17 +53,31 @@ export function factProduct(kind: string): string | undefined {
   return kind === "do.class" ? "durable-objects" : undefined;
 }
 
+const PRODUCT_CONFIG_KEYS: Record<string, readonly string[]> = {
+  kv: ["kv_namespaces"],
+  d1: ["d1_databases"],
+  r2: ["r2_buckets"],
+  queues: ["queues", "queues.producers", "queues.consumers"],
+  "durable-objects": ["durable_objects", "durable_objects.bindings", "migrations", "exports"],
+};
+
+function envMayHaveProduct(env: NonNullable<Model["config"]>["environments"][number], product: string): boolean {
+  const keys = PRODUCT_CONFIG_KEYS[product] ?? [];
+  return env.unresolved.some((u) => u.key === "*" || keys.includes(u.key));
+}
+
 /**
  * Catalog products used in every environment. The code facts add a product only when no environment list rules it out:
- * code that calls a binding declared in staging alone is not status quo for production. Without a readable config the
- * code facts are all there is.
+ * code that calls a binding declared in staging alone is not status quo for production, whereas an environment whose
+ * bindings for that product are unresolved cannot rule it out. Without a readable config the code facts are all there is.
  */
 export function productsInUse(m: Model): string[] {
-  const sets = (m.config?.environments ?? []).map(envProducts);
+  const envs = m.config?.environments ?? [];
+  const sets = envs.map(envProducts);
   const used = new Set<string>(sets.length === 0 ? [] : [...sets[0]!].filter((x) => sets.every((s) => s.has(x))));
   for (const f of m.code.facts) {
     const product = factProduct(f.kind);
-    if (product && sets.every((s) => s.has(product))) used.add(product);
+    if (product && envs.every((env, i) => sets[i]!.has(product) || envMayHaveProduct(env, product))) used.add(product);
   }
   return m.catalog.products.map((p) => p.id).filter((id) => used.has(id));
 }

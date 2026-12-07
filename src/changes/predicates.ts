@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
+import { FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
@@ -46,19 +47,37 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
   if ("code_changed" in p) {
     if (!allowedCodeGlob(p.code_changed)) return "not_evaluated";
     const keys = codeMatches(p.code_changed, prev);
-    const changed = (key: string) => prev.code[key] !== cur.code[key];
-    const observedChange = () => keys.some((key) => changed(key) && (cur.code[key] !== undefined || absent?.has(pathOfCodeDep(key))));
+    const scannedFiles = new Map(m.code.files.map((f) => [f.path, f.digest]));
+    const examined = new Set(m.code.scope.examined);
+    // A CodeKey that disappeared from a file the scanner read (edited or examined whole) is an observed change,
+    // even when another part of the repository was not examined.
+    const observedCodeKeyGone = (key: string): boolean => {
+      if (cur.code[key] !== undefined || !CodeKey.safeParse(key).success) return false;
+      const path = pathOfCodeDep(key);
+      const scanned = scannedFiles.get(path);
+      return scanned !== undefined && (scanned !== prev.code[key] || examined.has(path));
+    };
+    const observedChange = () =>
+      keys.some((key) => {
+        if (cur.code[key] !== undefined) return prev.code[key] !== cur.code[key];
+        return Boolean(absent?.has(pathOfCodeDep(key))) || observedCodeKeyGone(key);
+      });
+    // Missing current digest without confirmed ENOENT or scanned file observation leaves the file's state unknown.
+    const hasUnverified = () =>
+      keys.some((key) => cur.code[key] === undefined && !absent?.has(pathOfCodeDep(key)) && !observedCodeKeyGone(key));
     if (prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
       const before = prev.code_globs[p.code_changed];
       const after = codeWatchDigest(m, p.code_changed);
+      if (observedChange()) return "fired";
       // Recorded dependencies also include files outside the source scan, such as a registered test.
-      if (before == null || after === null) return observedChange() ? "fired" : "not_evaluated";
-      return before !== after || keys.some(changed) ? "fired" : "not_fired";
+      if (before == null || after === null) return "not_evaluated";
+      if (before !== after) return "fired";
+      return hasUnverified() ? "not_evaluated" : "not_fired";
     }
     // Older records can compare recorded files. A new matching path has no known baseline.
-    if (entrypointLimitsWatch(m, p.code_changed)) return observedChange() ? "fired" : "not_evaluated";
-    if (m.code.scope.not_examined.length > 0) return observedChange() ? "fired" : "not_evaluated";
-    if (keys.some(changed)) return "fired";
+    if (observedChange()) return "fired";
+    if (entrypointLimitsWatch(m, p.code_changed)) return "not_evaluated";
+    if (m.code.scope.not_examined.length > 0 || hasUnverified()) return "not_evaluated";
     const known = new Set(keys.map(pathOfCodeDep));
     return keys.length === 0 || m.code.files.some((f) => !known.has(f.path) && matchesCodeGlob(f.path, p.code_changed)) ? "not_evaluated" : "not_fired";
   }
@@ -129,8 +148,9 @@ export async function currentDeps(root: StateRoot, prev: DecisionDeps, m: Model)
     }
     try {
       code[key] = digestText(await readFileCapped(await safePath(root.repo, path), 1024 * 1024));
-    } catch {
-      // unreadable: the dependency stays out, which counts as changed
+    } catch (e) {
+      if (!(e instanceof FlareplanError) && typeof (e as NodeJS.ErrnoException | null)?.code !== "string") throw e;
+      // Unreadable or absent: omitted here so evaluatePredicate checks absentWatchedPaths before firing.
     }
   }
   return { requirements, facts, code, snapshot: m.account?.id ?? null, rules: prev.rules };

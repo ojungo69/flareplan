@@ -123,7 +123,7 @@ describe("detectConfig", () => {
     await mkdir(join(repo, dir));
     await writeFile(join(repo, "wrangler.toml"), "");
     for (let i = 0; i < 2000; i++) await mkdir(join(repo, dir, String(i)));
-    expect(await detectConfig(repo)).toEqual({ chosen: null, candidates: ["wrangler.toml"] });
+    expect(await detectConfig(repo)).toEqual({ chosen: null, candidates: ["wrangler.toml"], incompleteReason: "too_large" });
     expect(await detectConfig(repo, "wrangler.toml")).toMatchObject({ chosen: { file: "wrangler.toml" } });
   });
 
@@ -156,7 +156,7 @@ describe("detectConfig", () => {
     await chmod(repo, 0o300);
     try {
       // Skipped when the test runs as a user that can read anything.
-      if (process.getuid?.() !== 0) expect(await detectConfig(repo)).toEqual({ chosen: null, candidates: [] });
+      if (process.getuid?.() !== 0) expect(await detectConfig(repo)).toEqual({ chosen: null, candidates: [], incompleteReason: "other" });
     } finally {
       await chmod(repo, 0o755);
     }

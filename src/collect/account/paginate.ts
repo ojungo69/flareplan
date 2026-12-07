@@ -84,7 +84,7 @@ export async function paginate(
     totalPages ??= total_pages;
     totalCount ??= total_count;
     if (spec.pagination === "page") {
-      total = total_pages ?? (total_count !== undefined && per_page ? Math.ceil(total_count / per_page) : null);
+      total = totalPages ?? (totalCount !== undefined && per_page ? Math.ceil(totalCount / per_page) : total);
       // A short page suggests the end, but without a total nothing proves it (spec §8.2: strict completeness).
       if (total === null) return done("partial", r.items.length < (per_page ?? PER_PAGE) ? "short_page_inferred" : "total_unknown");
       if (fetched >= total) break;

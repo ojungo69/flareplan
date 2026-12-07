@@ -519,8 +519,10 @@ describe("suppressions: stored file", () => {
       if (file === bodyPath) bodyWritten = true;
     });
     try {
-      await expect(addSuppression(root, second, m, NOW)).rejects.toThrow("interrupted");
-      if (phase === "after the body") {
+      if (phase === "before the body") {
+        await expect(addSuppression(root, second, m, NOW)).rejects.toThrow("interrupted");
+      } else {
+        await expect(addSuppression(root, second, m, NOW)).resolves.toMatchObject({ reason: "second" });
         expect((await readSuppressions(root)).map((s) => s.reason)).toEqual(["r", "second"]);
       }
     } finally {

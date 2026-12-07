@@ -3,8 +3,8 @@ import { dirname } from "node:path";
 import { canonicalize, type Digest, digest, sha256Hex } from "../core/canonical.ts";
 import { legacyId, makeId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
-import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
-import { Status } from "../core/schema/common.ts";
+import { readOrNull, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { CodeKey, Status } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
@@ -22,6 +22,7 @@ interface Planned extends ImpactDigests {
   previous?: ImpactDigests[];
   reasons: string[];
   notify: boolean;
+  occurrence?: number;
 }
 
 const clip = (s: string, n = 600) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -50,12 +51,20 @@ function digestsOf(
       const edits = new Set<string>();
       const editedPaths = new Set<string>();
       const beforeByPath = new Map<string, Digest>();
+      const scannedFiles = new Map(m.code.files.map((f) => [f.path, f.digest]));
+      const examined = new Set(m.code.scope.examined);
       for (const [key, old] of Object.entries(before)) {
         const path = pathOfCodeDep(key);
         beforeByPath.set(path, before[path] ?? old);
         if (absent?.has(path)) {
           edits.add(canonicalize([path, old, null]));
           editedPaths.add(path);
+        } else if (!Object.hasOwn(after, key) && CodeKey.safeParse(key).success) {
+          const scanned = scannedFiles.get(path);
+          if (scanned !== undefined && (scanned !== old || examined.has(path))) {
+            edits.add(canonicalize([key, old, scanned]));
+            editedPaths.add(path);
+          }
         }
       }
       for (const [key, value] of Object.entries(after)) {
@@ -131,18 +140,41 @@ function sameTrigger(stored: ChangeImpact["trigger"], current: ChangeImpact["tri
 
 const STATUS_FILE = "rule-status.json";
 const statusKey = (rule: string, subject: string) => `${rule}\0${subject}`;
+type StatusRecord = { status: CheckResult["status"]; n: number };
 
-async function readStatuses(root: StateRoot): Promise<Record<string, string> | null> {
+function parseStatusEntry(raw: unknown): StatusRecord | null {
+  if (typeof raw === "string") {
+    const status = Status.safeParse(raw).data;
+    return status ? { status, n: 0 } : null;
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as { status?: unknown; n?: unknown };
+    const status = Status.safeParse(obj.status).data;
+    const n = typeof obj.n === "number" && Number.isSafeInteger(obj.n) && obj.n >= 0 ? obj.n : 0;
+    return status ? { status, n } : null;
+  }
+  return null;
+}
+
+async function readStatuses(root: StateRoot): Promise<Record<string, StatusRecord> | null> {
   try {
-    const v: unknown = JSON.parse(await readFileCapped(await safePath(root.privateDir, STATUS_FILE), 4 * 1024 * 1024));
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, string>) : null;
+    const raw = await readOrNull(await safePath(root.privateDir, STATUS_FILE), 4 * 1024 * 1024);
+    if (raw === null) return null;
+    const v: unknown = JSON.parse(raw);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+    const out: Record<string, StatusRecord> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      const parsed = parseStatusEntry(val);
+      if (parsed) out[k] = parsed;
+    }
+    return out;
   } catch {
     // Missing or torn: this run becomes the baseline, as with the check cache. Never a reason to fail.
     return null;
   }
 }
 
-interface StatusChange { rule: string; from: CheckResult["status"]; to: CheckResult["status"]; after: Digest }
+interface StatusChange { rule: string; from: CheckResult["status"]; to: CheckResult["status"]; after: Digest; occurrence: number }
 
 /**
  * Last status per rule and subject, kept in the private state dir so a status change can be told from "unchanged" (spec §7 step 5).
@@ -150,13 +182,17 @@ interface StatusChange { rule: string; from: CheckResult["status"]; to: CheckRes
  */
 async function statusChanges(root: StateRoot, results: readonly CheckResult[]): Promise<{ changed: Map<string, StatusChange[]>; save: () => Promise<void> }> {
   const prev = await readStatuses(root);
-  const next: Record<string, string> = {};
+  const next: Record<string, StatusRecord> = {};
   const changed = new Map<string, StatusChange[]>();
   for (const r of results) {
     const k = statusKey(r.rule, r.subject);
-    next[k] = r.status;
-    const from = Status.safeParse(prev?.[k]).data;
-    if (from !== undefined && from !== r.status) changed.set(r.subject, [...(changed.get(r.subject) ?? []), { rule: r.rule, from, to: r.status, after: r.inputs_digest }]);
+    const before = prev?.[k];
+    const transition = before !== undefined && before.status !== r.status;
+    const n = before === undefined ? 0 : transition ? before.n + 1 : before.n;
+    next[k] = { status: r.status, n };
+    if (transition) {
+      changed.set(r.subject, [...(changed.get(r.subject) ?? []), { rule: r.rule, from: before.status, to: r.status, after: r.inputs_digest, occurrence: n }]);
+    }
   }
   const save = async () => {
     if (JSON.stringify(prev) === JSON.stringify(next)) return;
@@ -232,7 +268,7 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
         const transition = { rule: c.rule, from: c.from, to: c.to };
         const key = `${canonicalize({ rule_status_changed: transition })}\0${subject}`;
         const trigger = { rule_status_changed: { ...transition, subject } };
-        planned.set(key, { trigger, before: null, after: c.after, reasons: [d.context], notify: true });
+        planned.set(key, { trigger, before: null, after: c.after, reasons: [d.context], notify: true, occurrence: c.occurrence > 1 ? c.occurrence : undefined });
       }
     }
     for (const id of Object.keys(d.deps.facts)) if (d.deps.facts[id] !== cur.facts[id]) silent({ fact_changed: id });
@@ -246,18 +282,40 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
 
     impacts: for (const [key, pl] of planned) {
       // A silent record never shares an ID with the notifying one for the same change, or the notice would be skipped.
-      const occurrence = pl.notify && "fact_changed" in pl.trigger ? m.facts.get(pl.trigger.fact_changed)?.freshness_episode?.recoveries : undefined;
-      const idFor = ({ before, after }: ImpactDigests) => {
-        const salt = `${d.id}\0${key}\0${before}\0${after}${pl.notify ? "" : "\0silent"}${occurrence ? `\0${occurrence}` : ""}`;
-        return makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
+      const occurrence =
+        pl.occurrence ??
+        (pl.notify && "fact_changed" in pl.trigger ? m.facts.get(pl.trigger.fact_changed)?.freshness_episode?.recoveries : undefined);
+      const idFromSalt = (salt: string) => makeId("IMP", sha256Hex(salt).slice(0, 12), salt);
+      const saltFor = (k: string, { before, after }: ImpactDigests, silentSuffix: boolean) =>
+        `${d.id}\0${k}\0${before}\0${after}${silentSuffix ? "\0silent" : ""}${occurrence ? `\0${occurrence}` : ""}`;
+      const id = idFromSalt(saltFor(key, pl, !pl.notify));
+      const legacyKeys = (): string[] => {
+        if (!("rule_status_changed" in pl.trigger) || occurrence) return [];
+        const { subject, ...transition } = pl.trigger.rule_status_changed;
+        if (subject === d.id || (subject !== undefined && Object.hasOwn(d.deps.facts, subject))) {
+          return [canonicalize({ rule_status_changed: transition })];
+        }
+        return [];
       };
-      const id = idFor(pl);
+      const matchesStored = (old: ChangeImpact | null, candidate: ImpactDigests) =>
+        old?.decision === d.id &&
+        old.before === candidate.before &&
+        old.after === candidate.after &&
+        old.notify === pl.notify &&
+        sameTrigger(old.trigger, pl.trigger);
       for (const candidate of [pl, ...(pl.previous ?? [])]) {
-        const candidateId = idFor(candidate);
-        if (await ledger.read("ChangeImpact", candidateId)) continue impacts;
-        const old = await ledger.read("ChangeImpact", legacyId(candidateId));
-        if (old?.decision === d.id && old.before === candidate.before && old.after === candidate.after &&
-            old.notify === pl.notify && sameTrigger(old.trigger, pl.trigger)) continue impacts;
+        const currentId = idFromSalt(saltFor(key, candidate, !pl.notify));
+        if (await ledger.read("ChangeImpact", currentId)) continue impacts;
+        if (matchesStored(await ledger.read("ChangeImpact", legacyId(currentId)), candidate)) continue impacts;
+        const altSalts: string[] = [];
+        // Pre-a018e65 silent records did not append `\0silent`; pre-a018e65 status records omitted `\0${subject}`.
+        if (!pl.notify) altSalts.push(saltFor(key, candidate, false));
+        for (const oldKey of legacyKeys()) altSalts.push(saltFor(oldKey, candidate, !pl.notify));
+        for (const salt of altSalts) {
+          const altId = idFromSalt(salt);
+          if (matchesStored(await ledger.read("ChangeImpact", altId), candidate)) continue impacts;
+          if (matchesStored(await ledger.read("ChangeImpact", legacyId(altId)), candidate)) continue impacts;
+        }
       }
       const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
       const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);

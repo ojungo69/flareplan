@@ -21,7 +21,10 @@ const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
  * Whether a result that rests on the snapshot is stale at `now`: a resource may have been created or removed since.
  * The engine adds this flag (not the clock) to the account part of the reuse digest, so crossing the line re-evaluates.
  */
-export const snapshotStale = (s: Pick<AccountSnapshot, "taken_at">, now: string): boolean => Date.parse(now) - Date.parse(s.taken_at) > STALE_AFTER_MS;
+export const snapshotStale = (s: Pick<AccountSnapshot, "taken_at">, now: string): boolean => {
+  const age = Date.parse(now) - Date.parse(s.taken_at);
+  return !(age >= 0 && age <= STALE_AFTER_MS);
+};
 
 const reaches = (i: Identity, accountId: string) => i.authenticated && i.accounts.some((a) => a.id === accountId);
 const sameIdentity = (a: Identity, b: Identity) =>

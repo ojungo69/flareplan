@@ -5,7 +5,7 @@ import { isAbsolute, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { makeAction } from "./actions.ts";
 import { FlareplanError } from "./errors.ts";
-import { flareplanHome, readFileCapped } from "./paths.ts";
+import { flareplanHome, readOrNull } from "./paths.ts";
 
 // One writer at a time for the ledger and for files under $FLAREPLAN_HOME (registry.json).
 const LOCK_STALE_MS = 60_000;
@@ -25,14 +25,8 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 }
 
 // Lock files are tiny; the cap and regular-file check keep a device or FIFO from hanging a writer.
-async function readOrNull(path: string): Promise<string | null> {
-  try {
-    return await readFileCapped(path, 64 * 1024);
-  } catch (e) {
-    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
-    throw e;
-  }
-}
+const MAX_LOCK_BYTES = 64 * 1024;
+const readLock = (path: string) => readOrNull(path, MAX_LOCK_BYTES);
 
 async function createExclusive(path: string, content: string): Promise<boolean> {
   let fh;
@@ -121,7 +115,7 @@ async function takeOver(lockPath: string, staleRaw: string): Promise<boolean> {
     return false;
   }
   try {
-    if ((await readOrNull(lockPath)) !== staleRaw) return false;
+    if ((await readLock(lockPath)) !== staleRaw) return false;
     await unlink(lockPath);
     return true;
   } catch (e) {
@@ -140,10 +134,10 @@ export async function acquireLock(lockPath: string, waitMs: number, label: strin
     if (await createExclusive(lockPath, mine)) {
       return async () => {
         // Only remove our own lock.
-        if ((await readOrNull(lockPath)) === mine) await unlink(lockPath).catch(() => {});
+        if ((await readLock(lockPath)) === mine) await unlink(lockPath).catch(() => {});
       };
     }
-    const held = await readOrNull(lockPath);
+    const held = await readLock(lockPath);
     const info = held === null ? null : parseJsonObject(held);
     if (held !== null && (await lockIsStale(lockPath, info)) && (await takeOver(lockPath, held))) continue;
     if (Date.now() >= deadline) {

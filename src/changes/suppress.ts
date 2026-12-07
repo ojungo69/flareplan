@@ -5,7 +5,7 @@ import { makeAction } from "../core/actions.ts";
 import { type Digest, digestText, sha256Hex } from "../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { acquireLock } from "../core/lock.ts";
-import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { readOrNull, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import { DecId, Digest as DigestSchema, IsoDateTime, SfId } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
@@ -31,23 +31,13 @@ const SuppressionBase = z.strictObject({
   until_fact_changes: z.strictObject({ fact: SfId, digest: DigestSchema }).optional(),
 });
 /** A suppression names a decision or a fact, and ends within MAX_SUPPRESS_DAYS of its creation: a hand-edited file gets the same checks as `suppress add`. */
-export const Suppression = SuppressionBase.refine((s) => s.decision !== undefined || s.fact !== undefined, { message: "a decision or a fact" }).refine(
-  (s) => s.expires_at <= plusDays(day(s.created_at), MAX_SUPPRESS_DAYS),
-  { message: `an end date within ${MAX_SUPPRESS_DAYS} days of created_at` },
-);
+export const Suppression = SuppressionBase.refine((s) => s.decision !== undefined || s.fact !== undefined, { message: "a decision or a fact" })
+  .refine((s) => s.expires_at <= plusDays(day(s.created_at), MAX_SUPPRESS_DAYS), { message: `an end date within ${MAX_SUPPRESS_DAYS} days of created_at` })
+  .refine((s) => s.until_fact_changes === undefined || s.fact === s.until_fact_changes.fact, { message: "until_fact_changes must match the suppressed fact" });
 export type Suppression = z.infer<typeof SuppressionBase>;
 const MAX_BYTES = 1024 * 1024;
 const Store = z.object({ suppressions: z.array(Suppression) });
 const Seal = z.strictObject({ current: DigestSchema.nullable(), pending: DigestSchema.optional() });
-
-async function readOptional(path: string, cap: number): Promise<string | null> {
-  try {
-    return await readFileCapped(path, cap);
-  } catch (e) {
-    if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
-    throw e;
-  }
-}
 
 export function suppressionRecovery() {
   return makeAction("suppressions", {
@@ -81,8 +71,8 @@ async function withStore<T>(root: StateRoot, use: (store: { path: string; sealPa
   try {
     const path = await safePath(root.root, FILE);
     const sealPath = await safePath(root.privateDir, `${name}.seal.json`);
-    const text = await readOptional(path, MAX_BYTES);
-    const raw = await readOptional(sealPath, 512);
+    const text = await readOrNull(path, MAX_BYTES);
+    const raw = await readOrNull(sealPath, 512);
     let seal: z.infer<typeof Seal> = { current: null };
     if (raw !== null) {
       try {
@@ -193,7 +183,8 @@ export async function addSuppression(root: StateRoot, input: SuppressInput, m: M
     const pending = digestText(next);
     await writeSeal(sealPath, { current: text === null ? null : current, pending });
     await writeFileAtomic(path, next);
-    await writeSeal(sealPath, { current: pending });
+    // Body publication is the commit point: pending + committed body is already active on next read.
+    await writeSeal(sealPath, { current: pending }).catch(() => {});
   });
   return s;
 }
