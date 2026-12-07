@@ -171,7 +171,12 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
         f = { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
       }
     }
-    if (shape.op === "insert" && f.mitigations.length === 0 && !f.conflict_default_unknown && (tableInfo?.hasInsertTrigger || dirInfo?.unknownTriggers)) {
+    if (
+      shape.op === "insert" &&
+      f.mitigations.length === 0 &&
+      !f.conflict_default_unknown &&
+      (tableInfo?.hasInsertTrigger || dirInfo?.unknownTriggers || tableInfo?.unknownSchema || dirInfo?.unknownSchema)
+    ) {
       f = { ...f, conflict_trigger_unknown: true as const };
     }
     return f;

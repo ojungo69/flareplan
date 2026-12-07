@@ -188,6 +188,50 @@ describe("wide-review Commit 1a: SQL, snapshot, walker and DO export fixes", () 
     expect(ofKind(snap.facts, "d1.check-then-act")[0]?.mitigations).toEqual(["unique_constraint"]);
   });
 
+  it("S0R3-3b keeps plain INSERT unknown rather than unestablished fail when unparsed DROP INDEX may have left an explicit UNIQUE INDEX intact", async () => {
+    await put(
+      "migrations/0002_bookings.sql",
+      [
+        "CREATE TABLE bookings (slot TEXT NOT NULL, user TEXT);",
+        "CREATE UNIQUE INDEX idx_bookings_slot ON bookings(slot);",
+        "DROP INDEX 'audit_x';",
+      ].join("\n"),
+    );
+    await put(
+      "src/booking.ts",
+      [
+        "export async function claimSlot(env: Env, slot: string, user: string) {",
+        '  if (await env.DB.prepare("SELECT 1 FROM bookings WHERE slot = ?").bind(slot).first()) return false;',
+        '  await env.DB.prepare("INSERT INTO bookings (slot, user) VALUES (?, ?)").bind(slot, user).run();',
+        "  return true;",
+        "}",
+      ].join("\n"),
+    );
+    const snap = await buildCodeSnapshot(repo, settings, NOW);
+    const [fact] = ofKind(snap.facts, "d1.check-then-act");
+    expect(fact).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    const m = heuristicModel("d1-race-linked");
+    m.requirements[0]!.input.links = { code: [fact!.key] };
+    expect(d1CheckThenAct.evaluate({ ...m, code: snap })).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  it("S0R3-2b marks unparsed table RENAME TO globally unknown so renamed target tables do not silently pass", async () => {
+    await put(
+      "migrations/0002_bookings.sql",
+      [
+        "CREATE TABLE audit (slot TEXT, user TEXT);",
+        "ALTER TABLE audit RENAME TO 'bookings';",
+      ].join("\n"),
+    );
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    const snap = await buildCodeSnapshot(repo, settings, NOW);
+    const [fact] = ofKind(snap.facts, "d1.check-then-act");
+    expect(fact).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    const m = heuristicModel("d1-race-linked");
+    m.requirements[0]!.input.links = { code: [fact!.key] };
+    expect(d1CheckThenAct.evaluate({ ...m, code: snap })).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
   it("S0R3-4 handles SQLite 3.46 numeric underscores (1_000.) inside trigger CASE expressions", async () => {
     await put(
       "migrations/0002_bookings.sql",

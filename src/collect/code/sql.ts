@@ -664,6 +664,7 @@ export function migratedSchema(sqlTexts: string[]) {
         unknownTriggers = true;
       } else if (/^DROP\s+TABLE(?=\s|["\x60\[]|$)/i.test(s) || (ALTER_TABLE_START.test(s) && /\bRENAME\b/i.test(maskNames(s)))) {
         const target = TABLE_TARGET.exec(s)?.[1];
+        const tableRename = ALTER_TABLE_START.test(s) && /\bRENAME\s+TO\b/i.test(maskNames(s));
         if (target) {
           const tq = splitQualified(target);
           const lower = sqlLower(tq.name);
@@ -674,6 +675,11 @@ export function migratedSchema(sqlTexts: string[]) {
             t.hasInsertTrigger = true;
             t.unknownSchema = true;
             tables.set(lower, t);
+            // An unparsed RENAME TO may rename this table onto any name queried later.
+            if (tableRename) {
+              unknownTriggers = true;
+              unknownSchema = true;
+            }
           }
         } else {
           unknownTriggers = true;
