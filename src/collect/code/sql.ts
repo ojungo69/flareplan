@@ -485,6 +485,7 @@ export function migratedSchema(sqlTexts: string[]) {
     created: boolean;
     whole: boolean;
     withoutRowid: boolean;
+    strict: boolean;
     constraints: (Constraint & { index?: string })[];
     defaults: Map<string, ColumnDefault>;
     notNull: Set<string>;
@@ -495,6 +496,7 @@ export function migratedSchema(sqlTexts: string[]) {
     created: false,
     whole: false,
     withoutRowid: false,
+    strict: false,
     constraints: [],
     defaults: new Map<string, ColumnDefault>(),
     notNull: new Set<string>(),
@@ -528,12 +530,15 @@ export function migratedSchema(sqlTexts: string[]) {
         if (m[2] && tables.has(lower)) continue;
         const body = m[4] ? balanced(s, m[0].length - 1) : "";
         const afterBody = m[4] ? s.slice(m[0].length + body.length + 1) : "";
-        const withoutRowid = /\bWITHOUT\s+ROWID\b/i.test(maskNames(afterBody));
+        const options = maskNames(afterBody);
+        const withoutRowid = /\bWITHOUT\s+ROWID\b/i.test(options);
+        const strict = /\bSTRICT\b/i.test(options);
         tables.set(lower, {
           ...emptyTable(),
           created: true,
           whole: !!m[4],
           withoutRowid,
+          strict,
           ...tableDefinition(table, body, withoutRowid),
         });
       } else if ((m = INDEX.exec(s))) {
@@ -652,6 +657,7 @@ export function migratedSchema(sqlTexts: string[]) {
           created: t?.created ?? false,
           whole: t?.whole ?? false,
           withoutRowid: t?.withoutRowid ?? false,
+          strict: t?.strict ?? false,
           constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })),
           defaults: t?.defaults ?? new Map(),
           notNull: t?.notNull ?? new Set(),
@@ -717,7 +723,7 @@ export function migratedSchema(sqlTexts: string[]) {
   for (const t of tables.values()) {
     if (unknownTriggers) t.hasInsertTrigger = true;
     for (const c of t.constraints) {
-      c.allNotNull = !c.rowidAlias && (c.columns.every((col) => t.notNull.has(col)) || (c.primaryKey && t.withoutRowid));
+      c.allNotNull = !c.rowidAlias && (c.columns.every((col) => t.notNull.has(col)) || (c.primaryKey && (t.withoutRowid || t.strict)));
     }
   }
   return { tables, unknownTriggers, unknownSchema };

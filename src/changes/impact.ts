@@ -61,7 +61,7 @@ function digestsOf(
         } else if (!Object.hasOwn(after, key) && CodeKey.safeParse(key).success) {
           const scanned = scannedFiles.get(path);
           if (scanned !== undefined && scanned !== old) {
-            edits.add(canonicalize([key, old, scanned]));
+            edits.add(canonicalize([path, old, scanned]));
             editedPaths.add(path);
           }
         }

@@ -80,7 +80,7 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
-  version: 6,
+  version: 7,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -101,6 +101,7 @@ export const evidenceIntegrity: Rule = {
       const missingCode: string[] = [];
       const missingObs: string[] = [];
       const notCurrent: string[] = [];
+      const retired: string[] = [];
       let otherSnapshot = 0; // cites a snapshot that is not the one loaded, or none is
       const partial: Action[] = []; // the listing cannot establish whether the resource is absent
       const notScanned: string[] = [];
@@ -110,8 +111,11 @@ export const evidenceIntegrity: Rule = {
           if (!f) {
             missing++;
             missingFacts.push(ref.fact);
+          } else if (f.retired) {
+            retired.push(ref.fact);
+          } else if (f.freshness !== "current") {
+            notCurrent.push(ref.fact);
           }
-          else if (f.freshness !== "current") notCurrent.push(ref.fact);
         } else if ("code" in ref) {
           if (!codeKeys.has(ref.code)) {
             // A file the scan skipped says nothing about its keys: unknown, never absent.
@@ -134,9 +138,10 @@ export const evidenceIntegrity: Rule = {
           else if (seen.state === "partial") partial.push(seen.action);
         }
       }
+      const firstUnfresh = notCurrent[0] ?? retired[0];
       const base = {
         subject: d.id,
-        freshness: notCurrent.length > 0 ? m.facts.get(notCurrent[0]!)!.freshness : ("current" as const),
+        freshness: firstUnfresh !== undefined ? m.facts.get(firstUnfresh)!.freshness : ("current" as const),
         provenance: "observed" as const,
         evidence: refs.flatMap(toEvidence),
         scope: { examined: [`decision ${d.id}`, `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined },
@@ -186,6 +191,17 @@ export const evidenceIntegrity: Rule = {
             doneWhen: `${id} is current`,
           }),
         ),
+        ...[...new Set(retired)].map((id) =>
+          makeAction(`evidence.integrity:${d.id}:retired:${id}`, {
+            kind: "resolve_conflict",
+            actor: "agent",
+            blocking: [d.id],
+            template: "fact_retired",
+            params: { existing: d.id, expect_revision: d.revision, fact: id },
+            argv: ["review", "<proposal.json>", "--rebase"],
+            doneWhen: `Edit the original proposal or create an update with the decision's key, candidates and selection. Set decision.existing to ${d.id} and decision.expect_revision to the current revision. Replace or remove retired fact ${id}, then review the proposal.`,
+          }),
+        ),
         ...[...new Map(partial.map((a) => [a.id, a])).values()],
         ...(notScanned.length > 0
           ? [
@@ -222,11 +238,14 @@ export const evidenceIntegrity: Rule = {
           : []),
       ];
       if (actions.length > 0) {
+        const factSummary = retired.length > 0
+          ? `${notCurrent.length} cited facts are not current, ${retired.length} cited facts are retired`
+          : `${notCurrent.length} cited facts are not current`;
         return result(evidenceIntegrity, {
           ...base,
           status: "unknown",
           severity: "high",
-          message: `${notCurrent.length} cited facts are not current, ${otherSnapshot + partial.length} observations cannot be checked against the account snapshot and ${notScanned.length} code keys are in files the scan did not examine.`,
+          message: `${factSummary}, ${otherSnapshot + partial.length} observations cannot be checked against the account snapshot and ${notScanned.length} code keys are in files the scan did not examine.`,
           actions,
         });
       }

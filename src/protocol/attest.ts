@@ -630,7 +630,8 @@ const NODE_VALUE_FLAGS = new Set([
   "--localstorage-file", "--allow-fs-read", "--allow-fs-write", "--snapshot-blob", "--process-timeout",
   "--watch-path", "--watch-kill-signal", "--experimental-package-map", "--vfs-load",
   "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern",
-  "--test-concurrency", "--test-shard", "--test-timeout", "--test-global-setup", "--test-rerun-failures",
+  "--test-concurrency", "--test-isolation", "--experimental-test-isolation",
+  "--test-shard", "--test-timeout", "--test-global-setup", "--test-rerun-failures",
   "--test-random-seed", "--test-coverage-branches", "--test-coverage-functions", "--test-coverage-lines",
   "--test-coverage-include", "--test-coverage-exclude", "--experimental-test-tag-filter",
 ]);

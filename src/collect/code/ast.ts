@@ -14,8 +14,10 @@ export type NotExamined = Scope["not_examined"];
  * parameter, `const e = env`) or a binding (`const kv = env.KV`, `const { KV } = env`).
  */
 type Name = {
-  scope: N; site: N; env: boolean; binding: string | null;
-  kind?: "var" | "param"; iterates?: boolean; written?: boolean; resolve?: () => void; envProperty?: boolean;
+  scope: N; site: N; fn: Fn; env: boolean; binding: string | null;
+  kind?: "var" | "param"; iterates?: boolean; iteratesNode?: N; written?: boolean;
+  writes?: { node: N; fn: Fn }[]; resolve?: () => void; envProperty?: boolean;
+  maybeEnv?: boolean; maybeBindings?: Set<string>;
 };
 
 /** A function scope. `name` is null for an anonymous callback, which does not start a unit of its own. */
@@ -161,19 +163,50 @@ function nameGroupAt(fn: Fn, name: string, anchor: N): Name[] | undefined {
   return undefined;
 }
 
+// Loops whose body/clauses may re-execute a write before an earlier-position read in a later iteration.
+const ALL_LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
+
+function sharedLoop(ref: N, writeNode: N, scope: N, parentOf: Map<N, N>): boolean {
+  for (let cur: N | undefined = ref; cur; cur = parentOf.get(cur)) {
+    if (ALL_LOOPS.has(cur.type) && within(writeNode, cur)) return true;
+    if (cur === scope) break;
+  }
+  return false;
+}
+
+function writeBlocksRef(w: { node: N; fn: Fn }, ref: N, refFn: Fn, scope: N): boolean {
+  return w.fn !== refFn || ref.end > w.node.start || sharedLoop(ref, w.node, scope, refFn.parentOf);
+}
+
 /** A compatible declaration for this name. Null covers ambiguous redeclarations and undefined covers globals. */
-function nameAt(fn: Fn, ref: N, bindingValue = false): Name | null | undefined {
+function nameAt(fn: Fn, ref: N, bindingValue = false, refFn: Fn = fn): Name | null | undefined {
   const group = nameGroupAt(fn, ref.name, ref);
   if (!group) return undefined;
   if (group.length === 1) {
     const only = group[0]!;
-    return bindingValue && (only.written || only.iterates) ? null : only;
+    if (!bindingValue) return only;
+    if (only.iterates && (!only.iteratesNode || only.fn !== refFn || writeBlocksRef({ node: only.iteratesNode, fn: only.fn }, ref, refFn, only.scope))) {
+      return null;
+    }
+    if (only.writes && only.writes.some((w) => writeBlocksRef(w, ref, refFn, only.scope))) return null;
+    return only;
   }
   if (!group.every((d) => d.kind === "var" || d.kind === "param")) return null;
   // A bare `var x;` shares the existing binding and performs no assignment.
-  if (bindingValue && group.some((d) => d.written || d.iterates)) return null;
-  const values = group.filter((d) => d.kind !== "var" || d.site.init || d.iterates);
-  if (values.length <= 1) return values[0] ?? group[0];
+  if (bindingValue) {
+    if (group.some((d) => d.iterates && (!d.iteratesNode || d.fn !== refFn || writeBlocksRef({ node: d.iteratesNode, fn: d.fn }, ref, refFn, d.scope)))) {
+      return null;
+    }
+    if (group.some((d) => d.writes && d.writes.some((w) => writeBlocksRef(w, ref, refFn, d.scope)))) return null;
+  }
+  const values = group.filter((d) => {
+    if (d.kind === "var" && !d.site.init && !d.iterates) return false;
+    if (bindingValue && d.kind === "var" && d.site.init && d.fn === refFn && ref.end <= d.site.start && !sharedLoop(ref, d.site, d.scope, refFn.parentOf)) {
+      return false;
+    }
+    return true;
+  });
+  if (values.length <= 1) return values[0] ?? (bindingValue ? null : group[0]);
   if (!bindingValue) return null;
   const first = values[0]!;
   first.resolve?.();
@@ -190,6 +223,14 @@ const declOf = (ref: N, fn: Fn): Name | null | undefined => lookup(fn, (f) => na
 /** Whether a declaration in the file binds the name `ref` reads, so it is not a global there. */
 export const declared = (ref: N, fn: Fn): boolean => declOf(ref, fn) !== undefined;
 
+/** Whether a top-level declaration binding `id` is single-declared and never written or iterated. */
+export function isUnwrittenModuleLocal(id: N, ctx: Ctx): boolean {
+  const fn = ctx.fnOf.get(id);
+  if (!fn || fn.parent !== null) return false;
+  const group = nameGroupAt(fn, id.name, id);
+  return group?.length === 1 && !group[0]!.written && !group[0]!.iterates;
+}
+
 /**
  * The declaration `ref` means, and where it is visible: two references read the same variable only when this is the
  * same object. Undefined for a global; null when two declarations in one scope leave it not known (see nameAt).
@@ -197,7 +238,7 @@ export const declared = (ref: N, fn: Fn): boolean => declOf(ref, fn) !== undefin
 export const declarationOf = (ref: N, ctx: Ctx): Readonly<{ scope: N; site: N }> | null | undefined => declOf(ref, ctx.fnOf.get(ref)!);
 
 function heldBy(ref: N, fn: Fn): Name | null | undefined {
-  const d = lookup(fn, (f) => nameAt(f, ref, true));
+  const d = lookup(fn, (f) => nameAt(f, ref, true, fn));
   // Within one function a variable's initializer cannot reach an earlier read.
   if (d?.site.type === "VariableDeclarator" && ref.start < d.site.end && within(d.site, fn.node ?? d.scope)) return null;
   d?.resolve?.();
@@ -225,6 +266,75 @@ export function isEnvRoot(expr: N, fn: Fn): boolean {
     return !isBuildEnv(e, fn);
   }
   return false;
+}
+
+/** Whether `expr` might hold the Worker env, but control flow / reassignment prevented static resolution. */
+export function isUncertainEnv(expr: N, fn: Fn, seen = new Set<N>()): boolean {
+  const e = unwrap(expr);
+  if (seen.has(e)) return false;
+  seen.add(e);
+  if (e.type === "Identifier") {
+    const d = heldBy(e, fn);
+    if (d === undefined) return false;
+    if (d !== null) return Boolean(!d.env && d.maybeEnv);
+    const group = lookup(fn, (f) => nameGroupAt(f, e.name, e)) ?? [];
+    for (const g of group) g.resolve?.();
+    return group.some((g) => g.env || g.maybeEnv);
+  }
+  if (e.type === "MemberExpression" && memberName(e) === "env") {
+    const base = unwrap(e.object);
+    if (base.type === "Identifier" && base.name === "process" && declared(base, fn)) {
+      const d = heldBy(base, fn);
+      if (d === null) {
+        const group = lookup(fn, (f) => nameGroupAt(f, base.name, base)) ?? [];
+        for (const g of group) g.resolve?.();
+        return group.some((g) => g.envProperty);
+      }
+    }
+    return false;
+  }
+  if (e.type === "ConditionalExpression") return !isEnvRoot(e, fn) && (isEnvRoot(e.consequent, fn) || isEnvRoot(e.alternate, fn) || isUncertainEnv(e.consequent, fn, seen) || isUncertainEnv(e.alternate, fn, seen));
+  if (e.type === "LogicalExpression") return !isEnvRoot(e, fn) && (isEnvRoot(e.left, fn) || isEnvRoot(e.right, fn) || isUncertainEnv(e.left, fn, seen) || isUncertainEnv(e.right, fn, seen));
+  return false;
+}
+
+/** Binding names `expr` might hold when reassignment or branching prevents static resolution. */
+export function uncertainBindingNames(expr: N, fn: Fn, seen = new Set<N>()): Set<string> {
+  const out = new Set<string>();
+  const addFrom = (n: N) => {
+    const b = bindingOf(n, fn);
+    if (b) out.add(b.name);
+    for (const name of uncertainBindingNames(n, fn, seen)) out.add(name);
+  };
+  const e = unwrap(expr);
+  if (seen.has(e)) return out;
+  seen.add(e);
+  if (e.type === "CallExpression" && memberName(unwrap(e.callee)) === "withSession") {
+    return uncertainBindingNames(unwrap(e.callee).object, fn, seen);
+  }
+  if (e.type === "Identifier") {
+    const d = heldBy(e, fn);
+    if (d === undefined) return out;
+    if (d !== null) {
+      if (d.binding === null && d.maybeBindings) for (const b of d.maybeBindings) out.add(b);
+      return out;
+    }
+    const group = lookup(fn, (f) => nameGroupAt(f, e.name, e)) ?? [];
+    for (const g of group) {
+      g.resolve?.();
+      if (g.binding !== null) out.add(g.binding);
+      if (g.maybeBindings) for (const b of g.maybeBindings) out.add(b);
+    }
+    return out;
+  }
+  if (e.type === "ConditionalExpression") {
+    addFrom(e.consequent);
+    addFrom(e.alternate);
+  } else if (e.type === "LogicalExpression") {
+    addFrom(e.left);
+    addFrom(e.right);
+  }
+  return out;
 }
 
 /** Whether an identifier only names something (a key, a member, a label, a type, what a declaration or pattern binds) rather than reads a value. */
@@ -519,7 +629,7 @@ export function boundNames(p: N | null | undefined): string[] {
 }
 
 function declare(fn: Fn, name: string, scope: N, site: N, kind?: Name["kind"]): Name {
-  const entry: Name = { scope, site, env: false, binding: null, kind };
+  const entry: Name = { scope, site, fn, env: false, binding: null, kind };
   const byScope = fn.names.get(name) ?? fn.names.set(name, new Map()).get(name)!;
   (byScope.get(scope) ?? byScope.set(scope, []).get(scope)!).push(entry);
   return entry;
@@ -571,7 +681,10 @@ function declareVariable(decl: N, fn: Fn, ctx: Ctx, processEscapes: Set<Name>): 
   const names = new Map(boundNames(decl.id).map((name) => [name, declare(fn, name, scope, decl, kind)]));
   const statement = ctx.parent.get(declaration);
   if (kind === "var" && (statement?.type === "ForInStatement" || statement?.type === "ForOfStatement") && statement.left === declaration) {
-    for (const entry of names.values()) entry.iterates = true;
+    for (const entry of names.values()) {
+      entry.iterates = true;
+      entry.iteratesNode = statement;
+    }
   }
   let pending = true;
   const resolve = () => {
@@ -597,6 +710,11 @@ function declareVariable(decl: N, fn: Fn, ctx: Ctx, processEscapes: Set<Name>): 
       const entry = names.get(decl.id.name)!;
       entry.env = env;
       entry.binding = env ? null : (bindingOf(init, fn)?.name ?? null);
+      if (!env && isUncertainEnv(init, fn)) entry.maybeEnv = true;
+      if (!env && entry.binding === null) {
+        const mb = uncertainBindingNames(init, fn);
+        if (mb.size > 0) entry.maybeBindings = mb;
+      }
       if (decl.id.name === "process" && declaration.kind === "const" && init.type === "ObjectExpression" &&
         !processEscapes.has(entry) && !statement?.type.startsWith("Export")) {
         const property = (init.properties as N[]).findLast((p) => p.type !== "Property" || keyName(p.key, p.computed) === null || keyName(p.key, p.computed) === "env");
@@ -636,10 +754,10 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     lineStarts: lineStartsOf(file.text),
   };
   const handlerFns = new Set([...ctx.handlers.values()].flatMap((h) => (h.fn ? [h.fn] : [])));
-  const initializers: (() => void)[] = [];
+  const initializers: { decl: N; fn: Fn; names: Name[]; resolve: () => void }[] = [];
   const processRefs: N[] = [];
   const processEscapes = new Set<Name>();
-  const assignments: N[] = [];
+  const assignments: { node: N; target: N }[] = [];
   const stack: [N, N | null, Fn][] = [[program, null, module]];
   while (stack.length > 0) {
     const [node, parent, outer] = stack.pop()!;
@@ -658,13 +776,17 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
       // in an outer lexical record shadowed by parameters and locals.
       if (node.type === "FunctionDeclaration" && node.id) declare(outer, node.id.name, declaredIn(node, ctx), node);
       if (node.type === "FunctionExpression" && node.id) {
-        fn.selfName = { name: node.id.name, entry: { scope: node, site: node, env: false, binding: null } };
+        fn.selfName = { name: node.id.name, entry: { scope: node, site: node, fn, env: false, binding: null } };
       }
     }
     ctx.fnOf.set(node, fn);
     // `declare const x` and the like only describe types: no value is bound.
-    if (node.type === "VariableDeclarator" && !parent?.declare) initializers.push(declareVariable(node, fn, ctx, processEscapes));
-    else if (node.type === "Identifier" && node.name === "process") processRefs.push(node);
+    if (node.type === "VariableDeclarator" && !parent?.declare) {
+      const resolve = declareVariable(node, fn, ctx, processEscapes);
+      const declScope = declaredIn(parent!, ctx);
+      const declaredEntries = boundNames(node.id).flatMap((name) => fn.names.get(name)?.get(declScope)?.filter((e) => e.site === node) ?? []);
+      initializers.push({ decl: node, fn, names: declaredEntries, resolve });
+    } else if (node.type === "Identifier" && node.name === "process") processRefs.push(node);
     else if (node.type === "CatchClause") for (const name of boundNames(node.param)) declare(fn, name, node, node);
     else if (node.type === "ClassDeclaration" && node.id && !node.declare) declare(fn, node.id.name, declaredIn(node, ctx), node);
     else if (node.type === "ClassExpression" && node.id) declare(fn, node.id.name, node, node);
@@ -676,8 +798,8 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
       }
     } else if (node.type === "TSImportEqualsDeclaration") declare(fn, node.id.name, program, node);
     else if (node.type === "AssignmentExpression" || ((node.type === "ForInStatement" || node.type === "ForOfStatement") && node.left.type !== "VariableDeclaration")) {
-      assignments.push(unwrap(node.left));
-    } else if (node.type === "UpdateExpression") assignments.push(unwrap(node.argument));
+      assignments.push({ node, target: unwrap(node.left) });
+    } else if (node.type === "UpdateExpression") assignments.push({ node, target: unwrap(node.argument) });
     const keys = visitorKeys[node.type] ?? [];
     for (let k = keys.length - 1; k >= 0; k--) {
       const child = node[keys[k]!];
@@ -686,10 +808,13 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
       } else if (child && typeof child === "object" && typeof child.type === "string") stack.push([child, node, fn]);
     }
   }
-  for (const target of assignments) {
+  for (const { node, target } of assignments) {
     const fn = ctx.fnOf.get(target)!;
     for (const name of boundNames(target)) {
-      for (const entry of lookup(fn, (f) => nameGroupAt(f, name, target)) ?? []) entry.written = true;
+      for (const entry of lookup(fn, (f) => nameGroupAt(f, name, target)) ?? []) {
+        entry.written = true;
+        (entry.writes ??= []).push({ node, fn });
+      }
     }
   }
   for (const ref of processRefs) {
@@ -702,7 +827,55 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     }
     processEscapes.add(d);
   }
-  for (const resolve of initializers) resolve();
+  for (const { resolve } of initializers) resolve();
+  // Propagate uncertain env/binding reachability across later assignments and derived initializers.
+  for (let pass = 0; pass < 8; pass++) {
+    let changed = false;
+    for (const { node, target } of assignments) {
+      if (node.type !== "AssignmentExpression" || node.operator !== "=" || target.type !== "Identifier") continue;
+      const fn = ctx.fnOf.get(node)!;
+      const rhs = unwrap(node.right);
+      const rhsEnv = isEnvRoot(rhs, fn) || isUncertainEnv(rhs, fn);
+      const rhsBind = bindingOf(rhs, fn)?.name ?? null;
+      const rhsUncertainBind = uncertainBindingNames(rhs, fn);
+      for (const entry of lookup(fn, (f) => nameGroupAt(f, target.name, target)) ?? []) {
+        if (rhsEnv && !entry.env && !entry.maybeEnv) {
+          entry.maybeEnv = true;
+          changed = true;
+        }
+        if (rhsBind !== null && entry.binding !== rhsBind && !entry.maybeBindings?.has(rhsBind)) {
+          (entry.maybeBindings ??= new Set()).add(rhsBind);
+          changed = true;
+        }
+        for (const b of rhsUncertainBind) {
+          if (entry.binding !== b && !entry.maybeBindings?.has(b)) {
+            (entry.maybeBindings ??= new Set()).add(b);
+            changed = true;
+          }
+        }
+      }
+    }
+    for (const { decl, fn, names } of initializers) {
+      if (decl.id.type !== "Identifier" || !decl.init) continue;
+      const entry = names[0];
+      if (!entry) continue;
+      const init = unwrap(decl.init);
+      if (!entry.env && !entry.maybeEnv && (isEnvRoot(init, fn) || isUncertainEnv(init, fn))) {
+        entry.maybeEnv = true;
+        changed = true;
+      }
+      if (!entry.env && entry.binding === null) {
+        const rhsUncertainBind = uncertainBindingNames(init, fn);
+        for (const b of rhsUncertainBind) {
+          if (!entry.maybeBindings?.has(b)) {
+            (entry.maybeBindings ??= new Set()).add(b);
+            changed = true;
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
   // Descendants follow their node in pre-order; walking back, each node's end is known before its parent's.
   const end = ctx.subtreeEnd;
   for (let i = ctx.nodes.length - 1; i >= 0; i--) {

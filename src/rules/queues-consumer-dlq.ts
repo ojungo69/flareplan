@@ -8,7 +8,7 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 4,
+  version: 5,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -37,18 +37,51 @@ export const queuesConsumerDlq: Rule = {
         producers.set(b.queue, envs);
       }
     }
+    const UNRESOLVED_PRODUCERS = new Set(["*", "env", "queues", "queues.producers"]);
     for (const env of m.config.environments) {
+      const unresolvedProducers = m.config.environments
+        .filter((other) => sameAccount(other, env) !== false)
+        .flatMap((other) => other.unresolved.filter((u) => UNRESOLVED_PRODUCERS.has(u.key)));
       for (const c of env.queue_consumers) {
         // The consumer of a dead letter queue is the last stop for failed messages; it is not asked for a DLQ of its own,
-        // unless a producer binding also sends it normal messages: those fail and are deleted without a report.
+        // unless a producer binding may also send it normal messages or producer declarations in the account could not be read.
         const producedInto = producers.get(c.queue)?.some((producer) => sameAccount(producer, env) !== false);
         const isDlq = m.config.environments.some((other) =>
           sameAccount(other, env) === true && other.queue_consumers.some((o) => o.dead_letter_queue === c.queue),
         );
-        if (!producedInto && isDlq) continue;
+        if (!producedInto && isDlq && unresolvedProducers.length === 0) continue;
         const subject = `${env.name}.${c.queue}`;
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, severity, scope };
+        if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length > 0) {
+          out.push(
+            result(rule, {
+              ...base,
+              status: "unknown",
+              scope: {
+                ...scope,
+                not_examined: [
+                  ...scope.not_examined,
+                  ...unresolvedProducers.slice(0, 20).map((u) => ({ item: `${u.key}: ${u.reason}`.slice(0, 300), reason: "unsupported_syntax" as const })),
+                ],
+              },
+              message: `The consumer of ${c.queue} serves a dead letter queue, but some queue producer configuration in the account could not be read literally, so FlarePlan cannot rule out normal messages being sent to it.${noLoss ? " A requirement says no message may be lost." : ""}`,
+              evidence: [...evidence, ...factRefs("SF-queues-dlq-no-dlq-deleted", "SF-queues-max-retries-default")],
+              actions: [
+                makeAction(`${rule.id}:${subject}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "dlq_producers_unresolved",
+                  params: { queue: c.queue, env: env.name },
+                  argv: ["check"],
+                  options: ["confirm-dlq-only", "add-dlq", "accept-loss"],
+                  doneWhen: `literal queues.producers config confirms no producer sends regular messages to ${c.queue}, or ${c.queue} has a dead letter queue`,
+                }),
+              ],
+            }),
+          );
+          continue;
+        }
         if (c.dead_letter_queue === null) {
           out.push(
             result(rule, {

@@ -7,7 +7,7 @@ import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId, assertKey } from "../core/ids.ts";
-import { createFileExclusive, readFileCapped, readOrNull, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { cleanOrphanPublishLink, createFileExclusive, readFileCapped, readOrNull, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { ErrorInfo } from "../core/schema/actions.ts";
 import { Digest as DigestSchema, IsoDateTime, ReqId, SfId } from "../core/schema/common.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -195,6 +195,7 @@ export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requir
   const rel = proposalFile(key);
   const taken = () => new FlareplanError("E_VALIDATION", { path: rel, expected: "a proposal key that is not taken (edit the existing file instead)", got: key });
   const path = await safePath(root.root, rel);
+  await cleanOrphanPublishLink(path);
   if (await fileExists(path)) throw taken();
   const scaffold = scaffoldOf(req, found, m, key);
   const cited = scaffold.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));

@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, type Ctx, type Draft, type Fn, indexProgram, isBuildEnv, isEnvRoot, keyName, literalString, memberName, type N, type NotExamined, outerOf, spot, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, type Ctx, type Draft, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -84,11 +84,16 @@ function envMembers(ctx: Ctx): string[] {
  * of spec §8.1.
  */
 function handedOff(ctx: Ctx, notes: NotExamined): void {
+  const watched = (name: string | null) => name !== null && WATCHED.has(ctx.kinds.get(name) ?? "");
   for (const n of ctx.nodes) {
     if (n.type !== "MemberExpression" && n.type !== "Identifier" && n.type !== "CallExpression") continue;
-    const b = bindingOf(n, ctx.fnOf.get(n)!);
+    const fn = ctx.fnOf.get(n)!;
+    const b = bindingOf(n, fn);
     const kind = b ? ctx.kinds.get(b.name) : undefined;
-    if (kind === undefined || !WATCHED.has(kind)) continue;
+    const uncertainKinds = kind !== undefined && WATCHED.has(kind)
+      ? [kind]
+      : [...uncertainBindingNames(n, fn)].map((name) => ctx.kinds.get(name)).filter((k): k is NonNullable<typeof k> => k !== undefined && WATCHED.has(k));
+    if (uncertainKinds.length === 0) continue;
     let { cur, parent } = outerOf(n, ctx);
     // The value flows on through `c ? KV : KV2` (not its test), `KV ?? KV2`, `[KV]` and `...KV`.
     while (
@@ -106,7 +111,7 @@ function handedOff(ctx: Ctx, notes: NotExamined): void {
       parent?.type === "ReturnStatement" ||
       (parent?.type === "ArrowFunctionExpression" && parent.body === cur) ||
       (parent?.type === "AssignmentExpression" && parent.right === cur && parent.left.type === "MemberExpression");
-    if (leaves) notes.push({ item: spot(ctx, n), reason: kind === "d1" ? "orm_or_dynamic_sql" : "other" });
+    if (leaves) notes.push({ item: spot(ctx, n), reason: uncertainKinds.includes("d1") ? "orm_or_dynamic_sql" : "other" });
   }
 }
 
@@ -124,6 +129,7 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
     if (s.type !== "ImportDeclaration" || s.importKind === "type" || !isPackage(s.source.value)) continue;
     for (const sp of s.specifiers) if (sp.importKind !== "type") packages.add(sp.local.name);
   }
+  const hasEnv = (expr: N, fn: Fn) => isEnvRoot(expr, fn) || isUncertainEnv(expr, fn);
   for (const n of ctx.nodes) {
     if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
     const fn = ctx.fnOf.get(n)!;
@@ -135,7 +141,7 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
       const lost = n.arguments.some((a: N, i: number) => {
         const p = local.params[i]?.type === "AssignmentPattern" ? local.params[i].left : local.params[i];
         const seen = p?.type === "Identifier" ? isEnvRoot(p, own) : p?.type === "ObjectPattern" && ctx.envPatterns.has(p);
-        return a.type !== "SpreadElement" && isEnvRoot(a, fn) && !seen;
+        return a.type !== "SpreadElement" && hasEnv(a, fn) && !seen;
       });
       if (lost) notes.push({ item: spot(ctx, n), reason: "other" });
       continue;
@@ -144,8 +150,8 @@ function envHandedOff(ctx: Ctx, notes: NotExamined): void {
     while (base.type === "MemberExpression") base = unwrap(base.object);
     if (base.type !== "Identifier" || !packages.has(base.name)) continue;
     const holdsEnv = (a: N): boolean =>
-      isEnvRoot(a.type === "SpreadElement" ? a.argument : a, fn) ||
-      (unwrap(a).type === "ObjectExpression" && unwrap(a).properties.some((p: N) => p.type === "Property" && isEnvRoot(p.value, fn)));
+      hasEnv(a.type === "SpreadElement" ? a.argument : a, fn) ||
+      (unwrap(a).type === "ObjectExpression" && unwrap(a).properties.some((p: N) => p.type === "Property" && hasEnv(p.value, fn)));
     if (n.arguments.some(holdsEnv)) notes.push({ item: spot(ctx, n), reason: "other" });
   }
 }
@@ -163,22 +169,35 @@ function fromBuildEnv(expr: N, fn: Fn): boolean {
  */
 function bindingsOffOther(ctx: Ctx, notes: NotExamined): void {
   const watched = (name: string | null) => name !== null && WATCHED.has(ctx.kinds.get(name) ?? "");
+  const isUncertainWatched = (expr: N, fn: Fn, method: string | null) => {
+    for (const b of uncertainBindingNames(expr, fn)) {
+      if (watched(b) || (method !== null && TYPED_METHODS.has(method) && (!ctx.kinds.get(b) || ctx.kinds.get(b) === "other"))) return true;
+    }
+    return false;
+  };
   for (const n of ctx.nodes) {
     const parent = ctx.parent.get(n);
+    const fn = ctx.fnOf.get(n)!;
     const written = parent?.type === "AssignmentExpression" && parent.left === n && parent.operator === "=";
-    if (n.type === "MemberExpression" && !written && watched(memberName(n)) && !isEnvRoot(n.object, ctx.fnOf.get(n)!)) {
-      if (!fromBuildEnv(n.object, ctx.fnOf.get(n)!)) notes.push({ item: spot(ctx, n), reason: "other" });
+    if (n.type === "MemberExpression" && !written) {
+      const prop = memberName(n);
+      if (watched(prop) && !isEnvRoot(n.object, fn)) {
+        if (!fromBuildEnv(n.object, fn)) notes.push({ item: spot(ctx, n), reason: "other" });
+      } else if (isUncertainWatched(n.object, fn, prop)) {
+        notes.push({ item: spot(ctx, n), reason: "other" });
+      }
     }
     if (n.type !== "ObjectPattern" || ctx.envPatterns.has(n)) continue;
     const source = parent?.type === "VariableDeclarator" && parent.id === n ? parent.init
       : parent?.type === "AssignmentExpression" && parent.left === n ? parent.right : null;
-    if (source && fromBuildEnv(source, ctx.fnOf.get(n)!)) continue;
+    if (source && fromBuildEnv(source, fn)) continue;
     for (const p of n.properties) if (p.type === "Property" && watched(keyName(p.key, p.computed))) notes.push({ item: spot(ctx, p), reason: "other" });
+    if (source && isUncertainWatched(source, fn, null)) notes.push({ item: spot(ctx, n), reason: "other" });
   }
 }
 
 /** Named and star exports of a module, resolving local re-exports of imported names to their source specifier. */
-function moduleExports(program: N): NonNullable<ParsedFile["exports"]> {
+function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]> {
   const imports = new Map<string, { imported: string; from: string }>();
   for (const s of program.body as N[]) {
     if (s.type !== "ImportDeclaration" || s.importKind === "type" || typeof s.source?.value !== "string") continue;
@@ -238,7 +257,62 @@ function moduleExports(program: N): NonNullable<ParsedFile["exports"]> {
       }
     }
   }
-  return { named, star };
+  return { named, star, classBindings: moduleDoClassBindings(program, ctx) };
+}
+
+/** Map top-level module bindings holding a Durable Object class (including class expressions and const aliases) to its fact loc. */
+function moduleDoClassBindings(program: N, ctx: Ctx): { line: number; column: number; local: string }[] {
+  const out: { line: number; column: number; local: string }[] = [];
+  const byLocal = new Map<string, { line: number; column: number }>();
+  const varDecls: { id: N; init: N }[] = [];
+  const push = (local: string, loc: { line: number; column: number }) => {
+    out.push({ line: loc.line, column: loc.column, local });
+  };
+  for (const s of program.body as N[]) {
+    if (s.type === "ExportDefaultDeclaration" && s.exportKind !== "type") {
+      const d = unwrap(s.declaration);
+      if ((d.type === "ClassDeclaration" || d.type === "ClassExpression") && isDurableObjectBase(d.superClass)) {
+        const loc = locAt(ctx, (d.id ?? d).start);
+        const local = d.id?.type === "Identifier" ? d.id.name : "default";
+        push(local, loc);
+        if (d.type === "ClassDeclaration" && d.id?.type === "Identifier") byLocal.set(local, loc);
+      }
+      continue;
+    }
+    const decl = s.type === "ExportNamedDeclaration" && s.exportKind !== "type" ? s.declaration : s;
+    if (!decl) continue;
+    if (decl.type === "ClassDeclaration" && decl.id?.type === "Identifier" && !decl.declare && isDurableObjectBase(decl.superClass)) {
+      const loc = locAt(ctx, decl.id.start);
+      if (isUnwrittenModuleLocal(decl.id, ctx)) byLocal.set(decl.id.name, loc);
+      push(decl.id.name, loc);
+    } else if (decl.type === "VariableDeclaration" && !decl.declare) {
+      for (const v of decl.declarations as N[]) {
+        if (v.id?.type !== "Identifier" || !v.init || !isUnwrittenModuleLocal(v.id, ctx)) continue;
+        const init = unwrap(v.init);
+        if ((init.type === "ClassExpression" || init.type === "ClassDeclaration") && isDurableObjectBase(init.superClass)) {
+          const loc = locAt(ctx, (init.id ?? init).start);
+          byLocal.set(v.id.name, loc);
+          push(v.id.name, loc);
+        } else if (init.type === "Identifier") {
+          varDecls.push({ id: v.id, init });
+        }
+      }
+    }
+  }
+  for (;;) {
+    let changed = false;
+    for (const { id, init } of varDecls) {
+      if (byLocal.has(id.name)) continue;
+      const target = byLocal.get(init.name);
+      if (target) {
+        byLocal.set(id.name, target);
+        push(id.name, target);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return [...new Map(out.map((b) => [`${b.line}:${b.column}\0${b.local}`, b])).values()];
 }
 
 /** A binding the config does not type, called with a kind-specific method: its facts cannot be kept. */
@@ -280,7 +354,7 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
       ...doClassDrafts(ctx),
     ];
     const facts = withKeys(file.path, drafts, notes);
-    const exportsOf = moduleExports(parsed.program as unknown as N);
+    const exportsOf = moduleExports(parsed.program as unknown as N, ctx);
     const imports = [...new Set([...importsOf(ctx, notes), ...exportsOf.named.flatMap((e) => (e.from ? [e.from] : [])), ...exportsOf.star])];
     const notExamined = [...new Map(notes.map((x) => [`${x.reason}\0${x.item}`, x])).values()];
     return { path: file.path, ok: true, imports, facts, envMembers: envMembers(ctx), exports: exportsOf, notExamined };

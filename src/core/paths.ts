@@ -160,7 +160,7 @@ function pidIsDead(pid: number): boolean {
 }
 
 /** Remove an orphaned `.name.<dead-pid>.<8hex>.tmp` link left if an earlier createFileExclusive crashed after link(). */
-async function cleanOrphanPublishLink(path: string, ownTmp: string): Promise<void> {
+export async function cleanOrphanPublishLink(path: string, ownTmp?: string): Promise<void> {
   const st = await lstat(path).catch(() => null);
   if (!st || !st.isFile() || st.nlink !== 2) return;
   const dir = dirname(path);

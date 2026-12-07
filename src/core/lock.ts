@@ -96,19 +96,35 @@ async function lockedError(lockPath: string, label: string, info: Record<string,
   const pid = validPid(info?.pid) ? info.pid : "unknown";
   const at = lockTime(info);
   const since = Number.isNaN(at) ? "unknown" : new Date(at).toISOString();
+  const otherHost = typeof info?.host === "string" && info.host.length > 0 && info.host !== hostname();
+  const otherPidNs = typeof info?.pidns === "string" && info.pidns.length > 0 && info.pidns !== (await currentPidNs());
+  const ownerScope = otherHost && otherPidNs ? "other_host_and_pidns" : otherHost ? "other_host" : otherPidNs ? "other_pidns" : "local";
+  const ownerDesc = otherHost && otherPidNs
+    ? "another host and PID namespace"
+    : otherHost
+      ? "another host"
+      : "another PID namespace";
+  const ownerTarget = otherHost && otherPidNs
+    ? "the owning host and PID namespace recorded in the lock file"
+    : otherHost
+      ? "the owning host recorded in the lock file"
+      : "the owning PID namespace recorded in the lock file";
+  const got = otherHost || otherPidNs ? `recorded PID ${pid} on ${ownerDesc}, since ${since}` : `recorded PID ${pid}, since ${since}`;
   const recovery = pid === "unknown"
     ? `Wait at least 60 seconds and retry. If ${place} persists and you confirm that no FlarePlan process is using that lock, delete it and retry.`
-    : `If no FlarePlan process with PID ${pid} is running and ${place} still contains the same lock, delete that file and retry. Otherwise, wait for the lock to be released and retry.`;
+    : otherHost || otherPidNs
+      ? `Do not judge PID ${pid} locally because this lock belongs to ${ownerDesc}. On ${ownerTarget}, confirm that no FlarePlan process with PID ${pid} is running; only then, if ${place} still holds the same lock, delete that file and retry. Otherwise, wait for the lock to be released and retry.`
+      : `If no FlarePlan process with PID ${pid} is running and ${place} still contains the same lock, delete that file and retry. Otherwise, wait for the lock to be released and retry.`;
   return new FlareplanError("E_LOCKED", {
     path,
     expected: "the lock to be released",
-    got: `recorded PID ${pid}, since ${since}`,
+    got,
     fix: makeAction(`lock:${path}`, {
       kind: "resolve_conflict",
       actor: "user",
       blocking: [path],
       template: "lock_held",
-      params: { path, scope, pid, since },
+      params: { path, scope, pid, since, owner_scope: ownerScope },
       argv: [], // Manual recovery. There is no FlarePlan command that deletes a live-PID lock.
       options: [recovery],
       doneWhen: `the original command can acquire the lock at ${place}`,

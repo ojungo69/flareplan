@@ -1,4 +1,4 @@
-import { type Ctx, type Draft, type Fn, isEnvRoot, keyName, locAt, memberName, type N, type NotExamined, spot, unitName } from "../ast.ts";
+import { type Ctx, type Draft, type Fn, isEnvRoot, isUncertainEnv, keyName, locAt, memberName, type N, type NotExamined, spot, unitName } from "../ast.ts";
 
 export interface EnvUse {
   binding: string;
@@ -12,16 +12,29 @@ export function envUses(ctx: Ctx, notes: NotExamined): EnvUse[] {
   const out: EnvUse[] = [];
   for (const n of ctx.nodes) {
     const fn = ctx.fnOf.get(n)!;
-    if (n.type === "MemberExpression" && isEnvRoot(n.object, fn)) {
-      const name = memberName(n);
-      // env[name] with a computed name: which binding it reads is not visible.
-      if (name === null) notes.push({ item: spot(ctx, n), reason: "other" });
-      else out.push({ binding: name, at: n.property, fn });
-    } else if (n.type === "ObjectPattern" && ctx.envPatterns.has(n)) {
-      for (const p of n.properties) {
-        const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
-        if (name === null) notes.push({ item: spot(ctx, p), reason: "other" });
-        else out.push({ binding: name, at: p.key, fn });
+    if (n.type === "MemberExpression") {
+      if (isEnvRoot(n.object, fn)) {
+        const name = memberName(n);
+        // env[name] with a computed name: which binding it reads is not visible.
+        if (name === null) notes.push({ item: spot(ctx, n), reason: "other" });
+        else out.push({ binding: name, at: n.property, fn });
+      } else if (isUncertainEnv(n.object, fn)) {
+        const parent = ctx.parent.get(n);
+        const written = parent?.type === "AssignmentExpression" && parent.left === n && parent.operator === "=";
+        if (!written) notes.push({ item: spot(ctx, n), reason: "other" });
+      }
+    } else if (n.type === "ObjectPattern") {
+      if (ctx.envPatterns.has(n)) {
+        for (const p of n.properties) {
+          const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
+          if (name === null) notes.push({ item: spot(ctx, p), reason: "other" });
+          else out.push({ binding: name, at: p.key, fn });
+        }
+      } else {
+        const parent = ctx.parent.get(n);
+        const source = parent?.type === "VariableDeclarator" && parent.id === n ? parent.init
+          : parent?.type === "AssignmentExpression" && parent.left === n ? parent.right : null;
+        if (source && isUncertainEnv(source, fn)) notes.push({ item: spot(ctx, n), reason: "other" });
       }
     }
   }
