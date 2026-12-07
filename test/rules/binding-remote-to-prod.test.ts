@@ -3,6 +3,8 @@ import { analyzeConfig } from "../../src/collect/code/config-literal.ts";
 import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { normalizeConfig } from "../../src/collect/config/normalize.ts";
 import { digestText } from "../../src/core/canonical.ts";
+import { runChecks, type CheckCache } from "../../src/core/engine.ts";
+import type { CheckResult } from "../../src/core/schema/records.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { remoteRefusal } from "../../src/protocol/attest.ts";
 import { bindingRemoteToProd } from "../../src/rules/binding-remote-to-prod.ts";
@@ -301,7 +303,7 @@ export default {
   });
 });
 
-it("keeps a remote D1 name unknown when the production ID has a different configured name", () => {
+it("does not reuse a version 6 pass for a remote D1 name that could match a production ID", async () => {
   const config = fromConfigTs(`export default {
     name: "example-app",
     env: {
@@ -309,5 +311,20 @@ it("keeps a remote D1 name unknown when the production ID has a different config
       production: { d1_databases: [{ binding: "DB", database_name: "former-name", database_id: "00000000-0000-0000-0000-0000000000a1" }] }
     }
   };`);
-  expect(run(model({ config }))).toMatchObject([{ subject: "staging.DB", status: "unknown", actions: [{ done_when: expect.stringContaining("database_id") }] }]);
+  const m = model({ config });
+  const entries = new Map<string, CheckResult[]>();
+  const cache: CheckCache = {
+    get: async (_id, digest) => entries.get(digest) ?? null,
+    put: async (_id, digest, results) => void entries.set(digest, results),
+  };
+  const v6 = {
+    ...bindingRemoteToProd,
+    version: 6,
+    evaluate: () => run(m).map((r) => ({ ...r, status: "pass" as const, severity: "info" as const, message: "The configured names differ.", actions: [] })),
+  };
+  const [old] = await runChecks(m, [v6], cache);
+  expect(old?.status).toBe("pass");
+  expect(await runChecks(m, [bindingRemoteToProd], cache)).toMatchObject([
+    { subject: "staging.DB", status: "unknown", reused: false, actions: [{ done_when: expect.stringContaining("database_id") }] },
+  ]);
 });

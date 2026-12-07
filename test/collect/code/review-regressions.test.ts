@@ -244,12 +244,14 @@ describe("KV review regressions", () => {
   });
 
   it.each([
-    ["Number(env.FLAG_CACHE_MS)", "ttl", "cache_ttl_var", undefined],
-    ["env.FLAG_CACHE_MS", "ttl / 1000", "cache_ms_var", null],
-  ] as const)("R2 SCAN-6/13 skips a loop-carried TTL initialized with %s", (init, expr, field, expected) => {
+    ["Number(env.FLAG_CACHE_MS)", "ttl", "cache_ttl_var"],
+    ["env.FLAG_CACHE_MS", "ttl / 1000", "cache_ttl_ms_var"],
+  ] as const)("R2 SCAN-6/13 skips a loop-carried TTL initialized with %s", (init, expr, field) => {
     const read = `await env.FLAGS.get("flag", { cacheTtl: ${expr} });`;
-    expect(flag(`let ttl = ${init}; while (retry()) { ${read} ttl = 60000; }`)?.[field]).toBe(expected);
-    expect(flag(`let ttl = ${init}; ${read} ttl = 60000;`)?.[field]).toBe("FLAG_CACHE_MS");
+    const loop = flag(`let ttl = ${init}; while (retry()) { ${read} ttl = 60000; }`);
+    expect(loop).toMatchObject({ cache_ms_var: null });
+    expect(loop).not.toHaveProperty(field);
+    expect(flag(`let ttl = ${init}; ${read} ttl = 60000;`)).toMatchObject({ cache_ms_var: null, [field]: "FLAG_CACHE_MS" });
   });
 
   it("R2 SCAN-8 notices a write in another function between two local writes", () => {
@@ -292,8 +294,12 @@ describe("KV review regressions", () => {
   });
 
   it("SCAN-9 ignores type even when the options are stored in a variable", () => {
-    expect(flag('const options = { type: env.OTHER_TTL }; return env.FLAGS.get("flag", options);')?.cache_ms_var).toBeNull();
-    expect(flag('const options = { type: env.OTHER_TTL, cacheTtl: Number(env.FLAG_CACHE_MS) / 1000 }; return env.FLAGS.get("flag", options);')?.cache_ms_var).toBe("FLAG_CACHE_MS");
+    const typeOnly = flag('const options = { type: env.OTHER_TTL }; return env.FLAGS.get("flag", options);');
+    expect(typeOnly).toMatchObject({ cache_ms_var: null });
+    expect(typeOnly).not.toHaveProperty("cache_ttl_var");
+    expect(typeOnly).not.toHaveProperty("cache_ttl_ms_var");
+    expect(flag('const options = { type: env.OTHER_TTL, cacheTtl: Number(env.FLAG_CACHE_MS) / 1000 }; return env.FLAGS.get("flag", options);'))
+      .toMatchObject({ cache_ms_var: null, cache_ttl_ms_var: "FLAG_CACHE_MS" });
   });
 
   it("SCAN-10/26 ignores writes after use, overwritten values and shadowed names", () => {

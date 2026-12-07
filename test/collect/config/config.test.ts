@@ -109,6 +109,35 @@ describe("detectConfig", () => {
     expect(await detectConfig(repo)).toEqual({ chosen: { format: "wrangler-toml", file: "wrangler.toml" }, candidates: ["wrangler.toml"] });
   });
 
+  it.each(["venv", "vendor"])("keeps the scan budget for the project when root %s is large", async (dir) => {
+    await mkdir(join(repo, dir));
+    await writeFile(join(repo, "wrangler.toml"), "");
+    for (let i = 0; i < 2000; i++) await mkdir(join(repo, dir, String(i)));
+    expect(await detectConfig(repo)).toEqual({ chosen: { format: "wrangler-toml", file: "wrangler.toml" }, candidates: ["wrangler.toml"] });
+  });
+
+  it.each(["json", "jsonc"])("loads the source config when dist contains a generated wrangler.%s, unless explicitly requested", async (ext) => {
+    const generated = `dist/wrangler.${ext}`;
+    await mkdir(join(repo, "dist"));
+    await writeFile(join(repo, generated), '{"name": "generated-worker"}');
+    await writeFile(join(repo, "wrangler.toml"), 'name = "source-worker"');
+    expect(await loadProjectConfig(repo, { project: "p" })).toMatchObject({
+      config: { file: "wrangler.toml", candidates: ["wrangler.toml"] },
+    });
+    expect(await loadProjectConfig(repo, { project: "p", config: generated })).toMatchObject({
+      config: { file: generated, candidates: [generated, "wrangler.toml"] },
+    });
+  });
+
+  it("does not count a nested Worker's own dist config as a second Worker", async () => {
+    await mkdir(join(repo, "apps/worker/dist"), { recursive: true });
+    await writeFile(join(repo, "apps/worker/wrangler.toml"), 'name = "source-worker"');
+    await writeFile(join(repo, "apps/worker/dist/wrangler.jsonc"), '{"name": "generated-worker"}');
+    expect(await loadProjectConfig(repo, { project: "p" })).toMatchObject({
+      config: { file: "apps/worker/wrangler.toml", candidates: ["apps/worker/wrangler.toml"] },
+    });
+  });
+
   it("an unreadable repository root makes the scan incomplete instead of failing", async () => {
     await writeFile(join(repo, "wrangler.toml"), "");
     await chmod(repo, 0o300);

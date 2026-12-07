@@ -1,41 +1,47 @@
 import { makeAction } from "../core/actions.ts";
 import type { CodeFact } from "../core/schema/code.ts";
+import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { codeScope, factRefs, withProof } from "./heuristic-support.ts";
 import { result, type Rule } from "./types.ts";
 
-// The documentation gives a usual lower bound and no upper bound, so no message here states a worst case.
-const USUAL = "KV changes usually take 60 seconds or more to be seen everywhere, and there is no documented maximum.";
-const USUAL_SECONDS = 60;
+const USUAL = "With default caching, KV changes can take 60 seconds or more to be seen everywhere, and there is no documented maximum.";
+const DEFAULT_TTL_SECONDS = 60;
+const MIN_TTL_SECONDS = 30;
 
-/**
- * The cache time in seconds when the code names a var that the config gives as digits; null when unknown. The same
- * code runs in every environment with that environment's value, so the longest one is the one that can break a limit.
- */
-function cacheSeconds(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number | null {
-  const values = (m.config?.environments ?? []).flatMap((env) =>
-    env.bindings.flatMap((b) => {
-      if (b.type !== "var" || b.kept_value === null || !/^\d+$/.test(b.kept_value)) return [];
-      const value = Number(b.kept_value);
-      if (b.name === f.cache_ttl_var && value >= 30) return [value];
-      return b.name === f.cache_ms_var || b.name === f.cache_ttl_ms_var && value >= 30000 ? [value / 1000] : [];
-    }),
-  );
-  return values.length > 0 ? Math.max(...values) : null;
+function varSeconds(env: EnvConfig, name: string | null | undefined, unitsPerSecond: number): number | undefined {
+  const binding = env.bindings.find((b) => b.type === "var" && b.name === name);
+  if (binding?.type !== "var" || binding.kept_value === null || !/^\d+$/.test(binding.kept_value)) return undefined;
+  const seconds = Number(binding.kept_value) / unitsPerSecond;
+  return Number.isFinite(seconds) ? seconds : undefined;
+}
+
+/** Compare the duration for which the two cache layers can retain a stale read in each environment. */
+function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number {
+  const ttlVar = f.cache_ttl_var ?? f.cache_ttl_ms_var;
+  const ttlUnits = f.cache_ttl_var === undefined ? 1000 : 1;
+  // A configured TTL replaces the default. If its value could not be read, only the minimum valid TTL is known.
+  const fallback = ttlVar === undefined ? DEFAULT_TTL_SECONDS : MIN_TTL_SECONDS;
+  return (m.config?.environments ?? []).reduce((longest, env) => {
+    const ttl = varSeconds(env, ttlVar, ttlUnits);
+    const kv = ttl !== undefined && Number.isSafeInteger(ttl) && ttl >= MIN_TTL_SECONDS ? ttl : fallback;
+    const app = varSeconds(env, f.cache_ms_var, 1000) ?? 0;
+    return Math.max(longest, kv + app);
+  }, fallback);
 }
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 6,
+  version: 7,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
   sources: ["SF-kv-eventual-60s"],
   limitations: [
     "The documentation states no maximum propagation time, so this rule never states a worst case; only a measurement can show how long it took.",
-    "The cache time is known only when the code names a var whose config value is digits, in milliseconds or in seconds for KV cacheTtl.",
-    "A fail needs a requirement linked with links.code to the flag read and a limit shorter than the usual time plus the cache time.",
+    "The rule reads digit-only vars used for application caching or for KV cacheTtl, including TTL vars converted from milliseconds.",
+    "A fail needs a linked requirement with a limit shorter than the KV cache duration plus any known application cache duration in the same environment.",
     "A test can show the duration of a measured change after a person reviews the measurement and its assertions.",
   ],
   reads: ["requirements", "code", "config", "decisions", "obligation_tests"],
@@ -49,19 +55,15 @@ export const kvFlagPropagation: Rule = {
         return typeof max === "number" && r.input.links?.code?.includes(f.key) ? [{ id: r.id, max }] : [];
       });
       const tightest = limits.sort((a, b) => a.max - b.max)[0];
-      const cache = cacheSeconds(m, f);
-      // With an unknown cache time only the usual 60 seconds is certain, so a limit above it stays unknown.
-      const tooShort = tightest !== undefined && tightest.max < USUAL_SECONDS + (cache ?? 0);
-      const cacheNote = f.cache_ms_var === null && f.cache_ttl_var === undefined && f.cache_ttl_ms_var === undefined ? " The code has no cache time that FlarePlan could find." : cache === null ? " The cache time in the code could not be resolved." : " The code also caches the flag for its own time.";
       const evidence = [{ type: "code" as const, key: f.key }, ...factRefs("SF-kv-eventual-60s")];
-      if (tooShort) {
+      if (tightest !== undefined && tightest.max < cacheDelay(m, f)) {
         out.push(result(kvFlagPropagation, {
           subject: f.key,
           status: "fail",
           freshness: "current",
           provenance: "inferred",
           severity: "medium",
-          message: `${USUAL} The linked requirement allows less than the usual time plus the code's own cache time.${cacheNote}`,
+          message: `${USUAL} The cache layers can keep an old flag value beyond the linked requirement's limit.`,
           evidence,
           scope,
           actions: [makeAction(`kv.flag-propagation:${f.key}:design`, {
@@ -70,7 +72,7 @@ export const kvFlagPropagation: Rule = {
             blocking: [tightest.id],
             template: "flag_propagation_design_limit",
             argv: ["check"],
-            doneWhen: "the implementation uses a different mechanism for this flag, or the approved requirement and cache time no longer yield a limit below the documented usual delay plus the cache time",
+            doneWhen: "the implementation uses a different mechanism for this flag, or the KV and application cache durations fit the approved limit in each environment",
           })],
         }));
         continue;
@@ -82,7 +84,7 @@ export const kvFlagPropagation: Rule = {
           ...(tightest ? { forReq: tightest.id, maxSeconds: tightest.max } : {}),
           status: "unknown",
           severity: "medium",
-          message: `${USUAL} A requirement limit cannot be confirmed without measuring.${cacheNote}`,
+          message: `${USUAL} A requirement limit cannot be confirmed without measuring.`,
           evidence,
           scope,
         }),

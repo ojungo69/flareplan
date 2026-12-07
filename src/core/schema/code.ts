@@ -36,9 +36,10 @@ export const CodeFact = z.discriminatedUnion("kind", [
     binding: z.string(),
     key_expr: z.string(),
     fn: z.string(),
+    // Application cache duration in milliseconds.
     cache_ms_var: z.string().nullable(),
+    // The KV cacheTtl variable, supplied in seconds or converted from milliseconds by the read.
     cache_ttl_var: z.string().optional(),
-    // cacheTtl converts this variable from milliseconds while a separate application cache sets cache_ms_var.
     cache_ttl_ms_var: z.string().optional(),
     loc: Loc,
   }),

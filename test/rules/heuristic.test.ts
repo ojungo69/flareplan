@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { analyzeFile } from "../../src/collect/code/analyze.ts";
-import { runChecks } from "../../src/core/engine.ts";
+import { digestText } from "../../src/core/canonical.ts";
+import { runChecks, type CheckCache } from "../../src/core/engine.ts";
+import { CodeFact } from "../../src/core/schema/code.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
 import { configPlaintextSecret } from "../../src/rules/config-plaintext-secret.ts";
@@ -460,6 +462,72 @@ describe("d1.check-then-act", () => {
 });
 
 describe("kv.flag-propagation", () => {
+  function flagModel(ttlExpression: string, limit: number, values: Record<string, string>[], hasAppCache = false): Model {
+    const m = heuristicModel("flag-short");
+    const appCache = hasAppCache ? "if (cached && Date.now() - cached.at < Number(env.APP_MS)) return cached.value;" : "";
+    const { facts } = analyzeFile({
+      path: "src/flags.ts",
+      lang: "ts",
+      text: `let cached;
+        export async function isKilled(env: Env) {
+          ${appCache}
+          const value = await env.FLAGS.get("kill-switch", { cacheTtl: ${ttlExpression} });
+          cached = { at: Date.now(), value };
+          return value;
+        }`,
+    }, { FLAGS: "kv", KV_TTL: "var", APP_MS: "var" });
+    const fact = CodeFact.parse(facts.find((f) => f.kind === "kv.flag-read"));
+    const config = m.config!;
+    const environments = values.map((vars, i) => ({
+      ...config.environments[0]!,
+      name: i === 0 ? "default" : "staging",
+      bindings: Object.entries(vars).map(([name, value]) => ({
+        type: "var" as const, name, kept_value: value, value_type: "string" as const, length: value.length,
+      })),
+    }));
+    const requirements = m.requirements.map((r) => ({
+      ...r, input: { ...r.input, links: { code: [fact.key] }, semantics: { max_propagation_seconds: limit } },
+    }));
+    return { ...m, code: { ...m.code, facts: [fact] }, config: { ...config, environments }, requirements };
+  }
+
+  it.each([
+    ["60", 90],
+    ["120", 150],
+    ["30", 45],
+  ])("asks for measurement when a %s s KV TTL fits a %s s limit", (ttl, limit) => {
+    const m = flagModel("Number(env.KV_TTL)", limit, [{ KV_TTL: ttl }]);
+    expect(only(kvFlagPropagation, m)).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  it("still asks for a design change when a 60 s TTL exceeds a 30 s limit", () => {
+    const m = flagModel("Number(env.KV_TTL)", 30, [{ KV_TTL: "60" }]);
+    expect(only(kvFlagPropagation, m)).toMatchObject([{ status: "fail", actions: [{ why: { template: "flag_propagation_design_limit" } }] }]);
+  });
+
+  it("does not assume the default TTL when a cacheTtl variable could not be resolved", () => {
+    const m = flagModel("Number(env.KV_TTL)", 45, [{}]);
+    expect(only(kvFlagPropagation, m)).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  it("treats a cacheTtl converted from milliseconds as the KV layer", () => {
+    const m = flagModel("Number(env.KV_TTL) / 1000", 150, [{ KV_TTL: "120000" }]);
+    expect(only(kvFlagPropagation, m)).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
+  it.each([
+    ["Number(env.KV_TTL)", "120"],
+    ["Number(env.KV_TTL) / 1000", "120000"],
+  ])("adds application cache to the KV TTL from %s", (expression, ttl) => {
+    const m = flagModel(expression, 195, [{ KV_TTL: ttl, APP_MS: "90000" }], true);
+    expect(only(kvFlagPropagation, m)).toMatchObject([{ status: "fail", actions: [{ why: { template: "flag_propagation_design_limit" } }] }]);
+  });
+
+  it("does not combine TTL and application cache maxima from different environments", () => {
+    const m = flagModel("Number(env.KV_TTL)", 120, [{ KV_TTL: "90", APP_MS: "0" }, { KV_TTL: "60", APP_MS: "40000" }], true);
+    expect(only(kvFlagPropagation, m)).toMatchObject([{ status: "unknown", actions: [{ kind: "run_obligation" }] }]);
+  });
+
   it("fails when the requirement's limit is shorter than the usual time plus the cache time, without a numeric worst case", () => {
     const [r] = only(kvFlagPropagation, heuristicModel("flag-short"));
     expect(r).toMatchObject({ subject: FL, status: "fail", severity: "medium" });
@@ -658,6 +726,47 @@ describe("a heuristic rule passes only with a tested proof", () => {
     expect(rs[0]?.evidence.some((e) => e.type === "test")).toBe(true);
     // Another rule's proof does not count: the batch finding stays unknown.
     expect((await run(m, [queuesBatchRedelivery]))[0]).toMatchObject({ status: "unknown" });
+  });
+
+  it.each([
+    [queuesBatchRedelivery, "batch-partial-failure"],
+    [queuesIdempotency, "duplicate-delivery"],
+  ] as const)("invalidates a cached $0.id proof when only the registered test changes", async (rule, kind) => {
+    const proof = withProof(heuristicModel("notify-queue"), { kind, subject: Q });
+    const decision = proof.decisions[0]!;
+    const obligation = decision.obligations[0]!;
+    const { test } = obligation;
+    const m = { ...proof, obligationTests: new Map([[test.file, test.file_digest]]) };
+    const memo = new Map<string, CheckResult[]>();
+    const cache: CheckCache = {
+      get: async (_id, digest) => memo.get(digest) ?? null,
+      put: async (_id, digest, results) => void memo.set(digest, results),
+    };
+    const [before] = await runChecks(m, [rule], cache);
+    expect(before).toMatchObject({ status: "pass", reused: false });
+    expect(await runChecks(m, [rule], cache)).toMatchObject([{ status: "pass", reused: true }]);
+
+    const file_digest = digestText("edited test");
+    const changed = { ...m, obligationTests: new Map([[test.file, file_digest]]) };
+    const [after] = await runChecks(changed, [rule], cache);
+    expect(after).toMatchObject({ status: "unknown", freshness: "stale", reused: false, actions: [{ kind: "resolve_conflict" }] });
+    expect(after?.inputs_digest).not.toBe(before?.inputs_digest);
+
+    const reattested: Model = {
+      ...changed,
+      decisions: [{
+        ...decision,
+        revision: digestText("decision revision with a failed run"),
+        obligations: [{
+          ...obligation,
+          test: { ...test, file_digest },
+          status: "failed",
+          strength: "none",
+          last_run: { ...obligation.last_run!, exit_code: 1 },
+        }],
+      }],
+    };
+    expect(await runChecks(reattested, [rule], cache)).toMatchObject([{ status: "fail", provenance: "tested", reused: false }]);
   });
 
   it("passes the d1 and flag rules the same way, and passes batch-redelivery with its own template kind", async () => {
