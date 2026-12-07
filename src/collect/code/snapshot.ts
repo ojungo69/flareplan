@@ -8,12 +8,12 @@ import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
-import { classifySql, type ColumnDefault, type Constraint, insertColumns, migratedTables, ownsConflict, SQL_FACT_MAX } from "./sql.ts";
+import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertOrIgnore, migratedTables, ownsConflict, SQL_FACT_MAX } from "./sql.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type Unique = CodeSnapshot["unique_constraints"][number];
-type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; canSkipInsert: boolean; canAbortInsert: boolean };
+type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; canSkipInsert: boolean; canAbortInsert: boolean; canAbortNonIgnoreInsert: boolean };
 type TableMap = Map<string, TableInfo>;
 
 // Wrangler's default when a D1 binding names no migrations_dir ("wrangler d1 migrations create" makes `migrations`).
@@ -98,7 +98,18 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     if (whole) {
       tablesIn.set(
         dir,
-        new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, canSkipInsert: t.canSkipInsert, canAbortInsert: t.canAbortInsert }])),
+        new Map(
+          [...tables].map(([name, t]) => [
+            name,
+            {
+              whole: t.whole,
+              defaults: t.defaults,
+              canSkipInsert: t.canSkipInsert,
+              canAbortInsert: t.canAbortInsert,
+              canAbortNonIgnoreInsert: t.canAbortNonIgnoreInsert,
+            },
+          ]),
+        ),
       );
       inDir.set(dir, here);
     }
@@ -157,13 +168,10 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
         f = { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
       }
     }
-    if (
-      shape.op === "insert" &&
-      f.mitigations.length === 0 &&
-      !f.conflict_default_unknown &&
-      tableInfo &&
-      (tableInfo.canAbortInsert || (tableInfo.canSkipInsert && (shape.ignoresDuplicate ? stripped : write.checks_changes)))
-    ) {
+    const orIgnore = isInsertOrIgnore(write.sql);
+    const triggerCanAbort = Boolean(tableInfo && (tableInfo.canAbortInsert || (!orIgnore && tableInfo.canAbortNonIgnoreInsert)));
+    const triggerCanSkip = Boolean(tableInfo?.canSkipInsert && (shape.ignoresDuplicate ? stripped : write.checks_changes));
+    if (shape.op === "insert" && f.mitigations.length === 0 && !f.conflict_default_unknown && (triggerCanAbort || triggerCanSkip)) {
       f = { ...f, conflict_trigger_unknown: true as const };
     }
     return f;

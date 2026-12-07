@@ -506,6 +506,16 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
     ],
     [
+      "a BEFORE INSERT trigger calling RAISE(IGNORE) inside its WHEN clause (R1-3)",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings WHEN CASE WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) THEN RAISE(IGNORE) ELSE 0 END BEGIN SELECT 1; END;",
+      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
+      "a BEFORE INSERT trigger writing to an auxiliary UNIQUE table under ON CONFLICT DO NOTHING (R1-4)",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TABLE locks (slot TEXT UNIQUE); CREATE TRIGGER lock_slot BEFORE INSERT ON bookings BEGIN INSERT INTO locks(slot) VALUES (NEW.slot); END;",
+      "INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT DO NOTHING",
+    ],
+    [
       "an AFTER INSERT ... RAISE(ABORT) trigger on a plain INSERT",
       'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard AFTER INSERT ON "bookings" WHEN (SELECT count(*) FROM bookings WHERE slot = NEW.slot) > 1 BEGIN SELECT RAISE(ABORT, \'dup\'); END;',
       "INSERT INTO bookings (slot, user) VALUES (?, ?)",
@@ -545,6 +555,25 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       "a BEFORE INSERT ... RAISE(IGNORE) trigger dropped when the table is rebuilt",
       "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN SELECT RAISE(IGNORE); END;",
       "CREATE TABLE __new_bookings (slot TEXT, user TEXT); DROP TABLE bookings; ALTER TABLE __new_bookings RENAME TO bookings;",
+    ],
+    [
+      "a DROP INDEX right after a trigger that references a column named case$ (R1-1)",
+      [
+        "CREATE TABLE bookings (slot TEXT, user TEXT, case$ INT);",
+        "CREATE UNIQUE INDEX u_slot ON bookings(slot);",
+        "CREATE TRIGGER log AFTER INSERT ON bookings BEGIN SELECT NEW.case$; END;",
+        "DROP INDEX u_slot;",
+      ].join("\n"),
+      null,
+    ],
+    [
+      "an AFTER INSERT audit-log trigger whose target table only has an omitted INTEGER PRIMARY KEY",
+      [
+        "CREATE TABLE bookings (slot TEXT, user TEXT);",
+        "CREATE TABLE audit (id INTEGER PRIMARY KEY, slot TEXT);",
+        "CREATE TRIGGER log_booking AFTER INSERT ON bookings BEGIN INSERT INTO audit(slot) VALUES (NEW.slot); END;",
+      ].join("\n"),
+      null,
     ],
   ])("still fails a linked single-winner requirement for %s", async (_, firstSql, secondSql) => {
     await put("migrations/0002_bookings.sql", firstSql);

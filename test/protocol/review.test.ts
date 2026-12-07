@@ -497,6 +497,38 @@ describe("what a reconsider-when watches is a dependency too", () => {
     );
   });
 
+  it("R1-5 review --rebase does not reset a reviewed legacy decision that only lacked unscanned_code metadata", async () => {
+    const config = join(t.repo, "wrangler.jsonc");
+    await writeFile(config, (await readFile(config, "utf8")).replace(/^  "main": .*\n/m, ""));
+    await mkdir(join(t.repo, "tests"), { recursive: true });
+    await writeFile(join(t.repo, "tests/claim.py"), "assert True\n");
+    await withObligation("tests/claim.py");
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "**/*" }));
+    await t.run(["review", FILE]);
+
+    // Simulate a legacy decision recorded before unscanned_code existed, already reviewed with a human judgment.
+    const m = await loadModel(t.root, { now: T1 });
+    const d = m.decisions[0]!;
+    const { unscanned_code: _u, ...legacyDeps } = d.deps;
+    const p = ProposalInput.parse(JSON.parse(await readFile(join(t.repo, FILE), "utf8")));
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _t, updated_by: _b, ...content } = d;
+    const judgment = { about: { requirement: "REQ-no-double-booking", candidate: "status-quo" }, verdict: "insufficient" as const, reasoning: "r", evidence: [], accepted: true, reason: null };
+    const legacy = await (await openLedger(t.root)).write(
+      "Decision",
+      { ...content, review: "reviewed", judgments: [judgment], deps: legacyDeps, inputs_digest: decisionInputsDigest(digest(p), legacyDeps) },
+      { expectRevision: revision, actor: "human", now: T1 },
+    );
+
+    // Rebuilding a broken proposal base with --rebase must keep the reviewed decision and its judgments intact.
+    await writeFile(join(t.root.privateDir, "proposals/booking-path.base.json"), "{broken");
+    const rebased = await t.run(["review", FILE, "--rebase"], T2);
+    expect(rebased.env.errors).toEqual([]);
+    expect(decisionOf(rebased.env).revision).toBe(legacy.revision);
+    const after = await (await openLedger(t.root)).read("Decision", d.id);
+    expect(after?.review).toBe("reviewed");
+    expect(after?.judgments).toHaveLength(1);
+  });
+
   it("records a baseline for a watched fact no claim cites and a watched requirement the proposal does not answer", async () => {
     const req = join(t.repo, ".flareplan/inputs/requirements");
     await writeFile(join(req, "audit-log.yaml"), (await readFile(join(req, "no-double-booking.yaml"), "utf8")).replace("key: no-double-booking", "key: audit-log"));

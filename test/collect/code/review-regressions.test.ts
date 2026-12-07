@@ -529,9 +529,23 @@ describe("Queue review regressions", () => {
         await fetch("https://example.invalid", { method: "POST", body: JSON.stringify({ current: m.body, all: messages }), headers: { "Idempotency-Key": m.body.id } });
       }
     } };`;
+    const aliasLengthUrl = `export default { async queue(batch) {
+      const messages = batch.messages;
+      for (const m of messages) {
+        const url = messages.length > 1 ? "https://a.example.invalid" : "https://b.example.invalid";
+        await fetch(url, { method: "POST", body: JSON.stringify(m.body), headers: { "Idempotency-Key": m.body.id } });
+      }
+    } };`;
+    const directLengthUrl = `export default { async queue(batch) {
+      for (const m of batch.messages) {
+        await fetch(\`https://example.invalid/\${batch.messages.length}\`, { method: "POST", body: JSON.stringify(m.body), headers: { "Idempotency-Key": m.body.id } });
+      }
+    } };`;
     expect(facts(directAlias, "queue.consumer")[0]?.dedup_signals).toContain("idempotency_header");
     expect(facts(indexedAlias, "queue.consumer")[0]?.dedup_signals).toContain("idempotency_header");
     expect(facts(wholeAlias, "queue.consumer")[0]?.dedup_signals).not.toContain("idempotency_header");
+    expect(facts(aliasLengthUrl, "queue.consumer")[0]?.dedup_signals).not.toContain("idempotency_header");
+    expect(facts(directLengthUrl, "queue.consumer")[0]?.dedup_signals).not.toContain("idempotency_header");
   });
 
   it("R3-12 does not use a borrowed header's Request body as the sent message", () => {

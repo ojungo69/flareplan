@@ -165,8 +165,7 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps): DecisionD
 function asRecorded(was: DecisionDeps, now: DecisionDeps, cited: DecisionDeps, rebase = false): DecisionDeps {
   const keep = (part: "requirements" | "facts" | "code") => Object.fromEntries(Object.entries(now[part]).filter(([k]) => Object.hasOwn(cited[part], k) || Object.hasOwn(was[part], k)));
   const codeGlobs = rebase ? now.code_globs : was.code_globs && Object.fromEntries(Object.entries(now.code_globs ?? {}).filter(([k]) => Object.hasOwn(was.code_globs!, k)));
-  const unscanned = rebase ? now.unscanned_code : was.unscanned_code !== undefined ? now.unscanned_code : undefined;
-  return { ...now, requirements: keep("requirements"), facts: keep("facts"), code: keep("code"), code_globs: codeGlobs, unscanned_code: unscanned, rules: was.rules };
+  return { ...now, requirements: keep("requirements"), facts: keep("facts"), code: keep("code"), code_globs: codeGlobs, unscanned_code: was.unscanned_code, rules: was.rules };
 }
 
 /** Decision.inputs_digest: a Merkle hash over the proposal and every recorded dependency (spec §6.3). */
@@ -180,7 +179,6 @@ export function decisionInputsDigest(proposalDigest: Digest, deps: DecisionDeps)
     ...entries("fact", deps.facts),
     ...entries("code", deps.code),
     ...Object.entries(deps.code_globs ?? {}).map(([glob, d]) => [`code-glob:${glob}`, digest(d)] as const),
-    ...(deps.unscanned_code !== undefined ? [["unscanned-code", digest(deps.unscanned_code)] as const] : []),
   ]);
 }
 
@@ -223,9 +221,6 @@ function depsChanges(was: DecisionDeps, now: DecisionDeps, m: Model): ErrorInfo[
   for (const [glob, before] of Object.entries(was.code_globs ?? {})) {
     const after = now.code_globs?.[glob];
     if (before !== after) out.push({ code: "E_REVISION_CONFLICT", path: glob, expected: "the scanned file set when the decision was recorded", got: after == null ? "not_examined" : "changed" });
-  }
-  if (JSON.stringify(was.unscanned_code ?? []) !== JSON.stringify(now.unscanned_code ?? []) && out.length === 0) {
-    out.push({ code: "E_REVISION_CONFLICT", path: "unscanned_code", expected, got: "changed" });
   }
   return out;
 }

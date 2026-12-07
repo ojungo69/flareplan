@@ -1064,8 +1064,14 @@ function sendsMessageKeys(
         const role = roleOf(part, visit);
         if (role === "messages" || role === "batch") {
           const { cur, parent } = outerOf(part, ctx);
-          const asObject = parent?.type === "MemberExpression" && parent.object === cur;
-          if (!asObject) return null;
+          const asMember = parent?.type === "MemberExpression" && parent.object === cur;
+          if (!asMember) return null;
+          if (role === "messages") {
+            if (!messageAt(parent, visit)) return null;
+            continue;
+          }
+          const outer = outerOf(parent, ctx);
+          if (roleOf(parent, visit) !== "messages" || outer.parent?.type !== "MemberExpression" || outer.parent.object !== outer.cur || !messageAt(outer.parent, visit)) return null;
           continue;
         }
         if (part.type === "Identifier" && initOf(part) !== part) pending.push(initOf(part));
