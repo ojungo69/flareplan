@@ -60,8 +60,15 @@ export const paramCount = (sql: string): number => numbered(sql).params;
 // texts if real code pins a key that way.
 const VALUE = String.raw`\?\d+|-?\d+(?:\.\d+)?`;
 
-/** `main."slots"` → `slots`; `"booking.guard"` → `booking.guard`. */
-function unquote(name: string): string {
+function unquotePart(part: string): string {
+  const trimmed = part.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) return trimmed.slice(1, -1).replaceAll('""', '"');
+  if (trimmed.startsWith("\x60") && trimmed.endsWith("\x60")) return trimmed.slice(1, -1).replaceAll("\x60\x60", "\x60");
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) return trimmed.slice(1, -1);
+  return trimmed;
+}
+
+function splitQualified(name: string): { schema: string | null; name: string } {
   const trimmed = name.trim();
   let lastDot = -1;
   for (let i = 0; i < trimmed.length; i++) {
@@ -69,12 +76,12 @@ function unquote(name: string): string {
     if (c === '"' || c === "\x60" || c === "[") i = closingQuote(trimmed, i);
     else if (c === ".") lastDot = i;
   }
-  const part = (lastDot === -1 ? trimmed : trimmed.slice(lastDot + 1)).trim();
-  if (part.startsWith('"') && part.endsWith('"')) return part.slice(1, -1).replaceAll('""', '"');
-  if (part.startsWith("\x60") && part.endsWith("\x60")) return part.slice(1, -1).replaceAll("\x60\x60", "\x60");
-  if (part.startsWith("[") && part.endsWith("]")) return part.slice(1, -1);
-  return part;
+  if (lastDot === -1) return { schema: null, name: unquotePart(trimmed) };
+  return { schema: unquotePart(trimmed.slice(0, lastDot)), name: unquotePart(trimmed.slice(lastDot + 1)) };
 }
+
+/** `main."slots"` → `slots`; `"booking.guard"` → `booking.guard`. */
+const unquote = (name: string): string => splitQualified(name).name;
 
 function tableAfter(s: string, keyword: string): string | null {
   const m = new RegExp(String.raw`\b${keyword}\s+${NAME}`, "i").exec(s);
@@ -184,9 +191,6 @@ export function insertColumns(sql: string): string[] | "all" | null {
 /** The INSERT names its own conflict handling (`INSERT OR …`, an upsert), which overrides a constraint's ON CONFLICT. */
 export const ownsConflict = (sql: string): boolean => /^(?:INSERT\s+OR\s+\w+|REPLACE)\b|\bON\s+CONFLICT\b/i.test(maskNames(strip(sql)));
 
-/** Whether the statement uses SQLite's `INSERT OR IGNORE` conflict clause, which propagates into trigger bodies. */
-export const isInsertOrIgnore = (sql: string): boolean => /^INSERT\s+OR\s+IGNORE\b/i.test(strip(sql));
-
 /** The leading name of each entry of a column list, lower case: `a, "b c" COLLATE NOCASE DESC` → `a`, `b c`. */
 function columns(list: string): string[] {
   return [...list.matchAll(new RegExp(String.raw`(?:^|,)\s*(${IDENT})`, "g"))].map((m) => unquote(m[1] ?? "").toLowerCase());
@@ -231,15 +235,15 @@ function splitTop(body: string, sep = ","): string[] {
 }
 
 const CREATE_TRIGGER_START = /^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER(?=\s|["\x60\[]|$)/i;
+const DROP_TRIGGER_OR_TABLE_START = /^DROP\s+(?:TRIGGER|TABLE)(?=\s|["\x60\[]|$)/i;
+const ALTER_TABLE_START = /^ALTER\s+TABLE(?=\s|["\x60\[]|$)/i;
 const IDENT_CHAR = /[\w$\u0080-\uffff]/;
-const RAISE_IGNORE = /(?<![\w$:@\u0080-\uffff])RAISE\s*\(\s*IGNORE\s*\)/i;
-const RAISE_ABORT = /(?<![\w$:@\u0080-\uffff])RAISE\s*\(\s*(?:ABORT|FAIL|ROLLBACK)(?![\w$\u0080-\uffff])/i;
 
 /**
  * Split stripped SQL into top-level statements, keeping `CREATE TRIGGER ... BEGIN ... END;` intact even when
  * its body contains multiple `;`-terminated statements or `CASE ... END` expressions.
  */
-function splitStatements(sql: string): string[] {
+function splitStatements(sql: string): { statements: string[]; unclosedTrigger: boolean } {
   const masked = maskNames(sql);
   const parts: string[] = [];
   let start = 0;
@@ -307,44 +311,7 @@ function splitStatements(sql: string): string[] {
     }
   }
   parts.push(sql.slice(start));
-  return parts;
-}
-
-/** Extract the statements inside a trigger's `BEGIN ... END` block, or null if no `BEGIN` is found. */
-function triggerBodyStatements(rest: string, maskedRest: string): string[] | null {
-  let depth = 0;
-  let beginEnd = -1;
-  let prevNonSpace = "";
-  for (let i = 0; i < maskedRest.length; i++) {
-    const c = maskedRest[i]!;
-    if (/\s/.test(c)) continue;
-    if (c === "(") {
-      depth++;
-      prevNonSpace = c;
-    } else if (c === ")") {
-      depth = Math.max(0, depth - 1);
-      prevNonSpace = c;
-    } else if (c === ":" || c === "@") {
-      while (i + 1 < maskedRest.length && IDENT_CHAR.test(maskedRest[i + 1]!)) i++;
-      prevNonSpace = "W";
-    } else if (IDENT_CHAR.test(c)) {
-      let end = i + 1;
-      while (end < maskedRest.length && IDENT_CHAR.test(maskedRest[end]!)) end++;
-      if (depth === 0 && prevNonSpace !== "." && maskedRest.slice(i, end).toUpperCase() === "BEGIN") {
-        beginEnd = end;
-        break;
-      }
-      prevNonSpace = "W";
-      i = end - 1;
-    } else {
-      prevNonSpace = c;
-    }
-  }
-  if (beginEnd === -1) return null;
-  const body = rest.slice(beginEnd).replace(/(?<![\w$:@\u0080-\uffff.])END\s*$/i, "");
-  return splitTop(body, ";")
-    .map((x) => x.trim())
-    .filter(Boolean);
+  return { statements: parts, unclosedTrigger: inTrigger };
 }
 
 /**
@@ -372,13 +339,16 @@ const CREATE_TABLE = new RegExp(String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE
 const INDEX = new RegExp(String.raw`^CREATE\s+(UNIQUE\s+)?INDEX\s+(IF\s+NOT\s+EXISTS\s+)?${NAME}\s+ON\s+${NAME}\s*\(`, "i");
 // An indexed column of a unique index that is a plain column, not an expression such as `lower(slot)`.
 const PLAIN_COLUMN = new RegExp(String.raw`^${IDENT}(?:\s+COLLATE\s+\w+)?(?:\s+(?:ASC|DESC))?$`, "i");
-const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX|TRIGGER)(?:\s+IF\s+EXISTS)?(?:\s+|(?=["\x60\[]))${NAME}`, "i");
+const DROP = new RegExp(String.raw`^DROP\s+(TABLE|INDEX|TRIGGER)(?:\s+IF\s+EXISTS)?(?:\s+|(?=["\x60\[]))${NAME}\s*$`, "i");
 // `RENAME TO t` renames the table; `RENAME [COLUMN] a TO b` a column.
-const RENAME = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+RENAME\s+(?:(?:COLUMN\s+)?${NAME}\s+)?TO\s+${NAME}`, "i");
+const RENAME = new RegExp(
+  String.raw`^ALTER\s+TABLE(?:\s+|(?=["\x60\[]))${NAME}(?:\s+|(?<=["\x60\]]))RENAME\s+(?:(?:COLUMN(?:\s+|(?=["\x60\[])))?${NAME}(?:\s+|(?<=["\x60\]])))?TO(?:\s+|(?=["\x60\[]))${NAME}\s*$`,
+  "i",
+);
 const ADD_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+ADD\s+(?:COLUMN\s+)?`, "i");
 const DROP_COLUMN = new RegExp(String.raw`^ALTER\s+TABLE\s+${NAME}\s+DROP\s+(?:COLUMN\s+)?${NAME}$`, "i");
 const TRIGGER = new RegExp(
-  String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER(?:\s+(IF\s+NOT\s+EXISTS))?(?:\s+|(?=["\x60\[]))${NAME}(?:\s+|(?<=["\x60\]]))(?:(BEFORE|AFTER|INSTEAD\s+OF)\s+)?(INSERT|UPDATE(?:\s+OF(?:\s+|(?=["\x60\[]))${IDENT}(?:\s*,\s*${IDENT})*)?|DELETE)(?:\s+|(?<=["\x60\]]))ON(?:\s+|(?=["\x60\[]))${NAME}(?=\s|$|(?<=["\x60\]])(?:FOR\b|WHEN\b|BEGIN\b))`,
+  String.raw`^CREATE\s+(?:(TEMP(?:ORARY)?)\s+)?TRIGGER(?:\s+(IF\s+NOT\s+EXISTS))?(?:\s+|(?=["\x60\[]))${NAME}(?:\s+|(?<=["\x60\]]))(?:(?:BEFORE|AFTER|INSTEAD\s+OF)\s+)?(INSERT|UPDATE(?:\s+OF(?:\s+|(?=["\x60\[]))${IDENT}(?:\s*,\s*${IDENT})*)?|DELETE)(?:\s+|(?<=["\x60\]]))ON(?:\s+|(?=["\x60\[]))${NAME}(?=\s|$|(?<=["\x60\]])(?:FOR\b|WHEN\b|BEGIN\b))`,
   "i",
 );
 
@@ -399,22 +369,14 @@ function columnDefault(rest: string, clauses: string): ColumnDefault | undefined
 }
 
 /** The column and table constraints in the body of a CREATE TABLE. */
-function tableDefinition(
-  table: string,
-  body: string,
-): { constraints: Constraint[]; defaults: Map<string, ColumnDefault>; hasChecks: boolean; hasForeignKeys: boolean } {
+function tableDefinition(table: string, body: string): { constraints: Constraint[]; defaults: Map<string, ColumnDefault> } {
   const constraints: Constraint[] = [];
   const defaults = new Map<string, ColumnDefault>();
-  let hasChecks = false;
-  let hasForeignKeys = false;
   for (const raw of splitTop(body)) {
     const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
     const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
-    const partClauses = columnClauses(part);
-    const ownConflict = /\bON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(partClauses);
+    const ownConflict = /\bON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(columnClauses(part));
     if (tableLevel) constraints.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? ""), ownConflict });
-    else if (/^CHECK\s*\(/i.test(part)) hasChecks = true;
-    else if (/^FOREIGN\s+KEY\b/i.test(partClauses)) hasForeignKeys = true;
     else {
       // Read after the column's name, so a column named "unique" declares nothing.
       const column = new RegExp(`^${IDENT}`).exec(part)?.[0] ?? "";
@@ -423,209 +385,148 @@ function tableDefinition(
       const rest = part.slice(column.length);
       const clauses = columnClauses(rest);
       if (/\b(?:UNIQUE|PRIMARY\s+KEY)\b/i.test(clauses)) constraints.push({ table, columns: [col], primaryKey: !/\bUNIQUE\b/i.test(clauses), ownConflict });
-      if (/\b(?:CHECK|NOT\s+NULL)\b/i.test(clauses)) hasChecks = true;
-      if (/\bREFERENCES\b/i.test(clauses)) hasForeignKeys = true;
       const gen = /\bAS\b/i.exec(clauses);
       const generated = Boolean(gen && rest.slice(gen.index + gen[0].length).trimStart().startsWith("("));
       const value = generated ? "unknown" : columnDefault(rest, clauses);
       if (value) defaults.set(col, value);
     }
   }
-  return { constraints, defaults, hasChecks, hasForeignKeys };
+  return { constraints, defaults };
 }
 
 /**
  * The tables one database's migrations leave, by lower-case name, with their UNIQUE and PRIMARY KEY constraints
- * (column or table level, CREATE UNIQUE INDEX). The statements are replayed in the order the files run, following
- * DROP TABLE, DROP INDEX, ALTER TABLE … ADD COLUMN and RENAME, so the table rebuild drizzle-kit and Prisma write (CREATE TABLE
- * __new_t …; DROP TABLE t; ALTER TABLE __new_t RENAME TO t) leaves the new table's constraints on t, even when an
- * earlier file created t. `whole` is false for a table whose history they do not show (renamed from a table they do
- * not create, or only given an index, or given a unique index on an expression or a partial one): it may have
- * constraints they do not list.
+ * (column or table level, CREATE UNIQUE INDEX) and whether a surviving INSERT trigger (or an unparsed trigger/rename
+ * statement) leaves trigger effects unresolved. Trigger bodies are never analysed: any surviving INSERT trigger makes
+ * the mitigation unknown until resolved by an obligation test.
  */
-export function migratedTables(sqlTexts: string[]) {
+export function migratedSchema(sqlTexts: string[]) {
   type TableState = {
     whole: boolean;
     constraints: (Constraint & { index?: string })[];
     defaults: Map<string, ColumnDefault>;
-    hasChecks: boolean;
-    hasForeignKeys: boolean;
-    strict: boolean;
-    canSkipInsert: boolean;
-    canAbortInsert: boolean;
-    canAbortNonIgnoreInsert: boolean;
+    hasInsertTrigger: boolean;
   };
   const emptyTable = (): TableState => ({
     whole: false,
     constraints: [],
     defaults: new Map<string, ColumnDefault>(),
-    hasChecks: false,
-    hasForeignKeys: false,
-    strict: false,
-    canSkipInsert: false,
-    canAbortInsert: false,
-    canAbortNonIgnoreInsert: false,
+    hasInsertTrigger: false,
   });
   const tables = new Map<string, TableState>();
-  // Every index and trigger, by lower-case name -> its table: both namespaces are schema-wide.
+  // Every index and trigger, by lower-case name -> its table. Trigger names are keyed by schema (`main`/`temp`).
   const indexes = new Map<string, string>();
-  type TriggerState = {
-    table: string;
-    isInsert: boolean;
-    isAfter: boolean;
-    hasRaiseIgnore: boolean;
-    hasRaiseAbort: boolean;
-    bodyStmts: string[] | null;
-  };
-  const triggers = new Map<string, TriggerState>();
-  for (const s of sqlTexts.flatMap((text) => splitStatements(strip(text)).map((x) => x.trim()))) {
-    let m: RegExpExecArray | null;
-    if ((m = CREATE_TABLE.exec(s))) {
-      const table = unquote(m[2] ?? "");
-      // IF NOT EXISTS on a table that is already there changes nothing.
-      if (m[1] && tables.has(table.toLowerCase())) continue;
-      const open = m[0].length - 1;
-      const body = m[3] ? balanced(s, open) : "";
-      const tail = m[3] ? maskNames(s.slice(open + body.length + 2)) : "";
-      const def = tableDefinition(table, body);
-      tables.set(table.toLowerCase(), {
-        ...emptyTable(),
-        whole: !!m[3],
-        ...def,
-        hasChecks: def.hasChecks || /\bWITHOUT\s+ROWID\b/i.test(tail),
-        strict: /\bSTRICT\b/i.test(tail),
-      });
-    } else if ((m = INDEX.exec(s))) {
-      const index = unquote(m[3] ?? "").toLowerCase();
-      // IF NOT EXISTS on a name an index already has changes nothing.
-      if (m[2] && indexes.has(index)) continue;
-      const table = unquote(m[4] ?? "");
-      indexes.set(index, table.toLowerCase());
-      if (!m[1]) continue;
-      const t = tables.get(table.toLowerCase()) ?? emptyTable();
-      const open = m.index + m[0].length - 1;
-      const list = balanced(s, open);
-      // One on an expression or a partial one (WHERE) makes some duplicates conflict, but on no columns read here.
-      if (/\bWHERE\b/i.test(s.slice(open + list.length + 2)) || !splitTop(list).every((c) => PLAIN_COLUMN.test(c.trim()))) t.whole = false;
-      else t.constraints.push({ table, columns: columns(list), primaryKey: false, ownConflict: false, index });
-      tables.set(table.toLowerCase(), t);
-    } else if ((m = DROP.exec(s))) {
-      // A table's indexes and triggers go with it.
-      const kind = (m[1] ?? "").toUpperCase();
-      const name = unquote(m[2] ?? "").toLowerCase();
-      if (kind === "TABLE") {
-        tables.delete(name);
-        for (const [index, table] of indexes) if (table === name) indexes.delete(index);
-        for (const [trigger, tr] of triggers) if (tr.table === name) triggers.delete(trigger);
-      } else if (kind === "INDEX") {
-        indexes.delete(name);
-        for (const t of tables.values()) t.constraints = t.constraints.filter((c) => c.index !== name);
-      } else {
-        triggers.delete(name);
-      }
-    } else if ((m = ADD_COLUMN.exec(s))) {
-      const name = unquote(m[1] ?? "");
-      const t = tables.get(name.toLowerCase());
-      if (t) {
-        const added = tableDefinition(name, s.slice(m[0].length));
-        for (const [col, value] of added.defaults) t.defaults.set(col, value);
-        if (added.hasChecks) t.hasChecks = true;
-        if (added.hasForeignKeys) t.hasForeignKeys = true;
-      }
-    } else if ((m = DROP_COLUMN.exec(s))) {
-      tables.get(unquote(m[1]!).toLowerCase())?.defaults.delete(unquote(m[2]!).toLowerCase());
-    } else if ((m = TRIGGER.exec(s))) {
-      const trigger = unquote(m[2] ?? "").toLowerCase();
-      if (m[1] && triggers.has(trigger)) continue;
-      const table = unquote(m[5] ?? "").toLowerCase();
-      const rest = s.slice(m[0].length);
-      const maskedRest = maskNames(rest);
-      const isInsert = /^INSERT$/i.test(m[4] ?? "");
-      const isAfter = /^AFTER$/i.test(m[3] ?? "");
-      triggers.set(trigger, {
-        table,
-        isInsert,
-        isAfter,
-        // Inspect both WHEN and BEGIN ... END: SQLite allows RAISE(...) inside WHEN expressions too.
-        hasRaiseIgnore: isInsert && RAISE_IGNORE.test(maskedRest),
-        hasRaiseAbort: isInsert && RAISE_ABORT.test(maskedRest),
-        bodyStmts: isInsert ? triggerBodyStatements(rest, maskedRest) : [],
-      });
-    } else if ((m = RENAME.exec(s))) {
-      const from = unquote(m[1] ?? "").toLowerCase();
-      const to = unquote(m[3] ?? "");
-      const t = tables.get(from);
-      if (m[2]) {
-        const [a, b] = [unquote(m[2]).toLowerCase(), to.toLowerCase()];
-        for (const c of t?.constraints ?? []) c.columns = c.columns.map((col) => (col === a ? b : col));
-        const value = t?.defaults.get(a);
-        if (t && value) {
-          t.defaults.delete(a);
-          t.defaults.set(b, value);
-        }
-        continue;
-      }
-      tables.delete(from);
-      tables.set(to.toLowerCase(), {
-        ...emptyTable(),
-        whole: t?.whole ?? false,
-        constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })),
-        defaults: t?.defaults ?? new Map(),
-        hasChecks: t?.hasChecks ?? false,
-        hasForeignKeys: t?.hasForeignKeys ?? false,
-        strict: t?.strict ?? false,
-      });
-      for (const [index, table] of indexes) if (table === from) indexes.set(index, to.toLowerCase());
-      for (const tr of triggers.values()) if (tr.table === from) tr.table = to.toLowerCase();
-    }
-  }
-  const insertTriggerTables = new Set([...triggers.values()].filter((tr) => tr.isInsert).map((tr) => tr.table));
-  for (const tr of triggers.values()) {
-    if (!tr.isInsert) continue;
-    const skips = !tr.isAfter && tr.hasRaiseIgnore;
-    let abortsAny = tr.hasRaiseAbort;
-    let abortsNonIgnore = tr.hasRaiseAbort;
-    if (tr.bodyStmts === null) {
-      abortsAny = true;
-      abortsNonIgnore = true;
-    } else {
-      for (const stmt of tr.bodyStmts) {
-        const stmtShape = classifySql(stmt);
-        if (stmtShape.op === "select") continue;
-        if (stmtShape.op === "insert" && !/^(?:REPLACE|INSERT\s+OR\s+REPLACE)\b/i.test(stmt)) {
-          const destName = stmtShape.table?.toLowerCase();
-          const dest = destName ? tables.get(destName) : undefined;
-          // Foreign keys, STRICT type checks and cascading triggers can abort even under outer INSERT OR IGNORE.
-          if (!dest?.whole || dest.hasForeignKeys || dest.strict || insertTriggerTables.has(destName!)) {
-            abortsAny = true;
-            abortsNonIgnore = true;
-            continue;
+  const triggers = new Map<string, { table: string; isInsert: boolean }>();
+  let unknownTriggers = false;
+  for (const text of sqlTexts) {
+    const split = splitStatements(strip(text));
+    for (const raw of split.statements) {
+      const s = raw.trim();
+      if (!s) continue;
+      let m: RegExpExecArray | null;
+      if ((m = CREATE_TABLE.exec(s))) {
+        const table = unquote(m[2] ?? "");
+        // IF NOT EXISTS on a table that is already there changes nothing.
+        if (m[1] && tables.has(table.toLowerCase())) continue;
+        tables.set(table.toLowerCase(), {
+          ...emptyTable(),
+          whole: !!m[3],
+          ...tableDefinition(table, m[3] ? balanced(s, m[0].length - 1) : ""),
+        });
+      } else if ((m = INDEX.exec(s))) {
+        const index = unquote(m[3] ?? "").toLowerCase();
+        // IF NOT EXISTS on a name an index already has changes nothing.
+        if (m[2] && indexes.has(index)) continue;
+        const table = unquote(m[4] ?? "");
+        indexes.set(index, table.toLowerCase());
+        if (!m[1]) continue;
+        const t = tables.get(table.toLowerCase()) ?? emptyTable();
+        const open = m.index + m[0].length - 1;
+        const list = balanced(s, open);
+        // One on an expression or a partial one (WHERE) makes some duplicates conflict, but on no columns read here.
+        if (/\bWHERE\b/i.test(s.slice(open + list.length + 2)) || !splitTop(list).every((c) => PLAIN_COLUMN.test(c.trim()))) t.whole = false;
+        else t.constraints.push({ table, columns: columns(list), primaryKey: false, ownConflict: false, index });
+        tables.set(table.toLowerCase(), t);
+      } else if ((m = DROP.exec(s))) {
+        // A table's indexes and triggers go with it.
+        const kind = (m[1] ?? "").toUpperCase();
+        const q = splitQualified(m[2] ?? "");
+        const name = q.name.toLowerCase();
+        if (kind === "TABLE") {
+          const dropTempOnly = q.schema?.toLowerCase() === "temp";
+          if (!dropTempOnly) {
+            tables.delete(name);
+            for (const [index, table] of indexes) if (table === name) indexes.delete(index);
           }
-          // Outer ON CONFLICT DO NOTHING / plain INSERT do not suppress constraints inside a trigger body.
-          if (!/^INSERT\s+OR\s+IGNORE\b/i.test(stmt)) {
-            const maskedStmt = maskNames(stmt);
-            const untargetedDoNothing = !/\bON\s+CONFLICT\s*\(/i.test(maskedStmt) && /\bON\s+CONFLICT\s+DO\s+NOTHING\b/i.test(maskedStmt);
-            if (dest.hasChecks) {
-              abortsNonIgnore = true;
-            } else if (!untargetedDoNothing) {
-              const supplied = insertColumns(stmt);
-              if (supplied === null || dest.constraints.some((c) => supplied === "all" || c.columns.every((col) => supplied.includes(col) || dest.defaults.has(col)))) {
-                abortsNonIgnore = true;
-              }
-            }
+          for (const [key, tr] of triggers) {
+            if (tr.table === name && (!dropTempOnly || key.startsWith("temp\0"))) triggers.delete(key);
+          }
+        } else if (kind === "INDEX") {
+          indexes.delete(name);
+          for (const t of tables.values()) t.constraints = t.constraints.filter((c) => c.index !== name);
+        } else if (q.schema) {
+          triggers.delete(`${q.schema.toLowerCase()}\0${name}`);
+        } else if (triggers.has(`temp\0${name}`)) {
+          triggers.delete(`temp\0${name}`);
+        } else {
+          triggers.delete(`main\0${name}`);
+        }
+      } else if ((m = ADD_COLUMN.exec(s))) {
+        const name = unquote(m[1] ?? "");
+        const t = tables.get(name.toLowerCase());
+        if (t) for (const [col, value] of tableDefinition(name, s.slice(m[0].length)).defaults) t.defaults.set(col, value);
+      } else if ((m = DROP_COLUMN.exec(s))) {
+        tables.get(unquote(m[1]!).toLowerCase())?.defaults.delete(unquote(m[2]!).toLowerCase());
+      } else if ((m = TRIGGER.exec(s))) {
+        const q = splitQualified(m[3] ?? "");
+        const schema = m[1] ? "temp" : (q.schema?.toLowerCase() ?? "main");
+        const key = `${schema}\0${q.name.toLowerCase()}`;
+        if (m[2] && triggers.has(key)) continue;
+        triggers.set(key, { table: unquote(m[5] ?? "").toLowerCase(), isInsert: /^INSERT$/i.test(m[4] ?? "") });
+      } else if ((m = RENAME.exec(s))) {
+        const from = unquote(m[1] ?? "").toLowerCase();
+        const to = unquote(m[3] ?? "");
+        const t = tables.get(from);
+        if (m[2]) {
+          const [a, b] = [unquote(m[2]).toLowerCase(), to.toLowerCase()];
+          for (const c of t?.constraints ?? []) c.columns = c.columns.map((col) => (col === a ? b : col));
+          const value = t?.defaults.get(a);
+          if (t && value) {
+            t.defaults.delete(a);
+            t.defaults.set(b, value);
           }
           continue;
         }
-        abortsAny = true;
-        abortsNonIgnore = true;
+        tables.delete(from);
+        // A table renamed from outside these migrations may already carry an INSERT trigger.
+        tables.set(to.toLowerCase(), {
+          ...emptyTable(),
+          whole: t?.whole ?? false,
+          constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })),
+          defaults: t?.defaults ?? new Map(),
+          hasInsertTrigger: !t?.whole || t.hasInsertTrigger,
+        });
+        for (const [index, table] of indexes) if (table === from) indexes.set(index, to.toLowerCase());
+        for (const tr of triggers.values()) if (tr.table === from) tr.table = to.toLowerCase();
+      } else if (CREATE_TRIGGER_START.test(s) || DROP_TRIGGER_OR_TABLE_START.test(s) || (ALTER_TABLE_START.test(s) && /\bRENAME\b/i.test(maskNames(s)))) {
+        unknownTriggers = true;
       }
     }
-    if (!skips && !abortsAny && !abortsNonIgnore) continue;
+    if (split.unclosedTrigger) {
+      unknownTriggers = true;
+      for (const t of tables.values()) t.constraints = [];
+    }
+  }
+  for (const tr of triggers.values()) {
+    if (!tr.isInsert) continue;
     const t = tables.get(tr.table) ?? emptyTable();
-    if (skips) t.canSkipInsert = true;
-    if (abortsAny) t.canAbortInsert = true;
-    if (abortsNonIgnore) t.canAbortNonIgnoreInsert = true;
+    t.hasInsertTrigger = true;
     tables.set(tr.table, t);
   }
-  return tables;
+  if (unknownTriggers) {
+    for (const t of tables.values()) t.hasInsertTrigger = true;
+  }
+  return { tables, unknownTriggers };
 }
+
+export const migratedTables = (sqlTexts: string[]) => migratedSchema(sqlTexts).tables;

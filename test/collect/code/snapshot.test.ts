@@ -501,48 +501,80 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       "INSERT OR IGNORE INTO bookings VALUES (?, ?)",
     ],
     [
-      "a multi-statement BEFORE INSERT trigger using CASE ... END and RAISE(IGNORE)",
-      'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TABLE audit (slot TEXT); CREATE TRIGGER guard BEFORE INSERT ON "bookings" BEGIN INSERT INTO audit(slot) VALUES (NEW.slot); SELECT CASE WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) THEN RAISE(IGNORE) END; END;',
+      "an AFTER INSERT audit-log trigger (no body whitelist)",
+      [
+        "CREATE TABLE bookings (slot TEXT, user TEXT);",
+        "CREATE TABLE audit (slot TEXT);",
+        "CREATE TRIGGER log_booking AFTER INSERT ON bookings BEGIN INSERT INTO audit(slot) VALUES (NEW.slot); END;",
+      ].join("\n"),
       "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
     ],
     [
-      "a BEFORE INSERT trigger calling RAISE(IGNORE) inside its WHEN clause (R1-3)",
-      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings WHEN CASE WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) THEN RAISE(IGNORE) ELSE 0 END BEGIN SELECT 1; END;",
+      "a BEFORE INSERT trigger using DO UPDATE under outer INSERT OR IGNORE (R3-1)",
+      [
+        "CREATE TABLE bookings (slot TEXT, user TEXT);",
+        "CREATE TABLE locks (id INT UNIQUE, slot TEXT UNIQUE);",
+        "CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN INSERT INTO locks(id, slot) VALUES (1, NEW.slot) ON CONFLICT(id) DO UPDATE SET slot = excluded.slot; END;",
+      ].join("\n"),
       "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
     ],
     [
-      "a BEFORE INSERT trigger writing to an auxiliary UNIQUE table under ON CONFLICT DO NOTHING (R1-4)",
-      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TABLE locks (slot TEXT UNIQUE); CREATE TRIGGER lock_slot BEFORE INSERT ON bookings BEGIN INSERT INTO locks(slot) VALUES (NEW.slot); END;",
-      "INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT DO NOTHING",
+      "a BEFORE INSERT trigger using INSERT OR IGNORE under outer INSERT OR ABORT ... ON CONFLICT DO NOTHING (R3-2)",
+      [
+        "CREATE TABLE bookings (slot TEXT, user TEXT);",
+        "CREATE TABLE locks (slot TEXT UNIQUE);",
+        "CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN INSERT OR IGNORE INTO locks(slot) VALUES (NEW.slot); END;",
+      ].join("\n"),
+      "INSERT OR ABORT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT DO NOTHING",
     ],
     [
-      "a BEFORE INSERT trigger referencing NEW.end before RAISE(IGNORE) (R2-1)",
-      'CREATE TABLE bookings (slot TEXT, user TEXT, "end" INT); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN SELECT NEW.end; SELECT CASE WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) THEN RAISE(IGNORE) END; END;',
-      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
-    ],
-    [
-      "a BEFORE INSERT trigger writing to a STRICT table under outer INSERT OR IGNORE (R2-2)",
-      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TABLE strict_aux (n INT) STRICT; CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN INSERT INTO strict_aux(n) VALUES (CASE WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) THEN 'bad' ELSE 1 END); END;",
-      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
-    ],
-    [
-      "a BEFORE INSERT trigger using targeted ON CONFLICT(user) DO NOTHING on a table with UNIQUE(slot) (R2-3)",
-      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TABLE locks (slot TEXT UNIQUE, user TEXT UNIQUE); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN INSERT INTO locks(slot, user) VALUES (NEW.slot, NEW.user) ON CONFLICT(user) DO NOTHING; END;",
-      "INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT DO NOTHING",
-    ],
-    [
-      "a BEFORE INSERT trigger writing to an auxiliary table with a generated UNIQUE column (R2-4)",
-      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TABLE locks (slot TEXT, slot_key TEXT AS (slot) STORED UNIQUE); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN INSERT INTO locks(slot) VALUES (NEW.slot); END;",
+      "a BEFORE INSERT trigger whose target table later renames a column (R3-3)",
+      [
+        "CREATE TABLE bookings (slot TEXT, user TEXT);",
+        "CREATE TABLE locks (slot TEXT UNIQUE);",
+        "CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN INSERT INTO locks(slot) VALUES (NEW.slot); END;",
+        "ALTER TABLE locks RENAME COLUMN slot TO claim_key;",
+      ].join("\n"),
       "INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT DO NOTHING",
     ],
     [
       "a quoted trigger name containing a dot that survives DROP TRIGGER IF EXISTS guard (R2-5)",
-      'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER "booking.guard" BEFORE INSERT ON bookings WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) BEGIN SELECT RAISE(IGNORE); END; DROP TRIGGER IF EXISTS guard;',
+      'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER "booking.guard" BEFORE INSERT ON bookings BEGIN SELECT RAISE(IGNORE); END; DROP TRIGGER IF EXISTS guard;',
       "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
     ],
     [
-      "an AFTER INSERT ... RAISE(ABORT) trigger on a plain INSERT",
-      'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard AFTER INSERT ON "bookings" WHEN (SELECT count(*) FROM bookings WHERE slot = NEW.slot) > 1 BEGIN SELECT RAISE(ABORT, \'dup\'); END;',
+      "a main trigger that survives when DROP TRIGGER drops a TEMP trigger of the same name",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN SELECT 1; END; CREATE TEMP TRIGGER guard BEFORE INSERT ON bookings BEGIN SELECT 1; END; DROP TRIGGER guard;",
+      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
+      "an AFTER INSERT trigger on a plain INSERT",
+      'CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard AFTER INSERT ON "bookings" BEGIN SELECT RAISE(ABORT, \'dup\'); END;',
+      "INSERT INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
+      "an AFTER INSERT trigger followed by DROP INDEX (NEW.end / case$ do not swallow DROP INDEX)",
+      [
+        'CREATE TABLE bookings (slot TEXT, user TEXT, "end" INT, case$ INT);',
+        "CREATE UNIQUE INDEX u_slot ON bookings(slot);",
+        "CREATE TRIGGER log AFTER INSERT ON bookings BEGIN SELECT NEW.end, NEW.case$; END;",
+        "DROP INDEX u_slot;",
+      ].join("\n"),
+      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
+      "an unparsed CREATE TRIGGER whose target table cannot be established",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER weird_syntax BEFORE INSERT bookings BEGIN SELECT 1; END;",
+      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
+      "an unparsed DROP TRIGGER whose target cannot be established",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN SELECT 1; END; DROP TRIGGER guard extra;",
+      "INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
+      "a table renamed from an earlier table outside the migrations on a plain INSERT",
+      "ALTER TABLE legacy_bookings RENAME TO bookings;",
       "INSERT INTO bookings (slot, user) VALUES (?, ?)",
     ],
   ])("leaves d1.check-then-act unknown with an action for %s", async (_, ddl, insert) => {
@@ -558,45 +590,27 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
 
   it.each([
     [
-      "an AFTER INSERT audit-log trigger without RAISE (C1)",
-      [
-        "CREATE TABLE bookings (slot TEXT, user TEXT);",
-        "CREATE TABLE audit (slot TEXT);",
-        "CREATE TRIGGER log_booking AFTER INSERT ON bookings BEGIN INSERT INTO audit(slot) VALUES (NEW.slot); END;",
-      ].join("\n"),
-      null,
-    ],
-    [
-      "an AFTER INSERT trigger using RAISE(IGNORE), which cannot skip the already-inserted row",
-      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER noop AFTER INSERT ON bookings BEGIN SELECT RAISE(IGNORE); END;",
-      null,
-    ],
-    [
-      "a BEFORE INSERT ... RAISE(IGNORE) trigger dropped by a later migration (C1)",
+      "a BEFORE INSERT trigger dropped by a later migration (C1)",
       "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings WHEN EXISTS (SELECT 1 FROM bookings WHERE slot = NEW.slot) BEGIN SELECT RAISE(IGNORE); END;",
       "DROP TRIGGER guard;",
     ],
     [
-      "a BEFORE INSERT ... RAISE(IGNORE) trigger dropped when the table is rebuilt",
+      "a BEFORE INSERT trigger dropped when the table is rebuilt",
       "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN SELECT RAISE(IGNORE); END;",
       "CREATE TABLE __new_bookings (slot TEXT, user TEXT); DROP TABLE bookings; ALTER TABLE __new_bookings RENAME TO bookings;",
     ],
     [
-      "a DROP INDEX right after a trigger that references a column named case$ (R1-1)",
+      "a table renamed away with its INSERT trigger before a fresh table of the same name is created",
+      "CREATE TABLE bookings (slot TEXT, user TEXT); CREATE TRIGGER guard BEFORE INSERT ON bookings BEGIN SELECT RAISE(IGNORE); END;",
+      "ALTER TABLE bookings RENAME TO bookings_old; CREATE TABLE bookings (slot TEXT, user TEXT);",
+    ],
+    [
+      "an UPDATE trigger (not INSERT) followed by DROP INDEX referencing case$",
       [
         "CREATE TABLE bookings (slot TEXT, user TEXT, case$ INT);",
         "CREATE UNIQUE INDEX u_slot ON bookings(slot);",
-        "CREATE TRIGGER log AFTER INSERT ON bookings BEGIN SELECT NEW.case$; END;",
+        "CREATE TRIGGER log AFTER UPDATE ON bookings BEGIN SELECT NEW.case$; END;",
         "DROP INDEX u_slot;",
-      ].join("\n"),
-      null,
-    ],
-    [
-      "an AFTER INSERT audit-log trigger whose target table only has an omitted INTEGER PRIMARY KEY",
-      [
-        "CREATE TABLE bookings (slot TEXT, user TEXT);",
-        "CREATE TABLE audit (id INTEGER PRIMARY KEY, slot TEXT);",
-        "CREATE TRIGGER log_booking AFTER INSERT ON bookings BEGIN INSERT INTO audit(slot) VALUES (NEW.slot); END;",
       ].join("\n"),
       null,
     ],
