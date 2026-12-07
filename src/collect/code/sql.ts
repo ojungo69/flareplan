@@ -23,7 +23,7 @@ export interface SqlShape {
 /** A `d1.statement` fact keeps at most this much SQL (the schema's cap); longer text is cut. */
 export const SQL_FACT_MAX = 500;
 
-const IDENT = String.raw`(?:"(?:[^"]|"")+"|\x60(?:[^\x60]|\x60\x60)+\x60|\[[^\]]+\]|[A-Za-z_][\w$]*)`;
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|\x60(?:[^\x60]|\x60\x60)+\x60|\[[^\]]+\]|[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*)`;
 const NAME = String.raw`(${IDENT}(?:\s*\.\s*${IDENT})?)`;
 
 /**
@@ -275,6 +275,26 @@ function splitStatements(sql: string): { statements: string[]; unclosedTrigger: 
       while (i + 1 < masked.length && IDENT_CHAR.test(masked[i + 1]!)) i++;
       afterSemi = false;
       prevNonSpace = "W";
+    } else if (/\d/.test(c) || (c === "." && /\d/.test(masked[i + 1] ?? ""))) {
+      let end = i + 1;
+      if (c === "0" && (masked[end] === "x" || masked[end] === "X") && /[0-9a-f]/i.test(masked[end + 1] ?? "")) {
+        end += 2;
+        while (end < masked.length && /[0-9a-f]/i.test(masked[end]!)) end++;
+      } else {
+        while (end < masked.length && /\d/.test(masked[end]!)) end++;
+        if (c !== "." && masked[end] === ".") {
+          end++;
+          while (end < masked.length && /\d/.test(masked[end]!)) end++;
+        }
+        if ((masked[end] === "e" || masked[end] === "E") && /^[+-]?\d/.test(masked.slice(end + 1, end + 3))) {
+          end++;
+          if (masked[end] === "+" || masked[end] === "-") end++;
+          while (end < masked.length && /\d/.test(masked[end]!)) end++;
+        }
+      }
+      afterSemi = false;
+      prevNonSpace = "N";
+      i = end - 1;
     } else if (IDENT_CHAR.test(c)) {
       let end = i + 1;
       while (end < masked.length && IDENT_CHAR.test(masked[end]!)) end++;
@@ -378,7 +398,7 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
     const partClauses = columnClauses(part);
     const ownConflict = /\bON\s+CONFLICT\s+(?:REPLACE|IGNORE)\b/i.test(partClauses);
     if (tableLevel) constraints.push({ table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? ""), ownConflict });
-    else if (/^(?:CHECK\b|FOREIGN\s+KEY\b)/i.test(partClauses)) continue;
+    else if (/^(?:CHECK|FOREIGN\s+KEY)\s*\(/i.test(part)) continue;
     else {
       // Read after the column's name, so a column named "unique" declares nothing.
       const column = new RegExp(`^${IDENT}`).exec(part)?.[0] ?? "";
@@ -386,8 +406,8 @@ function tableDefinition(table: string, body: string): { constraints: Constraint
       const col = unquote(column).toLowerCase();
       const rest = part.slice(column.length);
       const clauses = columnClauses(rest);
-      if (/(?<![\w$])(?:UNIQUE|PRIMARY\s+KEY)(?![\w$])/i.test(clauses)) {
-        constraints.push({ table, columns: [col], primaryKey: !/(?<![\w$])UNIQUE(?![\w$])/i.test(clauses), ownConflict });
+      if (/(?<![\w$\u0080-\uffff])(?:UNIQUE|PRIMARY\s+KEY)(?![\w$\u0080-\uffff])/i.test(clauses)) {
+        constraints.push({ table, columns: [col], primaryKey: !/(?<![\w$\u0080-\uffff])UNIQUE(?![\w$\u0080-\uffff])/i.test(clauses), ownConflict });
       }
       const gen = /\bAS\b/i.exec(clauses);
       const generated = Boolean(gen && rest.slice(gen.index + gen[0].length).trimStart().startsWith("("));
@@ -561,6 +581,17 @@ export function migratedSchema(sqlTexts: string[]) {
         for (const tr of triggers.values()) if (tr.tableSchema !== "temp" && tr.table === from) tr.table = to.toLowerCase();
       } else if (CREATE_TRIGGER_START.test(s) || DROP_TRIGGER_OR_TABLE_START.test(s) || (ALTER_TABLE_START.test(s) && /\bRENAME\b/i.test(maskNames(s)))) {
         unknownTriggers = true;
+        if (/^DROP\s+TABLE(?=\s|["\x60\[]|$)/i.test(s) || ALTER_TABLE_START.test(s)) {
+          for (const t of tables.values()) {
+            t.constraints = [];
+            t.whole = false;
+          }
+        }
+      } else if (/^DROP\s+INDEX(?=\s|["\x60\[]|$)/i.test(s)) {
+        for (const t of tables.values()) {
+          t.constraints = [];
+          t.whole = false;
+        }
       }
     }
     if (split.unclosedTrigger) {

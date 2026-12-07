@@ -650,6 +650,12 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
       "ALTER TABLE bookings RENAME TO bookings_old; CREATE TABLE bookings (slot TEXT, user TEXT);",
     ],
     [
+      "a non-ASCII column rename followed by re-adding the old column name (S0R2-1)",
+      "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT); ALTER TABLE bookings RENAME COLUMN slot TO archivés; ALTER TABLE bookings ADD COLUMN slot TEXT;",
+      null,
+      "INSERT INTO bookings (slot, user) VALUES (?, ?)",
+    ],
+    [
       "an UPDATE trigger (not INSERT) followed by DROP INDEX referencing case$",
       [
         "CREATE TABLE bookings (slot TEXT, user TEXT, case$ INT);",
@@ -670,6 +676,47 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     const m = heuristicModel("d1-race-linked");
     m.requirements[0]!.input.links = { code: [facts[0]!.key] };
     expect(d1CheckThenAct.evaluate({ ...m, code: snapshot })).toMatchObject([{ status: "fail" }]);
+  });
+
+  it("drops pre-rename UNIQUE constraints when an ALTER TABLE RENAME cannot be parsed (S0R2-1)", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT); ALTER TABLE bookings RENAME weird_syntax;");
+    await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
+    const snapshot = await buildCodeSnapshot(repo, settings, NOW);
+    const [fact] = ofKind(snapshot.facts, "d1.check-then-act");
+    expect(fact?.mitigations).toEqual([]);
+  });
+
+  it("recognizes UNIQUE on a column named check$ instead of skipping it as a CHECK constraint (S0R2-2)", async () => {
+    await put("migrations/0002_bookings.sql", "CREATE TABLE bookings (check$ TEXT UNIQUE, user TEXT);");
+    await put(
+      "src/booking.ts",
+      [
+        "export async function claimSlot(env: Env, slot, user) {",
+        '  if (await env.DB.prepare("SELECT 1 FROM bookings WHERE check$ = ?").bind(slot).first()) return false;',
+        '  const r = await env.DB.prepare("INSERT OR IGNORE INTO bookings (check$, user) VALUES (?, ?)").bind(slot, user).run();',
+        "  return r.meta.changes === 1;",
+        "}",
+      ].join("\n"),
+    );
+    const snapshot = await buildCodeSnapshot(repo, settings, NOW);
+    const [fact] = ofKind(snapshot.facts, "d1.check-then-act");
+    expect(fact?.mitigations).toEqual(["checks_changes", "unique_constraint", "on_conflict"]);
+  });
+
+  it("distinguishes numeric decimal points from qualified names inside trigger CASE expressions (S0R2-3)", async () => {
+    await put(
+      "migrations/0002_bookings.sql",
+      [
+        "CREATE TABLE bookings (slot TEXT UNIQUE, user TEXT);",
+        "CREATE TABLE audit (x INT);",
+        "CREATE TRIGGER log AFTER UPDATE ON audit BEGIN SELECT CASE WHEN 1 THEN 1. END; END;",
+      ].join("\n"),
+    );
+    await ignoringClaim("INSERT OR IGNORE INTO bookings (slot, user) VALUES (?, ?)");
+    const snapshot = await buildCodeSnapshot(repo, settings, NOW);
+    const [fact] = ofKind(snapshot.facts, "d1.check-then-act");
+    expect(fact?.mitigations).toEqual(["checks_changes", "unique_constraint", "on_conflict"]);
+    expect(fact).not.toHaveProperty("conflict_trigger_unknown");
   });
 
   it("parses parenthesized column defaults written without a space after DEFAULT", async () => {
