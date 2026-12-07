@@ -5,13 +5,13 @@ import { assertId } from "../core/ids.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import type { Decision } from "../core/schema/records.ts";
 import { applyJudgments, buildPacket } from "../protocol/packet.ts";
-import { reviewProposal } from "../protocol/review.ts";
+import { checkAndWriteAdr, reviewProposal } from "../protocol/review.ts";
 import type { MadrLang } from "../report/madr.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { hasCountedFail } from "../rules/index.ts";
 import { type Command, type Flags, runCommand, stateRootFor, summaryOf } from "./context.ts";
 
-const USAGE = "flareplan review <proposal.json> [--rebase] | review --packet DEC-… | review --judgments <file>";
+const USAGE = "flareplan review <proposal.json> [--rebase] | review --packet DEC-… | review --judgments <file> | review --adr DEC-…";
 const LANGS = ["en", "ja"];
 
 function langOf(flags: Flags): MadrLang {
@@ -23,17 +23,37 @@ function langOf(flags: Flags): MadrLang {
 // Exactly these fields: callers compare this first result across runs.
 const decisionResult = ({ id, revision, inputs_digest, status, review: state }: Decision) => ({ decision: { id, revision, inputs_digest, status, review: state } });
 
-/** flareplan review: record and check a proposal, hand out review packets, or take the agent's judgments (spec §9.4, §13.1). */
+/** flareplan review: record and check a proposal, hand out review packets, take the agent's judgments, or regenerate an ADR (spec §9.4, §13.1). */
 export const review: Command = (argv, ctx) =>
-  runCommand(ctx, "review", argv, { strict: "boolean", rebase: "boolean", packet: "string", judgments: "string", lang: "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "review", argv, { strict: "boolean", rebase: "boolean", packet: "string", judgments: "string", adr: "string", lang: "string" }, async ({ flags, positionals }) => {
     const packet = typeof flags.packet === "string";
     const judgments = typeof flags.judgments === "string";
+    const adrOnly = typeof flags.adr === "string";
     const proposal = positionals.length === 1;
-    if ([packet, judgments, proposal].filter(Boolean).length !== 1 || positionals.length > 1 || (flags.rebase === true && !proposal)) {
+    if ([packet, judgments, adrOnly, proposal].filter(Boolean).length !== 1 || positionals.length > 1 || (flags.rebase === true && !proposal)) {
       throw new FlareplanError("E_VALIDATION", { path: "argv", expected: USAGE, got: positionals.join(" ") || "missing" });
     }
     const lang = langOf(flags);
     const root = await stateRootFor(flags, ctx);
+
+    if (adrOnly) {
+      const id = assertId(flags.adr as string, "DEC");
+      const m = await loadModel(root, { now: ctx.now });
+      const d = m.decisions.find((x) => x.id === id);
+      if (!d) {
+        const ids = m.decisions.map((x) => x.id);
+        throw new FlareplanError("E_NOT_FOUND", { path: id, expected: "an existing decision ID", allowed: ids, did_you_mean: didYouMean(id, ids) });
+      }
+      const { adr } = await checkAndWriteAdr(root, m, d, flags.lang === undefined ? "keep" : lang);
+      return {
+        parts: {
+          results: [decisionResult(d), { adr }],
+          actions: [],
+          errors: [],
+          summary: `${d.id}: wrote ${adr}`,
+        },
+      };
+    }
 
     if (packet) {
       const id = assertId(flags.packet as string, "DEC");

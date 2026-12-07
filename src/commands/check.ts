@@ -59,7 +59,7 @@ function fullReview(m: Model): { overview: object; results: CheckResult[]; untru
     }
   }
   for (const f of m.facts.values()) {
-    if (!f.needs_review || f.set_aside) continue;
+    if (!f.needs_review || f.set_aside || f.retired) continue;
     const ready = f.freshness !== "unavailable" && f.freshness !== "stale";
     results.push({
       ...base(),
@@ -71,13 +71,17 @@ function fullReview(m: Model): { overview: object; results: CheckResult[]; untru
       severity: "low",
       message: ready
         ? "This source fact is flagged for review: its page or quote changed, or it was not reviewed yet."
-        : `This source fact is flagged for review, but it is currently ${f.freshness}. Refresh sources before reviewing it.`,
+        : f.freshness === "stale"
+          ? "This source fact is flagged for review, but its quote was not found on its page. Retire it or re-verify it."
+          : "This source fact is flagged for review, but it is currently unavailable. Refresh sources before reviewing it.",
       evidence: [{ type: "fact", id: f.id }],
       scope: { examined: [f.id], not_examined: [] },
       actions: [
         ready
           ? makeAction(`needs-review:${f.id}`, { kind: "ask_user", actor: "user", template: "fact_needs_review", argv: ["facts", "review", f.id], doneWhen: `fact ${f.id} no longer needs review` })
-          : makeAction(`needs-review-sync:${f.id}`, { kind: "ask_user", actor: "agent", template: "source_sync_needed", params: { fact: f.id }, argv: ["sources", "sync"], doneWhen: `fact ${f.id} is current and ready for review` }),
+          : f.freshness === "stale"
+            ? makeAction(`needs-review-retire:${f.id}`, { kind: "ask_user", actor: "user", blocking: [f.id], template: "fact_stale_retire", params: { fact: f.id }, argv: ["facts", "retire", f.id, "--reason", "<why>"], doneWhen: `fact ${f.id} is retired or verified current again` })
+            : makeAction(`needs-review-sync:${f.id}`, { kind: "ask_user", actor: "agent", template: "source_sync_needed", params: { fact: f.id }, argv: ["sources", "sync"], doneWhen: `fact ${f.id} is current and ready for review` }),
       ],
     });
   }

@@ -33,6 +33,7 @@ export async function paginate(
   let total: number | null = null;
   let totalPages: number | undefined;
   let totalCount: number | undefined;
+  let pageSize: number | undefined;
   let raw = 0;
   let unmapped = 0;
   let cursor: string | undefined;
@@ -65,7 +66,8 @@ export async function paginate(
     // totals still agree with the count: compare them to the first reported totals, even if a page omits them.
     const { total_pages, total_count, per_page } = r.info;
     if ((total_pages !== undefined && totalPages !== undefined && total_pages !== totalPages) ||
-        (total_count !== undefined && totalCount !== undefined && total_count !== totalCount)) return done("partial", "listing_changed");
+        (total_count !== undefined && totalCount !== undefined && total_count !== totalCount) ||
+        (per_page !== undefined && pageSize !== undefined && per_page !== pageSize)) return done("partial", "listing_changed");
     const mapped = r.items.map((x) => spec.mapItem(x));
     const keys = new Set<string>();
     for (const resource of mapped) {
@@ -83,6 +85,7 @@ export async function paginate(
     for (const key of keys) seen.add(key);
     totalPages ??= total_pages;
     totalCount ??= total_count;
+    pageSize ??= per_page;
     if (spec.pagination === "page") {
       total = totalPages ?? (totalCount !== undefined && per_page ? Math.ceil(totalCount / per_page) : total);
       // A short page suggests the end, but without a total nothing proves it (spec §8.2: strict completeness).

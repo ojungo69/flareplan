@@ -99,7 +99,7 @@ export const sources: Command = (argv, ctx) =>
       const peers = disagreeing(all, fact);
       const conflict = peers.length > 0 ? `; in conflict with ${peers.map((p) => `${p.id} (${p.freshness})`).join(", ")}` : "";
       const suspicious = fact.suspicious_content ? "; the page holds instruction-like text (suspicious_content)" : "";
-      const aside = fact.set_aside ? `; set aside for ${fact.set_aside.kept}` : "";
+      const aside = fact.set_aside ? `; set aside for ${fact.set_aside.kept}` : fact.retired ? "; retired" : "";
       return {
         parts: {
           results: [fact, ...peers],

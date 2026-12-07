@@ -17,7 +17,8 @@ import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { isSecretsFile } from "./attest.ts";
 import { codeWatchDigest, matchesCodeGlob } from "./code-watch.ts";
-import { codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBase } from "./proposal.ts";
+import { assertProposalDigestLocked, codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBaseLocked } from "./proposal.ts";
+import { withEditLock } from "./requirements.ts";
 
 const MAX_PROPOSAL_BYTES = 1024 * 1024;
 const MAX_TEST_BYTES = 1024 * 1024;
@@ -258,7 +259,7 @@ export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: Mad
         got: latest?.revision ?? "missing",
         fix: makeAction(`adr:${d.id}:stale`, {
           kind: "resolve_conflict", actor: "agent", blocking: [d.id], template: "adr_revision_superseded",
-          params: { decision: d.id }, argv: ["check"], doneWhen: `the current revision of ${d.id} has its ADR written`,
+          params: { decision: d.id }, argv: ["review", "--adr", d.id], doneWhen: `the current revision of ${d.id} has its ADR written`,
         }),
       });
     }
@@ -364,12 +365,12 @@ export async function reviewProposal(
       }),
     });
   }
-  let decision: Decision;
-  // The proposal and what it cites are unchanged. A newer rule set alone is not a reason to refuse or rewrite:
-  // check evaluates the current rules anyway. Nor is a watched input an older FlarePlan did not record.
-  if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, asRecorded(current.deps, deps, cited, opts.rebase))) {
-    decision = current;
-  } else {
+  const writeDecision = async (): Promise<Decision> => {
+    // The proposal and what it cites are unchanged. A newer rule set alone is not a reason to refuse or rewrite:
+    // check evaluates the current rules anyway. Nor is a watched input an older FlarePlan did not record.
+    if (current && current.inputs_digest === decisionInputsDigest(proposalDigest, asRecorded(current.deps, deps, cited, opts.rebase))) {
+      return current;
+    }
     // This same proposal was recorded before (its digest is part of the record's inputs digest) and an input changed:
     // refused, or with --rebase recorded again from the record's current revision, starting over as any update does.
     const own = current && !existing && decisionInputsDigest(proposalDigest, current.deps) === current.inputs_digest ? current : null;
@@ -391,14 +392,21 @@ export async function reviewProposal(
       inputs_digest: inputsDigest,
       judgments: [],
     };
-    decision = await ledger.write("Decision", content, { expectRevision: existing ? expectRevision! : (own?.revision ?? null), actor: "agent", now: opts.now });
-  }
+    return ledger.write("Decision", content, { expectRevision: existing ? expectRevision! : (own?.revision ?? null), actor: "agent", now: opts.now });
+  };
+  let decision!: Decision;
   if (hasKey && opts.rebase) {
-    const cited = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
-    // The old base only lends the digests of files the scan skipped; an unreadable one is replaced whole.
-    const old = await readBase(root, key).catch(() => null);
-    const now = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, model, old);
-    await writeBase(root, key, { version: 1, requirement: p.requirements[0]!, created_at: opts.now, ...now }, rawDigest);
+    await withEditLock(root, async () => {
+      await assertProposalDigestLocked(root, key, rawDigest);
+      decision = await writeDecision();
+      const citedEv = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
+      // The old base only lends the digests of files the scan skipped; an unreadable one is replaced whole.
+      const old = await readBase(root, key).catch(() => null);
+      const now = currentBase({ facts: citedEv.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: citedEv.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, model, old);
+      await writeBaseLocked(root, key, { version: 1, requirement: p.requirements[0]!, created_at: opts.now, ...now });
+    });
+  } else {
+    decision = await writeDecision();
   }
   return { decision, base, ...(await checkAndWriteAdr(root, model, decision, opts.lang ?? "en")) };
 }

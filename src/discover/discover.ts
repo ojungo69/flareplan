@@ -15,7 +15,7 @@ const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) =
   claim.fact_ids.length > 0 &&
   claim.fact_ids.every((id) => {
     const fact = facts.get(id);
-    return fact?.freshness === "current" && !fact.set_aside;
+    return fact?.freshness === "current" && !fact.set_aside && !fact.retired;
   });
 const provides = (p: Product, capability: string, facts: Model["facts"]) => p.capabilities.some((c) => c.capability === capability && currentEvidence(c, facts));
 
@@ -82,6 +82,12 @@ export function productsInUse(m: Model): string[] {
   return m.catalog.products.map((p) => p.id).filter((id) => used.has(id));
 }
 
+function unconfirmedProducts(m: Model, inUse: readonly string[]): Set<string> {
+  const envs = m.config?.environments ?? [];
+  const sets = envs.map(envProducts);
+  return new Set(inUse.filter((id) => envs.length === 0 || !sets.every((s) => s.has(id))));
+}
+
 /** The Directory entries that no catalog product accounts for, matched by docs URL (never by name). */
 export function unclassifiedProducts(directory: DirectoryEntry[], catalog: Catalog): { slug: string; name: string }[] {
   const known = new Set(catalog.products.map((p) => new URL(p.docs_url).href));
@@ -95,6 +101,8 @@ interface Mode {
   external?: boolean;
   /** A claim whose facts are not all current in here is no longer established. */
   facts: Model["facts"];
+  /** Products carried over as status quo whose use is unconfirmed in at least one environment. */
+  unconfirmed?: ReadonlySet<string>;
 }
 
 function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: string[], needed: string[], mode: Mode): Candidate {
@@ -106,8 +114,9 @@ function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: 
       // A claim whose facts went stale, into conflict or away is no longer established; a claim without facts has none to lose.
       // A claim that rests only on a product still in beta is not confirmed for production use.
       const preGa = !chosen.some((p) => !PRE_GA.has(p.status.value) && provides(p, capability, mode.facts));
+      const established = chosen.some((p) => !PRE_GA.has(p.status.value) && !mode.unconfirmed?.has(p.id) && provides(p, capability, mode.facts));
       const statusFacts = preGa ? claims.flatMap((c) => chosen.find((p) => p.id === c.product)?.status.fact_ids ?? []) : [];
-      (preGa ? out.unverified : out.satisfies).push(capability);
+      (established ? out.satisfies : out.unverified).push(capability);
       out.facts.push({ capability, fact_ids: uniq([...claims.flatMap((c) => c.fact_ids), ...statusFacts]) });
       for (const c of claims) if (c.condition !== null) out.conditions!.push({ product: c.product, capability, condition: c.condition });
     } else {
@@ -141,9 +150,10 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   const capabilities = uniq(declared ? req.input.capabilities : guessCapabilities(`${req.input.title}\n${req.input.statement}`).map((g) => g.capability));
 
   const inUse = productsInUse(m);
+  const unconfirmed = unconfirmedProducts(m, inUse);
   // A partly scanned repo (code.scope.not_examined) or environments that bind different products cannot prove an absence.
   const inventoryComplete = m.config !== null && m.config.dynamic.length === 0 && m.config.environments.every((e) => e.unresolved.length === 0) && m.code.scope.not_examined.length === 0 && !environmentsDiffer(m);
-  const mode: Mode = { incomplete: !inventoryComplete, facts: m.facts };
+  const mode: Mode = { incomplete: !inventoryComplete, facts: m.facts, unconfirmed };
   const statusQuo = candidate(catalog, "status-quo", "status-quo", inUse, capabilities, mode);
   const candidates: Candidate[] = [statusQuo];
 
@@ -179,7 +189,7 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   const { source_of_truth, external_writers } = req.input.semantics;
   if (source_of_truth === "external" || (external_writers ?? []).length > 0) {
     const extra = source_of_truth === "external" ? ["hyperdrive"] : [];
-    candidates.push(candidate(catalog, "keep-external", "keep-external", [...inUse, ...extra], capabilities, { external: true, facts: m.facts }));
+    candidates.push(candidate(catalog, "keep-external", "keep-external", [...inUse, ...extra], capabilities, { external: true, facts: m.facts, unconfirmed }));
   }
 
   return DiscoverResult.parse({ capabilities, capabilities_source: declared ? "declared" : "guessed", candidates, unclassified_products: unclassifiedProducts(directory, catalog) });

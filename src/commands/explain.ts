@@ -61,22 +61,38 @@ export const explain: Command = (argv, ctx) =>
         });
       }),
       ...[...missingFactWatches].map((fact) =>
-        makeAction(`${d.id}:watch:fact:${fact}`, {
-          kind: "resolve_conflict", actor: "agent", blocking: [d.id],
-          template: "fact_watch_baseline_missing",
-          params: { decision: d.id, fact },
-          argv: ["review", "<proposal.json>", "--rebase"],
-          doneWhen: `Review with --rebase records a baseline for ${fact} in ${d.id}.`,
-        }),
+        m.facts.has(fact)
+          ? makeAction(`${d.id}:watch:fact:${fact}`, {
+              kind: "resolve_conflict", actor: "agent", blocking: [d.id],
+              template: "fact_watch_baseline_missing",
+              params: { decision: d.id, fact },
+              argv: ["review", "<proposal.json>", "--rebase"],
+              doneWhen: `Review with --rebase records a baseline for ${fact} in ${d.id}.`,
+            })
+          : makeAction(`${d.id}:watch:fact:${fact}`, {
+              kind: "resolve_conflict", actor: "agent", blocking: [d.id],
+              template: "fact_watch_target_missing",
+              params: { decision: d.id, fact, existing: d.id, expect_revision: d.revision },
+              argv: ["review", "<proposal.json>"],
+              doneWhen: `Restore ${fact} or replace or remove the fact_changed watch in an update proposal for ${d.id}, then run review.`,
+            }),
       ),
       ...[...missingReqWatches].map((requirement) =>
-        makeAction(`${d.id}:watch:req:${requirement}`, {
-          kind: "resolve_conflict", actor: "agent", blocking: [d.id],
-          template: "requirement_watch_baseline_missing",
-          params: { decision: d.id, requirement },
-          argv: ["review", "<proposal.json>", "--rebase"],
-          doneWhen: `Review with --rebase records a baseline for ${requirement} in ${d.id}.`,
-        }),
+        m.requirements.some((r) => r.id === requirement)
+          ? makeAction(`${d.id}:watch:req:${requirement}`, {
+              kind: "resolve_conflict", actor: "agent", blocking: [d.id],
+              template: "requirement_watch_baseline_missing",
+              params: { decision: d.id, requirement },
+              argv: ["review", "<proposal.json>", "--rebase"],
+              doneWhen: `Review with --rebase records a baseline for ${requirement} in ${d.id}.`,
+            })
+          : makeAction(`${d.id}:watch:req:${requirement}`, {
+              kind: "resolve_conflict", actor: "agent", blocking: [d.id],
+              template: "requirement_watch_target_missing",
+              params: { decision: d.id, requirement, existing: d.id, expect_revision: d.revision },
+              argv: ["review", "<proposal.json>"],
+              doneWhen: `Restore ${requirement} or replace or remove the requirement_changed watch in an update proposal for ${d.id}, then run review.`,
+            }),
       ),
     ];
     return {

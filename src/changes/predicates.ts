@@ -49,23 +49,26 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
     if (!allowedCodeGlob(p.code_changed)) return "not_evaluated";
     const keys = codeMatches(p.code_changed, prev);
     const scannedFiles = new Map(m.code.files.map((f) => [f.path, f.digest]));
-    const examined = new Set(m.code.scope.examined);
-    // A CodeKey that disappeared from a file the scanner read (edited or examined whole) is an observed change,
-    // even when another part of the repository was not examined.
-    const observedCodeKeyGone = (key: string): boolean => {
+    // A CodeKey that disappeared from a file whose digest changed is an observed file change, even under a partial scan.
+    // A CodeKey that disappeared only because config stopped declaring a binding keeps the same file digest and is not a code edit.
+    const observedCodeFileChanged = (key: string): boolean => {
       if (cur.code[key] !== undefined || !CodeKey.safeParse(key).success) return false;
-      const path = pathOfCodeDep(key);
-      const scanned = scannedFiles.get(path);
-      return scanned !== undefined && (scanned !== prev.code[key] || examined.has(path));
+      const scanned = scannedFiles.get(pathOfCodeDep(key));
+      return scanned !== undefined && scanned !== prev.code[key];
+    };
+    const observedCodeFileUnchanged = (key: string): boolean => {
+      if (cur.code[key] !== undefined || !CodeKey.safeParse(key).success) return false;
+      const scanned = scannedFiles.get(pathOfCodeDep(key));
+      return scanned !== undefined && scanned === prev.code[key];
     };
     const observedChange = () =>
       keys.some((key) => {
         if (cur.code[key] !== undefined) return prev.code[key] !== cur.code[key];
-        return Boolean(absent?.has(pathOfCodeDep(key))) || observedCodeKeyGone(key);
+        return Boolean(absent?.has(pathOfCodeDep(key))) || observedCodeFileChanged(key);
       });
     // Missing current digest without confirmed ENOENT or scanned file observation leaves the file's state unknown.
     const hasUnverified = () =>
-      keys.some((key) => cur.code[key] === undefined && !absent?.has(pathOfCodeDep(key)) && !observedCodeKeyGone(key));
+      keys.some((key) => cur.code[key] === undefined && !absent?.has(pathOfCodeDep(key)) && !observedCodeFileChanged(key) && !observedCodeFileUnchanged(key));
     if (prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
       const before = prev.code_globs[p.code_changed];
       const after = codeWatchDigest(m, p.code_changed);
@@ -106,7 +109,8 @@ export async function absentWatchedPaths(root: StateRoot, d: Decision, cur: Deci
     }
   }
   if (paths.size === 0) return absent;
-  const skipped = (path: string) => isFileNotExamined(m.code, path, { skipNotConfigured: true });
+  const scanned = new Set(m.code.files.map((f) => f.path));
+  const skipped = (path: string) => scanned.has(path) || isFileNotExamined(m.code, path, { skipNotConfigured: true });
   for (const path of paths) {
     if (skipped(path)) continue;
     try {

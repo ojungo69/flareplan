@@ -1,4 +1,4 @@
-import { listFacts, resolveConflict, reviewFact } from "../collect/sources/facts.ts";
+import { listFacts, resolveConflict, retireFact, reviewFact } from "../collect/sources/facts.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
@@ -6,10 +6,10 @@ import type { SourceFact } from "../core/schema/records.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-// flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id> --reason <why> | facts review <SF-id>
+// flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id> --reason <why> | facts review <SF-id> | facts retire <SF-id> --reason <why>
 // Seed facts overlaid by their ledger copies, plus added facts: the same set check and review read.
 
-const SUBCOMMANDS = ["list", "show", "search", "resolve", "review"];
+const SUBCOMMANDS = ["list", "show", "search", "resolve", "review", "retire"];
 
 function summaryOf(facts: SourceFact[]): string {
   const n = (p: (f: SourceFact) => boolean) => facts.filter(p).length;
@@ -25,11 +25,12 @@ export const facts: Command = (argv, ctx) =>
       (sub === "show" && args.length === 1) ||
       (sub === "search" && args.length > 0) ||
       (sub === "resolve" && args.length === 1 && reason !== undefined) ||
-      (sub === "review" && args.length === 1);
-    if (!usable || (sub !== "resolve" && reason !== undefined)) {
+      (sub === "review" && args.length === 1) ||
+      (sub === "retire" && args.length === 1 && reason !== undefined);
+    if (!usable || (sub !== "resolve" && sub !== "retire" && reason !== undefined)) {
       throw new FlareplanError("E_VALIDATION", {
         path: "argv",
-        expected: "flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id to keep> --reason <why> | facts review <SF-id>",
+        expected: "flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id to keep> --reason <why> | facts review <SF-id> | facts retire <SF-id> --reason <why>",
         got: [sub, ...args].join(" ") || "missing",
         allowed: SUBCOMMANDS,
         did_you_mean: didYouMean(sub ?? "", SUBCOMMANDS),
@@ -48,6 +49,12 @@ export const facts: Command = (argv, ctx) =>
       requireTty("facts review");
       const reviewed = await reviewFact(await openLedger(await stateRootFor(flags, ctx)), id, ctx.now);
       return { parts: { results: [reviewed], actions: [], errors: [], summary: `${id}: reviewed by a person` } };
+    }
+    if (sub === "retire") {
+      const id = assertId(args[0]!, "SF");
+      requireTty("facts retire");
+      const retired = await retireFact(await openLedger(await stateRootFor(flags, ctx)), id, reason!, ctx.now);
+      return { parts: { results: [retired], actions: [], errors: [], summary: `${id}: retired` } };
     }
     const all = await listFacts(await openLedger(await stateRootFor(flags, ctx)));
     let found = all;

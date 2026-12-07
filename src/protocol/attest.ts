@@ -616,6 +616,25 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
   return [];
 }
 
+/** Node options that consume the next argv token as their value (plus `-r`, `-C`); excludes eval/run flags. */
+const NODE_VALUE_FLAGS = new Set([
+  "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+  "--env-file", "--env-file-if-exists", "--input-type", "--title", "--unhandled-rejections",
+  "--dns-result-order", "--max-http-header-size", "--max-old-space-size", "--max-old-space-size-percentage",
+  "--v8-pool-size", "--diagnostic-dir", "--report-directory", "--report-filename", "--report-signal",
+  "--redirect-warnings", "--heapsnapshot-signal", "--heapsnapshot-near-heap-limit", "--disable-proto",
+  "--disable-warning", "--icu-data-dir", "--openssl-config", "--tls-cipher-list", "--tls-keylog",
+  "--cpu-prof-dir", "--cpu-prof-interval", "--cpu-prof-name", "--heap-prof-dir", "--heap-prof-interval",
+  "--heap-prof-name", "--inspect-publish-uid", "--secure-heap", "--secure-heap-min", "--trace-event-categories",
+  "--trace-event-file-pattern", "--trace-require-module", "--network-family-autoselection-attempt-timeout",
+  "--localstorage-file", "--allow-fs-read", "--allow-fs-write", "--snapshot-blob", "--process-timeout",
+  "--watch-path", "--watch-kill-signal", "--experimental-package-map", "--vfs-load",
+  "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern",
+  "--test-concurrency", "--test-shard", "--test-timeout", "--test-global-setup", "--test-rerun-failures",
+  "--test-random-seed", "--test-coverage-branches", "--test-coverage-functions", "--test-coverage-lines",
+  "--test-coverage-include", "--test-coverage-exclude", "--experimental-test-tag-filter",
+]);
+
 /**
  * Only a direct `node [options...] --test [options...] [--]` invocation qualifies for the Node summary path
  * (which skips Vitest's JSON file-identity check). Wrappers, positional script/file arguments, or `--test` after `--`
@@ -628,6 +647,11 @@ function nodeTestFlagIndex(runner: readonly string[]): number {
   for (let i = 1; i < runner.length; i++) {
     const arg = runner[i]!;
     if (arg === "--") return i === runner.length - 1 ? flagIndex : -1;
+    if (NODE_VALUE_FLAGS.has(arg)) {
+      if (i + 1 >= runner.length) return -1;
+      i++;
+      continue;
+    }
     if (!arg.startsWith("-")) return -1;
     if (arg === "--test" && flagIndex < 0) flagIndex = i;
   }

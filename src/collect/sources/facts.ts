@@ -113,7 +113,7 @@ export function markConflicts(facts: readonly Voice[], topicKey: string): Map<st
   const mine = facts.filter((f) => topicOf(f) === topicKey);
   return new Map(
     mine.map((f) => {
-      if (f.set_aside) return [f.id, "stale"];
+      if (f.set_aside || (f as { retired?: unknown }).retired) return [f.id, "stale"];
       if (f.freshness === "stale" || f.freshness === "unavailable") return [f.id, f.freshness];
       return [f.id, disagreeing(mine, f).length > 0 ? "conflict" : "current"];
     }),
@@ -265,12 +265,13 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
     quote_digest: digestText(quote),
     freshness: "current",
     // As in sync: a changed sentence around the quote waits for the next full review, and only a review clears it.
-    needs_review: taken !== undefined && (taken.needs_review || taken.context_digest !== digestText(hit.context)),
+    needs_review: taken?.retired ? false : taken !== undefined && (taken.needs_review || taken.context_digest !== digestText(hit.context)),
     suspicious_content: isSuspicious(body),
     review: taken?.review ?? "unreviewed",
     origin: "added",
-    // Re-adding a quote a person set aside never revives it.
+    // Re-adding a quote a person set aside or retired never revives it.
     ...(taken?.set_aside ? { set_aside: taken.set_aside } : {}),
+    ...(taken?.retired ? { retired: taken.retired } : {}),
   };
   const topic = topicOf(fact);
   const freshness = markConflicts([...facts.filter((x) => x.id !== id), fact], topic).get(id)!;
@@ -294,9 +295,9 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
   const before = await listFacts(ledger);
   const keep = before.find((f) => f.id === keepId);
   if (!keep) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: keepId, did_you_mean: didYouMean(keepId, before.map((f) => f.id)) });
-  if (keep.set_aside || (keep.freshness !== "current" && keep.freshness !== "conflict")) {
-    const got = keep.set_aside ? "set_aside" : keep.freshness;
-    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact whose quote was on its page at the last fetch, not set aside", got });
+  if (keep.set_aside || keep.retired || (keep.freshness !== "current" && keep.freshness !== "conflict")) {
+    const got = keep.set_aside ? "set_aside" : keep.retired ? "retired" : keep.freshness;
+    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact whose quote was on its page at the last fetch, not set aside or retired", got });
   }
   // The person decided on the facts that disagreed when they looked; one added since is not set aside unseen.
   const losers = new Set(disagreeing(before, keep).map((f) => f.id));
@@ -306,9 +307,9 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
     // The kept fact is checked again on every pass, and written first under its own revision: two opposite resolves
     // touch disjoint losers, so only a checked write on the kept fact makes one of them clash.
     const kept = facts.find((f) => f.id === keep.id);
-    if (!kept || kept.set_aside || (kept.freshness !== "current" && kept.freshness !== "conflict")) {
-      const got = kept === undefined ? "missing" : kept.set_aside ? "set_aside" : kept.freshness;
-      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact whose quote was on its page at the last fetch, not set aside", got });
+    if (!kept || kept.set_aside || kept.retired || (kept.freshness !== "current" && kept.freshness !== "conflict")) {
+      const got = kept === undefined ? "missing" : kept.set_aside ? "set_aside" : kept.retired ? "retired" : kept.freshness;
+      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact whose quote was on its page at the last fetch, not set aside or retired", got });
     }
     await ledger.write("SourceFact", contentOf(kept), { expectRevision: rev.get(kept.id) ?? null, actor: "human", now });
     for (const f of facts) {
@@ -324,6 +325,27 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
 }
 
 /**
+ * `facts retire`, a person's retirement of a stale fact whose quote was permanently removed upstream (terminal only).
+ * Clears `needs_review` while keeping `freshness: "stale"` so it never counts as current again.
+ */
+export async function retireFact(ledger: Ledger, id: string, reason: string, now: string): Promise<SourceFact> {
+  const why = reason.replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  if (why === "" || why.length > 300) {
+    throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why this stale fact is being retired, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
+  }
+  const { facts, rev } = await factState(ledger);
+  const f = facts.find((x) => x.id === id);
+  if (!f) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: id, did_you_mean: didYouMean(id, facts.map((x) => x.id)) });
+  if (f.set_aside || f.freshness !== "stale") {
+    const got = f.set_aside ? "set_aside" : f.freshness;
+    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a stale fact whose quote was not found on its page, not set aside", got });
+  }
+  if (f.retired?.reason === why && !f.needs_review) return f;
+  await ledger.write("SourceFact", contentOf({ ...f, freshness: "stale", needs_review: false, retired: { at: now, reason: why } }), { expectRevision: rev.get(id) ?? null, actor: "human", now });
+  return (await ledger.read("SourceFact", id))!;
+}
+
+/**
  * `facts review`, a person's check of a fact flagged needs_review (spec §8.3; the command allows it only at a
  * terminal): marks it reviewed and clears the flag. Only a person clears it: sync keeps it and only sets it.
  */
@@ -331,25 +353,37 @@ export async function reviewFact(ledger: Ledger, id: string, now: string): Promi
   const { facts, rev } = await factState(ledger);
   const f = facts.find((x) => x.id === id);
   if (!f) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: id, did_you_mean: didYouMean(id, facts.map((x) => x.id)) });
-  if (f.set_aside || f.freshness === "unavailable" || f.freshness === "stale") {
-    const got = f.set_aside ? "set_aside" : f.freshness;
+  if (f.set_aside || f.retired || f.freshness === "unavailable" || f.freshness === "stale") {
+    const got = f.set_aside ? "set_aside" : f.retired ? "retired" : f.freshness;
     throw new FlareplanError("E_VALIDATION", {
       path: "argv",
-      expected: "a current fact whose quote is verified on its page, not set aside",
+      expected: "a current fact whose quote is verified on its page, not set aside or retired",
       got,
-      ...(f.set_aside
+      ...(f.set_aside || f.retired
         ? {}
-        : {
-            fix: makeAction(`sources:sync:${f.id}`, {
-              kind: "ask_user",
-              actor: "agent",
-              blocking: [f.id],
-              template: "source_sync_needed",
-              params: { fact: f.id },
-              argv: ["sources", "sync"],
-              doneWhen: `fact ${f.id} is current after sources sync and ready for facts review`,
+        : f.freshness === "stale"
+          ? {
+              fix: makeAction(`facts:retire:${f.id}`, {
+                kind: "ask_user",
+                actor: "user",
+                blocking: [f.id],
+                template: "fact_stale_retire",
+                params: { fact: f.id },
+                argv: ["facts", "retire", f.id, "--reason", "<why>"],
+                doneWhen: `fact ${f.id} is retired or verified current again`,
+              }),
+            }
+          : {
+              fix: makeAction(`sources:sync:${f.id}`, {
+                kind: "ask_user",
+                actor: "agent",
+                blocking: [f.id],
+                template: "source_sync_needed",
+                params: { fact: f.id },
+                argv: ["sources", "sync"],
+                doneWhen: `fact ${f.id} is current after sources sync and ready for facts review`,
+              }),
             }),
-          }),
     });
   }
   if (!f.needs_review && f.review === "reviewed") return f;
@@ -444,8 +478,9 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     const { facts, rev } = await factState(ledger);
     const cited = citedFacts(await ledger.list("Decision"));
     const targets = facts.filter((x) => rev.has(x.id) || cited.has(x.id));
+    const fetchTargets = targets.filter((x) => !x.retired);
     // Distinct pages are fetched a few at a time (one docs host: not more), then judged in order below.
-    const queue = [...new Set(targets.map((x) => x.url))];
+    const queue = [...new Set(fetchTargets.map((x) => x.url))];
     await Promise.all(
       Array.from({ length: Math.min(FETCH_CONCURRENCY, queue.length) }, async () => {
         for (let url = queue.shift(); url !== undefined; url = queue.shift()) await pageOf(url);
@@ -454,6 +489,10 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     const next = new Map(facts.map((x) => [x.id, x]));
     const reasons = new Map<string, string>();
     for (const fact of targets) {
+      if (fact.retired) {
+        next.set(fact.id, { ...fact, freshness: "stale", needs_review: false });
+        continue;
+      }
       const page = await pageOf(fact.url);
       let after: SourceFact | undefined;
       try {

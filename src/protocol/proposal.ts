@@ -94,27 +94,33 @@ export async function readBase(root: StateRoot, key: string): Promise<ProposalBa
   return r.data;
 }
 
+export async function assertProposalDigestLocked(root: StateRoot, key: string, expectedProposalDigest: Digest): Promise<void> {
+  const propPath = await safePath(root.root, proposalFile(key));
+  const raw = await readOrNull(propPath, MAX_PROPOSAL_BYTES);
+  if (raw === null || digestText(raw) !== expectedProposalDigest) {
+    throw new FlareplanError("E_REVISION_CONFLICT", {
+      path: proposalFile(key),
+      expected: "the proposal file unchanged while rebasing its base",
+      got: raw === null ? "removed" : "changed",
+      fix: makeAction(`proposal:${key}:rebase-race`, {
+        kind: "resolve_conflict", actor: "agent", template: "proposal_changed_during_rebase",
+        argv: ["review", "<proposal.json>", "--rebase"], doneWhen: "the current proposal is reviewed and its base is written",
+      }),
+    });
+  }
+}
+
+export async function writeBaseLocked(root: StateRoot, key: string, base: ProposalBase): Promise<void> {
+  const path = await safePath(root.privateDir, baseFile(key));
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFileAtomic(path, `${JSON.stringify(base, null, 2)}\n`, 0o600);
+  await rm(pendingBase(path), { force: true });
+}
+
 export async function writeBase(root: StateRoot, key: string, base: ProposalBase, expectedProposalDigest?: Digest): Promise<void> {
   await withEditLock(root, async () => {
-    if (expectedProposalDigest !== undefined) {
-      const propPath = await safePath(root.root, proposalFile(key));
-      const raw = await readOrNull(propPath, MAX_PROPOSAL_BYTES);
-      if (raw === null || digestText(raw) !== expectedProposalDigest) {
-        throw new FlareplanError("E_REVISION_CONFLICT", {
-          path: proposalFile(key),
-          expected: "the proposal file unchanged while rebasing its base",
-          got: raw === null ? "removed" : "changed",
-          fix: makeAction(`proposal:${key}:rebase-race`, {
-            kind: "resolve_conflict", actor: "agent", template: "proposal_changed_during_rebase",
-            argv: ["review", "<proposal.json>", "--rebase"], doneWhen: "the current proposal is reviewed and its base is written",
-          }),
-        });
-      }
-    }
-    const path = await safePath(root.privateDir, baseFile(key));
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    await writeFileAtomic(path, `${JSON.stringify(base, null, 2)}\n`, 0o600);
-    await rm(pendingBase(path), { force: true });
+    if (expectedProposalDigest !== undefined) await assertProposalDigestLocked(root, key, expectedProposalDigest);
+    await writeBaseLocked(root, key, base);
   });
 }
 

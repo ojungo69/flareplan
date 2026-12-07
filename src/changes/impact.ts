@@ -52,7 +52,6 @@ function digestsOf(
       const editedPaths = new Set<string>();
       const beforeByPath = new Map<string, Digest>();
       const scannedFiles = new Map(m.code.files.map((f) => [f.path, f.digest]));
-      const examined = new Set(m.code.scope.examined);
       for (const [key, old] of Object.entries(before)) {
         const path = pathOfCodeDep(key);
         beforeByPath.set(path, before[path] ?? old);
@@ -61,7 +60,7 @@ function digestsOf(
           editedPaths.add(path);
         } else if (!Object.hasOwn(after, key) && CodeKey.safeParse(key).success) {
           const scanned = scannedFiles.get(path);
-          if (scanned !== undefined && (scanned !== old || examined.has(path))) {
+          if (scanned !== undefined && scanned !== old) {
             edits.add(canonicalize([key, old, scanned]));
             editedPaths.add(path);
           }
@@ -109,7 +108,11 @@ function digestsOf(
           }
           return false;
         };
-        if (!matchesBaseline() || Object.keys(before).some((key) => !Object.hasOwn(after, key) && !editedPaths.has(pathOfCodeDep(key)))) return combined;
+        const unverifiedMissing = Object.keys(before).some((key) => {
+          if (Object.hasOwn(after, key) || editedPaths.has(pathOfCodeDep(key))) return false;
+          return !(CodeKey.safeParse(key).success && scannedFiles.get(pathOfCodeDep(key)) === before[key]);
+        });
+        if (!matchesBaseline() || unverifiedMissing) return combined;
       }
       const previous = [combined];
       // Older notices could include the same dependencies with no full-scan digest yet.
@@ -280,7 +283,16 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
     for (const id of Object.keys(d.deps.facts)) if (d.deps.facts[id] !== cur.facts[id]) silent({ fact_changed: id });
     for (const id of Object.keys(d.deps.requirements)) if (d.deps.requirements[id] !== cur.requirements[id]) silent({ requirement_changed: id });
     const fired = [...planned.values()];
-    const changedPaths = new Set(Object.keys(d.deps.code).filter((k) => d.deps.code[k] !== cur.code[k]).map(pathOfCodeDep));
+    const scannedFiles = new Map(m.code.files.map((f) => [f.path, f.digest]));
+    const changedPaths = new Set(
+      Object.keys(d.deps.code)
+        .filter((k) => {
+          if (d.deps.code[k] === cur.code[k]) return false;
+          if (cur.code[k] === undefined && CodeKey.safeParse(k).success && scannedFiles.get(pathOfCodeDep(k)) === d.deps.code[k]) return false;
+          return true;
+        })
+        .map(pathOfCodeDep),
+    );
     for (const path of changedPaths) {
       const covered = fired.some((x) => "code_changed" in x.trigger && matchesCodeGlob(path, x.trigger.code_changed));
       if (!covered) silent({ code_changed: path });
