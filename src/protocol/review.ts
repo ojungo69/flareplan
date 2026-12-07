@@ -31,7 +31,7 @@ export const cliPath = (root: StateRoot, path: string) => (inside(path, root.rep
  * Reads agent-written JSON (a proposal, judgments) only from inside the repo or the state root, and never a secrets
  * file, by its own name or through a link (spec §8.1). `arg` names the file for a follow-up command (cliPath).
  */
-export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string; path: string }> {
+export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string; path: string; rawDigest: Digest }> {
   const secrets = () => new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected, got: "secrets_file" });
   if (isSecretsFile(file)) throw secrets();
   let real: string;
@@ -47,7 +47,8 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
   const arg = cliPath(root, real);
   try {
-    return { value: JSON.parse(await readFileCapped(real, MAX_PROPOSAL_BYTES)), rel, arg, path: real };
+    const raw = await readFileCapped(real, MAX_PROPOSAL_BYTES);
+    return { value: JSON.parse(raw), rel, arg, path: real, rawDigest: digestText(raw) };
   } catch (e) {
     if (e instanceof FlareplanError) throw e;
     throw new FlareplanError("E_VALIDATION", { path: rel, expected: "JSON", got: "invalid_json" });
@@ -128,7 +129,7 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: De
  * §7.1): the fact, the requirement, and the set of each glob's matching scanned files. Individual matching file
  * digests remain code dependencies, and the set digest also captures newly matching files.
  */
-function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps): DecisionDeps {
+function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps, keep?: DecisionDeps): DecisionDeps {
   const deps = { ...cited, requirements: { ...cited.requirements }, facts: { ...cited.facts }, code: { ...cited.code } };
   const globs = new Map<string, Digest | null>();
   for (const w of p.not_selected.flatMap((n) => n.reconsider_when)) {
@@ -141,6 +142,15 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps): DecisionD
     } else if ("code_changed" in w) {
       globs.set(w.code_changed, codeWatchDigest(m, w.code_changed));
       for (const f of m.code.files) if (!Object.hasOwn(deps.code, f.path) && matchesCodeGlob(f.path, w.code_changed)) deps.code[f.path] = f.digest;
+      // When rebasing/updating during a partial scan, retain the last verified digest of watched files that were not examined.
+      if (keep) {
+        for (const [k, d] of Object.entries(keep.code)) {
+          const path = CodeKey.safeParse(k).success ? codeFile(k) : k;
+          if (!Object.hasOwn(deps.code, k) && !Object.hasOwn(deps.code, path) && matchesCodeGlob(path, w.code_changed) && notExamined(m, path)) {
+            deps.code[k] = d;
+          }
+        }
+      }
     }
   }
   if (globs.size === 0) return deps;
@@ -163,7 +173,8 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps): DecisionD
  * watches, so a watched input `was` lacks is left out, as a newer rule set is. Cited inputs are always compared.
  */
 function asRecorded(was: DecisionDeps, now: DecisionDeps, cited: DecisionDeps, rebase = false): DecisionDeps {
-  const keep = (part: "requirements" | "facts" | "code") => Object.fromEntries(Object.entries(now[part]).filter(([k]) => Object.hasOwn(cited[part], k) || Object.hasOwn(was[part], k)));
+  const keep = (part: "requirements" | "facts" | "code") =>
+    rebase ? now[part] : Object.fromEntries(Object.entries(now[part]).filter(([k]) => Object.hasOwn(cited[part], k) || Object.hasOwn(was[part], k)));
   const codeGlobs = rebase ? now.code_globs : was.code_globs && Object.fromEntries(Object.entries(now.code_globs ?? {}).filter(([k]) => Object.hasOwn(was.code_globs!, k)));
   return { ...now, requirements: keep("requirements"), facts: keep("facts"), code: keep("code"), code_globs: codeGlobs, unscanned_code: was.unscanned_code, rules: was.rules };
 }
@@ -233,21 +244,34 @@ export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: Mad
   const dir = await safePath(root.root, "adr");
   await mkdir(dir, { recursive: true });
   const own = new RegExp(`^\\d{8}-${d.key}\\.md$`); // keys are [a-z0-9-], safe in a pattern
-  const name = (await readdir(dir)).sort().find((n) => own.test(n)) ?? `${d.updated_at.slice(0, 10).replaceAll("-", "")}-${d.key}.md`;
-  const rel = `adr/${name}`;
-  const path = await safePath(root.root, rel);
   // Under the ledger's lock and only while `d` is the ledger's revision: a slower command that read an older one must
-  // not overwrite the ADR a newer command already wrote.
+  // not overwrite the ADR a newer command already wrote, nor return a fabricated path that does not exist.
   const release = await acquireLock(await safePath(root.root, "ledger/.lock"), 5000, "ledger/.lock");
   try {
-    if ((await (await openLedger(root)).read("Decision", d.id))?.revision !== d.revision) return rel;
+    const existing = (await readdir(dir)).sort().find((n) => own.test(n));
+    const latest = await (await openLedger(root)).read("Decision", d.id);
+    if (latest?.revision !== d.revision) {
+      if (existing) return `adr/${existing}`;
+      throw new FlareplanError("E_REVISION_CONFLICT", {
+        path: `ledger/decisions/${d.id}.json`,
+        expected: d.revision,
+        got: latest?.revision ?? "missing",
+        fix: makeAction(`adr:${d.id}:stale`, {
+          kind: "resolve_conflict", actor: "agent", blocking: [d.id], template: "adr_revision_superseded",
+          params: { decision: d.id }, argv: ["check"], doneWhen: `the current revision of ${d.id} has its ADR written`,
+        }),
+      });
+    }
+    const name = existing ?? `${d.updated_at.slice(0, 10).replaceAll("-", "")}-${d.key}.md`;
+    const rel = `adr/${name}`;
+    const path = await safePath(root.root, rel);
     const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
     const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
     if (old !== text) await writeFileAtomic(path, text);
+    return rel;
   } finally {
     await release();
   }
-  return rel;
 }
 
 /** Whether the proposal's base was compared: "not_found" means not compared (a hand-written proposal, or another machine). */
@@ -265,7 +289,7 @@ export async function reviewProposal(
   file: string,
   opts: { now: string; rebase?: boolean; lang?: MadrLang },
 ): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; adr: string; base: ProposalBaseStatus }> {
-  const { value, arg, path } = await readAgentJson(root, file, "a proposal JSON file");
+  const { value, arg, path, rawDigest } = await readAgentJson(root, file, "a proposal JSON file");
   const model = await loadModel(root, { now: opts.now });
   const [first, ...rest] = validateProposal(value, model);
   if (first) throw new FlareplanError(first.code, first, rest);
@@ -310,8 +334,9 @@ export async function reviewProposal(
   const obligations = await obligationsOf(root, p, id, current?.obligations ?? []);
   // Only a write that accepts the current inputs (--rebase, an update) keeps a skipped file's old digest: a plain
   // re-review of the same proposal is still refused, naming the file that could not be examined.
-  const cited = depsOf(p, model, obligations, opts.rebase || existing ? current?.deps : undefined);
-  const deps = withWatched(p, model, cited);
+  const keepDeps = opts.rebase || existing ? current?.deps : undefined;
+  const cited = depsOf(p, model, obligations, keepDeps);
+  const deps = withWatched(p, model, cited, keepDeps);
   const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   // An update keeps its decision's key: the key names the decision's one ADR, so another decision's key would take
   // over that one's ADR, and a new key would leave the old ADR behind at an older revision.
@@ -373,7 +398,7 @@ export async function reviewProposal(
     // The old base only lends the digests of files the scan skipped; an unreadable one is replaced whole.
     const old = await readBase(root, key).catch(() => null);
     const now = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, model, old);
-    await writeBase(root, key, { version: 1, requirement: p.requirements[0]!, created_at: opts.now, ...now });
+    await writeBase(root, key, { version: 1, requirement: p.requirements[0]!, created_at: opts.now, ...now }, rawDigest);
   }
   return { decision, base, ...(await checkAndWriteAdr(root, model, decision, opts.lang ?? "en")) };
 }

@@ -73,13 +73,13 @@ describe("evaluatePredicate", () => {
   });
   it("code globs match recorded files only", () => {
     const same = deps({ code: { ...prev.code } });
-    expect(evaluatePredicate({ code_changed: "src/**" }, prev, same, m)).toBe("not_fired");
+    expect(evaluatePredicate({ code_changed: "src/**/*.ts" }, prev, same, m)).toBe("not_fired");
     expect(evaluatePredicate({ code_changed: "src/b.ts" }, prev, deps({ code: { "src/a.ts": d("1"), "kv.read:src/b.ts#f": d("9") } }), m)).toBe("fired");
     expect(evaluatePredicate({ code_changed: "lib/**" }, prev, same, m)).toBe("not_evaluated");
   });
   it("an incomplete scan cannot establish that a legacy code watch is unchanged", () => {
     const partial = model({ code: { ...m.code, scope: { examined: ["src/a.ts"], not_examined: [{ item: "src/sub", reason: "other" }] } } });
-    expect(evaluatePredicate({ code_changed: "src/**" }, prev, prev, partial)).toBe("not_evaluated");
+    expect(evaluatePredicate({ code_changed: "src/**/*.ts" }, prev, prev, partial)).toBe("not_evaluated");
   });
   it("after, product_status", () => {
     expect(evaluatePredicate({ after: "2026-12-05" }, prev, prev, m)).toBe("fired");

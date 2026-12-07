@@ -163,7 +163,8 @@ export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts
     template,
     params: { requirement: req.id, candidates: keys.length, judged, more: keys.length - shown.length, from: hasProduct ? "capability products" : "all code facts", scan: partial ? "partial" : "complete", ...(missing > 0 ? { missing, missing_link_positions: missingPositions.join(",") } : {}) },
     ...(stale ? { argv: ["inspect"], doneWhen: `Use inspect to find replacements, link them if applicable, and remove obsolete entries from links.code in ${req.file}.` }
-      : partial && (missing > 0 || keys.length === 0) ? { argv: ["inspect"], doneWhen: `Resolve the unexamined code reported by inspect and verify the links in ${req.file} against a complete scan.` } : {}),
+      : partial && (missing > 0 || keys.length === 0) ? { argv: ["inspect"], doneWhen: `Resolve the unexamined code reported by inspect and verify the links in ${req.file} against a complete scan.` }
+      : keys.length === 0 ? { argv: ["inspect"], doneWhen: `Add or expose Worker code so inspect finds linkable facts for ${req.id}, then link ${req.id} to its code.` } : {}),
     ...(shown.length > 0 ? { options: shown } : {}),
   });
 }
@@ -190,6 +191,12 @@ async function scanCode(root: StateRoot, now: string): Promise<CodeSnapshot | nu
   }
 }
 
+/** Shared marker persisted beside the requirement once confirmed, suppressing legacy private-dir fallback across checkouts. */
+const CONFIRMED_MARKER = { confirmed: true } as const;
+
+const isConfirmedMarker = (value: unknown): boolean =>
+  value !== null && typeof value === "object" && !Array.isArray(value) && (value as { confirmed?: unknown }).confirmed === true;
+
 /** start's drafts, kept beside the requirement and never in the file the agent edits. */
 export async function writeGuess(root: StateRoot, key: string, field: Drafted, value: unknown): Promise<void> {
   await writeInput(root, guessFile(key, field), `${JSON.stringify(value)}\n`);
@@ -198,9 +205,11 @@ export async function writeGuess(root: StateRoot, key: string, field: Drafted, v
 /** The draft of one field: undefined when there is none (never drafted, or confirmed), null when it cannot be read. */
 async function readGuess(root: StateRoot, key: string, field: Drafted): Promise<unknown> {
   let text: string | undefined;
-  for (const [base, rel] of [[root.root, guessFile(key, field)], [root.privateDir, legacyGuessFile(key, field)]] as const) {
+  let fromShared = false;
+  for (const [base, rel, shared] of [[root.root, guessFile(key, field), true], [root.privateDir, legacyGuessFile(key, field), false]] as const) {
     try {
       text = await readFileCapped(await safePath(base, rel), 64 * 1024);
+      fromShared = shared;
       break;
     } catch (e) {
       if (!(e instanceof FlareplanError && e.code === "E_NOT_FOUND")) throw e;
@@ -208,7 +217,9 @@ async function readGuess(root: StateRoot, key: string, field: Drafted): Promise<
   }
   if (text === undefined) return undefined;
   try {
-    return JSON.parse(text);
+    const parsed: unknown = JSON.parse(text);
+    if (fromShared && isConfirmedMarker(parsed)) return undefined;
+    return parsed;
   } catch {
     return null;
   }
@@ -347,8 +358,9 @@ export async function answerRequirement(root: StateRoot, req: string, question: 
     const field: Drafted = question === CAPABILITIES ? "capabilities" : "priority";
     const answer = field === "capabilities" ? parseCapabilities(value) : parsePriority(value);
     const r = await editRequirement(root, req, [field], () => answer);
-    // After the write, so a failed write leaves the draft unconfirmed.
-    await rm(await safePath(root.root, guessFile(r.input.key, field)), { force: true });
+    // After the write, so a failed write leaves the draft unconfirmed. A shared confirmation marker suppresses
+    // any stale legacy guess file left in another machine's privateDir.
+    await writeGuess(root, r.input.key, field, CONFIRMED_MARKER);
     await rm(await safePath(root.privateDir, legacyGuessFile(r.input.key, field)), { force: true });
     return r;
   }

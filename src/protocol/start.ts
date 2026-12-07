@@ -4,13 +4,13 @@ import { sha256Hex } from "../core/canonical.ts";
 import { loadModel, loadRequirements } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { makeId } from "../core/ids.ts";
-import type { StateRoot } from "../core/paths.ts";
+import { readOrNull, safePath, type StateRoot } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
 import type { DiscoverResult, Model } from "../core/schema/model.ts";
 import { readYaml } from "../core/schema/parse.ts";
 import { discover, guessCapabilities } from "../discover/discover.ts";
 import { ensureInitialized } from "./init.ts";
-import { proposalFile, readBase, writeScaffoldLocked } from "./proposal.ts";
+import { fileExists, MAX_PROPOSAL_BYTES, proposalFile, readBase, writeScaffoldLocked } from "./proposal.ts";
 import { capabilitiesSource, openQuestions, readInputOrNull, requirementFile, withEditLock, writeGuess, writeInput } from "./requirements.ts";
 
 const STOP = new Set(["a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "if", "in", "is", "it", "its", "may", "must", "of", "on", "or", "should", "so", "that", "the", "them", "then", "they", "this", "to", "we", "when", "will", "with"]);
@@ -38,14 +38,19 @@ const HEADER = [
   "# flareplan req answer <REQ> Q-priority --value <must|should|could>. Then answer the open questions the same way.",
 ].join("\n");
 
-async function proposesFor(root: StateRoot, key: string, text: string, id: string): Promise<boolean> {
+async function verifyExistingProposal(root: StateRoot, key: string, text: string, id: string): Promise<boolean> {
+  let jsonReqs: unknown[] | null = null;
   try {
     const reqs = (JSON.parse(text) as { requirements?: unknown } | null)?.requirements;
-    if (Array.isArray(reqs)) return reqs.includes(id);
+    if (Array.isArray(reqs)) jsonReqs = reqs;
   } catch {
     // A draft being edited may not be valid JSON yet. Its local base still records who it was created for.
   }
-  return (await readBase(root, key))?.requirement === id;
+  // If JSON explicitly names other requirements without `id`, report occupied rather than asking to rebase another requirement's proposal.
+  if (jsonReqs !== null && !jsonReqs.includes(id)) return false;
+  // Always inspect base publication state before reusing, so a leftover `.pending` marker surfaces its recovery error.
+  const base = await readBase(root, key);
+  return jsonReqs !== null ? true : base?.requirement === id;
 }
 
 /**
@@ -58,7 +63,7 @@ async function draftRequirement(root: StateRoot, statement: string): Promise<{ k
     const rel = requirementFile(key);
     const existing = await readInputOrNull(root, rel);
     if (existing === null) {
-      if ((await readInputOrNull(root, proposalFile(key))) !== null) continue;
+      if (await fileExists(await safePath(root.root, proposalFile(key)))) continue;
       const capabilities = [...new Set(guessCapabilities(statement).map((g) => g.capability))];
       const draft = { key, title: titleOf(statement), statement, priority: "must", capabilities, semantics: {} };
       // The drafts first: a requirement file without them would read as declared.
@@ -119,9 +124,9 @@ async function finishStart(root: StateRoot, statement: string, { key, created }:
   // The file lists them, but until the agent confirms or changes them they are the lexicon's guess.
   const result: DiscoverResult = { ...found, capabilities_source: await capabilitiesSource(root, req) };
   const scaffold = proposalFile(key);
-  const existing = await readInputOrNull(root, scaffold);
+  const existing = await readOrNull(await safePath(root.root, scaffold), MAX_PROPOSAL_BYTES);
   if (existing === null) await writeScaffoldLocked(root, m, req, found, key, now);
-  else if (!(await proposesFor(root, key, existing, id))) {
+  else if (!(await verifyExistingProposal(root, key, existing, id))) {
     throw new FlareplanError("E_VALIDATION", { path: scaffold, expected: `a proposal for ${id}. Move the existing proposal to its own key, then retry start.`, got: "proposal_key_occupied" });
   }
 

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as z from "zod";
 import { BINDING_KEYS } from "../collect/config/normalize.ts";
@@ -616,6 +616,24 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
   return [];
 }
 
+/**
+ * Only a direct `node [options...] --test [options...] [--]` invocation qualifies for the Node summary path
+ * (which skips Vitest's JSON file-identity check). Wrappers, positional script/file arguments, or `--test` after `--`
+ * fail closed through the Vitest JSON reporter path.
+ */
+function nodeTestFlagIndex(runner: readonly string[]): number {
+  const exe = basename(runner[0]!.replaceAll("\\", "/"));
+  if (!/^node(?:\.exe)?$/i.test(exe)) return -1;
+  let flagIndex = -1;
+  for (let i = 1; i < runner.length; i++) {
+    const arg = runner[i]!;
+    if (arg === "--") return i === runner.length - 1 ? flagIndex : -1;
+    if (!arg.startsWith("-")) return -1;
+    if (arg === "--test" && flagIndex < 0) flagIndex = i;
+  }
+  return flagIndex;
+}
+
 /** Runs the obligation's registered test and its negative control, then records the run on the decision. */
 export async function attest(root: StateRoot, obligationId: string, opts: { now: string; allowRemote: string[]; exec: ExecFn }): Promise<AttestOutcome> {
   assertId(obligationId, "OBL");
@@ -661,7 +679,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
       }),
     });
   }
-  const nodeTest = runner.indexOf("--test");
+  const nodeTest = nodeTestFlagIndex(runner);
   const node = nodeTest >= 0;
   // Node stops parsing options at a positional file or --. Add the record's options while it is parsing --test.
   const argv = node

@@ -1,6 +1,10 @@
-import { matchesGlob } from "node:path";
+import { matchesGlob, posix } from "node:path";
 import { type Digest, digest } from "../core/canonical.ts";
 import type { Model } from "../core/schema/model.ts";
+
+const SOURCE_GLOB = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const DECL_GLOB = /\.d\.[cm]?ts$/;
+const DEFAULT_MIGRATIONS_DIR = "migrations";
 
 /** Only a whole path segment is a globstar. Every other star counts toward the backtracking limit. */
 export function allowedCodeGlob(glob: string): boolean {
@@ -16,8 +20,49 @@ export function entrypointLimitsWatch(m: Model, glob: string): boolean {
   return Boolean(m.config?.main) && (/[*?[\\]/.test(glob) || !m.code.files.some((f) => f.path === glob));
 }
 
-/** The digest of the matching scanned set, including an empty set. A partial inventory cannot establish that set. */
+function migrationDirs(m: Model): Set<string> {
+  const dirs = new Set<string>();
+  if (!m.config) return dirs;
+  const configDir = posix.dirname(m.config.file);
+  for (const env of m.config.environments) {
+    const hidden = env.unresolved.some((u) => u.key === "d1_databases");
+    for (const b of env.bindings) {
+      if (b.type !== "d1" || hidden || b.migrations_pattern) continue;
+      dirs.add(posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR)));
+    }
+  }
+  return dirs;
+}
+
+function isConfiguredMigrationGlob(m: Model, norm: string): boolean {
+  if (!norm.endsWith(".sql") || norm.includes("**")) return false;
+  const dir = posix.dirname(norm);
+  const base = posix.basename(norm);
+  if (base.startsWith(".") || /[*?[\\]/.test(dir)) return false;
+  return migrationDirs(m).has(dir);
+}
+
+/**
+ * Whether the code snapshot does not completely inventory every file `glob` could match.
+ * Without `config.main`, `walkSources` inventories only non-`.d.ts` JS/TS sources (outside dot-entries and
+ * `node_modules`) and `readMigrations` inventories only direct-child `*.sql` files under configured D1
+ * `migrations_dir` directories. Arbitrary paths (e.g. `schema.sql`, `*.d.ts`, or broad wildcards) cannot be proven empty
+ * or unchanged from the snapshot alone unless `glob` is an exact file already present in `m.code.files`.
+ */
+export function inventoryLimitsWatch(m: Model, glob: string): boolean {
+  const hasWildcard = /[*?[\\]/.test(glob);
+  if (!hasWildcard && m.code.files.some((f) => f.path === glob)) return false;
+  if (m.config?.main) return true;
+  const norm = posix.normalize(glob);
+  const segs = norm.split("/");
+  if (segs.some((s) => s === ".." || s === "node_modules" || (s.startsWith(".") && s !== "."))) return true;
+  if (SOURCE_GLOB.test(norm) && !DECL_GLOB.test(norm)) return false;
+  if (isConfiguredMigrationGlob(m, norm)) return false;
+  return true;
+}
+
+/** The digest of the matching scanned set, including an empty set. A partial or incomplete inventory cannot establish that set. */
 export function codeWatchDigest(m: Model, glob: string): Digest | null {
-  if (!allowedCodeGlob(glob) || entrypointLimitsWatch(m, glob) || m.code.scope.not_examined.length > 0) return null;
+  if (!allowedCodeGlob(glob) || entrypointLimitsWatch(m, glob) || inventoryLimitsWatch(m, glob) || m.code.scope.not_examined.length > 0) return null;
   return digest(Object.fromEntries(m.code.files.filter((f) => matchesGlob(f.path, glob)).map((f) => [f.path, f.digest])));
 }

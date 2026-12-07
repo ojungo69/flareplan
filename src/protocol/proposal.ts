@@ -3,11 +3,11 @@ import { dirname } from "node:path";
 import * as z from "zod";
 import { isFileNotExamined } from "../collect/code/walk.ts";
 import { makeAction } from "../core/actions.ts";
-import { type Digest, digest } from "../core/canonical.ts";
+import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId, assertKey } from "../core/ids.ts";
-import { createFileExclusive, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { createFileExclusive, readFileCapped, readOrNull, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { ErrorInfo } from "../core/schema/actions.ts";
 import { Digest as DigestSchema, IsoDateTime, ReqId, SfId } from "../core/schema/common.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -17,11 +17,23 @@ import type { Requirement, SourceFact } from "../core/schema/records.ts";
 import { discover } from "../discover/discover.ts";
 import { hasGlob } from "./attest.ts";
 import { allowedCodeGlob } from "./code-watch.ts";
-import { readInputOrNull, withEditLock } from "./requirements.ts";
+import { withEditLock } from "./requirements.ts";
 
+export const MAX_PROPOSAL_BYTES = 1024 * 1024;
 export const proposalFile = (key: string) => `inputs/proposals/${key}.json`;
 const baseFile = (key: string) => `proposals/${key}.base.json`;
 const pendingBase = (path: string) => `${path}.pending`;
+
+/** Whether a path exists without reading its contents (avoids enforcing a smaller size cap on occupancy checks). */
+export async function fileExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
+}
 
 const TODO = (hint: string) => `TODO: ${hint}`;
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
@@ -82,8 +94,23 @@ export async function readBase(root: StateRoot, key: string): Promise<ProposalBa
   return r.data;
 }
 
-export async function writeBase(root: StateRoot, key: string, base: ProposalBase): Promise<void> {
+export async function writeBase(root: StateRoot, key: string, base: ProposalBase, expectedProposalDigest?: Digest): Promise<void> {
   await withEditLock(root, async () => {
+    if (expectedProposalDigest !== undefined) {
+      const propPath = await safePath(root.root, proposalFile(key));
+      const raw = await readOrNull(propPath, MAX_PROPOSAL_BYTES);
+      if (raw === null || digestText(raw) !== expectedProposalDigest) {
+        throw new FlareplanError("E_REVISION_CONFLICT", {
+          path: proposalFile(key),
+          expected: "the proposal file unchanged while rebasing its base",
+          got: raw === null ? "removed" : "changed",
+          fix: makeAction(`proposal:${key}:rebase-race`, {
+            kind: "resolve_conflict", actor: "agent", template: "proposal_changed_during_rebase",
+            argv: ["review", "<proposal.json>", "--rebase"], doneWhen: "the current proposal is reviewed and its base is written",
+          }),
+        });
+      }
+    }
     const path = await safePath(root.privateDir, baseFile(key));
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFileAtomic(path, `${JSON.stringify(base, null, 2)}\n`, 0o600);
@@ -161,11 +188,11 @@ export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requir
   assertKey(key);
   const rel = proposalFile(key);
   const taken = () => new FlareplanError("E_VALIDATION", { path: rel, expected: "a proposal key that is not taken (edit the existing file instead)", got: key });
-  if ((await readInputOrNull(root, rel)) !== null) throw taken();
+  const path = await safePath(root.root, rel);
+  if (await fileExists(path)) throw taken();
   const scaffold = scaffoldOf(req, found, m, key);
   const cited = scaffold.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
   const base = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, m);
-  const path = await safePath(root.root, rel);
   await mkdir(dirname(path), { recursive: true });
   // Prepare the base before publishing the scaffold. The previous base is untouched until exclusive creation wins.
   const basePath = await safePath(root.privateDir, baseFile(key));

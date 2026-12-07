@@ -4,7 +4,7 @@ import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { localRuns } from "../protocol/attest.ts";
-import { allowedCodeGlob, entrypointLimitsWatch } from "../protocol/code-watch.ts";
+import { allowedCodeGlob, entrypointLimitsWatch, inventoryLimitsWatch } from "../protocol/code-watch.ts";
 import { currentDeps, depFiles, explainDecision } from "../protocol/explain.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
@@ -26,31 +26,59 @@ export const explain: Command = (argv, ctx) =>
     const ex = explainDecision(d, m, { files, absent, localRuns: await localRuns(root, runs) });
     const n = (s: string) => ex.reconsider_when.filter((r) => r.status === s).length;
     const unknownGlobs = new Set(ex.reconsider_when.flatMap(({ status, predicate }) => status === "not_evaluated" && "code_changed" in predicate ? [predicate.code_changed] : []));
-    const actions = [...unknownGlobs].map((glob) => {
-      const allowed = allowedCodeGlob(glob);
-      const entrypoint = allowed && entrypointLimitsWatch(m, glob);
-      const partial = allowed && m.code.scope.not_examined.length > 0;
-      let template = "code_watch_glob_invalid";
-      let doneWhen = "The proposal replaces the invalid code_changed glob and review records the updated watch.";
-      if (entrypoint) {
-        template = "code_watch_entrypoint_scan";
-        const scan = partial ? "Use inspect to identify and resolve skipped inputs until it reports a complete scan. " : "Use inspect to identify the files the Worker scan covers. ";
-        doneWhen = `${scan}Replace the glob with exact scanned paths and review to record their baselines. If additions outside that scan matter, record who will compare the matching files and when as a manual reconsideration condition.`;
-      } else if (partial) {
-        template = "code_watch_partial_scan";
-        doneWhen = "Inspect reports a complete scan of the watched code. Re-run explain to check the watch.";
-      } else if (allowed) {
-        template = "code_watch_baseline_missing";
-        doneWhen = "Review records a baseline for the watch against the current complete scan.";
-      }
-      return makeAction(`${d.id}:watch:${glob}`, {
-        kind: "resolve_conflict", actor: "agent", blocking: [d.id],
-        template,
-        params: { decision: d.id },
-        argv: partial ? ["inspect"] : ["review", "<proposal.json>", "--rebase"],
-        doneWhen,
-      });
-    });
+    const missingFactWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
+      status === "not_evaluated" && "fact_changed" in predicate && !Object.hasOwn(d.deps.facts, predicate.fact_changed) ? [predicate.fact_changed] : []));
+    const missingReqWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
+      status === "not_evaluated" && "requirement_changed" in predicate && !Object.hasOwn(d.deps.requirements, predicate.requirement_changed) ? [predicate.requirement_changed] : []));
+    const actions = [
+      ...[...unknownGlobs].map((glob) => {
+        const allowed = allowedCodeGlob(glob);
+        const entrypoint = allowed && entrypointLimitsWatch(m, glob);
+        const uninventoried = allowed && !entrypoint && inventoryLimitsWatch(m, glob);
+        const partial = allowed && m.code.scope.not_examined.length > 0;
+        let template = "code_watch_glob_invalid";
+        let doneWhen = "The proposal replaces the invalid code_changed glob and review records the updated watch.";
+        if (entrypoint) {
+          template = "code_watch_entrypoint_scan";
+          const scan = partial ? "Use inspect to identify and resolve skipped inputs until it reports a complete scan. " : "Use inspect to identify the files the Worker scan covers. ";
+          doneWhen = `${scan}Replace the glob with exact scanned paths and review to record their baselines. If additions outside that scan matter, record who will compare the matching files and when as a manual reconsideration condition.`;
+        } else if (uninventoried) {
+          template = "code_watch_uninventoried";
+          doneWhen = "The code scan only inventories JS/TS source files and configured D1 migration SQL files. Replace this watch with scanned source/migration paths or exact scanned paths and review to record their baselines, or record a manual reconsideration condition.";
+        } else if (partial) {
+          template = "code_watch_partial_scan";
+          doneWhen = "Inspect reports a complete scan of the watched code. Re-run explain to check the watch.";
+        } else if (allowed) {
+          template = "code_watch_baseline_missing";
+          doneWhen = "Review records a baseline for the watch against the current complete scan.";
+        }
+        return makeAction(`${d.id}:watch:${glob}`, {
+          kind: "resolve_conflict", actor: "agent", blocking: [d.id],
+          template,
+          params: { decision: d.id, glob: glob.replace(/[\r\n\t]+/g, " ").slice(0, 200) },
+          argv: partial && !uninventoried ? ["inspect"] : ["review", "<proposal.json>", "--rebase"],
+          doneWhen,
+        });
+      }),
+      ...[...missingFactWatches].map((fact) =>
+        makeAction(`${d.id}:watch:fact:${fact}`, {
+          kind: "resolve_conflict", actor: "agent", blocking: [d.id],
+          template: "fact_watch_baseline_missing",
+          params: { decision: d.id, fact },
+          argv: ["review", "<proposal.json>", "--rebase"],
+          doneWhen: `Review with --rebase records a baseline for ${fact} in ${d.id}.`,
+        }),
+      ),
+      ...[...missingReqWatches].map((requirement) =>
+        makeAction(`${d.id}:watch:req:${requirement}`, {
+          kind: "resolve_conflict", actor: "agent", blocking: [d.id],
+          template: "requirement_watch_baseline_missing",
+          params: { decision: d.id, requirement },
+          argv: ["review", "<proposal.json>", "--rebase"],
+          doneWhen: `Review with --rebase records a baseline for ${requirement} in ${d.id}.`,
+        }),
+      ),
+    ];
     return {
       parts: {
         results: [ex],
