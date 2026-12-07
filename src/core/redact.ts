@@ -10,8 +10,10 @@ const CF_PREFIXED = /\bcf(?:ut|at|k)_[A-Za-z0-9]{40}(?:[0-9a-f]{8})?(?![A-Za-z0-
 // A standalone 40-char run mixing upper and lower case, like a Cloudflare API token. A digit is not required: a random
 // token lacks one now and then. Git SHAs and digests (lower-case hex), env var names (no lower case) and FlarePlan IDs survive.
 const TOKEN40 = /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])[A-Za-z0-9_-]{40}(?![A-Za-z0-9_-])/g;
-// The legacy Cloudflare global API key: exactly 37 lower-case hex characters. No git SHA or digest has that length.
-const GLOBAL_KEY37 = /(?<![A-Za-z0-9_-])[0-9a-f]{37}(?![A-Za-z0-9_-])/g;
+// Legacy Cloudflare global API keys are 37-45 lower-case hex characters. Redact 37-39 and 41-45 standalone
+// (leaving 40-char git SHAs untouched), and redact 37-45 including 40 when preceded by an API key header/var name.
+const GLOBAL_KEY_HEX = /(?<![A-Za-z0-9_-])(?:[0-9a-f]{37,39}|[0-9a-f]{41,45})(?![A-Za-z0-9_-])/g;
+const GLOBAL_KEY_CTX = /\b((?:x-auth-key|cloudflare_api_key)\s*[:=]\s*)[0-9a-f]{37,45}(?![A-Za-z0-9_-])/gi;
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -25,6 +27,7 @@ export function redactOutput(text: string, known: { accountIds: string[]; canari
     .replace(JWT, "<redacted>")
     .replace(SK, "<redacted>")
     .replace(CF_PREFIXED, "<redacted>")
-    .replace(GLOBAL_KEY37, "<redacted>")
+    .replace(GLOBAL_KEY_CTX, "$1<redacted>")
+    .replace(GLOBAL_KEY_HEX, "<redacted>")
     .replace(TOKEN40, (m) => (ID_RE.test(m) ? m : "<redacted>"));
 }

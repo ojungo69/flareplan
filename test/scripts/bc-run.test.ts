@@ -45,8 +45,8 @@ describe("evals/bc/run.py", () => {
     expect(py('m.aggregate("p1", D, {"must_find": 1, "must_not_claim": 0})', empty)).toMatchObject({ error: expect.stringContaining("answer key") });
     const full = [run("opus", "BC", [item("must_find", 0)]), run("opus", "CB", [item("must_find", 0)]), run("codex", "BC", [item("must_find", 0)]), run("codex", "CB", [item("must_find", 0)])];
     expect(py('m.aggregate("p1", D, {"must_find": 1, "must_not_claim": 0})', full)).toMatchObject({ must_find: 1, items: [expect.objectContaining({ list: "must_find", index: 0 })] });
-    // A key that could not be read is not a license to accept any list.
-    expect(py('m.aggregate("p1", D, None)', full)).toMatchObject({ error: expect.any(String) });
+    // An empty or missing key is not a license to accept any list.
+    expect(py('m.aggregate("p1", D, {})', full)).toMatchObject({ error: expect.any(String) });
   });
 
   it("marks a run whose transcript cannot be found as unaudited, not clean", () => {

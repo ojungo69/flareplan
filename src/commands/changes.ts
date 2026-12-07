@@ -42,9 +42,11 @@ export const changes: Command = (argv, ctx) =>
       return { account: null, repair: error.repair };
     });
     const model = await loadModel(root, { now: ctx.now, account });
-    // Missing account evidence here is a registry problem, not a change in the account or in any linked rule result.
-    const results = repair ? undefined : await runChecks(model, ALL_RULES, fileCheckCache(root));
-    const created = await computeImpacts(root, model, ctx.now, results);
+    // Missing account evidence here is a registry problem: defer only account-dependent rules while preserving their prior baselines.
+    const deferredRules = repair ? new Set(ALL_RULES.filter((r) => r.reads.includes("account")).map((r) => r.id)) : undefined;
+    const rulesToRun = deferredRules ? ALL_RULES.filter((r) => !deferredRules.has(r.id)) : ALL_RULES;
+    const results = await runChecks(model, rulesToRun, fileCheckCache(root));
+    const created = await computeImpacts(root, model, ctx.now, results, deferredRules);
     const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
     const { state, entries } = await readDirectory(ctx.fetcher);
     const fresh = unclassifiedProducts(entries, model.catalog);
@@ -74,7 +76,7 @@ export const changes: Command = (argv, ctx) =>
         actions,
         errors: [],
         untrusted,
-        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}.${repair ? " Account registry unreadable; rule status comparison deferred." : ""} Directory diff is against the catalog.`,
+        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}.${repair ? " Account registry unreadable; account-dependent rule status comparison deferred." : ""} Directory diff is against the catalog.`,
       },
       render: renderChanges,
     };

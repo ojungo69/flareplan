@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import * as z from "zod";
-import { actionsOf, makeAction } from "../core/actions.ts";
+import { actionsOf, makeAction, workKey } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
@@ -98,25 +98,36 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
 
 /** Decision blockers first, then scope tokens, then fails by severity, then stale evidence, then the rest (spec §13.3). */
 function ranked(actions: readonly Action[], results: readonly CheckResult[]): Action[] {
-  const from = new Map<string, { severity: number; fail: boolean; stale: boolean }>();
+  type Meta = { severity: number; fail: boolean; stale: boolean };
+  const merge = (seen: Meta | undefined, r: CheckResult): Meta => ({
+    severity: Math.min(seen?.severity ?? 9, SEVERITY[r.severity]),
+    fail: (seen?.fail ?? false) || r.status === "fail",
+    stale: (seen?.stale ?? false) || r.freshness === "stale" || r.freshness === "conflict",
+  });
+  const byId = new Map<string, Meta>();
+  const byWork = new Map<string, Meta>();
   for (const r of results) {
     for (const a of r.actions) {
-      const seen = from.get(a.id);
-      from.set(a.id, {
-        severity: Math.min(seen?.severity ?? 9, SEVERITY[r.severity]),
-        fail: (seen?.fail ?? false) || r.status === "fail",
-        stale: (seen?.stale ?? false) || r.freshness === "stale" || r.freshness === "conflict",
-      });
+      byId.set(a.id, merge(byId.get(a.id), r));
+      const wk = workKey(a);
+      byWork.set(wk, merge(byWork.get(wk), r));
     }
   }
+  const metaOf = (a: Action): Meta | undefined => {
+    const m1 = byId.get(a.id);
+    const m2 = byWork.get(workKey(a));
+    if (!m1) return m2;
+    if (!m2) return m1;
+    return { severity: Math.min(m1.severity, m2.severity), fail: m1.fail || m2.fail, stale: m1.stale || m2.stale };
+  };
   const tier = (a: Action) => {
-    const r = from.get(a.id);
+    const r = metaOf(a);
     if (a.blocking.some((b) => RECORD_ID.test(b))) return 0;
     if (a.blocking.some((b) => SCOPE_TOKENS.has(b))) return 1;
     return r?.fail ? 2 : r?.stale ? 3 : 4;
   };
   return actions
-    .map((a, i) => ({ a, i, t: tier(a), s: from.get(a.id)?.severity ?? 9 }))
+    .map((a, i) => ({ a, i, t: tier(a), s: metaOf(a)?.severity ?? 9 }))
     .sort((x, y) => x.t - y.t || x.s - y.s || x.i - y.i)
     .map((x) => x.a);
 }
@@ -174,13 +185,14 @@ export interface ObligationTemplateOut {
  */
 export function templatesFor(m: Model, results: readonly CheckResult[], shown: readonly Action[], invocation: readonly string[]): ObligationTemplateOut[] {
   const ids = new Set(shown.map((a) => a.id));
+  const shownWork = new Set(shown.map(workKey));
   const want = JSON.stringify(["flareplan", ...invocation]);
   const forReq = invocation[1] === "--for" ? invocation[2] : undefined;
   const out = new Map<string, ObligationTemplateOut>();
   for (const r of results) {
     for (const a of r.actions) {
       const kind = a.why.params.kind;
-      if (!ids.has(a.id) || a.why.template !== "obligation_missing" || JSON.stringify(a.do.argv) !== want) continue;
+      if (!(ids.has(a.id) || shownWork.has(workKey(a))) || a.why.template !== "obligation_missing" || JSON.stringify(a.do.argv) !== want) continue;
       if (typeof kind !== "string" || !OBLIGATION_KINDS.has(kind) || !CodeKey.safeParse(r.subject).success) continue;
       const k = kind as ObligationKind;
       const max = m.requirements.find((x) => x.id === forReq)?.input.semantics.max_propagation_seconds ?? null;

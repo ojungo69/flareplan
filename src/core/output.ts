@@ -17,6 +17,7 @@ export interface EnvelopeParts {
 
 // Controls, bidi, zero-width, tag and unassigned characters, astral ones included (spec §13.2).
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+const UNSAFE_NO_WS = new RegExp(`(?![\\t\\n\\r])[${UNSAFE_CHARS}]`, "gu");
 type Known = Parameters<typeof redactOutput>[1];
 type Redact = (s: string) => string;
 const NO_KNOWN_SECRETS: Known = { accountIds: [] };
@@ -101,13 +102,27 @@ function textLines(env: Envelope, redact: Redact): string[] {
   ];
 }
 
+function redactJsonString(s: string, redact: Redact): string {
+  const direct = redact(s);
+  const noHidden = direct.replace(UNSAFE_NO_WS, "");
+  const hiddenRedacted = redact(noHidden);
+  const candidate = hiddenRedacted !== noHidden ? hiddenRedacted : direct;
+  const noControl = candidate.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
+  const fullRedacted = redact(noControl);
+  if (fullRedacted !== noControl) return fullRedacted;
+  const collapsed = candidate.replace(UNSAFE, "");
+  const collapsedRedacted = redact(collapsed);
+  return collapsedRedacted !== collapsed ? collapsedRedacted : candidate;
+}
+
 /** Redact keys and values before JSON escapes characters that can be part of a secret or its separator. */
 export function stringifyRedactedJson(value: object, redact: Redact): string {
+  const cleanField = (s: string) => redactJsonString(s, redact);
   return JSON.stringify(value, (_, field: unknown) => {
-    if (typeof field === "string") return redact(field);
+    if (typeof field === "string") return cleanField(field);
     if (field === null || typeof field !== "object" || Array.isArray(field)) return field;
 
-    const entries = Object.entries(field).map(([key, v]) => ({ key, clean: redact(key), v }));
+    const entries = Object.entries(field).map(([key, v]) => ({ key, clean: cleanField(key), v }));
     if (entries.every(({ key, clean }) => key === clean)) return field;
     const reserved = new Set(entries.map(({ clean }) => clean));
     const out: Record<string, unknown> = Object.create(null);

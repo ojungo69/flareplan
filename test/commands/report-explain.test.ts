@@ -84,12 +84,12 @@ describe("report", { timeout: 30_000 }, () => {
     expect(html).not.toContain("<redacted>");
   });
 
-  it("html with --json lists the cited quotes and headings in untrusted[]", async () => {
+  it("html with --json puts cited quotes and headings only in untrusted[], not in results[].report.content", async () => {
     const r = await sb.run(["report", "--format", "html", "--json"]);
     const content = reportOf(r).content as string;
     expect(r.env?.untrusted.length).toBeGreaterThan(0);
     const texts = r.env!.untrusted.map((u) => u.text);
-    expect(texts.some((t) => content.includes(t.slice(0, 40)))).toBe(true);
+    expect(texts.every((t) => t.length < 20 || !content.includes(t.slice(0, 40)))).toBe(true);
     expect(r.env!.untrusted.every((u) => u.provenance === "documented" && u.source.startsWith("SF-"))).toBe(true);
   });
 

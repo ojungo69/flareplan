@@ -28,7 +28,7 @@ export const report: Command = (argv, ctx) =>
     // Same order as check: a hand-edited or unreadable ledger is listed, and a broken one stops the model load.
     const problems = await ledgerProblems(root);
     const found = problems.map((p) => problemResult(p.problem, p.path));
-    const broken = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable");
+    const broken = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable" || p.problem === "missing_event");
     const model = broken ? null : await loadModel(root, { now: ctx.now });
     // The settings file is separate from the ledger and usually still readable; if not, the name stays unknown.
     const settings = model?.settings ?? (await loadSettings(root).catch(() => null));
@@ -36,11 +36,13 @@ export const report: Command = (argv, ctx) =>
     const runs = format === "html" && model ? await localRuns(root, model.decisions.flatMap((d) => d.obligations.flatMap((o) => (o.last_run ? [o.last_run.run] : [])))) : undefined;
     const doc = buildReport(model ?? { settings: { project: settings?.project ?? "unknown" }, decisions: [], now: ctx.now }, [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])], lang, model !== null, format === "html", runs);
     const redact = (t: string) => redactOutput(t, known);
-    // The HTML carries documentation text (quotes, headings): list it in untrusted[] like review does (spec §13.2).
+    // The HTML carries documentation text (quotes, headings): keep it only in untrusted[] for --json, and display it in standalone HTML.
     const untrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
-    const markdown = format === "md" ? renderReportMarkdown(doc, redact) : format === "html" ? renderReportHtml(doc, redact) : null;
+    const markdown = format === "md" ? renderReportMarkdown(doc, redact) : null;
+    const html = format === "html" ? renderReportHtml(doc, redact) : null;
+    const htmlJson = format === "html" ? renderReportHtml(doc, redact, { omitExternalText: true }) : null;
     return {
-      parts: { results: [{ report: { format, lang, content: markdown ?? doc } }], actions: [], errors: [], untrusted, summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results` },
-      render: () => markdown ?? stringifyRedactedJson(doc, redact),
+      parts: { results: [{ report: { format, lang, content: markdown ?? htmlJson ?? doc } }], actions: [], errors: [], untrusted, summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results` },
+      render: () => markdown ?? html ?? stringifyRedactedJson(doc, redact),
     };
   });

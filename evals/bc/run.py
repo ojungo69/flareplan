@@ -211,14 +211,14 @@ def key_items(key_text: str) -> dict:
     return counts
 
 
-def aggregate(task: str, judged: list, expected: dict | None = None) -> dict:
+def aggregate(task: str, judged: list, expected: dict) -> dict:
     """Per item and arm: yes with 3 or 4 of 4 scorings, no with 0 or 1, split with 2 (protocol §Aggregation).
     `expected` is key_items of the answer key: every run must list exactly those items, or the task is an error."""
     runs = [j for j in judged if j["task"] == task and j.get("ok")]
     shapes = {(j["judge"], j["order"]): sorted((i["list"], i["index"]) for i in j["items"]) for j in runs}
-    want = None if expected is None else sorted((name, n) for name, c in expected.items() for n in range(c))
-    if len(runs) != 4 or len({tuple(s) for s in shapes.values()}) != 1 or want is None or not want or any(s != want for s in shapes.values()):
-        return {"task": task, "error": "judge runs missing, listing the key differently, or not covering the answer key", "shapes": {f"{k[0]}/{k[1]}": len(v) for k, v in shapes.items()}, "expected_items": len(want or [])}
+    want = sorted((name, n) for name, c in expected.items() for n in range(c)) if isinstance(expected, dict) else []
+    if len(runs) != 4 or not want or any(s != want for s in shapes.values()):
+        return {"task": task, "error": "judge runs missing, listing the key differently, or not covering the answer key", "shapes": {f"{k[0]}/{k[1]}": len(v) for k, v in shapes.items()}, "expected_items": len(want)}
     votes = {}
     for j in runs:
         first, second = ("B", "C") if j["order"] == "BC" else ("C", "B")
@@ -320,24 +320,40 @@ def worktree_inputs(frozen: Path) -> dict:
     }
 
 
-def conditions(frozen: Path, heldout: Path, task: str, arm: str, prompt: str) -> dict:
-    """Fingerprint the worktree the plugin uses and the inputs staged for this arm."""
+def _hash_manifest(value) -> str:
+    return sha256_bytes(json.dumps(value, sort_keys=True).encode())
+
+
+def shared_conditions(frozen: Path, include_worktree: bool = True) -> dict:
+    """Fingerprint inputs shared across all tasks in a stage (checkout, reference files, solver config)."""
     head = subprocess.run(["git", "-C", str(frozen), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True).stdout.strip()
-    def hash_manifest(value) -> str:
-        return sha256_bytes(json.dumps(value, sort_keys=True).encode())
     return {
         "tree": head,
-        "worktree": hash_manifest(worktree_inputs(frozen)) if arm == "C" else None,
-        "reference": hash_manifest({name: file_hash(p) for name, p in reference_files(frozen).items()}),
-        "fixtures": hash_manifest(file_hashes(heldout / "tasks" / task)),
-        "prompt": sha256_bytes(prompt.encode()),
-        "solver_config": hash_manifest({
+        "worktree": _hash_manifest(worktree_inputs(frozen)) if include_worktree else None,
+        "reference": _hash_manifest({name: file_hash(p) for name, p in reference_files(frozen).items()}),
+        "solver_config": _hash_manifest({
             "options": arm_options(),
             "timeout_seconds": ARM_TIMEOUT_S,
             "account_env": ARM_ACCOUNT_ENV,
             "cf_stub": STUB_CF,
             "config_files": {name: file_hash(HERE / name) for name in ("answer.schema.json", "mcp-docs.json")},
         }),
+    }
+
+
+def conditions(frozen: Path, heldout: Path, task: str, arm: str, prompt: str, shared: dict | None = None) -> dict:
+    """Fingerprint the worktree the plugin uses and the inputs staged for this arm."""
+    base = shared if shared is not None else shared_conditions(frozen, include_worktree=(arm == "C"))
+    worktree = base["worktree"] if arm == "C" else None
+    if arm == "C" and worktree is None:
+        worktree = _hash_manifest(worktree_inputs(frozen))
+    return {
+        "tree": base["tree"],
+        "worktree": worktree,
+        "reference": base["reference"],
+        "fixtures": _hash_manifest(file_hashes(heldout / "tasks" / task)),
+        "prompt": sha256_bytes(prompt.encode()),
+        "solver_config": base["solver_config"],
     }
 
 
@@ -376,11 +392,12 @@ def main() -> None:
         only = {tuple(x.split(":")) for x in a.only.split(",") if x}
         jobs = []
         started = {}
+        pre_shared = shared_conditions(a.frozen, include_worktree=any((not only or (t, "C") in only) for t in tasks))
         for task in tasks:
             for arm in ("B", "C"):
                 if only and (task, arm) not in only:
                     continue
-                started[task, arm] = conditions(a.frozen, a.heldout, task, arm, prompts[arm])
+                started[task, arm] = conditions(a.frozen, a.heldout, task, arm, prompts[arm], shared=pre_shared)
                 sandbox = roots[arm] / task
                 copy_task(a.heldout / "tasks" / task, sandbox)
                 ref = sandbox / "reference"
@@ -394,6 +411,7 @@ def main() -> None:
         with futures.ThreadPoolExecutor(max_workers=6) as pool:
             done = list(pool.map(run_arm, jobs))
         common = ["flareplan-heldout", "answer_key", str(REPO), str(results_dir)] + ([real_cf] if real_cf else [])
+        post_shared = shared_conditions(a.frozen, include_worktree=any(r["arm"] == "C" for r in done))
         for r in done:
             own = str(roots[r["arm"]])
             # Every other sandbox root under --out, earlier runs' included.
@@ -401,7 +419,7 @@ def main() -> None:
             forbidden = common + others + ([str(a.frozen)] if r["arm"] == "B" else [])
             task, arm = r["task"], r["arm"]
             r["conditions"] = started[task, arm]
-            if r["conditions"] != conditions(a.frozen, a.heldout, task, arm, prompts[arm]):
+            if r["conditions"] != conditions(a.frozen, a.heldout, task, arm, prompts[arm], shared=post_shared):
                 raise SystemExit(f"solver inputs changed during the run: {task}:{arm}")
             r["audit"] = audit(r, forbidden)
             r["valid"] = bool(r.get("ok")) and not r["audit"]["hits"]
@@ -428,7 +446,8 @@ def main() -> None:
         prompt_b = (HERE / "prompt-b.md").read_text()
         launcher = a.frozen / "plugin" / "scripts" / "flareplan"
         now_prompts = {"B": prompt_b, "C": prompt_b + (HERE / "prompt-c-extra.md").read_text().replace("{LAUNCHER}", str(launcher))}
-        stale = [f"{t}:{x}" for t in tasks for x in ("B", "C") if arms[f"{t}:{x}"].get("conditions") != conditions(a.frozen, a.heldout, t, x, now_prompts[x])]
+        judge_shared = shared_conditions(a.frozen, include_worktree=True)
+        stale = [f"{t}:{x}" for t in tasks for x in ("B", "C") if arms[f"{t}:{x}"].get("conditions") != conditions(a.frozen, a.heldout, t, x, now_prompts[x], shared=judge_shared)]
         if stale:
             raise SystemExit(f"not judging: runs made under other conditions (checkout, runtime dependencies, reference files, task files, prompt or solver configuration): {', '.join(stale)}")
         grading = grading_text(a.heldout)

@@ -30,8 +30,9 @@ export function makeAction(subject: string, spec: ActionSpec): Action {
   });
 }
 
-const sameWork = (a: Action, b: Action) =>
-  a.kind === b.kind && a.actor === b.actor && JSON.stringify(a.do.argv) === JSON.stringify(b.do.argv) && JSON.stringify(a.why) === JSON.stringify(b.why);
+export const workKey = (a: Action): string => JSON.stringify([a.kind, a.actor, a.do.argv, a.why]);
+
+export const sameWork = (a: Action, b: Action): boolean => workKey(a) === workKey(b);
 
 /** The actions of all results, once each. Equal IDs, and different IDs that ask for the same command, collapse into the first; their `blocking` lists are united. */
 export function actionsOf(results: readonly CheckResult[]): Action[] {

@@ -95,8 +95,8 @@ export const MUTATIONS: Mutation[] = [
     id: "fact-changed-never-fires",
     what: "a fact_changed predicate never fires (case 10)",
     file: "src/changes/predicates.ts",
-    find: '    if (f && f.freshness !== "current") return "fired";',
-    replace: '    if (f && f.freshness !== "current") return "not_fired";',
+    find: '    if (f && f.freshness !== "current") return "fired";\n    return f ? "not_fired" : s;',
+    replace: '    if (f && f.freshness !== "current") return "not_fired";\n    return "not_fired";',
     killers: ["evals/dev/10-rejection-reason-changed", "test/changes/changes.test.ts"],
   },
   {

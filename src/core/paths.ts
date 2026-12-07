@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, link, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { makeAction } from "./actions.ts";
 import { sha256Hex } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
 
-/** Never read .dev.vars or .env* as registered tests, including aliases on case-insensitive filesystems. */
+/** Never read .dev.vars* or .env* as registered tests or agent JSON, including Windows paths and case-insensitive aliases. */
 export const isSecretsFile = (path: string): boolean =>
-  /^\.(?:dev\.vars|env)(?:\..*)?$/.test(posix.basename(posix.normalize(path)).normalize("NFKC").toLowerCase());
+  /^\.(?:dev\.vars(?:\..*)?|env)/.test(posix.basename(posix.normalize(path.replaceAll("\\", "/"))).normalize("NFKC").toLowerCase());
 
 export interface StateRoot {
   repo: string;
@@ -146,9 +147,41 @@ export async function writeFileAtomic(path: string, data: string, mode = 0o644):
 /** What link() gives on a volume without hard links (exFAT, some network mounts). */
 const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV"]);
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function pidIsDead(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return errno(e) === "ESRCH";
+  }
+}
+
+/** Remove an orphaned `.name.<dead-pid>.<8hex>.tmp` link left if an earlier createFileExclusive crashed after link(). */
+async function cleanOrphanPublishLink(path: string, ownTmp: string): Promise<void> {
+  const st = await lstat(path).catch(() => null);
+  if (!st || !st.isFile() || st.nlink !== 2) return;
+  const dir = dirname(path);
+  const pattern = new RegExp(`^\\.${escapeRe(basename(path))}\\.(\\d+)\\.[0-9a-f]{8}\\.tmp$`);
+  const entries = await readdir(dir).catch(() => [] as string[]);
+  for (const name of entries) {
+    const m = pattern.exec(name);
+    if (!m) continue;
+    const candidate = join(dir, name);
+    if (candidate === ownTmp || !pidIsDead(Number(m[1]))) continue;
+    const cst = await lstat(candidate).catch(() => null);
+    if (cst && cst.isFile() && cst.dev === st.dev && cst.ino === st.ino) {
+      await unlink(candidate).catch(() => {});
+      return;
+    }
+  }
+}
+
 /**
- * Creates `path` only if absent by linking a complete temp file. An exclusive rename would also avoid the
- * interval in which readers reject the two links, and the orphaned temp name if the writer crashes there.
+ * Creates `path` only if absent by linking a complete temp file. On EEXIST, cleans up an orphaned temp link
+ * from a crashed publish on the same inode so retries recover automatically.
  */
 export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
   const tmp = await writeTemp(path, data, mode);
@@ -157,7 +190,10 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
     return true;
   } catch (e) {
     const code = errno(e);
-    if (code === "EEXIST") return false;
+    if (code === "EEXIST") {
+      await cleanOrphanPublishLink(path, tmp);
+      return false;
+    }
     if (!NO_HARD_LINKS.has(code ?? "")) throw e;
     // Some filesystems refuse the link operation before testing whether the destination exists.
     try {
@@ -219,8 +255,14 @@ export async function openReadableFile(path: string) {
     throw e;
   }
   try {
-    const st = await fh.stat();
+    let st = await fh.stat();
     if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
+    // Retry briefly when nlink === 2: a concurrent createFileExclusive briefly holds the temp link until unlink().
+    for (const delayMs of [5, 10, 20, 40, 80]) {
+      if (st.nlink !== 2) break;
+      await sleep(delayMs);
+      st = await fh.stat();
+    }
     // 0 is a file deleted since the open (a lock just released), not a second name.
     if (st.nlink > 1) throw new FlareplanError("E_NOT_ALLOWED", { path, expected: "a file with one name (a hard link can give a secrets file another)", got: "hard_link" });
     return { fh, size: st.size };

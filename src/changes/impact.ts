@@ -180,9 +180,15 @@ interface StatusChange { rule: string; from: CheckResult["status"]; to: CheckRes
  * Last status per rule and subject, kept in the private state dir so a status change can be told from "unchanged" (spec §7 step 5).
  * Reads only: the caller saves the new baseline after the impacts are written, so a failed run keeps the old one and the retry sees the change again.
  */
-async function statusChanges(root: StateRoot, results: readonly CheckResult[]): Promise<{ changed: Map<string, StatusChange[]>; save: () => Promise<void> }> {
+async function statusChanges(root: StateRoot, results: readonly CheckResult[], deferredRules?: ReadonlySet<string>): Promise<{ changed: Map<string, StatusChange[]>; save: () => Promise<void> }> {
   const prev = await readStatuses(root);
   const next: Record<string, StatusRecord> = {};
+  if (prev && deferredRules && deferredRules.size > 0) {
+    for (const [k, val] of Object.entries(prev)) {
+      const ruleId = k.slice(0, k.indexOf("\0"));
+      if (deferredRules.has(ruleId)) next[k] = val;
+    }
+  }
   const changed = new Map<string, StatusChange[]>();
   for (const r of results) {
     const k = statusKey(r.rule, r.subject);
@@ -234,9 +240,9 @@ export async function notifyingImpacts(root: StateRoot, m: Model, now: string): 
  * judgement. Idempotent: an impact is keyed by decision, trigger and the digests, so the same change writes once.
  * Returns only the impacts written by this call.
  */
-export async function computeImpacts(root: StateRoot, m: Model, now: string, results?: readonly CheckResult[]): Promise<ChangeImpact[]> {
+export async function computeImpacts(root: StateRoot, m: Model, now: string, results?: readonly CheckResult[], deferredRules?: ReadonlySet<string>): Promise<ChangeImpact[]> {
   const ledger = await openLedger(root);
-  const status = results ? await statusChanges(root, results) : null;
+  const status = results ? await statusChanges(root, results, deferredRules) : null;
   const statusChanged = status?.changed ?? new Map<string, StatusChange[]>();
   const written: ChangeImpact[] = [];
   for (const d of m.decisions) {

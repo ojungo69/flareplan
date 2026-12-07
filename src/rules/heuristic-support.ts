@@ -269,7 +269,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       kind: "run_obligation",
       actor: "agent",
       template: "obligation_missing",
-      params: { kind: f.kind },
+      params: { kind: f.kind, obligation_key: obligationKey(f.kind, f.subject) },
       argv: f.forReq ? ["next", "--for", f.forReq] : ["next"],
       doneWhen: `an obligation of kind ${f.kind} for this code has a current passing run with a failing negative control${limit}`,
     })];

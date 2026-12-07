@@ -102,7 +102,7 @@ export const check: Command = (argv, ctx) =>
     // A ledger file edited by hand is reported, not trusted. One that cannot be read at all stops the model load.
     const problems = await ledgerProblems(root);
     const found = problems.map((p) => problemResult(p.problem, p.path));
-    const model = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable") ? null : await loadModel(root, { now: ctx.now });
+    const model = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable" || p.problem === "missing_event") ? null : await loadModel(root, { now: ctx.now });
     const checks = model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [];
     const full = flags.full === true && model ? fullReview(model) : null;
     const all = [...found, ...checks, ...(full?.results ?? [])];

@@ -44,7 +44,9 @@ export function buildTable(schema: Schema, schemaSha256: string, wranglerVersion
       if (NOT_INHERITED.has(key)) validation = "not_inherited";
       else if (INHERITED.has(key)) validation = "inherited";
     }
-    const status: InheritanceStatus = !inEnv ? "top_level_only" : /not (automatically )?inherited/i.test(inEnv.description ?? "") ? "not_inherited" : "unknown";
+    let status: InheritanceStatus = "unknown";
+    if (!inEnv) status = "top_level_only";
+    else if (/not (automatically )?inherited/i.test(inEnv.description ?? "")) status = "not_inherited";
     keys[key] = {
       status: o?.status ?? validation ?? status,
       sources: [ref(inEnv ? "RawEnvironment" : "RawConfig", key), ...(o?.fact ? [o.fact] : []), ...(validation ? [VALIDATION_SOURCE] : [])],

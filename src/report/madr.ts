@@ -1,9 +1,14 @@
 import { stringify } from "yaml";
 import { checkUrl } from "../collect/sources/fetcher.ts";
 import { GENERATED } from "../core/ledger.ts";
+import { redactOutput } from "../core/redact.ts";
+import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Claim, Decision } from "../core/schema/records.ts";
+
+const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+const defaultRedact = (s: string) => redactOutput(s, { accountIds: [] });
 
 export type MadrLang = "en" | "ja";
 
@@ -125,25 +130,35 @@ export function citedRefs(d: Cited): { facts: string[]; code: string[] } {
  */
 export function decisionSubjects(d: Pick<Decision, "id" | "requirements"> & Cited, requirements: readonly Pick<Model["requirements"][number], "id" | "input">[]): Set<string> {
   const { facts, code: codeKeys } = citedRefs(d);
-  return new Set([d.id, `ledger/decisions/${d.id}.json`, ...facts.map((f) => `ledger/facts/${f}.json`), ...d.requirements, ...codeKeys, ...d.requirements.flatMap((id) => requirements.find((x) => x.id === id)?.input.links?.code ?? [])]);
+  return new Set([
+    d.id,
+    `ledger/decisions/${d.id}.json`,
+    ...facts.map((f) => `ledger/facts/${f}.json`),
+    ...d.requirements,
+    ...codeKeys,
+    ...Object.keys(d.deps?.code ?? {}),
+    ...d.requirements.flatMap((id) => requirements.find((x) => x.id === id)?.input.links?.code ?? []),
+  ]);
 }
 
-/** An https link only for a URL the docs fetcher would fetch (allowed host, no query); anything else is a code span, so it is not a link. */
-function mdUrl(raw: string): string {
+/** An https link only for a URL the docs fetcher would fetch (allowed host, no query) and redaction leaves unchanged; else redacted code span. */
+function mdUrl(raw: string, redact: (s: string) => string): string {
+  const clean = (s: string) => redact(s.replace(UNSAFE, ""));
+  const safe = clean(raw);
   try {
     const u = checkUrl(raw);
-    if (u.search === "") return `<${u.href}>`;
+    if (u.search === "" && clean(u.href) === u.href && safe === raw) return `<${u.href}>`;
   } catch {
     // not fetchable: shown as code below
   }
-  return code(raw);
+  return code(safe);
 }
 
 /** Results about a decision (shared by the MADR and HTML views): an exact subject match, or an action that blocks it. */
 export const resultsAbout = (id: string, subjects: ReadonlySet<string>, results: readonly CheckResult[]): CheckResult[] =>
   results.filter((r) => subjects.has(r.subject) || r.actions.some((a) => a.blocking.includes(id)));
 
-export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: readonly CheckResult[]): string {
+export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: readonly CheckResult[], redact: (s: string) => string = defaultRedact): string {
   const t = LABELS[lang];
   const reqs = d.requirements.map((id) => ({ id, r: m.requirements.find((x) => x.id === id) }));
   const { facts, code: codeKeys } = citedRefs({ candidates: d.candidates, judgments: d.judgments });
@@ -210,7 +225,7 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
   if (facts.length === 0) out.push(`- ${t.none}`);
   for (const id of facts) {
     const f = m.facts.get(id);
-    out.push(f ? `- ${id}: ${md(f.section)} (${mdUrl(f.url)}), ${f.freshness}` : `- ${id}: ${t.missing}`);
+    out.push(f ? `- ${id}: ${md(redact(f.section))} (${mdUrl(f.url, redact)}), ${f.freshness}` : `- ${id}: ${t.missing}`);
   }
   out.push("", `${t.code}:`, "", ...(codeKeys.length > 0 ? codeKeys.map((k) => `- ${code(k)}`) : [`- ${t.none}`]), "");
   out.push(`${t.record}: ${d.id}, ${d.revision}`, "");

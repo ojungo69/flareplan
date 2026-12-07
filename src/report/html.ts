@@ -7,8 +7,8 @@ import { decisionListNotice, LABELS, normalize, type ReportDocument } from "./re
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 
 const EXTRA = {
-  en: { facts: "Cited facts", graph: "Dependency graph", source: "Source", statement: "Statement", test: "Test", strength: "Strength", code: "Code", general: "Other check results", missing: "not found", optionNote: "not the selected option", option: "Option", label: "Test label", needsReview: "needs review", suspicious: "suspicious content", edited: "hand-edited record", lastRun: "Last run", here: "here", elsewhere: "elsewhere, not run here", unknown: "unknown", never: "never run" },
-  ja: { facts: "引用した事実", graph: "依存のグラフ", source: "出所", statement: "記述", test: "テスト", strength: "強さ", code: "コード", general: "その他の検査の結果", missing: "見つからない", optionNote: "選ばなかった案", option: "案", label: "テストの区分", needsReview: "要レビュー", suspicious: "疑わしい内容", edited: "手で編集された記録", lastRun: "最後の実行", here: "ここ", elsewhere: "別の場所（ここでは未実行）", unknown: "不明", never: "未実行" },
+  en: { facts: "Cited facts", graph: "Dependency graph", source: "Source", statement: "Statement", test: "Test", strength: "Strength", code: "Code", general: "Other check results", missing: "not found", optionNote: "not the selected option", option: "Option", label: "Test label", needsReview: "needs review", suspicious: "suspicious content", edited: "hand-edited record", lastRun: "Last run", here: "here", elsewhere: "elsewhere, not run here", unknown: "unknown", never: "never run", seeUntrusted: "external documentation text omitted; see untrusted[]" },
+  ja: { facts: "引用した事実", graph: "依存のグラフ", source: "出所", statement: "記述", test: "テスト", strength: "強さ", code: "コード", general: "その他の検査の結果", missing: "見つからない", optionNote: "選ばなかった案", option: "案", label: "テストの区分", needsReview: "要レビュー", suspicious: "疑わしい内容", edited: "手で編集された記録", lastRun: "最後の実行", here: "ここ", elsewhere: "別の場所（ここでは未実行）", unknown: "不明", never: "未実行", seeUntrusted: "外部文書の引用と見出しは省略（untrusted[] を参照）" },
 } as const;
 
 /**
@@ -62,7 +62,7 @@ function graph(title: string, cols: { label: string; items: string[] }[], esc: E
 }
 
 /** `redact` is the output redaction of the command (account IDs, tokens); it runs inside esc(), before escaping. */
-export function renderReportHtml(doc: ReportDocument, redact: (s: string) => string = (s) => s): string {
+export function renderReportHtml(doc: ReportDocument, redact: (s: string) => string = (s) => s, opts?: { omitExternalText?: boolean }): string {
   const { esc, label, clean } = makeEsc(redact);
   const t = LABELS[doc.lang];
   const x = EXTRA[doc.lang];
@@ -102,7 +102,11 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
       parts.push(`<h4>${esc(x.facts)}</h4><ul>${dd.facts.map((id) => {
         const f = factById.get(id);
         const marks = f ? [f.needs_review ? x.needsReview : "", f.suspicious_content ? x.suspicious : "", edited(`ledger/facts/${id}.json`) ? x.edited : ""].filter((m) => m !== "").map((m) => ` <strong>[${esc(m)}]</strong>`).join("") : "";
-        return f ? `<li>${esc(id)} (${esc(f.freshness)})${marks} ${esc(x.source)}: ${link(f.url, esc, clean)}, ${esc(f.section)}<blockquote>${esc(f.quote)}</blockquote></li>` : `<li>${esc(id)}: ${esc(x.missing)}</li>`;
+        return f
+          ? opts?.omitExternalText
+            ? `<li>${esc(id)} (${esc(f.freshness)})${marks} ${esc(x.source)}: ${link(f.url, esc, clean)} <em>(${esc(x.seeUntrusted)})</em></li>`
+            : `<li>${esc(id)} (${esc(f.freshness)})${marks} ${esc(x.source)}: ${link(f.url, esc, clean)}, ${esc(f.section)}<blockquote>${esc(f.quote)}</blockquote></li>`
+          : `<li>${esc(id)}: ${esc(x.missing)}</li>`;
       }).join("")}</ul>`);
     }
     if (dd && dd.code.length > 0) parts.push(`<h4>${esc(x.code)}</h4><ul>${dd.code.map((k) => `<li>${esc(k)}</li>`).join("")}</ul>`);

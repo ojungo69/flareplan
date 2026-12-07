@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { lstat, open, readlink, realpath, unlink } from "node:fs/promises";
+import { hostname } from "node:os";
 import { isAbsolute, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { makeAction } from "./actions.ts";
@@ -62,9 +63,19 @@ function lockTime(info: Record<string, unknown> | null): number {
   return typeof info?.at === "string" ? Date.parse(info.at) : Number.NaN;
 }
 
+let pidNsPromise: Promise<string | null> | null = null;
+function currentPidNs(): Promise<string | null> {
+  return (pidNsPromise ??= readlink("/proc/self/ns/pid").catch(() => null));
+}
+
 async function lockIsStale(path: string, info: Record<string, unknown> | null): Promise<boolean> {
   // A live owner keeps its lock however old it is: a suspended writer (SIGSTOP, sleep) must not lose it mid-write.
-  if (info && "pid" in info) return !pidAlive(info.pid);
+  // Refuse automatic PID takeover when the lock was created on another host or in another PID namespace.
+  if (info && "pid" in info) {
+    if (typeof info.host === "string" && info.host !== hostname()) return false;
+    if (typeof info.pidns === "string" && info.pidns !== (await currentPidNs())) return false;
+    return !pidAlive(info.pid);
+  }
   const at = lockTime(info);
   // A lock with no readable timestamp (e.g. a crash right after create) ages by its mtime.
   const since = Number.isNaN(at) ? await lstat(path).then((s) => s.mtimeMs, () => Date.now()) : at;
@@ -128,7 +139,8 @@ async function takeOver(lockPath: string, staleRaw: string): Promise<boolean> {
 
 /** O_EXCL lock with guarded takeover (dead PID, or no PID and older than 60 s). `label` is the relative fallback for E_LOCKED. */
 export async function acquireLock(lockPath: string, waitMs: number, label: string): Promise<() => Promise<void>> {
-  const mine = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), nonce: randomUUID() });
+  const pidns = await currentPidNs();
+  const mine = JSON.stringify({ pid: process.pid, host: hostname(), ...(pidns ? { pidns } : {}), at: new Date().toISOString(), nonce: randomUUID() });
   const deadline = Date.now() + waitMs;
   for (;;) {
     if (await createExclusive(lockPath, mine)) {
