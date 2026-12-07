@@ -77,6 +77,8 @@ flareplan check --json
 flareplan inspect --account --json        # 任意: cf でアカウントを読み取りだけで一覧にする
 ```
 
+ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。
+
 判断して記録する:
 
 ```sh
@@ -154,6 +156,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 - 文書の事実は、確かめた種（2026-12-06 に引用を確かめた）と、`sources add` で足したページから始まります。`sources sync` で取り直します。
 - MCP サーバーはありません（設計で任意としたもの）。
 - 判断はリポジトリに入ります。アカウントの対応、信頼したリポジトリ、テストの実行記録はマシンごとです。
+- FlarePlan は確かめるだけでも状態の置き場所にロックを取るので、読み取り専用のチェックアウトでは `check` と `doctor` が `E_LOCKED` で止まります。
 
 ## 開発
 

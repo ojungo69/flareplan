@@ -91,6 +91,9 @@ flareplan check --json
 flareplan inspect --account --json        # optional: a read-only listing of the account through cf
 ```
 
+If the build writes a Wrangler config under `dist/`, or the repository has more than one, `check` asks which one
+to read: name it in `.flareplan/flareplan.yaml`, for example `config: wrangler.jsonc`.
+
 Decide and record:
 
 ```sh
@@ -180,6 +183,8 @@ With `--json`, every command prints one envelope:
   `sources add`; `sources sync` re-fetches them.
 - There is no MCP server; the design leaves it optional.
 - Decisions live in the repository; the account map, the trusted repositories and test runs are per machine.
+- FlarePlan takes a lock on its state root even to verify it, so on a read-only checkout `check` and `doctor` stop
+  with `E_LOCKED`.
 
 ## Development
 
