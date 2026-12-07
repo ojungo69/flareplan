@@ -6,7 +6,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 6,
+  version: 7,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -134,16 +134,39 @@ export const doClassDeclaration: Rule = {
           // Never state absence from a list that was not read: "*" is a spread, so neither list was read in full.
           const notRead = [unread("exports") ? "exports" : null, unread("migrations") ? "migrations" : null].filter((x) => x !== null);
           let message = `${b.class_name} has no declaration in exports or migrations.`;
+          let resultScope = scope;
+          let template = "do_class_undeclared";
+          let argv = ["check"];
+          let doneWhen = `${b.class_name} is declared in exports and found in the code, or the binding is confirmed to belong to another Worker`;
           if (inExports) {
-            message = m.config!.main === null
-              ? `${b.class_name} is declared in exports, but the config has no readable entrypoint (main), so whether the Worker exports that class is not known.`
-              : `${b.class_name} is declared in exports, but the Worker entrypoint does not export a Durable Object class with that name.`;
+            if (m.config!.main === null) {
+              message = `${b.class_name} is declared in exports, but the config has no readable entrypoint (main), so whether the Worker exports that class is not known.`;
+            } else if (m.code.scope.not_examined.length > 0) {
+              const seenGaps = new Set<string>();
+              const gaps = [...scope.not_examined, ...m.code.scope.not_examined].filter((g) => {
+                const k = `${g.item}\0${g.reason}`;
+                if (seenGaps.has(k)) return false;
+                seenGaps.add(k);
+                return true;
+              });
+              resultScope = {
+                examined: [...scope.examined, `code snapshot ${m.code.id}`],
+                not_examined: gaps,
+              };
+              message = `${b.class_name} is declared in exports, but parts of the code were not examined, so whether the Worker entrypoint exports that Durable Object class could not be confirmed.`;
+              template = "do_class_export_unconfirmed";
+              argv = ["inspect"];
+              doneWhen = `inspect examines the skipped files or imports and confirms whether the Worker entrypoint exports ${b.class_name}`;
+            } else {
+              message = `${b.class_name} is declared in exports, but the Worker entrypoint does not export a Durable Object class with that name.`;
+            }
           } else if (notRead.length > 0) {
             message = `${b.class_name} is not declared in the parts of exports and migrations that were read, and ${notRead.join(" and ")} could not be read literally, so whether it is declared there is not known.`;
           }
           out.push(
             result(rule, {
               ...base,
+              scope: resultScope,
               status: "unknown",
               provenance: "inferred",
               severity: "medium",
@@ -153,10 +176,10 @@ export const doClassDeclaration: Rule = {
                 makeAction(`${rule.id}:${subject}`, {
                   kind: "ask_user",
                   actor: "user",
-                  template: "do_class_undeclared",
+                  template,
                   params: { binding: b.name, env: env.name },
-                  argv: ["check"],
-                  doneWhen: `${b.class_name} is declared in exports and found in the code, or the binding is confirmed to belong to another Worker`,
+                  argv,
+                  doneWhen,
                 }),
               ],
             }),

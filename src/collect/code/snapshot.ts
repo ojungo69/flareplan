@@ -194,32 +194,56 @@ function withEntryExports(
   resolvedImports: Map<string, Map<string, string>>,
 ): CodeFact[] {
   if (entry === null) return facts;
+  type ResolvedExport = { file: string; local: string } | "ambiguous" | null;
   const byPath = new Map(parsed.filter((p) => p.ok).map((p) => [p.path, p]));
-  const memo = new Map<string, Map<string, { file: string; local: string }>>();
-  const resolveModule = (filePath: string, visiting: Set<string>): Map<string, { file: string; local: string }> => {
+  const memo = new Map<string, Map<string, ResolvedExport>>();
+  const resolveModule = (filePath: string, visiting: Set<string>): Map<string, ResolvedExport> => {
     const cached = memo.get(filePath);
     if (cached) return cached;
-    const out = new Map<string, { file: string; local: string }>();
+    const out = new Map<string, ResolvedExport>();
     if (visiting.has(filePath)) return out;
     const p = byPath.get(filePath);
     if (!p?.exports) return out;
     visiting.add(filePath);
+    const explicit = new Set<string>();
     for (const e of p.exports.named) {
-      if (e.local === null) continue;
-      if (e.from === null) {
+      explicit.add(e.exported);
+      if (e.local === null) {
+        out.set(e.exported, null);
+      } else if (e.from === null) {
         out.set(e.exported, { file: filePath, local: e.local });
       } else {
         const target = resolvedImports.get(filePath)?.get(e.from);
         const origin = target ? resolveModule(target, visiting).get(e.local) : undefined;
-        if (origin) out.set(e.exported, origin);
+        out.set(e.exported, origin ?? null);
       }
     }
+    const starOut = new Map<string, ResolvedExport>();
     for (const spec of p.exports.star) {
       const target = resolvedImports.get(filePath)?.get(spec);
       if (!target) continue;
       for (const [expName, origin] of resolveModule(target, visiting)) {
-        if (expName !== "default" && !out.has(expName)) out.set(expName, origin);
+        if (expName === "default" || explicit.has(expName)) continue;
+        if (!starOut.has(expName)) {
+          starOut.set(expName, origin);
+          continue;
+        }
+        const prev = starOut.get(expName);
+        if (
+          prev === "ambiguous" ||
+          origin === "ambiguous" ||
+          prev === null ||
+          origin === null ||
+          prev === undefined ||
+          prev.file !== origin.file ||
+          prev.local !== origin.local
+        ) {
+          starOut.set(expName, "ambiguous");
+        }
       }
+    }
+    for (const [expName, origin] of starOut) {
+      if (!explicit.has(expName)) out.set(expName, origin);
     }
     visiting.delete(filePath);
     memo.set(filePath, out);
@@ -228,6 +252,7 @@ function withEntryExports(
   const entryExports = resolveModule(posix.normalize(entry), new Set());
   const byOrigin = new Map<string, Set<string>>();
   for (const [expName, origin] of entryExports) {
+    if (expName === "default" || !origin || origin === "ambiguous") continue;
     const key = `${origin.file}\0${origin.local}`;
     (byOrigin.get(key) ?? byOrigin.set(key, new Set()).get(key)!).add(expName);
   }

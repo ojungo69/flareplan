@@ -187,6 +187,8 @@ function moduleExports(program: N): NonNullable<ParsedFile["exports"]> {
       if (sp.type === "ImportSpecifier") {
         const imported = keyName(sp.imported, false);
         if (imported) imports.set(sp.local.name, { imported, from: s.source.value });
+      } else if (sp.type === "ImportDefaultSpecifier" && sp.local?.type === "Identifier") {
+        imports.set(sp.local.name, { imported: "default", from: s.source.value });
       }
     }
   }
@@ -194,7 +196,23 @@ function moduleExports(program: N): NonNullable<ParsedFile["exports"]> {
   const star: string[] = [];
   for (const s of program.body as N[]) {
     if (s.type === "ExportAllDeclaration" && s.exportKind !== "type" && typeof s.source?.value === "string") {
-      star.push(s.source.value);
+      if (s.exported) {
+        // `export * as ns from "./mod"` creates one namespace export, not individual top-level re-exports.
+        const exported = keyName(s.exported, false);
+        if (exported) named.push({ exported, local: null, from: null });
+      } else {
+        star.push(s.source.value);
+      }
+    } else if (s.type === "ExportDefaultDeclaration" && s.exportKind !== "type") {
+      const d = unwrap(s.declaration);
+      if (d.type === "ClassDeclaration" || d.type === "ClassExpression") {
+        named.push({ exported: "default", local: d.id?.type === "Identifier" ? d.id.name : "default", from: null });
+      } else if (d.type === "Identifier") {
+        const imp = imports.get(d.name);
+        named.push(imp ? { exported: "default", local: imp.imported, from: imp.from } : { exported: "default", local: d.name, from: null });
+      } else {
+        named.push({ exported: "default", local: null, from: null });
+      }
     } else if (s.type === "ExportNamedDeclaration" && s.exportKind !== "type") {
       if (s.declaration) {
         const d = s.declaration;

@@ -288,7 +288,9 @@ const UNSUPPORTED = new Set(["ClassDeclaration", "ClassExpression", "ForInStatem
 const CHAIN_MAX = 100;
 
 type Role = "env" | "batch" | "messages" | "message";
-type Target = { fn: N; given: Map<string, Role> };
+type Decl = NonNullable<ReturnType<typeof declarationOf>>;
+type AckOrigin = { kind: "param"; index: number } | { kind: "decl"; decl: Decl };
+type Target = { fn: N; given: Map<string, Role>; args: N[] };
 type Bound = { scope: N; from: N | null; role?: Role; fixed: boolean; simple: boolean; loop?: boolean; key?: string };
 
 /** A declaration or a const whose value is exactly this arrow. */
@@ -299,7 +301,6 @@ function directFunction(fn: N, ctx: Ctx): boolean {
 }
 
 type Placed = { node: N; at: number; visit: string | null; effect?: SideEffect };
-type PlacedAck = { node: N; at: number; visit: string | null };
 type Decision = { node: N; duplicate: boolean; consumer: boolean };
 type ValueOnDuplicate = number | string | null | undefined | boolean;
 
@@ -307,7 +308,7 @@ type ValueOnDuplicate = number | string | null | undefined | boolean;
 function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen: Set<N>): {
   scope: Placed[];
   unseen: Placed[];
-  acks: PlacedAck[];
+  rootAcks: { at: number; decl: Decl }[];
   decisions(start: N, paths: ResultPath[], method: string | null): Decision[];
   roleOf(ref: N, visit: string | null): Role | undefined;
 } {
@@ -521,7 +522,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (prop.type === "Property" && keyName(prop.key, prop.computed) === "messages" && prop.value.type === "Identifier") given.set(prop.value.name, "messages");
         }
       }
-      return { fn, given };
+      return { fn, given, args };
     };
     const leafMemo = new Map<N, N[]>();
     const leavesOf = (expr: N, depth = 0): N[] => {
@@ -732,29 +733,59 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const callee = unwrap(n.callee);
       return memberName(callee) === "ack" && roleOf(callee.object) === "message";
     };
+    const ackOrigin = (expr: N): AckOrigin | null => {
+      let e = unwrap(expr);
+      const seen = new Set<N>();
+      while (e.type === "Identifier" && !seen.has(e)) {
+        seen.add(e);
+        if (changed(e) || rewriteOf(e)) return null;
+        const b = resolve(e);
+        if (!b?.fixed) return null;
+        if (b.from && b.simple && !b.loop) {
+          e = unwrap(b.from);
+          continue;
+        }
+        if (b.from === null && b.simple && isFunction(b.scope)) {
+          if (b.scope === f) {
+            const index = (f.params as N[]).findIndex((p) => p.type === "Identifier" && p.name === e.name);
+            return index >= 0 ? { kind: "param", index } : null;
+          }
+          const decl = declarationOf(e, ctx);
+          return decl ? { kind: "decl", decl } : null;
+        }
+        if (b.loop && b.simple) {
+          const decl = declarationOf(e, ctx);
+          return decl ? { kind: "decl", decl } : null;
+        }
+        return null;
+      }
+      return null;
+    };
     const knownIteration = (n: N) => {
       const list = unwrap(n.right);
       return !n.await && (list.type === "ArrayExpression" || roleOf(list) === "messages");
     };
-    return { nodes, parts, targetOf, leavesOf, callbackOf, messageIterator, allowed, effect, unseenValue, isAck, knownIteration, resolve, roleOf };
+    return { nodes, parts, targetOf, leavesOf, callbackOf, messageIterator, allowed, effect, unseenValue, isAck, ackOrigin, knownIteration, resolve, roleOf };
   };
   /**
    * Each same-file function followed, by function and the names its call gives known values (keyOf): visited once, it
    * keeps its own nodes and whether it runs code not seen; `callers` keeps where it is called from, a position in the
    * consumer or the key of a function that calls it. A call that gives other names known values is followed again.
    */
-  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[]; acks: N[] };
+  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[]; ackOrigins: AckOrigin[] };
+  type CallEdge = { fromKey: string | null; at: number | null; toKey: string; argOrigins: (AckOrigin | null)[] };
   type Lexical = { key: string | null; scope: ReturnType<typeof scopeOf>; parts: Set<N>; parent?: Lexical };
   const followed = new Map<string, Visit>();
   const callers = new Map<string, (number | string)[]>();
+  const callEdges: CallEdge[] = [];
   const callsTo = new Map<N, Set<N>>();
-  const acks: PlacedAck[] = [];
+  const rootAcks: { at: number; decl: Decl }[] = [];
   const roleAt = new Map<string | null, (n: N) => Role | undefined>();
   const lexicalParts = new Set<N>();
   const deferred: { fn: N; owner: Lexical }[] = [];
   const called = new Set<string>();
   const placement = (fn: N, owner: Lexical) => `${owner.key ?? "~"}>${ctx.index.get(fn)}`;
-  const follow = (t: Target, from: number | string, lexical?: Lexical) => {
+  const follow = (t: Target, from: number | string, lexical?: Lexical, argOrigins?: (AckOrigin | null)[]) => {
     if (t.fn === root) return;
     let owner = lexical;
     while (owner && !owner.parts.has(t.fn)) owner = owner.parent;
@@ -762,8 +793,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     if (part) called.add(part);
     const key = part ? `${part}:${keyOf(t)}` : keyOf(t);
     (callers.get(key) ?? callers.set(key, []).get(key)!).push(from);
+    if (argOrigins !== undefined) callEdges.push({ fromKey: typeof from === "string" ? from : null, at: typeof from === "number" ? from : null, toKey: key, argOrigins });
     if (followed.has(key)) return;
-    const own: Visit = { nodes: [], unseen: [], acks: [] };
+    const own: Visit = { nodes: [], unseen: [], ackOrigins: [] };
     followed.set(key, own);
     visit(t.fn, key, own, t.given, owner);
   };
@@ -790,7 +822,15 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         continue;
       }
       const notSeen = () => own ? own.unseen.push(n) : unseen.push({ node: n, at: n.start, visit: null });
-      const run = (t: Target) => follow(t, key ?? n.start, lexical);
+      const argsOf = (t: Target): (AckOrigin | null)[] => {
+        const origins: (AckOrigin | null)[] = [];
+        for (const a of t.args) {
+          if (a.type === "SpreadElement") break;
+          origins.push(s.ackOrigin(a));
+        }
+        return origins;
+      };
+      const run = (t: Target) => follow(t, key ?? n.start, lexical, argsOf(t));
       const effect = s.effect(n);
       if (effect || !effectOf.has(n)) {
         if (own) {
@@ -812,8 +852,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       // Still collect effects from callbacks we can name when the caller itself is outside the allowlist.
       if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
       if (n.type === "CallExpression" && s.isAck(n)) {
-        if (own) own.acks.push(n);
-        else acks.push({ node: n, at: n.start, visit: null });
+        const origin = s.ackOrigin(unwrap(n.callee).object);
+        if (origin) {
+          if (own) own.ackOrigins.push(origin);
+          else if (origin.kind === "decl") rootAcks.push({ at: n.start, decl: origin.decl });
+        }
       }
       const messages = s.messageIterator(n);
       const takesData = s.allowed(n, null) && !messages;
@@ -834,7 +877,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   // JavaScript runs some functions without a call written for them (a getter read, a thenable awaited): one no call
   // was seen for still counts, where it is written.
   for (const { fn, owner } of deferred) {
-    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map() }, owner.key ?? fn.start, owner);
+    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map(), args: [] }, owner.key ?? fn.start, owner);
   }
   // A function runs at every position in the consumer its callers run at, through any chain of calls (recursion too):
   // its effects and unseen code count at each of them.
@@ -856,7 +899,52 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     for (const at of runsAt.get(key)!) {
       for (const item of own.nodes) out.push({ ...item, at, visit: key });
       for (const node of own.unseen) unseen.push({ node, at, visit: key });
-      for (const node of own.acks) acks.push({ node, at, visit: key });
+    }
+  }
+  const ackedParams = new Map<string, Set<number>>();
+  const ackedDecls = new Map<string, Set<Decl>>();
+  for (const [key, own] of followed) {
+    const params = new Set<number>();
+    const decls = new Set<Decl>();
+    for (const origin of own.ackOrigins) {
+      if (origin.kind === "param") params.add(origin.index);
+      else decls.add(origin.decl);
+    }
+    ackedParams.set(key, params);
+    ackedDecls.set(key, decls);
+  }
+  const rootAckSeen = new Set<string>(rootAcks.map((a) => `${a.at}\0${a.decl.site.start}`));
+  const addRootAck = (at: number, decl: Decl): boolean => {
+    const id = `${at}\0${decl.site.start}`;
+    if (rootAckSeen.has(id)) return false;
+    rootAckSeen.add(id);
+    rootAcks.push({ at, decl });
+    return true;
+  };
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const { fromKey, at, toKey, argOrigins } of callEdges) {
+      for (const idx of ackedParams.get(toKey) ?? []) {
+        const arg = argOrigins[idx];
+        if (!arg) continue;
+        if (fromKey === null) {
+          if (arg.kind === "decl" && at !== null && addRootAck(at, arg.decl)) changed = true;
+        } else if (arg.kind === "param") {
+          const set = ackedParams.get(fromKey)!;
+          if (!set.has(arg.index)) { set.add(arg.index); changed = true; }
+        } else {
+          const set = ackedDecls.get(fromKey)!;
+          if (!set.has(arg.decl)) { set.add(arg.decl); changed = true; }
+        }
+      }
+      for (const decl of ackedDecls.get(toKey) ?? []) {
+        if (fromKey === null) {
+          if (at !== null && addRootAck(at, decl)) changed = true;
+        } else {
+          const set = ackedDecls.get(fromKey)!;
+          if (!set.has(decl)) { set.add(decl); changed = true; }
+        }
+      }
     }
   }
   const returns = new Map<N, N | null>();
@@ -940,13 +1028,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return found;
   };
   return {
-    scope: out, unseen, acks, decisions,
+    scope: out, unseen, rootAcks, decisions,
     roleOf: (ref, visit) => roleAt.get(visit)?.(ref),
   };
 }
 
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */
-function messageLoops(ctx: Ctx, consumer: N): { variable: string; body: N }[] {
+function messageLoops(ctx: Ctx, consumer: N): { variable: string; body: N; decl?: Decl }[] {
   const param = consumer.params[0]?.type === "AssignmentPattern" ? consumer.params[0].left : consumer.params[0];
   const batch = param?.type === "Identifier" ? param.name : null;
   const messagesProp = param?.type === "ObjectPattern" ? param.properties.find((p: N) => p.type === "Property" && keyName(p.key, p.computed) === "messages") : null;
@@ -957,18 +1045,18 @@ function messageLoops(ctx: Ctx, consumer: N): { variable: string; body: N }[] {
     const base = x.type === "MemberExpression" ? unwrap(x.object) : null;
     return memberName(x) === "messages" && base?.type === "Identifier" && base.name === batch;
   };
-  const out: { variable: string; body: N }[] = [];
+  const out: { variable: string; body: N; decl?: Decl }[] = [];
   for (const n of nodesWithin(ctx, consumer)) {
     if (n.type === "ForOfStatement" && isMessages(n.right)) {
       const v = n.left.type === "VariableDeclaration" ? n.left.declarations[0]?.id : n.left;
-      if (v?.type === "Identifier") out.push({ variable: v.name, body: n.body });
+      if (v?.type === "Identifier") out.push({ variable: v.name, body: n.body, decl: declarationOf(v, ctx) ?? undefined });
     } else if (n.type === "CallExpression") {
       const callee = unwrap(n.callee);
       const cb = n.arguments[0] ? unwrap(n.arguments[0]) : null;
       const method = callee.type === "MemberExpression" ? memberName(callee) : null;
       if (!method || !LOOP_METHODS.has(method) || !isMessages(callee.object) || !isFunction(cb)) continue;
       if (method === "forEach" && cb.async) continue;
-      if (cb.params[0]?.type === "Identifier") out.push({ variable: cb.params[0].name, body: cb.body });
+      if (cb.params[0]?.type === "Identifier") out.push({ variable: cb.params[0].name, body: cb.body, decl: declarationOf(cb.params[0], ctx) ?? undefined });
     }
   }
   return out;
@@ -1209,9 +1297,9 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   for (const s of stmts) {
     for (const r of s.runs) if (memberName(unwrap(r.node.callee)) !== "batch") runOf.set(r.node, { s, checked: r.checked });
   }
-  const { scope, unseen, acks: ackCalls, decisions, roleOf } = consumer
+  const { scope, unseen, rootAcks, decisions, roleOf } = consumer
     ? reach(ctx, consumer, effectOf, new Set(stmts.filter((s) => s.executionUnseen).map((s) => s.call)))
-    : { scope: [] as Placed[], unseen: [] as Placed[], acks: [] as PlacedAck[], decisions: () => [] as Decision[], roleOf: () => undefined };
+    : { scope: [] as Placed[], unseen: [] as Placed[], rootAcks: [] as { at: number; decl: Decl }[], decisions: () => [] as Decision[], roleOf: () => undefined };
   if (handler.wrapper) unseen.push({ node: handler.wrapper, at: -1, visit: null });
   const partial = !consumer || unseen.length > 0;
   // An empty effect list from a partial scan does not establish that the consumer has no effects.
@@ -1268,16 +1356,8 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   // not followed (its effects are unknown but run in that loop): acks in a loop of their own, after the effects, leave
   // one failure free to send the whole batch again (spec §9.3).
   const inBody = (l: { body: N }, at: number) => at >= l.body.start && at < l.body.end;
-  const loopAck = (l: { variable: string; body: N }) =>
-    ackCalls.some((a) => {
-      if (a.visit === null) return within(a.node, l.body) && isIdent(unwrap(a.node.callee).object, l.variable);
-      if (!inBody(l, a.at)) return false;
-      if (within(a.node, l.body)) return isIdent(unwrap(a.node.callee).object, l.variable);
-      const anchor = anchors.get(a.at);
-      if (anchor?.type !== "CallExpression") return false;
-      const msgArgs = (anchor.arguments as N[]).filter((arg) => roleOf(arg, null) === "message");
-      return msgArgs.length > 0 && msgArgs.every((arg) => isIdent(arg, l.variable));
-    });
+  const loopAck = (l: { variable: string; body: N; decl?: Decl }) =>
+    l.decl !== undefined && rootAcks.some((a) => inBody(l, a.at) && a.decl === l.decl);
   const acks = loops.some((l) => (effects.some((x) => inBody(l, x.at)) || unseen.some((u) => inBody(l, u.at))) && loopAck(l));
   return [
     {

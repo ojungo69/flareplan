@@ -140,9 +140,9 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       last.set(d, Math.max(n.end, last.get(d) ?? 0));
     }
   }
-  for (const d of [...mutatedObjects]) {
+  for (const d of mutatedObjects) {
     for (const alias of objectAliases.get(d) ?? []) {
-      if (!mutatedObjects.has(alias)) mutatedObjects.add(alias);
+      mutatedObjects.add(alias);
     }
   }
 
