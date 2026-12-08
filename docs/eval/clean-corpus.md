@@ -2,7 +2,11 @@
 
 Measured on 2026-12-07 with `scripts/clean-corpus.sh`, first after the commit "fix(code): an ack in the loop that
 calls unfollowed code counts as per-message", then again after the IF-B2 follow-up was merged ("merge: IF-B2
-follow-up"), which made the code scanner stricter. Both runs gave the same counts.
+follow-up"), which made the code scanner stricter (52 results: 29 unknown, 20 pass, 3 not applicable). Re-measured on
+2026-12-08 after fixing `binding.declared-vs-used` so environments whose entrypoint was not examined (zero `env.use`
+facts because `saas-admin-template`'s unbuilt `main: "./dist/index.js"` does not exist yet) no longer receive `pass`
+results: `fail` (0), `critical` (0), `unknown` (29) and `not_applicable` (3) stayed the same, while `pass` dropped
+from 20 to 17 (49 results total).
 
 ## Method
 
@@ -15,7 +19,7 @@ follow-up"), which made the code scanner stricter. Both runs gave the same count
 
 ## Result
 
-**fail: 0 of 52 results. critical (fail or unknown): 0 of 52.** No result needed adjudication.
+**fail: 0 of 49 results. critical (fail or unknown): 0 of 49.** No result needed adjudication.
 
 | Template | fail | critical | unknown | pass | not applicable |
 |---|---|---|---|---|---|
@@ -27,11 +31,11 @@ follow-up"), which made the code scanner stricter. Both runs gave the same count
 | hello-world-do-template | 0 | 0 | 2 | 1 | 1 |
 | openauth-template | 0 | 0 | 3 | 2 | 0 |
 | r2-explorer-template | 0 | 0 | 3 | 2 | 0 |
-| saas-admin-template | 0 | 0 | 2 | 3 | 0 |
+| saas-admin-template | 0 | 0 | 2 | 0 | 0 |
 | to-do-list-kv-template | 0 | 0 | 2 | 1 | 0 |
 | workers-builds-notifications-template | 0 | 0 | 6 | 0 | 0 |
 | workflows-starter-template | 0 | 0 | 2 | 2 | 1 |
-| **Total** | **0** | **0** | **29** | **20** | **3** |
+| **Total** | **0** | **0** | **29** | **17** | **3** |
 
 The 29 unknown results, by rule (each carries an Action):
 
@@ -54,7 +58,7 @@ The first runs on this corpus showed three wrong unknowns, now fixed (each with 
 
 ## Limits
 
-- n = 12 templates and 52 results. This shows the absence of false fails on these templates, not a precision rate.
+- n = 12 templates and 49 results. This shows the absence of false fails on these templates, not a precision rate.
 - The templates carry no requirements, so the requirement-linked paths of the heuristic rules (`kv.atomic-requirement`,
   the fail path of `d1.check-then-act`, `kv.flag-propagation` with a stated maximum) cannot fire here. The dev cases
   and unit tests cover those paths; this corpus says nothing about their false positives.

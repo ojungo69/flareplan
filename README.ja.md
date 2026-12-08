@@ -144,7 +144,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 |---|---|---|
 | 設計書の 12 の開発用ケース | 12 件すべて合格 | `evals/dev`、`pnpm eval:dev` |
 | 正直さの規則のミューテーション | 17 件すべてを検出 | `docs/eval/mutation.md` |
-| 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 52 件中 0 件、critical も 52 件中 0 件 | `docs/eval/clean-corpus.md` |
+| 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 49 件中 0 件、critical も 49 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |
 | 別担当の課題での B/C 比較 | 6 件とも引き分け、n = 6 | `docs/eval/bc-comparison.md`、手順 `docs/eval/bc-protocol.md` |

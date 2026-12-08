@@ -168,7 +168,7 @@ With `--json`, every command prints one envelope:
 |---|---|---|
 | The 12 dev cases of the spec | 12 of 12 pass | `evals/dev`, `pnpm eval:dev` |
 | Mutation of the honesty rules | 17 of 17 mutants caught | `docs/eval/mutation.md` |
-| False positives on 12 official Cloudflare templates | fail 0 of 52, critical 0 of 52 | `docs/eval/clean-corpus.md` |
+| False positives on 12 official Cloudflare templates | fail 0 of 49, critical 0 of 49 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |
 | Held-out B/C comparison | 6 of 6 ties, n = 6 | `docs/eval/bc-comparison.md`, protocol `docs/eval/bc-protocol.md` |

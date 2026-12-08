@@ -685,6 +685,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const propOfObj = (obj: StaticVal, key: string): StaticVal | null => {
       if (obj.kind === "prim") return null;
       if (obj.props.has(key)) return { kind: "prim", value: obj.props.get(key) };
+      // Never fold Object.prototype properties or __proto__ accesses to undefined.
+      if (key === "__proto__" || key in Object.prototype) return null;
       return obj.complete ? { kind: "prim", value: undefined } : null;
     };
     const staticValueOf = (expr: N, depth = 0, allowObjRef?: N): StaticVal | null => {
@@ -768,6 +770,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (p.type === "SpreadElement") return null;
           const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
           if (k === null) return null;
+          if (!p.computed && k === "__proto__") return null;
           if (p.kind !== "init") {
             props.delete(k);
             complete = false;
@@ -916,6 +919,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         if (p.type === "SpreadElement") return null;
         const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
         if (k === null) return null;
+        if (!p.computed && k === "__proto__") return null;
         if (p.kind !== "init") {
           props.delete(k);
           complete = false;
@@ -1265,7 +1269,6 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const canEnter = new Array<boolean>(cases.length).fill(false);
       if (disc?.kind === "prim") {
         let matched = false;
-        let sawUnknown = false;
         for (let i = 0; i < cases.length; i++) {
           const c = cases[i]!;
           if (c.test === null) continue;
@@ -1274,17 +1277,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
             if (tv.value === disc.value) {
               canEnter[i] = true;
               matched = true;
-              if (!sawUnknown) break;
+              break;
             }
           } else {
-            sawUnknown = true;
             canEnter[i] = true;
           }
         }
         if (!matched) {
-          const defIdx = cases.findIndex((c) => c.test === null);
-          if (defIdx >= 0) canEnter[defIdx] = true;
-        } else if (sawUnknown) {
           const defIdx = cases.findIndex((c) => c.test === null);
           if (defIdx >= 0) canEnter[defIdx] = true;
         }

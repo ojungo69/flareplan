@@ -974,24 +974,200 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             }
           }
         }
+        const staticTruth = (expr: N, paramTruth?: Map<string, boolean>, depth = 0): boolean | null => {
+          if (depth > 16) return null;
+          const e = unwrap(expr);
+          if (e.type === "Literal") {
+            if (e.regex || e.bigint !== undefined) return null;
+            return Boolean(e.value);
+          }
+          if (e.type === "TemplateLiteral" && e.expressions.length === 0) return Boolean(e.quasis[0]?.value.cooked ?? "");
+          if (e.type === "Identifier") {
+            if (!declared(e, ctx.fnOf.get(e)!)) {
+              if (e.name === "undefined" || e.name === "NaN") return false;
+              if (e.name === "Infinity") return true;
+              return null;
+            }
+            const k = vars.keyOf(e);
+            if (!k || !vars.fixed(k)) return null;
+            if (paramTruth?.has(k)) return paramTruth.get(k)!;
+            const d = declarationOf(e, ctx);
+            if (d?.site.type === "VariableDeclarator" && d.site.id.type === "Identifier" && d.site.init) {
+              return staticTruth(d.site.init, paramTruth, depth + 1);
+            }
+            return null;
+          }
+          if (e.type === "UnaryExpression") {
+            if (e.operator === "!") {
+              const inner = staticTruth(e.argument, paramTruth, depth + 1);
+              return inner === null ? null : !inner;
+            }
+            if (e.operator === "void") {
+              const v = e.argument;
+              if (unwrap(v).type === "Literal" || unwrap(v).type === "Identifier") return false;
+            }
+            return null;
+          }
+          if (e.type === "LogicalExpression") {
+            const lt = staticTruth(e.left, paramTruth, depth + 1);
+            if (e.operator === "&&") {
+              if (lt === false) return false;
+              const rt = staticTruth(e.right, paramTruth, depth + 1);
+              if (lt === true) return rt;
+              return rt === false ? false : null;
+            }
+            if (e.operator === "||") {
+              if (lt === true) return true;
+              const rt = staticTruth(e.right, paramTruth, depth + 1);
+              if (lt === false) return rt;
+              return rt === true ? true : null;
+            }
+          }
+          if (e.type === "ConditionalExpression") {
+            const t = staticTruth(e.test, paramTruth, depth + 1);
+            if (t === true) return staticTruth(e.consequent, paramTruth, depth + 1);
+            if (t === false) return staticTruth(e.alternate, paramTruth, depth + 1);
+            return null;
+          }
+          if (e.type === "BinaryExpression" && (e.operator === "===" || e.operator === "!==" || e.operator === "==" || e.operator === "!=")) {
+            const primOf = (x: N): string | number | boolean | null | undefined | symbol => {
+              const u = unwrap(x);
+              if (u.type === "Literal" && !u.regex && u.bigint === undefined) return u.value as string | number | boolean | null;
+              if (u.type === "Identifier" && !declared(u, ctx.fnOf.get(u)!) && u.name === "undefined") return undefined;
+              return Symbol.for("unknown");
+            };
+            const lv = primOf(e.left);
+            const rv = primOf(e.right);
+            if (typeof lv === "symbol" || typeof rv === "symbol") return null;
+            if (e.operator === "===") return lv === rv;
+            if (e.operator === "!==") return lv !== rv;
+            if (e.operator === "==") return lv == rv;
+            return lv != rv;
+          }
+          return null;
+        };
+        const callParamTruth = (call: N, target: Fn, callerTruth?: Map<string, boolean>): Map<string, boolean> => {
+          const map = new Map<string, boolean>();
+          const fnNode = target.node;
+          if (!fnNode || (call.arguments as N[]).some((a) => a.type === "SpreadElement")) return map;
+          const params = (fnNode.params ?? []) as N[];
+          for (let i = 0; i < params.length; i++) {
+            const p = params[i]!;
+            if (p.type !== "Identifier") continue;
+            const k = vars.keyOf(p);
+            if (!k || !vars.fixed(k)) continue;
+            const arg = call.arguments[i] as N | undefined;
+            const t = arg ? staticTruth(arg, callerTruth) : false;
+            if (t !== null) map.set(k, t);
+          }
+          return map;
+        };
+        const alwaysExitsStmt = (stmt: N | null | undefined, paramTruth?: Map<string, boolean>, depth = 0): boolean => {
+          if (!stmt || depth > 16) return false;
+          if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
+          if ((stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") && !stmt.label) return true;
+          if (stmt.type === "BlockStatement") return (stmt.body as N[]).some((b) => alwaysExitsStmt(b, paramTruth, depth + 1));
+          if (stmt.type === "IfStatement") {
+            const t = staticTruth(stmt.test, paramTruth);
+            if (t === true) return alwaysExitsStmt(stmt.consequent, paramTruth, depth + 1);
+            if (t === false) return stmt.alternate ? alwaysExitsStmt(stmt.alternate, paramTruth, depth + 1) : false;
+            return alwaysExitsStmt(stmt.consequent, paramTruth, depth + 1) && !!stmt.alternate && alwaysExitsStmt(stmt.alternate, paramTruth, depth + 1);
+          }
+          if (stmt.type === "TryStatement") {
+            return alwaysExitsStmt(stmt.finalizer, paramTruth, depth + 1) ||
+              (alwaysExitsStmt(stmt.block, paramTruth, depth + 1) && (!stmt.handler || alwaysExitsStmt(stmt.handler.body, paramTruth, depth + 1)));
+          }
+          return false;
+        };
+        const mayExitStmt = (stmt: N | null | undefined, paramTruth?: Map<string, boolean>, depth = 0): boolean => {
+          if (!stmt || depth > 16) return false;
+          if (["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(stmt.type)) return true;
+          if (stmt.type === "BlockStatement") return (stmt.body as N[]).some((b) => mayExitStmt(b, paramTruth, depth + 1));
+          if (stmt.type === "IfStatement") {
+            const t = staticTruth(stmt.test, paramTruth);
+            if (t === true) return mayExitStmt(stmt.consequent, paramTruth, depth + 1);
+            if (t === false) return stmt.alternate ? mayExitStmt(stmt.alternate, paramTruth, depth + 1) : false;
+            return mayExitStmt(stmt.consequent, paramTruth, depth + 1) || (!!stmt.alternate && mayExitStmt(stmt.alternate, paramTruth, depth + 1));
+          }
+          if (stmt.type === "TryStatement") {
+            return mayExitStmt(stmt.finalizer, paramTruth, depth + 1) ||
+              mayExitStmt(stmt.block, paramTruth, depth + 1) ||
+              (!!stmt.handler && mayExitStmt(stmt.handler.body, paramTruth, depth + 1));
+          }
+          if (LOOPS.has(stmt.type)) return mayExitStmt(stmt.body, paramTruth, depth + 1);
+          if (stmt.type === "SwitchStatement") return (stmt.cases as N[]).some((c) => (c.consequent as N[]).some((b) => mayExitStmt(b, paramTruth, depth + 1)));
+          return false;
+        };
+        type ExecState = "always" | "maybe" | "never";
+        const execState = (node: N, unit: Fn, paramTruth?: Map<string, boolean>, guardedWrite?: N): ExecState => {
+          let state: ExecState = "always";
+          const mergeExec = (next: ExecState) => {
+            if (next === "never") state = "never";
+            else if (next === "maybe" && state === "always") state = "maybe";
+          };
+          for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== unit.node && p; cur = p, p = ctx.parent.get(p)) {
+            const enclosesWrite = Boolean(guardedWrite && within(guardedWrite, p));
+            if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
+              const t = staticTruth(p.test, paramTruth);
+              if (cur === p.consequent && t === false) return "never";
+              if (cur === p.alternate && t === true) return "never";
+              if (t === null && !enclosesWrite && (cur === p.consequent || cur === p.alternate)) mergeExec("maybe");
+            } else if (p.type === "LogicalExpression" && p.right === cur) {
+              const lt = staticTruth(p.left, paramTruth);
+              if (p.operator === "&&" && lt === false) return "never";
+              if (p.operator === "||" && lt === true) return "never";
+              if (!enclosesWrite && ((p.operator === "&&" && lt !== true) || (p.operator === "||" && lt !== false) || p.operator === "??")) {
+                mergeExec("maybe");
+              }
+            } else if (p.type === "WhileStatement" && p.body === cur) {
+              if (staticTruth(p.test, paramTruth) === false) return "never";
+              if (!enclosesWrite) mergeExec("maybe");
+            } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur)) {
+              if (p.test && staticTruth(p.test, paramTruth) === false) return "never";
+              if (!enclosesWrite) mergeExec("maybe");
+            } else if ((p.type === "ForOfStatement" || p.type === "ForInStatement") && p.body === cur) {
+              if (!enclosesWrite) mergeExec("maybe");
+            } else if (p.type === "CatchClause" || p.type === "SwitchStatement") {
+              if (!enclosesWrite) mergeExec("maybe");
+            } else if (p.type === "BlockStatement" || p.type === "SwitchCase") {
+              const stmts = (p.type === "BlockStatement" ? p.body : p.consequent) as N[];
+              const idx = stmts.indexOf(cur);
+              if (idx > 0) {
+                const prior = stmts.slice(0, idx);
+                if (prior.some((b) => alwaysExitsStmt(b, paramTruth))) return "never";
+                if (!enclosesWrite && prior.some((b) => mayExitStmt(b, paramTruth))) mergeExec("maybe");
+              }
+            }
+          }
+          return state;
+        };
         let verdict: ClearVerdict = "none";
         for (const { t, x } of directClearsByUnit.get(execUnit) ?? []) {
           const kind = classifyClearRun(t, x);
           if (kind === "disjoint") continue;
-          if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) verdict = mergeVerdict(verdict, kind);
+          const exec = execState(x.node, execUnit, undefined, writeNode);
+          if (exec === "never") continue;
+          const effKind: ClearVerdict = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
+          if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) verdict = mergeVerdict(verdict, effKind);
           else if (sharesLoop(execUnit, x.node, readNode, writeNode) || (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node)))) {
             verdict = mergeVerdict(verdict, "unknown");
           }
         }
         for (const t of matchingClears) {
           for (const r of unseenClearRefs.get(t) ?? []) {
-            if (r.unit === execUnit && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
+            if (r.unit === execUnit && execState(r.node, execUnit, undefined, writeNode) !== "never" && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
               verdict = mergeVerdict(verdict, "unknown");
             }
           }
         }
         let steps = 0;
-        const inspectUnit = (unit: Fn, paramMap: Map<string, BindArg> | undefined, visiting: Set<Fn>, depth: number): { outcome: ClearVerdict; settled: boolean } => {
+        const inspectUnit = (
+          unit: Fn,
+          paramMap: Map<string, BindArg> | undefined,
+          paramTruth: Map<string, boolean> | undefined,
+          visiting: Set<Fn>,
+          depth: number,
+        ): { outcome: ClearVerdict; settled: boolean } => {
           if (!canReachClear.has(unit)) return { outcome: "none", settled: true };
           if (++steps > 256 || depth > 16 || visiting.has(unit)) return { outcome: "unknown", settled: false };
           visiting.add(unit);
@@ -1000,25 +1176,30 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           for (const { t, x } of directClearsByUnit.get(unit) ?? []) {
             const kind = classifyClearRun(t, x, paramMap);
             if (kind === "disjoint") continue;
-            outcome = mergeVerdict(outcome, kind);
-            if (ctx.fnOf.get(x.node) !== unit || !settledAtReturn(x.node)) settled = false;
+            const exec = execState(x.node, unit, paramTruth);
+            if (exec === "never") continue;
+            const effKind: ClearVerdict = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
+            outcome = mergeVerdict(outcome, effKind);
+            if (ctx.fnOf.get(x.node) !== unit || !settledAtReturn(x.node) || exec !== "always") settled = false;
           }
           for (const t of matchingClears) {
-            if ((unseenClearRefs.get(t) ?? []).some((r) => r.unit === unit)) {
+            if ((unseenClearRefs.get(t) ?? []).some((r) => r.unit === unit && execState(r.node, unit, paramTruth) !== "never")) {
               outcome = mergeVerdict(outcome, "unknown");
               settled = false;
             }
           }
           for (const e of directEdges.get(unit) ?? []) {
             if (!canReachClear.has(e.target)) continue;
-            const child = inspectUnit(e.target, callParamMap(e.call, e.target, paramMap), visiting, depth + 1);
+            const exec = execState(e.call, unit, paramTruth);
+            if (exec === "never") continue;
+            const child = inspectUnit(e.target, callParamMap(e.call, e.target, paramMap), callParamTruth(e.call, e.target, paramTruth), visiting, depth + 1);
             if (child.outcome === "none") continue;
-            outcome = mergeVerdict(outcome, e.directInUnit ? child.outcome : "unknown");
-            if (!e.directInUnit || !e.settledAtReturn || !child.settled) settled = false;
+            outcome = mergeVerdict(outcome, e.directInUnit && exec === "always" ? child.outcome : "unknown");
+            if (!e.directInUnit || exec !== "always" || !e.settledAtReturn || !child.settled) settled = false;
           }
           for (const r of escapeRefs.get(unit) ?? []) {
-            if (!canReachClear.has(r.target)) continue;
-            if (inspectUnit(r.target, undefined, visiting, depth + 1).outcome !== "none") {
+            if (!canReachClear.has(r.target) || execState(r.node, unit, paramTruth) === "never") continue;
+            if (inspectUnit(r.target, undefined, undefined, visiting, depth + 1).outcome !== "none") {
               outcome = mergeVerdict(outcome, "unknown");
               settled = false;
             }
@@ -1028,17 +1209,19 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         };
         for (const e of directEdges.get(execUnit) ?? []) {
           if (!canReachClear.has(e.target)) continue;
-          const res = inspectUnit(e.target, callParamMap(e.call, e.target), new Set([execUnit]), 0);
+          const exec = execState(e.call, execUnit, undefined, writeNode);
+          if (exec === "never") continue;
+          const res = inspectUnit(e.target, callParamMap(e.call, e.target), callParamTruth(e.call, e.target), new Set([execUnit]), 0);
           if (res.outcome === "none") continue;
           if (e.call.start > after && e.call.start < last) {
-            verdict = mergeVerdict(verdict, e.directInUnit ? res.outcome : "unknown");
-          } else if (sharesLoop(execUnit, e.call, readNode, writeNode) || (e.call.start < last && (!e.directInUnit || !e.settledBeforeNext || !res.settled))) {
+            verdict = mergeVerdict(verdict, e.directInUnit && exec === "always" ? res.outcome : "unknown");
+          } else if (sharesLoop(execUnit, e.call, readNode, writeNode) || (e.call.start < last && (!e.directInUnit || exec !== "always" || !e.settledBeforeNext || !res.settled))) {
             verdict = mergeVerdict(verdict, "unknown");
           }
         }
         for (const r of escapeRefs.get(execUnit) ?? []) {
-          if (!canReachClear.has(r.target)) continue;
-          if ((r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) && inspectUnit(r.target, undefined, new Set([execUnit]), 0).outcome !== "none") {
+          if (!canReachClear.has(r.target) || execState(r.node, execUnit, undefined, writeNode) === "never") continue;
+          if ((r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) && inspectUnit(r.target, undefined, undefined, new Set([execUnit]), 0).outcome !== "none") {
             verdict = mergeVerdict(verdict, "unknown");
           }
         }

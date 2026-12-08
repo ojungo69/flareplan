@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { snapshotStale } from "../collect/account/inventory.ts";
-import { resolveEnvMain } from "../collect/code/snapshot.ts";
+import { configEntrypoints, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { CONFIG_NAMES } from "../collect/config/detect.ts";
 import { makeAction } from "../core/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -83,7 +83,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 12,
+  version: 13,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -116,7 +116,8 @@ export const bindingDeclaredVsUsed: Rule = {
       ];
     }
     const top = config.environments[0]!;
-    const hasPerEntryUses = uses.some((f) => f.used_by !== undefined);
+    const legacyUses = uses.length > 0 && uses.every((f) => f.used_by === undefined);
+    const hasPerEntryUses = uses.some((f) => f.used_by !== undefined) || (uses.length === 0 && configEntrypoints(config).length > 0);
     const configDir = posix.dirname(config.file);
     const secretCandidates = new Set(m.code.secret_names.map((s) => s.name));
     const out: CheckResult[] = [];
@@ -124,7 +125,7 @@ export const bindingDeclaredVsUsed: Rule = {
       const isTop = env === top;
       const { rawMain, mainUnresolved } = resolveEnvMain(config, env);
       const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
-      if (hasPerEntryUses && mainUnresolved) {
+      if (!legacyUses && mainUnresolved) {
         const subject = `${env.name}.main`;
         const unresolvedKeys = env.unresolved.filter((u) => u.key === "*" || u.key === "main").map((u) => u.key);
         out.push(
