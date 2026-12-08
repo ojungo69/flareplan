@@ -212,6 +212,8 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       intervening_delete_trigger: hasDeleteBetween,
       intervening_other_deletes: otherDeletes,
       intervening_other_updates: otherUpdates,
+      inserted_fixed_non_null: fixedNonNullCols,
+      rowid_same_non_null: rowidSameNonNullCols,
       ...baseFact
     } = fact;
     let f: D1CheckFact = baseFact;
@@ -250,12 +252,44 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
           : rowidPkCol !== null
             ? supplied.map((col) => (isUnshadowedRowid(col) ? rowidPkCol : col))
             : supplied;
-      const hasImplicitRowid = rowidPkCol === null && Array.isArray(supplied) && supplied.some(isUnshadowedRowid);
+      const rowidMentionCount = Array.isArray(supplied)
+        ? supplied.filter((col) => col === rowidPkCol || isUnshadowedRowid(col)).length
+        : 0;
+      const hasRowidCollision = rowidMentionCount > 1;
+      const fixedNonNull = new Set(fixedNonNullCols ?? []);
+      const rowidSameNonNull = rowidSameNonNullCols ?? [];
+      const confirmedNonNullRowidKey = (rawCol: string) => {
+        if (hasRowidCollision) return false;
+        if (fixedNonNull.has(rawCol)) return true;
+        return rowidSameNonNull.some((pair) => {
+          const eq = pair.lastIndexOf("=");
+          if (eq <= 0) return false;
+          const checkCol = pair.slice(0, eq);
+          const writeCol = pair.slice(eq + 1);
+          if (writeCol !== rawCol) return false;
+          if (checkCol === rawCol) return true;
+          return rowidPkCol !== null && (
+            (checkCol === rowidPkCol && isUnshadowedRowid(writeCol)) ||
+            (writeCol === rowidPkCol && isUnshadowedRowid(checkCol))
+          );
+        });
+      };
       const canConflict = (c: Constraint, mode: "fixed" | "possible") => {
+        if (c.rowidAlias) {
+          if (supplied === "all" || hasRowidCollision) return false;
+          const targetCol = c.columns[0];
+          if (!targetCol) return false;
+          const rawCol = supplied.find((col) => col === targetCol || (targetCol === rowidPkCol && isUnshadowedRowid(col)));
+          return rawCol !== undefined && confirmedNonNullRowidKey(rawCol);
+        }
         if (effectiveSupplied === "all") return true;
-        if (c.rowidAlias && !c.columns.every((col) => effectiveSupplied.includes(col))) return false;
         return c.columns.every((col) => effectiveSupplied.includes(col) || (mode === "fixed" ? tableInfo?.defaults.get(col) === "fixed" : tableInfo?.defaults.has(col)));
       };
+      const implicitRowidCols =
+        rowidPkCol === null && tableInfo?.whole === true && !tableInfo.unknownSchema && !tableInfo.withoutRowid && Array.isArray(supplied)
+          ? supplied.filter(isUnshadowedRowid)
+          : [];
+      const hasImplicitRowid = implicitRowidCols.length === 1 && confirmedNonNullRowidKey(implicitRowidCols[0]!);
       const hasKnownKey = hasImplicitRowid || constraints.some((c) => canConflict(c, "fixed"));
       if (!hasKnownKey) {
         const hasPossibleKey = effectiveSupplied !== "all" && constraints.some((c) => canConflict(c, "possible"));
@@ -314,6 +348,8 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
 
 const MAX_EXPORT_RESOLVE_STEPS = 50_000;
 
+type UnresolvedReexport = { entry: string; file: string; line: number | null; specifier: string };
+
 /**
  * Attach `exported_names` (for top-level `config.main`) and `exported_by` (for all resolved Worker entrypoints,
  * including `env.<name>.main`) to each `do.class` fact that is exported by those entrypoints.
@@ -326,6 +362,7 @@ function withEntryExports(
   resolvedImports: Map<string, Map<string, string>>,
   notExamined: NotExamined,
   declaredDoClassesByEntry: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>,
+  unresolvedReexports: UnresolvedReexport[],
 ): CodeFact[] {
   if (entries.length === 0) return facts;
   type ResolvedExport = { file: string; local: string } | "opaque" | "ambiguous" | null;
@@ -337,7 +374,16 @@ function withEntryExports(
     notedUnresolved.add(item);
     notExamined.push({ item, reason: "other" });
   };
-  type BindingLeaf = { file: string; binding: string; local: string | null; valueFrom?: string; valueLocal?: string };
+  const notedReexports = new Set<string>();
+  const noteUnresolvedReexport = (entryPath: string, filePath: string, line: number | null, spec: string) => {
+    noteUnresolved(filePath, line !== null ? `unresolved re-export (line ${line})` : "unresolved re-export");
+    const clipped = spec.slice(0, 300);
+    const key = `${entryPath}\0${filePath}\0${line ?? ""}\0${clipped}`;
+    if (notedReexports.has(key)) return;
+    notedReexports.add(key);
+    unresolvedReexports.push({ entry: entryPath, file: filePath, line, specifier: clipped });
+  };
+  type BindingLeaf = { file: string; binding: string; local: string | null; valueFrom?: string; valueLocal?: string; valueLine?: number };
   type ResolvedBinding = BindingLeaf | "opaque" | "ambiguous" | null;
   let totalSteps = 0;
   let capReached = false;
@@ -378,6 +424,7 @@ function withEntryExports(
             local: null,
             valueFrom: direct.from,
             ...(direct.local !== null ? { valueLocal: direct.local } : {}),
+            ...(direct.line !== undefined ? { valueLine: direct.line } : {}),
           });
           continue;
         }
@@ -387,7 +434,7 @@ function withEntryExports(
         }
         const target = resolvedImports.get(filePath)?.get(direct.from);
         if (!target || !byPath.get(target)?.exports) {
-          if (recordNotes) noteUnresolved(filePath, direct.from);
+          if (recordNotes) noteUnresolvedReexport(startFile, filePath, direct.line ?? null, direct.from);
           addLeaf("opaque");
           continue;
         }
@@ -395,10 +442,10 @@ function withEntryExports(
         continue;
       }
       if (expName === "default") continue;
-      for (const spec of p.exports.star) {
+      for (const [idx, spec] of p.exports.star.entries()) {
         const target = resolvedImports.get(filePath)?.get(spec);
         if (!target || !byPath.get(target)?.exports) {
-          if (recordNotes) noteUnresolved(filePath, spec);
+          if (recordNotes) noteUnresolvedReexport(startFile, filePath, p.exports.starLines?.[idx] ?? null, spec);
           unresolvedStar = true;
           continue;
         }
@@ -417,7 +464,7 @@ function withEntryExports(
       seenBindings.add(bKey);
       const target = resolvedImports.get(cur.file)?.get(cur.valueFrom);
       if (!target || !byPath.get(target)?.exports || !cur.valueLocal) {
-        if (recordNotes) noteUnresolved(cur.file, cur.valueFrom);
+        if (recordNotes) noteUnresolvedReexport(startFile, cur.file, cur.valueLine ?? null, cur.valueFrom);
         return "opaque";
       }
       cur = resolveBinding(target, cur.valueLocal, recordNotes);
@@ -546,8 +593,8 @@ export function configEntrypoints(config: ProjectConfig | null): string[] {
 }
 
 /** Attach `used_by` (the normalized Worker entrypoints that reach each `env.use` or `kv.flag-read` file via relative imports). */
-function withEntryUses(facts: CodeFact[], entries: readonly string[], resolvedImports: Map<string, Map<string, string>>): CodeFact[] {
-  if (entries.length === 0) return facts;
+function withEntryUses(facts: CodeFact[], entries: readonly string[], resolvedImports: Map<string, Map<string, string>>, includeEmpty = false): CodeFact[] {
+  if (entries.length === 0 && !includeEmpty) return facts;
   const entriesByFile = new Map<string, Set<string>>();
   for (const rawEntry of entries) {
     const normEntry = posix.normalize(rawEntry);
@@ -631,8 +678,9 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
       (byClass.get(b.class_name) ?? byClass.set(b.class_name, []).get(b.class_name)!).push(bindingPath);
     }
   }
-  facts = withEntryUses(facts, allEntries, walked.resolvedImports);
-  facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry);
+  const unresolvedReexports: UnresolvedReexport[] = [];
+  facts = withEntryUses(facts, allEntries, walked.resolvedImports, hasUnresolvedMain);
+  facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry, unresolvedReexports);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`
@@ -646,12 +694,16 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     examined: read.flatMap((f) => (unparsed.has(f.path) ? [] : [f.path])),
     not_examined: [...new Map(skipped.map((n) => [`${n.item}\0${n.reason}`, n])).values()].sort((a, b) => byText(`${a.item}\0${a.reason}`, `${b.item}\0${b.reason}`)),
   };
+  const sortedReexports = [...unresolvedReexports].sort((a, b) =>
+    byText(`${a.entry}\0${a.file}\0${a.line ?? ""}\0${a.specifier}`, `${b.entry}\0${b.file}\0${b.line ?? ""}\0${b.specifier}`),
+  );
   const body = {
     files: read,
     config,
     facts: facts.sort((a, b) => byText(a.key, b.key)),
     secret_names: [...secrets].map(([name, source]) => ({ name, source })).sort((a, b) => byText(a.name, b.name)),
     unique_constraints: migrations.constraints,
+    ...(sortedReexports.length > 0 ? { unresolved_reexports: sortedReexports } : {}),
     scope,
   };
   const d = digest(body);

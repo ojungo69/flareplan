@@ -98,6 +98,8 @@ export const CodeFact = z.discriminatedUnion("kind", [
      */
     same_value_columns: z.array(z.string()).optional(),
     non_null_columns: z.array(z.string()).optional(),
+    inserted_fixed_non_null: z.array(z.string()).optional(),
+    rowid_same_non_null: z.array(z.string()).optional(),
   }),
   z.object({
     kind: z.literal("do.class"),
@@ -134,6 +136,9 @@ export const CodeSnapshot = z.object({
    * `unique_constraint` mitigation of `d1.check-then-act` says that, per database.
    */
   unique_constraints: z.array(z.object({ table: z.string(), columns: z.array(z.string()) })),
+  unresolved_reexports: z
+    .array(z.object({ entry: RelPath, file: RelPath, line: z.number().int().positive().nullable(), specifier: z.string().max(300) }))
+    .optional(),
   scope: Scope,
   digest: Digest,
 });

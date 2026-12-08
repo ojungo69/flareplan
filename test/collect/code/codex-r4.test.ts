@@ -356,18 +356,20 @@ describe("Codex round-4 findings: code scanner and rules", () => {
     const direct = await runCase("direct", {
       "src/index.ts": 'export { Counter } from "@app/objects";\nexport default { fetch() { return new Response("ok"); } };\n',
     });
-    expect(direct.code.scope.not_examined).toContainEqual({ item: "src/index.ts: @app/objects", reason: "other" });
+    expect(direct.code.scope.not_examined).toContainEqual({ item: "src/index.ts: unresolved re-export (line 1)", reason: "other" });
     expect(direct.res[0]).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "do_class_export_unconfirmed" }) })],
     });
+    expect(JSON.stringify(direct.res)).not.toContain("@app/objects");
     expect(direct.res[0]?.message).toContain("not examined");
 
     const transitive = await runCase("transitive", {
       "src/index.ts": 'export { Counter } from "./reexport";\nexport default { fetch() { return new Response("ok"); } };\n',
       "src/reexport.ts": 'export { Counter } from "@app/objects";\n',
     });
-    expect(transitive.code.scope.not_examined).toContainEqual({ item: "src/reexport.ts: @app/objects", reason: "other" });
+    expect(transitive.code.scope.not_examined).toContainEqual({ item: "src/reexport.ts: unresolved re-export (line 1)", reason: "other" });
+    expect(JSON.stringify(transitive.res)).not.toContain("@app/objects");
     expect(transitive.res[0]).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "do_class_export_unconfirmed" }) })],

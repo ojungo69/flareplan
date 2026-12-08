@@ -122,7 +122,8 @@ describe("Codex round-7 findings: DO aliases, unresolved star behind named re-ex
       "src/index.ts": 'export { Counter } from "./barrel";\nexport default { fetch() { return new Response("ok"); } };\n',
     });
     const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
-    expect(snap.scope.not_examined).toContainEqual({ item: "src/barrel.ts: unscanned-do-pkg", reason: "other" });
+    expect(snap.scope.not_examined).toContainEqual({ item: "src/barrel.ts: unresolved re-export (line 1)", reason: "other" });
+    expect(JSON.stringify(snap.scope.not_examined)).not.toContain("unscanned-do-pkg");
     const res = doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snap.config, code: snap });
     expect(res.find((r) => r.subject === "durable_objects.bindings[0]")).toMatchObject({
       status: "unknown",

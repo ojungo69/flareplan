@@ -10,7 +10,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 19,
+  version: 20,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -285,6 +285,13 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
     if (binding?.type === "durable_object") {
       push(`config ${cfg.file}#${configPath}.binding`, binding.name);
       push(`config ${cfg.file}#${configPath}.class_name`, binding.class_name);
+    }
+    const { rawMain } = resolveEnvMain(cfg, env);
+    const entryPath = rawMain !== null ? posix.normalize(posix.join(posix.dirname(cfg.file), rawMain)) : null;
+    for (const u of model?.code.unresolved_reexports ?? []) {
+      if (entryPath !== null && u.entry === entryPath) {
+        push(`code ${u.file}${u.line !== null ? `:${u.line}` : ""}#unresolved_reexport`, u.specifier);
+      }
     }
   }
   return out;

@@ -209,24 +209,25 @@ const NON_DO_INIT_TYPES = new Set([
 function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]> {
   const classBindings = moduleDoClassBindings(program, ctx);
   const classLocals = new Set(classBindings.map((b) => b.local));
-  const imports = new Map<string, { imported: string; from: string }>();
-  const nsImports = new Map<string, string>();
+  const imports = new Map<string, { imported: string; from: string; line: number }>();
+  const nsImports = new Map<string, { from: string; line: number }>();
   const knownNonDo = new Set<string>();
   for (const s of program.body as N[]) {
     if (s.type !== "ImportDeclaration" || s.importKind === "type" || typeof s.source?.value !== "string") continue;
+    const line = locAt(ctx, s.start).line;
     for (const sp of s.specifiers as N[]) {
       if (sp.importKind === "type") continue;
       if (sp.type === "ImportSpecifier") {
         const imported = keyName(sp.imported, false);
-        if (imported) imports.set(sp.local.name, { imported, from: s.source.value });
+        if (imported) imports.set(sp.local.name, { imported, from: s.source.value, line });
       } else if (sp.type === "ImportDefaultSpecifier" && sp.local?.type === "Identifier") {
-        imports.set(sp.local.name, { imported: "default", from: s.source.value });
+        imports.set(sp.local.name, { imported: "default", from: s.source.value, line });
       } else if (sp.type === "ImportNamespaceSpecifier" && sp.local?.type === "Identifier") {
-        nsImports.set(sp.local.name, s.source.value);
+        nsImports.set(sp.local.name, { from: s.source.value, line });
       }
     }
   }
-  const importAliases = new Map<string, { imported: string; from: string }>();
+  const importAliases = new Map<string, { imported: string; from: string; line: number }>();
   for (const s of program.body as N[]) {
     if (s.type === "FunctionDeclaration" && !s.declare && s.id?.type === "Identifier") knownNonDo.add(s.id.name);
   }
@@ -244,7 +245,8 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
       const init = unwrap(v.init);
       if (init.type === "MemberExpression" && !init.computed && init.object?.type === "Identifier" && nsImports.has(init.object.name)) {
         const prop = keyName(init.property, false);
-        if (prop) importAliases.set(v.id.name, { imported: prop, from: nsImports.get(init.object.name)! });
+        const ns = nsImports.get(init.object.name)!;
+        if (prop) importAliases.set(v.id.name, { imported: prop, from: ns.from, line: ns.line });
       } else if (init.type === "Identifier" && isUnwrittenModuleLocal(init, ctx)) {
         // Resolve aliases in source order: forward references to an uninitialized `var` evaluate to undefined.
         const target = imports.get(init.name) ?? importAliases.get(init.name);
@@ -255,22 +257,24 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
       }
     }
   }
-  const localExport = (exported: string, local: string): { exported: string; local: string | null; from: string | null; binding?: string } => {
+  const localExport = (exported: string, local: string): { exported: string; local: string | null; from: string | null; line?: number; binding?: string } => {
     const imp = imports.get(local);
-    if (imp) return { exported, local: imp.imported, from: imp.from };
+    if (imp) return { exported, local: imp.imported, from: imp.from, line: imp.line };
     const aliasImp = importAliases.get(local);
-    if (aliasImp) return { exported, local: aliasImp.imported, from: aliasImp.from, binding: local };
+    if (aliasImp) return { exported, local: aliasImp.imported, from: aliasImp.from, line: aliasImp.line, binding: local };
     if (classLocals.has(local) || knownNonDo.has(local)) return { exported, local, from: null };
     return { exported, local: null, from: null };
   };
-  const named: { exported: string; local: string | null; from: string | null; binding?: string }[] = [];
+  const named: { exported: string; local: string | null; from: string | null; line?: number; binding?: string }[] = [];
   const star: string[] = [];
+  const starLines: number[] = [];
   const initialized = new Set<string>([...imports.keys(), ...nsImports.keys()]);
   for (const s of program.body as N[]) {
     const decl = s.type === "ExportNamedDeclaration" && s.exportKind !== "type" ? s.declaration : s;
     if (decl?.type === "FunctionDeclaration" && !decl.declare && decl.id?.type === "Identifier") initialized.add(decl.id.name);
   }
   for (const s of program.body as N[]) {
+    const stmtLine = locAt(ctx, s.start).line;
     if (s.type === "ExportAllDeclaration" && s.exportKind !== "type" && typeof s.source?.value === "string") {
       if (s.exported) {
         // `export * as ns from "./mod"` creates one namespace export, not individual top-level re-exports.
@@ -278,6 +282,7 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
         if (exported) named.push({ exported, local: null, from: null });
       } else {
         star.push(s.source.value);
+        starLines.push(stmtLine);
       }
     } else if (s.type === "ExportDefaultDeclaration" && s.exportKind !== "type") {
       const d = unwrap(s.declaration);
@@ -288,7 +293,8 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
         named.push(initialized.has(d.name) ? { ...localExport("default", d.name), binding: "*default*" } : { exported: "default", local: null, from: null, binding: "*default*" });
       } else if (d.type === "MemberExpression" && !d.computed && d.object?.type === "Identifier" && nsImports.has(d.object.name)) {
         const prop = keyName(d.property, false);
-        named.push(prop ? { exported: "default", local: prop, from: nsImports.get(d.object.name)!, binding: "*default*" } : { exported: "default", local: null, from: null, binding: "*default*" });
+        const ns = nsImports.get(d.object.name)!;
+        named.push(prop ? { exported: "default", local: prop, from: ns.from, line: ns.line, binding: "*default*" } : { exported: "default", local: null, from: null, binding: "*default*" });
       } else {
         named.push({ exported: "default", local: null, from: null, binding: "*default*" });
       }
@@ -312,7 +318,7 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
         const exported = keyName(sp.exported, false);
         const local = keyName(sp.local, false);
         if (!exported || !local) continue;
-        if (from !== null) named.push({ exported, local, from });
+        if (from !== null) named.push({ exported, local, from, line: stmtLine });
         else named.push(localExport(exported, local));
       }
     }
@@ -326,7 +332,7 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
       }
     }
   }
-  return { named, star, classBindings };
+  return { named, star, ...(starLines.length > 0 ? { starLines } : {}), classBindings };
 }
 
 /** Map top-level module bindings holding a Durable Object class (including class expressions and const aliases) to its fact loc. */

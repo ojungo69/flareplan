@@ -1533,202 +1533,347 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       cache.set(k, throws);
       return throws;
     };
+    const unwrapKeepingChain = (n: N): N => {
+      let x = n;
+      while (x.type === "ParenthesizedExpression" || x.type === "TSAsExpression" || x.type === "TSSatisfiesExpression" || x.type === "TSNonNullExpression" || x.type === "TSTypeAssertion") {
+        x = x.expression;
+      }
+      return x;
+    };
+    const unwrapTsOnly = (n: N): N => {
+      let x = n;
+      while (x.type === "TSAsExpression" || x.type === "TSSatisfiesExpression" || x.type === "TSNonNullExpression" || x.type === "TSTypeAssertion") {
+        x = x.expression;
+      }
+      return x;
+    };
+    const nonNullTypes = new Set([
+      "ObjectExpression", "ArrayExpression", "FunctionExpression", "ArrowFunctionExpression",
+      "TemplateLiteral", "NewExpression", "ClassExpression",
+    ]);
+    const isStaticNonNullish = (expr: N, depth = 0): boolean => {
+      if (depth > MAX_STATIC_DEPTH) return false;
+      const e = unwrap(expr);
+      if (nonNullTypes.has(e.type)) return true;
+      const sv = staticValueOf(e, 0, e.type === "Identifier" ? e : undefined);
+      if (sv && (sv.kind === "obj" || (sv.value !== null && sv.value !== undefined))) return true;
+      const info = fnRefInfo(e);
+      if (info && !info.unconfirmed) return true;
+      if (e.type === "Identifier" && !rewriteOf(e) && !changed(e)) {
+        const b = resolve(e);
+        if (b?.fixed && b.simple && b.from) return isStaticNonNullish(b.from, depth + 1);
+      }
+      return false;
+    };
+    const exprThrowsMemo = new Map<N, boolean>();
+    const evalChainThrows = (node: N, depth: number): { throws: boolean; mayShortCircuit: boolean } => {
+      if (depth > MAX_STATIC_DEPTH) return { throws: false, mayShortCircuit: false };
+      const e = unwrapTsOnly(node);
+      if (e.type === "MemberExpression") {
+        const base = evalChainThrows(e.object, depth + 1);
+        if (base.throws) return { throws: true, mayShortCircuit: false };
+        const mayShort = base.mayShortCircuit || (Boolean(e.optional) && !isStaticNonNullish(e.object));
+        if (mayShort) return { throws: false, mayShortCircuit: true };
+        return { throws: Boolean(e.computed && exprAlwaysThrows(e.property, depth + 1)), mayShortCircuit: false };
+      }
+      if (e.type === "CallExpression") {
+        const base = evalChainThrows(e.callee, depth + 1);
+        if (base.throws) return { throws: true, mayShortCircuit: false };
+        const mayShort = base.mayShortCircuit || (Boolean(e.optional) && !isStaticNonNullish(e.callee));
+        if (mayShort) return { throws: false, mayShortCircuit: true };
+        if ((e.arguments as N[]).some((a) => exprAlwaysThrows(a.type === "SpreadElement" ? a.argument : a, depth + 1))) {
+          return { throws: true, mayShortCircuit: false };
+        }
+        const t = targetOf(e);
+        return { throws: Boolean(t && !t.unconfirmed && !t.fn.generator && !t.fn.async && fnAlwaysThrows(t, throwDepth + 1)), mayShortCircuit: false };
+      }
+      return { throws: exprAlwaysThrows(e, depth + 1), mayShortCircuit: false };
+    };
     const exprAlwaysThrows = (expr: N | null | undefined, depth = 0): boolean => {
       if (!expr || depth > MAX_STATIC_DEPTH) return false;
-      const e = unwrap(expr);
-      if (e.type === "CallExpression") {
-        if (exprAlwaysThrows(e.callee, depth + 1)) return true;
-        if ((e.arguments as N[]).some((a) => exprAlwaysThrows(a.type === "SpreadElement" ? a.argument : a, depth + 1))) return true;
-        const t = targetOf(e);
-        return Boolean(t && !t.unconfirmed && !t.fn.generator && !t.fn.async && fnAlwaysThrows(t, throwDepth + 1));
-      }
-      if (e.type === "AwaitExpression") {
-        const arg = unwrap(e.argument);
-        if (exprAlwaysThrows(arg, depth + 1)) return true;
-        if (arg.type === "CallExpression") {
-          const t = targetOf(arg);
-          if (t && !t.unconfirmed && !t.fn.generator && t.fn.async && fnAlwaysThrows(t, throwDepth + 1)) return true;
-          const c = unwrap(arg.callee);
-          if (c.type === "MemberExpression" && memberName(c) === "reject" && unwrap(c.object).type === "Identifier" && global(unwrap(c.object), "Promise")) {
-            return true;
+      const raw = unwrapKeepingChain(expr);
+      if (depth === 0 && exprThrowsMemo.has(raw)) return exprThrowsMemo.get(raw)!;
+      const compute = (): boolean => {
+        if (raw.type === "ChainExpression") return evalChainThrows(raw.expression, depth + 1).throws;
+        const e = unwrap(raw);
+        if (e.type === "CallExpression") {
+          if (exprAlwaysThrows(e.callee, depth + 1)) return true;
+          if (e.optional && !isStaticNonNullish(e.callee)) return false;
+          if ((e.arguments as N[]).some((a) => exprAlwaysThrows(a.type === "SpreadElement" ? a.argument : a, depth + 1))) return true;
+          const t = targetOf(e);
+          return Boolean(t && !t.unconfirmed && !t.fn.generator && !t.fn.async && fnAlwaysThrows(t, throwDepth + 1));
+        }
+        if (e.type === "AwaitExpression") {
+          const rawArg = unwrapKeepingChain(e.argument);
+          if (rawArg.type === "ChainExpression") {
+            const chainRes = evalChainThrows(rawArg.expression, depth + 1);
+            if (chainRes.throws) return true;
+            if (chainRes.mayShortCircuit) return false;
+            const inner = unwrap(rawArg.expression);
+            if (inner.type === "CallExpression") {
+              const t = targetOf(inner);
+              if (t && !t.unconfirmed && !t.fn.generator && t.fn.async && fnAlwaysThrows(t, throwDepth + 1)) return true;
+              const c = unwrap(inner.callee);
+              if (c.type === "MemberExpression" && memberName(c) === "reject" && unwrap(c.object).type === "Identifier" && global(unwrap(c.object), "Promise")) {
+                return true;
+              }
+            }
+            return false;
           }
+          const arg = unwrap(rawArg);
+          if (exprAlwaysThrows(arg, depth + 1)) return true;
+          if (arg.type === "CallExpression") {
+            if (arg.optional && !isStaticNonNullish(arg.callee)) return false;
+            const t = targetOf(arg);
+            if (t && !t.unconfirmed && !t.fn.generator && t.fn.async && fnAlwaysThrows(t, throwDepth + 1)) return true;
+            const c = unwrap(arg.callee);
+            if (c.type === "MemberExpression" && memberName(c) === "reject" && unwrap(c.object).type === "Identifier" && global(unwrap(c.object), "Promise")) {
+              return true;
+            }
+          }
+          return false;
         }
-        return false;
-      }
-      if (e.type === "NewExpression") {
-        return exprAlwaysThrows(e.callee, depth + 1) || (e.arguments as N[]).some((a) => exprAlwaysThrows(a.type === "SpreadElement" ? a.argument : a, depth + 1));
-      }
-      if (e.type === "MemberExpression") {
-        return exprAlwaysThrows(e.object, depth + 1) || (e.computed && !e.optional && exprAlwaysThrows(e.property, depth + 1));
-      }
-      if (e.type === "UnaryExpression") return exprAlwaysThrows(e.argument, depth + 1);
-      if (e.type === "BinaryExpression") return exprAlwaysThrows(e.left, depth + 1) || exprAlwaysThrows(e.right, depth + 1);
-      if (e.type === "LogicalExpression") {
-        if (exprAlwaysThrows(e.left, depth + 1)) return true;
-        if (e.operator === "&&" && staticTruthiness(e.left) === true) return exprAlwaysThrows(e.right, depth + 1);
-        if (e.operator === "||" && staticTruthiness(e.left) === false) return exprAlwaysThrows(e.right, depth + 1);
-        if (e.operator === "??") {
-          const lv = staticValueOf(e.left);
-          if (lv?.kind === "prim" && (lv.value === null || lv.value === undefined)) return exprAlwaysThrows(e.right, depth + 1);
+        if (e.type === "NewExpression") {
+          return exprAlwaysThrows(e.callee, depth + 1) || (e.arguments as N[]).some((a) => exprAlwaysThrows(a.type === "SpreadElement" ? a.argument : a, depth + 1));
         }
+        if (e.type === "MemberExpression") {
+          if (exprAlwaysThrows(e.object, depth + 1)) return true;
+          if (e.optional && !isStaticNonNullish(e.object)) return false;
+          return Boolean(e.computed && exprAlwaysThrows(e.property, depth + 1));
+        }
+        if (e.type === "UnaryExpression") return exprAlwaysThrows(e.argument, depth + 1);
+        if (e.type === "BinaryExpression") return exprAlwaysThrows(e.left, depth + 1) || exprAlwaysThrows(e.right, depth + 1);
+        if (e.type === "LogicalExpression") {
+          if (exprAlwaysThrows(e.left, depth + 1)) return true;
+          if (e.operator === "&&" && staticTruthiness(e.left) === true) return exprAlwaysThrows(e.right, depth + 1);
+          if (e.operator === "||" && staticTruthiness(e.left) === false) return exprAlwaysThrows(e.right, depth + 1);
+          if (e.operator === "??") {
+            const lv = staticValueOf(e.left);
+            if (lv?.kind === "prim" && (lv.value === null || lv.value === undefined)) return exprAlwaysThrows(e.right, depth + 1);
+          }
+          return false;
+        }
+        if (e.type === "ConditionalExpression") {
+          if (exprAlwaysThrows(e.test, depth + 1)) return true;
+          const t = staticTruthiness(e.test);
+          if (t === true) return exprAlwaysThrows(e.consequent, depth + 1);
+          if (t === false) return exprAlwaysThrows(e.alternate, depth + 1);
+          return exprAlwaysThrows(e.consequent, depth + 1) && exprAlwaysThrows(e.alternate, depth + 1);
+        }
+        if (e.type === "SequenceExpression") return (e.expressions as N[]).some((x) => exprAlwaysThrows(x, depth + 1));
+        if (e.type === "AssignmentExpression") {
+          return exprAlwaysThrows(e.left, depth + 1) || (!["&&=", "||=", "??="].includes(e.operator) && exprAlwaysThrows(e.right, depth + 1));
+        }
+        if (e.type === "ArrayExpression") {
+          return (e.elements as (N | null)[]).some((el) => el && exprAlwaysThrows(el.type === "SpreadElement" ? el.argument : el, depth + 1));
+        }
+        if (e.type === "ObjectExpression") {
+          return (e.properties as N[]).some((p) => {
+            if (p.type === "SpreadElement") return exprAlwaysThrows(p.argument, depth + 1);
+            return (p.computed && exprAlwaysThrows(p.key, depth + 1)) || (p.kind === "init" && exprAlwaysThrows(p.value, depth + 1));
+          });
+        }
+        if (e.type === "TemplateLiteral") return (e.expressions as N[]).some((x) => exprAlwaysThrows(x, depth + 1));
         return false;
-      }
-      if (e.type === "ConditionalExpression") {
-        if (exprAlwaysThrows(e.test, depth + 1)) return true;
-        const t = staticTruthiness(e.test);
-        if (t === true) return exprAlwaysThrows(e.consequent, depth + 1);
-        if (t === false) return exprAlwaysThrows(e.alternate, depth + 1);
-        return exprAlwaysThrows(e.consequent, depth + 1) && exprAlwaysThrows(e.alternate, depth + 1);
-      }
-      if (e.type === "SequenceExpression") return (e.expressions as N[]).some((x) => exprAlwaysThrows(x, depth + 1));
-      if (e.type === "AssignmentExpression") {
-        return exprAlwaysThrows(e.left, depth + 1) || (!["&&=", "||=", "??="].includes(e.operator) && exprAlwaysThrows(e.right, depth + 1));
-      }
-      if (e.type === "ArrayExpression") {
-        return (e.elements as (N | null)[]).some((el) => el && exprAlwaysThrows(el.type === "SpreadElement" ? el.argument : el, depth + 1));
-      }
-      if (e.type === "ObjectExpression") {
-        return (e.properties as N[]).some((p) => {
-          if (p.type === "SpreadElement") return exprAlwaysThrows(p.argument, depth + 1);
-          return (p.computed && exprAlwaysThrows(p.key, depth + 1)) || (p.kind === "init" && exprAlwaysThrows(p.value, depth + 1));
-        });
-      }
-      if (e.type === "TemplateLiteral") return (e.expressions as N[]).some((x) => exprAlwaysThrows(x, depth + 1));
-      return false;
+      };
+      const out = compute();
+      if (depth === 0) exprThrowsMemo.set(raw, out);
+      return out;
     };
-    const canExitWithoutThrowing = (
-      stmt: N | null | undefined,
-      insideLoop = false,
-      insideBreakable = false,
-      innerLabels: ReadonlySet<string> = new Set(),
-      depth = 0,
-    ): boolean => {
-      if (!stmt || depth > MAX_STATIC_DEPTH) return false;
-      const checkFn: N = stmt;
-      if (isFunction(checkFn)) return false;
-      if (stmt.type === "ReturnStatement") return !stmt.argument || !exprAlwaysThrows(stmt.argument, depth + 1);
-      if (stmt.type === "BreakStatement") return stmt.label ? !innerLabels.has(stmt.label.name) : !insideBreakable;
-      if (stmt.type === "ContinueStatement") return stmt.label ? !innerLabels.has(stmt.label.name) : !insideLoop;
-      if (stmt.type === "LabeledStatement") {
-        const nextLabels = new Set(innerLabels);
-        if (stmt.label?.name) nextLabels.add(stmt.label.name);
-        return canExitWithoutThrowing(stmt.body, insideLoop, insideBreakable, nextLabels, depth + 1);
-      }
-      if (stmt.type === "BlockStatement") {
-        for (const s of stmt.body as N[]) {
-          if (canExitWithoutThrowing(s, insideLoop, insideBreakable, innerLabels, depth + 1)) return true;
-          if (stmtAlwaysThrows(s, depth + 1)) break;
-        }
-        return false;
-      }
-      if (stmt.type === "IfStatement") {
-        if (exprAlwaysThrows(stmt.test, depth + 1)) return false;
-        const t = staticTruthiness(stmt.test);
-        if (t === true) return canExitWithoutThrowing(stmt.consequent, insideLoop, insideBreakable, innerLabels, depth + 1);
-        if (t === false) return stmt.alternate ? canExitWithoutThrowing(stmt.alternate, insideLoop, insideBreakable, innerLabels, depth + 1) : false;
-        return (
-          canExitWithoutThrowing(stmt.consequent, insideLoop, insideBreakable, innerLabels, depth + 1) ||
-          (!!stmt.alternate && canExitWithoutThrowing(stmt.alternate, insideLoop, insideBreakable, innerLabels, depth + 1))
-        );
-      }
-      if (stmt.type === "WhileStatement" || stmt.type === "DoWhileStatement" || stmt.type === "ForStatement" || stmt.type === "ForOfStatement" || stmt.type === "ForInStatement") {
-        return canExitWithoutThrowing(stmt.body, true, true, innerLabels, depth + 1);
-      }
-      if (stmt.type === "SwitchStatement") {
-        return (stmt.cases as N[]).some((c) => (c.consequent as N[]).some((s) => canExitWithoutThrowing(s, insideLoop, true, innerLabels, depth + 1)));
-      }
-      if (stmt.type === "TryStatement") {
-        return (
-          canExitWithoutThrowing(stmt.block, insideLoop, insideBreakable, innerLabels, depth + 1) ||
-          (!!stmt.handler && canExitWithoutThrowing(stmt.handler.body, insideLoop, insideBreakable, innerLabels, depth + 1)) ||
-          (!!stmt.finalizer && canExitWithoutThrowing(stmt.finalizer, insideLoop, insideBreakable, innerLabels, depth + 1))
-        );
-      }
-      return false;
+    type StmtFlow = { alwaysThrows: boolean; canReturn: boolean; canBreak: boolean; canContinue: boolean; labels: ReadonlySet<string> };
+    const EMPTY_LABELS: ReadonlySet<string> = new Set();
+    const NO_FLOW: StmtFlow = { alwaysThrows: false, canReturn: false, canBreak: false, canContinue: false, labels: EMPTY_LABELS };
+    const ALWAYS_THROWS_FLOW: StmtFlow = { alwaysThrows: true, canReturn: false, canBreak: false, canContinue: false, labels: EMPTY_LABELS };
+    const unionLabels = (a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> => {
+      if (a.size === 0) return b;
+      if (b.size === 0) return a;
+      const out = new Set(a);
+      for (const l of b) out.add(l);
+      return out;
     };
-    const stmtAlwaysThrows = (stmt: N | null | undefined, depth = 0): boolean => {
-      if (!stmt || depth > MAX_STATIC_DEPTH) return false;
-      if (stmt.type === "ThrowStatement") return true;
-      if (stmt.type === "ReturnStatement") return Boolean(stmt.argument && exprAlwaysThrows(stmt.argument, depth + 1));
-      if (stmt.type === "ExpressionStatement") return exprAlwaysThrows(stmt.expression, depth + 1);
-      if (stmt.type === "VariableDeclaration") {
-        return (stmt.declarations as N[]).some((d) => Boolean(d.init && exprAlwaysThrows(d.init, depth + 1)));
-      }
-      if (stmt.type === "BlockStatement") {
-        for (const s of stmt.body as N[]) {
-          if (stmtAlwaysThrows(s, depth + 1)) return true;
-          if (canExitWithoutThrowing(s, false, false, new Set(), depth + 1)) return false;
+    const stmtFlowMemo = new Map<N, StmtFlow>();
+    const stmtFlow = (stmt: N | null | undefined, depth = 0): StmtFlow => {
+      if (!stmt || depth > 1000) return NO_FLOW;
+      const cached = stmtFlowMemo.get(stmt);
+      if (cached) return cached;
+      const compute = (): StmtFlow => {
+        if (stmt.type === "FunctionDeclaration" || stmt.type === "FunctionExpression" || stmt.type === "ArrowFunctionExpression") return NO_FLOW;
+        if (stmt.type === "ThrowStatement") return ALWAYS_THROWS_FLOW;
+        if (stmt.type === "ReturnStatement") {
+          return stmt.argument && exprAlwaysThrows(stmt.argument)
+            ? ALWAYS_THROWS_FLOW
+            : { alwaysThrows: false, canReturn: true, canBreak: false, canContinue: false, labels: EMPTY_LABELS };
         }
-        return false;
-      }
-      if (stmt.type === "LabeledStatement") {
-        return !canExitWithoutThrowing(stmt.body, false, false, new Set(), depth + 1) && stmtAlwaysThrows(stmt.body, depth + 1);
-      }
-      if (stmt.type === "IfStatement") {
-        if (exprAlwaysThrows(stmt.test, depth + 1)) return true;
-        const t = staticTruthiness(stmt.test);
-        if (t === true) return stmtAlwaysThrows(stmt.consequent, depth + 1);
-        if (t === false) return stmt.alternate ? stmtAlwaysThrows(stmt.alternate, depth + 1) : false;
-        return stmtAlwaysThrows(stmt.consequent, depth + 1) && !!stmt.alternate && stmtAlwaysThrows(stmt.alternate, depth + 1);
-      }
-      if (stmt.type === "TryStatement") {
-        if (stmt.finalizer) {
-          if (stmtAlwaysThrows(stmt.finalizer, depth + 1)) return true;
-          if (canExitWithoutThrowing(stmt.finalizer, false, false, new Set(), depth + 1)) return false;
+        if (stmt.type === "BreakStatement") {
+          return stmt.label
+            ? { alwaysThrows: false, canReturn: false, canBreak: false, canContinue: false, labels: new Set([stmt.label.name]) }
+            : { alwaysThrows: false, canReturn: false, canBreak: true, canContinue: false, labels: EMPTY_LABELS };
         }
-        return stmtAlwaysThrows(stmt.block, depth + 1) && (!stmt.handler || stmtAlwaysThrows(stmt.handler.body, depth + 1));
-      }
-      if (stmt.type === "WhileStatement") {
-        return exprAlwaysThrows(stmt.test, depth + 1) || (staticTruthiness(stmt.test) === true && stmtAlwaysThrows(stmt.body, depth + 1));
-      }
-      if (stmt.type === "ForStatement") {
-        return (
-          (!!stmt.init && (stmt.init.type === "VariableDeclaration" ? stmtAlwaysThrows(stmt.init, depth + 1) : exprAlwaysThrows(stmt.init, depth + 1))) ||
-          (!!stmt.test && exprAlwaysThrows(stmt.test, depth + 1))
-        );
-      }
-      if (stmt.type === "ForOfStatement") return exprAlwaysThrows(stmt.right, depth + 1);
-      if (stmt.type === "SwitchStatement") return exprAlwaysThrows(stmt.discriminant, depth + 1);
-      return false;
+        if (stmt.type === "ContinueStatement") {
+          return stmt.label
+            ? { alwaysThrows: false, canReturn: false, canBreak: false, canContinue: false, labels: new Set([stmt.label.name]) }
+            : { alwaysThrows: false, canReturn: false, canBreak: false, canContinue: true, labels: EMPTY_LABELS };
+        }
+        if (stmt.type === "ExpressionStatement") return exprAlwaysThrows(stmt.expression) ? ALWAYS_THROWS_FLOW : NO_FLOW;
+        if (stmt.type === "VariableDeclaration") {
+          return (stmt.declarations as N[]).some((d) => Boolean(d.init && exprAlwaysThrows(d.init))) ? ALWAYS_THROWS_FLOW : NO_FLOW;
+        }
+        if (stmt.type === "BlockStatement") {
+          let canReturn = false;
+          let canBreak = false;
+          let canContinue = false;
+          let labels: ReadonlySet<string> = EMPTY_LABELS;
+          for (const s of stmt.body as N[]) {
+            const r = stmtFlow(s, depth + 1);
+            canReturn ||= r.canReturn;
+            canBreak ||= r.canBreak;
+            canContinue ||= r.canContinue;
+            labels = unionLabels(labels, r.labels);
+            if (r.alwaysThrows) {
+              return {
+                alwaysThrows: !canReturn && !canBreak && !canContinue && labels.size === 0,
+                canReturn,
+                canBreak,
+                canContinue,
+                labels,
+              };
+            }
+          }
+          return { alwaysThrows: false, canReturn, canBreak, canContinue, labels };
+        }
+        if (stmt.type === "LabeledStatement") {
+          const inner = stmtFlow(stmt.body, depth + 1);
+          const name = stmt.label?.name;
+          if (!name || !inner.labels.has(name)) return inner;
+          const nextLabels = new Set(inner.labels);
+          nextLabels.delete(name);
+          return { alwaysThrows: false, canReturn: inner.canReturn, canBreak: inner.canBreak, canContinue: inner.canContinue, labels: nextLabels };
+        }
+        if (stmt.type === "IfStatement") {
+          if (exprAlwaysThrows(stmt.test)) return ALWAYS_THROWS_FLOW;
+          const t = staticTruthiness(stmt.test);
+          if (t === true) return stmtFlow(stmt.consequent, depth + 1);
+          if (t === false) return stmt.alternate ? stmtFlow(stmt.alternate, depth + 1) : NO_FLOW;
+          const a = stmtFlow(stmt.consequent, depth + 1);
+          const b = stmt.alternate ? stmtFlow(stmt.alternate, depth + 1) : NO_FLOW;
+          return {
+            alwaysThrows: a.alwaysThrows && b.alwaysThrows,
+            canReturn: a.canReturn || b.canReturn,
+            canBreak: a.canBreak || b.canBreak,
+            canContinue: a.canContinue || b.canContinue,
+            labels: unionLabels(a.labels, b.labels),
+          };
+        }
+        if (stmt.type === "TryStatement") {
+          const fin = stmt.finalizer ? stmtFlow(stmt.finalizer, depth + 1) : null;
+          if (fin?.alwaysThrows) return ALWAYS_THROWS_FLOW;
+          const blk = stmtFlow(stmt.block, depth + 1);
+          const hnd = stmt.handler ? stmtFlow(stmt.handler.body, depth + 1) : null;
+          const finEscapes = Boolean(fin && (fin.canReturn || fin.canBreak || fin.canContinue || fin.labels.size > 0));
+          return {
+            alwaysThrows: !finEscapes && blk.alwaysThrows && (!hnd || hnd.alwaysThrows),
+            canReturn: blk.canReturn || Boolean(hnd?.canReturn) || Boolean(fin?.canReturn),
+            canBreak: blk.canBreak || Boolean(hnd?.canBreak) || Boolean(fin?.canBreak),
+            canContinue: blk.canContinue || Boolean(hnd?.canContinue) || Boolean(fin?.canContinue),
+            labels: unionLabels(unionLabels(blk.labels, hnd?.labels ?? EMPTY_LABELS), fin?.labels ?? EMPTY_LABELS),
+          };
+        }
+        if (stmt.type === "WhileStatement") {
+          if (exprAlwaysThrows(stmt.test)) return ALWAYS_THROWS_FLOW;
+          const t = staticTruthiness(stmt.test);
+          if (t === false) return NO_FLOW;
+          const body = stmtFlow(stmt.body, depth + 1);
+          return { alwaysThrows: t === true && body.alwaysThrows, canReturn: body.canReturn, canBreak: false, canContinue: false, labels: body.labels };
+        }
+        if (stmt.type === "DoWhileStatement") {
+          const body = stmtFlow(stmt.body, depth + 1);
+          const testThrows = !body.canBreak && !body.canReturn && body.labels.size === 0 && exprAlwaysThrows(stmt.test);
+          return { alwaysThrows: body.alwaysThrows || testThrows, canReturn: body.canReturn, canBreak: false, canContinue: false, labels: body.labels };
+        }
+        if (stmt.type === "ForStatement") {
+          if (stmt.init && (stmt.init.type === "VariableDeclaration" ? stmtFlow(stmt.init, depth + 1).alwaysThrows : exprAlwaysThrows(stmt.init))) {
+            return ALWAYS_THROWS_FLOW;
+          }
+          if (stmt.test && exprAlwaysThrows(stmt.test)) return ALWAYS_THROWS_FLOW;
+          if (stmt.test && staticTruthiness(stmt.test) === false) return NO_FLOW;
+          const body = stmtFlow(stmt.body, depth + 1);
+          return { alwaysThrows: false, canReturn: body.canReturn, canBreak: false, canContinue: false, labels: body.labels };
+        }
+        if (stmt.type === "ForOfStatement" || stmt.type === "ForInStatement") {
+          if (exprAlwaysThrows(stmt.right)) return ALWAYS_THROWS_FLOW;
+          if (stmt.type === "ForOfStatement" && isEmptyIterable(stmt.right)) return NO_FLOW;
+          const body = stmtFlow(stmt.body, depth + 1);
+          return { alwaysThrows: false, canReturn: body.canReturn, canBreak: false, canContinue: false, labels: body.labels };
+        }
+        if (stmt.type === "SwitchStatement") {
+          if (exprAlwaysThrows(stmt.discriminant)) return ALWAYS_THROWS_FLOW;
+          let canReturn = false;
+          let canContinue = false;
+          let labels: ReadonlySet<string> = EMPTY_LABELS;
+          for (const c of stmt.cases as N[]) {
+            for (const s of c.consequent as N[]) {
+              const r = stmtFlow(s, depth + 1);
+              canReturn ||= r.canReturn;
+              canContinue ||= r.canContinue;
+              labels = unionLabels(labels, r.labels);
+              if (r.alwaysThrows) break;
+            }
+          }
+          return { alwaysThrows: false, canReturn, canBreak: false, canContinue, labels };
+        }
+        return NO_FLOW;
+      };
+      const res = compute();
+      stmtFlowMemo.set(stmt, res);
+      return res;
     };
+    const stmtAlwaysThrows = (stmt: N | null | undefined) => stmtFlow(stmt).alwaysThrows;
+    const exitsMemo = [new Map<N, boolean>(), new Map<N, boolean>()];
     const alwaysExits = (stmt: N | null | undefined, allowBreakContinue: boolean, depth = 0, innerLabels: ReadonlySet<string> = new Set()): boolean => {
-      if (!stmt || depth > MAX_STATIC_DEPTH) return false;
-      if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
-      if (stmt.type === "ExpressionStatement") return exprAlwaysThrows(stmt.expression);
-      if (stmt.type === "VariableDeclaration") return (stmt.declarations as N[]).some((d) => Boolean(d.init && exprAlwaysThrows(d.init)));
-      if (allowBreakContinue && (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement")) {
-        return !stmt.label || !innerLabels.has(stmt.label.name);
-      }
-      if (stmt.type === "LabeledStatement") {
-        const nextLabels = new Set(innerLabels);
-        if (stmt.label?.name) nextLabels.add(stmt.label.name);
-        return alwaysExits(stmt.body, allowBreakContinue, depth + 1, nextLabels);
-      }
-      if (stmt.type === "BlockStatement") {
-        return (stmt.body as N[]).some((s) => alwaysExits(s, allowBreakContinue, depth + 1, innerLabels));
-      }
-      if (stmt.type === "IfStatement") {
-        if (exprAlwaysThrows(stmt.test)) return true;
-        const t = staticTruthiness(stmt.test);
-        if (t === true) return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1, innerLabels);
-        if (t === false) return stmt.alternate ? alwaysExits(stmt.alternate, allowBreakContinue, depth + 1, innerLabels) : false;
-        return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1, innerLabels) && !!stmt.alternate && alwaysExits(stmt.alternate, allowBreakContinue, depth + 1, innerLabels);
-      }
-      if (stmt.type === "WhileStatement") return exprAlwaysThrows(stmt.test);
-      if (stmt.type === "ForStatement") {
-        return (
-          (!!stmt.init && (stmt.init.type === "VariableDeclaration" ? alwaysExits(stmt.init, allowBreakContinue, depth + 1, innerLabels) : exprAlwaysThrows(stmt.init))) ||
-          (!!stmt.test && exprAlwaysThrows(stmt.test))
-        );
-      }
-      if (stmt.type === "ForOfStatement") return exprAlwaysThrows(stmt.right);
-      if (stmt.type === "SwitchStatement") return exprAlwaysThrows(stmt.discriminant);
-      if (stmt.type === "TryStatement") {
-        if (stmt.finalizer && alwaysExits(stmt.finalizer, allowBreakContinue, depth + 1, innerLabels)) return true;
-        return alwaysExits(stmt.block, allowBreakContinue, depth + 1, innerLabels) &&
-          (!stmt.handler || alwaysExits(stmt.handler.body, allowBreakContinue, depth + 1, innerLabels));
-      }
-      return false;
+      if (!stmt || depth > 1000) return false;
+      const memo = innerLabels.size === 0 ? exitsMemo[Number(allowBreakContinue)] : undefined;
+      if (memo?.has(stmt)) return memo.get(stmt)!;
+      const compute = (): boolean => {
+        if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
+        if (stmt.type === "ExpressionStatement") return exprAlwaysThrows(stmt.expression);
+        if (stmt.type === "VariableDeclaration") return (stmt.declarations as N[]).some((d) => Boolean(d.init && exprAlwaysThrows(d.init)));
+        if (allowBreakContinue && (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement")) {
+          return !stmt.label || !innerLabels.has(stmt.label.name);
+        }
+        if (stmt.type === "LabeledStatement") {
+          const nextLabels = new Set(innerLabels);
+          if (stmt.label?.name) nextLabels.add(stmt.label.name);
+          return alwaysExits(stmt.body, allowBreakContinue, depth + 1, nextLabels);
+        }
+        if (stmt.type === "BlockStatement") {
+          return (stmt.body as N[]).some((s) => alwaysExits(s, allowBreakContinue, depth + 1, innerLabels));
+        }
+        if (stmt.type === "IfStatement") {
+          if (exprAlwaysThrows(stmt.test)) return true;
+          const t = staticTruthiness(stmt.test);
+          if (t === true) return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1, innerLabels);
+          if (t === false) return stmt.alternate ? alwaysExits(stmt.alternate, allowBreakContinue, depth + 1, innerLabels) : false;
+          return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1, innerLabels) && !!stmt.alternate && alwaysExits(stmt.alternate, allowBreakContinue, depth + 1, innerLabels);
+        }
+        if (stmt.type === "WhileStatement") return exprAlwaysThrows(stmt.test);
+        if (stmt.type === "ForStatement") {
+          return (
+            (!!stmt.init && (stmt.init.type === "VariableDeclaration" ? alwaysExits(stmt.init, allowBreakContinue, depth + 1, innerLabels) : exprAlwaysThrows(stmt.init))) ||
+            (!!stmt.test && exprAlwaysThrows(stmt.test))
+          );
+        }
+        if (stmt.type === "ForOfStatement") return exprAlwaysThrows(stmt.right);
+        if (stmt.type === "SwitchStatement") return exprAlwaysThrows(stmt.discriminant);
+        if (stmt.type === "TryStatement") {
+          if (stmt.finalizer && alwaysExits(stmt.finalizer, allowBreakContinue, depth + 1, innerLabels)) return true;
+          return alwaysExits(stmt.block, allowBreakContinue, depth + 1, innerLabels) &&
+            (!stmt.handler || alwaysExits(stmt.handler.body, allowBreakContinue, depth + 1, innerLabels));
+        }
+        return false;
+      };
+      const out = compute();
+      if (memo) memo.set(stmt, out);
+      return out;
     };
     const switchCaseReachable = (sw: N, targetCase: N): boolean => {
       if (exprAlwaysThrows(sw.discriminant)) return false;

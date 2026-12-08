@@ -85,7 +85,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 15,
+  version: 16,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -127,7 +127,8 @@ export const bindingDeclaredVsUsed: Rule = {
       const isTop = env === top;
       const { rawMain, mainUnresolved } = resolveEnvMain(config, env);
       const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
-      if (!legacyUses && mainUnresolved) {
+      const explicitUnresolvedMain = env.unresolved.some((u) => u.key === "main");
+      if ((!legacyUses || explicitUnresolvedMain) && mainUnresolved) {
         const isDefault = envIndex === 0 && env.name === "default";
         const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
         const configPath = isDefault ? "main" : `environments[${envIndex}].main`;

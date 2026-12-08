@@ -21,8 +21,9 @@ export interface ParsedFile {
   envMembers?: string[];
   /** Named and star module exports, used to establish whether a DO class is exported by `config.main`. */
   exports?: {
-    named: { exported: string; local: string | null; from: string | null; binding?: string }[];
+    named: { exported: string; local: string | null; from: string | null; line?: number; binding?: string }[];
     star: string[];
+    starLines?: number[];
     classBindings?: { line: number; column: number; local: string }[];
   };
   /** Parts of an examined file the scanner could not follow: a computed import, SQL that is not a literal, an untyped binding. */
@@ -119,8 +120,9 @@ const FileLine = z.object({
   facts: z.array(CodeFact),
   envMembers: z.array(z.string()).optional(),
   exports: z.object({
-    named: z.array(z.object({ exported: z.string(), local: z.string().nullable(), from: z.string().nullable(), binding: z.string().optional() })),
+    named: z.array(z.object({ exported: z.string(), local: z.string().nullable(), from: z.string().nullable(), line: z.int().optional(), binding: z.string().optional() })),
     star: z.array(z.string()),
+    starLines: z.array(z.int()).optional(),
     classBindings: z.array(z.object({ line: z.int(), column: z.int(), local: z.string() })).optional(),
   }).optional(),
   notExamined: z.array(z.object({ item: z.string().max(300), reason: NotExaminedReason })).optional(),

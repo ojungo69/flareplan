@@ -339,26 +339,41 @@ export function pinnedValues(sql: string): Map<string, string> {
 
 export const ROWID_ALIASES = new Set(["rowid", "_rowid_", "oid"]);
 
-/**
- * The value a one-row `INSERT … (columns) VALUES (…)` gives each column, as pinnedValues writes it; none for other
- * statements.
- * shortcut: without a column list the values follow the table's column order, which is not read here, so such an
- * INSERT gives none; read the order from the migrations if that hides real constraints.
- */
-export function insertedValues(sql: string): Map<string, string> {
+function parsedSingleRowInsert(sql: string): { names: string[]; values: string[] } | null {
   const { s } = numbered(sql);
   const m = new RegExp(String.raw`^(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+${NAME}\s*\(([^)]*)\)\s*VALUES\s*\(`, "i").exec(s);
-  if (!m) return new Map();
+  if (!m) return null;
   const open = m.index + m[0].length - 1;
   const row = balanced(s, open);
   const names = columns(m[2] ?? "");
   const values = splitTop(row).map((v) => v.trim());
-  // A second row gives the same columns other values; duplicate column names or SQLite rowid aliases alongside
-  // another column can overwrite a column's value without schema resolution.
-  if (names.length !== values.length || /^\s*,/.test(s.slice(open + row.length + 2))) return new Map();
-  if (names.length !== new Set(names).size) return new Map();
-  if (names.length > 1 && names.some((c) => ROWID_ALIASES.has(c))) return new Map();
-  return new Map(names.flatMap((c, i) => (new RegExp(`^(?:${VALUE})$`).test(values[i]!) ? [[c, values[i]!] as const] : [])));
+  // A second row gives the same columns other values; duplicate column names cannot pin a single column value.
+  if (names.length !== values.length || /^\s*,/.test(s.slice(open + row.length + 2))) return null;
+  if (names.length !== new Set(names).size) return null;
+  return { names, values };
+}
+
+/**
+ * The raw column-to-value map of a single-row `INSERT … (columns) VALUES (…)` without discarding multi-column rowid
+ * aliases, used to check key nullability/sameness per column.
+ */
+export function singleRowInsertValues(sql: string): Map<string, string> {
+  const parsed = parsedSingleRowInsert(sql);
+  if (!parsed) return new Map();
+  return new Map(parsed.names.flatMap((c, i) => (new RegExp(`^(?:${VALUE})$`).test(parsed.values[i]!) ? [[c, parsed.values[i]!] as const] : [])));
+}
+
+/**
+ * The value a one-row `INSERT … (columns) VALUES (…)` gives each column, as pinnedValues writes it; none for other
+ * statements or multi-column INSERTs that name SQLite rowid aliases alongside another column.
+ * shortcut: without a column list the values follow the table's column order, which is not read here, so such an
+ * INSERT gives none; read the order from the migrations if that hides real constraints.
+ */
+export function insertedValues(sql: string): Map<string, string> {
+  const parsed = parsedSingleRowInsert(sql);
+  if (!parsed) return new Map();
+  if (parsed.names.length > 1 && parsed.names.some((c) => ROWID_ALIASES.has(c))) return new Map();
+  return new Map(parsed.names.flatMap((c, i) => (new RegExp(`^(?:${VALUE})$`).test(parsed.values[i]!) ? [[c, parsed.values[i]!] as const] : [])));
 }
 
 export function classifySql(sql: string): SqlShape {

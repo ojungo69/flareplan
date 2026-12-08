@@ -24,7 +24,7 @@ import {
   unwrap,
   within,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, ROWID_ALIASES, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, ROWID_ALIASES, singleRowInsertValues, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
 import { isGlobalFetch } from "./handlers.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
@@ -1140,10 +1140,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         if (conditional && s.shape.returning && checkedRows) rawMitigations.push("returning");
         if (s.shape.ignoresDuplicate && checked) rawMitigations.push("on_conflict");
       }
-      const { same: rawSame, nonNull: rawNonNull } =
+      const { same: rawSame, nonNull: rawNonNull, fixedNonNull: rawFixedNonNull, rowidSameNonNull: rawRowidSameNonNull } =
         s.shape.op === "insert" && !read.stmt.executionUnseen && !s.executionUnseen
           ? sameValues(read.stmt, read.runs, s, runs, after, last)
-          : { same: [], nonNull: [] };
+          : { same: [], nonNull: [], fixedNonNull: [], rowidSameNonNull: [] };
       type ClearVerdict = "none" | "unknown" | "overlaps";
       type ClearState = { verdict: ClearVerdict; updateTrigger: boolean; deleteTrigger: boolean; otherDeletes: Set<string>; otherUpdates: Set<string> };
       const CLEAR_RANK: Record<ClearVerdict, number> = { none: 0, unknown: 1, overlaps: 2 };
@@ -1573,6 +1573,8 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const otherUpdates = !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0) ? [...clearState.otherUpdates].sort() : [];
       const same = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
       const nonNull = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
+      const fixedNonNull = clearState.verdict === "none" ? rawFixedNonNull : [];
+      const rowidSameNonNull = clearState.verdict === "none" ? rawRowidSameNonNull : [];
       const execFn = unitName(execUnit);
       drafts.push({
         symbol: execFn,
@@ -1592,6 +1594,8 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           ...(otherUpdates.length > 0 ? { intervening_other_updates: otherUpdates } : {}),
           ...(same.length > 0 ? { same_value_columns: same } : {}),
           ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
+          ...(fixedNonNull.length > 0 ? { inserted_fixed_non_null: fixedNonNull } : {}),
+          ...(rowidSameNonNull.length > 0 ? { rowid_same_non_null: rowidSameNonNull } : {}),
         },
       });
     }
@@ -1624,14 +1628,25 @@ function resolveToken(token: string, args: BindArg[] | null): BindArg {
  * The columns every applicable check and INSERT pins to the same value (see
  * Variables.valueOf), sorted, along with the subset proven non-null on the JS/SQL side.
  */
-function sameValues(check: D1Stmt, checkRuns: D1Run[], write: D1Stmt, writeRuns: D1Run[], after: number, last: number): { same: string[]; nonNull: string[] } {
+function sameValues(
+  check: D1Stmt,
+  checkRuns: D1Run[],
+  write: D1Stmt,
+  writeRuns: D1Run[],
+  after: number,
+  last: number,
+): { same: string[]; nonNull: string[]; fixedNonNull: string[]; rowidSameNonNull: string[] } {
   const argsOf = (s: D1Stmt, r: D1Run) => (r.args?.length === paramCount(s.sql ?? "") ? r.args : null);
   const tests = checkRuns.filter((r) => r.at < last).map((r) => argsOf(check, r));
   const writes = writeRuns.filter((r) => r.at > after).map((r) => argsOf(write, r));
   const given = insertedValues(write.sql ?? "");
+  const rawGiven = singleRowInsertValues(write.sql ?? "");
+  const checkPins = pinnedValues(check.sql ?? "");
   const same: string[] = [];
   const nonNull: string[] = [];
-  for (const [column, token] of pinnedValues(check.sql ?? "")) {
+  const fixedNonNull: string[] = [];
+  const rowidSameNonNull: string[] = [];
+  for (const [column, token] of checkPins) {
     const first = resolveToken(token, tests[0] ?? null);
     const set = given.get(column);
     if (
@@ -1646,5 +1661,42 @@ function sameValues(check: D1Stmt, checkRuns: D1Run[], write: D1Stmt, writeRuns:
       if (writes.every((args) => resolveToken(set, args).nonNull)) nonNull.push(column);
     }
   }
-  return { same: same.sort(), nonNull: nonNull.sort() };
+  for (const [column, token] of rawGiven) {
+    if (writes.length === 0) continue;
+    const first = resolveToken(token, writes[0] ?? null);
+    if (
+      first.nonNull &&
+      first.value !== null &&
+      first.value.startsWith("=I:") &&
+      writes.every((args) => {
+        const v = resolveToken(token, args);
+        return v.nonNull && v.value === first.value;
+      })
+    ) {
+      fixedNonNull.push(column);
+    }
+  }
+  for (const [checkCol, checkToken] of checkPins) {
+    for (const [writeCol, writeToken] of rawGiven) {
+      if (checkCol !== writeCol && !ROWID_ALIASES.has(checkCol) && !ROWID_ALIASES.has(writeCol)) continue;
+      if (tests.length === 0 || writes.length === 0) continue;
+      const first = resolveToken(checkToken, tests[0] ?? null);
+      if (
+        first.value !== null &&
+        tests.every((args) => resolveToken(checkToken, args).value === first.value) &&
+        writes.every((args) => {
+          const v = resolveToken(writeToken, args);
+          return v.nonNull && v.value === first.value;
+        })
+      ) {
+        rowidSameNonNull.push(`${checkCol}=${writeCol}`);
+      }
+    }
+  }
+  return {
+    same: same.sort(),
+    nonNull: nonNull.sort(),
+    fixedNonNull: fixedNonNull.sort(),
+    rowidSameNonNull: rowidSameNonNull.sort(),
+  };
 }

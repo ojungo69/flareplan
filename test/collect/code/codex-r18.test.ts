@@ -472,7 +472,8 @@ describe("Codex round-18 code findings", () => {
         "src/index.ts": 'export * from "unscanned-do-pkg";\nexport default { fetch() { return new Response("ok"); } };\n',
       });
       const snapStar = await buildCodeSnapshot(subStar, SETTINGS, NOW);
-      expect(snapStar.scope.not_examined).toContainEqual({ item: "src/index.ts: unscanned-do-pkg", reason: "other" });
+      expect(snapStar.scope.not_examined).toContainEqual({ item: "src/index.ts: unresolved re-export (line 1)", reason: "other" });
+      expect(JSON.stringify(snapStar.scope.not_examined)).not.toContain("unscanned-do-pkg");
       expect(
         doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snapStar.config, code: snapStar })[0],
       ).toMatchObject({
@@ -491,7 +492,8 @@ describe("Codex round-18 code findings", () => {
         "src/index.ts": 'export { Counter } from "@acme/do";\nexport default { fetch() { return new Response("ok"); } };\n',
       });
       const snapNamed = await buildCodeSnapshot(subNamed, SETTINGS, NOW);
-      expect(snapNamed.scope.not_examined).toContainEqual({ item: "src/index.ts: @acme/do", reason: "other" });
+      expect(snapNamed.scope.not_examined).toContainEqual({ item: "src/index.ts: unresolved re-export (line 1)", reason: "other" });
+      expect(JSON.stringify(snapNamed.scope.not_examined)).not.toContain("@acme/do");
       expect(
         doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snapNamed.config, code: snapNamed })[0],
       ).toMatchObject({
