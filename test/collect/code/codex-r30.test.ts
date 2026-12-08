@@ -524,18 +524,26 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
       expect(overriddenFalse.envUses[0]?.used_by).toEqual(["src/prod.ts"]);
       expect(overriddenFalse.results.filter((r) => r.subject === "staging.KV")).toEqual([]);
 
+      // Project references do not inherit compiler options into the referencing Worker compilation under esbuild/Wrangler.
       const referenced = await setupMultiEnv("r30-vms-references", {
         "tsconfig.worker.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
         "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./tsconfig.worker.json" }] }),
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
-      expect(referenced.envUses[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+      expect(referenced.envUses[0]?.used_by).toEqual(["src/prod.ts"]);
+      expect(referenced.results.filter((r) => r.subject === "staging.KV")).toEqual([]);
 
       const preservedLegacy = await setupMultiEnv("r30-vms-legacy-preserve", {
         "tsconfig.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "preserve" } }),
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
       expect(preservedLegacy.envUses[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+
+      const preservedLegacyError = await setupMultiEnv("r30-vms-legacy-error", {
+        "tsconfig.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "error" } }),
+        "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
+      });
+      expect(preservedLegacyError.envUses[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
 
       // Custom wrangler tsconfig overrides root tsconfig.json.
       const subCustom = join(dir, "r30-wrangler-tsconfig");

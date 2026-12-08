@@ -15,7 +15,7 @@ import { takeAccountSnapshot } from "../collect/account/inventory.ts";
 import { listingAction } from "../collect/account/listing.ts";
 import { clearAccountSnapshot, saveAccountSnapshot } from "../collect/account/store.ts";
 import type { Transport } from "../collect/account/transport.ts";
-import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
+import { codeSnapshotReexportUntrusted, codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -176,7 +176,7 @@ export const inspect: Command = (argv, ctx) =>
     const root = await stateRootFor(flags, ctx);
     const m = await loadModel(root, { now: ctx.now, account: null });
     const code = codeSummary(m.code);
-    const tsUntrusted = codeSnapshotUntrusted(m.code);
+    const tsUntrusted = [...codeSnapshotUntrusted(m.code), ...codeSnapshotReexportUntrusted(m.code)];
     if (flags.account !== true) return { parts: { results: [m.code], actions: [], errors: [], untrusted: tsUntrusted, summary: code } };
     if (confirmLabel !== null) checkConfirmable(m, confirmLabel);
     const run = await inspectAccount(root, m, ctx, known, confirmLabel);

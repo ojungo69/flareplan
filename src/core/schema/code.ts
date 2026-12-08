@@ -156,7 +156,7 @@ export const CodeSnapshot = z.object({
    */
   unique_constraints: z.array(z.object({ table: z.string(), columns: z.array(z.string()) })),
   unresolved_reexports: z
-    .array(z.object({ entry: RelPath, file: RelPath, line: z.number().int().positive().nullable(), specifier: z.string().max(300) }))
+    .array(z.object({ entry: RelPath, file: RelPath, line: z.number().int().positive().nullable() }))
     .optional(),
   scope: Scope,
   digest: Digest,

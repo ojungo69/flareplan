@@ -199,7 +199,7 @@ export async function loadModel(root: StateRoot, opts: { now: string; account?: 
 
 const DEAD_DECISIONS: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
 
-async function readObligationTests(root: StateRoot, decisions: Decision[]): Promise<Map<string, Digest>> {
+export async function readObligationTests(root: StateRoot, decisions: Decision[]): Promise<Map<string, Digest>> {
   const paths = new Set(
     decisions
       .filter((d) => !DEAD_DECISIONS.has(d.status))

@@ -10,15 +10,35 @@ import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
 import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertDefaultValues, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
-import { createInlineTypeResolver, type InlineTypeMode } from "./tsconfig.ts";
+import { containsHomePath, createInlineTypeResolver, type InlineTypeMode } from "./tsconfig.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
+type UnresolvedReexport = { entry: string; file: string; line: number | null; specifier: string };
 const snapshotUntrusted = new WeakMap<CodeSnapshot, Untrusted[]>();
+const snapshotReexports = new WeakMap<CodeSnapshot, UnresolvedReexport[]>();
 
 /** Untrusted tsconfig diagnostic values separated from `scope.not_examined` for `Envelope.untrusted[]` (spec §13.2). */
 export function codeSnapshotUntrusted(code: CodeSnapshot | null | undefined): Untrusted[] {
   return code ? [...(snapshotUntrusted.get(code) ?? [])] : [];
+}
+
+/** Untrusted unresolved re-export specifiers separated from `CodeSnapshot.unresolved_reexports` for `Envelope.untrusted[]` (spec §13.2). */
+export function codeSnapshotReexportUntrusted(code: CodeSnapshot | null | undefined, entryPath?: string): Untrusted[] {
+  if (!code) return [];
+  const seen = new Set<string>();
+  const out: Untrusted[] = [];
+  for (const u of snapshotReexports.get(code) ?? []) {
+    if (entryPath !== undefined && u.entry !== entryPath) continue;
+    if (containsHomePath(u.specifier)) continue;
+    const source = `code ${u.file}${u.line !== null ? `:${u.line}` : ""}#unresolved_reexport`.slice(0, 200);
+    const text = u.specifier.slice(0, 300);
+    const key = `${source}\0${text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ source, provenance: "observed", text });
+  }
+  return out;
 }
 type Unique = CodeSnapshot["unique_constraints"][number];
 type TableInfo = {
@@ -444,8 +464,6 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
 }
 
 const MAX_EXPORT_RESOLVE_STEPS = 50_000;
-
-type UnresolvedReexport = { entry: string; file: string; line: number | null; specifier: string };
 
 /**
  * Attach `exported_names` (for top-level `config.main`) and `exported_by` (for all resolved Worker entrypoints,
@@ -888,12 +906,15 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     facts: facts.sort((a, b) => byText(a.key, b.key)),
     secret_names: [...secrets].map(([name, source]) => ({ name, source })).sort((a, b) => byText(a.name, b.name)),
     unique_constraints: migrations.constraints,
-    ...(sortedReexports.length > 0 ? { unresolved_reexports: sortedReexports } : {}),
+    ...(sortedReexports.length > 0
+      ? { unresolved_reexports: sortedReexports.map(({ entry, file, line }) => ({ entry, file, line })) }
+      : {}),
     scope,
   };
   const d = digest(body);
   const snapshot = CodeSnapshot.parse({ kind: "CodeSnapshot", id: makeId("SNAP", "code", d), taken_at: now, git_head: null, ...body, digest: d });
   const tsUntrusted = tsconfigResolver.untrusted();
   if (tsUntrusted.length > 0) snapshotUntrusted.set(snapshot, tsUntrusted);
+  if (sortedReexports.length > 0) snapshotReexports.set(snapshot, sortedReexports);
   return snapshot;
 }

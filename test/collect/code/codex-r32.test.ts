@@ -155,7 +155,7 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
       return { snap, kvUse, results, stagingRes: results.find((r) => r.subject === "staging.KV") };
     }
 
-    it("does not promote referenced project verbatimModuleSyntax: true over Worker false or disagreeing refs", async () => {
+    it("does not promote referenced project verbatimModuleSyntax into parent Worker config", async () => {
       const workerFalseWithTrueRef = await evalMultiEnv("r32-ref-worker-false", {
         "tsconfig.other.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
         "tsconfig.json": JSON.stringify({
@@ -164,9 +164,8 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         }),
       });
       expect(workerFalseWithTrueRef.kvUse?.used_by_envs).toEqual([0]);
-      expect(workerFalseWithTrueRef.kvUse?.possible_used_by_envs).toEqual([1]);
-      expect(workerFalseWithTrueRef.stagingRes?.status).toBe("unknown");
-      expect(workerFalseWithTrueRef.stagingRes?.actions[0]?.why.template).toBe("inline_type_import_unknown");
+      expect(workerFalseWithTrueRef.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(workerFalseWithTrueRef.stagingRes).toBeUndefined();
 
       const workerTrueWithFalseRef = await evalMultiEnv("r32-ref-worker-true", {
         "tsconfig.other.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: false } }),
@@ -175,11 +174,10 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
           references: [{ path: "./tsconfig.other.json" }],
         }),
       });
-      expect(workerTrueWithFalseRef.kvUse?.used_by_envs).toEqual([0]);
-      expect(workerTrueWithFalseRef.kvUse?.possible_used_by_envs).toEqual([1]);
-      expect(workerTrueWithFalseRef.stagingRes?.status).toBe("unknown");
+      expect(workerTrueWithFalseRef.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(workerTrueWithFalseRef.stagingRes?.status).toBe("fail");
 
-      const disagreeSolution = await evalMultiEnv("r32-ref-solution-disagree", {
+      const solutionDisagree = await evalMultiEnv("r32-ref-solution-disagree", {
         "tsconfig.app.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: false } }),
         "tsconfig.worker.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
         "tsconfig.json": JSON.stringify({
@@ -187,36 +185,25 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
           references: [{ path: "./tsconfig.app.json" }, { path: "./tsconfig.worker.json" }],
         }),
       });
-      expect(disagreeSolution.kvUse?.used_by_envs).toEqual([0]);
-      expect(disagreeSolution.kvUse?.possible_used_by_envs).toEqual([1]);
-      expect(disagreeSolution.stagingRes?.status).toBe("unknown");
+      expect(solutionDisagree.kvUse?.used_by_envs).toEqual([0]);
+      expect(solutionDisagree.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(solutionDisagree.stagingRes).toBeUndefined();
     });
 
-    it("positive control: preserves or erases when solution/referenced projects all agree", async () => {
-      const allTrue = await evalMultiEnv("r32-ref-solution-all-true", {
-        "tsconfig.app.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
-        "tsconfig.worker.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
-        "tsconfig.json": JSON.stringify({
-          files: [],
-          references: [{ path: "./tsconfig.app.json" }, { path: "./tsconfig.worker.json" }],
-        }),
-      });
-      expect(allTrue.kvUse?.used_by_envs).toEqual([0, 1]);
-      expect(allTrue.stagingRes?.status).toBe("fail");
-
-      const allFalse = await evalMultiEnv("r32-ref-all-false", {
+    it("positive control: resolves own compilerOptions identically regardless of all-agreeing references", async () => {
+      const ownFalseAllFalse = await evalMultiEnv("r32-ref-all-false", {
         "tsconfig.other.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: false } }),
         "tsconfig.json": JSON.stringify({
           compilerOptions: { verbatimModuleSyntax: false },
           references: [{ path: "./tsconfig.other.json" }],
         }),
       });
-      expect(allFalse.kvUse?.used_by_envs).toEqual([0]);
-      expect(allFalse.kvUse?.possible_used_by_envs).toBeUndefined();
-      expect(allFalse.stagingRes).toBeUndefined();
+      expect(ownFalseAllFalse.kvUse?.used_by_envs).toEqual([0]);
+      expect(ownFalseAllFalse.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(ownFalseAllFalse.stagingRes).toBeUndefined();
     });
 
-    it("applies extends per option in order so later unreadable or remove/error entries cancel earlier preserve", async () => {
+    it("applies extends per option in order so later unreadable or remove entries cancel earlier preserve", async () => {
       const laterPkg = await evalMultiEnv("r32-ext-pkg-later", {
         "tsconfig.a.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "@pkg/base"] }),
@@ -239,8 +226,8 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         "tsconfig.b.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "error" } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "./tsconfig.b.json"] }),
       });
-      expect(laterError.kvUse?.used_by_envs).toEqual([0]);
-      expect(laterError.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(laterError.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(laterError.stagingRes?.status).toBe("fail");
 
       const laterLegacyPkg = await evalMultiEnv("r32-ext-legacy-pkg", {
         "tsconfig.a.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "preserve" } }),
@@ -344,7 +331,7 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         await s1.cleanup();
       }
 
-      // Case B: extends and references with home paths, packages, and traversal
+      // Case B: extends with home paths, packages, and traversal
       const s2 = await sandbox("booking-kv");
       try {
         await writeFile(join(s2.repo, "src/register.ts"), "export type T = { ok: boolean };\n");
@@ -359,8 +346,7 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         await writeFile(
           join(s2.repo, "tsconfig.json"),
           JSON.stringify({
-            extends: [absLinuxExt, pkgExtend, absWinExt],
-            references: [{ path: absRealHomeRef }, { path: escapeRef }],
+            extends: [absLinuxExt, pkgExtend, absWinExt, escapeRef, absRealHomeRef],
           }),
         );
         const inspected = await run(s2, ["inspect"]);
@@ -368,8 +354,8 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends[0]", reason: "outside_root" });
         expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends[1]", reason: "other" });
         expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends[2]", reason: "outside_root" });
-        expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#references[0].path", reason: "outside_root" });
-        expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#references[1].path", reason: "outside_root" });
+        expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends[3]", reason: "outside_root" });
+        expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends[4]", reason: "outside_root" });
 
         const resultsJson = JSON.stringify(inspected.env.results);
         expect(resultsJson).not.toContain(linuxHome);
@@ -389,7 +375,7 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
           text: pkgExtend,
         });
         expect(inspected.env.untrusted).toContainEqual({
-          source: "tsconfig.json#references[1].path",
+          source: "tsconfig.json#extends[3]",
           provenance: "observed",
           text: escapeRef,
         });

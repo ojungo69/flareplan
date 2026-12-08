@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
+import { codeSnapshotReexportUntrusted, resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
@@ -10,7 +10,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 26,
+  version: 27,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -288,9 +288,9 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
     }
     const { rawMain } = resolveEnvMain(cfg, env);
     const entryPath = resolveConfigPath(posix.dirname(cfg.file), rawMain);
-    for (const u of model?.code.unresolved_reexports ?? []) {
-      if (entryPath !== null && u.entry === entryPath) {
-        push(`code ${u.file}${u.line !== null ? `:${u.line}` : ""}#unresolved_reexport`, u.specifier);
+    if (entryPath !== null) {
+      for (const u of codeSnapshotReexportUntrusted(model?.code, entryPath)) {
+        push(u.source, u.text);
       }
     }
   }

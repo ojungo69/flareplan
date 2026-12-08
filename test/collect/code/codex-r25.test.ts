@@ -439,9 +439,9 @@ describe("Codex round-25 entrypoint path, queue labeled-break, and DO re-export 
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       expect(snap.unresolved_reexports).toEqual([
-        { entry: "src/index.ts", file: "src/relay.ts", line: 3, specifier: "@pkg/do-named" },
-        { entry: "src/index.ts", file: "src/relay.ts", line: 4, specifier: "@pkg/do-star" },
-        { entry: "src/index.ts", file: "src/relay2.ts", line: 1, specifier: "@pkg/do-hop2" },
+        { entry: "src/index.ts", file: "src/relay.ts", line: 3 },
+        { entry: "src/index.ts", file: "src/relay.ts", line: 4 },
+        { entry: "src/index.ts", file: "src/relay2.ts", line: 1 },
       ]);
 
       const m = { ...heuristicModel("clean-do"), config: snap.config!, code: snap };

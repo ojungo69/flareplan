@@ -6,7 +6,8 @@ import { type Digest, digestText, sha256Hex } from "../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { acquireLock } from "../core/lock.ts";
 import { readOrNull, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
-import { DecId, Digest as DigestSchema, IsoDateTime, SfId } from "../core/schema/common.ts";
+import { redactOutput } from "../core/redact.ts";
+import { DecId, Digest as DigestSchema, IsoDateTime, SfId, UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
 import type { ChangeImpact, SourceFact } from "../core/schema/records.ts";
@@ -143,10 +144,14 @@ export interface SuppressInput {
   untilFactChanges?: boolean;
 }
 
+const HIDDEN = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+
 /** Validates and stores one suppression. The caller has already required a terminal (suppress add is human-only). */
 export async function addSuppression(root: StateRoot, input: SuppressInput, m: Model, now: string): Promise<Suppression> {
   const bad = (path: string, expected: string, got = "missing") => new FlareplanError("E_VALIDATION", { path, expected, got });
-  if (!input.reason?.trim()) throw bad("--reason", "a reason");
+  const first = redactOutput(input.reason ?? "", { accountIds: [] }).replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  const reason = redactOutput(first, { accountIds: [] });
+  if (!reason) throw bad("--reason", "a reason");
   if (input.decision === undefined && input.fact === undefined) throw bad("argv", "--decision DEC-… or --fact SF-… to say what to silence");
   if (input.until === undefined && !input.untilFactChanges) throw bad("argv", "--until YYYY-MM-DD (within 90 days) or --until-fact-changes");
   if (input.decision !== undefined) {
@@ -167,7 +172,7 @@ export async function addSuppression(root: StateRoot, input: SuppressInput, m: M
   const body = {
     ...(input.decision === undefined ? {} : { decision: input.decision }),
     ...(input.fact === undefined ? {} : { fact: input.fact }),
-    reason: input.reason.trim(),
+    reason,
     created_at: now,
     expires_at: input.until ?? cap,
     ...(input.untilFactChanges && fact ? { until_fact_changes: { fact: fact.id, digest: factDigest(fact) } } : {}),

@@ -1,9 +1,10 @@
 import { mkdir, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
 import { confirmedAbsentPaths } from "../changes/predicates.ts";
+import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
-import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
+import { fileCheckCache, loadModel, readObligationTests, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { KEY_RE, legacyId, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
@@ -463,10 +464,22 @@ export async function checkAndWriteAdr(
   lang: MadrLang | "keep",
   opts?: { strictRevision?: boolean },
 ): Promise<{ results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string }> {
-  const m = { ...model, decisions: [...model.decisions.filter((d) => d.id !== decision.id), decision] };
+  const decisions = [...model.decisions.filter((d) => d.id !== decision.id), decision];
+  const obligationTests = await readObligationTests(root, decisions);
+  const m = { ...model, decisions, obligationTests };
   const results = await runChecks(m, ALL_RULES, fileCheckCache(root));
   const actions = actionsOf(results);
-  return { results, actions, untrusted: [...configQueueUntrusted(m, actions), ...configMainUntrusted(m, actions), ...doClassUntrusted(m, actions)], adr: await writeAdr(root, decision, m, lang, results, opts) };
+  return {
+    results,
+    actions,
+    untrusted: [
+      ...configQueueUntrusted(m, actions),
+      ...configMainUntrusted(m, actions),
+      ...doClassUntrusted(m, actions),
+      ...codeSnapshotUntrusted(m.code),
+    ],
+    adr: await writeAdr(root, decision, m, lang, results, opts),
+  };
 }
 
 /**

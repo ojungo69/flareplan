@@ -164,7 +164,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
     for (const o of d.obligations) {
-      if (o.candidate !== d.selected || !(o.id.startsWith(key) || o.test.file === file)) continue;
+      if (o.candidate !== d.selected || o.status === "waived" || !(o.id.startsWith(key) || o.test.file === file)) continue;
       const run = o.last_run;
       const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;

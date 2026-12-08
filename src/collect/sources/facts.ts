@@ -6,6 +6,7 @@ import { didYouMean, FlareplanError } from "../../core/errors.ts";
 import { ID_SUFFIX_LEN, LEGACY_ID_SUFFIX_LEN, legacyId, makeId } from "../../core/ids.ts";
 import type { Fetcher } from "../../core/io.ts";
 import type { Ledger, RecordContent } from "../../core/ledger.ts";
+import { redactOutput } from "../../core/redact.ts";
 import { type Freshness, Key } from "../../core/schema/common.ts";
 import { parseInput } from "../../core/schema/parse.ts";
 import { type Decision, SourceFact } from "../../core/schema/records.ts";
@@ -282,13 +283,19 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
   return (await ledger.read("SourceFact", id))!;
 }
 
+/** Strips hidden characters, collapses whitespace, and redacts credentials before storing user reasons (spec §14). */
+function cleanReason(reason: string): string {
+  const first = redactOutput(reason, { accountIds: [] }).replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  return redactOutput(first, { accountIds: [] });
+}
+
 /**
  * `facts resolve`, a person's choice in a conflict (spec §8.3; the command allows it only at a terminal): keeps
  * `keepId` and sets aside every fact of its topic that disagrees with it, recording when, why and for which fact.
  * Set-aside facts are stale from then on and no longer count; a later fact that disagrees opens a new conflict.
  */
 export async function resolveConflict(ledger: Ledger, keepId: string, reason: string, now: string): Promise<{ kept: SourceFact; setAside: SourceFact[] }> {
-  const why = reason.replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  const why = cleanReason(reason);
   if (why === "" || why.length > 300) {
     throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why the kept fact is right, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
   }
@@ -329,7 +336,7 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
  * Clears `needs_review` while keeping `freshness: "stale"` so it never counts as current again.
  */
 export async function retireFact(ledger: Ledger, id: string, reason: string, now: string): Promise<SourceFact> {
-  const why = reason.replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  const why = cleanReason(reason);
   if (why === "" || why.length > 300) {
     throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why this stale or unavailable fact is being retired, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
   }

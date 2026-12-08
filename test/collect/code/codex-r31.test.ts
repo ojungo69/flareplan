@@ -345,7 +345,6 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
         expect(snapRefs.scope.examined).not.toContain(bad);
       }
       expect(snapRefs.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends[0]", reason: "other" });
-      expect(snapRefs.scope.not_examined).toContainEqual({ item: "tsconfig.json#references[0].path", reason: "other" });
       expect(JSON.stringify(snapRefs.scope.not_examined)).not.toContain(".env");
       expect(JSON.stringify(snapRefs.scope.not_examined)).not.toContain(".dev.vars");
       expect(JSON.stringify(snapRefs.scope.not_examined)).not.toContain(".DEV.VARS");
@@ -441,10 +440,10 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       for (let level = 1; level <= 9; level++) {
         const nextA = level === 1 ? "./leaf.json" : `./l${level - 1}a.json`;
         const nextB = level === 1 ? "./leaf.json" : `./l${level - 1}b.json`;
-        files[`configs/l${level}a.json`] = JSON.stringify({ files: [], references: [{ path: nextA }, { path: nextB }] });
-        files[`configs/l${level}b.json`] = JSON.stringify({ files: [], references: [{ path: nextA }, { path: nextB }] });
+        files[`configs/l${level}a.json`] = JSON.stringify({ extends: [nextA, nextB] });
+        files[`configs/l${level}b.json`] = JSON.stringify({ extends: [nextA, nextB] });
       }
-      files["tsconfig.json"] = JSON.stringify({ files: [], references: [{ path: "./configs/l9a.json" }, { path: "./configs/l9b.json" }] });
+      files["tsconfig.json"] = JSON.stringify({ extends: ["./configs/l9a.json", "./configs/l9b.json"] });
       await writeFiles(sub, files);
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
@@ -453,9 +452,9 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       expect(snap.scope.not_examined).toEqual([]);
     });
 
-    it("caps wide reference fan-out and repeated references with too_large and unknown fallback", async () => {
+    it("caps wide extends fan-out and repeated extends with too_large and unknown fallback", async () => {
       const subWide = join(dir, "r31-wide-fanout");
-      const refs = [];
+      const exts = [];
       const files: Record<string, string> = {
         "wrangler.jsonc": JSON.stringify({ name: "wide", main: "src/index.ts" }),
         "src/register.ts": [
@@ -471,10 +470,10 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       };
       for (let i = 0; i < 80; i++) {
         const name = `configs/r${i}.json`;
-        refs.push({ path: `./${name}` });
+        exts.push(`./${name}`);
         files[name] = JSON.stringify(i === 79 ? { compilerOptions: { verbatimModuleSyntax: true } } : {});
       }
-      files["tsconfig.json"] = JSON.stringify({ references: refs });
+      files["tsconfig.json"] = JSON.stringify({ extends: exts });
       await writeFiles(subWide, files);
 
       const snapWide = await buildCodeSnapshot(subWide, SETTINGS, NOW);
@@ -482,11 +481,11 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       const kvWide = ofKind(snapWide.facts, "env.use").find((f) => f.binding === "KV")!;
       expect(kvWide.possible_used_by_envs).toEqual([0]);
 
-      const subDup = join(dir, "r31-dup-refs");
+      const subDup = join(dir, "r31-dup-exts");
       await writeFiles(subDup, {
-        "wrangler.jsonc": JSON.stringify({ name: "dup-refs", main: "src/index.ts" }),
+        "wrangler.jsonc": JSON.stringify({ name: "dup-exts", main: "src/index.ts" }),
         "leaf.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: false } }),
-        "tsconfig.json": JSON.stringify({ references: Array.from({ length: 300 }, () => ({ path: "./leaf.json" })) }),
+        "tsconfig.json": JSON.stringify({ extends: Array.from({ length: 300 }, () => "./leaf.json") }),
         "src/register.ts": [
           "export type T = { ok: boolean };",
           "export interface Env { KV: KVNamespace }",
