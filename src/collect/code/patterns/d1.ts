@@ -908,9 +908,6 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         const insertPins = !s.executionUnseen
           ? resolvePins(s.sql, runs.filter((r) => r.at > after), insertedValues(s.sql))
           : new Map<string, string>();
-        const checkPins = !read.stmt.executionUnseen
-          ? resolvePins(read.stmt.sql ?? "", read.runs.filter((r) => r.at < last), pinnedValues(read.stmt.sql ?? ""))
-          : new Map<string, string>();
         const resolveWithParams = (token: string, args: BindArg[] | null, paramMap?: Map<string, BindArg>): string | null => {
           const v = resolveToken(token, args).value;
           if (v === null) return null;
@@ -928,7 +925,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           if (wc.allPinned && wc.entries.length > 0) {
             const allMatch = wc.entries.every(([col, token]) => {
               const vClear = resolveWithParams(token, runArgs, paramMap);
-              const vRow = insertPins.get(col) ?? checkPins.get(col);
+              const vRow = insertPins.get(col);
               return vClear !== null && vRow !== undefined && vClear === vRow;
             });
             if (allMatch) return "overlaps";

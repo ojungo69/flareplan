@@ -3,6 +3,7 @@ import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
+import type { Untrusted } from "../core/schema/actions.ts";
 import { localRuns } from "../protocol/attest.ts";
 import { allowedCodeGlob, entrypointLimitsWatch, inventoryLimitsWatch } from "../protocol/code-watch.ts";
 import { currentDeps, depFiles, explainDecision } from "../protocol/explain.ts";
@@ -25,13 +26,23 @@ export const explain: Command = (argv, ctx) =>
     const absent = await absentWatchedPaths(root, d, currentDeps(d, m, files), m);
     const ex = explainDecision(d, m, { files, absent, localRuns: await localRuns(root, runs) });
     const n = (s: string) => ex.reconsider_when.filter((r) => r.status === s).length;
-    const unknownGlobs = new Set(ex.reconsider_when.flatMap(({ status, predicate }) => status === "not_evaluated" && "code_changed" in predicate ? [predicate.code_changed] : []));
+    const unknownGlobs = new Map<string, number>();
+    for (const [index, { status, predicate }] of ex.reconsider_when.entries()) {
+      if (status === "not_evaluated" && "code_changed" in predicate && !unknownGlobs.has(predicate.code_changed)) {
+        unknownGlobs.set(predicate.code_changed, index);
+      }
+    }
+    const untrusted: Untrusted[] = [...unknownGlobs].map(([glob, watchIndex]) => ({
+      source: `${d.id}#reconsider_when[${watchIndex}]`,
+      provenance: "inferred",
+      text: glob,
+    }));
     const missingFactWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
       status === "not_evaluated" && "fact_changed" in predicate && !Object.hasOwn(d.deps.facts, predicate.fact_changed) ? [predicate.fact_changed] : []));
     const missingReqWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
       status === "not_evaluated" && "requirement_changed" in predicate && !Object.hasOwn(d.deps.requirements, predicate.requirement_changed) ? [predicate.requirement_changed] : []));
     const actions = [
-      ...[...unknownGlobs].map((glob) => {
+      ...[...unknownGlobs].map(([glob, watchIndex]) => {
         const allowed = allowedCodeGlob(glob);
         const entrypoint = allowed && entrypointLimitsWatch(m, glob);
         const uninventoried = allowed && !entrypoint && inventoryLimitsWatch(m, glob);
@@ -55,7 +66,7 @@ export const explain: Command = (argv, ctx) =>
         return makeAction(`${d.id}:watch:${glob}`, {
           kind: "resolve_conflict", actor: "agent", blocking: [d.id],
           template,
-          params: { decision: d.id, glob: glob.replace(/[\r\n\t]+/g, " ").slice(0, 200) },
+          params: { decision: d.id, watch_index: watchIndex },
           argv: partial && !uninventoried ? ["inspect"] : ["review", "<proposal.json>", "--rebase"],
           doneWhen,
         });
@@ -100,6 +111,7 @@ export const explain: Command = (argv, ctx) =>
         results: [ex],
         actions,
         errors: [],
+        untrusted,
         summary: `${d.id}: ${d.status}, ${d.review}; reconsider-when: ${n("fired")} fired, ${n("not_fired")} not fired, ${n("not_evaluated")} not evaluated; ${ex.open_obligations.length} open obligations`,
       },
     };

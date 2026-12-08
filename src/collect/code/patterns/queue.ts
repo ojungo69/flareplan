@@ -321,11 +321,45 @@ const CALLS = new Set(["CallExpression", "NewExpression", "TaggedTemplateExpress
 const UNSUPPORTED = new Set(["ClassDeclaration", "ClassExpression", "ForInStatement", "YieldExpression", "SpreadElement", "JSXElement", "JSXFragment"]);
 const CHAIN_MAX = 100;
 
+const MAX_STATIC_DEPTH = 32;
+const MAX_SPECIALIZED_VISITS = 32;
+
+type StaticPrimitive = boolean | number | string | null | undefined;
+type StaticVal =
+  | { kind: "prim"; value: StaticPrimitive }
+  | { kind: "obj"; props: ReadonlyMap<string, StaticPrimitive>; complete: boolean };
+
+function serializeStaticVal(v: StaticVal): string {
+  const serPrim = (p: StaticPrimitive): string => {
+    if (p === undefined) return "U";
+    if (p === null) return "N";
+    if (typeof p === "boolean") return p ? "T" : "F";
+    if (typeof p === "string") return `S:${JSON.stringify(p)}`;
+    if (Object.is(p, -0)) return "D:-0";
+    if (Number.isNaN(p)) return "D:NaN";
+    return `D:${String(p)}`;
+  };
+  if (v.kind === "prim") return serPrim(v.value);
+  const entries = [...v.props.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `O:${v.complete ? 1 : 0}:{${entries.map(([k, val]) => `${JSON.stringify(k)}=>${serPrim(val)}`).join(",")}}`;
+}
+
 type Role = "env" | "batch" | "messages" | "message";
 type Decl = NonNullable<ReturnType<typeof declarationOf>>;
 type AckOrigin = { kind: "param"; index: number } | { kind: "decl"; decl: Decl };
-type Target = { fn: N; given: Map<string, Role>; args: N[] };
-type Bound = { scope: N; from: N | null; role?: Role; fixed: boolean; simple: boolean; loop?: boolean; key?: string };
+type Target = { fn: N; given: Map<string, Role>; givenValues: Map<string, StaticVal>; args: N[] };
+type Bound = {
+  scope: N;
+  from: N | null;
+  role?: Role;
+  fixed: boolean;
+  simple: boolean;
+  loop?: boolean;
+  key?: string;
+  staticKey?: string;
+  staticVal?: StaticVal;
+  defaultExpr?: N;
+};
 
 /** A declaration or a const whose value is exactly this arrow. */
 function directFunction(fn: N, ctx: Ctx): boolean {
@@ -372,8 +406,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return refs.length > 0 && refs.every((r) => returnedValue(ctx, r));
   };
   const unseen: Placed[] = [];
-  const keyOf = (t: Target) => `${ctx.index.get(t.fn)}\0${[...t.given].sort().map(([name, role]) => `${name}:${role}`).join("\0")}`;
+  const keyOf = (t: Target) => {
+    const roles = [...t.given].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, role]) => `${name}:${role}`).join("\0");
+    const vals = [...t.givenValues].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, v]) => `${name}=${serializeStaticVal(v)}`).join("\0");
+    return `${ctx.index.get(t.fn)}\0${roles}\x01${vals}`;
+  };
   const topValues = new Map<string, N>();
+  const topConsts = new Map<string, N>();
   const sameName = (a: N, b: N) => declarationOf(a, ctx) === declarationOf(b, ctx);
   const rewritten = (ref: N) => (writes.names.get(ref.name) ?? []).some((w) => sameName(ref, w.ref));
   const baseOf = (expr: N): N => {
@@ -390,8 +429,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const source = objectKey(baseOf(n.init));
     const scope = declaredIn(ctx.parent.get(n)!, ctx);
     const fn = ctx.fnOf.get(n)!;
+    const isTopConst = ctx.parent.get(n)?.kind === "const" && n.id.type === "Identifier";
     for (const name of boundNames(n.id)) {
-      if (scope === program) topValues.set(name, unwrap(n.init));
+      if (scope === program) {
+        if (!topValues.has(name)) {
+          topValues.set(name, unwrap(n.init));
+          if (isTopConst) topConsts.set(name, unwrap(n.init));
+        } else {
+          topConsts.delete(name);
+        }
+      }
       if (source === null) continue;
       for (const decl of fn.names.get(name)?.get(scope) ?? []) {
         link(decl, source);
@@ -428,10 +475,70 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return false;
   };
 
-  const scopeOf = (f: N, given: Map<string, Role>, captured?: (ref: N) => Bound | null) => {
+  const scopeOf = (f: N, given: Map<string, Role>, givenValues: Map<string, StaticVal>, captured?: (ref: N) => Bound | null) => {
     const nodes = nodesWithin(ctx, f);
     const bound = new Map<string, Bound[]>();
     const bind = (name: string, b: Bound) => bound.set(name, [...(bound.get(name) ?? []), b]);
+    const bindParam = (fnNode: N, param: N) => {
+      const isRootFn = fnNode === f;
+      const simple = param.type === "Identifier";
+      const fixed = simple || param.type === "ObjectPattern";
+      if (param.type === "Identifier") {
+        bind(param.name, {
+          scope: fnNode, from: null,
+          role: isRootFn ? given.get(param.name) : undefined,
+          staticVal: isRootFn ? givenValues.get(param.name) : undefined,
+          fixed, simple,
+        });
+      } else if (param.type === "AssignmentPattern") {
+        const def = isRootFn ? unwrap(param.right) : undefined;
+        if (param.left.type === "Identifier") {
+          bind(param.left.name, {
+            scope: fnNode, from: null,
+            role: isRootFn ? given.get(param.left.name) : undefined,
+            staticVal: isRootFn ? givenValues.get(param.left.name) : undefined,
+            defaultExpr: def,
+            fixed, simple,
+          });
+        } else if (param.left.type === "ObjectPattern") {
+          for (const name of boundNames(param.left)) {
+            const prop = param.left.properties.find((q: N) =>
+              q.type === "Property" && ((q.value.type === "Identifier" && q.value.name === name) ||
+                (q.value.type === "AssignmentPattern" && q.value.left.type === "Identifier" && q.value.left.name === name)));
+            const propDef = isRootFn && prop?.value.type === "AssignmentPattern" ? unwrap(prop.value.right) : undefined;
+            bind(name, {
+              scope: fnNode, from: null,
+              role: isRootFn ? given.get(name) : undefined,
+              staticVal: isRootFn ? givenValues.get(name) : undefined,
+              defaultExpr: propDef,
+              fixed, simple,
+            });
+          }
+        } else {
+          for (const name of boundNames(param.left)) {
+            bind(name, { scope: fnNode, from: null, role: isRootFn ? given.get(name) : undefined, fixed, simple });
+          }
+        }
+      } else if (param.type === "ObjectPattern") {
+        for (const name of boundNames(param)) {
+          const prop = param.properties.find((q: N) =>
+            q.type === "Property" && ((q.value.type === "Identifier" && q.value.name === name) ||
+              (q.value.type === "AssignmentPattern" && q.value.left.type === "Identifier" && q.value.left.name === name)));
+          const propDef = isRootFn && prop?.value.type === "AssignmentPattern" ? unwrap(prop.value.right) : undefined;
+          bind(name, {
+            scope: fnNode, from: null,
+            role: isRootFn ? given.get(name) : undefined,
+            staticVal: isRootFn ? givenValues.get(name) : undefined,
+            defaultExpr: propDef,
+            fixed, simple,
+          });
+        }
+      } else {
+        for (const name of boundNames(param)) {
+          bind(name, { scope: fnNode, from: null, role: isRootFn ? given.get(name) : undefined, fixed, simple });
+        }
+      }
+    };
     for (const n of nodes) {
       if (n.type === "VariableDeclarator") {
         const decl = ctx.parent.get(n)!;
@@ -443,7 +550,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         for (const name of boundNames(n.id)) {
           const prop = n.id.type === "ObjectPattern" ? n.id.properties.find((p: N) => p.type === "Property" && p.value.type === "Identifier" && p.value.name === name) : null;
           const key = prop ? keyName(prop.key, prop.computed) ?? undefined : undefined;
-          bind(name, { scope, from, fixed, simple: n.id.type === "Identifier", loop: iterated, key });
+          const staticProp = n.id.type === "ObjectPattern" ? n.id.properties.find((p: N) =>
+            p.type === "Property" && ((p.value.type === "Identifier" && p.value.name === name) ||
+              (p.value.type === "AssignmentPattern" && p.value.left.type === "Identifier" && p.value.left.name === name))) : null;
+          const staticKey = staticProp ? keyName(staticProp.key, staticProp.computed) ?? undefined : undefined;
+          const propDef = fixed && staticProp?.value.type === "AssignmentPattern" ? unwrap(staticProp.value.right) : undefined;
+          bind(name, {
+            scope, from, fixed, simple: n.id.type === "Identifier", loop: iterated, key,
+            ...(staticKey && staticKey !== key ? { staticKey } : {}),
+            ...(propDef ? { defaultExpr: propDef } : {}),
+          });
         }
       } else if ((n.type === "FunctionDeclaration" || n.type === "ClassDeclaration") && n.id && n !== f) {
         bind(n.id.name, { scope: declaredIn(n, ctx), from: n, fixed: n.type === "FunctionDeclaration", simple: true });
@@ -451,10 +567,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         for (const name of boundNames(n.param)) bind(name, { scope: n, from: null, fixed: false, simple: false });
       } else if (isFunction(n)) {
         if (n.type === "FunctionExpression" && n.id) bind(n.id.name, { scope: n, from: n, fixed: true, simple: true });
-        for (const param of n.params) for (const name of boundNames(param)) {
-          const role = n === f ? given.get(name) : undefined;
-          bind(name, { scope: n, from: null, role, fixed: param.type === "Identifier" || param.type === "ObjectPattern", simple: param.type === "Identifier" });
-        }
+        for (const param of n.params) bindParam(n, param);
       }
     }
     const parts = new Set(nodes.filter((n) => n !== f && isFunction(n) && !runsInPlace(ctx, n) && !handedBack(n)));
@@ -543,20 +656,343 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (binding === null) return null;
       return { kind: ctx.kinds.get(binding), method };
     };
-    const withArgs = (fn: N, args: N[], message = false): Target => {
-      const given = new Map<string, Role>();
-      for (const [i, p] of fn.params.entries()) {
-        const arg = args[i];
-        if (arg?.type === "SpreadElement") break;
-        const role = arg ? roleOf(arg) : i === args.length && message ? "message" : undefined;
-        if (!role) continue;
-        if (p.type === "Identifier") given.set(p.name, role);
-        if (p.type === "ObjectPattern" && role === "env") for (const name of boundNames(p)) given.set(name, "env");
-        if (p.type === "ObjectPattern" && role === "batch") for (const prop of p.properties) {
-          if (prop.type === "Property" && keyName(prop.key, prop.computed) === "messages" && prop.value.type === "Identifier") given.set(prop.value.name, "messages");
+    const isDeclId = (r: N, decl: Decl): boolean => {
+      if (r === decl.site) return true;
+      if (decl.site.type === "VariableDeclarator") return within(r, decl.site.id);
+      if (isFunction(decl.scope)) {
+        for (let c: N | undefined = r, p = ctx.parent.get(c); c && within(c, decl.site); c = p, p = p ? ctx.parent.get(p) : undefined) {
+          if (p?.type === "AssignmentPattern" && p.right === c) return false;
+          if (p?.type === "Property" && p.computed && p.key === c) return false;
+          if (c === decl.site) return true;
         }
       }
-      return { fn, given, args };
+      return false;
+    };
+    const objectEscapesInFn = (ident: N, allowRef?: N): boolean => {
+      const decl = declarationOf(ident, ctx);
+      if (!decl) return true;
+      return (idents.get(ident.name) ?? []).some((r) => {
+        if (r === allowRef || !within(r, decl.scope) || namesOnly(ctx, r) || declarationOf(r, ctx) !== decl || isDeclId(r, decl)) return false;
+        const { cur, parent } = outerOf(r, ctx);
+        if (parent?.type === "MemberExpression" && parent.object === cur && memberName(parent) !== null) return false;
+        if (parent?.type === "VariableDeclarator" && parent.init === cur && parent.id.type === "ObjectPattern") return false;
+        return true;
+      });
+    };
+    const truthyVal = (v: StaticVal): boolean => (v.kind === "obj" ? true : Boolean(v.value));
+    const staticMemo = new Map<N, StaticVal | null>();
+    const staticActive = new Set<N>();
+    const propOfObj = (obj: StaticVal, key: string): StaticVal | null => {
+      if (obj.kind === "prim") return null;
+      if (obj.props.has(key)) return { kind: "prim", value: obj.props.get(key) };
+      return obj.complete ? { kind: "prim", value: undefined } : null;
+    };
+    const staticValueOf = (expr: N, depth = 0, allowObjRef?: N): StaticVal | null => {
+      const e = unwrap(expr);
+      const useCache = !allowObjRef;
+      if (useCache && staticMemo.has(e)) return staticMemo.get(e)!;
+      if (depth > MAX_STATIC_DEPTH || staticActive.has(e)) return null;
+      staticActive.add(e);
+      const val = staticValueNow(e, depth, allowObjRef);
+      staticActive.delete(e);
+      if (useCache) staticMemo.set(e, val);
+      return val;
+    };
+    const staticValueNow = (e: N, depth: number, allowObjRef?: N): StaticVal | null => {
+      if (e.type === "Literal") {
+        if (e.regex || e.bigint !== undefined) return null;
+        if (e.value === null || typeof e.value === "boolean" || typeof e.value === "number" || typeof e.value === "string") {
+          return { kind: "prim", value: e.value };
+        }
+        return null;
+      }
+      if (e.type === "TemplateLiteral") {
+        let out = e.quasis[0]?.value.cooked ?? "";
+        for (let i = 0; i < e.expressions.length; i++) {
+          const ev = staticValueOf(e.expressions[i]!, depth + 1);
+          if (ev?.kind !== "prim") return null;
+          out += String(ev.value) + (e.quasis[i + 1]?.value.cooked ?? "");
+        }
+        return { kind: "prim", value: out };
+      }
+      if (e.type === "Identifier") {
+        if (global(e, "undefined")) return { kind: "prim", value: undefined };
+        if (global(e, "NaN")) return { kind: "prim", value: NaN };
+        if (global(e, "Infinity")) return { kind: "prim", value: Infinity };
+        const rewrittenStatic = (() => {
+          const decl = declarationOf(e, ctx);
+          if (decl === null) return true;
+          const isParam = Boolean(decl && isFunction(decl.scope) && Array.isArray(decl.scope.params) && decl.scope.params.includes(decl.site));
+          return (writes.names.get(e.name) ?? []).some(
+            (w) => sameName(e, w.ref) && !(isParam && w.at.type === "AssignmentPattern" && within(w.at, decl!.site)),
+          );
+        })();
+        if (rewrittenStatic || redeclared.has(e)) return null;
+        const b = resolve(e);
+        const safeObj = (v: StaticVal | null): StaticVal | null =>
+          v?.kind === "obj" && (changed(e) || objectEscapesInFn(e, allowObjRef)) ? null : v;
+        if (b) {
+          if (b.staticVal !== undefined) {
+            if (b.staticVal.kind === "prim" && b.staticVal.value === undefined && b.defaultExpr) {
+              return safeObj(staticValueOf(b.defaultExpr, depth + 1));
+            }
+            return safeObj(b.staticVal);
+          }
+          if (b.fixed && b.from && !b.loop) {
+            if (b.simple) return safeObj(staticValueOf(b.from, depth + 1, allowObjRef === e ? e : undefined));
+            const k = b.key ?? b.staticKey;
+            if (k !== undefined) {
+              const targetRef = unwrap(b.from);
+              const fromVal = staticValueOf(b.from, depth + 1, targetRef.type === "Identifier" ? targetRef : undefined);
+              const got = fromVal ? propOfObj(fromVal, k) : null;
+              if (got?.kind === "prim" && got.value === undefined && b.defaultExpr) {
+                return safeObj(staticValueOf(b.defaultExpr, depth + 1));
+              }
+              return safeObj(got);
+            }
+          }
+          return null;
+        }
+        if (declarationOf(e, ctx)?.scope === program) {
+          const init = topConsts.get(e.name);
+          if (!init) return null;
+          return safeObj(staticValueOf(init, depth + 1));
+        }
+        return null;
+      }
+      if (e.type === "ObjectExpression") {
+        if (changed(e)) return null;
+        const props = new Map<string, StaticPrimitive>();
+        let complete = true;
+        for (const p of e.properties as N[]) {
+          if (p.type === "SpreadElement") return null;
+          const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
+          if (k === null) return null;
+          if (p.kind !== "init") {
+            props.delete(k);
+            complete = false;
+            continue;
+          }
+          const v = staticValueOf(p.value, depth + 1);
+          if (v?.kind === "prim") props.set(k, v.value);
+          else {
+            props.delete(k);
+            complete = false;
+          }
+        }
+        return { kind: "obj", props, complete };
+      }
+      if (e.type === "MemberExpression") {
+        const objNode = unwrap(e.object);
+        const allowId = objNode.type === "Identifier" ? objNode : undefined;
+        const objVal = staticValueOf(e.object, depth + 1, allowId);
+        if (e.optional && objVal?.kind === "prim" && (objVal.value === null || objVal.value === undefined)) {
+          return { kind: "prim", value: undefined };
+        }
+        if (changed(e.object)) return null;
+        const name = memberName(e);
+        if (name === null || !objVal || objVal.kind !== "obj") return null;
+        return propOfObj(objVal, name);
+      }
+      if (e.type === "UnaryExpression") {
+        if (e.operator === "!") {
+          const t = staticTruthiness(e.argument, depth + 1);
+          return t === null ? null : { kind: "prim", value: !t };
+        }
+        const v = staticValueOf(e.argument, depth + 1);
+        if (!v) return null;
+        if (e.operator === "void") return { kind: "prim", value: undefined };
+        if (e.operator === "typeof") {
+          return { kind: "prim", value: v.kind === "obj" ? "object" : v.value === null ? "object" : typeof v.value };
+        }
+        if (v.kind === "prim") {
+          if (e.operator === "+") return { kind: "prim", value: Number(v.value) };
+          if (e.operator === "-") return { kind: "prim", value: -Number(v.value) };
+        }
+        return null;
+      }
+      if (e.type === "BinaryExpression") {
+        const lv = staticValueOf(e.left, depth + 1);
+        const rv = staticValueOf(e.right, depth + 1);
+        if (lv?.kind !== "prim" || rv?.kind !== "prim") return null;
+        switch (e.operator) {
+          case "===": return { kind: "prim", value: lv.value === rv.value };
+          case "!==": return { kind: "prim", value: lv.value !== rv.value };
+          case "==": return { kind: "prim", value: lv.value == rv.value };
+          case "!=": return { kind: "prim", value: lv.value != rv.value };
+          case "<":
+          case "<=":
+          case ">":
+          case ">=":
+            if ((typeof lv.value === "number" && typeof rv.value === "number") || (typeof lv.value === "string" && typeof rv.value === "string")) {
+              if (e.operator === "<") return { kind: "prim", value: lv.value < rv.value };
+              if (e.operator === "<=") return { kind: "prim", value: lv.value <= rv.value };
+              if (e.operator === ">") return { kind: "prim", value: lv.value > rv.value };
+              return { kind: "prim", value: lv.value >= rv.value };
+            }
+            return null;
+          default:
+            return null;
+        }
+      }
+      if (e.type === "LogicalExpression") {
+        const lv = staticValueOf(e.left, depth + 1);
+        if (!lv) return null;
+        if (e.operator === "&&") return truthyVal(lv) ? staticValueOf(e.right, depth + 1) : lv;
+        if (e.operator === "||") return truthyVal(lv) ? lv : staticValueOf(e.right, depth + 1);
+        if (e.operator === "??") {
+          return lv.kind === "obj" || (lv.value !== null && lv.value !== undefined) ? lv : staticValueOf(e.right, depth + 1);
+        }
+        return null;
+      }
+      if (e.type === "ConditionalExpression") {
+        const t = staticTruthiness(e.test, depth + 1);
+        if (t === true) return staticValueOf(e.consequent, depth + 1);
+        if (t === false) return staticValueOf(e.alternate, depth + 1);
+        return null;
+      }
+      if (e.type === "SequenceExpression") {
+        const exprs = e.expressions as N[];
+        if (exprs.length === 0) return null;
+        let last: StaticVal | null = null;
+        for (const item of exprs) {
+          last = staticValueOf(item, depth + 1);
+          if (last === null) return null;
+        }
+        return last;
+      }
+      if (e.type === "CallExpression" && unwrap(e.callee).type === "Identifier" && global(unwrap(e.callee), "Boolean")) {
+        if (e.arguments.length === 0) return { kind: "prim", value: false };
+        if (e.arguments.length === 1 && e.arguments[0]!.type !== "SpreadElement") {
+          const t = staticTruthiness(e.arguments[0]!, depth + 1);
+          return t === null ? null : { kind: "prim", value: t };
+        }
+      }
+      return null;
+    };
+    const staticTruthiness = (expr: N, depth = 0): boolean | null => {
+      if (depth > MAX_STATIC_DEPTH) return null;
+      const val = staticValueOf(expr, depth);
+      if (val !== null) return truthyVal(val);
+      const e = unwrap(expr);
+      if (e.type === "UnaryExpression" && e.operator === "!") {
+        const inner = staticTruthiness(e.argument, depth + 1);
+        return inner === null ? null : !inner;
+      }
+      if (e.type === "LogicalExpression") {
+        if (e.operator === "&&") {
+          const lt = staticTruthiness(e.left, depth + 1);
+          if (lt === false) return false;
+          const rt = staticTruthiness(e.right, depth + 1);
+          if (lt === true) return rt;
+          if (rt === false) return false;
+          return null;
+        }
+        if (e.operator === "||") {
+          const lt = staticTruthiness(e.left, depth + 1);
+          if (lt === true) return true;
+          const rt = staticTruthiness(e.right, depth + 1);
+          if (lt === false) return rt;
+          if (rt === true) return true;
+          return null;
+        }
+        if (e.operator === "??") {
+          const lv = staticValueOf(e.left, depth + 1);
+          if (lv !== null) return lv.kind === "obj" || (lv.value !== null && lv.value !== undefined) ? truthyVal(lv) : staticTruthiness(e.right, depth + 1);
+        }
+      }
+      if (e.type === "CallExpression" && unwrap(e.callee).type === "Identifier" && global(unwrap(e.callee), "Boolean")) {
+        if (e.arguments.length === 0) return false;
+        if (e.arguments.length === 1 && e.arguments[0]!.type !== "SpreadElement") return staticTruthiness(e.arguments[0]!, depth + 1);
+      }
+      return null;
+    };
+    const pureObjectDefault = (expr: N): StaticVal | null => {
+      const e = unwrap(expr);
+      if (e.type !== "ObjectExpression") return null;
+      const props = new Map<string, StaticPrimitive>();
+      let complete = true;
+      for (const p of e.properties as N[]) {
+        if (p.type === "SpreadElement") return null;
+        const k = p.type === "Property" ? keyName(p.key, p.computed) : null;
+        if (k === null) return null;
+        if (p.kind !== "init") {
+          props.delete(k);
+          complete = false;
+          continue;
+        }
+        const v = unwrap(p.value);
+        if (v.type === "Literal" && !v.regex && v.bigint === undefined && (v.value === null || ["boolean", "number", "string"].includes(typeof v.value))) {
+          props.set(k, v.value);
+        } else if (v.type === "Identifier" && v.name === "undefined") {
+          props.set(k, undefined);
+        } else {
+          props.delete(k);
+          complete = false;
+        }
+      }
+      return { kind: "obj", props, complete };
+    };
+    const withArgs = (fn: N, args: N[], message = false, argsKnown = true): Target => {
+      const given = new Map<string, Role>();
+      const givenValues = new Map<string, StaticVal>();
+      let spreadSeen = false;
+      for (const [i, p] of fn.params.entries()) {
+        const arg = args[i];
+        if (arg?.type === "SpreadElement") {
+          spreadSeen = true;
+          break;
+        }
+        const role = arg ? roleOf(arg) : i === args.length && message ? "message" : undefined;
+        if (role) {
+          if (p.type === "Identifier") given.set(p.name, role);
+          if (p.type === "ObjectPattern" && role === "env") for (const name of boundNames(p)) given.set(name, "env");
+          if (p.type === "ObjectPattern" && role === "batch") for (const prop of p.properties) {
+            if (prop.type === "Property" && keyName(prop.key, prop.computed) === "messages" && prop.value.type === "Identifier") given.set(prop.value.name, "messages");
+          }
+        }
+        let argVal: StaticVal | null = null;
+        if (arg) {
+          const uArg = unwrap(arg);
+          argVal = staticValueOf(arg, 0, uArg.type === "Identifier" ? uArg : undefined);
+        } else if (argsKnown && !spreadSeen && !(message && i === args.length)) {
+          argVal = { kind: "prim", value: undefined };
+        }
+        if (!argVal) continue;
+        if (p.type === "Identifier") givenValues.set(p.name, argVal);
+        else if (p.type === "AssignmentPattern") {
+          if (p.left.type === "Identifier") givenValues.set(p.left.name, argVal);
+          else if (p.left.type === "ObjectPattern") {
+            const objVal = argVal.kind === "prim" && argVal.value === undefined ? pureObjectDefault(p.right) : argVal;
+            if (objVal?.kind === "obj") {
+              for (const prop of p.left.properties as N[]) {
+                if (prop.type !== "Property") continue;
+                const k = keyName(prop.key, prop.computed);
+                if (k === null) continue;
+                const pv = propOfObj(objVal, k);
+                if (!pv) continue;
+                if (prop.value.type === "Identifier") givenValues.set(prop.value.name, pv);
+                else if (prop.value.type === "AssignmentPattern" && prop.value.left.type === "Identifier") {
+                  givenValues.set(prop.value.left.name, pv);
+                }
+              }
+            }
+          }
+        } else if (p.type === "ObjectPattern" && argVal.kind === "obj") {
+          for (const prop of p.properties as N[]) {
+            if (prop.type !== "Property") continue;
+            const k = keyName(prop.key, prop.computed);
+            if (k === null) continue;
+            const pv = propOfObj(argVal, k);
+            if (!pv) continue;
+            if (prop.value.type === "Identifier") givenValues.set(prop.value.name, pv);
+            else if (prop.value.type === "AssignmentPattern" && prop.value.left.type === "Identifier") {
+              givenValues.set(prop.value.left.name, pv);
+            }
+          }
+        }
+      }
+      return { fn, given, givenValues, args };
     };
     const leafMemo = new Map<N, N[]>();
     const leavesOf = (expr: N, depth = 0): N[] => {
@@ -613,7 +1049,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const via = fnRef(callee.object);
       if (!via) return null;
       const list = n.arguments[1] ? unwrap(n.arguments[1]) : null;
-      return withArgs(via, method === "call" ? n.arguments.slice(1) : list?.type === "ArrayExpression" && list.elements.every(Boolean) ? list.elements : []);
+      const applyList = !n.arguments[1] ? [] : list?.type === "ArrayExpression" && list.elements.every(Boolean) ? list.elements : [];
+      const argsKnown = method === "call" || !n.arguments[1] || (list?.type === "ArrayExpression" && list.elements.every(Boolean));
+      return withArgs(via, method === "call" ? n.arguments.slice(1) : applyList, false, argsKnown);
     };
     const callbackOf = (leaf: N, messages: boolean): Target[] => {
       const bind = leaf.type === "CallExpression" && memberName(unwrap(leaf.callee)) === "bind";
@@ -621,7 +1059,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const args: N[] = bind ? leaf.arguments.slice(1) : [];
       return refs.flatMap((e) => {
         const fn = isFunction(e) ? e : fnRef(e);
-        return fn && (parts.has(fn) || !within(fn, f)) ? [withArgs(fn, args, messages)] : [];
+        return fn && (parts.has(fn) || !within(fn, f)) ? [withArgs(fn, args, messages, false)] : [];
       });
     };
     const messageIterator = (n: N): boolean => {
@@ -799,7 +1237,103 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const list = unwrap(n.right);
       return !n.await && (list.type === "ArrayExpression" || roleOf(list) === "messages");
     };
-    return { nodes, parts, targetOf, leavesOf, callbackOf, messageIterator, allowed, effect, unseenValue, isAck, ackOrigin, knownIteration, resolve, roleOf };
+    const alwaysExits = (stmt: N | null | undefined, allowBreakContinue: boolean, depth = 0): boolean => {
+      if (!stmt || depth > MAX_STATIC_DEPTH) return false;
+      if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
+      if (allowBreakContinue && (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") && !stmt.label) return true;
+      if (stmt.type === "BlockStatement") {
+        return (stmt.body as N[]).some((s) => alwaysExits(s, allowBreakContinue, depth + 1));
+      }
+      if (stmt.type === "IfStatement") {
+        const t = staticTruthiness(stmt.test);
+        if (t === true) return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1);
+        if (t === false) return stmt.alternate ? alwaysExits(stmt.alternate, allowBreakContinue, depth + 1) : false;
+        return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1) && !!stmt.alternate && alwaysExits(stmt.alternate, allowBreakContinue, depth + 1);
+      }
+      if (stmt.type === "TryStatement") {
+        if (stmt.finalizer && alwaysExits(stmt.finalizer, allowBreakContinue, depth + 1)) return true;
+        return alwaysExits(stmt.block, allowBreakContinue, depth + 1) &&
+          (!stmt.handler || alwaysExits(stmt.handler.body, allowBreakContinue, depth + 1));
+      }
+      return false;
+    };
+    const switchCaseReachable = (sw: N, targetCase: N): boolean => {
+      const cases = sw.cases as N[];
+      const targetIdx = cases.indexOf(targetCase);
+      if (targetIdx < 0) return true;
+      const disc = staticValueOf(sw.discriminant);
+      const canEnter = new Array<boolean>(cases.length).fill(false);
+      if (disc?.kind === "prim") {
+        let matched = false;
+        let sawUnknown = false;
+        for (let i = 0; i < cases.length; i++) {
+          const c = cases[i]!;
+          if (c.test === null) continue;
+          const tv = staticValueOf(c.test);
+          if (tv?.kind === "prim") {
+            if (tv.value === disc.value) {
+              canEnter[i] = true;
+              matched = true;
+              if (!sawUnknown) break;
+            }
+          } else {
+            sawUnknown = true;
+            canEnter[i] = true;
+          }
+        }
+        if (!matched) {
+          const defIdx = cases.findIndex((c) => c.test === null);
+          if (defIdx >= 0) canEnter[defIdx] = true;
+        } else if (sawUnknown) {
+          const defIdx = cases.findIndex((c) => c.test === null);
+          if (defIdx >= 0) canEnter[defIdx] = true;
+        }
+      } else {
+        canEnter.fill(true);
+      }
+      let flowing = false;
+      for (let i = 0; i < cases.length; i++) {
+        if (canEnter[i]) flowing = true;
+        if (i === targetIdx) return flowing;
+        if (flowing && (cases[i]!.consequent as N[]).some((s) => alwaysExits(s, true))) flowing = false;
+      }
+      return false;
+    };
+    const branchReachable = (node: N): boolean => {
+      for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== f && p; cur = p, p = ctx.parent.get(p)) {
+        if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
+          const t = staticTruthiness(p.test);
+          if (cur === p.consequent && t === false) return false;
+          if (cur === p.alternate && t === true) return false;
+        } else if (p.type === "LogicalExpression" && p.right === cur) {
+          if (p.operator === "&&" && staticTruthiness(p.left) === false) return false;
+          if (p.operator === "||" && staticTruthiness(p.left) === true) return false;
+          if (p.operator === "??") {
+            const lv = staticValueOf(p.left);
+            if (lv && (lv.kind === "obj" || (lv.value !== null && lv.value !== undefined))) return false;
+          }
+        } else if (p.type === "WhileStatement" && p.body === cur) {
+          if (staticTruthiness(p.test) === false) return false;
+        } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur) && p.test) {
+          if (staticTruthiness(p.test) === false) return false;
+        } else if (p.type === "BlockStatement") {
+          const stmts = p.body as N[];
+          const idx = stmts.indexOf(cur);
+          if (idx > 0 && stmts.slice(0, idx).some((s) => alwaysExits(s, true))) return false;
+        } else if (p.type === "SwitchCase") {
+          const stmts = p.consequent as N[];
+          const idx = stmts.indexOf(cur);
+          if (idx > 0 && stmts.slice(0, idx).some((s) => alwaysExits(s, true))) return false;
+        } else if (p.type === "SwitchStatement") {
+          if (!switchCaseReachable(p, cur)) return false;
+        }
+      }
+      return true;
+    };
+    return {
+      nodes, parts, targetOf, leavesOf, callbackOf, messageIterator, allowed, effect,
+      unseenValue, isAck, ackOrigin, knownIteration, branchReachable, resolve, roleOf,
+    };
   };
   /**
    * Each same-file function followed, by function and the names its call gives known values (keyOf): visited once, it
@@ -810,6 +1344,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   type CallEdge = { fromKey: string | null; at: number | null; toKey: string; argOrigins: (AckOrigin | null)[]; awaited: boolean; returned: boolean; edgeAsync: boolean };
   type Lexical = { key: string | null; scope: ReturnType<typeof scopeOf>; parts: Set<N>; parent?: Lexical };
   const followed = new Map<string, Visit>();
+  const fnVisits = new Map<N, number>();
   const fnAsync = new Map<string, boolean>();
   const callers = new Map<string, (number | string)[]>();
   const callEdges: CallEdge[] = [];
@@ -826,17 +1361,25 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     while (owner && !owner.parts.has(t.fn)) owner = owner.parent;
     const part = owner && placement(t.fn, owner);
     if (part) called.add(part);
-    const key = part ? `${part}:${keyOf(t)}` : keyOf(t);
+    let effective = t;
+    let effectiveOrigins = argOrigins;
+    let key = part ? `${part}:${keyOf(effective)}` : keyOf(effective);
+    if (!followed.has(key) && effective.givenValues.size > 0 && (fnVisits.get(effective.fn) ?? 0) >= MAX_SPECIALIZED_VISITS) {
+      effective = { ...effective, givenValues: new Map() };
+      effectiveOrigins = undefined;
+      key = part ? `${part}:${keyOf(effective)}` : keyOf(effective);
+    }
     (callers.get(key) ?? callers.set(key, []).get(key)!).push(from);
-    if (argOrigins !== undefined) callEdges.push({ fromKey: typeof from === "string" ? from : null, at: typeof from === "number" ? from : null, toKey: key, argOrigins, awaited, returned, edgeAsync });
+    if (effectiveOrigins !== undefined) callEdges.push({ fromKey: typeof from === "string" ? from : null, at: typeof from === "number" ? from : null, toKey: key, argOrigins: effectiveOrigins, awaited, returned, edgeAsync });
     if (followed.has(key)) return;
+    fnVisits.set(effective.fn, (fnVisits.get(effective.fn) ?? 0) + 1);
     const own: Visit = { nodes: [], unseen: [], ackOrigins: [], asyncAckOrigins: [] };
     followed.set(key, own);
-    fnAsync.set(key, Boolean(t.fn.async));
-    visit(t.fn, key, own, t.given, owner);
+    fnAsync.set(key, Boolean(effective.fn.async));
+    visit(effective.fn, key, own, effective.given, effective.givenValues, owner);
   };
-  const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, parent?: Lexical) => {
-    const s = scopeOf(f, names, parent?.scope.resolve);
+  const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, givenValues: Map<string, StaticVal>, parent?: Lexical) => {
+    const s = scopeOf(f, names, givenValues, parent?.scope.resolve);
     roleAt.set(key, s.roleOf);
     const lexical: Lexical = { key, scope: s, parts: new Set(), parent };
     // A nested helper is evaluated where it is called, with the roles of its captured scope and arguments.
@@ -925,16 +1468,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (target) {
         (callsTo.get(target.fn) ?? callsTo.set(target.fn, new Set()).get(target.fn)!).add(n);
         const exec = inlineExecutionConfirmed(n);
-        if (exec !== null && !target.fn.generator) {
+        if (exec !== null && !target.fn.generator && s.branchReachable(n)) {
           run(target, isAwaited(n, ctx), key !== null && isReturnedFrom(n, ctx, f), exec === "async");
         } else {
-          // Side effects inside unconfirmed call sites still count, without propagating per-message ack.
+          // Side effects inside unconfirmed or statically dead call sites still count, without propagating per-message ack.
           follow(target, key ?? n.start, lexical);
         }
       }
       // Still collect effects from callbacks we can name when the caller itself is outside the allowlist.
       if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
-      if (n.type === "CallExpression" && s.isAck(n)) {
+      if (n.type === "CallExpression" && s.isAck(n) && s.branchReachable(n)) {
         const exec = inlineExecutionConfirmed(n);
         const origin = exec !== null ? s.ackOrigin(unwrap(n.callee).object) : null;
         if (origin) {
@@ -958,11 +1501,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     if (prop.type === "Property" && keyName(prop.key, prop.computed) === "messages" && prop.value.type === "Identifier") roles.set(prop.value.name, "messages");
   }
   if (!entryEnv) for (const name of boundNames(env)) roles.set(name, "env");
-  visit(root, null, null, roles);
+  visit(root, null, null, roles, new Map());
   // JavaScript runs some functions without a call written for them (a getter read, a thenable awaited): one no call
   // was seen for still counts, where it is written.
   for (const { fn, owner } of deferred) {
-    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map(), args: [] }, owner.key ?? fn.start, owner);
+    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map(), givenValues: new Map(), args: [] }, owner.key ?? fn.start, owner);
   }
   // A function runs at every position in the consumer its callers run at, through any chain of calls (recursion too):
   // its effects and unseen code count at each of them.

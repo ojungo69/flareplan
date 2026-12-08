@@ -205,7 +205,7 @@ describe("wide-review Commit 4: protocol", () => {
       { expectRevision: revision, actor: "agent", now: T1 },
     );
 
-    // OCR-22 & OCR-20: explain surfaces rebase prompts for missing fact/req watch baselines and includes glob in params.
+    // OCR-22 & OCR-20: explain surfaces rebase prompts for missing fact/req watch baselines and separates globs into untrusted[].
     const ex = await t.run(["explain", firstDec.id], T2);
     expect(ex.env.actions).toContainEqual(expect.objectContaining({
       why: expect.objectContaining({ template: "fact_watch_baseline_missing", params: expect.objectContaining({ fact: "SF-api-d1-list" }) }),
@@ -215,8 +215,10 @@ describe("wide-review Commit 4: protocol", () => {
       why: expect.objectContaining({ template: "requirement_watch_baseline_missing", params: expect.objectContaining({ requirement: reqId }) }),
       do: { argv: ["flareplan", "review", "<proposal.json>", "--rebase"] },
     }));
-    const globParams = ex.env.actions.map((a) => a.why.params.glob).filter((g) => typeof g === "string");
-    expect(globParams).toEqual(expect.arrayContaining(["src/a*.ts", "src/b*.ts"]));
+    const watchIndices = ex.env.actions.map((a) => a.why.params.watch_index).filter((i) => typeof i === "number");
+    expect(watchIndices.length).toBeGreaterThanOrEqual(2);
+    expect(ex.env.actions.every((a) => a.why.params.glob === undefined)).toBe(true);
+    expect(ex.env.untrusted.map((u) => u.text)).toEqual(expect.arrayContaining(["src/a*.ts", "src/b*.ts"]));
 
     // CR-56: explicit --rebase records the missing watch-only fact and requirement baselines.
     const rebased = await t.run(["review", FILE, "--rebase"], T2);
@@ -296,8 +298,14 @@ describe("wide-review Commit 4: protocol", () => {
       reconsider_when: expect.arrayContaining([expect.objectContaining({ predicate: { code_changed: "schema.sql" }, status: "not_evaluated" })]),
     });
     expect(ex.env.actions).toContainEqual(expect.objectContaining({
-      why: expect.objectContaining({ template: "code_watch_uninventoried", params: expect.objectContaining({ glob: "schema.sql" }) }),
+      why: expect.objectContaining({ template: "code_watch_uninventoried", params: expect.objectContaining({ decision: id, watch_index: expect.any(Number) }) }),
     }));
+    expect(ex.env.actions.every((a) => a.why.params.glob === undefined)).toBe(true);
+    expect(ex.env.untrusted).toContainEqual({
+      source: expect.stringMatching(new RegExp(`^${id}#reconsider_when\\[\\d+\\]$`)),
+      provenance: "inferred",
+      text: "schema.sql",
+    });
   });
 });
 
