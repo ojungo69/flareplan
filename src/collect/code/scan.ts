@@ -21,7 +21,7 @@ export interface ParsedFile {
   envMembers?: string[];
   /** Named and star module exports, used to establish whether a DO class is exported by `config.main`. */
   exports?: {
-    named: { exported: string; local: string | null; from: string | null }[];
+    named: { exported: string; local: string | null; from: string | null; binding?: string }[];
     star: string[];
     classBindings?: { line: number; column: number; local: string }[];
   };
@@ -119,7 +119,7 @@ const FileLine = z.object({
   facts: z.array(CodeFact),
   envMembers: z.array(z.string()).optional(),
   exports: z.object({
-    named: z.array(z.object({ exported: z.string(), local: z.string().nullable(), from: z.string().nullable() })),
+    named: z.array(z.object({ exported: z.string(), local: z.string().nullable(), from: z.string().nullable(), binding: z.string().optional() })),
     star: z.array(z.string()),
     classBindings: z.array(z.object({ line: z.int(), column: z.int(), local: z.string() })).optional(),
   }).optional(),

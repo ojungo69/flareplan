@@ -227,7 +227,7 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
       }
     }
   }
-  const importAliases = new Map(imports);
+  const importAliases = new Map<string, { imported: string; from: string }>();
   for (const s of program.body as N[]) {
     const decl = s.type === "ExportNamedDeclaration" && s.exportKind !== "type" ? s.declaration : s;
     if (!decl || decl.declare) continue;
@@ -252,8 +252,8 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
   for (;;) {
     let changed = false;
     for (const { id, init } of aliasDecls) {
-      if (importAliases.has(id)) continue;
-      const target = importAliases.get(init);
+      if (imports.has(id) || importAliases.has(id)) continue;
+      const target = imports.get(init) ?? importAliases.get(init);
       if (target) {
         importAliases.set(id, target);
         changed = true;
@@ -264,13 +264,15 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
     }
     if (!changed) break;
   }
-  const localExport = (exported: string, local: string): { exported: string; local: string | null; from: string | null } => {
-    const imp = importAliases.get(local);
+  const localExport = (exported: string, local: string): { exported: string; local: string | null; from: string | null; binding?: string } => {
+    const imp = imports.get(local);
     if (imp) return { exported, local: imp.imported, from: imp.from };
+    const aliasImp = importAliases.get(local);
+    if (aliasImp) return { exported, local: aliasImp.imported, from: aliasImp.from, binding: local };
     if (classLocals.has(local) || knownNonDo.has(local)) return { exported, local, from: null };
     return { exported, local: null, from: null };
   };
-  const named: { exported: string; local: string | null; from: string | null }[] = [];
+  const named: { exported: string; local: string | null; from: string | null; binding?: string }[] = [];
   const star: string[] = [];
   for (const s of program.body as N[]) {
     if (s.type === "ExportAllDeclaration" && s.exportKind !== "type" && typeof s.source?.value === "string") {
@@ -286,12 +288,12 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
       if (d.type === "ClassDeclaration" || d.type === "ClassExpression") {
         named.push({ exported: "default", local: d.type === "ClassDeclaration" && d.id?.type === "Identifier" ? d.id.name : "default", from: null });
       } else if (d.type === "Identifier") {
-        named.push(localExport("default", d.name));
+        named.push({ ...localExport("default", d.name), binding: "*default*" });
       } else if (d.type === "MemberExpression" && !d.computed && d.object?.type === "Identifier" && nsImports.has(d.object.name)) {
         const prop = keyName(d.property, false);
-        named.push(prop ? { exported: "default", local: prop, from: nsImports.get(d.object.name)! } : { exported: "default", local: null, from: null });
+        named.push(prop ? { exported: "default", local: prop, from: nsImports.get(d.object.name)!, binding: "*default*" } : { exported: "default", local: null, from: null, binding: "*default*" });
       } else {
-        named.push({ exported: "default", local: null, from: null });
+        named.push({ exported: "default", local: null, from: null, binding: "*default*" });
       }
     } else if (s.type === "ExportNamedDeclaration" && s.exportKind !== "type") {
       if (s.declaration) {

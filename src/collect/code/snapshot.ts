@@ -213,12 +213,14 @@ function withEntryExports(
     notedUnresolved.add(item);
     notExamined.push({ item, reason: "other" });
   };
+  type BindingLeaf = { file: string; binding: string; local: string | null; valueFrom?: string; valueLocal?: string };
+  type ResolvedBinding = BindingLeaf | "opaque" | "ambiguous" | null;
   let totalSteps = 0;
   let capReached = false;
-  const resolveExport = (startFile: string, startName: string): ResolvedExport => {
+  const resolveBinding = (startFile: string, startName: string): ResolvedBinding => {
     const visited = new Set<string>();
     const queue: [string, string][] = [[startFile, startName]];
-    let leaf: ResolvedExport = null;
+    let leaf: ResolvedBinding = null;
     let unresolvedStar = false;
     let head = 0;
     while (head < queue.length) {
@@ -232,20 +234,31 @@ function withEntryExports(
       visited.add(key);
       const p = byPath.get(filePath);
       if (!p?.exports) continue;
-      const addLeaf = (r: ResolvedExport) => {
+      const addLeaf = (r: ResolvedBinding) => {
         if (r === null || leaf === "ambiguous") return;
         if (r === "ambiguous") leaf = "ambiguous";
         else if (leaf === null) leaf = r;
-        else if (leaf === "opaque" || r === "opaque" || leaf.file !== r.file || leaf.local !== r.local) leaf = "ambiguous";
+        else if (leaf === "opaque" || r === "opaque" || leaf.file !== r.file || leaf.binding !== r.binding) leaf = "ambiguous";
       };
       const direct = p.exports.named.find((e) => e.exported === expName);
       if (direct) {
-        if (direct.local === null) {
-          addLeaf("opaque");
+        if (direct.from === null) {
+          if (direct.local === null) addLeaf("opaque");
+          else addLeaf({ file: filePath, binding: direct.binding ?? direct.local, local: direct.local });
           continue;
         }
-        if (direct.from === null) {
-          addLeaf({ file: filePath, local: direct.local });
+        if (direct.binding !== undefined) {
+          addLeaf({
+            file: filePath,
+            binding: direct.binding,
+            local: null,
+            valueFrom: direct.from,
+            ...(direct.local !== null ? { valueLocal: direct.local } : {}),
+          });
+          continue;
+        }
+        if (direct.local === null) {
+          addLeaf("opaque");
           continue;
         }
         const target = resolvedImports.get(filePath)?.get(direct.from);
@@ -270,6 +283,23 @@ function withEntryExports(
     }
     if (unresolvedStar && leaf !== null) return "ambiguous";
     return leaf;
+  };
+  const resolveExport = (startFile: string, startName: string): ResolvedExport => {
+    let cur = resolveBinding(startFile, startName);
+    const seenBindings = new Set<string>();
+    while (cur && cur !== "opaque" && cur !== "ambiguous" && cur.valueFrom !== undefined) {
+      const bKey = `${cur.file}\0${cur.binding}`;
+      if (seenBindings.has(bKey)) return "opaque";
+      seenBindings.add(bKey);
+      const target = resolvedImports.get(cur.file)?.get(cur.valueFrom);
+      if (!target || !byPath.get(target)?.exports || !cur.valueLocal) {
+        noteUnresolved(cur.file, cur.valueFrom);
+        return "opaque";
+      }
+      cur = resolveBinding(target, cur.valueLocal);
+    }
+    if (!cur || cur === "opaque" || cur === "ambiguous") return cur;
+    return cur.local === null ? "opaque" : { file: cur.file, local: cur.local };
   };
 
   const entryOrigins = new Map<string, Map<string, Set<string>>>();
@@ -370,7 +400,7 @@ export function configEntrypoints(config: ProjectConfig | null): string[] {
   ];
 }
 
-/** Attach `used_by` (the normalized Worker entrypoints that reach each `env.use` file via relative imports). */
+/** Attach `used_by` (the normalized Worker entrypoints that reach each `env.use` or `kv.flag-read` file via relative imports). */
 function withEntryUses(facts: CodeFact[], entries: readonly string[], resolvedImports: Map<string, Map<string, string>>): CodeFact[] {
   if (entries.length === 0) return facts;
   const entriesByFile = new Map<string, Set<string>>();
@@ -388,7 +418,11 @@ function withEntryUses(facts: CodeFact[], entries: readonly string[], resolvedIm
       }
     }
   }
-  return facts.map((f) => (f.kind !== "env.use" ? f : { ...f, used_by: [...(entriesByFile.get(f.loc.file) ?? [])].sort(byText) }));
+  return facts.map((f) =>
+    f.kind !== "env.use" && f.kind !== "kv.flag-read"
+      ? f
+      : { ...f, used_by: [...(entriesByFile.get(f.loc.file) ?? [])].sort(byText) },
+  );
 }
 
 /** Facts from the Worker's code, read statically and never run (spec §8.1). The digest covers content only. */

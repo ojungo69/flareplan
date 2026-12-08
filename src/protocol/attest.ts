@@ -637,13 +637,13 @@ const NODE_VALUE_FLAGS = new Set([
 ]);
 
 /**
- * Only a direct `node [options...] --test [options...] [--]` invocation qualifies for the Node summary path
- * (which skips Vitest's JSON file-identity check). Wrappers, positional script/file arguments, or `--test` after `--`
- * fail closed through the Vitest JSON reporter path.
+ * Only a direct `node`/`nodejs` `[options...] --test [options...] [--]` invocation qualifies for the Node summary
+ * path (which skips Vitest's JSON file-identity check). Wrappers, positional script/file arguments, or `--test` after
+ * `--` fail closed through the Vitest JSON reporter path.
  */
 function nodeTestFlagIndex(runner: readonly string[]): number {
   const exe = basename(runner[0]!.replaceAll("\\", "/"));
-  if (!/^node(?:\.exe)?$/i.test(exe)) return -1;
+  if (!/^node(?:js)?(?:\.exe)?$/i.test(exe)) return -1;
   let flagIndex = -1;
   for (let i = 1; i < runner.length; i++) {
     const arg = runner[i]!;

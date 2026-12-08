@@ -94,7 +94,10 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
   const loopWrites = new Map<N, Map<Declaration, number>>();
   const returns = new Map<N, N[]>();
   const objectAliases = new Map<Declaration, Declaration[]>();
-  const mutatedObjects = new Set<Declaration>();
+  const objectMutations = new Map<Declaration, N[]>();
+  const recordMutation = (d: Declaration, node: N) => {
+    (objectMutations.get(d) ?? objectMutations.set(d, []).get(d)!).push(node);
+  };
   const linkAlias = (a: Declaration, b: Declaration) => {
     (objectAliases.get(a) ?? objectAliases.set(a, []).get(a)!).push(b);
     (objectAliases.get(b) ?? objectAliases.set(b, []).get(b)!).push(a);
@@ -118,7 +121,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         const inner = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
         if (kvOptionArgs.has(inner)) continue;
         const d = baseDecl(inner);
-        if (d) mutatedObjects.add(d);
+        if (d) recordMutation(d, n);
       }
     }
     const target = n.type === "AssignmentExpression" ? unwrap(n.left)
@@ -129,7 +132,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     while (root.type === "MemberExpression") root = unwrap(root.object);
     const d = root.type === "Identifier" ? declarationOf(root, ctx) : null;
     if (!d) continue;
-    if (target !== root) mutatedObjects.add(d);
+    if (target !== root) recordMutation(d, n);
     const { cur, parent } = outerOf(n, ctx);
     const definite = target === root && n.type === "AssignmentExpression" && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
     (writes.get(d) ?? writes.set(d, []).get(d)!).push({ node: n, value: definite ? n.right : null, definite });
@@ -140,11 +143,39 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       last.set(d, Math.max(n.end, last.get(d) ?? 0));
     }
   }
-  for (const d of mutatedObjects) {
-    for (const alias of objectAliases.get(d) ?? []) {
-      mutatedObjects.add(alias);
+  const isStrictlyAfterRead = (readNode: N, mutation: N, fn: NonNullable<ReturnType<typeof ctx.fnOf.get>>): boolean => {
+    if (ctx.fnOf.get(mutation) !== fn) return false;
+    for (let p = ctx.parent.get(readNode); p && p !== fn.node; p = ctx.parent.get(p)) {
+      if (LOOPS.has(p.type) && within(mutation, p)) return false;
     }
-  }
+    for (let cur: N | undefined = readNode; cur && cur !== fn.node; cur = ctx.parent.get(cur)) {
+      if (afterStatement(cur, mutation, ctx)) return true;
+    }
+    return false;
+  };
+  const isMutatedBeforeRead = (startDecl: Declaration, readNode: N): boolean => {
+    const seen = new Set<Declaration>([startDecl]);
+    const queue: Declaration[] = [startDecl];
+    let hasMutation = (objectMutations.get(startDecl)?.length ?? 0) > 0;
+    for (let i = 0; i < queue.length; i++) {
+      for (const alias of objectAliases.get(queue[i]!) ?? []) {
+        if (seen.has(alias)) continue;
+        seen.add(alias);
+        if ((objectMutations.get(alias)?.length ?? 0) > 0) hasMutation = true;
+        queue.push(alias);
+      }
+    }
+    if (!hasMutation) return false;
+    const fn = ctx.fnOf.get(readNode);
+    if (!fn?.node) return true;
+    for (const d of seen) {
+      if (d.site.type !== "VariableDeclarator" || ctx.fnOf.get(d.site) !== fn) return true;
+      for (const m of objectMutations.get(d) ?? []) {
+        if (!isStrictlyAfterRead(readNode, m, fn)) return true;
+      }
+    }
+    return false;
+  };
 
   const initial = (d: Declaration, id: N): N | null => {
     const pattern = d.site.type === "VariableDeclarator" ? d.site.id : d.site;
@@ -303,7 +334,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     if (!arg) return {};
     const argNode = unwrap(arg);
     const argDecl = argNode.type === "Identifier" ? declarationOf(argNode, ctx) : null;
-    if (argDecl && mutatedObjects.has(argDecl)) return { cache_ttl_seconds: null };
+    if (argDecl && isMutatedBeforeRead(argDecl, argNode)) return { cache_ttl_seconds: null };
     const options = resolve({ node: arg, frame: null }).node;
     if (options.type === "Literal" && (options.value === null || typeof options.value === "string")) return {};
     const value = propertyValue(options, "cacheTtl");

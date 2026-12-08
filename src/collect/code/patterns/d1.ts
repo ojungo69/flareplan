@@ -21,6 +21,7 @@ import {
   unitName,
   unitOf,
   unwrap,
+  within,
 } from "../ast.ts";
 import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, sqlLower, type SqlShape, updatedColumns } from "../sql.ts";
 import { isGlobalFetch } from "./handlers.ts";
@@ -75,10 +76,11 @@ interface Variables {
   valueOf(arg: N, runNode: N): BindArg;
 }
 
-function canonicalNumber(n: number): string | null {
+function canonicalNumber(n: number, kind?: "int" | "real"): string | null {
   if (!Number.isFinite(n)) return null;
-  if (Number.isInteger(n) && !Number.isSafeInteger(n)) return null;
-  return `=N:${Object.is(n, -0) ? 0 : n}`;
+  const isReal = kind === "real" || (kind === undefined && !Number.isInteger(n));
+  if (!isReal && !Number.isSafeInteger(n)) return null;
+  return isReal ? `=R:${Object.is(n, -0) ? "-0" : n}` : `=I:${Object.is(n, -0) ? 0 : n}`;
 }
 
 function numericLiteral(node: N): number | null {
@@ -661,23 +663,171 @@ export function d1Statements(ctx: Ctx, notes: NotExamined): D1Stmt[] {
 
 export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
   const drafts: Draft[] = [];
-  // Group executed SELECTs and clears by their execution unit (not prepare scope) so separate functions sharing
+  // Group executed SELECTs by their execution unit (not prepare scope) so separate functions sharing
   // module-prepared statements never pair falsely.
   type UnitStmt = { stmt: D1Stmt; runs: D1Run[] };
   const reads = new Map<Fn, UnitStmt[]>();
-  const clears = new Map<Fn, UnitStmt[]>();
+  const clearStmts: D1Stmt[] = [];
   const runsByUnit = (runs: D1Run[]) => {
     const m = new Map<Fn, D1Run[]>();
     for (const r of runs) (m.get(r.unit) ?? m.set(r.unit, []).get(r.unit)!).push(r);
     return m;
   };
+  let hasInsert = false;
   for (const r of stmts) {
-    const into = r.sql === null ? null : r.shape.op === "select" ? reads : r.shape.op === "delete" || r.shape.op === "update" ? clears : null;
-    if (!into || !r.runs.length) continue;
+    if (r.sql === null) continue;
+    if (r.shape.op === "insert" && r.shape.table !== null && r.runs.length > 0) hasInsert = true;
+    if (r.shape.op === "delete" || r.shape.op === "update") clearStmts.push(r);
+    if (r.shape.op !== "select" || !r.runs.length) continue;
     for (const [unit, unitRuns] of runsByUnit(r.runs)) {
-      (into.get(unit) ?? into.set(unit, []).get(unit)!).push({ stmt: r, runs: unitRuns });
+      (reads.get(unit) ?? reads.set(unit, []).get(unit)!).push({ stmt: r, runs: unitRuns });
     }
   }
+  const helperGraph = (() => {
+    if (!hasInsert || clearStmts.length === 0) return null;
+    const vars = variables(ctx);
+    const isAwaited = (expr: N): boolean => {
+      let cur = expr;
+      let p = ctx.parent.get(cur);
+      while (p && unwrap(p) !== p) {
+        cur = p;
+        p = ctx.parent.get(p);
+      }
+      return p?.type === "AwaitExpression";
+    };
+    const settledAtReturn = (expr: N): boolean => {
+      if (isAwaited(expr)) return true;
+      const { cur, parent } = outerOf(expr, ctx);
+      return parent?.type === "ReturnStatement" || (parent?.type === "ArrowFunctionExpression" && parent.body === cur);
+    };
+    const sharesLoop = (unit: Fn, node: N, a: N, b: N): boolean => {
+      for (let p = ctx.parent.get(node); p && p !== unit.node; p = ctx.parent.get(p)) {
+        if (LOOPS.has(p.type) && (within(a, p) || within(b, p))) return true;
+      }
+      return false;
+    };
+    const resolveFnUnit = (expr: N, depth = 0, seen = new Set<string>()): Fn | null => {
+      if (depth > 16) return null;
+      const e: N = unwrap(expr);
+      if (isFunction(e)) {
+        const fn = ctx.fnOf.get(e);
+        return fn ? unitOf(fn) : null;
+      }
+      const node: N = e;
+      if (node.type === "Identifier") {
+        const k = vars.keyOf(node);
+        if (!k || seen.has(k)) return null;
+        seen.add(k);
+        const d = declarationOf(node, ctx);
+        if (!d) return null;
+        if (d.site.type === "FunctionDeclaration") {
+          const fn = ctx.fnOf.get(d.site);
+          return fn ? unitOf(fn) : null;
+        }
+        if (d.site.type === "VariableDeclarator" && d.site.id.type === "Identifier" && vars.fixed(k) && d.site.init) {
+          return resolveFnUnit(d.site.init, depth + 1, seen);
+        }
+        return null;
+      }
+      if (node.type === "MemberExpression" && !node.computed) {
+        const prop = memberName(node);
+        if (!prop) return null;
+        const obj = unwrap(node.object);
+        if (obj.type === "ThisExpression") {
+          for (let p = ctx.parent.get(ctx.fnOf.get(node)?.node ?? node); p; p = ctx.parent.get(p)) {
+            if (p.type === "ClassDeclaration" || p.type === "ClassExpression") {
+              for (const m of p.body?.body ?? []) {
+                if ((m.type === "MethodDefinition" || m.type === "PropertyDefinition") && !m.static && keyName(m.key, m.computed) === prop && m.value) {
+                  return resolveFnUnit(m.value, depth + 1, seen);
+                }
+              }
+              return null;
+            }
+            if (p.type === "ObjectExpression") {
+              const m = (p.properties as N[]).findLast((q) => q.type === "Property" && q.kind === "init" && keyName(q.key, q.computed) === prop);
+              return m?.value ? resolveFnUnit(m.value, depth + 1, seen) : null;
+            }
+          }
+        } else if (obj.type === "Identifier") {
+          const k = vars.keyOf(obj);
+          const d = declarationOf(obj, ctx);
+          if (k && vars.fixed(k) && d?.site.type === "VariableDeclarator" && d.site.init) {
+            const initObj = unwrap(d.site.init);
+            if (initObj.type === "ObjectExpression") {
+              const m = (initObj.properties as N[]).findLast((q) => q.type === "Property" && q.kind === "init" && keyName(q.key, q.computed) === prop);
+              return m?.value ? resolveFnUnit(m.value, depth + 1, seen) : null;
+            }
+          }
+        }
+      }
+      return null;
+    };
+    type CallEdge = { call: N; target: Fn; directInUnit: boolean; settledBeforeNext: boolean; settledAtReturn: boolean };
+    const directEdges = new Map<Fn, CallEdge[]>();
+    const escapeRefs = new Map<Fn, { node: N; target: Fn }[]>();
+    const directCallees = new Set<N>();
+    for (const n of ctx.nodes) {
+      if (n.type !== "CallExpression") continue;
+      const callee = unwrap(n.callee);
+      const target = resolveFnUnit(callee);
+      if (!target) continue;
+      const fn = ctx.fnOf.get(n)!;
+      const unit = unitOf(fn);
+      directCallees.add(callee);
+      (directEdges.get(unit) ?? directEdges.set(unit, []).get(unit)!).push({
+        call: n,
+        target,
+        directInUnit: fn === unit,
+        settledBeforeNext: isAwaited(n),
+        settledAtReturn: settledAtReturn(n),
+      });
+    }
+    for (const n of ctx.nodes) {
+      if (n.type === "Identifier") {
+        if (namesOnly(ctx, n) || directCallees.has(n)) continue;
+        const d = declarationOf(n, ctx);
+        if (!d || d.site === n || d.site.id === n) continue;
+        let declParent = ctx.parent.get(n);
+        while (declParent && unwrap(declParent) !== declParent) declParent = ctx.parent.get(declParent);
+        if (
+          declParent?.type === "VariableDeclarator" &&
+          unwrap(declParent.init) === n &&
+          declParent.id.type === "Identifier" &&
+          vars.fixed(vars.keyOf(declParent.id) ?? "") &&
+          !ctx.parent.get(ctx.parent.get(declParent)!)?.type.startsWith("Export")
+        ) {
+          continue;
+        }
+        const target = resolveFnUnit(n);
+        if (target) {
+          const unit = unitOf(ctx.fnOf.get(n)!);
+          (escapeRefs.get(unit) ?? escapeRefs.set(unit, []).get(unit)!).push({ node: n, target });
+        }
+      } else if (n.type === "MemberExpression" && !n.computed && !directCallees.has(n)) {
+        const target = resolveFnUnit(n);
+        if (target) {
+          const unit = unitOf(ctx.fnOf.get(n)!);
+          (escapeRefs.get(unit) ?? escapeRefs.set(unit, []).get(unit)!).push({ node: n, target });
+        }
+      }
+    }
+    const unseenClearRefs = new Map<D1Stmt, { unit: Fn; node: N }[]>();
+    for (const t of clearStmts) {
+      if (!t.executionUnseen) continue;
+      const list: { unit: Fn; node: N }[] = [{ unit: unitOf(t.fn), node: t.call }];
+      const { cur, parent } = outerOf(preparedValue(t.call, ctx), ctx);
+      if (parent?.type === "VariableDeclarator" && parent.init === cur && parent.id.type === "Identifier") {
+        const k = vars.keyOf(parent.id);
+        if (k !== null && vars.fixed(k)) {
+          for (const ref of vars.references.get(k) ?? []) {
+            if (ref !== parent.id && !namesOnly(ctx, ref)) list.push({ unit: unitOf(ctx.fnOf.get(ref)!), node: ref });
+          }
+        }
+      }
+      unseenClearRefs.set(t, list);
+    }
+    return { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop };
+  })();
   for (const s of stmts) {
     if (s.sql === null) continue;
     const prepFn = unitName(s.fn);
@@ -713,15 +863,65 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const checked = !s.executionUnseen && runs.every((x) => x.at < after || x.checked);
       const checkedRows = !s.executionUnseen && runs.every((x) => x.at < after || x.checkedRows);
       const keyed = [...predicateColumns(read.stmt.sql ?? "")];
-      const cleared =
-        s.shape.op === "insert" &&
-        (clears.get(execUnit) ?? []).some(
+      const readNode = read.runs[0]!.node;
+      const writeNode = runs.at(-1)!.node;
+      const cleared = (() => {
+        if (s.shape.op !== "insert" || !helperGraph) return false;
+        const matchingClears = clearStmts.filter(
           (t) =>
-            t.stmt.binding === s.binding &&
-            sqlLower(t.stmt.shape.table ?? "") === sqlLower(table) &&
-            (t.stmt.shape.op === "delete" || keyed.some((c) => updatedColumns(t.stmt.sql ?? "").has(c))) &&
-            t.runs.some((x) => x.at > after && x.at < last),
+            t.binding === s.binding &&
+            sqlLower(t.shape.table ?? "") === sqlLower(table) &&
+            (t.shape.op === "delete" || keyed.some((c) => updatedColumns(t.sql ?? "").has(c))),
         );
+        if (matchingClears.length === 0) return false;
+        const { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop } = helperGraph;
+        const unitState = new Map<Fn, "settled" | "uncertain">();
+        const raiseState = (u: Fn, state: "settled" | "uncertain"): boolean => {
+          const prev = unitState.get(u);
+          if (prev === "uncertain" || prev === state) return false;
+          unitState.set(u, state);
+          return true;
+        };
+        for (const t of matchingClears) {
+          for (const x of t.runs) {
+            if (x.unit === execUnit) {
+              if ((x.at > after && x.at < last) || sharesLoop(execUnit, x.node, readNode, writeNode)) return true;
+              if (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node))) return true;
+            }
+            raiseState(x.unit, ctx.fnOf.get(x.node) === x.unit && settledAtReturn(x.node) ? "settled" : "uncertain");
+          }
+          for (const r of unseenClearRefs.get(t) ?? []) {
+            if (r.unit === execUnit && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) return true;
+            raiseState(r.unit, "uncertain");
+          }
+        }
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const [caller, edges] of directEdges) {
+            for (const e of edges) {
+              const ts = unitState.get(e.target);
+              if (!ts) continue;
+              const propagated = ts === "settled" && e.directInUnit && e.settledAtReturn ? "settled" : "uncertain";
+              if (raiseState(caller, propagated)) changed = true;
+            }
+          }
+          for (const [caller, refs] of escapeRefs) {
+            if (refs.some((r) => unitState.has(r.target)) && raiseState(caller, "uncertain")) changed = true;
+          }
+        }
+        for (const e of directEdges.get(execUnit) ?? []) {
+          const ts = unitState.get(e.target);
+          if (!ts) continue;
+          if ((e.call.start > after && e.call.start < last) || sharesLoop(execUnit, e.call, readNode, writeNode)) return true;
+          if (e.call.start < last && (!e.directInUnit || !e.settledBeforeNext || ts === "uncertain")) return true;
+        }
+        for (const r of escapeRefs.get(execUnit) ?? []) {
+          if (!unitState.has(r.target)) continue;
+          if (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) return true;
+        }
+        return false;
+      })();
       const overwrites = s.shape.onConflict && !s.shape.ignoresDuplicate;
       const conditional = s.shape.conditional || s.shape.ignoresDuplicate;
       const mitigations: D1Mitigation[] = [];
@@ -765,7 +965,8 @@ function sameValues(check: D1Stmt, checkRuns: D1Run[], write: D1Stmt, writeRuns:
   const argsOf = (s: D1Stmt, r: D1Run) => (r.args?.length === paramCount(s.sql ?? "") ? r.args : null);
   const resolveToken = (token: string, args: BindArg[] | null): BindArg => {
     if (token.startsWith("?")) return args?.[Number(token.slice(1)) - 1] ?? { value: null, nonNull: false };
-    return { value: canonicalNumber(Number(token)) ?? token, nonNull: true };
+    const isReal = /[.eE]/.test(token);
+    return { value: canonicalNumber(Number(token), isReal ? "real" : "int") ?? token, nonNull: true };
   };
   const tests = checkRuns.filter((r) => r.at < last).map((r) => argsOf(check, r));
   const writes = writeRuns.filter((r) => r.at > after).map((r) => argsOf(write, r));

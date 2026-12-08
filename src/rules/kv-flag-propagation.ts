@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+import { resolveEnvMain } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import type { CodeFact } from "../core/schema/code.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
@@ -25,7 +27,13 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
   let fallback = MIN_TTL_SECONDS;
   if (typeof f.cache_ttl_seconds === "number" && Number.isSafeInteger(f.cache_ttl_seconds) && f.cache_ttl_seconds >= MIN_TTL_SECONDS) fallback = f.cache_ttl_seconds;
   else if (ttlVar === undefined && f.cache_ttl_seconds === undefined) fallback = DEFAULT_TTL_SECONDS;
-  return (m.config?.environments ?? []).reduce((longest, env) => {
+  const envs = (m.config?.environments ?? []).filter((env) => {
+    if (!m.config || f.used_by === undefined) return true;
+    const { rawMain, mainUnresolved } = resolveEnvMain(m.config, env);
+    if (mainUnresolved || rawMain === null) return false;
+    return f.used_by.includes(posix.normalize(posix.join(posix.dirname(m.config.file), rawMain)));
+  });
+  return envs.reduce((longest, env) => {
     const ttl = varSeconds(env, ttlVar, ttlUnits);
     const kv = ttl !== undefined && Number.isSafeInteger(ttl) && ttl >= MIN_TTL_SECONDS ? ttl : fallback;
     const app = varSeconds(env, f.cache_ms_var, 1000) ?? 0;
@@ -35,7 +43,7 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 15,
+  version: 16,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
