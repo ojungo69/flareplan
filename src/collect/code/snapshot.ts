@@ -13,7 +13,7 @@ import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type Unique = CodeSnapshot["unique_constraints"][number];
-type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean; unknownSchema: boolean };
+type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean; mayHaveExternalTrigger: boolean; unknownSchema: boolean };
 type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolean; unknownSchema: boolean };
 
 // Wrangler's default when a D1 binding names no migrations_dir ("wrangler d1 migrations create" makes `migrations`).
@@ -97,7 +97,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
       tablesIn.set(dir, {
-        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, unknownSchema: t.unknownSchema }])),
+        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
         unknownSchema,
       });
@@ -126,7 +126,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
  * only when some UNIQUE or PRIMARY KEY makes it conflict: when the migrations read whole show the table's whole
  * history (see migratedSchema) and leave it no constraint that the INSERT supplies, every racer inserts and sees
  * `changes` 1, so the checks that rest on a conflict go. If a surviving INSERT trigger exists (or trigger existence
- * cannot be established), static analysis cannot establish its effect, so the fact is marked `conflict_trigger_unknown`.
+ * cannot be established), conflict and unique mitigations on INSERT are withheld and the fact is marked `conflict_trigger_unknown`.
  */
 function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constraint[]>, tables: Map<string, MigrationTables>): CodeFact[] {
   const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`;
@@ -142,6 +142,12 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     const constraints = (byBinding.get(f.binding) ?? []).filter((c) => sqlLower(c.table) === sqlLower(f.table));
     const dirInfo = tables.get(f.binding);
     const tableInfo = dirInfo?.tables.get(sqlLower(f.table));
+    const triggerRisk = shape.op === "insert" && Boolean(tableInfo?.hasInsertTrigger || dirInfo?.unknownTriggers);
+    const externalTriggerRisk = shape.op === "insert" && Boolean(tableInfo?.mayHaveExternalTrigger);
+    const schemaRisk = shape.op === "insert" && Boolean(tableInfo?.unknownSchema || dirInfo?.unknownSchema);
+    if (triggerRisk) {
+      return { ...f, mitigations: [], conflict_trigger_unknown: true as const };
+    }
     if (shape.ignoresDuplicate && !shape.conditional && supplied !== null && (tableInfo?.whole || tableInfo?.unknownSchema || dirInfo?.unknownSchema)) {
       const canConflict = (c: Constraint, mode: "fixed" | "possible") => {
         if (supplied === "all") return true;
@@ -165,7 +171,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       f.mitigations.includes("checks_changes") ||
       f.mitigations.includes("on_conflict") ||
       f.mitigations.includes("returning");
-    if (!(shape.onConflict && !(shape.ignoresDuplicate && runChecksConflict))) {
+    if (!externalTriggerRisk && !(shape.onConflict && !(shape.ignoresDuplicate && runChecksConflict))) {
       const same = f.same_value_columns ?? [];
       const nonNull = f.non_null_columns ?? [];
       const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql, c.columns);
@@ -175,12 +181,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
         f = { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
       }
     }
-    if (
-      shape.op === "insert" &&
-      f.mitigations.length === 0 &&
-      !f.conflict_default_unknown &&
-      (tableInfo?.hasInsertTrigger || dirInfo?.unknownTriggers || tableInfo?.unknownSchema || dirInfo?.unknownSchema)
-    ) {
+    if ((schemaRisk || externalTriggerRisk) && f.mitigations.length === 0 && !f.conflict_default_unknown) {
       f = { ...f, conflict_trigger_unknown: true as const };
     }
     return f;

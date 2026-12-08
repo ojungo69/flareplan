@@ -142,7 +142,7 @@ export const check: Command = (argv, ctx) =>
     const all = [...found, ...checks, ...(full?.results ?? [])];
     const shown = flags.changed === true ? all.filter((r) => !r.reused) : all;
     const actions = actionsOf(all);
-    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, shown)];
+    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, all)];
     const overview = full ? [full.overview] : [];
     const note = flags.changed === true ? `; showing ${shown.length} changed of ${all.length}` : "";
     const stopped = model ? "" : "ledger unreadable, no rule ran: ";

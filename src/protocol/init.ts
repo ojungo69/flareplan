@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { targetLabel } from "../collect/account/identity.ts";
 import { assertKey, KEY_RE } from "../core/ids.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { createFileExclusive, readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
+import { cleanOrphanPublishLink, createFileExclusive, readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { updateRegistry } from "../core/registry.ts";
 import { ProjectSettings } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
@@ -42,6 +42,8 @@ export async function initProject(root: StateRoot, opts: { project?: string }): 
 
 async function initInputs(root: StateRoot, requested: string | undefined): Promise<{ created: boolean; settings: ProjectSettings }> {
   const yamlPath = await safePath(root.root, "flareplan.yaml");
+  const journalDir = join(root.privateDir, "publish");
+  await cleanOrphanPublishLink(yamlPath, journalDir);
   let existing: string | null = null;
   try {
     existing = await readFileCapped(yamlPath, MAX_SETTINGS_BYTES, { retryTransientHardLink: true });
@@ -53,7 +55,6 @@ async function initInputs(root: StateRoot, requested: string | undefined): Promi
   const priv = root.root.startsWith(root.home + sep);
   for (const dir of DIRS) await mkdir(await safePath(root.root, dir), { recursive: true, ...(priv ? { mode: 0o700 } : {}) });
   // Own file, so an edit by the user survives a second init: only whether it exists matters, never what it holds.
-  const journalDir = join(root.privateDir, "publish");
   await createFileExclusive(await safePath(root.root, ".gitattributes"), "ledger/events.jsonl merge=union\n", priv ? 0o600 : undefined, journalDir);
   let created = false;
   if (existing === null) {

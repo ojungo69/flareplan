@@ -117,7 +117,17 @@ describe("Codex round-5 findings: paginate, dlq subject, impact IDs and snapshot
     const cfg = ProjectConfig.parse({
       ...baseModel.config!,
       environments: [
-        { ...env0, name: "default", account_id_hash: sha(1), bindings: [], queue_consumers: [{ queue: hostileQueue, max_retries: 3, dead_letter_queue: hostileDlq }], unresolved: [] },
+        {
+          ...env0,
+          name: "default",
+          account_id_hash: sha(1),
+          bindings: [],
+          queue_consumers: [
+            { queue: hostileQueue, max_retries: 3, dead_letter_queue: "missing-dlq; echo evil" },
+            { queue: "relay", max_retries: 3, dead_letter_queue: hostileDlq },
+          ],
+          unresolved: [],
+        },
         { ...env0, name: hostileEnv, account_id_hash: sha(1), bindings: [], queue_consumers: [{ queue: hostileDlq, max_retries: 3, dead_letter_queue: null }], unresolved: [{ key: "queues.producers", reason: "dynamic" }] },
         { ...env0, name: "nondlq", account_id_hash: sha(2), bindings: [], queue_consumers: [{ queue: hostileQueue, max_retries: 3, dead_letter_queue: null }], unresolved: [] },
       ],

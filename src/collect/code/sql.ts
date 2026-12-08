@@ -495,6 +495,7 @@ export function migratedSchema(sqlTexts: string[]) {
     notNull: Set<string>;
     notNullSoftConflict: Set<string>;
     hasInsertTrigger: boolean;
+    mayHaveExternalTrigger: boolean;
     unknownSchema: boolean;
   };
   const emptyTable = (): TableState => ({
@@ -507,6 +508,7 @@ export function migratedSchema(sqlTexts: string[]) {
     notNull: new Set<string>(),
     notNullSoftConflict: new Set<string>(),
     hasInsertTrigger: false,
+    mayHaveExternalTrigger: false,
     unknownSchema: false,
   });
   const tables = new Map<string, TableState>();
@@ -671,7 +673,8 @@ export function migratedSchema(sqlTexts: string[]) {
           defaults: t?.defaults ?? new Map(),
           notNull: t?.notNull ?? new Set(),
           notNullSoftConflict: t?.notNullSoftConflict ?? new Set(),
-          hasInsertTrigger: !t?.created || t.hasInsertTrigger,
+          hasInsertTrigger: t?.hasInsertTrigger ?? false,
+          mayHaveExternalTrigger: !t?.created || Boolean(t?.mayHaveExternalTrigger),
           unknownSchema: t?.unknownSchema ?? false,
         });
         for (const [index, table] of indexes) if (table === from) indexes.set(index, toLower);

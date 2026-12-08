@@ -241,7 +241,14 @@ function depsChanges(was: DecisionDeps, now: DecisionDeps, m: Model): ErrorInfo[
  * One ADR per decision key: an existing adr/<YYYYMMDD>-<key>.md keeps its name, so a later update does not add a second
  * file. "keep" renders in the language the existing ADR was written in (English without one).
  */
-export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: MadrLang | "keep", results: readonly CheckResult[]): Promise<string> {
+export async function writeAdr(
+  root: StateRoot,
+  d: Decision,
+  m: Model,
+  lang: MadrLang | "keep",
+  results: readonly CheckResult[],
+  opts?: { strictRevision?: boolean },
+): Promise<string> {
   const dir = await safePath(root.root, "adr");
   await mkdir(dir, { recursive: true });
   const own = new RegExp(`^\\d{8}-${d.key}\\.md$`); // keys are [a-z0-9-], safe in a pattern
@@ -252,14 +259,14 @@ export async function writeAdr(root: StateRoot, d: Decision, m: Model, lang: Mad
     const existing = (await readdir(dir)).sort().find((n) => own.test(n));
     const latest = await (await openLedger(root)).read("Decision", d.id);
     if (latest?.revision !== d.revision) {
-      if (existing) return `adr/${existing}`;
+      if (existing && !opts?.strictRevision) return `adr/${existing}`;
       throw new FlareplanError("E_REVISION_CONFLICT", {
         path: `ledger/decisions/${d.id}.json`,
         expected: d.revision,
         got: latest?.revision ?? "missing",
         fix: makeAction(`adr:${d.id}:stale`, {
           kind: "resolve_conflict", actor: "agent", blocking: [d.id], template: "adr_revision_superseded",
-          params: { decision: d.id }, argv: ["review", "--adr", d.id], doneWhen: `the current revision of ${d.id} has its ADR written`,
+          params: { decision: d.id }, argv: lang === "keep" ? ["review", "--adr", d.id] : ["review", "--adr", d.id, "--lang", lang], doneWhen: `the current revision of ${d.id} has its ADR written`,
         }),
       });
     }
@@ -417,10 +424,11 @@ export async function checkAndWriteAdr(
   model: Model,
   decision: Decision,
   lang: MadrLang | "keep",
+  opts?: { strictRevision?: boolean },
 ): Promise<{ results: CheckResult[]; actions: Action[]; adr: string }> {
   const m = { ...model, decisions: [...model.decisions.filter((d) => d.id !== decision.id), decision] };
   const results = await runChecks(m, ALL_RULES, fileCheckCache(root));
-  return { results, actions: actionsOf(results), adr: await writeAdr(root, decision, m, lang, results) };
+  return { results, actions: actionsOf(results), adr: await writeAdr(root, decision, m, lang, results, opts) };
 }
 
 /**

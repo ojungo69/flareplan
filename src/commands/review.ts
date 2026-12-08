@@ -55,7 +55,7 @@ export const review: Command = (argv, ctx) =>
         const ids = m.decisions.map((x) => x.id);
         throw new FlareplanError("E_NOT_FOUND", { path: id, expected: "an existing decision ID", allowed: ids, did_you_mean: didYouMean(id, ids) });
       }
-      const { adr } = await checkAndWriteAdr(root, m, d, flags.lang === undefined ? "keep" : lang);
+      const { adr } = await checkAndWriteAdr(root, m, d, flags.lang === undefined ? "keep" : lang, { strictRevision: true });
       return {
         parts: {
           results: [decisionResult(d), { adr }],

@@ -372,6 +372,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
   });
 
   // A trigger body holds only INSERT, UPDATE, DELETE and SELECT: split on `;`, none of it changes a table or index.
+  // An AFTER INSERT trigger still blocks `unique_constraint` (`conflict_trigger_unknown`), while AFTER UPDATE does not.
   it("replays a trigger's body as no change to tables or constraints", async () => {
     await put(
       "migrations/0002_bookings.sql",
@@ -380,7 +381,15 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
     const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(s.unique_constraints).toEqual([{ table: "bookings", columns: ["slot"] }]);
-    expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([["unique_constraint"]]);
+    expect(ofKind(s.facts, "d1.check-then-act")).toMatchObject([{ mitigations: [], conflict_trigger_unknown: true }]);
+
+    await put(
+      "migrations/0002_bookings.sql",
+      "CREATE TABLE bookings (id INTEGER PRIMARY KEY, slot TEXT NOT NULL UNIQUE, user TEXT);\nCREATE TABLE log (x TEXT);\nCREATE TRIGGER bookings_log AFTER UPDATE ON bookings BEGIN INSERT INTO log (x) VALUES (NEW.slot); DELETE FROM log WHERE x IS NULL; END;\n",
+    );
+    const updated = await buildCodeSnapshot(repo, settings, NOW);
+    expect(updated.unique_constraints).toEqual([{ table: "bookings", columns: ["slot"] }]);
+    expect(ofKind(updated.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([["unique_constraint"]]);
   });
 
   // A spread in the D1 entry may set migrations_dir or migrations_pattern: the default directory is not its history.

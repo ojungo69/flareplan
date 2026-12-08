@@ -225,7 +225,7 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
     } else if (s.type === "ExportDefaultDeclaration" && s.exportKind !== "type") {
       const d = unwrap(s.declaration);
       if (d.type === "ClassDeclaration" || d.type === "ClassExpression") {
-        named.push({ exported: "default", local: d.id?.type === "Identifier" ? d.id.name : "default", from: null });
+        named.push({ exported: "default", local: d.type === "ClassDeclaration" && d.id?.type === "Identifier" ? d.id.name : "default", from: null });
       } else if (d.type === "Identifier") {
         const imp = imports.get(d.name);
         named.push(imp ? { exported: "default", local: imp.imported, from: imp.from } : { exported: "default", local: d.name, from: null });

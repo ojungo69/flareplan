@@ -8,7 +8,7 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 7,
+  version: 8,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -16,7 +16,7 @@ export const queuesConsumerDlq: Rule = {
   limitations: [
     "Draft: a finding here does not count toward --strict.",
     "The result is always unknown, never fail: whether losing a message matters is the requirement's call, and the rule cannot tell which requirement belongs to which queue.",
-    "A dead letter queue's consumer is exempt unless a configured producer may also send regular messages to it.",
+    "A dead letter queue's consumer is exempt unless it configures its own dead letter queue or a configured producer may also send regular messages to it.",
     "Severity is high when any requirement says no_message_loss, otherwise low.",
   ],
   reads: ["config", "requirements", "settings"],
@@ -49,7 +49,7 @@ export const queuesConsumerDlq: Rule = {
         const isDlq = m.config.environments.some((other) =>
           sameAccount(other, env) === true && other.queue_consumers.some((o) => o.dead_letter_queue === c.queue),
         );
-        if (!producedInto && isDlq && unresolvedProducers.length === 0) continue;
+        if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length === 0) continue;
         const consumerPath = envIndex === 0 && env.name === "default" ? `queues.consumers[${consumerIndex}]` : `environments[${envIndex}].queues.consumers[${consumerIndex}]`;
         const subject = consumerPath;
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
@@ -104,12 +104,16 @@ export const queuesConsumerDlq: Rule = {
               ],
             }),
           );
-        } else if (!env.queue_consumers.some((o) => o.queue === c.dead_letter_queue)) {
+        } else if (
+          !m.config.environments.some(
+            (other) => sameAccount(other, env) === true && other.queue_consumers.some((o) => o.queue === c.dead_letter_queue),
+          )
+        ) {
           out.push(
             result(rule, {
               ...base,
               status: "unknown",
-              message: `The environment for ${consumerPath} has no consumer for its configured dead letter queue. Failed messages left unread are deleted when the retention time ends.`,
+              message: `No consumer on the same confirmed account was found for the dead letter queue configured at ${consumerPath}. Failed messages left unread are deleted when the retention time ends.`,
               evidence: [...evidence, ...factRefs("SF-queues-dlq-4day")],
               actions: [
                 makeAction(`${rule.id}:${consumerPath}`, {
