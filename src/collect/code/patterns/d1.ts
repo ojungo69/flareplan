@@ -1516,32 +1516,77 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           ? sameValues(read.stmt, read.runs, s, runs, after, last)
           : { same: [], nonNull: [], fixedNonNull: [], knownNull: [], rowidSameNonNull: [], posValueCount: undefined, posFixedNonNull: [], posSameNonNull: [], posKnownNull: [] };
       type ClearVerdict = "none" | "unknown" | "overlaps";
-      type ClearState = { verdict: ClearVerdict; updateTrigger: boolean; deleteTrigger: boolean; otherDeletes: Set<string>; otherUpdates: Set<string> };
+      type ClearState = {
+        verdict: ClearVerdict;
+        updateTrigger: boolean;
+        deleteTrigger: boolean;
+        otherDeletes: Set<string>;
+        otherUpdates: Set<string>;
+        updatedOverlapCols: Set<string>;
+        updatedUnknownCols: Set<string>;
+        updatedAllUnknown: boolean;
+      };
+      type ClearClassify = {
+        kind: "disjoint" | "noop_update" | "unknown" | "overlaps";
+        updatedCols?: string[];
+        allUnknown?: boolean;
+        matchStrength?: "overlaps" | "unknown";
+      };
       const CLEAR_RANK: Record<ClearVerdict, number> = { none: 0, unknown: 1, overlaps: 2 };
-      const emptyClear = (): ClearState => ({ verdict: "none", updateTrigger: false, deleteTrigger: false, otherDeletes: new Set(), otherUpdates: new Set() });
+      const emptyClear = (): ClearState => ({
+        verdict: "none",
+        updateTrigger: false,
+        deleteTrigger: false,
+        otherDeletes: new Set(),
+        otherUpdates: new Set(),
+        updatedOverlapCols: new Set(),
+        updatedUnknownCols: new Set(),
+        updatedAllUnknown: false,
+      });
       const hasClearEffect = (st: ClearState): boolean =>
-        st.verdict !== "none" || st.updateTrigger || st.deleteTrigger || st.otherDeletes.size > 0 || st.otherUpdates.size > 0;
-      const mergeClear = (acc: ClearState, step: ClearState, nextVerdict: ClearVerdict = step.verdict): ClearState => ({
+        st.verdict !== "none" ||
+        st.updateTrigger ||
+        st.deleteTrigger ||
+        st.otherDeletes.size > 0 ||
+        st.otherUpdates.size > 0 ||
+        st.updatedOverlapCols.size > 0 ||
+        st.updatedUnknownCols.size > 0 ||
+        st.updatedAllUnknown;
+      const mergeClear = (acc: ClearState, step: ClearState, nextVerdict: ClearVerdict = step.verdict, downgrade = false): ClearState => ({
         verdict: CLEAR_RANK[acc.verdict] >= CLEAR_RANK[nextVerdict] ? acc.verdict : nextVerdict,
         updateTrigger: acc.updateTrigger || step.updateTrigger,
         deleteTrigger: acc.deleteTrigger || step.deleteTrigger,
         otherDeletes: new Set([...acc.otherDeletes, ...step.otherDeletes]),
         otherUpdates: new Set([...acc.otherUpdates, ...step.otherUpdates]),
+        updatedOverlapCols: downgrade
+          ? new Set(acc.updatedOverlapCols)
+          : new Set([...acc.updatedOverlapCols, ...step.updatedOverlapCols]),
+        updatedUnknownCols: downgrade
+          ? new Set([...acc.updatedUnknownCols, ...step.updatedOverlapCols, ...step.updatedUnknownCols])
+          : new Set([...acc.updatedUnknownCols, ...step.updatedUnknownCols]),
+        updatedAllUnknown: acc.updatedAllUnknown || step.updatedAllUnknown,
       });
-      const stateOfKind = (t: D1Stmt, k: "disjoint" | "noop_update" | "unknown" | "overlaps"): ClearState => ({
-        verdict: k === "disjoint" || k === "noop_update" ? "none" : k,
-        updateTrigger: t.shape.op === "update",
-        deleteTrigger: t.shape.op === "delete",
-        otherDeletes: new Set(),
-        otherUpdates: new Set(),
-      });
+      const stateOfKind = (t: D1Stmt, res: ClearClassify, exec: "always" | "maybe"): ClearState => {
+        if (res.kind === "disjoint") return { ...emptyClear(), updateTrigger: t.shape.op === "update", deleteTrigger: t.shape.op === "delete" };
+        if (res.kind === "noop_update") {
+          const cols = res.updatedCols ?? [];
+          const overlaps = exec === "always" && res.matchStrength === "overlaps";
+          return {
+            ...emptyClear(),
+            updateTrigger: t.shape.op === "update",
+            updatedOverlapCols: overlaps ? new Set(cols) : new Set(),
+            updatedUnknownCols: overlaps ? new Set() : new Set(cols),
+            updatedAllUnknown: Boolean(res.allUnknown),
+          };
+        }
+        const effKind = exec === "maybe" && res.kind === "overlaps" ? "unknown" : res.kind;
+        return { ...emptyClear(), verdict: effKind, updateTrigger: t.shape.op === "update", deleteTrigger: t.shape.op === "delete" };
+      };
       const stateOfOther = (t: D1Stmt): ClearState => {
         const tbl = sqlLower(t.shape.table!);
         const orReplace = t.shape.op === "update" && updateAssignments(t.sql ?? "").orReplace;
         return {
-          verdict: "none",
-          updateTrigger: false,
-          deleteTrigger: false,
+          ...emptyClear(),
           otherDeletes: t.shape.op === "delete" || orReplace ? new Set([tbl]) : new Set(),
           otherUpdates: t.shape.op === "update" ? new Set([tbl]) : new Set(),
         };
@@ -1573,7 +1618,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           if (v === null) return null;
           return paramMap?.get(v)?.value ?? v;
         };
-        const classifyClearRun = (t: D1Stmt, x: D1Run, paramMap?: Map<string, BindArg>): "disjoint" | "noop_update" | "unknown" | "overlaps" => {
+        const classifyClearRun = (t: D1Stmt, x: D1Run, paramMap?: Map<string, BindArg>): ClearClassify => {
           const runArgs = x.args?.length === paramCount(t.sql ?? "") ? x.args : null;
           const wc = whereConjuncts(t.sql ?? "");
           const ua = t.shape.op === "update" ? updateAssignments(t.sql ?? "") : null;
@@ -1588,32 +1633,42 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
               if (!isTargetConjunct(c)) continue;
               const vClear = resolveWithParams(c.token, runArgs, paramMap);
               const vRow = insertPins.get(c.column);
-              if (vClear !== null && vRow !== undefined && valuesDisjoint(vClear, vRow)) return "disjoint";
+              if (vClear !== null && vRow !== undefined && valuesDisjoint(vClear, vRow)) return { kind: "disjoint" };
             }
           }
+          const overlapsWhere =
+            !wc.hasWhere ||
+            ((!ua || !ua.hasFrom) &&
+              wc.allPinned &&
+              wc.qualified.length > 0 &&
+              wc.qualified.every(isTargetConjunct) &&
+              wc.qualified.every((c) => {
+                const vClear = resolveWithParams(c.token, runArgs, paramMap);
+                const vRow = insertPins.get(c.column);
+                return vClear !== null && vRow !== undefined && vClear === vRow;
+              }));
           const touchesRowidAlias =
             ua ? ua.assignments.some((a) => !a.selfAssign && ROWID_ALIASES.has(a.column)) || keyed.some((k) => ROWID_ALIASES.has(k)) : false;
           if (ua && !ua.orReplace && !touchesRowidAlias) {
-            const touched = ua.assignments.filter((a) => !a.selfAssign && keyed.includes(a.column));
-            if (touched.length === 0) return "noop_update";
-            const allUnchanged = touched.every((a) => {
-              if (a.pinnedValue === null) return false;
-              const vNew = resolveWithParams(a.pinnedValue, runArgs, paramMap);
-              const vRow = insertPins.get(a.column);
-              return vNew !== null && vRow !== undefined && vNew === vRow;
+            const mutated = ua.assignments.filter((a) => {
+              if (a.selfAssign) return false;
+              if (a.pinnedValue !== null) {
+                const vNew = resolveWithParams(a.pinnedValue, runArgs, paramMap);
+                const vRow = insertPins.get(a.column);
+                if (vNew !== null && vRow !== undefined && vNew === vRow) return false;
+              }
+              return true;
             });
-            if (allUnchanged) return "noop_update";
+            if (!mutated.some((a) => keyed.includes(a.column))) {
+              return {
+                kind: "noop_update",
+                updatedCols: [...new Set(mutated.map((a) => a.column))],
+                allUnknown: ua.assignments.length === 0,
+                matchStrength: overlapsWhere ? "overlaps" : "unknown",
+              };
+            }
           }
-          if (!wc.hasWhere) return "overlaps";
-          if ((!ua || !ua.hasFrom) && wc.allPinned && wc.qualified.length > 0 && wc.qualified.every(isTargetConjunct)) {
-            const allMatch = wc.qualified.every((c) => {
-              const vClear = resolveWithParams(c.token, runArgs, paramMap);
-              const vRow = insertPins.get(c.column);
-              return vClear !== null && vRow !== undefined && vClear === vRow;
-            });
-            if (allMatch) return "overlaps";
-          }
-          return "unknown";
+          return { kind: overlapsWhere ? "overlaps" : "unknown" };
         };
         const callParamMap = (call: N, target: Fn, callerParams?: Map<string, BindArg>): Map<string, BindArg> => {
           const map = new Map<string, BindArg>();
@@ -1634,26 +1689,28 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         };
         const unseenOutcome = (t: D1Stmt): ClearState => {
           if (!sameTable(t)) return stateOfOther(t);
-          if (t.shape.op !== "update") return { verdict: "unknown", updateTrigger: false, deleteTrigger: t.shape.op === "delete", otherDeletes: new Set(), otherUpdates: new Set() };
+          if (t.shape.op !== "update") return { ...emptyClear(), verdict: "unknown", deleteTrigger: t.shape.op === "delete" };
           const ua = updateAssignments(t.sql ?? "");
-          return !ua.orReplace && !ua.assignments.some((a) => !a.selfAssign && keyed.includes(a.column))
-            ? { verdict: "none", updateTrigger: true, deleteTrigger: false, otherDeletes: new Set(), otherUpdates: new Set() }
-            : { verdict: "unknown", updateTrigger: true, deleteTrigger: false, otherDeletes: new Set(), otherUpdates: new Set() };
+          const touchesRowidAlias =
+            ua.assignments.some((a) => !a.selfAssign && ROWID_ALIASES.has(a.column)) || keyed.some((k) => ROWID_ALIASES.has(k));
+          if (!ua.orReplace && !touchesRowidAlias && !ua.assignments.some((a) => !a.selfAssign && keyed.includes(a.column))) {
+            return {
+              ...emptyClear(),
+              updateTrigger: true,
+              updatedUnknownCols: new Set(ua.assignments.filter((a) => !a.selfAssign).map((a) => a.column)),
+              updatedAllUnknown: ua.assignments.length === 0,
+            };
+          }
+          return { ...emptyClear(), verdict: "unknown", updateTrigger: true };
         };
         let state: ClearState = emptyClear();
         for (const { t, x } of directClearsByUnit.get(execUnit) ?? []) {
           const exec = execState(x.node, execUnit, undefined, writeNode);
           if (exec === "never") continue;
-          const st = sameTable(t)
-            ? (() => {
-                const kind = classifyClearRun(t, x);
-                const effKind = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
-                return stateOfKind(t, effKind);
-              })()
-            : stateOfOther(t);
+          const st = sameTable(t) ? stateOfKind(t, classifyClearRun(t, x), exec) : stateOfOther(t);
           if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) state = mergeClear(state, st);
           else if (sharesLoop(execUnit, x.node, readNode, writeNode) || (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node)))) {
-            state = mergeClear(state, st, st.verdict === "overlaps" ? "unknown" : st.verdict);
+            state = mergeClear(state, st, st.verdict === "overlaps" ? "unknown" : st.verdict, true);
           }
         }
         for (const { t, r } of unseenClearsByUnit.get(execUnit) ?? []) {
@@ -1677,13 +1734,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           for (const { t, x } of directClearsByUnit.get(unit) ?? []) {
             const exec = execState(x.node, unit, paramTruth);
             if (exec === "never") continue;
-            const st = sameTable(t)
-              ? (() => {
-                  const kind = classifyClearRun(t, x, paramMap);
-                  const effKind = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
-                  return stateOfKind(t, effKind);
-                })()
-              : stateOfOther(t);
+            const st = sameTable(t) ? stateOfKind(t, classifyClearRun(t, x, paramMap), exec) : stateOfOther(t);
             out = mergeClear(out, st);
             if (ctx.fnOf.get(x.node) !== unit || !settledAtReturn(x.node) || exec !== "always") settled = false;
           }
@@ -1701,14 +1752,14 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             const child = inspectUnit(e.target, callParamMap(argNode, e.target, paramMap), callParamTruth(argNode, e.target, paramTruth), visiting, depth + 1);
             if (!hasClearEffect(child)) continue;
             const exact = e.directInUnit && exec === "always" && !e.partialAdvance;
-            out = mergeClear(out, child, exact ? child.verdict : child.verdict === "none" ? "none" : "unknown");
+            out = mergeClear(out, child, exact ? child.verdict : child.verdict === "none" ? "none" : "unknown", !exact);
             if (!e.directInUnit || exec !== "always" || !e.settledAtReturn || !child.settled) settled = false;
           }
           for (const r of escapeRefs.get(unit) ?? []) {
             if (!canReachClear.has(r.target) || execState(r.node, unit, paramTruth) === "never") continue;
             const esc = inspectUnit(r.target, undefined, undefined, visiting, depth + 1);
             if (hasClearEffect(esc)) {
-              out = mergeClear(out, esc, esc.verdict === "none" ? "none" : "unknown");
+              out = mergeClear(out, esc, esc.verdict === "none" ? "none" : "unknown", true);
               settled = false;
             }
           }
@@ -1724,9 +1775,9 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           if (!hasClearEffect(res)) continue;
           if (e.call.start > after && e.call.start < last) {
             const exact = e.directInUnit && exec === "always" && !e.partialAdvance;
-            state = mergeClear(state, res, exact ? res.verdict : res.verdict === "none" ? "none" : "unknown");
+            state = mergeClear(state, res, exact ? res.verdict : res.verdict === "none" ? "none" : "unknown", !exact);
           } else if (sharesLoop(execUnit, e.call, readNode, writeNode) || (e.call.start < last && (!e.directInUnit || exec !== "always" || !e.settledBeforeNext || !res.settled))) {
-            state = mergeClear(state, res, res.verdict === "none" ? "none" : "unknown");
+            state = mergeClear(state, res, res.verdict === "none" ? "none" : "unknown", true);
           }
         }
         for (const r of escapeRefs.get(execUnit) ?? []) {
@@ -1734,7 +1785,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           if (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) {
             const esc = inspectUnit(r.target, undefined, undefined, new Set([execUnit]), 0);
             if (hasClearEffect(esc)) {
-              state = mergeClear(state, esc, esc.verdict === "none" ? "none" : "unknown");
+              state = mergeClear(state, esc, esc.verdict === "none" ? "none" : "unknown", true);
             }
           }
         }
@@ -1746,6 +1797,16 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const hasDeleteTrig = !overwrites && clearState.verdict === "none" && clearState.deleteTrigger && (rawMitigations.length > 0 || rawSame.length > 0);
       const otherDeletes = !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0) ? [...clearState.otherDeletes].sort() : [];
       const otherUpdates = !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0) ? [...clearState.otherUpdates].sort() : [];
+      const updatedOverlap =
+        !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0)
+          ? [...clearState.updatedOverlapCols].sort()
+          : [];
+      const updatedUnknown =
+        !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0)
+          ? [...clearState.updatedUnknownCols].filter((c) => !clearState.updatedOverlapCols.has(c)).sort()
+          : [];
+      const updatedAllUnknown =
+        !overwrites && clearState.verdict === "none" && clearState.updatedAllUnknown && (rawMitigations.length > 0 || rawSame.length > 0);
       const same = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
       const nonNull = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
       const fixedNonNull = clearState.verdict === "none" ? rawFixedNonNull : [];
@@ -1772,6 +1833,9 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           ...(hasDeleteTrig ? { intervening_delete_trigger: true as const } : {}),
           ...(otherDeletes.length > 0 ? { intervening_other_deletes: otherDeletes } : {}),
           ...(otherUpdates.length > 0 ? { intervening_other_updates: otherUpdates } : {}),
+          ...(updatedOverlap.length > 0 ? { intervening_updated_overlap: updatedOverlap } : {}),
+          ...(updatedUnknown.length > 0 ? { intervening_updated_unknown: updatedUnknown } : {}),
+          ...(updatedAllUnknown ? { intervening_updated_all_unknown: true as const } : {}),
           ...(same.length > 0 ? { same_value_columns: same } : {}),
           ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
           ...(fixedNonNull.length > 0 ? { inserted_fixed_non_null: fixedNonNull } : {}),

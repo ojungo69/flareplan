@@ -437,6 +437,11 @@ export function insertColumns(sql: string): string[] | "all" | null {
   return m[3] === undefined ? "all" : columns(m[3]);
 }
 
+/** Whether `sql` is an `INSERT … DEFAULT VALUES` statement (ignoring comments, string literals, and quoted identifiers). */
+export function isInsertDefaultValues(sql: string): boolean {
+  return new RegExp(String.raw`^(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+${NAME}(?:\s+AS\s+${IDENT})?\s+DEFAULT\s+VALUES\b`, "i").test(strip(sql));
+}
+
 /** The INSERT names conflict handling (`INSERT OR …`, untargeted `ON CONFLICT`, or a matching target) overriding a constraint's ON CONFLICT. */
 export function ownsConflict(sql: string, constraintCols?: readonly string[]): boolean {
   const s = strip(sql);

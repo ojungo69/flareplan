@@ -8,7 +8,8 @@ import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
-import { classifySql, type ColumnDefault, type Constraint, insertColumns, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
+import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertDefaultValues, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
+import { createInlineTypeResolver } from "./tsconfig.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -214,6 +215,9 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       intervening_delete_trigger: hasDeleteBetween,
       intervening_other_deletes: otherDeletes,
       intervening_other_updates: otherUpdates,
+      intervening_updated_overlap: updatedOverlap,
+      intervening_updated_unknown: updatedUnknown,
+      intervening_updated_all_unknown: updatedAllUnknown,
       inserted_fixed_non_null: fixedNonNullCols,
       inserted_known_null: knownNullCols,
       rowid_same_non_null: rowidSameNonNullCols,
@@ -224,6 +228,9 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       ...baseFact
     } = fact;
     let f: D1CheckFact = baseFact;
+    const updatedOverlapSet = new Set(updatedOverlap ?? []);
+    const updatedUnknownSet = new Set(updatedUnknown ?? []);
+    const updatedAllUnknownFlag = Boolean(updatedAllUnknown);
     const dirInfo = tables.get(f.binding);
     const tableInfo = dirInfo?.tables.get(sqlLower(f.table));
     const interveningTriggerRisk =
@@ -249,10 +256,37 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     if (triggerRisk) {
       return { ...f, mitigations: [], conflict_trigger_unknown: true as const };
     }
+    const rowidPkCol = constraints.find((c) => c.rowidAlias && c.columns.length === 1)?.columns[0] ?? null;
+    const isUnshadowedRowid = (col: string) =>
+      ROWID_ALIASES.has(col) && tableInfo?.whole === true && !tableInfo.unknownSchema && !tableInfo.withoutRowid && !tableInfo.columns.has(col);
+    const maybeUnshadowedRowid = (col: string) =>
+      ROWID_ALIASES.has(col) &&
+      tableInfo?.withoutRowid !== true &&
+      (!(tableInfo?.whole === true && !tableInfo.unknownSchema) || !tableInfo.columns.has(col));
+    const unshadowedAliases = [...ROWID_ALIASES].filter(maybeUnshadowedRowid);
+    const aliasesOfCol = (col: string): string[] => {
+      if (col === rowidPkCol) return [col, ...unshadowedAliases];
+      if (maybeUnshadowedRowid(col)) return [...(rowidPkCol ? [rowidPkCol] : []), ...unshadowedAliases];
+      return [col];
+    };
+    const columnUpdated = (col: string): "overlaps" | "unknown" | null => {
+      if (updatedAllUnknownFlag) return "unknown";
+      const aliases = aliasesOfCol(col);
+      if (aliases.some((a) => updatedOverlapSet.has(a))) return "overlaps";
+      if (aliases.some((a) => updatedUnknownSet.has(a))) return "unknown";
+      return null;
+    };
+    const constraintUpdated = (c: Constraint): "overlaps" | "unknown" | null => {
+      let upd: "overlaps" | "unknown" | null = null;
+      for (const col of c.columns) {
+        const s = columnUpdated(col);
+        if (s === "overlaps") return "overlaps";
+        if (s === "unknown") upd = "unknown";
+      }
+      return upd;
+    };
+    let conflictClearedUnknown = false;
     if (shape.ignoresDuplicate && !shape.conditional && supplied !== null && (tableInfo?.whole || tableInfo?.unknownSchema || dirInfo?.unknownSchema)) {
-      const rowidPkCol = constraints.find((c) => c.rowidAlias && c.columns.length === 1)?.columns[0] ?? null;
-      const isUnshadowedRowid = (col: string) =>
-        ROWID_ALIASES.has(col) && tableInfo?.whole === true && !tableInfo.unknownSchema && !tableInfo.withoutRowid && !tableInfo.columns.has(col);
       const effectiveSupplied =
         supplied === "all"
           ? "all"
@@ -296,7 +330,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
           const targetCol = c.columns[0];
           if (!targetCol) return false;
           if (supplied === "all") {
-            if (/\bDEFAULT\s+VALUES\b/i.test(write.sql)) return false;
+            if (isInsertDefaultValues(write.sql)) return false;
             const cols = tableInfo?.whole === true && !tableInfo.unknownSchema ? tableInfo.insertableColumns : null;
             const pkIdx = cols ? cols.indexOf(targetCol) : -1;
             const aligned = cols !== null && pkIdx >= 0 && posValueCount !== undefined && posValueCount === cols.length;
@@ -324,16 +358,34 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       const hasImplicitRowid = implicitRowidCols.length === 1 && confirmedNonNullRowidKey(implicitRowidCols[0]!);
       const hasPossibleImplicitRowid =
         implicitRowidCols.length > 0 && !(implicitRowidCols.length === 1 && knownNull.has(implicitRowidCols[0]!));
-      const hasKnownKey = hasImplicitRowid || constraints.some((c) => canConflict(c, "fixed"));
+      const implicitUpd: "overlaps" | "unknown" | null = implicitRowidCols.some((col) => columnUpdated(col) === "overlaps")
+        ? "overlaps"
+        : implicitRowidCols.some((col) => columnUpdated(col) === "unknown")
+          ? "unknown"
+          : null;
+      const hasKnownKey = (hasImplicitRowid && implicitUpd === null) || constraints.some((c) => canConflict(c, "fixed") && constraintUpdated(c) === null);
       if (!hasKnownKey) {
-        const hasPossibleKey = hasPossibleImplicitRowid || constraints.some((c) => canConflict(c, "possible"));
+        const hasUpdatedUnknownKey =
+          ((hasImplicitRowid || hasPossibleImplicitRowid) && implicitUpd === "unknown") ||
+          constraints.some((c) => (canConflict(c, "fixed") || canConflict(c, "possible")) && constraintUpdated(c) === "unknown");
+        const hasPossibleKey =
+          (hasPossibleImplicitRowid && implicitUpd === null) || constraints.some((c) => canConflict(c, "possible") && constraintUpdated(c) === null);
+        const hasUpdatedOverlapKey =
+          ((hasImplicitRowid || hasPossibleImplicitRowid) && implicitUpd === "overlaps") ||
+          constraints.some((c) => (canConflict(c, "fixed") || canConflict(c, "possible")) && constraintUpdated(c) === "overlaps");
         const mitigations = f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict");
         const lostCheck = mitigations.length < f.mitigations.length;
+        if (hasUpdatedUnknownKey && lostCheck) conflictClearedUnknown = true;
         f = {
           ...f,
           mitigations,
-          ...(hasPossibleKey && lostCheck ? { conflict_default_unknown: true as const } : {}),
-          ...(!hasPossibleKey && (tableInfo?.unknownSchema || dirInfo?.unknownSchema) && lostCheck ? { conflict_trigger_unknown: true as const } : {}),
+          ...(hasUpdatedUnknownKey && lostCheck
+            ? { intervening_clear_unknown: true as const }
+            : hasPossibleKey && lostCheck
+              ? { conflict_default_unknown: true as const }
+              : !hasUpdatedOverlapKey && (tableInfo?.unknownSchema || dirInfo?.unknownSchema) && lostCheck
+                ? { conflict_trigger_unknown: true as const }
+                : {}),
         };
       }
     }
@@ -350,9 +402,11 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       return c.columns.length > 0 && c.columns.every((col) => schemaNotNull.has(col) || nonNull.includes(col));
     };
     const canAddUnique = !externalTriggerRisk && !(shape.onConflict && !(shape.ignoresDuplicate && runChecksConflict));
-    const wouldHaveUnique = canAddUnique && constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)));
+    const uniqueMatches = canAddUnique ? constraints.filter((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col))) : [];
+    const wouldHaveUnique = uniqueMatches.some((c) => constraintUpdated(c) === null);
+    const unknownUpdatedUnique = !wouldHaveUnique && uniqueMatches.some((c) => constraintUpdated(c) === "unknown");
     if (interveningTriggerRisk) {
-      const hadMitigation = f.mitigations.length > 0 || wouldHaveUnique || schemaRisk || externalTriggerRisk;
+      const hadMitigation = f.mitigations.length > 0 || wouldHaveUnique || unknownUpdatedUnique || schemaRisk || externalTriggerRisk;
       const { same_value_columns: _s, non_null_columns: _n, intervening_clear_unknown: _u, ...stripped } = f;
       f = hadMitigation ? { ...stripped, mitigations: [], intervening_clear_unknown: true as const } : { ...stripped, mitigations: [] };
       return (schemaRisk || externalTriggerRisk) && f.mitigations.length === 0 && !f.conflict_default_unknown && !f.intervening_clear_unknown
@@ -360,10 +414,12 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
         : f;
     }
     if (canAddUnique) {
-      if (f.intervening_clear_unknown) {
-        if (same.length > 0) {
+      if (f.intervening_clear_unknown || unknownUpdatedUnique) {
+        if (same.length > 0 || unknownUpdatedUnique) {
           const { same_value_columns: _s, non_null_columns: _n, intervening_clear_unknown: _u, ...stripped } = f;
-          f = wouldHaveUnique || schemaRisk || externalTriggerRisk ? { ...stripped, intervening_clear_unknown: true as const } : stripped;
+          f = conflictClearedUnknown || unknownUpdatedUnique || wouldHaveUnique || schemaRisk || externalTriggerRisk
+            ? { ...stripped, intervening_clear_unknown: true as const }
+            : stripped;
         }
       } else if (wouldHaveUnique) {
         const kept = f.mitigations;
@@ -373,7 +429,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       const { same_value_columns: _s, non_null_columns: _n, ...stripped } = f;
       f = stripped;
     }
-    if ((schemaRisk || externalTriggerRisk) && f.mitigations.length === 0 && !f.conflict_default_unknown) {
+    if ((schemaRisk || externalTriggerRisk) && f.mitigations.length === 0 && !f.conflict_default_unknown && !f.intervening_clear_unknown) {
       f = { ...f, conflict_trigger_unknown: true as const };
     }
     return f;
@@ -645,11 +701,18 @@ export function configEntrypoints(config: ProjectConfig | null): string[] {
   ];
 }
 
-/** Attach `used_by` (the normalized Worker entrypoints that reach each `env.use` or `kv.flag-read` file via relative imports). */
-function withEntryUses(facts: CodeFact[], entries: readonly string[], resolvedImports: Map<string, Map<string, string>>, includeEmpty = false): CodeFact[] {
+/** Attach `used_by` and `possible_used_by` (the normalized Worker entrypoints that reach each file via runtime or uncertain inline-type imports). */
+function withEntryUses(
+  facts: CodeFact[],
+  entries: readonly string[],
+  resolvedImports: Map<string, Map<string, string>>,
+  uncertainImports: Map<string, Map<string, string>>,
+  includeEmpty = false,
+): CodeFact[] {
   if (entries.length === 0 && !includeEmpty) return facts;
   const entriesByFile = new Map<string, Set<string>>();
-  for (const rawEntry of entries) {
+  const possibleByFile = new Map<string, Set<string>>();
+  const traverse = (rawEntry: string, includeUncertain: boolean, out: Map<string, Set<string>>) => {
     const normEntry = posix.normalize(rawEntry);
     const queue = [normEntry];
     const visited = new Set<string>();
@@ -657,17 +720,33 @@ function withEntryUses(facts: CodeFact[], entries: readonly string[], resolvedIm
       const file = queue.pop()!;
       if (visited.has(file)) continue;
       visited.add(file);
-      (entriesByFile.get(file) ?? entriesByFile.set(file, new Set()).get(file)!).add(normEntry);
+      (out.get(file) ?? out.set(file, new Set()).get(file)!).add(normEntry);
       for (const next of resolvedImports.get(file)?.values() ?? []) {
         if (!visited.has(next)) queue.push(next);
       }
+      if (includeUncertain) {
+        for (const next of uncertainImports.get(file)?.values() ?? []) {
+          if (!visited.has(next)) queue.push(next);
+        }
+      }
     }
+  };
+  for (const rawEntry of entries) {
+    traverse(rawEntry, false, entriesByFile);
+    if (uncertainImports.size > 0) traverse(rawEntry, true, possibleByFile);
   }
-  return facts.map((f) =>
-    f.kind !== "env.use" && f.kind !== "kv.flag-read"
-      ? f
-      : { ...f, used_by: [...(entriesByFile.get(f.loc.file) ?? [])].sort(byText) },
-  );
+  return facts.map((f) => {
+    if (f.kind !== "env.use" && f.kind !== "kv.flag-read") return f;
+    const definite = entriesByFile.get(f.loc.file);
+    const usedBy = [...(definite ?? [])].sort(byText);
+    if (f.kind === "kv.flag-read") return { ...f, used_by: usedBy };
+    const possible = [...(possibleByFile.get(f.loc.file) ?? [])].filter((e) => !definite?.has(e)).sort(byText);
+    return {
+      ...f,
+      used_by: usedBy,
+      ...(possible.length > 0 ? { possible_used_by: possible } : {}),
+    };
+  });
 }
 
 /** Facts from the Worker's code, read statically and never run (spec §8.1). The digest covers content only. */
@@ -682,7 +761,9 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const topEntry = resolveEntry(config?.main);
   const allEntries = configEntrypoints(config);
   const hasUnresolvedMain = config !== null && config.environments.some((env) => resolveEnvMain(config, env).mainUnresolved);
-  const walked = await walkSources(repo, allEntries.length > 0 ? allEntries : null, WALK_LIMITS, bindingKinds(config));
+  const tsconfigResolver = createInlineTypeResolver(repo, configDir, loaded.tsconfig);
+  const walked = await walkSources(repo, allEntries.length > 0 ? allEntries : null, WALK_LIMITS, bindingKinds(config), tsconfigResolver.modeFor);
+  files.push(...tsconfigResolver.readFiles());
   notExamined.push(...walked.notExamined);
   if (config !== null && allEntries.length > 0 && hasUnresolvedMain) {
     notExamined.push({ item: `${config.file}: unresolved main entrypoint`, reason: "other" });
@@ -732,7 +813,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     }
   }
   const unresolvedReexports: UnresolvedReexport[] = [];
-  facts = withEntryUses(facts, allEntries, walked.resolvedImports, hasUnresolvedMain);
+  facts = withEntryUses(facts, allEntries, walked.resolvedImports, walked.uncertainImports, hasUnresolvedMain);
   facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry, unresolvedReexports);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 

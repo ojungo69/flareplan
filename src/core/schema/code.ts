@@ -11,7 +11,15 @@ export type D1Mitigation = z.infer<typeof D1Mitigation>;
 
 /** Facts the static scanner extracts. `key` is stable across line moves (spec §6.4). */
 export const CodeFact = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("env.use"), key: ScannedCodeKey, binding: z.string(), fn: z.string(), used_by: z.array(z.string()).optional(), loc: Loc }),
+  z.object({
+    kind: z.literal("env.use"),
+    key: ScannedCodeKey,
+    binding: z.string(),
+    fn: z.string(),
+    used_by: z.array(z.string()).optional(),
+    possible_used_by: z.array(z.string()).optional(),
+    loc: Loc,
+  }),
   z.object({
     kind: z.literal("kv.op"),
     key: ScannedCodeKey,
@@ -91,6 +99,9 @@ export const CodeFact = z.discriminatedUnion("kind", [
     intervening_delete_trigger: z.literal(true).optional(),
     intervening_other_deletes: z.array(z.string()).optional(),
     intervening_other_updates: z.array(z.string()).optional(),
+    intervening_updated_overlap: z.array(z.string()).optional(),
+    intervening_updated_unknown: z.array(z.string()).optional(),
+    intervening_updated_all_unknown: z.literal(true).optional(),
     /**
      * Columns, lower case, that the check pins with `=` and the write, an INSERT, sets to that same value: one variable
      * never set again (or a member of it) or one number. Only on these does a UNIQUE constraint fail the second INSERT.

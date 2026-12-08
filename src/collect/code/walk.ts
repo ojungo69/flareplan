@@ -4,6 +4,7 @@ import { FlareplanError } from "../../core/errors.ts";
 import { readFileCapped, safePath } from "../../core/paths.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import { type BindingKinds, type ParsedFile, parseSources, type SourceFile } from "./scan.ts";
+import type { InlineTypeMode } from "./tsconfig.ts";
 
 type NotExamined = Scope["not_examined"];
 
@@ -241,6 +242,9 @@ async function resolveImport(repo: string, from: string, spec: string, notExamin
   return null;
 }
 
+const isNonBareSpec = (spec: string) =>
+  spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../") || /^(?:#|~\/|@\/|\/)/.test(spec);
+
 /**
  * The Worker's sources, read and parsed: relative imports followed from `entry` (the config's `main`) up to
  * `maxDepth` levels, one parser child per level. Without an entry, every source file under the repo is read.
@@ -250,11 +254,19 @@ export async function walkSources(
   entry: string | readonly string[] | null,
   limits: { maxFiles: number; maxFileBytes: number; maxDepth: number; maxTotalChars?: number },
   bindings: BindingKinds = {},
-): Promise<{ files: { path: string; text: string }[]; parsed: ParsedFile[]; notExamined: NotExamined; resolvedImports: Map<string, Map<string, string>> }> {
+  resolveInlineTypeMode?: (fromFile: string) => Promise<InlineTypeMode>,
+): Promise<{
+  files: { path: string; text: string }[];
+  parsed: ParsedFile[];
+  notExamined: NotExamined;
+  resolvedImports: Map<string, Map<string, string>>;
+  uncertainImports: Map<string, Map<string, string>>;
+}> {
   const notExamined: NotExamined = [];
   const files: SourceFile[] = [];
   const parsed: ParsedFile[] = [];
   const resolvedImports = new Map<string, Map<string, string>>();
+  const uncertainImports = new Map<string, Map<string, string>>();
   const seen = new Set<string>();
   let chars = 0;
   const isSource = (n: string) => SOURCE.test(n) && !DECLARATION.test(n);
@@ -288,6 +300,7 @@ export async function walkSources(
       parsed.push(r);
       if (!hasEntries) continue;
       const edges = new Map<string, string>();
+      const uncertainEdges = new Map<string, string>();
       for (const spec of r.imports) {
         const target = await resolveImport(repo, r.path, spec, notExamined);
         if (target !== null) {
@@ -295,9 +308,26 @@ export async function walkSources(
           if (!seen.has(target)) next.push(target);
         }
       }
+      const inlineSpecs = (r.inlineTypeImports ?? []).filter(isNonBareSpec);
+      if (inlineSpecs.length > 0) {
+        const mode = resolveInlineTypeMode ? await resolveInlineTypeMode(r.path) : "unknown";
+        if (mode !== "erase") {
+          for (const spec of inlineSpecs) {
+            const target = await resolveImport(repo, r.path, spec, notExamined);
+            if (target === null) continue;
+            if (mode === "preserve") {
+              edges.set(spec, target);
+            } else if (!edges.has(spec)) {
+              uncertainEdges.set(spec, target);
+            }
+            if (!seen.has(target)) next.push(target);
+          }
+        }
+      }
       if (edges.size > 0) resolvedImports.set(r.path, edges);
+      if (uncertainEdges.size > 0) uncertainImports.set(r.path, uncertainEdges);
     }
     frontier = next;
   }
-  return { files, parsed, notExamined, resolvedImports };
+  return { files, parsed, notExamined, resolvedImports, uncertainImports };
 }

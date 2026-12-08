@@ -16,6 +16,8 @@ export interface ParsedFile {
   /** Set when `ok` is false and the parser did not finish; `ok:false` without a reason is a syntax error. */
   reason?: "parser_crash" | "too_deep" | "timeout";
   imports: string[];
+  /** Specifiers from `import { type T } from "..."` or `export { type T } from "..."` (retained only under verbatimModuleSyntax / preserve modes). */
+  inlineTypeImports?: string[];
   facts: CodeFact[];
   /** Members of `interface Env` that can hold a string (secret candidates). */
   envMembers?: string[];
@@ -117,6 +119,7 @@ const FileLine = z.object({
   ok: z.boolean(),
   reason: z.enum(["parser_crash", "too_deep", "timeout"]).optional(),
   imports: z.array(z.string()),
+  inlineTypeImports: z.array(z.string()).optional(),
   facts: z.array(CodeFact),
   envMembers: z.array(z.string()).optional(),
   exports: z.object({

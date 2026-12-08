@@ -318,18 +318,33 @@ const REMOTE_UNKNOWN: ReadonlySet<Binding["type"]> = new Set(["service"]);
 // docs), and K2 always uses the real stream (the vendored schema). The normalizer writes `remote: false` for a key
 // left out, and Wrangler refuses `remote: false` for these, so for them it never means local.
 const REMOTE_BY_DEFAULT: ReadonlySet<string> = new Set(["ai", "media", "k2"]);
-// Vars never reach a real resource, so a computed var hides nothing.
-const REACHING_KEYS: ReadonlySet<string> = new Set(BINDING_KEYS.filter((k) => k !== "vars"));
+// Vars never reach a real resource, so a computed var hides nothing. Queue consumers are triggered locally or by a queue and do not reach an unknown producer destination queue, whereas an unresolved `queues.producers` may produce to an unknown queue.
+const REACHING_KEYS: ReadonlySet<string> = new Set([...BINDING_KEYS.filter((k) => k !== "vars"), "queues.producers"]);
 
 /** The key each computed part sits in: `kv_namespaces` for `kv_namespaces[0].id`, `services` for `env.x.services[0]`. */
 function computedKeys(dynamic: readonly { path: string }[]): Set<string> {
-  return new Set(
-    dynamic.map((d) => {
-      const p = parsePathKey(d.path);
-      const key = p[0] === "env" && typeof p[1] === "string" ? p[2] : p[0];
-      return typeof key === "string" ? key : "*";
-    }),
-  );
+  const out = new Set<string>();
+  for (const d of dynamic) {
+    const p = parsePathKey(d.path);
+    const rel = p[0] === "env" && typeof p[1] === "string" ? p.slice(2) : p;
+    if (typeof rel[0] !== "string") {
+      out.add("*");
+    } else if (rel[0] === "queues") {
+      if (rel[1] === "producers") {
+        out.add("queues.producers");
+        out.add("queues");
+      } else if (rel[1] === "consumers") {
+        out.add("queues.consumers");
+        if (rel.length === 2) out.add("queues");
+      } else {
+        out.add("queues");
+        out.add("queues.producers");
+      }
+    } else {
+      out.add(rel[0]);
+    }
+  }
+  return out;
 }
 
 /** Whether a run would reach a real resource through this binding; null when it would not. */

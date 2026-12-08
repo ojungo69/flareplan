@@ -1749,6 +1749,135 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       return out ?? s;
     };
+    const isDeclaredSafeIdent = (e: N): boolean => {
+      if (e.name === "undefined" && declarationOf(e, ctx) === undefined) return true;
+      const decl = declarationOf(e, ctx);
+      if (!decl) return false;
+      if (decl.site.type === "FunctionDeclaration") return true;
+      if (
+        decl.scope.type === "FunctionDeclaration" ||
+        decl.scope.type === "FunctionExpression" ||
+        decl.scope.type === "ArrowFunctionExpression"
+      ) {
+        return decl.site.end < e.start && !within(e, decl.site);
+      }
+      if (decl.site.type === "VariableDeclarator") {
+        const declStmt = ctx.parent.get(decl.site);
+        if (declStmt?.type !== "VariableDeclaration") return false;
+        if (declStmt.kind === "var") return true;
+        if ((declStmt.kind === "const" || declStmt.kind === "let") && decl.site.end < e.start && !within(e, decl.site)) {
+          return (
+            ctx.fnOf.get(e)?.node === ctx.fnOf.get(decl.site)?.node &&
+            ctx.parent.get(declStmt) === decl.scope &&
+            (decl.scope.type === "BlockStatement" || decl.scope.type === "Program") &&
+            within(e, decl.scope)
+          );
+        }
+      }
+      return false;
+    };
+    const exprMayThrow = (expr: N | null | undefined, depth = 0): boolean => {
+      if (!expr) return false;
+      if (depth > MAX_STATIC_DEPTH) return true;
+      const e = unwrap(expr);
+      if (e.type === "Literal" || e.type === "FunctionExpression" || e.type === "ArrowFunctionExpression") return false;
+      if (e.type === "TemplateLiteral") return (e.expressions as N[]).length > 0;
+      if (e.type === "Identifier") return !isDeclaredSafeIdent(e);
+      if (e.type === "ArrayExpression") {
+        return (e.elements as (N | null)[]).some((el) => el !== null && (el.type === "SpreadElement" || exprMayThrow(el, depth + 1)));
+      }
+      if (e.type === "ObjectExpression") {
+        return (e.properties as N[]).some((p) => p.type !== "Property" || p.computed || p.kind !== "init" || exprMayThrow(p.value, depth + 1));
+      }
+      if (e.type === "SequenceExpression") return (e.expressions as N[]).some((x) => exprMayThrow(x, depth + 1));
+      if (e.type === "UnaryExpression" && (e.operator === "!" || e.operator === "void" || e.operator === "typeof")) {
+        return exprMayThrow(e.argument, depth + 1);
+      }
+      if (e.type === "BinaryExpression" && (e.operator === "===" || e.operator === "!==")) {
+        return exprMayThrow(e.left, depth + 1) || exprMayThrow(e.right, depth + 1);
+      }
+      if (e.type === "LogicalExpression") {
+        if (exprMayThrow(e.left, depth + 1)) return true;
+        if (e.operator === "&&" && staticTruthiness(e.left) === false) return false;
+        if (e.operator === "||" && staticTruthiness(e.left) === true) return false;
+        if (e.operator === "??") {
+          const lv = staticValueOf(e.left);
+          if (lv && (lv.kind === "obj" || (lv.value !== null && lv.value !== undefined))) return false;
+        }
+        return exprMayThrow(e.right, depth + 1);
+      }
+      if (e.type === "ConditionalExpression") {
+        if (exprMayThrow(e.test, depth + 1)) return true;
+        const t = staticTruthiness(e.test);
+        if (t === true) return exprMayThrow(e.consequent, depth + 1);
+        if (t === false) return exprMayThrow(e.alternate, depth + 1);
+        return exprMayThrow(e.consequent, depth + 1) || exprMayThrow(e.alternate, depth + 1);
+      }
+      return true;
+    };
+    const stmtMayThrow = (stmt: N | null | undefined, depth = 0): boolean => {
+      if (!stmt) return false;
+      if (depth > 1000) return true;
+      if (
+        stmt.type === "EmptyStatement" ||
+        stmt.type === "DebuggerStatement" ||
+        stmt.type === "FunctionDeclaration" ||
+        stmt.type === "TSTypeAliasDeclaration" ||
+        stmt.type === "TSInterfaceDeclaration" ||
+        stmt.type === "BreakStatement" ||
+        stmt.type === "ContinueStatement"
+      ) {
+        return false;
+      }
+      if (stmt.type === "ReturnStatement") return Boolean(stmt.argument && exprMayThrow(stmt.argument));
+      if (stmt.type === "ExpressionStatement") return exprMayThrow(stmt.expression);
+      if (stmt.type === "VariableDeclaration") {
+        return (stmt.declarations as N[]).some((d) => d.id?.type !== "Identifier" || Boolean(d.init && exprMayThrow(d.init)));
+      }
+      if (stmt.type === "BlockStatement") {
+        for (const s of stmt.body as N[]) {
+          if (stmtMayThrow(s, depth + 1)) return true;
+          if (alwaysExits(s)) return false;
+        }
+        return false;
+      }
+      if (stmt.type === "LabeledStatement") return stmtMayThrow(stmt.body, depth + 1);
+      if (stmt.type === "IfStatement") {
+        if (exprMayThrow(stmt.test)) return true;
+        const t = staticTruthiness(stmt.test);
+        if (t === true) return stmtMayThrow(stmt.consequent, depth + 1);
+        if (t === false) return Boolean(stmt.alternate && stmtMayThrow(stmt.alternate, depth + 1));
+        return stmtMayThrow(stmt.consequent, depth + 1) || Boolean(stmt.alternate && stmtMayThrow(stmt.alternate, depth + 1));
+      }
+      if (stmt.type === "WhileStatement") {
+        if (exprMayThrow(stmt.test)) return true;
+        if (staticTruthiness(stmt.test) === false) return false;
+        return stmtMayThrow(stmt.body, depth + 1);
+      }
+      if (stmt.type === "DoWhileStatement") return stmtMayThrow(stmt.body, depth + 1) || exprMayThrow(stmt.test);
+      if (stmt.type === "ForStatement") {
+        if (stmt.init && (stmt.init.type === "VariableDeclaration" ? stmtMayThrow(stmt.init, depth + 1) : exprMayThrow(stmt.init))) return true;
+        if (stmt.test && exprMayThrow(stmt.test)) return true;
+        if (stmt.test && staticTruthiness(stmt.test) === false) return false;
+        return stmtMayThrow(stmt.body, depth + 1) || Boolean(stmt.update && exprMayThrow(stmt.update));
+      }
+      if (stmt.type === "ForOfStatement") {
+        if (stmt.await || exprMayThrow(stmt.right)) return true;
+        const right = unwrap(stmt.right);
+        const emptyLit = (right.type === "ArrayExpression" && right.elements.length === 0) || (right.type === "Literal" && right.value === "");
+        return emptyLit ? false : true;
+      }
+      if (stmt.type === "TryStatement") {
+        if (stmt.finalizer && stmtMayThrow(stmt.finalizer, depth + 1)) return true;
+        if (!stmtMayThrow(stmt.block, depth + 1)) return false;
+        return !(
+          stmt.handler &&
+          (!stmt.handler.param || stmt.handler.param.type === "Identifier") &&
+          !stmtMayThrow(stmt.handler.body, depth + 1)
+        );
+      }
+      return true;
+    };
     const stmtFlowMemo = new Map<N, StmtFlow>();
     const stmtFlow = (stmt: N | null | undefined, depth = 0): StmtFlow => {
       if (!stmt || depth > 1000) return NO_FLOW;
@@ -1841,7 +1970,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           const fin = stmt.finalizer ? stmtFlow(stmt.finalizer, depth + 1) : null;
           if (fin && !fin.canFallThrough) return fin;
           const blk = stmtFlow(stmt.block, depth + 1);
-          const hnd = stmt.handler ? stmtFlow(stmt.handler.body, depth + 1) : null;
+          const hnd = stmt.handler && stmtMayThrow(stmt.block) ? stmtFlow(stmt.handler.body, depth + 1) : null;
           const finEscapes = Boolean(
             fin && (fin.canReturn || fin.canBreak || fin.canContinue || fin.breakLabels.size > 0 || fin.continueLabels.size > 0),
           );
@@ -2169,6 +2298,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (!switchCaseReachable(p, cur)) return false;
         } else if (p.type === "AssignmentPattern" && p.right === cur) {
           if (!assignmentDefaultRuns(p)) return false;
+        } else if (p.type === "CatchClause") {
+          const tryStmt = ctx.parent.get(p);
+          if (tryStmt?.type === "TryStatement" && tryStmt.handler === p && !stmtMayThrow(tryStmt.block)) return false;
         }
       }
       return true;

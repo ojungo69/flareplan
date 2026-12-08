@@ -85,7 +85,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 20,
+  version: 21,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -169,6 +169,13 @@ export const bindingDeclaredVsUsed: Rule = {
       }
       const envUses = !hasPerEntryUses ? uses : entryPath !== null ? uses.filter((f) => f.used_by?.includes(entryPath)) : [];
       const used = Map.groupBy(envUses, (f) => f.binding);
+      const envPossibleUses = !hasPerEntryUses || entryPath === null
+        ? []
+        : uses.filter((f) => f.possible_used_by?.includes(entryPath) && !f.used_by?.includes(entryPath));
+      const possibleUsed = Map.groupBy(
+        envPossibleUses.filter((f) => !used.has(f.binding)),
+        (f) => f.binding,
+      );
       for (const [name, facts] of used) {
         const subject = `${env.name}.${name}`;
         const codeRefs = facts.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key }));
@@ -291,9 +298,83 @@ export const bindingDeclaredVsUsed: Rule = {
           }),
         );
       }
+      for (const [name, facts] of possibleUsed) {
+        const subject = `${env.name}.${name}`;
+        const codeRefs = facts.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key }));
+        const base = { subject, freshness: "current" as const, provenance: "observed" as const, scope };
+        const ownBinding = env.bindings.find((b) => b.name === name);
+        if (ownBinding) {
+          out.push(
+            result(rule, {
+              ...base,
+              status: "pass",
+              severity: "info",
+              message: `${name} is declared in the ${env.name} environment (an inline type-only import may pull in code that uses it).`,
+              evidence: [...codeRefs, { type: "config", file: config.file, path: configKeyOf(ownBinding) }],
+              actions: [],
+            }),
+          );
+          continue;
+        }
+        if (env.secrets_required.includes(name)) {
+          out.push(
+            result(rule, {
+              ...base,
+              status: "pass",
+              severity: "info",
+              message: `${name} is listed as a required secret of the ${env.name} environment (an inline type-only import may pull in code that uses it).`,
+              evidence: codeRefs,
+              actions: [],
+            }),
+          );
+          continue;
+        }
+        const fromTop = isTop ? undefined : top.bindings.find((b) => b.name === name);
+        if (fromTop) {
+          const cfgKey = configKeyOf(fromTop);
+          const hidden = env.unresolved.some((u) => u.key === "*" || u.key === cfgKey || u.key === cfgKey.split(".")[0]);
+          if (!hidden && inheritanceStatus(m, fromTop) !== "unknown" && envDeployed(m, env) === false) {
+            const listing = m.settings.environments?.[env.name]?.deployed === undefined ? m.account : null;
+            out.push(
+              result(rule, {
+                ...base,
+                status: "not_applicable",
+                severity: "info",
+                message: `${name} is not declared for the ${env.name} environment, but it is not deployed.`,
+                evidence: [
+                  ...codeRefs,
+                  { type: "config", file: config.file, path: configKeyOf(fromTop) },
+                  ...(listing ? [{ type: "observation" as const, snapshot: listing.id, resource: "workers.list" }] : []),
+                ],
+                actions: [],
+              }),
+            );
+            continue;
+          }
+        }
+        out.push(
+          result(rule, {
+            ...base,
+            status: "unknown",
+            severity: "high",
+            message: `${name} may be pulled in through an inline type-only import/re-export whose runtime retention is unknown, and is not confirmed declared for the ${env.name} environment.`.slice(0, 500),
+            evidence: [...codeRefs, ...(fromTop ? [{ type: "config" as const, file: config.file, path: configKeyOf(fromTop) }] : [])],
+            actions: [
+              makeAction(`binding.declared-vs-used:${subject}`, {
+                kind: "ask_user",
+                actor: "user",
+                template: "inline_type_import_unknown",
+                params: { binding: name, env: env.name },
+                argv: ["check"],
+                doneWhen: `tsconfig.json sets verbatimModuleSyntax explicitly, the import uses import type / export type, or ${name} is declared in the ${env.name} environment`.slice(0, 300),
+              }),
+            ],
+          }),
+        );
+      }
       if (!hasPerEntryUses || (entryPath !== null && m.code.scope.examined.includes(entryPath))) {
         for (const b of env.bindings) {
-          if (b.name === null || used.has(b.name)) continue;
+          if (b.name === null || used.has(b.name) || possibleUsed.has(b.name)) continue;
           out.push(
             result(rule, {
               subject: `${env.name}.${b.name}`,

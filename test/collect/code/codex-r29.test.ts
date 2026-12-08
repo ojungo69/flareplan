@@ -350,6 +350,7 @@ describe("Codex round-29 destructured aliases, finally return overrides & type-o
             },
           },
         }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: {} }),
         "src/helper.ts": [
           "export type Job = { id: string };",
           "export type Meta = { version: number };",

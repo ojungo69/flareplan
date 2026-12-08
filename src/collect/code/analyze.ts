@@ -37,27 +37,30 @@ function withKeys(path: string, drafts: Draft[], notes: NotExamined): CodeFact[]
   return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-/** Relative and package specifiers this file imports at run time; a computed dynamic import is reported. */
-function importsOf(ctx: Ctx, notes: NotExamined): string[] {
-  const out = new Set<string>();
+/** Relative and package specifiers this file imports at run time vs inline-type-only specifiers; a computed dynamic import is reported. */
+function importsOf(ctx: Ctx, notes: NotExamined): { runtime: string[]; inlineType: string[] } {
+  const runtime = new Set<string>();
+  const inlineType = new Set<string>();
   for (const n of ctx.nodes) {
     if (n.type === "ImportDeclaration") {
+      if (n.importKind === "type") continue;
       const specs = (n.specifiers ?? []) as N[];
-      const typeOnly = n.importKind === "type" || (specs.length > 0 && specs.every((sp) => sp.importKind === "type"));
-      if (!typeOnly) out.add(n.source.value);
+      if (specs.length > 0 && specs.every((sp) => sp.importKind === "type")) inlineType.add(n.source.value);
+      else runtime.add(n.source.value);
     } else if (n.type === "ExportAllDeclaration") {
-      if (n.exportKind !== "type") out.add(n.source.value);
+      if (n.exportKind !== "type") runtime.add(n.source.value);
     } else if (n.type === "ExportNamedDeclaration" && n.source) {
+      if (n.exportKind === "type") continue;
       const specs = (n.specifiers ?? []) as N[];
-      const typeOnly = n.exportKind === "type" || (specs.length > 0 && specs.every((sp) => sp.exportKind === "type"));
-      if (!typeOnly) out.add(n.source.value);
+      if (specs.length > 0 && specs.every((sp) => sp.exportKind === "type")) inlineType.add(n.source.value);
+      else runtime.add(n.source.value);
     } else if (n.type === "ImportExpression") {
       const s = literalString(n.source);
       if (s === null) notes.push({ item: spot(ctx, n), reason: "dynamic_import" });
-      else out.add(s);
+      else runtime.add(s);
     }
   }
-  return [...out];
+  return { runtime: [...runtime], inlineType: [...inlineType] };
 }
 
 const stringish = (t: N | null | undefined): boolean =>
@@ -435,9 +438,21 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
     ];
     const facts = withKeys(file.path, drafts, notes);
     const exportsOf = moduleExports(parsed.program as unknown as N, ctx);
-    const imports = [...new Set([...importsOf(ctx, notes), ...exportsOf.named.flatMap((e) => (e.from ? [e.from] : [])), ...exportsOf.star])];
+    const importRefs = importsOf(ctx, notes);
+    const imports = [...new Set([...importRefs.runtime, ...exportsOf.named.flatMap((e) => (e.from ? [e.from] : [])), ...exportsOf.star])];
+    const importSet = new Set(imports);
+    const inlineTypeImports = importRefs.inlineType.filter((s) => !importSet.has(s));
     const notExamined = [...new Map(notes.map((x) => [`${x.reason}\0${x.item}`, x])).values()];
-    return { path: file.path, ok: true, imports, facts, envMembers: envMembers(ctx), exports: exportsOf, notExamined };
+    return {
+      path: file.path,
+      ok: true,
+      imports,
+      ...(inlineTypeImports.length > 0 ? { inlineTypeImports } : {}),
+      facts,
+      envMembers: envMembers(ctx),
+      exports: exportsOf,
+      notExamined,
+    };
   } catch (e) {
     // A stack overflow means the tree was too deep to walk; anything else is a crash of this file's scan.
     return failed(e instanceof RangeError ? "too_deep" : "parser_crash");
