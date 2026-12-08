@@ -169,15 +169,17 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
       const depDrift = staleCodeDeps(m, d);
+      const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
+      const recorded = recordedFileDigest(d, subject, codeFile);
+      const hasPassingRun = Boolean(run && run.exit_code === 0 && run.tests_counted >= 1);
+      const recordedDrift = hasPassingRun
+        ? now === undefined || recorded !== now
+        : recorded !== undefined && (now === undefined || recorded !== now);
       if (!run || !(failed || passed)) {
-        if (run && run.exit_code === 0 && run.tests_counted >= 1) {
-          if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o) || depDrift.missing.length > 0 || depDrift.changed.length > 0) {
-            found.push({ s: "stale", d, o, failed: false, rereview: true });
-          } else if (gaps.length > 0) {
-            found.push({ s: "scan_incomplete", d, o, gaps });
-          } else {
-            found.push({ s: "open", d, o });
-          }
+        if (recordedDrift || testChanged(m, o) || hasStaleDeps) {
+          found.push({ s: "stale", d, o, failed: false, rereview: true });
+        } else if (gaps.length > 0) {
+          found.push({ s: "scan_incomplete", d, o, gaps });
         } else {
           found.push({ s: "open", d, o });
         }
@@ -330,11 +332,19 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
   const note =
     limitNotCovered ? " A test passed, but the run did not establish an assertion with a limit as short as the requirement's, so it does not show the requirement is met."
     : unreviewedMeasurement ? " The run passed, but its measurement and limit assertion have not been reviewed."
-    : proof.s === "scan_incomplete" ? " The code scan left inputs unexamined, so the registered run cannot verify the current code."
+    : proof.s === "scan_incomplete" ? (
+        proof.o.last_run === null
+          ? " The code scan left inputs unexamined, so attesting this obligation cannot establish proof until the skipped inputs are resolved."
+          : " The code scan left inputs unexamined, so the registered run cannot verify the current code."
+      )
     : proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
-    : proof.s === "stale" ? (!proof.failed && proof.o.status === "open" && proof.rereview
-      ? " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof."
-      : ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`)
+    : proof.s === "stale" ? (
+        proof.o.last_run === null
+          ? " The decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
+          : !proof.failed && proof.o.status === "open" && proof.rereview
+            ? " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof."
+            : ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`
+      )
     : "";
   const actions = [...(f.actions ?? []), ...proofAction];
   return result(rule, {

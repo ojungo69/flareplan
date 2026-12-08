@@ -9,7 +9,7 @@ const WEAK: ReadonlySet<string> = new Set(["message_id_check"]);
 
 export const queuesIdempotency: Rule = {
   id: "queues.idempotency",
-  version: 27,
+  version: 28,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["queues"],

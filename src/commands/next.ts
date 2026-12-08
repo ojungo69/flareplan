@@ -1,3 +1,4 @@
+import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
@@ -110,7 +111,7 @@ export const next: Command = (argv, ctx) =>
         results: [{ agent: agent.map((a) => a.id), waiting_on_user: user.map((a) => a.id), stuck, templates, waived }],
         actions,
         errors: [],
-        untrusted: [...configQueueUntrusted(m, actions), ...configMainUntrusted(m, actions), ...doClassUntrusted(m, actions)],
+        untrusted: [...configQueueUntrusted(m, actions), ...configMainUntrusted(m, actions), ...doClassUntrusted(m, actions), ...codeSnapshotUntrusted(m.code)],
         summary: counts.join(", "),
       },
       ...(brief ? { render: () => briefText({ agent, user, counts, repoArg, repeatFlags }) } : {}),

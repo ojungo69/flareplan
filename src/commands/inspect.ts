@@ -15,6 +15,7 @@ import { takeAccountSnapshot } from "../collect/account/inventory.ts";
 import { listingAction } from "../collect/account/listing.ts";
 import { clearAccountSnapshot, saveAccountSnapshot } from "../collect/account/store.ts";
 import type { Transport } from "../collect/account/transport.ts";
+import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -175,15 +176,16 @@ export const inspect: Command = (argv, ctx) =>
     const root = await stateRootFor(flags, ctx);
     const m = await loadModel(root, { now: ctx.now, account: null });
     const code = codeSummary(m.code);
-    if (flags.account !== true) return { parts: { results: [m.code], actions: [], errors: [], summary: code } };
+    const tsUntrusted = codeSnapshotUntrusted(m.code);
+    if (flags.account !== true) return { parts: { results: [m.code], actions: [], errors: [], untrusted: tsUntrusted, summary: code } };
     if (confirmLabel !== null) checkConfirmable(m, confirmLabel);
     const run = await inspectAccount(root, m, ctx, known, confirmLabel);
     const confirmed = run.confirmed === null ? "" : `; account label ${confirmLabel} confirmed in registry.json${run.confirmed === "replaced" ? ", replacing the account it mapped before" : ""}`;
     if ("action" in run) {
-      return { parts: { results: [m.code], actions: [run.action], errors: [], summary: `${code}${confirmed}; account snapshot not taken` } };
+      return { parts: { results: [m.code], actions: [run.action], errors: [], untrusted: tsUntrusted, summary: `${code}${confirmed}; account snapshot not taken` } };
     }
     // An unconfirmed snapshot stands for no environment yet, so only a saved one names the others.
     const elsewhere = run.unconfirmed === null ? envsElsewhere(m.settings, m.config, run.snapshot.account) : [];
     const a = accountParts(run.snapshot, run.unconfirmed, elsewhere);
-    return { parts: { results: [m.code, a.result], actions: a.actions, errors: [], untrusted: a.untrusted, summary: `${code}${confirmed}; ${a.summary}` } };
+    return { parts: { results: [m.code, a.result], actions: a.actions, errors: [], untrusted: [...tsUntrusted, ...a.untrusted], summary: `${code}${confirmed}; ${a.summary}` } };
   });

@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
+import type { Untrusted } from "../../core/schema/actions.ts";
 import { type CodeFact, CodeSnapshot, D1Mitigation } from "../../core/schema/code.ts";
 import { RelPath, type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { Binding, EnvConfig, ProjectConfig } from "../../core/schema/config.ts";
@@ -13,6 +14,12 @@ import { createInlineTypeResolver, type InlineTypeMode } from "./tsconfig.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
+const snapshotUntrusted = new WeakMap<CodeSnapshot, Untrusted[]>();
+
+/** Untrusted tsconfig diagnostic values separated from `scope.not_examined` for `Envelope.untrusted[]` (spec §13.2). */
+export function codeSnapshotUntrusted(code: CodeSnapshot | null | undefined): Untrusted[] {
+  return code ? [...(snapshotUntrusted.get(code) ?? [])] : [];
+}
 type Unique = CodeSnapshot["unique_constraints"][number];
 type TableInfo = {
   created: boolean;
@@ -805,7 +812,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
       files.push({ path: f.path, digest: f.digest });
       if (!f.parsed) unparsed.add(f.path);
     } else {
-      notExamined.push({ item: f.path.slice(0, 300), reason: "other" });
+      notExamined.push({ item: "tsconfig", reason: "other" });
     }
   }
   notExamined.push(...tsconfigResolver.notExamined());
@@ -885,5 +892,8 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     scope,
   };
   const d = digest(body);
-  return CodeSnapshot.parse({ kind: "CodeSnapshot", id: makeId("SNAP", "code", d), taken_at: now, git_head: null, ...body, digest: d });
+  const snapshot = CodeSnapshot.parse({ kind: "CodeSnapshot", id: makeId("SNAP", "code", d), taken_at: now, git_head: null, ...body, digest: d });
+  const tsUntrusted = tsconfigResolver.untrusted();
+  if (tsUntrusted.length > 0) snapshotUntrusted.set(snapshot, tsUntrusted);
+  return snapshot;
 }

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted } from "../../../src/collect/code/snapshot.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -311,7 +311,9 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       expect(snap.files.some((f) => f.path.includes(".dev.vars") || f.path.includes(".env"))).toBe(false);
       expect(snap.scope.examined.some((p) => p.includes(".dev.vars") || p.includes(".env"))).toBe(false);
-      expect(snap.scope.not_examined.some((n) => n.item.includes(".dev.vars"))).toBe(true);
+      expect(snap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#tsconfig", reason: "other" });
+      expect(JSON.stringify(snap.scope.not_examined)).not.toContain(".dev.vars");
+      expect(codeSnapshotUntrusted(snap)).toContainEqual({ source: "wrangler.jsonc#tsconfig", provenance: "observed", text: ".dev.vars" });
       expect(JSON.stringify(snap)).not.toContain(canary);
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV")!;
       expect(kvUse.possible_used_by_envs).toEqual([0]);
@@ -342,7 +344,11 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
         expect(snapRefs.files.some((f) => f.path === bad)).toBe(false);
         expect(snapRefs.scope.examined).not.toContain(bad);
       }
-      expect(snapRefs.scope.not_examined.some((n) => n.item.includes(".env") || n.item.includes(".dev.vars") || n.item.includes(".DEV.VARS"))).toBe(true);
+      expect(snapRefs.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends[0]", reason: "other" });
+      expect(snapRefs.scope.not_examined).toContainEqual({ item: "tsconfig.json#references[0].path", reason: "other" });
+      expect(JSON.stringify(snapRefs.scope.not_examined)).not.toContain(".env");
+      expect(JSON.stringify(snapRefs.scope.not_examined)).not.toContain(".dev.vars");
+      expect(JSON.stringify(snapRefs.scope.not_examined)).not.toContain(".DEV.VARS");
       expect(JSON.stringify(snapRefs)).not.toContain(canary);
       const kvRefs = ofKind(snapRefs.facts, "env.use").find((f) => f.binding === "KV")!;
       expect(kvRefs.possible_used_by_envs).toEqual([0]);
@@ -435,10 +441,10 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       for (let level = 1; level <= 9; level++) {
         const nextA = level === 1 ? "./leaf.json" : `./l${level - 1}a.json`;
         const nextB = level === 1 ? "./leaf.json" : `./l${level - 1}b.json`;
-        files[`configs/l${level}a.json`] = JSON.stringify({ references: [{ path: nextA }, { path: nextB }] });
-        files[`configs/l${level}b.json`] = JSON.stringify({ references: [{ path: nextA }, { path: nextB }] });
+        files[`configs/l${level}a.json`] = JSON.stringify({ files: [], references: [{ path: nextA }, { path: nextB }] });
+        files[`configs/l${level}b.json`] = JSON.stringify({ files: [], references: [{ path: nextA }, { path: nextB }] });
       }
-      files["tsconfig.json"] = JSON.stringify({ references: [{ path: "./configs/l9a.json" }, { path: "./configs/l9b.json" }] });
+      files["tsconfig.json"] = JSON.stringify({ files: [], references: [{ path: "./configs/l9a.json" }, { path: "./configs/l9b.json" }] });
       await writeFiles(sub, files);
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
@@ -527,7 +533,8 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       expect(snap.files.some((f) => f.path.length > 300)).toBe(false);
       expect(snap.scope.examined.every((p) => p.length <= 300)).toBe(true);
-      expect(snap.scope.not_examined.some((n) => n.item.startsWith(seg) && n.reason === "other")).toBe(true);
+      expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends", reason: "other" });
+      expect(JSON.stringify(snap.scope.not_examined)).not.toContain(seg);
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV")!;
       expect(kvUse.possible_used_by_envs).toEqual([0]);
     });

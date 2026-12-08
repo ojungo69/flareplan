@@ -5,7 +5,7 @@ import type { Rule } from "./types.ts";
 
 export const queuesBatchRedelivery: Rule = {
   id: "queues.batch-redelivery",
-  version: 30,
+  version: 31,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["queues"],

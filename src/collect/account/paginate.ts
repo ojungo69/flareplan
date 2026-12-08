@@ -107,6 +107,9 @@ export async function paginate(
           return done("partial", "listing_changed");
         }
       }
+      if (minNonFinalCount !== undefined && maxPageCount > minNonFinalCount) {
+        return done("partial", "listing_changed");
+      }
       if (fetched >= total) break;
     } else if (spec.pagination === "cursor") {
       if (r.info.cursor === undefined) break;
@@ -119,7 +122,10 @@ export async function paginate(
   // A missing cursor alone does not prove the end: cf may have dropped or renamed it. total_count must agree.
   if (spec.pagination === "cursor" && totalCount === undefined) return done("partial", "total_unknown");
   if (totalCount !== undefined && raw !== totalCount) return done("partial", "count_mismatch");
-  if (pageSize !== undefined && (pageSize <= 0 || maxPageCount > pageSize || (minNonFinalCount !== undefined && minNonFinalCount < pageSize))) {
+  if (
+    (minNonFinalCount !== undefined && maxPageCount > minNonFinalCount) ||
+    (pageSize !== undefined && (pageSize <= 0 || maxPageCount > pageSize || (minNonFinalCount !== undefined && minNonFinalCount < pageSize)))
+  ) {
     return done("partial", "listing_changed");
   }
   return done("complete", null);

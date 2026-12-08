@@ -197,8 +197,14 @@ export async function loadModel(root: StateRoot, opts: { now: string; account?: 
   return { settings, config: code.config, code, account, requirements, decisions, obligationTests, facts, catalog, inheritance: loadInheritanceTable(), now: opts.now };
 }
 
+const DEAD_DECISIONS: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
+
 async function readObligationTests(root: StateRoot, decisions: Decision[]): Promise<Map<string, Digest>> {
-  const paths = new Set(decisions.flatMap((d) => d.obligations.filter((o) => o.last_run).map((o) => o.test.file)));
+  const paths = new Set(
+    decisions
+      .filter((d) => !DEAD_DECISIONS.has(d.status))
+      .flatMap((d) => d.obligations.filter((o) => o.candidate === d.selected && o.status !== "waived").map((o) => o.test.file)),
+  );
   const files = new Map<string, Digest>();
   for (const rel of paths) {
     if (isSecretsFile(rel)) continue;

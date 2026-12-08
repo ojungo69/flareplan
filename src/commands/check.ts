@@ -1,3 +1,4 @@
+import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
@@ -116,7 +117,13 @@ export const check: Command = (argv, ctx) =>
     const all = [...found, ...checks, ...(full?.results ?? [])];
     const shown = flags.changed === true ? all.filter((r) => !r.reused) : all;
     const actions = actionsOf(all);
-    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, actions), ...configMainUntrusted(model, actions), ...doClassUntrusted(model, actions)];
+    const untrusted = [
+      ...(full?.untrusted ?? []),
+      ...configQueueUntrusted(model, actions),
+      ...configMainUntrusted(model, actions),
+      ...doClassUntrusted(model, actions),
+      ...codeSnapshotUntrusted(model?.code),
+    ];
     const overview = full ? [full.overview] : [];
     const note = flags.changed === true ? `; showing ${shown.length} changed of ${all.length}` : "";
     const stopped = model ? "" : "ledger unreadable, no rule ran: ";

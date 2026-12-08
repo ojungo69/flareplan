@@ -1,4 +1,5 @@
 import { absentWatchedPaths, pathOfCodeDep } from "../changes/predicates.ts";
+import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
@@ -173,7 +174,6 @@ export const explain: Command = (argv, ctx) =>
         let gapsNoted = false;
         for (const [idx, o] of liveObls.entries()) {
           const hasPassingRun = o.last_run !== null && o.last_run.exit_code === 0 && o.last_run.tests_counted >= 1;
-          if (!hasPassingRun) continue;
           if (testChanged(m, o, files)) {
             actions.push(
               makeAction(`${d.id}:${o.id}:stale-test`, {
@@ -204,7 +204,7 @@ export const explain: Command = (argv, ctx) =>
                 untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g.slice(0, 300) });
               }
             }
-          } else if (o.status === "passed" && o.strength === "strong" && !obligationCurrent(m, d, o, files).current) {
+          } else if (hasPassingRun && o.status === "passed" && o.strength === "strong" && !obligationCurrent(m, d, o, files).current) {
             actions.push(
               makeAction(`${d.id}:${o.id}:stale`, {
                 kind: "run_obligation",
@@ -219,6 +219,7 @@ export const explain: Command = (argv, ctx) =>
         }
       }
     }
+    untrusted.push(...codeSnapshotUntrusted(m.code));
     return {
       parts: {
         results: [ex],

@@ -1,8 +1,10 @@
 import { lstat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { posix } from "node:path";
 import { type Digest, digestText } from "../../core/canonical.ts";
 import { FlareplanError } from "../../core/errors.ts";
 import { isSecretsFile, readFileCapped, safePath } from "../../core/paths.ts";
+import type { Untrusted } from "../../core/schema/actions.ts";
 import { RelPath, type Scope } from "../../core/schema/common.ts";
 import type { EnvTsconfig } from "../config/normalize.ts";
 import { readJsonc } from "../config/read.ts";
@@ -15,6 +17,24 @@ const MAX_BRACKET_DEPTH = 1000;
 const MAX_TSCONFIG_DEPTH = 16;
 const MAX_TSCONFIG_FILES = 64;
 const MAX_TSCONFIG_STEPS = 256;
+const MAX_TSCONFIG_UNTRUSTED = 64;
+
+const STANDARD_HOME_RE =
+  /(?:^|[\s"'=,:;({[]|file:\/\/)(?:\/+(?:Users|home)\/+[^/\s"'\\]+|\/+root(?:\/|$)|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"']+)/i;
+const HOME_NORM = homedir().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+
+function containsHomePath(value: string): boolean {
+  if (STANDARD_HOME_RE.test(value)) return true;
+  if (HOME_NORM.length <= 1 || /^[a-z]:$/.test(HOME_NORM)) return false;
+  const norm = value.replaceAll("\\", "/").toLowerCase();
+  for (let pos = norm.indexOf(HOME_NORM); pos >= 0; pos = norm.indexOf(HOME_NORM, pos + 1)) {
+    const end = pos + HOME_NORM.length;
+    const beforeOk = pos === 0 || /[\s"'=,:;({[/]/.test(norm[pos - 1]!);
+    const afterOk = end === norm.length || norm[end] === "/";
+    if (beforeOk && afterOk) return true;
+  }
+  return false;
+}
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const isAbsoluteConfigPath = (p: string) => p.startsWith("/") || p.startsWith("\\") || /^[A-Za-z]:/.test(p);
@@ -32,25 +52,43 @@ function resolveRelTarget(baseDir: string, raw: string): string | null {
   return joined;
 }
 
-function combineModes(a: InlineTypeMode, b: InlineTypeMode): InlineTypeMode {
-  if (a === "preserve" || b === "preserve") return "preserve";
-  if (a === "unknown" || b === "unknown") return "unknown";
+function agreeModes(a: InlineTypeMode, b: InlineTypeMode): InlineTypeMode {
+  return a === b ? a : "unknown";
+}
+
+type TriOpt = "unset" | "true" | "false" | "unknown";
+type OptionResolve = {
+  verbatim: TriOpt;
+  importsNotUsed: TriOpt;
+};
+
+const UNKNOWN_OPTS: OptionResolve = { verbatim: "unknown", importsNotUsed: "unknown" };
+const UNSET_OPTS: OptionResolve = { verbatim: "unset", importsNotUsed: "unset" };
+const applyOpt = (prev: TriOpt, next: TriOpt): TriOpt => (next === "unset" ? prev : next);
+const applyOptions = (prev: OptionResolve, next: OptionResolve): OptionResolve => ({
+  verbatim: applyOpt(prev.verbatim, next.verbatim),
+  importsNotUsed: applyOpt(prev.importsNotUsed, next.importsNotUsed),
+});
+
+function modeOfOptions(opts: OptionResolve): InlineTypeMode {
+  if (opts.verbatim === "true") return "preserve";
+  if (opts.verbatim === "unknown") return "unknown";
+  if (opts.verbatim === "false") {
+    return opts.importsNotUsed === "unset" || opts.importsNotUsed === "false" ? "erase" : "unknown";
+  }
+  if (opts.importsNotUsed === "true") return "preserve";
+  if (opts.importsNotUsed === "unknown") return "unknown";
   return "erase";
 }
 
-type OptionResolve = {
-  explicitPreserve: boolean;
-  explicitFalse: boolean;
-  legacyPreserve: boolean;
-  gap: boolean;
-};
-
 type NotExaminedEntry = Scope["not_examined"][number];
+type ProbeResult = { status: "missing" } | { status: "file" } | { status: "unreadable"; reason: NotExaminedEntry["reason"] };
 
 /**
  * Safely reads `tsconfig.json` / `extends` / `references` per environment without running user code or following
  * symlinks, deciding whether inline type-only imports (`import { type T } from "..."`) are preserved at runtime,
- * erased, or unknown. Never opens secret files or exceeds bounded DAG traversal work.
+ * erased, or unknown. Never opens secret files, never leaks raw external config strings into `not_examined`,
+ * omits home paths from `untrusted[]`, and never exceeds bounded DAG traversal work.
  */
 export function createInlineTypeResolver(
   repo: string,
@@ -62,11 +100,14 @@ export function createInlineTypeResolver(
   modeForEnv(envIndex: number, fromFile: string): Promise<InlineTypeMode>;
   readFiles(): { path: string; digest: Digest; parsed: boolean }[];
   notExamined(): NotExaminedEntry[];
+  untrusted(): Untrusted[];
 } {
   const filesRead = new Map<string, { digest: Digest; parsed: boolean }>();
   const notExaminedList: NotExaminedEntry[] = [];
   const notedKeys = new Set<string>();
-  const probeCache = new Map<string, Promise<"missing" | "file" | "unreadable">>();
+  const untrustedList: Untrusted[] = [];
+  const untrustedKeys = new Set<string>();
+  const probeCache = new Map<string, Promise<ProbeResult>>();
   const parsedCache = new Map<string, Promise<Record<string, unknown> | null>>();
   const optionsCache = new Map<string, OptionResolve>();
   const configCache = new Map<string, InlineTypeMode>();
@@ -80,6 +121,17 @@ export function createInlineTypeResolver(
     if (notedKeys.has(key)) return;
     notedKeys.add(key);
     notExaminedList.push({ item: truncated, reason });
+  };
+
+  const noteUntrusted = (source: string, rawValue: string) => {
+    if (untrustedList.length >= MAX_TSCONFIG_UNTRUSTED) return;
+    if (containsHomePath(rawValue)) return;
+    const src = source.slice(0, 200);
+    const text = rawValue.slice(0, 300);
+    const key = `${src}\0${text}`;
+    if (untrustedKeys.has(key)) return;
+    untrustedKeys.add(key);
+    untrustedList.push({ source: src, provenance: "observed", text });
   };
 
   const consumeStep = (item: string): boolean => {
@@ -101,43 +153,36 @@ export function createInlineTypeResolver(
     throw e;
   };
 
-  const probeFile = (rel: string): Promise<"missing" | "file" | "unreadable"> => {
+  const probeFile = (rel: string): Promise<ProbeResult> => {
     const cached = probeCache.get(rel);
     if (cached) return cached;
-    const p = (async (): Promise<"missing" | "file" | "unreadable"> => {
-      if (hasSecretSegment(rel)) {
-        note(rel, "other");
-        return "unreadable";
-      }
+    const p = (async (): Promise<ProbeResult> => {
+      if (hasSecretSegment(rel)) return { status: "unreadable", reason: "other" };
       try {
         const real = await safePath(repo, rel);
-        if (!(await lstat(real)).isFile()) return "missing";
-        if (!isRecordablePath(rel)) {
-          note(rel, "other");
-          return "unreadable";
-        }
-        return "file";
+        if (!(await lstat(real)).isFile()) return { status: "missing" };
+        if (!isRecordablePath(rel)) return { status: "unreadable", reason: "other" };
+        return { status: "file" };
       } catch (e) {
-        if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return "missing";
+        if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return { status: "missing" };
         const code = (e as NodeJS.ErrnoException | null)?.code;
-        if (code === "ENOENT" || code === "ENOTDIR") return "missing";
-        note(rel, fsReason(e));
-        return "unreadable";
+        if (code === "ENOENT" || code === "ENOTDIR") return { status: "missing" };
+        return { status: "unreadable", reason: fsReason(e) };
       }
     })();
     probeCache.set(rel, p);
     return p;
   };
 
-  const readTsconfigObj = (rel: string): Promise<Record<string, unknown> | null> => {
+  const readTsconfigObj = (rel: string, diagLoc?: string): Promise<Record<string, unknown> | null> => {
     if (hasSecretSegment(rel) || !isRecordablePath(rel)) {
-      note(rel, "other");
+      note(diagLoc ?? "tsconfig", "other");
       return Promise.resolve(null);
     }
     const cached = parsedCache.get(rel);
     if (cached) return cached;
     if (parsedCache.size >= MAX_TSCONFIG_FILES) {
-      note(rel, "too_large");
+      note(diagLoc ?? rel, "too_large");
       return Promise.resolve(null);
     }
     const work = (async (): Promise<Record<string, unknown> | null> => {
@@ -168,49 +213,80 @@ export function createInlineTypeResolver(
     return work;
   };
 
-  const resolveExtendSpec = async (fromFile: string, fromDir: string, spec: string): Promise<{ file: string | null; unreadable: boolean }> => {
-    if (!consumeStep(fromFile)) return { file: null, unreadable: true };
+  const resolveExtendSpec = async (
+    fromDir: string,
+    spec: string,
+    loc: string,
+  ): Promise<{ file: string | null; unreadable: boolean }> => {
+    if (!consumeStep(loc)) return { file: null, unreadable: true };
+    if (spec.includes("\0") || isAbsoluteConfigPath(spec)) {
+      note(loc, "outside_root");
+      noteUntrusted(loc, spec);
+      return { file: null, unreadable: true };
+    }
     if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
-      note(`${fromFile}: extends ${spec}`, "other");
+      note(loc, "other");
+      noteUntrusted(loc, spec);
       return { file: null, unreadable: true };
     }
     const base = resolveRelTarget(fromDir, spec);
     if (base === null) {
-      note(`${fromFile}: extends ${spec}`, "outside_root");
+      note(loc, "outside_root");
+      noteUntrusted(loc, spec);
       return { file: null, unreadable: true };
     }
     const candidates = base.endsWith(".json") ? [base] : [base, `${base}.json`, posix.join(base, "tsconfig.json")];
     for (const cand of candidates) {
-      const status = await probeFile(cand);
-      if (status === "file") return { file: cand, unreadable: false };
-      if (status === "unreadable") return { file: null, unreadable: true };
+      const probed = await probeFile(cand);
+      if (probed.status === "file") return { file: cand, unreadable: false };
+      if (probed.status === "unreadable") {
+        note(loc, probed.reason);
+        noteUntrusted(loc, spec);
+        return { file: null, unreadable: true };
+      }
     }
-    note(`${fromFile}: extends ${spec}`, "other");
+    note(loc, "other");
+    noteUntrusted(loc, spec);
     return { file: null, unreadable: true };
   };
 
-  const resolveRefPath = async (fromFile: string, fromDir: string, rawPath: string): Promise<{ file: string | null; unreadable: boolean }> => {
-    if (!consumeStep(fromFile)) return { file: null, unreadable: true };
+  const resolveRefPath = async (
+    fromDir: string,
+    rawPath: string,
+    loc: string,
+  ): Promise<{ file: string | null; unreadable: boolean }> => {
+    if (!consumeStep(loc)) return { file: null, unreadable: true };
     const base = resolveRelTarget(fromDir, rawPath);
     if (base === null) {
-      note(`${fromFile}: references ${rawPath}`, "outside_root");
+      note(loc, "outside_root");
+      noteUntrusted(loc, rawPath);
       return { file: null, unreadable: true };
     }
     const candidates = base.endsWith(".json") ? [base] : [base, posix.join(base, "tsconfig.json")];
     for (const cand of candidates) {
-      const status = await probeFile(cand);
-      if (status === "file") return { file: cand, unreadable: false };
-      if (status === "unreadable") return { file: null, unreadable: true };
+      const probed = await probeFile(cand);
+      if (probed.status === "file") return { file: cand, unreadable: false };
+      if (probed.status === "unreadable") {
+        note(loc, probed.reason);
+        noteUntrusted(loc, rawPath);
+        return { file: null, unreadable: true };
+      }
     }
-    note(`${fromFile}: references ${rawPath}`, "other");
+    note(loc, "other");
+    noteUntrusted(loc, rawPath);
     return { file: null, unreadable: true };
   };
 
-  const resolveOptions = async (file: string, stack: Set<string>, depth: number): Promise<{ res: OptionResolve; cacheable: boolean }> => {
+  const resolveOptions = async (
+    file: string,
+    stack: Set<string>,
+    depth: number,
+    diagLoc?: string,
+  ): Promise<{ res: OptionResolve; cacheable: boolean }> => {
     const cached = optionsCache.get(file);
     if (cached) return { res: cached, cacheable: true };
     const gapOut = (cacheable: boolean) => ({
-      res: { explicitPreserve: false, explicitFalse: false, legacyPreserve: false, gap: true },
+      res: { ...UNKNOWN_OPTS },
       cacheable,
     });
     if (depth > MAX_TSCONFIG_DEPTH || stack.has(file)) {
@@ -220,69 +296,55 @@ export function createInlineTypeResolver(
     if (!consumeStep(file)) return gapOut(false);
     stack.add(file);
     try {
-      const obj = await readTsconfigObj(file);
+      const obj = await readTsconfigObj(file, diagLoc);
       if (!obj) return gapOut(false);
       const dir = posix.dirname(file);
 
       let cacheable = true;
-      const inherited: OptionResolve = { explicitPreserve: false, explicitFalse: false, legacyPreserve: false, gap: false };
+      let inherited: OptionResolve = { ...UNSET_OPTS };
       if (Object.hasOwn(obj, "extends")) {
         const ext = obj.extends;
         const specs = typeof ext === "string" ? [ext] : Array.isArray(ext) && ext.every((x) => typeof x === "string") ? (ext as string[]) : null;
         if (!specs) {
-          inherited.gap = true;
+          inherited = applyOptions(inherited, UNKNOWN_OPTS);
           note(`${file}#extends`, "unsupported_syntax");
         } else {
-          for (const spec of specs) {
-            const target = await resolveExtendSpec(file, dir, spec);
+          for (const [i, spec] of specs.entries()) {
+            const extLoc = Array.isArray(ext) ? `${file}#extends[${i}]` : `${file}#extends`;
+            const target = await resolveExtendSpec(dir, spec, extLoc);
             if (!target.file || target.unreadable) {
               cacheable = false;
-              inherited.gap = true;
+              inherited = applyOptions(inherited, UNKNOWN_OPTS);
               if (steps >= MAX_TSCONFIG_STEPS) break;
               continue;
             }
-            const baseOut = await resolveOptions(target.file, stack, depth + 1);
+            const baseOut = await resolveOptions(target.file, stack, depth + 1, extLoc);
             if (!baseOut.cacheable) cacheable = false;
-            const base = baseOut.res;
-            if (base.explicitPreserve) {
-              inherited.explicitPreserve = true;
-              inherited.explicitFalse = false;
-            } else if (base.explicitFalse) {
-              inherited.explicitPreserve = false;
-              inherited.explicitFalse = true;
-            }
-            if (base.legacyPreserve) inherited.legacyPreserve = true;
-            if (base.gap) inherited.gap = true;
+            inherited = applyOptions(inherited, baseOut.res);
           }
         }
       }
 
-      const out: OptionResolve = { ...inherited };
+      let out: OptionResolve = { ...inherited };
       if (Object.hasOwn(obj, "compilerOptions")) {
         if (!isObj(obj.compilerOptions)) {
-          out.gap = true;
+          out = { ...UNKNOWN_OPTS };
           note(`${file}#compilerOptions`, "unsupported_syntax");
         } else {
           const co = obj.compilerOptions;
           if (Object.hasOwn(co, "verbatimModuleSyntax")) {
-            if (co.verbatimModuleSyntax === true) {
-              out.explicitPreserve = true;
-              out.explicitFalse = false;
-            } else if (co.verbatimModuleSyntax === false) {
-              out.explicitPreserve = false;
-              out.explicitFalse = true;
-            } else {
-              out.gap = true;
+            if (co.verbatimModuleSyntax === true) out.verbatim = "true";
+            else if (co.verbatimModuleSyntax === false) out.verbatim = "false";
+            else {
+              out.verbatim = "unknown";
               note(`${file}#compilerOptions.verbatimModuleSyntax`, "unsupported_syntax");
             }
           }
           if (Object.hasOwn(co, "importsNotUsedAsValues")) {
-            if (co.importsNotUsedAsValues === "preserve") {
-              out.legacyPreserve = true;
-            } else if (co.importsNotUsedAsValues === "remove" || co.importsNotUsedAsValues === "error") {
-              out.legacyPreserve = false;
-            } else {
-              out.gap = true;
+            if (co.importsNotUsedAsValues === "preserve") out.importsNotUsed = "true";
+            else if (co.importsNotUsedAsValues === "remove" || co.importsNotUsedAsValues === "error") out.importsNotUsed = "false";
+            else {
+              out.importsNotUsed = "unknown";
               note(`${file}#compilerOptions.importsNotUsedAsValues`, "unsupported_syntax");
             }
           }
@@ -295,7 +357,12 @@ export function createInlineTypeResolver(
     }
   };
 
-  const inspectConfig = async (file: string, stack: Set<string> = new Set(), depth = 0): Promise<{ mode: InlineTypeMode; cacheable: boolean }> => {
+  const inspectConfig = async (
+    file: string,
+    stack: Set<string> = new Set(),
+    depth = 0,
+    diagLoc?: string,
+  ): Promise<{ mode: InlineTypeMode; cacheable: boolean }> => {
     const cached = configCache.get(file);
     if (cached !== undefined) return { mode: cached, cacheable: true };
     if (depth > MAX_TSCONFIG_DEPTH || stack.has(file)) {
@@ -305,48 +372,56 @@ export function createInlineTypeResolver(
     if (!consumeStep(file)) return { mode: "unknown", cacheable: false };
     stack.add(file);
     try {
-      const obj = await readTsconfigObj(file);
+      const obj = await readTsconfigObj(file, diagLoc);
       if (!obj) return { mode: "unknown", cacheable: false };
-      const optsOut = await resolveOptions(file, new Set(), depth);
-      let cacheable = optsOut.cacheable;
-      const opts = optsOut.res;
-      let mode: InlineTypeMode =
-        opts.explicitPreserve || (!opts.explicitFalse && opts.legacyPreserve)
-          ? "preserve"
-          : opts.gap
-            ? "unknown"
-            : "erase";
-      if (mode === "preserve") {
-        if (cacheable) configCache.set(file, mode);
-        return { mode, cacheable };
+      const isSolution =
+        Array.isArray(obj.files) &&
+        obj.files.length === 0 &&
+        !Object.hasOwn(obj, "include") &&
+        !Object.hasOwn(obj, "extends");
+      let cacheable = true;
+      let ownMode: InlineTypeMode | null = null;
+      if (!isSolution) {
+        const optsOut = await resolveOptions(file, new Set(), depth, diagLoc);
+        cacheable = optsOut.cacheable;
+        ownMode = modeOfOptions(optsOut.res);
       }
 
+      let mode: InlineTypeMode;
       if (Object.hasOwn(obj, "references")) {
         if (!Array.isArray(obj.references)) {
           note(`${file}#references`, "unsupported_syntax");
-          mode = combineModes(mode, "unknown");
+          mode = "unknown";
+        } else if (obj.references.length === 0) {
+          mode = ownMode ?? "unknown";
         } else {
           const dir = posix.dirname(file);
-          for (const ref of obj.references) {
+          let combined: InlineTypeMode | null = ownMode;
+          for (const [i, ref] of obj.references.entries()) {
+            const refLoc = `${file}#references[${i}].path`;
             if (!isObj(ref) || typeof ref.path !== "string" || ref.path.trim() === "") {
-              note(`${file}#references`, "unsupported_syntax");
-              mode = combineModes(mode, "unknown");
+              note(refLoc, "unsupported_syntax");
+              combined = "unknown";
               continue;
             }
-            const target = await resolveRefPath(file, dir, ref.path.trim());
+            const rawPath = ref.path.trim();
+            const target = await resolveRefPath(dir, rawPath, refLoc);
             if (!target.file || target.unreadable) {
               cacheable = false;
-              mode = combineModes(mode, "unknown");
+              combined = "unknown";
               if (steps >= MAX_TSCONFIG_STEPS) break;
               continue;
             }
-            const child = await inspectConfig(target.file, stack, depth + 1);
+            const child = await inspectConfig(target.file, stack, depth + 1, refLoc);
             if (!child.cacheable) cacheable = false;
-            mode = combineModes(mode, child.mode);
-            if (mode === "preserve") break;
+            combined = combined === null ? child.mode : agreeModes(combined, child.mode);
           }
+          mode = combined ?? "unknown";
         }
+      } else {
+        mode = ownMode ?? "unknown";
       }
+
       if (cacheable) configCache.set(file, mode);
       return { mode, cacheable };
     } finally {
@@ -358,18 +433,23 @@ export function createInlineTypeResolver(
     const cached = envCache.get(envIndex);
     if (cached) return cached;
     const work = (async (): Promise<InlineTypeMode> => {
+      const cfg = configFile ?? "wrangler config";
+      const envLoc = envIndex === 0 && envTs.env === "default" ? `${cfg}#tsconfig` : `${cfg}#environments[${envIndex}].tsconfig`;
       if (envTs.unresolved) {
-        note(`${configFile ?? "wrangler config"}#${envTs.env === "default" ? "" : `env.${envTs.env}.`}tsconfig`, "other");
+        note(envLoc, "other");
         return "unknown";
       }
-      const target = resolveRelTarget(configDir, envTs.path!);
+      const rawTs = envTs.path!;
+      const target = resolveRelTarget(configDir, rawTs);
       if (!target) {
-        note(envTs.path!, "outside_root");
+        note(envLoc, "outside_root");
+        noteUntrusted(envLoc, rawTs);
         return "unknown";
       }
-      const status = await probeFile(target);
-      if (status === "file") return (await inspectConfig(target)).mode;
-      if (status === "missing") note(target, "other");
+      const probed = await probeFile(target);
+      if (probed.status === "file") return (await inspectConfig(target, new Set(), 0, envLoc)).mode;
+      note(envLoc, probed.status === "unreadable" ? probed.reason : "other");
+      noteUntrusted(envLoc, rawTs);
       return "unknown";
     })();
     envCache.set(envIndex, work);
@@ -383,18 +463,24 @@ export function createInlineTypeResolver(
       let cur = fromDir;
       while (true) {
         const cand = cur === "." ? "tsconfig.json" : posix.join(cur, "tsconfig.json");
-        const status = await probeFile(cand);
-        if (status === "file") return (await inspectConfig(cand)).mode;
-        if (status === "unreadable") return "unknown";
+        const probed = await probeFile(cand);
+        if (probed.status === "file") return (await inspectConfig(cand)).mode;
+        if (probed.status === "unreadable") {
+          note(cand, probed.reason);
+          return "unknown";
+        }
         if (cur === ".") break;
         const parent = posix.dirname(cur);
         cur = parent === cur ? "." : parent;
       }
       if (configDir !== ".") {
         const atCfg = posix.join(configDir, "tsconfig.json");
-        const status = await probeFile(atCfg);
-        if (status === "file") return (await inspectConfig(atCfg)).mode;
-        if (status === "unreadable") return "unknown";
+        const probed = await probeFile(atCfg);
+        if (probed.status === "file") return (await inspectConfig(atCfg)).mode;
+        if (probed.status === "unreadable") {
+          note(atCfg, probed.reason);
+          return "unknown";
+        }
       }
       note(configDir === "." ? "tsconfig.json" : posix.join(configDir, "tsconfig.json"), "not_configured");
       return "unknown";
@@ -415,12 +501,13 @@ export function createInlineTypeResolver(
     if (!envTsconfigs || envTsconfigs.length === 0) {
       return resolveForDir(posix.dirname(posix.normalize(fromFile)));
     }
-    let combined: InlineTypeMode = "erase";
+    let agreed: InlineTypeMode | null = null;
     for (let i = 0; i < envTsconfigs.length; i++) {
-      combined = combineModes(combined, await modeForEnv(i, fromFile));
-      if (combined === "preserve") return "preserve";
+      const m = await modeForEnv(i, fromFile);
+      agreed = agreed === null ? m : agreeModes(agreed, m);
+      if (agreed === "unknown") return "unknown";
     }
-    return combined;
+    return agreed ?? "unknown";
   };
 
   return {
@@ -431,6 +518,9 @@ export function createInlineTypeResolver(
     },
     notExamined(): NotExaminedEntry[] {
       return [...notExaminedList];
+    },
+    untrusted(): Untrusted[] {
+      return [...untrustedList];
     },
   };
 }

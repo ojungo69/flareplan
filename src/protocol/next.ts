@@ -36,7 +36,7 @@ export interface NextOptions {
  * Actions about the records: obligations to run (unless a rule already asks), weak passes that need a control,
  * decisions to review, impacts to triage.
  */
-function recordActions(m: Model, results: readonly CheckResult[], impacts: readonly ChangeImpact[], linkActions: readonly Action[]): Action[] {
+function recordActions(m: Model, results: readonly CheckResult[], impacts: readonly ChangeImpact[], linkActions: readonly Action[]): { actions: Action[]; blockedAttest: Set<string> } {
   const ruleActions = actionsOf(results);
   const asked = new Set(ruleActions.flatMap((a) => (a.do.argv[1] === "attest" ? [a.do.argv[2]] : [])));
   const reviewedDecisions = new Set(
@@ -45,6 +45,7 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
   const scanBlockedDecisions = new Set(
     ruleActions.flatMap((a) => (a.why.template === "obligation_code_scan_incomplete" ? a.blocking : [])),
   );
+  const blockedAttest = new Set<string>();
   const out: Action[] = [...linkActions];
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
@@ -52,12 +53,12 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
       // A waiver is a person's call and is not undone here; a current strong pass needs nothing more.
       if (o.candidate !== d.selected || o.status === "waived") continue;
       if (obligationCurrent(m, d, o).current) continue;
-      const hasPassingRun = o.last_run !== null && o.last_run.exit_code === 0 && o.last_run.tests_counted >= 1;
-      if (m.code && hasPassingRun) {
+      if (m.code) {
         const depDrift = staleCodeDeps(m, d);
         const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
         const testDrift = testChanged(m, o);
         if (hasStaleDeps || testDrift) {
+          blockedAttest.add(o.id);
           if (!reviewedDecisions.has(d.id)) {
             reviewedDecisions.add(d.id);
             out.push(
@@ -76,6 +77,7 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
         }
         const gaps = codeScanGaps(m.code);
         if (gaps.length > 0) {
+          blockedAttest.add(o.id);
           if (!scanBlockedDecisions.has(d.id)) {
             scanBlockedDecisions.add(d.id);
             out.push(
@@ -142,7 +144,7 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
       }),
     );
   }
-  return out;
+  return { actions: out, blockedAttest };
 }
 
 /** Decision blockers first, then scope tokens, then fails by severity, then stale evidence, then the rest (spec §13.3). */
@@ -205,11 +207,12 @@ export function nextActions(m: Model, results: readonly CheckResult[], opts: Nex
     const link = linkCodeAction(r, m.code);
     return link ? [link] : [];
   });
+  const { actions: recActions, blockedAttest } = recordActions(m, results, impacts, linkActions);
   const linking = new Set(linkActions.flatMap((a) => a.blocking));
   const refused = (a: Action) =>
-    (a.do.argv[1] === "attest" && waived.has(a.do.argv[2] ?? "")) || (a.kind === "link_code" && a.blocking.length === 0 && a.do.argv[1] === "req" && a.do.argv[2] === "link" && linking.has(a.do.argv[3] ?? ""));
+    (a.do.argv[1] === "attest" && (waived.has(a.do.argv[2] ?? "") || blockedAttest.has(a.do.argv[2] ?? ""))) || (a.kind === "link_code" && a.blocking.length === 0 && a.do.argv[1] === "req" && a.do.argv[2] === "link" && linking.has(a.do.argv[3] ?? ""));
   const seen = new Set<string>();
-  const all = ranked([...actionsOf(results), ...recordActions(m, results, impacts, linkActions)], results).filter((a) => !refused(a) && !seen.has(a.id) && seen.add(a.id));
+  const all = ranked([...actionsOf(results), ...recActions], results).filter((a) => !refused(a) && !seen.has(a.id) && seen.add(a.id));
   const related = opts.for === undefined ? null : relatedTo(m, opts.for, impacts);
   const kept = related === null ? all : all.filter((a) => a.blocking.some((b) => related.has(b)) || a.do.argv.some((x) => related.has(x)));
   const limit = opts.limit ?? Number.POSITIVE_INFINITY;

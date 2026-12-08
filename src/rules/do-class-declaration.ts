@@ -10,7 +10,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 25,
+  version: 26,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
