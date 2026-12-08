@@ -16,6 +16,7 @@ import {
   namesOnly,
   type N,
   type NotExamined,
+  nodesWithin,
   outerOf,
   spot,
   unitName,
@@ -71,6 +72,8 @@ interface Variables {
   keyOf(id: N): string | null;
   /** Whether the variable keeps the value it is declared with: never assigned, declared again, or a `var` in a loop. */
   fixed(key: string): boolean;
+  /** Whether any member of the variable's object is ever mutated (`x.y = ...`, `x.n++`, `delete x.y`). */
+  membersChanged(key: string): boolean;
   references: Map<string, N[]>;
   /** What a `.bind()` argument holds, the same string wherever it holds the same value, and whether it is proven non-null. */
   valueOf(arg: N, runNode: N): BindArg;
@@ -373,6 +376,7 @@ function variables(ctx: Ctx): Variables {
     keyOf,
     references,
     fixed: (key) => !rebound.has(key),
+    membersChanged: (key) => membersSet.has(key),
     valueOf(arg, runNode) {
       const a = unwrap(arg);
       const num = numericLiteral(a);
@@ -706,6 +710,34 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       }
       return false;
     };
+    const objPropImmutable = (objIdent: N, initObj: N): boolean => {
+      const k = vars.keyOf(objIdent);
+      if (!k || !vars.fixed(k) || vars.membersChanged(k)) return false;
+      const d = declarationOf(objIdent, ctx);
+      if (!d || d.site.type !== "VariableDeclarator" || !d.site.init) return false;
+      const vd = ctx.parent.get(d.site);
+      if (vd && ctx.parent.get(vd)?.type === "ExportNamedDeclaration") return false;
+      if ((initObj.properties as N[]).some((p) => p.type !== "Property" || keyName(p.key, p.computed) === null)) return false;
+      for (const r of vars.references.get(k) ?? []) {
+        if (r === d.site.id || namesOnly(ctx, r)) continue;
+        const { cur, parent } = outerOf(r, ctx);
+        if (parent?.type !== "MemberExpression" || parent.object !== cur || memberName(parent) === null) return false;
+      }
+      for (const node of nodesWithin(ctx, initObj)) {
+        if (node.type !== "ThisExpression") continue;
+        const { cur, parent } = outerOf(node, ctx);
+        if (parent?.type !== "MemberExpression" || parent.object !== cur || memberName(parent) === null) return false;
+        const outer = outerOf(parent, ctx);
+        if (
+          (outer.parent?.type === "AssignmentExpression" && outer.parent.left === outer.cur) ||
+          outer.parent?.type === "UpdateExpression" ||
+          (outer.parent?.type === "UnaryExpression" && outer.parent.operator === "delete")
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
     const resolveFnUnit = (expr: N, depth = 0, seen = new Set<string>()): Fn | null => {
       if (depth > 16) return null;
       const e: N = unwrap(expr);
@@ -749,11 +781,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             }
           }
         } else if (obj.type === "Identifier") {
-          const k = vars.keyOf(obj);
           const d = declarationOf(obj, ctx);
-          if (k && vars.fixed(k) && d?.site.type === "VariableDeclarator" && d.site.init) {
+          if (d?.site.type === "VariableDeclarator" && d.site.init) {
             const initObj = unwrap(d.site.init);
-            if (initObj.type === "ObjectExpression") {
+            if (initObj.type === "ObjectExpression" && objPropImmutable(obj, initObj)) {
               const m = (initObj.properties as N[]).findLast((q) => q.type === "Property" && q.kind === "init" && keyName(q.key, q.computed) === prop);
               return m?.value ? resolveFnUnit(m.value, depth + 1, seen) : null;
             }
@@ -762,6 +793,32 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       }
       return null;
     };
+    const memberAssignedFns = new Map<string, Set<Fn>>();
+    const addMemberFn = (prop: string, fn: Fn | null) => {
+      if (!fn) return;
+      (memberAssignedFns.get(prop) ?? memberAssignedFns.set(prop, new Set()).get(prop)!).add(fn);
+    };
+    for (const n of ctx.nodes) {
+      if (n.type === "AssignmentExpression") {
+        const lhs = unwrap(n.left);
+        const prop = lhs.type === "MemberExpression" ? memberName(lhs) : null;
+        if (prop !== null) addMemberFn(prop, resolveFnUnit(n.right));
+      } else if (n.type === "CallExpression") {
+        const c = unwrap(n.callee);
+        const obj = c.type === "MemberExpression" ? unwrap(c.object) : null;
+        if (obj?.type === "Identifier" && obj.name === "Object" && !declarationOf(obj, ctx) && memberName(c) === "assign") {
+          for (const a of n.arguments.slice(1) as N[]) {
+            const u = unwrap(a);
+            if (u.type !== "ObjectExpression") continue;
+            for (const q of u.properties as N[]) {
+              if (q.type !== "Property" || q.kind !== "init") continue;
+              const prop = keyName(q.key, q.computed);
+              if (prop !== null && q.value) addMemberFn(prop, resolveFnUnit(q.value));
+            }
+          }
+        }
+      }
+    }
     type CallEdge = { call: N; target: Fn; directInUnit: boolean; settledBeforeNext: boolean; settledAtReturn: boolean };
     const directEdges = new Map<Fn, CallEdge[]>();
     const escapeRefs = new Map<Fn, { node: N; target: Fn }[]>();
@@ -770,9 +827,30 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       if (n.type !== "CallExpression") continue;
       const callee = unwrap(n.callee);
       const target = resolveFnUnit(callee);
-      if (!target) continue;
       const fn = ctx.fnOf.get(n)!;
       const unit = unitOf(fn);
+      if (!target) {
+        if (callee.type === "MemberExpression") {
+          const prop = memberName(callee);
+          const obj = unwrap(callee.object);
+          if (prop !== null) {
+            const cands = new Set<Fn>(memberAssignedFns.get(prop) ?? []);
+            if (obj.type === "Identifier") {
+              const d = declarationOf(obj, ctx);
+              const initObj = d?.site.type === "VariableDeclarator" && d.site.init ? unwrap(d.site.init) : null;
+              if (initObj?.type === "ObjectExpression") {
+                const m = (initObj.properties as N[]).findLast((q) => q.type === "Property" && q.kind === "init" && keyName(q.key, q.computed) === prop);
+                const initFn = m?.value ? resolveFnUnit(m.value) : null;
+                if (initFn) cands.add(initFn);
+              }
+            }
+            for (const cand of cands) {
+              (escapeRefs.get(unit) ?? escapeRefs.set(unit, []).get(unit)!).push({ node: n, target: cand });
+            }
+          }
+        }
+        continue;
+      }
       directCallees.add(callee);
       (directEdges.get(unit) ?? directEdges.set(unit, []).get(unit)!).push({
         call: n,
@@ -879,16 +957,16 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         s.shape.op === "insert" && !read.stmt.executionUnseen && !s.executionUnseen
           ? sameValues(read.stmt, read.runs, s, runs, after, last)
           : { same: [], nonNull: [] };
-      type ClearVerdict = "none" | "unknown" | "overlaps";
-      const mergeVerdict = (a: ClearVerdict, b: ClearVerdict): ClearVerdict =>
-        a === "overlaps" || b === "overlaps" ? "overlaps" : a === "unknown" || b === "unknown" ? "unknown" : "none";
+      type ClearVerdict = "none" | "noop_update" | "unknown" | "overlaps";
+      const CLEAR_RANK: Record<ClearVerdict, number> = { none: 0, noop_update: 1, unknown: 2, overlaps: 3 };
+      const mergeVerdict = (a: ClearVerdict, b: ClearVerdict): ClearVerdict => (CLEAR_RANK[a] >= CLEAR_RANK[b] ? a : b);
       const clearVerdict: ClearVerdict = (() => {
         if (s.shape.op !== "insert" || !helperGraph) return "none";
         const matchingClears = clearStmts.filter(
           (t) =>
             t.binding === s.binding &&
             sqlLower(t.shape.table ?? "") === sqlLower(table) &&
-            (t.shape.op === "delete" || keyed.some((c) => updatedColumns(t.sql ?? "").has(c))),
+            (t.shape.op === "delete" || updateAssignments(t.sql ?? "").assignments.some((a) => keyed.includes(a.column))),
         );
         if (matchingClears.length === 0) return "none";
         const { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop, vars } = helperGraph;
@@ -913,33 +991,40 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           if (v === null) return null;
           return paramMap?.get(v)?.value ?? v;
         };
-        const classifyClearRun = (t: D1Stmt, x: D1Run, paramMap?: Map<string, BindArg>): "disjoint" | "unknown" | "overlaps" => {
+        const classifyClearRun = (t: D1Stmt, x: D1Run, paramMap?: Map<string, BindArg>): "disjoint" | "noop_update" | "unknown" | "overlaps" => {
           const runArgs = x.args?.length === paramCount(t.sql ?? "") ? x.args : null;
-          if (t.shape.op === "update") {
-            const ua = updateAssignments(t.sql ?? "");
-            if (!ua.orReplace) {
-              const touched = ua.assignments.filter((a) => !a.selfAssign && keyed.includes(a.column));
-              if (touched.length === 0) return "disjoint";
-              const allUnchanged = touched.every((a) => {
-                if (a.pinnedValue === null) return false;
-                const vNew = resolveWithParams(a.pinnedValue, runArgs, paramMap);
-                const vRow = insertPins.get(a.column);
-                return vNew !== null && vRow !== undefined && vNew === vRow;
-              });
-              if (allUnchanged) return "disjoint";
+          const wc = whereConjuncts(t.sql ?? "");
+          const ua = t.shape.op === "update" ? updateAssignments(t.sql ?? "") : null;
+          const targetSet = ua ? new Set(ua.targetNames) : null;
+          const isTargetConjunct = (q: { qualifier: string | null }): boolean => {
+            if (!ua) return true;
+            if (ua.hasFrom) return q.qualifier !== null && targetSet!.has(q.qualifier);
+            return q.qualifier === null || targetSet!.has(q.qualifier);
+          };
+          if (wc.hasWhere) {
+            for (const c of wc.qualified) {
+              if (!isTargetConjunct(c)) continue;
+              const vClear = resolveWithParams(c.token, runArgs, paramMap);
+              const vRow = insertPins.get(c.column);
+              if (vClear !== null && vRow !== undefined && valuesDisjoint(vClear, vRow)) return "disjoint";
             }
           }
-          const wc = whereConjuncts(t.sql ?? "");
-          if (!wc.hasWhere) return "overlaps";
-          for (const [col, token] of wc.entries) {
-            const vClear = resolveWithParams(token, runArgs, paramMap);
-            const vRow = insertPins.get(col);
-            if (vClear !== null && vRow !== undefined && valuesDisjoint(vClear, vRow)) return "disjoint";
+          if (ua && !ua.orReplace) {
+            const touched = ua.assignments.filter((a) => !a.selfAssign && keyed.includes(a.column));
+            if (touched.length === 0) return "noop_update";
+            const allUnchanged = touched.every((a) => {
+              if (a.pinnedValue === null) return false;
+              const vNew = resolveWithParams(a.pinnedValue, runArgs, paramMap);
+              const vRow = insertPins.get(a.column);
+              return vNew !== null && vRow !== undefined && vNew === vRow;
+            });
+            if (allUnchanged) return "noop_update";
           }
-          if (wc.allPinned && wc.entries.length > 0) {
-            const allMatch = wc.entries.every(([col, token]) => {
-              const vClear = resolveWithParams(token, runArgs, paramMap);
-              const vRow = insertPins.get(col);
+          if (!wc.hasWhere) return "overlaps";
+          if ((!ua || !ua.hasFrom) && wc.allPinned && wc.qualified.length > 0 && wc.qualified.every(isTargetConjunct)) {
+            const allMatch = wc.qualified.every((c) => {
+              const vClear = resolveWithParams(c.token, runArgs, paramMap);
+              const vRow = insertPins.get(c.column);
               return vClear !== null && vRow !== undefined && vClear === vRow;
             });
             if (allMatch) return "overlaps";
@@ -1155,6 +1240,11 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           }
           return state;
         };
+        const unseenOutcome = (t: D1Stmt): ClearVerdict => {
+          if (t.shape.op !== "update") return "unknown";
+          const ua = updateAssignments(t.sql ?? "");
+          return !ua.orReplace && !ua.assignments.some((a) => !a.selfAssign && keyed.includes(a.column)) ? "noop_update" : "unknown";
+        };
         let verdict: ClearVerdict = "none";
         for (const { t, x } of directClearsByUnit.get(execUnit) ?? []) {
           const kind = classifyClearRun(t, x);
@@ -1164,13 +1254,13 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           const effKind: ClearVerdict = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
           if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) verdict = mergeVerdict(verdict, effKind);
           else if (sharesLoop(execUnit, x.node, readNode, writeNode) || (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node)))) {
-            verdict = mergeVerdict(verdict, "unknown");
+            verdict = mergeVerdict(verdict, kind === "noop_update" ? "noop_update" : "unknown");
           }
         }
         for (const t of matchingClears) {
           for (const r of unseenClearRefs.get(t) ?? []) {
             if (r.unit === execUnit && execState(r.node, execUnit, undefined, writeNode) !== "never" && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
-              verdict = mergeVerdict(verdict, "unknown");
+              verdict = mergeVerdict(verdict, unseenOutcome(t));
             }
           }
         }
@@ -1198,7 +1288,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           }
           for (const t of matchingClears) {
             if ((unseenClearRefs.get(t) ?? []).some((r) => r.unit === unit && execState(r.node, unit, paramTruth) !== "never")) {
-              outcome = mergeVerdict(outcome, "unknown");
+              outcome = mergeVerdict(outcome, unseenOutcome(t));
               settled = false;
             }
           }
@@ -1208,13 +1298,14 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             if (exec === "never") continue;
             const child = inspectUnit(e.target, callParamMap(e.call, e.target, paramMap), callParamTruth(e.call, e.target, paramTruth), visiting, depth + 1);
             if (child.outcome === "none") continue;
-            outcome = mergeVerdict(outcome, e.directInUnit && exec === "always" ? child.outcome : "unknown");
+            outcome = mergeVerdict(outcome, e.directInUnit && exec === "always" ? child.outcome : child.outcome === "noop_update" ? "noop_update" : "unknown");
             if (!e.directInUnit || exec !== "always" || !e.settledAtReturn || !child.settled) settled = false;
           }
           for (const r of escapeRefs.get(unit) ?? []) {
             if (!canReachClear.has(r.target) || execState(r.node, unit, paramTruth) === "never") continue;
-            if (inspectUnit(r.target, undefined, undefined, visiting, depth + 1).outcome !== "none") {
-              outcome = mergeVerdict(outcome, "unknown");
+            const esc = inspectUnit(r.target, undefined, undefined, visiting, depth + 1);
+            if (esc.outcome !== "none") {
+              outcome = mergeVerdict(outcome, esc.outcome === "noop_update" ? "noop_update" : "unknown");
               settled = false;
             }
           }
@@ -1228,23 +1319,27 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           const res = inspectUnit(e.target, callParamMap(e.call, e.target), callParamTruth(e.call, e.target), new Set([execUnit]), 0);
           if (res.outcome === "none") continue;
           if (e.call.start > after && e.call.start < last) {
-            verdict = mergeVerdict(verdict, e.directInUnit && exec === "always" ? res.outcome : "unknown");
+            verdict = mergeVerdict(verdict, e.directInUnit && exec === "always" ? res.outcome : res.outcome === "noop_update" ? "noop_update" : "unknown");
           } else if (sharesLoop(execUnit, e.call, readNode, writeNode) || (e.call.start < last && (!e.directInUnit || exec !== "always" || !e.settledBeforeNext || !res.settled))) {
-            verdict = mergeVerdict(verdict, "unknown");
+            verdict = mergeVerdict(verdict, res.outcome === "noop_update" ? "noop_update" : "unknown");
           }
         }
         for (const r of escapeRefs.get(execUnit) ?? []) {
           if (!canReachClear.has(r.target) || execState(r.node, execUnit, undefined, writeNode) === "never") continue;
-          if ((r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) && inspectUnit(r.target, undefined, undefined, new Set([execUnit]), 0).outcome !== "none") {
-            verdict = mergeVerdict(verdict, "unknown");
+          if (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) {
+            const esc = inspectUnit(r.target, undefined, undefined, new Set([execUnit]), 0);
+            if (esc.outcome !== "none") {
+              verdict = mergeVerdict(verdict, esc.outcome === "noop_update" ? "noop_update" : "unknown");
+            }
           }
         }
         return verdict;
       })();
-      const mitigations = clearVerdict === "none" ? rawMitigations : [];
+      const mitigations = clearVerdict === "none" || clearVerdict === "noop_update" ? rawMitigations : [];
       const clearUnknown = !overwrites && clearVerdict === "unknown" && (rawMitigations.length > 0 || rawSame.length > 0);
-      const same = clearVerdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
-      const nonNull = clearVerdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
+      const keyedNoopUpdate = !overwrites && clearVerdict === "noop_update" && (rawMitigations.length > 0 || rawSame.length > 0);
+      const same = clearVerdict === "none" || clearVerdict === "noop_update" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
+      const nonNull = clearVerdict === "none" || clearVerdict === "noop_update" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
       const execFn = unitName(execUnit);
       drafts.push({
         symbol: execFn,
@@ -1258,6 +1353,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           write_loc: locAt(ctx, s.call.start),
           mitigations,
           ...(clearUnknown ? { intervening_clear_unknown: true as const } : {}),
+          ...(keyedNoopUpdate ? { keyed_noop_update: true as const } : {}),
           ...(same.length > 0 ? { same_value_columns: same } : {}),
           ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
         },

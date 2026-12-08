@@ -134,7 +134,7 @@ describe("Codex round-4 findings: code scanner and rules", () => {
     const resC = bindingDeclaredVsUsed.evaluate(
       model({ config: loadedC.config, code: codeC, settings: envSettings, inheritance: loadInheritanceTable() }),
     );
-    expect(resC.find((r) => r.subject === "preview.main")).toMatchObject({ status: "unknown", severity: "high" });
+    expect(resC.find((r) => r.subject === "environments[1].main")).toMatchObject({ status: "unknown", severity: "high" });
   });
 
   it("R4-2 does not count ack() inside unconfirmed scheduled/wrapper callbacks or unawaited async IIFEs", async () => {

@@ -233,7 +233,7 @@ describe("Codex round-7 findings: proposal symlinked publish & DLQ untrusted map
       expect(env.untrusted).toContainEqual(
         expect.objectContaining({
           source: "config wrangler.jsonc#environments[1].queues.consumers[0].wrangler_path",
-          text: `env.${envName}.queues.consumers[0]`,
+          text: `env[${JSON.stringify(envName)}].queues.consumers[0]`,
         }),
       );
       for (const a of env.actions) {

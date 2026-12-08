@@ -347,7 +347,7 @@ function serializeStaticVal(v: StaticVal): string {
 type Role = "env" | "batch" | "messages" | "message";
 type Decl = NonNullable<ReturnType<typeof declarationOf>>;
 type AckOrigin = { kind: "param"; index: number } | { kind: "decl"; decl: Decl };
-type Target = { fn: N; given: Map<string, Role>; givenValues: Map<string, StaticVal>; args: N[] };
+type Target = { fn: N; given: Map<string, Role>; givenValues: Map<string, StaticVal>; args: N[]; unconfirmed?: boolean };
 type Bound = {
   scope: N;
   from: N | null;
@@ -671,6 +671,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const objectEscapesInFn = (ident: N, allowRef?: N): boolean => {
       const decl = declarationOf(ident, ctx);
       if (!decl) return true;
+      const varDecl = decl.site.type === "VariableDeclarator" ? ctx.parent.get(decl.site) : null;
+      if (varDecl && ctx.parent.get(varDecl)?.type === "ExportNamedDeclaration") return true;
       return (idents.get(ident.name) ?? []).some((r) => {
         if (r === allowRef || !within(r, decl.scope) || namesOnly(ctx, r) || declarationOf(r, ctx) !== decl || isDeclId(r, decl)) return false;
         const { cur, parent } = outerOf(r, ctx);
@@ -937,7 +939,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       return { kind: "obj", props, complete };
     };
-    const withArgs = (fn: N, args: N[], message = false, argsKnown = true): Target => {
+    const withArgs = (fn: N, args: N[], message = false, argsKnown = true, unconfirmed = false): Target => {
       const given = new Map<string, Role>();
       const givenValues = new Map<string, StaticVal>();
       let spreadSeen = false;
@@ -996,7 +998,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           }
         }
       }
-      return { fn, given, givenValues, args };
+      return unconfirmed ? { fn, given, givenValues, args, unconfirmed: true } : { fn, given, givenValues, args };
     };
     const leafMemo = new Map<N, N[]>();
     const leavesOf = (expr: N, depth = 0): N[] => {
@@ -1015,8 +1017,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       leafMemo.set(e, distinct);
       return distinct;
     };
-    /** A literal object's statically selected method. Unknown writes or escapes invalidate the selection. */
-    const fnRef = (expr: N, depth = 0): N | null => {
+    /** A literal object's statically selected method. Escaping objects remain unconfirmed (side effects only). */
+    const fnRefInfo = (expr: N, depth = 0): { fn: N; unconfirmed: boolean } | null => {
       if (depth > CHAIN_MAX) return null;
       const e = unwrap(expr);
       if (e.type === "Identifier") {
@@ -1026,9 +1028,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const rawInit = valueOf(e);
         const init = rawInit ? unwrap(rawInit) : null;
         const topFn = declarationOf(e, ctx)?.scope === program && functions.get(e.name) === init;
-        if (isFunction(init) && (parts.has(init) || topFn || (!!captured && !!local) || init === f)) return init;
+        if (isFunction(init) && (parts.has(init) || topFn || (!!captured && !!local) || init === f)) return { fn: init, unconfirmed: false };
         if (init?.type === "Identifier" && (local ? local.fixed : declarationOf(e, ctx)?.scope === program && topConsts.has(e.name))) {
-          return fnRef(init, depth + 1);
+          return fnRefInfo(init, depth + 1);
         }
         return null;
       }
@@ -1039,12 +1041,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (obj.type === "ThisExpression") {
         // A nested non-arrow function has its own this.
         for (let fn = ctx.fnOf.get(e)?.node; fn; fn = ctx.fnOf.get(fn)?.parent?.node) {
-          if ([...methods.values()].includes(fn)) return methods.get(method) ?? null;
+          if ([...methods.values()].includes(fn)) {
+            const target = methods.get(method) ?? null;
+            return target ? { fn: target, unconfirmed: false } : null;
+          }
           if (fn.type !== "ArrowFunctionExpression") break;
         }
         return null;
       }
       if (obj.type !== "Identifier") return null;
+      const unconfirmed = objectEscapesInFn(obj);
       const objLocal = resolve(obj);
       if (redeclared.has(obj) || (objLocal && (!objLocal.simple || objLocal.loop))) return null;
       const rawObj = valueOf(obj);
@@ -1053,21 +1059,24 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const prop = (init.properties as N[]).findLast((p) => keyName(p.key, p.computed) === method);
       if (prop?.kind !== "init") return null;
       const val = unwrap(prop.value);
-      return isFunction(val) ? val : fnRef(val, depth + 1);
+      if (isFunction(val)) return { fn: val, unconfirmed };
+      const inner = fnRefInfo(val, depth + 1);
+      return inner ? { fn: inner.fn, unconfirmed: unconfirmed || inner.unconfirmed } : null;
     };
+    const fnRef = (expr: N, depth = 0): N | null => fnRefInfo(expr, depth)?.fn ?? null;
     const targetOf = (n: N): Target | null => {
       if (n.type !== "CallExpression") return null;
       const callee = unwrap(n.callee);
-      const fn = fnRef(callee);
-      if (fn) return withArgs(fn, n.arguments);
+      const ref = fnRefInfo(callee);
+      if (ref) return withArgs(ref.fn, n.arguments, false, true, ref.unconfirmed);
       const method = memberName(callee);
       if (method !== "call" && method !== "apply") return null;
-      const via = fnRef(callee.object);
+      const via = fnRefInfo(callee.object);
       if (!via) return null;
       const list = n.arguments[1] ? unwrap(n.arguments[1]) : null;
       const applyList = !n.arguments[1] ? [] : list?.type === "ArrayExpression" && list.elements.every(Boolean) ? list.elements : [];
       const argsKnown = method === "call" || !n.arguments[1] || (list?.type === "ArrayExpression" && list.elements.every(Boolean));
-      return withArgs(via, method === "call" ? n.arguments.slice(1) : applyList, false, argsKnown);
+      return withArgs(via.fn, method === "call" ? n.arguments.slice(1) : applyList, false, argsKnown, via.unconfirmed);
     };
     const callbackOf = (leaf: N, messages: boolean): Target[] => {
       const bind = leaf.type === "CallExpression" && memberName(unwrap(leaf.callee)) === "bind";
@@ -1194,7 +1203,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (n.type !== "CallExpression" && n.type !== "NewExpression") return false;
       if (n.arguments.some((a: N) => a.type === "SpreadElement")) return false;
       if (allowedPrimitive(n)) return true;
-      if (t && unwrap(n.callee).type === "Identifier" && directFunction(t.fn, ctx)) return n.arguments.every((a: N) => plainArgument(a));
+      if (t && !t.unconfirmed && unwrap(n.callee).type === "Identifier" && directFunction(t.fn, ctx)) return n.arguments.every((a: N) => plainArgument(a));
       if (!messageIterator(n) || n.arguments.length !== 1) return false;
       const method = memberName(unwrap(n.callee));
       const cb: N = unwrap(n.arguments[0]);
@@ -1523,7 +1532,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (target) {
         (callsTo.get(target.fn) ?? callsTo.set(target.fn, new Set()).get(target.fn)!).add(n);
         const exec = inlineExecutionConfirmed(n);
-        if (exec !== null && !target.fn.generator && s.branchReachable(n)) {
+        if (exec !== null && !target.fn.generator && !target.unconfirmed && s.branchReachable(n)) {
           run(target, isAwaited(n, ctx), key !== null && isReturnedFrom(n, ctx, f), exec === "async");
         } else {
           // Side effects inside unconfirmed or statically dead call sites still count, without propagating per-message ack.

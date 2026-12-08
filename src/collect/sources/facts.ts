@@ -325,23 +325,23 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
 }
 
 /**
- * `facts retire`, a person's retirement of a stale fact whose quote was permanently removed upstream (terminal only).
+ * `facts retire`, a person's retirement of a stale or unavailable fact (`facts retire`, terminal only).
  * Clears `needs_review` while keeping `freshness: "stale"` so it never counts as current again.
  */
 export async function retireFact(ledger: Ledger, id: string, reason: string, now: string): Promise<SourceFact> {
   const why = reason.replace(HIDDEN, "").replace(/\s+/g, " ").trim();
   if (why === "" || why.length > 300) {
-    throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why this stale fact is being retired, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
+    throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why this stale or unavailable fact is being retired, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
   }
   const { facts, rev } = await factState(ledger);
   const f = facts.find((x) => x.id === id);
   if (!f) throw new FlareplanError("E_UNKNOWN_FACT", { path: "argv", expected: "a known fact ID", got: id, did_you_mean: didYouMean(id, facts.map((x) => x.id)) });
-  if (f.set_aside || f.freshness !== "stale") {
+  if (f.set_aside || (f.freshness !== "stale" && f.freshness !== "unavailable")) {
     const got = f.set_aside ? "set_aside" : f.freshness;
-    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a stale fact whose quote was not found on its page, not set aside", got });
+    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a stale or unavailable fact, not set aside", got });
   }
-  if (f.retired?.reason === why && !f.needs_review) return f;
-  await ledger.write("SourceFact", contentOf({ ...f, freshness: "stale", needs_review: false, retired: { at: now, reason: why } }), { expectRevision: rev.get(id) ?? null, actor: "human", now });
+  if (f.freshness === "stale" && f.retired?.reason === why && !f.needs_review) return f;
+  await ledger.write("SourceFact", contentOf({ ...f, freshness: "stale", freshness_episode: freshnessEpisode(f, "stale"), needs_review: false, retired: { at: now, reason: why } }), { expectRevision: rev.get(id) ?? null, actor: "human", now });
   return (await ledger.read("SourceFact", id))!;
 }
 
@@ -381,7 +381,7 @@ export async function reviewFact(ledger: Ledger, id: string, now: string): Promi
                 template: "source_sync_needed",
                 params: { fact: f.id },
                 argv: ["sources", "sync"],
-                doneWhen: `fact ${f.id} is current after sources sync and ready for facts review`,
+                doneWhen: `fact ${f.id} is current after sources sync and ready for facts review, or retired with facts retire ${f.id} --reason <why> if permanently unavailable`,
               }),
             }),
     });

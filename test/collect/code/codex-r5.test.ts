@@ -147,7 +147,7 @@ describe("Codex round-5 findings: code scanner, walk caps and rules", () => {
     const bindResB = bindingDeclaredVsUsed.evaluate(
       model({ config: loadedB.config, code: codeB, settings: envSettings, inheritance: loadInheritanceTable() }),
     );
-    expect(bindResB.find((r) => r.subject === "staging.main")).toMatchObject({ status: "unknown" });
+    expect(bindResB.find((r) => r.subject === "environments[1].main")).toMatchObject({ status: "unknown" });
     const doCfgB = {
       ...loadedB.config!,
       environments: loadedB.config!.environments.map((e) => (e.name === "staging" ? { ...e, unresolved: [{ key: "main", reason: "dynamic" }] } : e)),

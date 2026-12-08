@@ -2,7 +2,9 @@ import { posix } from "node:path";
 import { snapshotStale } from "../collect/account/inventory.ts";
 import { configEntrypoints, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { CONFIG_NAMES } from "../collect/config/detect.ts";
+import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { AccountSnapshot } from "../core/schema/account.ts";
 import type { Binding, EnvConfig } from "../core/schema/config.ts";
@@ -83,7 +85,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 13,
+  version: 14,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -121,12 +123,14 @@ export const bindingDeclaredVsUsed: Rule = {
     const configDir = posix.dirname(config.file);
     const secretCandidates = new Set(m.code.secret_names.map((s) => s.name));
     const out: CheckResult[] = [];
-    for (const env of config.environments) {
+    for (const [envIndex, env] of config.environments.entries()) {
       const isTop = env === top;
       const { rawMain, mainUnresolved } = resolveEnvMain(config, env);
       const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
       if (!legacyUses && mainUnresolved) {
-        const subject = `${env.name}.main`;
+        const isDefault = envIndex === 0 && env.name === "default";
+        const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
+        const configPath = isDefault ? "main" : `environments[${envIndex}].main`;
         const unresolvedKeys = env.unresolved.filter((u) => u.key === "*" || u.key === "main").map((u) => u.key);
         out.push(
           result(rule, {
@@ -135,8 +139,10 @@ export const bindingDeclaredVsUsed: Rule = {
             provenance: "observed",
             status: "unknown",
             severity: "high",
-            message: `The entrypoint (main) for the ${env.name} environment could not be read literally, so binding usage for ${env.name} could not be checked.`,
-            evidence: [{ type: "config", file: config.file, path: (env.name === "default" ? "main" : `env.${env.name}.main`).slice(0, 200) }],
+            message: isDefault
+              ? "The entrypoint (main) for the default environment could not be read literally, so binding usage for default could not be checked."
+              : `The entrypoint (main) for environments[${envIndex}] could not be read literally, so binding usage for that environment could not be checked.`,
+            evidence: [{ type: "config", file: config.file, path: configPath }],
             scope: {
               ...scope,
               not_examined: [
@@ -148,10 +154,12 @@ export const bindingDeclaredVsUsed: Rule = {
               makeAction(`binding.declared-vs-used:${subject}`, {
                 kind: "ask_user",
                 actor: "user",
-                template: "config_unresolved",
-                params: { binding: "main", env: env.name },
+                template: "config_unresolved_main",
+                params: { binding: "main", env_index: envIndex, config_path: configPath },
                 argv: ["check"],
-                doneWhen: `main is written literally in the config for ${env.name}`,
+                doneWhen: isDefault
+                  ? "main is written literally in the config for default"
+                  : `main is written literally in the config for environments[${envIndex}]`,
               }),
             ],
           }),
@@ -303,3 +311,30 @@ export const bindingDeclaredVsUsed: Rule = {
     return out;
   },
 };
+
+/** External environment names and real Wrangler config paths for `config_unresolved_main` actions (spec §13.2). */
+export function configMainUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
+  const cfg = model?.config;
+  if (!cfg) return [];
+  const seen = new Set<string>();
+  const out: Untrusted[] = [];
+  const push = (source: string, text: string | null) => {
+    if (!text) return;
+    const key = `${source}\0${text}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ source, provenance: "observed", text });
+  };
+  for (const a of actions) {
+    if (a.why.template !== "config_unresolved_main") continue;
+    const ei = a.why.params.env_index;
+    const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : "main";
+    if (typeof ei !== "number") continue;
+    const env = cfg.environments[ei];
+    if (!env) continue;
+    const wranglerPath = env.name === "default" ? "main" : pathKey(["env", env.name, "main"]);
+    push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
+    if (env.name !== "default") push(`config ${cfg.file}#${configPath}.env`, env.name);
+  }
+  return out;
+}

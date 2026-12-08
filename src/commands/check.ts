@@ -8,6 +8,7 @@ import type { CheckResult } from "../core/schema/records.ts";
 import { evaluatePredicate } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
+import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
 import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
@@ -74,16 +75,17 @@ function fullReview(m: Model): { overview: object; results: CheckResult[]; untru
         ? "This source fact is flagged for review: its page or quote changed, or it was not reviewed yet."
         : f.freshness === "stale"
           ? "This source fact is flagged for review, but its quote was not found on its page. Retire it or re-verify it."
-          : "This source fact is flagged for review, but it is currently unavailable. Refresh sources before reviewing it.",
+          : "This source fact is flagged for review, but it is currently unavailable. Refresh sources before reviewing it, or retire it if the source is permanently gone.",
       evidence: [{ type: "fact", id: f.id }],
       scope: { examined: [f.id], not_examined: [] },
-      actions: [
-        ready
-          ? makeAction(`needs-review:${f.id}`, { kind: "ask_user", actor: "user", template: "fact_needs_review", argv: ["facts", "review", f.id], doneWhen: `fact ${f.id} no longer needs review` })
-          : f.freshness === "stale"
-            ? makeAction(`needs-review-retire:${f.id}`, { kind: "ask_user", actor: "user", blocking: [f.id], template: "fact_stale_retire", params: { fact: f.id }, argv: ["facts", "retire", f.id, "--reason", "<why>"], doneWhen: `fact ${f.id} is retired or verified current again` })
-            : makeAction(`needs-review-sync:${f.id}`, { kind: "ask_user", actor: "agent", template: "source_sync_needed", params: { fact: f.id }, argv: ["sources", "sync"], doneWhen: `fact ${f.id} is current and ready for review` }),
-      ],
+      actions: ready
+        ? [makeAction(`needs-review:${f.id}`, { kind: "ask_user", actor: "user", template: "fact_needs_review", argv: ["facts", "review", f.id], doneWhen: `fact ${f.id} no longer needs review` })]
+        : f.freshness === "stale"
+          ? [makeAction(`needs-review-retire:${f.id}`, { kind: "ask_user", actor: "user", blocking: [f.id], template: "fact_stale_retire", params: { fact: f.id }, argv: ["facts", "retire", f.id, "--reason", "<why>"], doneWhen: `fact ${f.id} is retired or verified current again` })]
+          : [
+              makeAction(`needs-review-sync:${f.id}`, { kind: "ask_user", actor: "agent", template: "source_sync_needed", params: { fact: f.id }, argv: ["sources", "sync"], doneWhen: `fact ${f.id} is current and ready for review, or retired if permanently unavailable` }),
+              makeAction(`needs-review-retire:${f.id}`, { kind: "ask_user", actor: "user", blocking: [f.id], template: "fact_unavailable_retire", params: { fact: f.id }, argv: ["facts", "retire", f.id, "--reason", "<why>"], doneWhen: `fact ${f.id} is retired or verified current again` }),
+            ],
     });
   }
   const overview = {
@@ -113,7 +115,7 @@ export const check: Command = (argv, ctx) =>
     const all = [...found, ...checks, ...(full?.results ?? [])];
     const shown = flags.changed === true ? all.filter((r) => !r.reused) : all;
     const actions = actionsOf(all);
-    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, actions)];
+    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, actions), ...configMainUntrusted(model, actions)];
     const overview = full ? [full.overview] : [];
     const note = flags.changed === true ? `; showing ${shown.length} changed of ${all.length}` : "";
     const stopped = model ? "" : "ledger unreadable, no rule ran: ";

@@ -13,7 +13,7 @@ import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type Unique = CodeSnapshot["unique_constraints"][number];
-type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean; mayHaveExternalTrigger: boolean; unknownSchema: boolean };
+type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean; hasUpdateTrigger: boolean; mayHaveExternalTrigger: boolean; unknownSchema: boolean };
 type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolean; unknownSchema: boolean };
 
 // Wrangler's default when a D1 binding names no migrations_dir ("wrangler d1 migrations create" makes `migrations`).
@@ -97,7 +97,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
       tablesIn.set(dir, {
-        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, unknownSchema: t.unknownSchema }])),
+        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
         unknownSchema,
       });
@@ -180,6 +180,30 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
         const schemaNotNull = new Set(c.notNullColumns ?? []);
         return c.columns.length > 0 && c.columns.every((col) => schemaNotNull.has(col) || nonNull.includes(col));
       };
+      const updateTriggerRuledOut = Boolean(
+        tableInfo?.whole &&
+        !tableInfo.hasUpdateTrigger &&
+        !tableInfo.mayHaveExternalTrigger &&
+        !tableInfo.unknownSchema &&
+        !dirInfo?.unknownTriggers &&
+        !dirInfo?.unknownSchema,
+      );
+      if (f.keyed_noop_update) {
+        const { keyed_noop_update: _k, ...clean } = f;
+        f = clean;
+        if (!updateTriggerRuledOut) {
+          const hadMitigation =
+            f.mitigations.length > 0 ||
+            constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col))) ||
+            schemaRisk ||
+            externalTriggerRisk;
+          const { same_value_columns: _s, non_null_columns: _n, intervening_clear_unknown: _u, ...stripped } = f;
+          f = hadMitigation ? { ...stripped, mitigations: [], intervening_clear_unknown: true as const } : { ...stripped, mitigations: [] };
+          return (schemaRisk || externalTriggerRisk) && f.mitigations.length === 0 && !f.conflict_default_unknown && !f.intervening_clear_unknown
+            ? { ...f, conflict_trigger_unknown: true as const }
+            : f;
+        }
+      }
       if (f.intervening_clear_unknown) {
         if (same.length > 0) {
           const wouldHaveUnique = constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)));

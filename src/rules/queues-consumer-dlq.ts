@@ -1,3 +1,4 @@
+import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
@@ -161,7 +162,7 @@ export function configQueueUntrusted(model: Model | null, actions: readonly Acti
     const env = cfg.environments[ei];
     const consumer = env?.queue_consumers.find((c, idx) => (c.raw_index ?? idx) === ci);
     if (!env || !consumer) continue;
-    const wranglerPath = env.name === "default" ? `queues.consumers[${ci}]` : `env.${env.name}.queues.consumers[${ci}]`;
+    const wranglerPath = env.name === "default" ? pathKey(["queues", "consumers", ci]) : pathKey(["env", env.name, "queues", "consumers", ci]);
     push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
     push(`config ${cfg.file}#${configPath}.env`, env.name);
     push(`config ${cfg.file}#${configPath}.queue`, consumer.queue);

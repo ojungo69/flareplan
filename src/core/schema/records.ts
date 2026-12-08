@@ -61,7 +61,7 @@ export const SourceFact = RecordEnvelope.extend({
   origin: z.enum(["seed", "added"]),
   /** A person's resolution of a conflict (`facts resolve`, spec §8.3): this fact lost to `kept` and no longer counts. */
   set_aside: z.object({ at: IsoDateTime, kept: SfId, reason: z.string().min(1).max(300) }).optional(),
-  /** A person's retirement of a stale fact whose quote was permanently removed upstream (`facts retire`). */
+  /** A person's retirement of a stale or unavailable fact (`facts retire`). */
   retired: z.object({ at: IsoDateTime, reason: z.string().min(1).max(300) }).optional(),
 });
 export type SourceFact = z.infer<typeof SourceFact>;

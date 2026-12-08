@@ -110,6 +110,7 @@ export interface UpdateAssignment {
 export interface UpdateAssignments {
   orReplace: boolean;
   hasFrom: boolean;
+  targetNames: string[];
   assignments: UpdateAssignment[];
 }
 
@@ -161,7 +162,7 @@ const SQL_LITERAL_KEYWORD = /^(?:NULL|TRUE|FALSE|CURRENT_DATE|CURRENT_TIME|CURRE
 /** Parses top-level `SET` assignments in an `UPDATE`, identifying no-op self-assignments (`col = col`) and pinned values. */
 export function updateAssignments(sql: string): UpdateAssignments {
   const { s } = numbered(sql);
-  const empty: UpdateAssignments = { orReplace: false, hasFrom: false, assignments: [] };
+  const empty: UpdateAssignments = { orReplace: false, hasFrom: false, targetNames: [], assignments: [] };
   const masked = maskNames(s);
   if (!/^UPDATE\b/i.test(masked)) return empty;
   const span = updateClauseSpan(masked);
@@ -213,7 +214,7 @@ export function updateAssignments(sql: string): UpdateAssignments {
   const assignments = raw.map((a) =>
     (counts.get(a.column) ?? 0) > 1 ? { column: a.column, selfAssign: false, pinnedValue: null } : a,
   );
-  return { orReplace, hasFrom: span.hasFrom, assignments };
+  return { orReplace, hasFrom: span.hasFrom, targetNames: [...targetNames], assignments };
 }
 
 /** The columns an UPDATE modifies (excluding no-op self-assignments such as `slot = slot`), lower case. */
@@ -226,10 +227,17 @@ const setColumns = (s: string): Set<string> => updatedColumns(s);
 /** Columns potentially tested by a SELECT, even when its predicate supplies no comparable values. */
 export const predicateColumns = (sql: string): Set<string> => mentioned(whereOf(strip(sql)));
 
+export interface WhereConjunct {
+  qualifier: string | null;
+  column: string;
+  token: string;
+}
+
 export interface WhereConjuncts {
   hasWhere: boolean;
   allPinned: boolean;
   entries: [string, string][];
+  qualified: WhereConjunct[];
 }
 
 /**
@@ -239,22 +247,28 @@ export interface WhereConjuncts {
 export function whereConjuncts(sql: string): WhereConjuncts {
   const { s } = numbered(sql);
   const hasWhere = /\bWHERE\b/i.test(maskNames(s));
-  if (!hasWhere) return { hasWhere: false, allPinned: false, entries: [] };
+  if (!hasWhere) return { hasWhere: false, allPinned: false, entries: [], qualified: [] };
   const where = whereOf(s);
   const keywords = maskNames(where);
   if (where.trim() === "" || /[()]|\b(?:OR|BETWEEN|CASE)\b/i.test(keywords)) {
-    return { hasWhere: true, allPinned: false, entries: [] };
+    return { hasWhere: true, allPinned: false, entries: [], qualified: [] };
   }
   const cuts = [...keywords.matchAll(/\bAND\b/gi)].map((m) => m.index);
   const tests = cuts.concat(where.length).map((end, i) => where.slice(i === 0 ? 0 : cuts[i - 1]! + 3, end));
   const entries: [string, string][] = [];
+  const qualified: WhereConjunct[] = [];
   let allPinned = true;
   for (const test of tests) {
     const m = new RegExp(String.raw`^\s*${NAME}\s*==?\s*(${VALUE})\s*$`).exec(test);
-    if (m?.[1] && m[2]) entries.push([sqlLower(unquote(m[1])), m[2]]);
-    else allPinned = false;
+    if (m?.[1] && m[2]) {
+      const q = splitQualified(m[1]);
+      const col = sqlLower(q.name);
+      const qualifier = q.schema !== null ? sqlLower(q.schema) : null;
+      entries.push([col, m[2]]);
+      qualified.push({ qualifier, column: col, token: m[2] });
+    } else allPinned = false;
   }
-  return { hasWhere: true, allPinned, entries };
+  return { hasWhere: true, allPinned, entries, qualified };
 }
 
 /**
@@ -629,6 +643,7 @@ export function migratedSchema(sqlTexts: string[]) {
     notNull: Set<string>;
     notNullSoftConflict: Set<string>;
     hasInsertTrigger: boolean;
+    hasUpdateTrigger: boolean;
     mayHaveExternalTrigger: boolean;
     unknownSchema: boolean;
   };
@@ -642,6 +657,7 @@ export function migratedSchema(sqlTexts: string[]) {
     notNull: new Set<string>(),
     notNullSoftConflict: new Set<string>(),
     hasInsertTrigger: false,
+    hasUpdateTrigger: false,
     mayHaveExternalTrigger: false,
     unknownSchema: false,
   });
@@ -650,7 +666,7 @@ export function migratedSchema(sqlTexts: string[]) {
   // Indexes and triggers for persistent tables; temp tables/indexes stay separate so they never shadow main.
   const indexes = new Map<string, string>();
   const tempIndexes = new Map<string, string>();
-  const triggers = new Map<string, { table: string; tableSchema: string; isInsert: boolean }>();
+  const triggers = new Map<string, { table: string; tableSchema: string; isInsert: boolean; isUpdate: boolean }>();
   let unknownTriggers = false;
   let unknownSchema = false;
   for (const text of sqlTexts) {
@@ -766,7 +782,12 @@ export function migratedSchema(sqlTexts: string[]) {
         const schema = trigSchema ?? (onTemp ? "temp" : "main");
         const key = `${schema}\0${sqlLower(q.name)}`;
         if (m[2] && triggers.has(key)) continue;
-        triggers.set(key, { table: target, tableSchema: tSchema ?? (onTemp ? "temp" : "main"), isInsert: /^INSERT$/i.test(m[4] ?? "") });
+        triggers.set(key, {
+          table: target,
+          tableSchema: tSchema ?? (onTemp ? "temp" : "main"),
+          isInsert: /^INSERT$/i.test(m[4] ?? ""),
+          isUpdate: /^UPDATE\b/i.test(m[4] ?? ""),
+        });
       } else if ((m = RENAME.exec(s))) {
         const fq = splitQualified(m[1] ?? "");
         const from = sqlLower(fq.name);
@@ -808,6 +829,7 @@ export function migratedSchema(sqlTexts: string[]) {
           notNull: t?.notNull ?? new Set(),
           notNullSoftConflict: t?.notNullSoftConflict ?? new Set(),
           hasInsertTrigger: t?.hasInsertTrigger ?? false,
+          hasUpdateTrigger: t?.hasUpdateTrigger ?? false,
           mayHaveExternalTrigger: !t?.created || Boolean(t?.mayHaveExternalTrigger),
           unknownSchema: t?.unknownSchema ?? false,
         });
@@ -826,6 +848,7 @@ export function migratedSchema(sqlTexts: string[]) {
             t.constraints = [];
             t.whole = false;
             t.hasInsertTrigger = true;
+            t.hasUpdateTrigger = true;
             t.unknownSchema = true;
             tables.set(lower, t);
             // An unparsed RENAME TO may rename this table onto any name queried later.
@@ -862,13 +885,17 @@ export function migratedSchema(sqlTexts: string[]) {
     }
   }
   for (const tr of triggers.values()) {
-    if (!tr.isInsert || tr.tableSchema === "temp") continue;
+    if (tr.tableSchema === "temp" || (!tr.isInsert && !tr.isUpdate)) continue;
     const t = tables.get(tr.table) ?? emptyTable();
-    t.hasInsertTrigger = true;
+    if (tr.isInsert) t.hasInsertTrigger = true;
+    if (tr.isUpdate) t.hasUpdateTrigger = true;
     tables.set(tr.table, t);
   }
   for (const t of tables.values()) {
-    if (unknownTriggers) t.hasInsertTrigger = true;
+    if (unknownTriggers) {
+      t.hasInsertTrigger = true;
+      t.hasUpdateTrigger = true;
+    }
     for (const c of t.constraints) {
       const pkNotNull = c.primaryKey && (t.withoutRowid || t.strict);
       const strictNotNull = c.rowidAlias
