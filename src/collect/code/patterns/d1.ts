@@ -24,7 +24,7 @@ import {
   unwrap,
   within,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, ROWID_ALIASES, singleRowInsertValues, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, ROWID_ALIASES, singleRowColumnlessInsertValues, singleRowInsertValues, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
 import { isGlobalFetch } from "./handlers.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
@@ -32,7 +32,7 @@ const EXEC = new Set(["run", "all", "first", "raw"]);
 // Any other, `exec` first, runs SQL this scanner does not classify or returns a handle it does not follow.
 const NO_SQL = new Set(["prepare", "batch", "withSession", "getBookmark"]);
 
-export type BindArg = { value: string | null; nonNull: boolean };
+export type BindArg = { value: string | null; nonNull: boolean; isNull?: boolean };
 
 export type D1Run = { node: N; unit: Fn; at: number; checked: boolean; checkedRows: boolean; args: BindArg[] | null };
 
@@ -404,6 +404,7 @@ function variables(ctx: Ctx): Variables {
       if (a.type === "Literal" && (typeof a.value === "string" || typeof a.value === "boolean")) {
         return { value: `=${JSON.stringify(a.value)}`, nonNull: true };
       }
+      if (a.type === "Literal" && a.value === null) return { value: null, nonNull: false, isNull: true };
       const { key, path } = memberPath(a);
       if (key === null || path.includes(null) || (path.length === 0 ? rebound : changing).has(key)) return { value: null, nonNull: false };
       if (path.length > 0 && (mayEscape(key, path) || !isPlainData(key, path as string[]))) return { value: null, nonNull: false };
@@ -1140,10 +1141,19 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         if (conditional && s.shape.returning && checkedRows) rawMitigations.push("returning");
         if (s.shape.ignoresDuplicate && checked) rawMitigations.push("on_conflict");
       }
-      const { same: rawSame, nonNull: rawNonNull, fixedNonNull: rawFixedNonNull, rowidSameNonNull: rawRowidSameNonNull } =
+      const {
+        same: rawSame,
+        nonNull: rawNonNull,
+        fixedNonNull: rawFixedNonNull,
+        rowidSameNonNull: rawRowidSameNonNull,
+        posValueCount: rawPosValueCount,
+        posFixedNonNull: rawPosFixedNonNull,
+        posSameNonNull: rawPosSameNonNull,
+        posKnownNull: rawPosKnownNull,
+      } =
         s.shape.op === "insert" && !read.stmt.executionUnseen && !s.executionUnseen
           ? sameValues(read.stmt, read.runs, s, runs, after, last)
-          : { same: [], nonNull: [], fixedNonNull: [], rowidSameNonNull: [] };
+          : { same: [], nonNull: [], fixedNonNull: [], rowidSameNonNull: [], posValueCount: undefined, posFixedNonNull: [], posSameNonNull: [], posKnownNull: [] };
       type ClearVerdict = "none" | "unknown" | "overlaps";
       type ClearState = { verdict: ClearVerdict; updateTrigger: boolean; deleteTrigger: boolean; otherDeletes: Set<string>; otherUpdates: Set<string> };
       const CLEAR_RANK: Record<ClearVerdict, number> = { none: 0, unknown: 1, overlaps: 2 };
@@ -1575,6 +1585,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const nonNull = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
       const fixedNonNull = clearState.verdict === "none" ? rawFixedNonNull : [];
       const rowidSameNonNull = clearState.verdict === "none" ? rawRowidSameNonNull : [];
+      const posValueCount = clearState.verdict === "none" ? rawPosValueCount : undefined;
+      const posFixedNonNull = clearState.verdict === "none" ? rawPosFixedNonNull : [];
+      const posSameNonNull = clearState.verdict === "none" ? rawPosSameNonNull : [];
+      const posKnownNull = clearState.verdict === "none" ? rawPosKnownNull : [];
       const execFn = unitName(execUnit);
       drafts.push({
         symbol: execFn,
@@ -1596,6 +1610,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
           ...(fixedNonNull.length > 0 ? { inserted_fixed_non_null: fixedNonNull } : {}),
           ...(rowidSameNonNull.length > 0 ? { rowid_same_non_null: rowidSameNonNull } : {}),
+          ...(posValueCount !== undefined ? { pos_value_count: posValueCount } : {}),
+          ...(posFixedNonNull.length > 0 ? { pos_fixed_non_null: posFixedNonNull } : {}),
+          ...(posSameNonNull.length > 0 ? { pos_same_non_null: posSameNonNull } : {}),
+          ...(posKnownNull.length > 0 ? { pos_known_null: posKnownNull } : {}),
         },
       });
     }
@@ -1628,6 +1646,8 @@ function resolveToken(token: string, args: BindArg[] | null): BindArg {
  * The columns every applicable check and INSERT pins to the same value (see
  * Variables.valueOf), sorted, along with the subset proven non-null on the JS/SQL side.
  */
+const VALUE_TOKEN = /^(?:\?\d+|-?\d+(?:\.\d+)?)$/;
+
 function sameValues(
   check: D1Stmt,
   checkRuns: D1Run[],
@@ -1635,7 +1655,16 @@ function sameValues(
   writeRuns: D1Run[],
   after: number,
   last: number,
-): { same: string[]; nonNull: string[]; fixedNonNull: string[]; rowidSameNonNull: string[] } {
+): {
+  same: string[];
+  nonNull: string[];
+  fixedNonNull: string[];
+  rowidSameNonNull: string[];
+  posValueCount?: number;
+  posFixedNonNull: number[];
+  posSameNonNull: string[];
+  posKnownNull: number[];
+} {
   const argsOf = (s: D1Stmt, r: D1Run) => (r.args?.length === paramCount(s.sql ?? "") ? r.args : null);
   const tests = checkRuns.filter((r) => r.at < last).map((r) => argsOf(check, r));
   const writes = writeRuns.filter((r) => r.at > after).map((r) => argsOf(write, r));
@@ -1646,6 +1675,11 @@ function sameValues(
   const nonNull: string[] = [];
   const fixedNonNull: string[] = [];
   const rowidSameNonNull: string[] = [];
+  const posVals = singleRowColumnlessInsertValues(write.sql ?? "");
+  const posValueCount = posVals?.length;
+  const posFixedNonNull: number[] = [];
+  const posSameNonNull: string[] = [];
+  const posKnownNull: number[] = [];
   for (const [column, token] of checkPins) {
     const first = resolveToken(token, tests[0] ?? null);
     const set = given.get(column);
@@ -1693,10 +1727,53 @@ function sameValues(
       }
     }
   }
+  if (posVals) {
+    for (const [i, token] of posVals.entries()) {
+      if (/^NULL$/i.test(token)) {
+        posKnownNull.push(i);
+        continue;
+      }
+      if (token.startsWith("?") && writes.length > 0 && writes.every((args) => resolveToken(token, args).isNull === true)) {
+        posKnownNull.push(i);
+        continue;
+      }
+      if (!VALUE_TOKEN.test(token) || writes.length === 0) continue;
+      const firstWrite = resolveToken(token, writes[0] ?? null);
+      if (
+        firstWrite.nonNull &&
+        firstWrite.value !== null &&
+        firstWrite.value.startsWith("=I:") &&
+        writes.every((args) => {
+          const v = resolveToken(token, args);
+          return v.nonNull && v.value === firstWrite.value;
+        })
+      ) {
+        posFixedNonNull.push(i);
+      }
+      if (tests.length === 0) continue;
+      for (const [checkCol, checkToken] of checkPins) {
+        const firstCheck = resolveToken(checkToken, tests[0] ?? null);
+        if (
+          firstCheck.value !== null &&
+          tests.every((args) => resolveToken(checkToken, args).value === firstCheck.value) &&
+          writes.every((args) => {
+            const v = resolveToken(token, args);
+            return v.nonNull && v.value === firstCheck.value;
+          })
+        ) {
+          posSameNonNull.push(`${checkCol}=${i}`);
+        }
+      }
+    }
+  }
   return {
     same: same.sort(),
     nonNull: nonNull.sort(),
     fixedNonNull: fixedNonNull.sort(),
     rowidSameNonNull: rowidSameNonNull.sort(),
+    ...(posValueCount !== undefined ? { posValueCount } : {}),
+    posFixedNonNull,
+    posSameNonNull: posSameNonNull.sort(),
+    posKnownNull,
   };
 }

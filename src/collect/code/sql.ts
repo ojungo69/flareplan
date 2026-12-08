@@ -354,6 +354,19 @@ function parsedSingleRowInsert(sql: string): { names: string[]; values: string[]
 }
 
 /**
+ * The values of a columnless single-row `INSERT [OR …] INTO t VALUES (…)`; null for multi-row or other inserts.
+ */
+export function singleRowColumnlessInsertValues(sql: string): string[] | null {
+  const { s } = numbered(sql);
+  const m = new RegExp(String.raw`^(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+${NAME}\s+VALUES\s*\(`, "i").exec(s);
+  if (!m) return null;
+  const open = m.index + m[0].length - 1;
+  const row = balanced(s, open);
+  if (s[open + row.length + 1] !== ")" || /^\s*,/.test(s.slice(open + row.length + 2))) return null;
+  return splitTop(row).map((v) => v.trim());
+}
+
+/**
  * The raw column-to-value map of a single-row `INSERT … (columns) VALUES (…)` without discarding multi-column rowid
  * aliases, used to check key nullability/sameness per column.
  */
@@ -681,6 +694,7 @@ function tableDefinition(
   withoutRowid = false,
 ): {
   columns: Set<string>;
+  insertableColumns: string[];
   constraints: Constraint[];
   defaults: Map<string, ColumnDefault>;
   notNull: Set<string>;
@@ -691,6 +705,7 @@ function tableDefinition(
   hasReplaceConflict: boolean;
 } {
   const cols = new Set<string>();
+  const insertableColumns: string[] = [];
   const constraints: Constraint[] = [];
   const tableLevelPks: Constraint[] = [];
   const defaults = new Map<string, ColumnDefault>();
@@ -744,6 +759,7 @@ function tableDefinition(
       }
       const gen = /\bAS\b/i.exec(clauses);
       const generated = Boolean(gen && rest.slice(gen.index + gen[0].length).trimStart().startsWith("("));
+      if (!generated) insertableColumns.push(col);
       const value = generated ? "unknown" : columnDefault(rest, clauses);
       if (value) defaults.set(col, value);
     }
@@ -753,7 +769,7 @@ function tableDefinition(
       if (c.columns.length === 1 && integerCols.has(c.columns[0]!)) c.rowidAlias = true;
     }
   }
-  return { columns: cols, constraints, defaults, notNull, notNullSoftConflict, fkDeleteCascadeParents, fkDeleteUpdateParents, fkUpdateParents, hasReplaceConflict };
+  return { columns: cols, insertableColumns, constraints, defaults, notNull, notNullSoftConflict, fkDeleteCascadeParents, fkDeleteUpdateParents, fkUpdateParents, hasReplaceConflict };
 }
 
 /**
@@ -769,6 +785,7 @@ export function migratedSchema(sqlTexts: string[]) {
     withoutRowid: boolean;
     strict: boolean;
     columns: Set<string>;
+    insertableColumns: string[];
     constraints: (Constraint & { index?: string })[];
     defaults: Map<string, ColumnDefault>;
     notNull: Set<string>;
@@ -789,6 +806,7 @@ export function migratedSchema(sqlTexts: string[]) {
     withoutRowid: false,
     strict: false,
     columns: new Set<string>(),
+    insertableColumns: [],
     constraints: [],
     defaults: new Map<string, ColumnDefault>(),
     notNull: new Set<string>(),
@@ -902,6 +920,7 @@ export function migratedSchema(sqlTexts: string[]) {
         if (t) {
           const def = tableDefinition(tq.name, s.slice(m[0].length), t.withoutRowid);
           for (const col of def.columns) t.columns.add(col);
+          for (const col of def.insertableColumns) if (!t.insertableColumns.includes(col)) t.insertableColumns.push(col);
           for (const [col, value] of def.defaults) t.defaults.set(col, value);
           for (const col of def.notNull) t.notNull.add(col);
           for (const col of def.notNullSoftConflict) t.notNullSoftConflict.add(col);
@@ -915,10 +934,14 @@ export function migratedSchema(sqlTexts: string[]) {
         const lower = sqlLower(tq.name);
         if (sqlLower(tq.schema ?? "") === "temp" || (!tq.schema && tempTables.has(lower))) continue;
         const col = sqlLower(unquote(m[2]!));
-        tables.get(lower)?.columns.delete(col);
-        tables.get(lower)?.defaults.delete(col);
-        tables.get(lower)?.notNull.delete(col);
-        tables.get(lower)?.notNullSoftConflict.delete(col);
+        const t = tables.get(lower);
+        if (t) {
+          t.columns.delete(col);
+          t.defaults.delete(col);
+          t.notNull.delete(col);
+          t.notNullSoftConflict.delete(col);
+          t.insertableColumns = t.insertableColumns.filter((c) => c !== col);
+        }
       } else if ((m = TRIGGER.exec(s))) {
         const q = splitQualified(m[3] ?? "");
         const tq = splitQualified(m[5] ?? "");
@@ -956,6 +979,7 @@ export function migratedSchema(sqlTexts: string[]) {
         if (m[2]) {
           const [a, b] = [sqlLower(unquote(m[2])), toLower];
           if (t?.columns.delete(a)) t.columns.add(b);
+          if (t) t.insertableColumns = t.insertableColumns.map((c) => (c === a ? b : c));
           for (const c of t?.constraints ?? []) c.columns = c.columns.map((col) => (col === a ? b : col));
           const value = t?.defaults.get(a);
           if (t && value) {
@@ -975,6 +999,7 @@ export function migratedSchema(sqlTexts: string[]) {
           withoutRowid: t?.withoutRowid ?? false,
           strict: t?.strict ?? false,
           columns: t?.columns ?? new Set(),
+          insertableColumns: [...(t?.insertableColumns ?? [])],
           constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })),
           defaults: t?.defaults ?? new Map(),
           notNull: t?.notNull ?? new Set(),
@@ -1007,6 +1032,7 @@ export function migratedSchema(sqlTexts: string[]) {
           if (sqlLower(tq.schema ?? "") !== "temp" && (tq.schema || !tempTables.has(lower))) {
             const t = tables.get(lower) ?? emptyTable();
             t.constraints = [];
+            t.insertableColumns = [];
             t.whole = false;
             t.hasInsertTrigger = true;
             t.hasUpdateTrigger = true;
@@ -1024,6 +1050,7 @@ export function migratedSchema(sqlTexts: string[]) {
           unknownSchema = true;
           for (const t of tables.values()) {
             t.constraints = [];
+            t.insertableColumns = [];
             t.whole = false;
             t.unknownSchema = true;
           }

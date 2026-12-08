@@ -200,7 +200,7 @@ describe("Codex round-3 findings: code scanner and rules", () => {
     );
     expect(awaited.consumer?.per_message_ack).toBe(true);
 
-    // Unawaited batch.messages.map(async ...) -> false; awaited Promise.all(...) -> true
+    // Unawaited batch.messages.map(async ...) and early-rejecting Promise.all -> false; awaited Promise.allSettled(...) -> true
     const unawaitedMap = await checkQueue(
       "unawaited-map",
       [
@@ -216,8 +216,8 @@ describe("Codex round-3 findings: code scanner and rules", () => {
     );
     expect(unawaitedMap.consumer?.per_message_ack).toBe(false);
 
-    const awaitedPromiseAll = await checkQueue(
-      "awaited-promise-all",
+    const earlyRejectPromiseAll = await checkQueue(
+      "early-reject-promise-all",
       [
         "export default {",
         "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
@@ -229,7 +229,22 @@ describe("Codex round-3 findings: code scanner and rules", () => {
         "};",
       ].join("\n"),
     );
-    expect(awaitedPromiseAll.consumer?.per_message_ack).toBe(true);
+    expect(earlyRejectPromiseAll.consumer?.per_message_ack).toBe(false);
+
+    const awaitedPromiseAllSettled = await checkQueue(
+      "awaited-promise-all-settled",
+      [
+        "export default {",
+        "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
+        "    await Promise.allSettled(batch.messages.map(async (msg: Message) => {",
+        '      await env.KV.put(msg.id, "1");',
+        "      msg.ack();",
+        "    }));",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+    expect(awaitedPromiseAllSettled.consumer?.per_message_ack).toBe(true);
   });
 
   it("R3-4 resolves Durable Object exports per environment main and flags unresolved/missing per-env entrypoints", async () => {

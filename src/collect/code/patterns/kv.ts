@@ -95,6 +95,8 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
   const returns = new Map<N, N[]>();
   const objectAliases = new Map<Declaration, Declaration[]>();
   const objectMutations = new Map<Declaration, N[]>();
+  const varWrites = new Set<Declaration>();
+  const directPropMutations = new Map<Declaration, N[]>();
   const recordMutation = (d: Declaration, node: N) => {
     (objectMutations.get(d) ?? objectMutations.set(d, []).get(d)!).push(node);
   };
@@ -102,42 +104,19 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     (objectAliases.get(a) ?? objectAliases.set(a, []).get(a)!).push(b);
     (objectAliases.get(b) ?? objectAliases.set(b, []).get(b)!).push(a);
   };
-  const baseDecls = (expr: N, seen = new Set<N>()): Declaration[] => {
-    const e = unwrap(expr);
-    if (seen.has(e)) return [];
-    seen.add(e);
-    if (e.type === "ConditionalExpression") return [...baseDecls(e.consequent, seen), ...baseDecls(e.alternate, seen)];
-    if (e.type === "LogicalExpression") return [...baseDecls(e.left, seen), ...baseDecls(e.right, seen)];
-    if (e.type === "SequenceExpression" && e.expressions.length > 0) return baseDecls(e.expressions.at(-1)!, seen);
-    let root = e;
-    while (root.type === "MemberExpression") root = unwrap(root.object);
-    const d = root.type === "Identifier" ? (declarationOf(root, ctx) ?? null) : null;
-    return d ? [d] : [];
+  const convertKind = (call: N): { arg: N; kind: "Number" | "parseInt10" } | null => {
+    if (call.type !== "CallExpression" || !call.arguments[0] || call.arguments[0].type === "SpreadElement") return null;
+    const callee = unwrap(call.callee);
+    const base = callee.type === "MemberExpression" ? unwrap(callee.object) : callee;
+    if (base.type !== "Identifier" || declared(base, ctx.fnOf.get(base)!)) return null;
+    if (callee === base && base.name === "Number") return { arg: call.arguments[0], kind: "Number" };
+    if (callee === base && base.name === "parseInt" && call.arguments[1]?.value === 10) return { arg: call.arguments[0], kind: "parseInt10" };
+    if (base.name === "Number" && memberName(callee) === "parseInt" && call.arguments[1]?.value === 10) return { arg: call.arguments[0], kind: "parseInt10" };
+    return null;
   };
+  const convert = (call: N): N | null => convertKind(call)?.arg ?? null;
+  // Pass 1: track variable writes and direct property mutations (`obj.x = ...`, `delete obj.x`, etc.).
   for (const n of ctx.nodes) {
-    if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.init) {
-      const a = declarationOf(n.id, ctx);
-      if (a) for (const b of baseDecls(n.init)) linkAlias(a, b);
-    } else if (n.type === "AssignmentExpression" && unwrap(n.left).type === "Identifier") {
-      const a = declarationOf(unwrap(n.left), ctx);
-      if (a) for (const b of baseDecls(n.right)) linkAlias(a, b);
-    } else if (n.type === "CallExpression" || n.type === "NewExpression") {
-      for (const arg of n.arguments as N[]) {
-        const inner = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
-        if (kvOptionArgs.has(inner)) continue;
-        for (const d of baseDecls(inner)) recordMutation(d, n);
-      }
-    } else if (n.type === "Property" && ctx.parent.get(n)?.type === "ObjectExpression" && n.value) {
-      for (const d of baseDecls(n.value)) recordMutation(d, n);
-    } else if (n.type === "ArrayExpression") {
-      for (const el of n.elements as (N | null)[]) {
-        if (!el) continue;
-        const inner = unwrap(el.type === "SpreadElement" ? el.argument : el);
-        for (const d of baseDecls(inner)) recordMutation(d, n);
-      }
-    } else if (n.type === "ReturnStatement" && n.argument) {
-      for (const d of baseDecls(n.argument)) recordMutation(d, n);
-    }
     const topTarget = n.type === "AssignmentExpression" ? unwrap(n.left)
       : n.type === "UpdateExpression" ? unwrap(n.argument)
       : n.type === "UnaryExpression" && n.operator === "delete" ? unwrap(n.argument)
@@ -146,7 +125,6 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     const recordTarget = (raw: N, allowDefinite: boolean) => {
       const target = unwrap(raw);
       if (target.type === "ObjectPattern") {
-        if (n.type === "AssignmentExpression") for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
         for (const prop of target.properties as N[]) {
           if (prop.type === "RestElement") recordTarget(prop.argument, false);
           else if (prop.type === "Property" && prop.value) recordTarget(prop.value, false);
@@ -154,7 +132,6 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         return;
       }
       if (target.type === "ArrayPattern") {
-        if (n.type === "AssignmentExpression") for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
         for (const el of target.elements as (N | null)[]) {
           if (el) recordTarget(el, false);
         }
@@ -171,11 +148,13 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       let root = target;
       while (root.type === "MemberExpression") root = unwrap(root.object);
       const d = root.type === "Identifier" ? declarationOf(root, ctx) : null;
-      if (target !== root && n.type === "AssignmentExpression") {
-        for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
-      }
       if (!d) return;
-      if (target !== root) recordMutation(d, n);
+      if (target !== root) {
+        (directPropMutations.get(d) ?? directPropMutations.set(d, []).get(d)!).push(n);
+        recordMutation(d, n);
+      } else {
+        varWrites.add(d);
+      }
       const { cur, parent } = outerOf(n, ctx);
       const definite = allowDefinite && target === root && n.type === "AssignmentExpression" && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
       const writeNode = n.type === "ForOfStatement" || n.type === "ForInStatement" ? n.left : n;
@@ -199,6 +178,104 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return false;
   };
+  const isGuaranteedPrimitive = (node: N, seen = new Set<N>()): boolean => {
+    const e = unwrap(node);
+    if (seen.has(e)) return false;
+    seen.add(e);
+    if (e.type === "Literal") return !e.regex;
+    if (e.type === "TemplateLiteral" || e.type === "UnaryExpression" || e.type === "BinaryExpression" || e.type === "UpdateExpression") return true;
+    if (e.type === "CallExpression") {
+      if (convertKind(e) !== null) return true;
+      const callee = unwrap(e.callee);
+      return callee.type === "Identifier" && !declared(callee, ctx.fnOf.get(callee)!) && (callee.name === "String" || callee.name === "Boolean");
+    }
+    if (e.type === "ConditionalExpression") return isGuaranteedPrimitive(e.consequent, seen) && isGuaranteedPrimitive(e.alternate, seen);
+    if (e.type === "LogicalExpression") return isGuaranteedPrimitive(e.left, seen) && isGuaranteedPrimitive(e.right, seen);
+    if (e.type === "Identifier") {
+      const fn = ctx.fnOf.get(e);
+      if (fn && !declared(e, fn) && (e.name === "undefined" || e.name === "NaN" || e.name === "Infinity")) return true;
+      const decl = declarationOf(e, ctx);
+      if (!decl || varWrites.has(decl) || crossFunctionWrites.has(decl) || directPropMutations.has(decl)) return false;
+      if (decl.site.type !== "VariableDeclarator" || !decl.site.init || ctx.fnOf.get(decl.site) !== fn || decl.site.end > e.start) return false;
+      return isGuaranteedPrimitive(decl.site.init, seen);
+    }
+    return false;
+  };
+  // Reading a primitive property (e.g. console.log(options.cacheTtl)) passes a primitive value, not an object reference.
+  const isPrimitiveMemberRead = (expr: N): boolean => {
+    const path: string[] = [];
+    let cur = unwrap(expr);
+    while (cur.type === "MemberExpression") {
+      const key = keyName(cur.property, cur.computed);
+      if (key === null || cur.optional) return false;
+      path.unshift(key);
+      cur = unwrap(cur.object);
+    }
+    if (path.length === 0 || cur.type !== "Identifier") return false;
+    const fn = ctx.fnOf.get(expr);
+    let decl = declarationOf(cur, ctx);
+    for (let hop = 0; hop < 8 && decl; hop++) {
+      if (varWrites.has(decl) || crossFunctionWrites.has(decl)) return false;
+      if ((directPropMutations.get(decl) ?? []).some((m) => !fn?.node || !isStrictlyAfterRead(expr, m, fn))) return false;
+      if (decl.site.type !== "VariableDeclarator" || !decl.site.init || ctx.fnOf.get(decl.site) !== fn || decl.site.end > cur.start) return false;
+      let obj: N | null | undefined = unwrap(decl.site.init);
+      if (obj.type === "Identifier") {
+        decl = declarationOf(obj, ctx);
+        continue;
+      }
+      for (const key of path) {
+        if (!obj || obj.type !== "ObjectExpression") return false;
+        const val = propertyValue(obj, key);
+        if (!val) return false;
+        obj = unwrap(val);
+      }
+      return isGuaranteedPrimitive(obj);
+    }
+    return false;
+  };
+  const baseDecls = (expr: N, seen = new Set<N>()): Declaration[] => {
+    const e = unwrap(expr);
+    if (seen.has(e)) return [];
+    seen.add(e);
+    if (e.type === "ConditionalExpression") return [...baseDecls(e.consequent, seen), ...baseDecls(e.alternate, seen)];
+    if (e.type === "LogicalExpression") return [...baseDecls(e.left, seen), ...baseDecls(e.right, seen)];
+    if (e.type === "SequenceExpression" && e.expressions.length > 0) return baseDecls(e.expressions.at(-1)!, seen);
+    if (e.type === "MemberExpression" && isPrimitiveMemberRead(e)) return [];
+    let root = e;
+    while (root.type === "MemberExpression") root = unwrap(root.object);
+    const d = root.type === "Identifier" ? (declarationOf(root, ctx) ?? null) : null;
+    return d ? [d] : [];
+  };
+  // Pass 2: track object aliases and reference escapes, ignoring primitive member value reads.
+  for (const n of ctx.nodes) {
+    if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.init) {
+      const a = declarationOf(n.id, ctx);
+      if (a) for (const b of baseDecls(n.init)) linkAlias(a, b);
+    } else if (n.type === "AssignmentExpression") {
+      if (unwrap(n.left).type === "Identifier") {
+        const a = declarationOf(unwrap(n.left), ctx);
+        if (a) for (const b of baseDecls(n.right)) linkAlias(a, b);
+      } else {
+        for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
+      }
+    } else if (n.type === "CallExpression" || n.type === "NewExpression") {
+      for (const arg of n.arguments as N[]) {
+        const inner = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
+        if (kvOptionArgs.has(inner)) continue;
+        for (const d of baseDecls(inner)) recordMutation(d, n);
+      }
+    } else if (n.type === "Property" && ctx.parent.get(n)?.type === "ObjectExpression" && n.value) {
+      for (const d of baseDecls(n.value)) recordMutation(d, n);
+    } else if (n.type === "ArrayExpression") {
+      for (const el of n.elements as (N | null)[]) {
+        if (!el) continue;
+        const inner = unwrap(el.type === "SpreadElement" ? el.argument : el);
+        for (const d of baseDecls(inner)) recordMutation(d, n);
+      }
+    } else if (n.type === "ReturnStatement" && n.argument) {
+      for (const d of baseDecls(n.argument)) recordMutation(d, n);
+    }
+  }
   const isMutatedBeforeRead = (startDecl: Declaration, readNode: N): boolean => {
     const seen = new Set<Declaration>([startDecl]);
     const queue: Declaration[] = [startDecl];
@@ -273,17 +350,6 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     const inner = { call, fn, parent: frame };
     return returns.get(fn)!.map((node) => ({ node, frame: inner }));
   };
-  const convertKind = (call: N): { arg: N; kind: "Number" | "parseInt10" } | null => {
-    if (call.type !== "CallExpression" || !call.arguments[0] || call.arguments[0].type === "SpreadElement") return null;
-    const callee = unwrap(call.callee);
-    const base = callee.type === "MemberExpression" ? unwrap(callee.object) : callee;
-    if (base.type !== "Identifier" || declared(base, ctx.fnOf.get(base)!)) return null;
-    if (callee === base && base.name === "Number") return { arg: call.arguments[0], kind: "Number" };
-    if (callee === base && base.name === "parseInt" && call.arguments[1]?.value === 10) return { arg: call.arguments[0], kind: "parseInt10" };
-    if (base.name === "Number" && memberName(callee) === "parseInt" && call.arguments[1]?.value === 10) return { arg: call.arguments[0], kind: "parseInt10" };
-    return null;
-  };
-  const convert = (call: N): N | null => convertKind(call)?.arg ?? null;
   const evalStaticNumber = (root: Value, depth = 0): number | null => {
     if (depth > 32) return null;
     const node = unwrap(root.node);

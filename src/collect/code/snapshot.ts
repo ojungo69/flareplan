@@ -18,6 +18,7 @@ type TableInfo = {
   whole: boolean;
   withoutRowid: boolean;
   columns: Set<string>;
+  insertableColumns: string[];
   defaults: Map<string, ColumnDefault>;
   hasInsertTrigger: boolean;
   hasUpdateTrigger: boolean;
@@ -114,7 +115,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
       tablesIn.set(dir, {
-        tables: new Map([...tables].map(([name, t]) => [name, { created: t.created, whole: t.whole, withoutRowid: t.withoutRowid, columns: t.columns, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, fkDeleteCascadeParents: t.fkDeleteCascadeParents, fkDeleteUpdateParents: t.fkDeleteUpdateParents, fkUpdateParents: t.fkUpdateParents, hasReplaceConflict: t.hasReplaceConflict, unknownSchema: t.unknownSchema }])),
+        tables: new Map([...tables].map(([name, t]) => [name, { created: t.created, whole: t.whole, withoutRowid: t.withoutRowid, columns: t.columns, insertableColumns: t.insertableColumns, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, fkDeleteCascadeParents: t.fkDeleteCascadeParents, fkDeleteUpdateParents: t.fkDeleteUpdateParents, fkUpdateParents: t.fkUpdateParents, hasReplaceConflict: t.hasReplaceConflict, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
         unknownSchema,
       });
@@ -215,6 +216,10 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       intervening_other_updates: otherUpdates,
       inserted_fixed_non_null: fixedNonNullCols,
       rowid_same_non_null: rowidSameNonNullCols,
+      pos_value_count: posValueCount,
+      pos_fixed_non_null: posFixedNonNullCols,
+      pos_same_non_null: posSameNonNullCols,
+      pos_known_null: posKnownNullCols,
       ...baseFact
     } = fact;
     let f: D1CheckFact = baseFact;
@@ -259,6 +264,14 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       const hasRowidCollision = rowidMentionCount > 1;
       const fixedNonNull = new Set(fixedNonNullCols ?? []);
       const rowidSameNonNull = rowidSameNonNullCols ?? [];
+      const posFixedNonNull = new Set(posFixedNonNullCols ?? []);
+      const posKnownNull = new Set(posKnownNullCols ?? []);
+      const posSameNonNull = (posSameNonNullCols ?? []).flatMap((pair) => {
+        const eq = pair.lastIndexOf("=");
+        if (eq <= 0) return [];
+        const idx = Number(pair.slice(eq + 1));
+        return Number.isInteger(idx) ? [{ checkCol: pair.slice(0, eq), idx }] : [];
+      });
       const confirmedNonNullRowidKey = (rawCol: string) => {
         if (hasRowidCollision) return false;
         if (fixedNonNull.has(rawCol)) return true;
@@ -277,9 +290,22 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       };
       const canConflict = (c: Constraint, mode: "fixed" | "possible") => {
         if (c.rowidAlias) {
-          if (supplied === "all" || hasRowidCollision) return false;
+          if (hasRowidCollision) return false;
           const targetCol = c.columns[0];
           if (!targetCol) return false;
+          if (supplied === "all") {
+            if (/\bDEFAULT\s+VALUES\b/i.test(write.sql)) return false;
+            const cols = tableInfo?.whole === true && !tableInfo.unknownSchema ? tableInfo.insertableColumns : null;
+            const pkIdx = cols ? cols.indexOf(targetCol) : -1;
+            const aligned = cols !== null && pkIdx >= 0 && posValueCount !== undefined && posValueCount === cols.length;
+            if (!aligned) return mode === "possible";
+            if (posKnownNull.has(pkIdx)) return false;
+            if (posFixedNonNull.has(pkIdx)) return true;
+            if (posSameNonNull.some((m) => m.idx === pkIdx && (m.checkCol === targetCol || (targetCol === rowidPkCol && isUnshadowedRowid(m.checkCol))))) {
+              return true;
+            }
+            return mode === "possible";
+          }
           const rawCol = supplied.find((col) => col === targetCol || (targetCol === rowidPkCol && isUnshadowedRowid(col)));
           return rawCol !== undefined && confirmedNonNullRowidKey(rawCol);
         }
@@ -293,7 +319,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       const hasImplicitRowid = implicitRowidCols.length === 1 && confirmedNonNullRowidKey(implicitRowidCols[0]!);
       const hasKnownKey = hasImplicitRowid || constraints.some((c) => canConflict(c, "fixed"));
       if (!hasKnownKey) {
-        const hasPossibleKey = effectiveSupplied !== "all" && constraints.some((c) => canConflict(c, "possible"));
+        const hasPossibleKey = constraints.some((c) => canConflict(c, "possible"));
         const mitigations = f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict");
         const lostCheck = mitigations.length < f.mitigations.length;
         f = {
@@ -591,8 +617,8 @@ export function isAbsoluteConfigPath(p: string): boolean {
 /** Resolves a Wrangler config path against `configDir`, preserving absolute paths rather than joining them under `configDir`. */
 export function resolveConfigPath(configDir: string, raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const slash = raw.replaceAll("\\", "/");
   if (isAbsoluteConfigPath(raw)) {
+    const slash = raw.replaceAll("\\", "/");
     if (/^[A-Za-z]:/.test(slash)) {
       const drive = slash.slice(0, 2);
       const rest = slash.slice(2);
@@ -600,7 +626,7 @@ export function resolveConfigPath(configDir: string, raw: string | null | undefi
     }
     return posix.normalize(slash);
   }
-  return posix.normalize(posix.join(configDir, slash));
+  return posix.normalize(posix.join(configDir, raw));
 }
 
 /** Normalized repo-relative Worker entrypoints resolved from top-level and environment `main` fields. */

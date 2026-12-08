@@ -275,7 +275,7 @@ function settledPromiseArrayState(expr: N, ctx: Ctx, fn: N): "awaited" | "return
   if (!p || p.type !== "CallExpression" || p.arguments.length !== 1 || unwrap(p.arguments[0]) !== unwrap(expr)) return null;
   const callee = unwrap(p.callee);
   const method = callee.type === "MemberExpression" ? memberName(callee) : null;
-  if (method !== "all" && method !== "allSettled") return null;
+  if (method !== "allSettled") return null;
   const obj = unwrap(callee.object);
   if (obj.type !== "Identifier" || obj.name !== "Promise" || declarationOf(obj, ctx) !== undefined) return null;
   if (isAwaited(p, ctx)) return "awaited";

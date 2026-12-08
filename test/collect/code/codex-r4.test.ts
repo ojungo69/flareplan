@@ -225,7 +225,7 @@ describe("Codex round-4 findings: code scanner and rules", () => {
     expect(unawaitedIife.consumer?.per_message_ack).toBe(false);
     expect(unawaitedIife.results.length).toBeGreaterThan(0);
 
-    // Positive controls: direct sync helper, sync forEach, and awaited Promise.all(map(async)) still count.
+    // Positive controls: direct sync helper, sync forEach, and awaited Promise.allSettled(map(async)) still count.
     const directSync = await checkQueue(
       "direct-sync",
       [
@@ -256,13 +256,27 @@ describe("Codex round-4 findings: code scanner and rules", () => {
     expect(syncForEach.consumer?.per_message_ack).toBe(true);
     expect(syncForEach.results).toEqual([]);
 
+    const earlyRejectMap = await checkQueue(
+      "early-reject-map",
+      [
+        "function ackMsg(m: Message) { m.ack(); }",
+        "export default {",
+        "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
+        '    await Promise.all(batch.messages.map(async (m) => { await env.KV.put(m.id, "1"); ackMsg(m); }));',
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+    expect(earlyRejectMap.consumer?.per_message_ack).toBe(false);
+    expect(earlyRejectMap.results.length).toBeGreaterThan(0);
+
     const settledMap = await checkQueue(
       "settled-map",
       [
         "function ackMsg(m: Message) { m.ack(); }",
         "export default {",
         "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
-        '    await Promise.all(batch.messages.map(async (m) => { await env.KV.put(m.id, "1"); ackMsg(m); }));',
+        '    await Promise.allSettled(batch.messages.map(async (m) => { await env.KV.put(m.id, "1"); ackMsg(m); }));',
         "  },",
         "};",
       ].join("\n"),
