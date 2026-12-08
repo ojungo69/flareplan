@@ -96,8 +96,8 @@ describe("Codex round-7 findings: DO aliases, unresolved star behind named re-ex
     const snapB = await buildCodeSnapshot(subB, SETTINGS, NOW);
     const clsB = ofKind(snapB.facts, "do.class").find((c) => c.class_name === "Counter");
     expect(clsB?.exported_names).toBeUndefined();
-    expect(snapB.scope.not_examined).toContainEqual({ item: "src/index.ts: Counter", reason: "other" });
-    expect(snapB.scope.not_examined).toContainEqual({ item: "src/index.ts: Wrapped", reason: "other" });
+    expect(snapB.scope.not_examined).toContainEqual({ item: "src/index.ts: durable_objects.bindings[0] (opaque export)", reason: "other" });
+    expect(snapB.scope.not_examined).toContainEqual({ item: "src/index.ts: durable_objects.bindings[1] (opaque export)", reason: "other" });
     const resB = doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snapB.config, code: snapB });
     expect(resB.find((r) => r.subject === "durable_objects.bindings[0]")).toMatchObject({
       status: "unknown",
@@ -160,7 +160,9 @@ describe("Codex round-7 findings: DO aliases, unresolved star behind named re-ex
     const started = Date.now();
     const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
     const elapsed = Date.now() - started;
-    expect(elapsed).toBeLessThan(5000);
+    // 27 sequential parser child spawns under full-suite parallel load; exponential 2^24 still hangs or hits the step cap.
+    expect(elapsed).toBeLessThan(20_000);
+    expect(snap.scope.not_examined).toEqual([]);
     const target = ofKind(snap.facts, "do.class").find((c) => c.class_name === "Target");
     expect(target?.exported_names).toEqual(["Target"]);
   });

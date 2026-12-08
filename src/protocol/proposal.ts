@@ -129,9 +129,14 @@ export const notExamined = (m: Model, file: string, includeInFile = false) => is
 
 /**
  * The current digests of these facts and code keys; what no longer exists is left out. A file the scan skipped keeps
- * its digest from `keep`, so a later change to it is still seen.
+ * its digest from `keep`, so a later change to it is still seen, unless `absent` confirms the file was deleted on disk.
  */
-export function currentBase(ids: { facts: Iterable<string>; code: Iterable<string> }, m: Model, keep?: ProposalBase | null): Pick<ProposalBase, "facts" | "code"> {
+export function currentBase(
+  ids: { facts: Iterable<string>; code: Iterable<string> },
+  m: Model,
+  keep?: ProposalBase | null,
+  absent?: ReadonlySet<string>,
+): Pick<ProposalBase, "facts" | "code"> {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   const codeKeys = new Set(m.code.facts.map((f) => f.key));
   const facts: ProposalBase["facts"] = {};
@@ -144,7 +149,7 @@ export function currentBase(ids: { facts: Iterable<string>; code: Iterable<strin
     const d = files.get(codeFile(key));
     const kept = keep?.code[key];
     if (d && codeKeys.has(key)) code[key] = d;
-    else if (kept && notExamined(m, codeFile(key), true)) code[key] = kept;
+    else if (kept && !absent?.has(codeFile(key)) && notExamined(m, codeFile(key), true)) code[key] = kept;
   }
   return { facts, code };
 }

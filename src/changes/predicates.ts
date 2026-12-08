@@ -100,9 +100,27 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
   return "not_evaluated";
 }
 
+/** Paths among `paths` confirmed deleted on disk (ENOENT), never treating unreadable/unscanned files as deleted. */
+export async function confirmedAbsentPaths(root: StateRoot, m: Model, paths: Iterable<string>): Promise<Set<string>> {
+  const absent = new Set<string>();
+  const unique = new Set(paths);
+  if (unique.size === 0) return absent;
+  const scanned = new Set(m.code.files.map((f) => f.path));
+  const skipped = (path: string) =>
+    scanned.has(path) || isFileNotExamined(m.code, path, { skipNotConfigured: true, skipWalkCap: true, skipUnresolvedEntrypoint: true });
+  for (const path of unique) {
+    if (skipped(path)) continue;
+    try {
+      await lstat(await safePath(root.repo, path));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") absent.add(path);
+    }
+  }
+  return absent;
+}
+
 /** Check missing watched dependencies without treating an unreadable or unscanned file as deleted. */
 export async function absentWatchedPaths(root: StateRoot, d: Decision, cur: DecisionDeps, m: Model): Promise<Set<string>> {
-  const absent = new Set<string>();
   const paths = new Set<string>();
   for (const { reconsider_when } of d.not_selected) {
     for (const p of reconsider_when) {
@@ -112,18 +130,7 @@ export async function absentWatchedPaths(root: StateRoot, d: Decision, cur: Deci
       }
     }
   }
-  if (paths.size === 0) return absent;
-  const scanned = new Set(m.code.files.map((f) => f.path));
-  const skipped = (path: string) => scanned.has(path) || isFileNotExamined(m.code, path, { skipNotConfigured: true, skipWalkCap: true, skipUnresolvedEntrypoint: true });
-  for (const path of paths) {
-    if (skipped(path)) continue;
-    try {
-      await lstat(await safePath(root.repo, path));
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") absent.add(path);
-    }
-  }
-  return absent;
+  return confirmedAbsentPaths(root, m, paths);
 }
 
 /** Recomputes a decision's recorded dependencies from the current model; a dependency that is gone is left out. */

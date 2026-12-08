@@ -146,9 +146,14 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: 
   const exportsMap = isObj(v.exports) ? v.exports : {};
   const topName = str(top.name);
   const own = name === "default" || typeof v.name === "string";
+  const rawMain = Object.hasOwn(v, "main") ? v.main : undefined;
+  const main = typeof rawMain === "string" && rawMain.trim() !== "" ? rawMain : null;
+  if (rawMain !== undefined && main === null && !unresolved.some((u) => u.key === "main")) {
+    unresolved.push({ key: "main", reason: "is not a non-empty string, so the entrypoint is not known" });
+  }
   return {
     name,
-    main: str(v.main),
+    main,
     worker_name: own ? str(v.name) : topName && !open ? `${topName}-${name}` : null,
     // The documented env-worker-name rule is a naming convention, not something the config states.
     worker_name_provenance: own ? "documented" : "inferred",
@@ -265,7 +270,7 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
     format,
     file,
     file_digest: fileDigest,
-    main: str(root.main),
+    main: topEnv.main ?? null,
     compatibility_date: str(root.compatibility_date),
     environments: [topEnv, ...named],
     unknown_keys: [...keyLines(root, []), ...Object.entries(envsRaw).flatMap(([n, e]) => (isObj(e) ? keyLines(e, ["env", n]) : []))],

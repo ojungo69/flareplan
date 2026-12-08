@@ -665,6 +665,7 @@ function tableDefinition(
   body: string,
   withoutRowid = false,
 ): {
+  columns: Set<string>;
   constraints: Constraint[];
   defaults: Map<string, ColumnDefault>;
   notNull: Set<string>;
@@ -674,6 +675,7 @@ function tableDefinition(
   fkUpdateParents: Set<string>;
   hasReplaceConflict: boolean;
 } {
+  const cols = new Set<string>();
   const constraints: Constraint[] = [];
   const tableLevelPks: Constraint[] = [];
   const defaults = new Map<string, ColumnDefault>();
@@ -703,6 +705,7 @@ function tableDefinition(
       const column = new RegExp(`^${IDENT}`).exec(part)?.[0] ?? "";
       if (!column) continue;
       const col = sqlLower(unquote(column));
+      cols.add(col);
       const rest = part.slice(column.length);
       extractFkActions(rest, fkDeleteCascadeParents, fkDeleteUpdateParents, fkUpdateParents);
       const clauses = columnClauses(rest);
@@ -735,7 +738,7 @@ function tableDefinition(
       if (c.columns.length === 1 && integerCols.has(c.columns[0]!)) c.rowidAlias = true;
     }
   }
-  return { constraints, defaults, notNull, notNullSoftConflict, fkDeleteCascadeParents, fkDeleteUpdateParents, fkUpdateParents, hasReplaceConflict };
+  return { columns: cols, constraints, defaults, notNull, notNullSoftConflict, fkDeleteCascadeParents, fkDeleteUpdateParents, fkUpdateParents, hasReplaceConflict };
 }
 
 /**
@@ -750,6 +753,7 @@ export function migratedSchema(sqlTexts: string[]) {
     whole: boolean;
     withoutRowid: boolean;
     strict: boolean;
+    columns: Set<string>;
     constraints: (Constraint & { index?: string })[];
     defaults: Map<string, ColumnDefault>;
     notNull: Set<string>;
@@ -769,6 +773,7 @@ export function migratedSchema(sqlTexts: string[]) {
     whole: false,
     withoutRowid: false,
     strict: false,
+    columns: new Set<string>(),
     constraints: [],
     defaults: new Map<string, ColumnDefault>(),
     notNull: new Set<string>(),
@@ -881,6 +886,7 @@ export function migratedSchema(sqlTexts: string[]) {
         const t = tables.get(lower);
         if (t) {
           const def = tableDefinition(tq.name, s.slice(m[0].length), t.withoutRowid);
+          for (const col of def.columns) t.columns.add(col);
           for (const [col, value] of def.defaults) t.defaults.set(col, value);
           for (const col of def.notNull) t.notNull.add(col);
           for (const col of def.notNullSoftConflict) t.notNullSoftConflict.add(col);
@@ -894,6 +900,7 @@ export function migratedSchema(sqlTexts: string[]) {
         const lower = sqlLower(tq.name);
         if (sqlLower(tq.schema ?? "") === "temp" || (!tq.schema && tempTables.has(lower))) continue;
         const col = sqlLower(unquote(m[2]!));
+        tables.get(lower)?.columns.delete(col);
         tables.get(lower)?.defaults.delete(col);
         tables.get(lower)?.notNull.delete(col);
         tables.get(lower)?.notNullSoftConflict.delete(col);
@@ -933,6 +940,7 @@ export function migratedSchema(sqlTexts: string[]) {
         const t = tables.get(from);
         if (m[2]) {
           const [a, b] = [sqlLower(unquote(m[2])), toLower];
+          if (t?.columns.delete(a)) t.columns.add(b);
           for (const c of t?.constraints ?? []) c.columns = c.columns.map((col) => (col === a ? b : col));
           const value = t?.defaults.get(a);
           if (t && value) {
@@ -951,6 +959,7 @@ export function migratedSchema(sqlTexts: string[]) {
           whole: t?.whole ?? false,
           withoutRowid: t?.withoutRowid ?? false,
           strict: t?.strict ?? false,
+          columns: t?.columns ?? new Set(),
           constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })),
           defaults: t?.defaults ?? new Map(),
           notNull: t?.notNull ?? new Set(),

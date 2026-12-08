@@ -216,7 +216,7 @@ describe("Codex round-8 findings: D1 helpers, DO export* binding identity, D1 nu
       const cls1 = ofKind(snap1.facts, "do.class").find((c) => c.class_name === "Counter");
       expect(cls1?.exported_names).toBeUndefined();
       expect(cls1?.exported_by).toBeUndefined();
-      expect(snap1.scope.not_examined).toContainEqual({ item: "src/index.ts: C", reason: "other" });
+      expect(snap1.scope.not_examined).toContainEqual({ item: "src/index.ts: durable_objects.bindings[0] (ambiguous export)", reason: "other" });
       expect(doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snap1.config, code: snap1 })).toMatchObject([
         { subject: "durable_objects.bindings[0]", status: "unknown" },
       ]);
@@ -237,7 +237,7 @@ describe("Codex round-8 findings: D1 helpers, DO export* binding identity, D1 nu
       const snap2 = await buildCodeSnapshot(mixed, SETTINGS, NOW);
       const cls2 = ofKind(snap2.facts, "do.class").find((c) => c.class_name === "Counter");
       expect(cls2?.exported_names).toBeUndefined();
-      expect(snap2.scope.not_examined).toContainEqual({ item: "src/index.ts: C", reason: "other" });
+      expect(snap2.scope.not_examined).toContainEqual({ item: "src/index.ts: durable_objects.bindings[0] (ambiguous export)", reason: "other" });
       expect(doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snap2.config, code: snap2 })).toMatchObject([
         { subject: "durable_objects.bindings[0]", status: "unknown" },
       ]);

@@ -1,5 +1,6 @@
 import { mkdir, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
+import { confirmedAbsentPaths } from "../changes/predicates.ts";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
@@ -108,7 +109,7 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
  * references are left to evidence.integrity. A cited file the scan skipped keeps its digest from `keep` (the record's
  * deps), as currentBase does, so the decision still depends on it and a later change to it is still seen.
  */
-function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: DecisionDeps): DecisionDeps {
+function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: DecisionDeps, absent?: ReadonlySet<string>): DecisionDeps {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   const codeKeys = new Set(m.code.facts.map((f) => f.key));
   const requirements: Record<string, Digest> = {};
@@ -124,7 +125,8 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: De
       const f = m.facts.get(ev.fact);
       if (f) facts[ev.fact] = factDigest(f);
     } else if ("code" in ev) {
-      const d = codeKeys.has(ev.code) ? files.get(codeFile(ev.code)) : notExamined(m, codeFile(ev.code), true) ? keep?.code[ev.code] : undefined;
+      const file = codeFile(ev.code);
+      const d = codeKeys.has(ev.code) ? files.get(file) : !absent?.has(file) && notExamined(m, file, true) ? keep?.code[ev.code] : undefined;
       if (d) code[ev.code] = d;
     }
   }
@@ -138,7 +140,7 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: De
  * §7.1): the fact, the requirement, and the set of each glob's matching scanned files. Individual matching file
  * digests remain code dependencies, and the set digest also captures newly matching files.
  */
-function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps, keep?: DecisionDeps): DecisionDeps {
+function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps, keep?: DecisionDeps, absent?: ReadonlySet<string>): DecisionDeps {
   const deps = { ...cited, requirements: { ...cited.requirements }, facts: { ...cited.facts }, code: { ...cited.code } };
   const globs = new Map<string, Digest | null>();
   for (const w of p.not_selected.flatMap((n) => n.reconsider_when)) {
@@ -151,11 +153,11 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps, keep?: Dec
     } else if ("code_changed" in w) {
       globs.set(w.code_changed, codeWatchDigest(m, w.code_changed));
       for (const f of m.code.files) if (!Object.hasOwn(deps.code, f.path) && matchesCodeGlob(f.path, w.code_changed)) deps.code[f.path] = f.digest;
-      // When rebasing/updating during a partial scan, retain the last verified digest of watched files that were not examined.
+      // When rebasing/updating during a partial scan, retain the last verified digest of unexamined watched files unless confirmed deleted.
       if (keep) {
         for (const [k, d] of Object.entries(keep.code)) {
           const path = CodeKey.safeParse(k).success ? codeFile(k) : k;
-          if (!Object.hasOwn(deps.code, k) && !Object.hasOwn(deps.code, path) && matchesCodeGlob(path, w.code_changed) && notExamined(m, path)) {
+          if (!Object.hasOwn(deps.code, k) && !Object.hasOwn(deps.code, path) && matchesCodeGlob(path, w.code_changed) && !absent?.has(path) && notExamined(m, path)) {
             deps.code[k] = d;
           }
         }
@@ -371,8 +373,11 @@ export async function reviewProposal(
   // Only a write that accepts the current inputs (--rebase, an update) keeps a skipped file's old digest: a plain
   // re-review of the same proposal is still refused, naming the file that could not be examined.
   const keepDeps = opts.rebase || existing ? current?.deps : undefined;
-  const cited = depsOf(p, model, obligations, keepDeps);
-  const deps = withWatched(p, model, cited, keepDeps);
+  const absentKeep = keepDeps
+    ? await confirmedAbsentPaths(root, model, Object.keys(keepDeps.code).map((k) => (CodeKey.safeParse(k).success ? codeFile(k) : k)))
+    : undefined;
+  const cited = depsOf(p, model, obligations, keepDeps, absentKeep);
+  const deps = withWatched(p, model, cited, keepDeps, absentKeep);
   const inputsDigest = decisionInputsDigest(proposalDigest, deps);
   // An update keeps its decision's key: the key names the decision's one ADR, so another decision's key would take
   // over that one's ADR, and a new key would leave the old ADR behind at an older revision.
@@ -435,9 +440,10 @@ export async function reviewProposal(
       await assertProposalDigestLocked(root, key, rawDigest);
       decision = await writeDecision();
       const citedEv = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
-      // The old base only lends the digests of files the scan skipped; an unreadable one is replaced whole.
+      // The old base only lends the digests of skipped files that are not confirmed deleted; an unreadable one is replaced whole.
       const old = await readBase(root, key).catch(() => null);
-      const now = currentBase({ facts: citedEv.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: citedEv.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, model, old);
+      const absentBase = old ? await confirmedAbsentPaths(root, model, Object.keys(old.code).map(codeFile)) : undefined;
+      const now = currentBase({ facts: citedEv.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: citedEv.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, model, old, absentBase);
       await writeBaseLocked(root, key, { version: 1, requirement: p.requirements[0]!, created_at: opts.now, ...now });
     });
   } else {

@@ -8,7 +8,7 @@ import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
-import { classifySql, type ColumnDefault, type Constraint, insertColumns, migratedSchema, ownsConflict, SQL_FACT_MAX, sqlLower } from "./sql.ts";
+import { classifySql, type ColumnDefault, type Constraint, insertColumns, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -16,6 +16,8 @@ type Unique = CodeSnapshot["unique_constraints"][number];
 type TableInfo = {
   created: boolean;
   whole: boolean;
+  withoutRowid: boolean;
+  columns: Set<string>;
   defaults: Map<string, ColumnDefault>;
   hasInsertTrigger: boolean;
   hasUpdateTrigger: boolean;
@@ -111,7 +113,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
       tablesIn.set(dir, {
-        tables: new Map([...tables].map(([name, t]) => [name, { created: t.created, whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, fkDeleteCascadeParents: t.fkDeleteCascadeParents, fkDeleteUpdateParents: t.fkDeleteUpdateParents, fkUpdateParents: t.fkUpdateParents, hasReplaceConflict: t.hasReplaceConflict, unknownSchema: t.unknownSchema }])),
+        tables: new Map([...tables].map(([name, t]) => [name, { created: t.created, whole: t.whole, withoutRowid: t.withoutRowid, columns: t.columns, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, fkDeleteCascadeParents: t.fkDeleteCascadeParents, fkDeleteUpdateParents: t.fkDeleteUpdateParents, fkUpdateParents: t.fkUpdateParents, hasReplaceConflict: t.hasReplaceConflict, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
         unknownSchema,
       });
@@ -239,14 +241,24 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       return { ...f, mitigations: [], conflict_trigger_unknown: true as const };
     }
     if (shape.ignoresDuplicate && !shape.conditional && supplied !== null && (tableInfo?.whole || tableInfo?.unknownSchema || dirInfo?.unknownSchema)) {
+      const rowidPkCol = constraints.find((c) => c.rowidAlias && c.columns.length === 1)?.columns[0] ?? null;
+      const isUnshadowedRowid = (col: string) =>
+        ROWID_ALIASES.has(col) && tableInfo?.whole === true && !tableInfo.unknownSchema && !tableInfo.withoutRowid && !tableInfo.columns.has(col);
+      const effectiveSupplied =
+        supplied === "all"
+          ? "all"
+          : rowidPkCol !== null
+            ? supplied.map((col) => (isUnshadowedRowid(col) ? rowidPkCol : col))
+            : supplied;
+      const hasImplicitRowid = rowidPkCol === null && Array.isArray(supplied) && supplied.some(isUnshadowedRowid);
       const canConflict = (c: Constraint, mode: "fixed" | "possible") => {
-        if (supplied === "all") return true;
-        if (c.rowidAlias && !c.columns.every((col) => supplied.includes(col))) return false;
-        return c.columns.every((col) => supplied.includes(col) || (mode === "fixed" ? tableInfo?.defaults.get(col) === "fixed" : tableInfo?.defaults.has(col)));
+        if (effectiveSupplied === "all") return true;
+        if (c.rowidAlias && !c.columns.every((col) => effectiveSupplied.includes(col))) return false;
+        return c.columns.every((col) => effectiveSupplied.includes(col) || (mode === "fixed" ? tableInfo?.defaults.get(col) === "fixed" : tableInfo?.defaults.has(col)));
       };
-      const hasKnownKey = constraints.some((c) => canConflict(c, "fixed"));
+      const hasKnownKey = hasImplicitRowid || constraints.some((c) => canConflict(c, "fixed"));
       if (!hasKnownKey) {
-        const hasPossibleKey = supplied !== "all" && constraints.some((c) => canConflict(c, "possible"));
+        const hasPossibleKey = effectiveSupplied !== "all" && constraints.some((c) => canConflict(c, "possible"));
         const mitigations = f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict");
         const lostCheck = mitigations.length < f.mitigations.length;
         f = {
@@ -313,7 +325,7 @@ function withEntryExports(
   parsed: ParsedFile[],
   resolvedImports: Map<string, Map<string, string>>,
   notExamined: NotExamined,
-  declaredDoClassesByEntry: ReadonlyMap<string, ReadonlySet<string>>,
+  declaredDoClassesByEntry: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>,
 ): CodeFact[] {
   if (entries.length === 0) return facts;
   type ResolvedExport = { file: string; local: string } | "opaque" | "ambiguous" | null;
@@ -416,14 +428,14 @@ function withEntryExports(
 
   type EntryData = {
     normEntry: string;
-    declared: ReadonlySet<string>;
+    declared: ReadonlyMap<string, readonly string[]>;
     otherCandidates: Set<string>;
     byOrigin: Map<string, Set<string>>;
   };
   const entryData: EntryData[] = [];
   for (const rawEntry of entries) {
     const normEntry = posix.normalize(rawEntry);
-    const declared = declaredDoClassesByEntry.get(normEntry) ?? new Set<string>();
+    const declared = declaredDoClassesByEntry.get(normEntry) ?? new Map<string, readonly string[]>();
     const allNames = new Set<string>();
     const entryParsed = byPath.get(normEntry);
     for (const e of entryParsed?.exports?.named ?? []) {
@@ -451,14 +463,14 @@ function withEntryExports(
   }
 
   for (const { normEntry, declared, byOrigin } of entryData) {
-    for (const expName of declared) {
+    for (const [expName, bindingPaths] of declared) {
       const origin = resolveExport(normEntry, expName, true);
       if (capReached) {
         noteUnresolved(normEntry, "export graph cap reached");
         break;
       }
       if (origin === "opaque" || origin === "ambiguous") {
-        noteUnresolved(normEntry, expName);
+        for (const bindingPath of bindingPaths) noteUnresolved(normEntry, `${bindingPath} (${origin} export)`);
         continue;
       }
       if (!origin) continue;
@@ -601,15 +613,22 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   }
   const migrations = await readMigrations(repo, config, configDir, notExamined);
   files.push(...migrations.files);
-  const declaredDoClassesByEntry = new Map<string, Set<string>>();
-  for (const env of config?.environments ?? []) {
+  const declaredDoClassesByEntry = new Map<string, Map<string, string[]>>();
+  for (const [envIndex, env] of (config?.environments ?? []).entries()) {
     const { rawMain } = resolveEnvMain(config!, env);
     const entryPath = resolveEntry(rawMain);
     if (entryPath === null) continue;
+    const isTopLevel = envIndex === 0 && env.name === "default";
+    const envPrefix = isTopLevel ? "" : `environments[${envIndex}].`;
+    let doIdx = 0;
     for (const b of env.bindings) {
-      if (b.type === "durable_object" && b.script_name === null) {
-        (declaredDoClassesByEntry.get(entryPath) ?? declaredDoClassesByEntry.set(entryPath, new Set()).get(entryPath)!).add(b.class_name);
-      }
+      if (b.type !== "durable_object") continue;
+      const doNorm = doIdx++;
+      if (b.script_name !== null) continue;
+      const rawIndex = b.raw_index ?? doNorm;
+      const bindingPath = `${envPrefix}durable_objects.bindings[${rawIndex}]`;
+      const byClass = declaredDoClassesByEntry.get(entryPath) ?? declaredDoClassesByEntry.set(entryPath, new Map()).get(entryPath)!;
+      (byClass.get(b.class_name) ?? byClass.set(b.class_name, []).get(b.class_name)!).push(bindingPath);
     }
   }
   facts = withEntryUses(facts, allEntries, walked.resolvedImports);
