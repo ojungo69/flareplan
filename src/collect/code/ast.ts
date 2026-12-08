@@ -91,6 +91,47 @@ export function afterStatement(statement: N, read: N, ctx: Ctx): boolean {
   return read.start >= statement.end && !!block && (block.type === "BlockStatement" || block.type === "SwitchCase" || block.type === "Program") && within(read, block);
 }
 
+const EXIT_BREAK_CONTAINERS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement", "SwitchStatement"]);
+const EXIT_CONTINUE_CONTAINERS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
+
+/**
+ * Whether an abrupt completion (`return`, uncaught `throw`, or escaping `break`/`continue`) inside an enclosing `finally`
+ * block can override `retStmt` instead of letting its return value reach the caller.
+ */
+export function finallyMayOverrideReturn(retStmt: N, fn: N | null | undefined, ctx: Ctx): boolean {
+  const retFn = ctx.fnOf.get(retStmt);
+  const owner = fn ?? retFn?.node;
+  const caughtIn = (node: N, stop: N): boolean => {
+    for (let c: N | undefined = node, p = ctx.parent.get(c); c && c !== stop && p; c = p, p = ctx.parent.get(p)) {
+      if (p.type === "TryStatement" && p.block === c && p.handler) return true;
+    }
+    return false;
+  };
+  const jumpContainedIn = (node: N, stop: N, isContinue: boolean): boolean => {
+    const label = node.label?.name as string | undefined;
+    for (let p = ctx.parent.get(node); p && p !== stop; p = ctx.parent.get(p)) {
+      if (label !== undefined) {
+        if (p.type === "LabeledStatement" && p.label?.name === label) return true;
+      } else if ((isContinue ? EXIT_CONTINUE_CONTAINERS : EXIT_BREAK_CONTAINERS).has(p.type)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (let cur: N | undefined = retStmt, p = ctx.parent.get(cur); cur && p && p !== owner; cur = p, p = ctx.parent.get(p)) {
+    if (p.type !== "TryStatement" || !p.finalizer || cur === p.finalizer) continue;
+    for (const n of nodesWithin(ctx, p.finalizer)) {
+      if (owner ? ctx.fnOf.get(n)?.node !== owner : ctx.fnOf.get(n) !== retFn) continue;
+      if (n.type === "ReturnStatement") return true;
+      if (n.type === "ThrowStatement" && !caughtIn(n, p.finalizer)) return true;
+      if ((n.type === "BreakStatement" || n.type === "ContinueStatement") && !jumpContainedIn(n, p.finalizer, n.type === "ContinueStatement")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Nodes whose `let`, `const`, class and function declarations are visible only inside them (with functions).
 const BLOCKS = new Set(["BlockStatement", "StaticBlock", "SwitchStatement", "Program"]);
 // Loops whose head may declare a `let` or `const` visible only in the loop.

@@ -8,6 +8,7 @@ import {
   declarationOf,
   declaredIn,
   type Draft,
+  finallyMayOverrideReturn,
   isEnvRoot,
   isFunction,
   keyName,
@@ -264,8 +265,8 @@ function isReturnedFrom(expr: N, ctx: Ctx, fn: N): boolean {
   let c = expr;
   let p = ctx.parent.get(c);
   while (p && unwrap(p) !== p) [c, p] = [p, ctx.parent.get(p)];
-  return (p?.type === "ReturnStatement" && ctx.fnOf.get(p)?.node === fn) ||
-    (p === fn && fn.type === "ArrowFunctionExpression" && p.body === c);
+  if (p === fn && fn.type === "ArrowFunctionExpression" && p.body === c) return true;
+  return p?.type === "ReturnStatement" && ctx.fnOf.get(p)?.node === fn && !finallyMayOverrideReturn(p, fn, ctx);
 }
 
 function settledPromiseArrayState(expr: N, ctx: Ctx, fn: N): "awaited" | "returned" | null {
@@ -306,7 +307,7 @@ function runsInPlace(ctx: Ctx, g: N): boolean {
 function returnedValue(ctx: Ctx, x: N): boolean {
   let c = x;
   for (let p = ctx.parent.get(c); p; c = p, p = ctx.parent.get(p)) {
-    if (p.type === "ReturnStatement") return true;
+    if (p.type === "ReturnStatement") return !finallyMayOverrideReturn(p, ctx.fnOf.get(p)?.node, ctx);
     if (p.type === "ArrowFunctionExpression") return p.body === c;
     if (unwrap(p) === p && !["ObjectExpression", "ArrayExpression", "SpreadElement"].includes(p.type) && !(p.type === "Property" && p.value === c)) return false;
   }

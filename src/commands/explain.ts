@@ -1,5 +1,6 @@
 import { absentWatchedPaths, pathOfCodeDep } from "../changes/predicates.ts";
 import { makeAction } from "../core/actions.ts";
+import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
@@ -40,6 +41,7 @@ export const explain: Command = (argv, ctx) =>
       text: glob,
     }));
     const scannedFiles = new Set(m.code.files.map((f) => f.path));
+    const obligationTests = new Set(d.obligations.flatMap((o) => (o.test?.file ? [normalizeCodeGlob(o.test.file) ?? o.test.file] : [])));
     const missingFactWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
       status === "not_evaluated" && "fact_changed" in predicate && !Object.hasOwn(d.deps.facts, predicate.fact_changed) ? [predicate.fact_changed] : []));
     const missingReqWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
@@ -61,9 +63,16 @@ export const explain: Command = (argv, ctx) =>
             }),
           ),
         ].sort();
-        const entrypoint = allowed && entrypointLimitsWatch(m, glob);
+        const exactPlainDep = exactWatch && matchedDeps.some((k) => !CodeKey.safeParse(k).success);
+        const scannedBaseline =
+          d.deps.code_globs !== undefined &&
+          Object.hasOwn(d.deps.code_globs, glob) &&
+          d.deps.code_globs[glob] !== null &&
+          d.deps.code_globs[glob] !== digest({});
+        const individuallyTracked = exactPlainDep && (!scannedBaseline || (norm !== null && obligationTests.has(norm)));
+        const entrypoint = allowed && !individuallyTracked && entrypointLimitsWatch(m, glob);
         const uninventoried = allowed && !entrypoint && !(exactWatch && matchedDeps.length > 0) && inventoryLimitsWatch(m, glob);
-        const partial = allowed && m.code.scope.not_examined.length > 0;
+        const partial = allowed && !individuallyTracked && m.code.scope.not_examined.length > 0;
         const unreadable = allowed && !entrypoint && !uninventoried && !partial && unverifiedPaths.length > 0;
         let template = "code_watch_glob_invalid";
         let doneWhen = "The proposal replaces the invalid code_changed glob and review records the updated watch.";

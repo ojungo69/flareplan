@@ -41,9 +41,16 @@ function withKeys(path: string, drafts: Draft[], notes: NotExamined): CodeFact[]
 function importsOf(ctx: Ctx, notes: NotExamined): string[] {
   const out = new Set<string>();
   for (const n of ctx.nodes) {
-    const typeOnly = n.importKind === "type" || n.exportKind === "type";
-    if ((n.type === "ImportDeclaration" || n.type === "ExportAllDeclaration" || (n.type === "ExportNamedDeclaration" && n.source)) && !typeOnly) {
-      out.add(n.source.value);
+    if (n.type === "ImportDeclaration") {
+      const specs = (n.specifiers ?? []) as N[];
+      const typeOnly = n.importKind === "type" || (specs.length > 0 && specs.every((sp) => sp.importKind === "type"));
+      if (!typeOnly) out.add(n.source.value);
+    } else if (n.type === "ExportAllDeclaration") {
+      if (n.exportKind !== "type") out.add(n.source.value);
+    } else if (n.type === "ExportNamedDeclaration" && n.source) {
+      const specs = (n.specifiers ?? []) as N[];
+      const typeOnly = n.exportKind === "type" || (specs.length > 0 && specs.every((sp) => sp.exportKind === "type"));
+      if (!typeOnly) out.add(n.source.value);
     } else if (n.type === "ImportExpression") {
       const s = literalString(n.source);
       if (s === null) notes.push({ item: spot(ctx, n), reason: "dynamic_import" });

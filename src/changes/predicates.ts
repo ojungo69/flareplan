@@ -30,7 +30,14 @@ function codeMatches(glob: string, deps: DecisionDeps): string[] {
   }
 }
 
-export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: DecisionDeps, m: Model, absent?: ReadonlySet<string>): PredicateStatus {
+export function evaluatePredicate(
+  p: Predicate,
+  prev: DecisionDeps,
+  cur: DecisionDeps,
+  m: Model,
+  absent?: ReadonlySet<string>,
+  obligationTests?: ReadonlySet<string>,
+): PredicateStatus {
   if ("fact_changed" in p) {
     const s = compare(prev.facts[p.fact_changed], cur.facts[p.fact_changed]);
     if (s === "not_evaluated") return s;
@@ -72,7 +79,13 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
       keys.some((key) => cur.code[key] === undefined && !absent?.has(pathOfCodeDep(key)) && !observedCodeFileChanged(key) && !observedCodeFileUnchanged(key));
     const exactPath = !/[*?[\\]/.test(norm);
     if (observedChange()) return "fired";
-    if (exactPath && keys.length > 0 && !entrypointLimitsWatch(m, p.code_changed)) {
+    const scannedBaseline =
+      prev.code_globs !== undefined &&
+      Object.hasOwn(prev.code_globs, p.code_changed) &&
+      prev.code_globs[p.code_changed] !== null &&
+      prev.code_globs[p.code_changed] !== digest({});
+    const individuallyTracked = !scannedBaseline || Boolean(obligationTests?.has(norm));
+    if (exactPath && keys.length > 0 && (!entrypointLimitsWatch(m, p.code_changed) || individuallyTracked)) {
       return hasUnverified() ? "not_evaluated" : "not_fired";
     }
     if (prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {

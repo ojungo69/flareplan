@@ -8,6 +8,7 @@ import type { Model } from "../core/schema/model.ts";
 import type { Decision, DecisionDeps, DecisionJudgment, Obligation } from "../core/schema/records.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { isSecretsFile, runLocation, testLabel } from "./attest.ts";
+import { normalizeCodeGlob } from "./code-watch.ts";
 import { acceptance } from "./packet.ts";
 
 // flareplan explain DEC: why the decision was made, whether its reconsider-when conditions fired, and what is
@@ -123,7 +124,10 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
     ...d.not_selected.map((n) => `${n.state} ${n.candidate}: ${n.reason}`),
   ];
   const cur = currentDeps(d, m, opts.files ?? new Map(m.code.files.map((f) => [f.path, f.digest])));
-  const reconsider = d.not_selected.flatMap((n) => n.reconsider_when.map((p) => ({ candidate: n.candidate, predicate: p, status: evaluatePredicate(p, d.deps, cur, m, opts.absent) })));
+  const obligationTests = new Set(d.obligations.flatMap((o) => (o.test?.file ? [normalizeCodeGlob(o.test.file) ?? o.test.file] : [])));
+  const reconsider = d.not_selected.flatMap((n) =>
+    n.reconsider_when.map((p) => ({ candidate: n.candidate, predicate: p, status: evaluatePredicate(p, d.deps, cur, m, opts.absent, obligationTests) })),
+  );
   const mine = d.obligations.filter((o) => o.candidate === d.selected);
   const where = (run: Digest) => runLocation(opts.localRuns, run);
   return {

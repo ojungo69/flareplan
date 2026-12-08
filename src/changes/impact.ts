@@ -265,11 +265,11 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
     if (d.status === "superseded" || d.status === "deprecated") continue;
     const cur = await currentDeps(root, d.deps, m);
     const absent = await absentWatchedPaths(root, d, cur, m);
-    const obligationTests = new Set(d.obligations.flatMap((o) => (o.test?.file ? [o.test.file] : [])));
+    const obligationTests = new Set(d.obligations.flatMap((o) => (o.test?.file ? [normalizeCodeGlob(o.test.file) ?? o.test.file] : [])));
     const planned = new Map<string, Planned>();
     for (const ns of d.not_selected) {
       for (const p of ns.reconsider_when) {
-        if (evaluatePredicate(p, d.deps, cur, m, absent) !== "fired") continue;
+        if (evaluatePredicate(p, d.deps, cur, m, absent, obligationTests) !== "fired") continue;
         const key = canonicalize(p);
         const hit = planned.get(key);
         if (hit) hit.reasons.push(ns.reason);

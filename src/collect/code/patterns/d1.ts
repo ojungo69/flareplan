@@ -7,6 +7,7 @@ import {
   declarationOf,
   declared,
   type Draft,
+  finallyMayOverrideReturn,
   type Fn,
   isFunction,
   keyName,
@@ -247,9 +248,54 @@ function variables(ctx: Ctx): Variables {
   };
   // A variable may also hold a member of another variable, such as `const key = row.key`.
   const aliases: [N, N][] = [];
+  const patternAliases: [string, string, (string | null)[]][] = [];
   const inits = new Map<string, { declarator: N; init: N }>();
   const multiInit = new Set<string>();
   const nonNullGuards = new Map<string, N[]>();
+  const linkPattern = (pat: N, rhsExpr: N, rhsKey: string, rhsPath: (string | null)[]): void => {
+    const p = unwrap(pat);
+    if (p.type === "Identifier") {
+      const k = keyOf(p);
+      if (k !== null) patternAliases.push([k, rhsKey, rhsPath]);
+      return;
+    }
+    if (p.type === "AssignmentPattern") {
+      linkPattern(p.left, rhsExpr, rhsKey, rhsPath);
+      escaped.push(p.right);
+      return;
+    }
+    if (p.type === "ObjectPattern") {
+      for (const q of p.properties as N[]) {
+        if (q.type === "RestElement") {
+          escaped.push(rhsExpr);
+          for (const id of rootsOf(q.argument)) {
+            const k = keyOf(id);
+            if (k !== null) patternAliases.push([k, rhsKey, rhsPath]);
+          }
+        } else if (q.type === "Property") {
+          linkPattern(q.value, rhsExpr, rhsKey, [...rhsPath, keyName(q.key, q.computed)]);
+        }
+      }
+      return;
+    }
+    if (p.type === "ArrayPattern") {
+      for (let i = 0; i < (p.elements as (N | null)[]).length; i++) {
+        const el = p.elements[i] as N | null;
+        if (!el) continue;
+        if (el.type === "RestElement") {
+          escaped.push(rhsExpr);
+          for (const id of rootsOf(el.argument)) {
+            const k = keyOf(id);
+            if (k !== null) patternAliases.push([k, rhsKey, rhsPath]);
+          }
+        } else {
+          linkPattern(el, rhsExpr, rhsKey, [...rhsPath, String(i)]);
+        }
+      }
+      return;
+    }
+    escaped.push(rhsExpr);
+  };
   for (const n of ctx.nodes) {
     if (n.type === "IfStatement" && alwaysExits(n.consequent)) {
       const guarded = nullGuardedVar(n.test, keyOf, ctx);
@@ -263,32 +309,46 @@ function variables(ctx: Ctx): Variables {
         for (const id of rootsOf(n.id)) if (keyOf(id) !== null) looped.add(keyOf(id)!);
         break;
       }
-      if (n.id.type === "Identifier" && n.init) {
-        aliases.push([n.id, n.init]);
-        const k = keyOf(n.id);
-        if (k !== null) {
-          if (inits.has(k) || multiInit.has(k)) {
-            inits.delete(k);
-            multiInit.add(k);
-            looped.add(k);
-          } else {
-            inits.set(k, { declarator: n, init: n.init });
+      if (n.init) {
+        if (n.id.type === "Identifier") {
+          aliases.push([n.id, n.init]);
+          const k = keyOf(n.id);
+          if (k !== null) {
+            if (inits.has(k) || multiInit.has(k)) {
+              inits.delete(k);
+              multiInit.add(k);
+              looped.add(k);
+            } else {
+              inits.set(k, { declarator: n, init: n.init });
+            }
           }
+        } else {
+          const rhs = memberPath(n.init);
+          if (rhs.key !== null) linkPattern(n.id, n.init, rhs.key, rhs.path);
+          else escaped.push(n.init);
         }
       }
     } else if (n.type === "AssignmentExpression") {
       targets.push(n.left);
-      if (unwrap(n.left).type === "Identifier") aliases.push([unwrap(n.left), n.right]);
-      else if (unwrap(n.left).type === "MemberExpression" && !privateStore(unwrap(n.left))) escaped.push(n.right);
+      const lhs = unwrap(n.left);
+      if (lhs.type === "Identifier") aliases.push([lhs, n.right]);
+      else if (lhs.type === "ObjectPattern" || lhs.type === "ArrayPattern") {
+        const rhs = memberPath(n.right);
+        if (rhs.key !== null) linkPattern(lhs, n.right, rhs.key, rhs.path);
+        else escaped.push(n.right);
+      } else if (lhs.type === "MemberExpression" && !privateStore(lhs)) escaped.push(n.right);
     } else if (n.type === "UpdateExpression") targets.push(n.argument);
     else if (n.type === "UnaryExpression" && n.operator === "delete") targets.push(n.argument);
-    else if ((n.type === "ForInStatement" || n.type === "ForOfStatement") && n.left.type !== "VariableDeclaration") targets.push(n.left);
-    else if (n.type === "CallExpression" || n.type === "NewExpression") {
+    else if (n.type === "ForInStatement" || n.type === "ForOfStatement") {
+      if (n.left.type !== "VariableDeclaration") targets.push(n.left);
+      if (n.type === "ForOfStatement") escaped.push(n.right);
+    } else if (n.type === "CallExpression" || n.type === "NewExpression") {
       escaped.push(...n.arguments);
       const callee = unwrap(n.callee);
       if (callee.type === "MemberExpression") escaped.push(callee.object);
     } else if (n.type === "ReturnStatement" && n.argument) escaped.push(n.argument);
     else if (n.type === "Property" && ctx.parent.get(n)?.type === "ObjectExpression") escaped.push(n.value);
+    else if (n.type === "SpreadElement" && ctx.parent.get(n)?.type === "ObjectExpression") escaped.push(n.argument);
     else if (n.type === "ArrayExpression") escaped.push(...n.elements.filter(Boolean));
   }
   const keysOf = (ids: N[]) => ids.flatMap((id) => keyOf(id) ?? []);
@@ -304,6 +364,12 @@ function variables(ctx: Ctx): Variables {
     const x = keyOf(a);
     const { key: y, path } = memberPath(b);
     if (x === null || y === null) continue;
+    (near.get(x) ?? near.set(x, []).get(x)!).push(y);
+    (near.get(y) ?? near.set(y, []).get(y)!).push(x);
+    project(x, y, path, true);
+    project(y, x, path, false);
+  }
+  for (const [x, y, path] of patternAliases) {
     (near.get(x) ?? near.set(x, []).get(x)!).push(y);
     (near.get(y) ?? near.set(y, []).get(y)!).push(x);
     project(x, y, path, true);
@@ -357,7 +423,7 @@ function variables(ctx: Ctx): Variables {
   };
   // Establish whether a member path reads only plain data properties (JSON.parse, await *.json(), or plain object literals).
   const isPlainData = (key: string, path: string[], seen = new Set<string>()): boolean => {
-    if (rebound.has(key) || seen.has(key)) return false;
+    if ((path.length === 0 ? rebound : changing).has(key) || seen.has(key)) return false;
     seen.add(key);
     const init = inits.get(key)?.init;
     if (!init) return false;
@@ -786,7 +852,8 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     const settledAtReturn = (expr: N): boolean => {
       if (isAwaited(expr)) return true;
       const { cur, parent } = outerOf(expr, ctx);
-      return parent?.type === "ReturnStatement" || (parent?.type === "ArrowFunctionExpression" && parent.body === cur);
+      if (parent?.type === "ArrowFunctionExpression" && parent.body === cur) return true;
+      return parent?.type === "ReturnStatement" && !finallyMayOverrideReturn(parent, ctx.fnOf.get(parent)?.node, ctx);
     };
     const sharesLoop = (unit: Fn, node: N, a: N, b: N): boolean => {
       for (let p = ctx.parent.get(node); p && p !== unit.node; p = ctx.parent.get(p)) {
@@ -1837,11 +1904,7 @@ function sameValues(
   }
   if (posVals) {
     for (const [i, token] of posVals.entries()) {
-      if (/^NULL$/i.test(token)) {
-        posKnownNull.push(i);
-        continue;
-      }
-      if (token.startsWith("?") && writes.length > 0 && writes.every((args) => resolveToken(token, args).isNull === true)) {
+      if (isKnownNullToken(token)) {
         posKnownNull.push(i);
         continue;
       }
@@ -1874,7 +1937,7 @@ function sameValues(
       }
     }
   }
-    return {
+  return {
     same: same.sort(),
     nonNull: nonNull.sort(),
     fixedNonNull: fixedNonNull.sort(),
