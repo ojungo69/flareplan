@@ -1565,6 +1565,25 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       return false;
     };
+    const isStaticNullish = (expr: N, depth = 0): boolean => {
+      if (depth > MAX_STATIC_DEPTH) return false;
+      const raw = unwrapKeepingChain(expr);
+      if (raw.type === "ChainExpression" && chainAlwaysShortCircuits(raw.expression, depth + 1)) return true;
+      const e = unwrap(raw);
+      const sv = staticValueOf(e, 0, e.type === "Identifier" ? e : undefined);
+      return Boolean(sv && sv.kind === "prim" && (sv.value === null || sv.value === undefined));
+    };
+    const chainAlwaysShortCircuits = (node: N, depth = 0): boolean => {
+      if (depth > MAX_STATIC_DEPTH) return false;
+      const e = unwrapTsOnly(node);
+      if (e.type === "MemberExpression") {
+        return chainAlwaysShortCircuits(e.object, depth + 1) || (Boolean(e.optional) && isStaticNullish(e.object, depth + 1));
+      }
+      if (e.type === "CallExpression") {
+        return chainAlwaysShortCircuits(e.callee, depth + 1) || (Boolean(e.optional) && isStaticNullish(e.callee, depth + 1));
+      }
+      return false;
+    };
     const exprThrowsMemo = new Map<N, boolean>();
     const evalChainThrows = (node: N, depth: number): { throws: boolean; mayShortCircuit: boolean } => {
       if (depth > MAX_STATIC_DEPTH) return { throws: false, mayShortCircuit: false };
@@ -2078,6 +2097,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       return false;
     };
     const branchReachable = (node: N): boolean => {
+      if (node.type === "CallExpression" && (chainAlwaysShortCircuits(node.callee) || (node.optional && isStaticNullish(node.callee)))) return false;
       for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== f && p; cur = p, p = ctx.parent.get(p)) {
         if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
           if (cur !== p.test && exprAlwaysThrows(p.test)) return false;
@@ -2096,9 +2116,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           const exprs = p.expressions as N[];
           const idx = exprs.indexOf(cur);
           if (idx > 0 && exprs.slice(0, idx).some((e) => exprAlwaysThrows(e))) return false;
+        } else if (p.type === "MemberExpression" && p.computed && p.property === cur) {
+          if (evalChainThrows(p.object, 0).throws) return false;
+          if (chainAlwaysShortCircuits(p.object) || (p.optional && isStaticNullish(p.object))) return false;
         } else if (p.type === "CallExpression" || p.type === "NewExpression") {
           if (cur !== p.callee) {
-            if (exprAlwaysThrows(p.callee)) return false;
+            if (p.type === "CallExpression" ? evalChainThrows(p.callee, 0).throws : exprAlwaysThrows(p.callee)) return false;
+            if (p.type === "CallExpression" && (chainAlwaysShortCircuits(p.callee) || (p.optional && isStaticNullish(p.callee)))) return false;
             const args = p.arguments as N[];
             const idx = args.indexOf(cur);
             if (idx > 0 && args.slice(0, idx).some((a) => exprAlwaysThrows(a.type === "SpreadElement" ? a.argument : a))) return false;

@@ -85,7 +85,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 17,
+  version: 18,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -221,7 +221,8 @@ export const bindingDeclaredVsUsed: Rule = {
         // environment sets it itself. An environment whose own keys could not all be read (a spread, a non-literal part)
         // may declare it there.
         if (fromTop) {
-          const hidden = env.unresolved.filter((u) => u.key === "*" || u.key === configKeyOf(fromTop).split(".")[0]).map((u) => u.key);
+          const cfgKey = configKeyOf(fromTop);
+          const hidden = env.unresolved.filter((u) => u.key === "*" || u.key === cfgKey || u.key === cfgKey.split(".")[0]).map((u) => u.key);
           if (hidden.length > 0) {
             out.push(unresolvedResult(hidden));
             continue;

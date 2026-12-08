@@ -229,7 +229,19 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
     const inEnv = parent[0] === "env" && typeof parent[1] === "string";
     const rel = inEnv ? parent.slice(2) : parent;
     const scope = inEnv ? (parent[1] as string) : null;
-    lose(scope, typeof rel[0] === "string" ? rel[0] : "*");
+    const lostKey =
+      typeof rel[0] !== "string"
+        ? "*"
+        : rel[0] === "queues"
+          ? rel[1] === "producers"
+            ? "queues.producers"
+            : rel[1] === "consumers"
+              ? "queues.consumers"
+              : d.kept?.includes("producers")
+                ? "queues.consumers"
+                : "queues"
+          : rel[0];
+    lose(scope, lostKey);
   }
 
   const envsRaw = isObj(root.env) ? root.env : {};
@@ -246,15 +258,16 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
     // An environment whose own keys are not all known (a spread over it) may override what it would inherit.
     const open = !isObj(raw) || (lost.get(name)?.has("*") ?? false);
     for (const key of new Set([...Object.keys(root), ...lostTop])) {
+      const topKey = key === "queues.producers" || key === "queues.consumers" ? "queues" : key;
       // `name` is never copied: an environment without its own name deploys as <top name>-<env> (env-worker-name).
-      if (key === "env" || key === "$schema" || key === "*" || key === "name" || Object.hasOwn(own, key)) continue;
-      const s = status(key);
+      if (topKey === "env" || topKey === "$schema" || topKey === "*" || topKey === "name" || Object.hasOwn(own, topKey)) continue;
+      const s = status(topKey);
       // Top-level-only keys apply to the Worker as a whole and so to every environment (env-top-level-only); an
       // inherited key is the environment's for certain only when nothing unseen there may override it.
-      const blocked = lost.get(name)?.has(key) ?? false;
+      const blocked = (lost.get(name)?.has(key) || lost.get(name)?.has(topKey)) ?? false;
       if ((s === "top_level_only" || (s === "inherited" && !open && !blocked)) && Object.hasOwn(root, key)) effective[key] = root[key];
       if ((lostTop.has(key) || blocked) && (s === "inherited" || s === "unknown")) unresolved.push({ key, reason: DYNAMIC_REASON });
-      else if (s === "unknown") unresolved.push({ key, reason: known(key) ? "inheritance of this key is unknown" : "key is not in the inheritance table" });
+      else if (s === "unknown") unresolved.push({ key, reason: known(topKey) ? "inheritance of this key is unknown" : "key is not in the inheritance table" });
     }
     if (lostTop.has("*")) unresolved.push({ key: "*", reason: DYNAMIC_REASON });
     for (const k of lost.get(name) ?? []) unresolved.push({ key: k, reason: DYNAMIC_REASON });

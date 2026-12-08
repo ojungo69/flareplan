@@ -126,7 +126,8 @@ function migrationDirs(m: Model): Set<string> {
     const hidden = env.unresolved.some((u) => u.key === "d1_databases");
     for (const b of env.bindings) {
       if (b.type !== "d1" || hidden || b.migrations_pattern) continue;
-      const norm = resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR)!;
+      const norm = resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
+      if (norm === null) continue;
       dirs.add(norm === "/" ? "/" : norm.replace(/\/+$/, "") || ".");
     }
   }

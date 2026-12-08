@@ -10,7 +10,7 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 13,
+  version: 14,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
