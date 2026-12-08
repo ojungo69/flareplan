@@ -1,10 +1,12 @@
 import { matchesGlob, posix } from "node:path";
+import { configEntrypoints } from "../collect/code/snapshot.ts";
 import { type Digest, digest } from "../core/canonical.ts";
 import type { Model } from "../core/schema/model.ts";
 
 const SOURCE_GLOB = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DECL_GLOB = /\.d\.[cm]?ts$/;
 const DEFAULT_MIGRATIONS_DIR = "migrations";
+const hasEntrypoint = (m: Model): boolean => configEntrypoints(m.config).length > 0;
 
 /** Only a whole path segment is a globstar. Every other star counts toward the backtracking limit. */
 export function allowedCodeGlob(glob: string): boolean {
@@ -15,9 +17,9 @@ export function matchesCodeGlob(file: string, glob: string): boolean {
   return allowedCodeGlob(glob) && matchesGlob(file, glob);
 }
 
-/** A scan rooted at Wrangler's main can establish the digest of a named file it read, but not a matching set. */
+/** A scan rooted at any Wrangler entrypoint (top-level or per-environment `main`) can establish a named file, not a matching set. */
 export function entrypointLimitsWatch(m: Model, glob: string): boolean {
-  return Boolean(m.config?.main) && (/[*?[\\]/.test(glob) || !m.code.files.some((f) => f.path === glob));
+  return hasEntrypoint(m) && (/[*?[\\]/.test(glob) || !m.code.files.some((f) => f.path === glob));
 }
 
 function migrationDirs(m: Model): Set<string> {
@@ -44,7 +46,7 @@ function isConfiguredMigrationGlob(m: Model, norm: string): boolean {
 
 /**
  * Whether the code snapshot does not completely inventory every file `glob` could match.
- * Without `config.main`, `walkSources` inventories only non-`.d.ts` JS/TS sources (outside dot-entries and
+ * Without any configured `main` (top-level or `env.<name>.main`), `walkSources` inventories only non-`.d.ts` JS/TS sources (outside dot-entries and
  * `node_modules`) and `readMigrations` inventories only direct-child `*.sql` files under configured D1
  * `migrations_dir` directories. Arbitrary paths (e.g. `schema.sql`, `*.d.ts`, or broad wildcards) cannot be proven empty
  * or unchanged from the snapshot alone unless `glob` is an exact file already present in `m.code.files`.
@@ -52,7 +54,7 @@ function isConfiguredMigrationGlob(m: Model, norm: string): boolean {
 export function inventoryLimitsWatch(m: Model, glob: string): boolean {
   const hasWildcard = /[*?[\\]/.test(glob);
   if (!hasWildcard && m.code.files.some((f) => f.path === glob)) return false;
-  if (m.config?.main) return true;
+  if (hasEntrypoint(m)) return true;
   const norm = posix.normalize(glob);
   const segs = norm.split("/");
   if (segs.some((s) => s === ".." || s === "node_modules" || (s.startsWith(".") && s !== "."))) return true;

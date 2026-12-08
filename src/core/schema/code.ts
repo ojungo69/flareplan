@@ -11,7 +11,7 @@ export type D1Mitigation = z.infer<typeof D1Mitigation>;
 
 /** Facts the static scanner extracts. `key` is stable across line moves (spec §6.4). */
 export const CodeFact = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("env.use"), key: ScannedCodeKey, binding: z.string(), fn: z.string(), loc: Loc }),
+  z.object({ kind: z.literal("env.use"), key: ScannedCodeKey, binding: z.string(), fn: z.string(), used_by: z.array(z.string()).optional(), loc: Loc }),
   z.object({
     kind: z.literal("kv.op"),
     key: ScannedCodeKey,

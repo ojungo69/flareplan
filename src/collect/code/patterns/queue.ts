@@ -250,17 +250,23 @@ function isReturnedFrom(expr: N, ctx: Ctx, fn: N): boolean {
     (p === fn && fn.type === "ArrowFunctionExpression" && p.body === c);
 }
 
-function isSettledPromiseArray(expr: N, ctx: Ctx, fn: N): boolean {
+function settledPromiseArrayState(expr: N, ctx: Ctx, fn: N): "awaited" | "returned" | null {
   let c = expr;
   let p = ctx.parent.get(c);
   while (p && unwrap(p) !== p) [c, p] = [p, ctx.parent.get(p)];
-  if (!p || p.type !== "CallExpression" || p.arguments.length !== 1 || unwrap(p.arguments[0]) !== unwrap(expr)) return false;
+  if (!p || p.type !== "CallExpression" || p.arguments.length !== 1 || unwrap(p.arguments[0]) !== unwrap(expr)) return null;
   const callee = unwrap(p.callee);
   const method = callee.type === "MemberExpression" ? memberName(callee) : null;
-  if (method !== "all" && method !== "allSettled") return false;
+  if (method !== "all" && method !== "allSettled") return null;
   const obj = unwrap(callee.object);
-  if (obj.type !== "Identifier" || obj.name !== "Promise" || declarationOf(obj, ctx) !== undefined) return false;
-  return isAwaited(p, ctx) || isReturnedFrom(p, ctx, fn);
+  if (obj.type !== "Identifier" || obj.name !== "Promise" || declarationOf(obj, ctx) !== undefined) return null;
+  if (isAwaited(p, ctx)) return "awaited";
+  if (isReturnedFrom(p, ctx, fn)) return "returned";
+  return null;
+}
+
+function isSettledPromiseArray(expr: N, ctx: Ctx, fn: N): boolean {
+  return settledPromiseArrayState(expr, ctx, fn) !== null;
 }
 
 /**
@@ -800,8 +806,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
    * keeps its own nodes and whether it runs code not seen; `callers` keeps where it is called from, a position in the
    * consumer or the key of a function that calls it. A call that gives other names known values is followed again.
    */
-  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[]; ackOrigins: AckOrigin[] };
-  type CallEdge = { fromKey: string | null; at: number | null; toKey: string; argOrigins: (AckOrigin | null)[]; awaited: boolean; returned: boolean };
+  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[]; ackOrigins: AckOrigin[]; asyncAckOrigins: AckOrigin[] };
+  type CallEdge = { fromKey: string | null; at: number | null; toKey: string; argOrigins: (AckOrigin | null)[]; awaited: boolean; returned: boolean; edgeAsync: boolean };
   type Lexical = { key: string | null; scope: ReturnType<typeof scopeOf>; parts: Set<N>; parent?: Lexical };
   const followed = new Map<string, Visit>();
   const fnAsync = new Map<string, boolean>();
@@ -814,7 +820,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   const deferred: { fn: N; owner: Lexical }[] = [];
   const called = new Set<string>();
   const placement = (fn: N, owner: Lexical) => `${owner.key ?? "~"}>${ctx.index.get(fn)}`;
-  const follow = (t: Target, from: number | string, lexical?: Lexical, argOrigins?: (AckOrigin | null)[], awaited = false, returned = false) => {
+  const follow = (t: Target, from: number | string, lexical?: Lexical, argOrigins?: (AckOrigin | null)[], awaited = false, returned = false, edgeAsync = false) => {
     if (t.fn === root) return;
     let owner = lexical;
     while (owner && !owner.parts.has(t.fn)) owner = owner.parent;
@@ -822,9 +828,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     if (part) called.add(part);
     const key = part ? `${part}:${keyOf(t)}` : keyOf(t);
     (callers.get(key) ?? callers.set(key, []).get(key)!).push(from);
-    if (argOrigins !== undefined) callEdges.push({ fromKey: typeof from === "string" ? from : null, at: typeof from === "number" ? from : null, toKey: key, argOrigins, awaited, returned });
+    if (argOrigins !== undefined) callEdges.push({ fromKey: typeof from === "string" ? from : null, at: typeof from === "number" ? from : null, toKey: key, argOrigins, awaited, returned, edgeAsync });
     if (followed.has(key)) return;
-    const own: Visit = { nodes: [], unseen: [], ackOrigins: [] };
+    const own: Visit = { nodes: [], unseen: [], ackOrigins: [], asyncAckOrigins: [] };
     followed.set(key, own);
     fnAsync.set(key, Boolean(t.fn.async));
     visit(t.fn, key, own, t.given, owner);
@@ -860,7 +866,48 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         return origins;
       };
-      const run = (t: Target, awaited: boolean, returned: boolean) => follow(t, key ?? n.start, lexical, argsOf(t), awaited, returned);
+      const run = (t: Target, awaited: boolean, returned: boolean, edgeAsync = false) =>
+        follow(t, key ?? n.start, lexical, argsOf(t), awaited, returned, edgeAsync);
+      const inlineExecutionConfirmed = (node: N): "sync" | "async" | null => {
+        let becameAsync = false;
+        for (let fn = ctx.fnOf.get(node); fn?.node && fn.node !== f; fn = fn.parent ?? undefined) {
+          const g = fn.node;
+          if (g.generator) return null;
+          let cg = g;
+          let pg = ctx.parent.get(cg);
+          while (pg && unwrap(pg) !== pg) [cg, pg] = [pg, ctx.parent.get(pg)];
+          if (pg?.type === "CallExpression" && unwrap(pg.callee) === g) {
+            if (g.async) {
+              if (isAwaited(pg, ctx)) continue;
+              if (fn.parent?.node === f && key !== null && isReturnedFrom(pg, ctx, f)) {
+                becameAsync = true;
+                continue;
+              }
+              return null;
+            }
+            continue;
+          }
+          const call = argumentOf(ctx, g);
+          if (call?.type === "CallExpression" && unwrap(call.arguments[0]) === g && s.messageIterator(call)) {
+            const method = memberName(unwrap(call.callee));
+            if (g.async) {
+              if (method === "forEach") return null;
+              const owner = fn.parent?.node;
+              const state = owner ? settledPromiseArrayState(call, ctx, owner) : null;
+              if (state === "awaited") continue;
+              if (state === "returned" && owner === f) {
+                if (key === null) continue;
+                becameAsync = true;
+                continue;
+              }
+              return null;
+            }
+            continue;
+          }
+          return null;
+        }
+        return becameAsync ? "async" : "sync";
+      };
       const effect = s.effect(n);
       if (effect || !effectOf.has(n)) {
         if (own) {
@@ -877,24 +924,30 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (!s.allowed(n, target)) notSeen();
       if (target) {
         (callsTo.get(target.fn) ?? callsTo.set(target.fn, new Set()).get(target.fn)!).add(n);
-        run(target, isAwaited(n, ctx), key !== null && isReturnedFrom(n, ctx, f));
+        const exec = inlineExecutionConfirmed(n);
+        if (exec !== null && !target.fn.generator) {
+          run(target, isAwaited(n, ctx), key !== null && isReturnedFrom(n, ctx, f), exec === "async");
+        } else {
+          // Side effects inside unconfirmed call sites still count, without propagating per-message ack.
+          follow(target, key ?? n.start, lexical);
+        }
       }
       // Still collect effects from callbacks we can name when the caller itself is outside the allowlist.
       if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
       if (n.type === "CallExpression" && s.isAck(n)) {
-        const origin = s.ackOrigin(unwrap(n.callee).object);
+        const exec = inlineExecutionConfirmed(n);
+        const origin = exec !== null ? s.ackOrigin(unwrap(n.callee).object) : null;
         if (origin) {
-          if (own) own.ackOrigins.push(origin);
+          if (own) (exec === "async" ? own.asyncAckOrigins : own.ackOrigins).push(origin);
           else if (origin.kind === "decl") rootAcks.push({ at: n.start, decl: origin.decl });
         }
       }
       const messages = s.messageIterator(n);
-      const iterMethod = n.type === "CallExpression" ? memberName(unwrap(n.callee)) : null;
-      const iterSettled = messages && iterMethod !== "forEach" && isSettledPromiseArray(n, ctx, f);
       const takesData = s.allowed(n, null) && !messages;
       for (const [i, arg] of n.arguments.entries()) {
         if (takesData) continue;
-        for (const leaf of s.leavesOf(arg)) for (const cb of s.callbackOf(leaf, messages && i === 0)) run(cb, iterSettled, false);
+        // Side-effect exploration of callback arguments never confirms callback execution for per_message_ack.
+        for (const leaf of s.leavesOf(arg)) for (const cb of s.callbackOf(leaf, messages && i === 0)) follow(cb, key ?? n.start, lexical);
       }
     }
   };
@@ -947,6 +1000,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (origin.kind === "param") (isAsync ? asyncP : syncP).add(origin.index);
       else (isAsync ? asyncD : syncD).add(origin.decl);
     }
+    for (const origin of own.asyncAckOrigins) {
+      if (origin.kind === "param") asyncP.add(origin.index);
+      else asyncD.add(origin.decl);
+    }
     syncAckedParams.set(key, syncP);
     syncAckedDecls.set(key, syncD);
     asyncAckedParams.set(key, asyncP);
@@ -962,33 +1019,32 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   };
   for (let changed = true; changed; ) {
     changed = false;
-    for (const { fromKey, at, toKey, argOrigins, awaited, returned } of callEdges) {
+    for (const { fromKey, at, toKey, argOrigins, awaited, returned, edgeAsync } of callEdges) {
       const fromAsync = fromKey !== null && fnAsync.get(fromKey) === true;
       const forward = (idxSet: Set<number>, declSet: Set<Decl>, asyncOrigin: boolean) => {
         // An async helper's ack cannot complete reliably unless its caller awaits it or returns its promise to a caller that does.
         if (asyncOrigin && !(awaited || (fromKey !== null && returned))) return;
+        const propagatedAsync = fromAsync || asyncOrigin || edgeAsync;
         for (const idx of idxSet) {
           const arg = argOrigins[idx];
           if (!arg) continue;
           if (fromKey === null) {
-            if (arg.kind === "decl" && at !== null && addRootAck(at, arg.decl)) changed = true;
+            if (!edgeAsync && arg.kind === "decl" && at !== null && addRootAck(at, arg.decl)) changed = true;
           } else {
-            const targetAsync = fromAsync || asyncOrigin;
             if (arg.kind === "param") {
-              const set = (targetAsync ? asyncAckedParams : syncAckedParams).get(fromKey)!;
+              const set = (propagatedAsync ? asyncAckedParams : syncAckedParams).get(fromKey)!;
               if (!set.has(arg.index)) { set.add(arg.index); changed = true; }
             } else {
-              const set = (targetAsync ? asyncAckedDecls : syncAckedDecls).get(fromKey)!;
+              const set = (propagatedAsync ? asyncAckedDecls : syncAckedDecls).get(fromKey)!;
               if (!set.has(arg.decl)) { set.add(arg.decl); changed = true; }
             }
           }
         }
         for (const decl of declSet) {
           if (fromKey === null) {
-            if (at !== null && addRootAck(at, decl)) changed = true;
+            if (!edgeAsync && at !== null && addRootAck(at, decl)) changed = true;
           } else {
-            const targetAsync = fromAsync || asyncOrigin;
-            const set = (targetAsync ? asyncAckedDecls : syncAckedDecls).get(fromKey)!;
+            const set = (propagatedAsync ? asyncAckedDecls : syncAckedDecls).get(fromKey)!;
             if (!set.has(decl)) { set.add(decl); changed = true; }
           }
         }

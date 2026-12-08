@@ -44,7 +44,7 @@ async function initInputs(root: StateRoot, requested: string | undefined): Promi
   const yamlPath = await safePath(root.root, "flareplan.yaml");
   let existing: string | null = null;
   try {
-    existing = await readFileCapped(yamlPath, MAX_SETTINGS_BYTES);
+    existing = await readFileCapped(yamlPath, MAX_SETTINGS_BYTES, { retryTransientHardLink: true });
   } catch (e) {
     if (!(e instanceof FlareplanError && e.code === "E_NOT_FOUND")) throw e;
   }
@@ -60,7 +60,7 @@ async function initInputs(root: StateRoot, requested: string | undefined): Promi
     const text = template(requested ?? projectKeyFrom(basename(root.repo)));
     // A user may have created the settings since the read. Preserve their file too.
     created = await createFileExclusive(yamlPath, text, priv ? 0o600 : undefined, journalDir);
-    existing = created ? text : await readFileCapped(yamlPath, MAX_SETTINGS_BYTES);
+    existing = created ? text : await readFileCapped(yamlPath, MAX_SETTINGS_BYTES, { retryTransientHardLink: true });
   }
   const { value, positions } = readYaml(existing, "flareplan.yaml");
   const settings = parseInput(ProjectSettings, value, "flareplan.yaml", positions);

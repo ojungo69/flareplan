@@ -48,7 +48,7 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
   const arg = cliPath(root, real);
   try {
-    const raw = await readFileCapped(real, MAX_PROPOSAL_BYTES);
+    const raw = await readFileCapped(real, MAX_PROPOSAL_BYTES, inside(real, root.root) ? { retryTransientHardLink: true } : undefined);
     return { value: JSON.parse(raw), rel, arg, path: real, rawDigest: digestText(raw) };
   } catch (e) {
     if (e instanceof FlareplanError) throw e;

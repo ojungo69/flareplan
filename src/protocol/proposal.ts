@@ -96,7 +96,7 @@ export async function readBase(root: StateRoot, key: string): Promise<ProposalBa
 
 export async function assertProposalDigestLocked(root: StateRoot, key: string, expectedProposalDigest: Digest): Promise<void> {
   const propPath = await safePath(root.root, proposalFile(key));
-  const raw = await readOrNull(propPath, MAX_PROPOSAL_BYTES);
+  const raw = await readOrNull(propPath, MAX_PROPOSAL_BYTES, { retryTransientHardLink: true });
   if (raw === null || digestText(raw) !== expectedProposalDigest) {
     throw new FlareplanError("E_REVISION_CONFLICT", {
       path: proposalFile(key),

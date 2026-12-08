@@ -2,6 +2,7 @@ import { listFacts, resolveConflict, retireFact, reviewFact } from "../collect/s
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
+import type { Untrusted } from "../core/schema/actions.ts";
 import type { SourceFact } from "../core/schema/records.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -54,7 +55,21 @@ export const facts: Command = (argv, ctx) =>
       const id = assertId(args[0]!, "SF");
       requireTty("facts retire");
       const retired = await retireFact(await openLedger(await stateRootFor(flags, ctx)), id, reason!, ctx.now);
-      return { parts: { results: [retired], actions: [], errors: [], summary: `${id}: retired` } };
+      const result = {
+        id: retired.id,
+        revision: retired.revision,
+        freshness: retired.freshness,
+        needs_review: retired.needs_review,
+        suspicious_content: retired.suspicious_content,
+        origin: retired.origin,
+        updated_at: retired.updated_at,
+        updated_by: retired.updated_by,
+        ...(retired.retired ? { retired: retired.retired } : {}),
+      };
+      const untrusted: Untrusted[] = [retired.section, retired.quote, retired.context]
+        .filter((t) => t !== "")
+        .map((text) => ({ source: retired.id, provenance: "documented", text }));
+      return { parts: { results: [result], actions: [], errors: [], untrusted, summary: `${id}: retired` } };
     }
     const all = await listFacts(await openLedger(await stateRootFor(flags, ctx)));
     let found = all;

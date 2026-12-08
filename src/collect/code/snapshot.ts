@@ -204,6 +204,13 @@ function withEntryExports(
   type ResolveStep = { value: ResolvedExport; cyclic: boolean; unresolvedStar: boolean };
   const byPath = new Map(parsed.filter((p) => p.ok).map((p) => [p.path, p]));
   const cleanMemo = new Map<string, { value: ResolvedExport; unresolvedStar: boolean }>();
+  const notedUnresolved = new Set<string>();
+  const noteUnresolved = (filePath: string, spec: string) => {
+    const item = `${filePath}: ${spec}`;
+    if (notedUnresolved.has(item)) return;
+    notedUnresolved.add(item);
+    notExamined.push({ item, reason: "other" });
+  };
   const resolveExport = (filePath: string, expName: string, resolveSet: Set<string>): ResolveStep => {
     const key = `${filePath}\0${expName}`;
     if (cleanMemo.has(key)) return { ...cleanMemo.get(key)!, cyclic: false };
@@ -223,6 +230,7 @@ function withEntryExports(
       }
       const target = resolvedImports.get(filePath)?.get(direct.from);
       if (!target || !byPath.get(target)?.exports) {
+        noteUnresolved(filePath, direct.from);
         cleanMemo.set(key, { value: "opaque", unresolvedStar: false });
         return { value: "opaque", cyclic: false, unresolvedStar: false };
       }
@@ -274,7 +282,6 @@ function withEntryExports(
   };
 
   const entryOrigins = new Map<string, Map<string, Set<string>>>();
-  const notedStars = new Set<string>();
   for (const rawEntry of entries) {
     const normEntry = posix.normalize(rawEntry);
     const candidateNames = new Set<string>();
@@ -296,11 +303,7 @@ function withEntryExports(
       for (const spec of ex.star) {
         const target = resolvedImports.get(filePath)?.get(spec);
         if (!target || !byPath.get(target)?.exports) {
-          const item = `${filePath}: ${spec}`;
-          if (!notedStars.has(item)) {
-            notedStars.add(item);
-            notExamined.push({ item, reason: "other" });
-          }
+          noteUnresolved(filePath, spec);
           continue;
         }
         if (!visitedStar.has(target)) starQueue.push(target);
@@ -350,6 +353,37 @@ function withEntryExports(
   });
 }
 
+/** Normalized repo-relative Worker entrypoints resolved from top-level and environment `main` fields. */
+export function configEntrypoints(config: ProjectConfig | null): string[] {
+  if (!config) return [];
+  const configDir = posix.dirname(config.file);
+  const resolveEntry = (m: string | null | undefined) => (m ? posix.normalize(posix.join(configDir, m)) : null);
+  return [
+    ...new Set([resolveEntry(config.main), ...config.environments.map((e) => resolveEntry(e.main))].filter((x): x is string => x !== null)),
+  ];
+}
+
+/** Attach `used_by` (the normalized Worker entrypoints that reach each `env.use` file via relative imports). */
+function withEntryUses(facts: CodeFact[], entries: readonly string[], resolvedImports: Map<string, Map<string, string>>): CodeFact[] {
+  if (entries.length === 0) return facts;
+  const entriesByFile = new Map<string, Set<string>>();
+  for (const rawEntry of entries) {
+    const normEntry = posix.normalize(rawEntry);
+    const queue = [normEntry];
+    const visited = new Set<string>();
+    while (queue.length > 0) {
+      const file = queue.pop()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+      (entriesByFile.get(file) ?? entriesByFile.set(file, new Set()).get(file)!).add(normEntry);
+      for (const next of resolvedImports.get(file)?.values() ?? []) {
+        if (!visited.has(next)) queue.push(next);
+      }
+    }
+  }
+  return facts.map((f) => (f.kind !== "env.use" ? f : { ...f, used_by: [...(entriesByFile.get(f.loc.file) ?? [])].sort(byText) }));
+}
+
 /** Facts from the Worker's code, read statically and never run (spec §8.1). The digest covers content only. */
 export async function buildCodeSnapshot(repo: string, settings: ProjectSettings, now: string): Promise<CodeSnapshot> {
   const loaded = await loadProjectConfig(repo, settings);
@@ -360,9 +394,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const configDir = config ? posix.dirname(config.file) : ".";
   const resolveEntry = (m: string | null | undefined) => (m ? posix.normalize(posix.join(configDir, m)) : null);
   const topEntry = resolveEntry(config?.main);
-  const allEntries = [
-    ...new Set([topEntry, ...(config?.environments.map((e) => resolveEntry(e.main)) ?? [])].filter((x): x is string => x !== null)),
-  ];
+  const allEntries = configEntrypoints(config);
   const walked = await walkSources(repo, allEntries.length > 0 ? allEntries : null, WALK_LIMITS, bindingKinds(config));
   notExamined.push(...walked.notExamined);
 
@@ -391,6 +423,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   }
   const migrations = await readMigrations(repo, config, configDir, notExamined);
   files.push(...migrations.files);
+  facts = withEntryUses(facts, allEntries, walked.resolvedImports);
   facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 

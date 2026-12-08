@@ -124,7 +124,8 @@ function errno(e: unknown): string | undefined {
 }
 
 async function readInput(root: StateRoot, rel: string): Promise<{ value: unknown; positions: PositionOf }> {
-  return readYaml(await readFileCapped(await safePath(root.root, rel), MAX_INPUT_BYTES), rel);
+  const opts = rel === "flareplan.yaml" ? { retryTransientHardLink: true } : undefined;
+  return readYaml(await readFileCapped(await safePath(root.root, rel), MAX_INPUT_BYTES, opts), rel);
 }
 
 export async function loadSettings(root: StateRoot): Promise<ProjectSettings> {

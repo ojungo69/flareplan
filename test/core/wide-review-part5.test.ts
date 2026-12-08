@@ -115,7 +115,7 @@ describe("wide-review Commit 5: core, commands, reports and scripts", () => {
     // Transient nlink=2: sibling unlinked 20ms later -> readFileCapped must succeed!
     const timer = setTimeout(() => { void unlink(sibling).catch(() => {}); }, 20);
     try {
-      expect(await readFileCapped(target, 1024)).toBe('{"ok":true}\n');
+      expect(await readFileCapped(target, 1024, { retryTransientHardLink: true })).toBe('{"ok":true}\n');
     } finally {
       clearTimeout(timer);
     }

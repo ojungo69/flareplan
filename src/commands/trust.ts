@@ -13,7 +13,7 @@ const MAX_SETTINGS_BYTES = 256 * 1024;
 const MAX_CONFIG_BYTES = 1024 * 1024;
 
 async function settingsDigest(root: Pick<StateRoot, "root">): Promise<Digest> {
-  return digestText(await readFileCapped(await safePath(root.root, "flareplan.yaml"), MAX_SETTINGS_BYTES));
+  return digestText(await readFileCapped(await safePath(root.root, "flareplan.yaml"), MAX_SETTINGS_BYTES, { retryTransientHardLink: true }));
 }
 
 /** Records the repository and the digest of its flareplan.yaml in config.json trusted[], replacing an older entry. */

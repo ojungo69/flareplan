@@ -388,7 +388,8 @@ export async function linkRequirement(root: StateRoot, req: string, code: string
 /** The text of an input file under the state root, or null when there is none. */
 export async function readInputOrNull(root: StateRoot, rel: string): Promise<string | null> {
   try {
-    return await readFileCapped(await safePath(root.root, rel), MAX_INPUT_BYTES);
+    const opts = rel === "flareplan.yaml" || rel.startsWith("inputs/proposals/") ? { retryTransientHardLink: true } : undefined;
+    return await readFileCapped(await safePath(root.root, rel), MAX_INPUT_BYTES, opts);
   } catch (e) {
     if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
     throw e;

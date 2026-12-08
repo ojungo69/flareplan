@@ -425,11 +425,12 @@ function tableDefinition(
   table: string,
   body: string,
   withoutRowid = false,
-): { constraints: Constraint[]; defaults: Map<string, ColumnDefault>; notNull: Set<string> } {
+): { constraints: Constraint[]; defaults: Map<string, ColumnDefault>; notNull: Set<string>; notNullSoftConflict: Set<string> } {
   const constraints: Constraint[] = [];
   const tableLevelPks: Constraint[] = [];
   const defaults = new Map<string, ColumnDefault>();
   const notNull = new Set<string>();
+  const notNullSoftConflict = new Set<string>();
   const integerCols = new Set<string>();
   for (const raw of splitTop(body)) {
     const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
@@ -450,7 +451,10 @@ function tableDefinition(
       const clauses = columnClauses(rest);
       const isInteger = /^INTEGER(?=\s+(?:CONSTRAINT|PRIMARY|NOT|UNIQUE|CHECK|DEFAULT|COLLATE|REFERENCES|GENERATED|AS)\b|\s*$)/i.test(rest.trimStart());
       if (isInteger) integerCols.add(col);
-      if (/(?<![\w$\u0080-\uffff])NOT\s+NULL(?![\w$\u0080-\uffff])/i.test(clauses)) notNull.add(col);
+      const nnClauses = [...clauses.matchAll(/(?<![\w$\u0080-\uffff])NOT\s+NULL(?![\w$\u0080-\uffff])(?:\s+ON\s+CONFLICT\s+(REPLACE|IGNORE|ABORT|FAIL|ROLLBACK))?/gi)];
+      const hasSoftNotNull = nnClauses.some((mm) => /^(?:REPLACE|IGNORE)$/i.test(mm[1] ?? ""));
+      if (hasSoftNotNull) notNullSoftConflict.add(col);
+      else if (nnClauses.length > 0) notNull.add(col);
       for (const pk of clauses.matchAll(/(?<![\w$\u0080-\uffff])PRIMARY\s+KEY(?![\w$\u0080-\uffff])(?:\s+(ASC|DESC))?(?:\s+ON\s+CONFLICT\s+(REPLACE|IGNORE|ABORT|FAIL|ROLLBACK))?/gi)) {
         const ownConflict = /^(?:REPLACE|IGNORE)$/i.test(pk[2] ?? "");
         const rowidAlias = !withoutRowid && isInteger && !/^DESC$/i.test(pk[1] ?? "");
@@ -471,7 +475,7 @@ function tableDefinition(
       if (c.columns.length === 1 && integerCols.has(c.columns[0]!)) c.rowidAlias = true;
     }
   }
-  return { constraints, defaults, notNull };
+  return { constraints, defaults, notNull, notNullSoftConflict };
 }
 
 /**
@@ -489,6 +493,7 @@ export function migratedSchema(sqlTexts: string[]) {
     constraints: (Constraint & { index?: string })[];
     defaults: Map<string, ColumnDefault>;
     notNull: Set<string>;
+    notNullSoftConflict: Set<string>;
     hasInsertTrigger: boolean;
     unknownSchema: boolean;
   };
@@ -500,6 +505,7 @@ export function migratedSchema(sqlTexts: string[]) {
     constraints: [],
     defaults: new Map<string, ColumnDefault>(),
     notNull: new Set<string>(),
+    notNullSoftConflict: new Set<string>(),
     hasInsertTrigger: false,
     unknownSchema: false,
   });
@@ -603,6 +609,7 @@ export function migratedSchema(sqlTexts: string[]) {
           const def = tableDefinition(tq.name, s.slice(m[0].length), t.withoutRowid);
           for (const [col, value] of def.defaults) t.defaults.set(col, value);
           for (const col of def.notNull) t.notNull.add(col);
+          for (const col of def.notNullSoftConflict) t.notNullSoftConflict.add(col);
         }
       } else if ((m = DROP_COLUMN.exec(s))) {
         const tq = splitQualified(m[1]!);
@@ -611,6 +618,7 @@ export function migratedSchema(sqlTexts: string[]) {
         const col = sqlLower(unquote(m[2]!));
         tables.get(lower)?.defaults.delete(col);
         tables.get(lower)?.notNull.delete(col);
+        tables.get(lower)?.notNullSoftConflict.delete(col);
       } else if ((m = TRIGGER.exec(s))) {
         const q = splitQualified(m[3] ?? "");
         const tq = splitQualified(m[5] ?? "");
@@ -648,6 +656,7 @@ export function migratedSchema(sqlTexts: string[]) {
             t.defaults.set(b, value);
           }
           if (t?.notNull.delete(a)) t.notNull.add(b);
+          if (t?.notNullSoftConflict.delete(a)) t.notNullSoftConflict.add(b);
           continue;
         }
         tables.delete(from);
@@ -661,6 +670,7 @@ export function migratedSchema(sqlTexts: string[]) {
           constraints: (t?.constraints ?? []).map((c) => ({ ...c, table: to })),
           defaults: t?.defaults ?? new Map(),
           notNull: t?.notNull ?? new Set(),
+          notNullSoftConflict: t?.notNullSoftConflict ?? new Set(),
           hasInsertTrigger: !t?.created || t.hasInsertTrigger,
           unknownSchema: t?.unknownSchema ?? false,
         });
@@ -723,7 +733,8 @@ export function migratedSchema(sqlTexts: string[]) {
   for (const t of tables.values()) {
     if (unknownTriggers) t.hasInsertTrigger = true;
     for (const c of t.constraints) {
-      c.allNotNull = !c.rowidAlias && (c.columns.every((col) => t.notNull.has(col)) || (c.primaryKey && (t.withoutRowid || t.strict)));
+      const softNotNull = c.columns.some((col) => t.notNullSoftConflict.has(col));
+      c.allNotNull = !c.rowidAlias && !softNotNull && (c.columns.every((col) => t.notNull.has(col)) || (c.primaryKey && (t.withoutRowid || t.strict)));
     }
   }
   return { tables, unknownTriggers, unknownSchema };

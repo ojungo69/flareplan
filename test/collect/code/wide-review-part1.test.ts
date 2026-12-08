@@ -286,10 +286,18 @@ describe("wide-review Commit 1a: SQL, snapshot, walker and DO export fixes", () 
         '  await env.DB.prepare("INSERT INTO bookings (slot, user) VALUES (?, ?)").bind(slot, user).run();',
         "  return true;",
         "}",
+        "export async function claimGuarded(env: Env, slot: string, user: string) {",
+        "  if (!slot) return false;",
+        '  if (await env.DB.prepare("SELECT 1 FROM bookings WHERE slot = ?").bind(slot).first()) return false;',
+        '  await env.DB.prepare("INSERT INTO bookings (slot, user) VALUES (?, ?)").bind(slot, user).run();',
+        "  return true;",
+        "}",
       ].join("\n"),
     );
     const snap = await buildCodeSnapshot(repo, settings, NOW);
-    expect(ofKind(snap.facts, "d1.check-then-act")[0]?.mitigations).toEqual(["unique_constraint"]);
+    const facts = ofKind(snap.facts, "d1.check-then-act");
+    expect(facts.find((f) => f.fn === "claimSlot")?.mitigations).toEqual([]);
+    expect(facts.find((f) => f.fn === "claimGuarded")?.mitigations).toEqual(["unique_constraint"]);
   });
 
   it("CR-34 does not open subdirectories under migrations_dir", async () => {

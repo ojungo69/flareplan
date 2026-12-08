@@ -225,43 +225,45 @@ export async function cleanOrphanPublishLink(path: string, journalDir?: string, 
 export async function createFileExclusive(path: string, data: string, mode = 0o644, journalDir?: string): Promise<boolean> {
   const tmp = await writeTemp(path, data, mode);
   let journalPath: string | null = null;
-  if (journalDir) {
-    await mkdir(journalDir, { recursive: true, mode: 0o700 });
-    const st = await lstat(tmp);
-    const pidns = await currentPidNs();
-    journalPath = join(journalDir, `${publishJournalPrefix(path)}.${randomUUID().slice(0, 8)}.json`);
-    await writeFileAtomic(journalPath, JSON.stringify({ path, tmp, pid: process.pid, host: hostname(), ...(pidns ? { pidns } : {}), dev: st.dev, ino: st.ino }), 0o600);
-  }
   try {
-    await link(tmp, path);
-    return true;
-  } catch (e) {
-    const code = errno(e);
-    if (code === "EEXIST") {
-      await cleanOrphanPublishLink(path, journalDir, tmp);
-      return false;
+    if (journalDir) {
+      await mkdir(journalDir, { recursive: true, mode: 0o700 });
+      const st = await lstat(tmp);
+      const pidns = await currentPidNs();
+      journalPath = join(journalDir, `${publishJournalPrefix(path)}.${randomUUID().slice(0, 8)}.json`);
+      await writeFileAtomic(journalPath, JSON.stringify({ path, tmp, pid: process.pid, host: hostname(), ...(pidns ? { pidns } : {}), dev: st.dev, ino: st.ino }), 0o600);
     }
-    if (!NO_HARD_LINKS.has(code ?? "")) throw e;
-    // Some filesystems refuse the link operation before testing whether the destination exists.
     try {
-      await lstat(path);
-      return false;
+      await link(tmp, path);
+      return true;
     } catch (e) {
-      if (errno(e) !== "ENOENT") throw e;
+      const code = errno(e);
+      if (code === "EEXIST") {
+        await cleanOrphanPublishLink(path, journalDir, tmp);
+        return false;
+      }
+      if (!NO_HARD_LINKS.has(code ?? "")) throw e;
+      // Some filesystems refuse the link operation before testing whether the destination exists.
+      try {
+        await lstat(path);
+        return false;
+      } catch (e) {
+        if (errno(e) !== "ENOENT") throw e;
+      }
+      throw new FlareplanError("E_NOT_ALLOWED", {
+        path: basename(path),
+        expected: "a state filesystem that supports atomic exclusive publication with hard links",
+        got: "link_unavailable",
+        fix: makeAction("state:exclusive-publication", {
+          kind: "resolve_conflict",
+          actor: "user",
+          template: "state_filesystem",
+          argv: [],
+          options: ["Use --state-dir under FLAREPLAN_HOME on a filesystem that supports hard links, then retry the original command."],
+          doneWhen: "the original command can create the complete state file",
+        }),
+      });
     }
-    throw new FlareplanError("E_NOT_ALLOWED", {
-      path: basename(path),
-      expected: "a state filesystem that supports atomic exclusive publication with hard links",
-      got: "link_unavailable",
-      fix: makeAction("state:exclusive-publication", {
-        kind: "resolve_conflict",
-        actor: "user",
-        template: "state_filesystem",
-        argv: [],
-        options: ["Use --state-dir under FLAREPLAN_HOME on a filesystem that supports hard links, then retry the original command."],
-        doneWhen: "the original command can create the complete state file",
-      }),
-    });
   } finally {
     await unlink(tmp).catch(() => {});
     if (journalPath) await rm(journalPath, { force: true }).catch(() => {});
@@ -292,7 +294,7 @@ export async function appendFileSafe(path: string, line: string): Promise<void> 
  * second name. Every read, since an agent can place a file anywhere FlarePlan reads, and a hard link to .dev.vars
  * passes every check on its own name and its realpath, then is parsed and may be echoed in an error.
  */
-export async function openReadableFile(path: string) {
+export async function openReadableFile(path: string, opts?: { retryTransientHardLink?: boolean }) {
   let fh;
   try {
     // O_NONBLOCK avoids hanging on a FIFO. O_NOFOLLOW closes the window after safePath's lstat.
@@ -305,11 +307,13 @@ export async function openReadableFile(path: string) {
   try {
     let st = await fh.stat();
     if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
-    // Retry briefly when nlink === 2: a concurrent createFileExclusive briefly holds the temp link until unlink().
-    for (const delayMs of [5, 10, 20, 40, 80]) {
-      if (st.nlink !== 2) break;
-      await sleep(delayMs);
-      st = await fh.stat();
+    if (opts?.retryTransientHardLink) {
+      // Retry briefly when nlink === 2: a concurrent createFileExclusive briefly holds the temp link until unlink().
+      for (const delayMs of [5, 10, 20, 40, 80]) {
+        if (st.nlink !== 2) break;
+        await sleep(delayMs);
+        st = await fh.stat();
+      }
     }
     // 0 is a file deleted since the open (a lock just released), not a second name.
     if (st.nlink > 1) throw new FlareplanError("E_NOT_ALLOWED", { path, expected: "a file with one name (a hard link can give a secrets file another)", got: "hard_link" });
@@ -320,8 +324,8 @@ export async function openReadableFile(path: string) {
   }
 }
 
-export async function readFileCapped(path: string, maxBytes: number): Promise<string> {
-  const { fh, size } = await openReadableFile(path);
+export async function readFileCapped(path: string, maxBytes: number, opts?: { retryTransientHardLink?: boolean }): Promise<string> {
+  const { fh, size } = await openReadableFile(path, opts);
   const tooLarge = () => new FlareplanError("E_VALIDATION", { path, expected: `at most ${maxBytes} bytes`, got: "too_large" });
   try {
     if (size > maxBytes) throw tooLarge();
@@ -350,9 +354,9 @@ export async function readFileCapped(path: string, maxBytes: number): Promise<st
 }
 
 /** Reads `path` up to `maxBytes`, returning null only when the file does not exist. */
-export async function readOrNull(path: string, maxBytes: number): Promise<string | null> {
+export async function readOrNull(path: string, maxBytes: number, opts?: { retryTransientHardLink?: boolean }): Promise<string | null> {
   try {
-    return await readFileCapped(path, maxBytes);
+    return await readFileCapped(path, maxBytes, opts);
   } catch (e) {
     if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
     throw e;

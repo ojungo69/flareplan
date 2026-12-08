@@ -82,7 +82,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 10,
+  version: 11,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -115,11 +115,50 @@ export const bindingDeclaredVsUsed: Rule = {
       ];
     }
     const top = config.environments[0]!;
-    const used = Map.groupBy(uses, (f) => f.binding);
+    const hasPerEntryUses = uses.some((f) => f.used_by !== undefined);
+    const configDir = posix.dirname(config.file);
     const secretCandidates = new Set(m.code.secret_names.map((s) => s.name));
     const out: CheckResult[] = [];
     for (const env of config.environments) {
       const isTop = env === top;
+      const mainUnresolved = env.unresolved.some((u) => u.key === "*" || u.key === "main");
+      const rawMain = mainUnresolved ? null : env.main !== undefined ? env.main : config.main;
+      const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
+      if (hasPerEntryUses && mainUnresolved) {
+        const subject = `${env.name}.main`;
+        const unresolvedKeys = env.unresolved.filter((u) => u.key === "*" || u.key === "main").map((u) => u.key);
+        out.push(
+          result(rule, {
+            subject,
+            freshness: "current",
+            provenance: "observed",
+            status: "unknown",
+            severity: "high",
+            message: `The entrypoint (main) for the ${env.name} environment could not be read literally, so binding usage for ${env.name} could not be checked.`,
+            evidence: [{ type: "config", file: config.file, path: (env.name === "default" ? "main" : `env.${env.name}.main`).slice(0, 200) }],
+            scope: {
+              ...scope,
+              not_examined: [
+                ...scope.not_examined,
+                ...unresolvedKeys.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: "unsupported_syntax" as const })),
+              ],
+            },
+            actions: [
+              makeAction(`binding.declared-vs-used:${subject}`, {
+                kind: "ask_user",
+                actor: "user",
+                template: "config_unresolved",
+                params: { binding: "main", env: env.name },
+                argv: ["check"],
+                doneWhen: `main is written literally in the config for ${env.name}`,
+              }),
+            ],
+          }),
+        );
+        continue;
+      }
+      const envUses = !hasPerEntryUses ? uses : entryPath !== null ? uses.filter((f) => f.used_by?.includes(entryPath)) : [];
+      const used = Map.groupBy(envUses, (f) => f.binding);
       for (const [name, facts] of used) {
         const subject = `${env.name}.${name}`;
         const codeRefs = facts.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key }));
@@ -241,21 +280,23 @@ export const bindingDeclaredVsUsed: Rule = {
           }),
         );
       }
-      for (const b of env.bindings) {
-        if (b.name === null || used.has(b.name)) continue;
-        out.push(
-          result(rule, {
-            subject: `${env.name}.${b.name}`,
-            status: "pass",
-            freshness: "current",
-            provenance: "observed",
-            severity: "info",
-            message: `${b.name} is declared in the ${env.name} environment but not used in the examined code.`,
-            evidence: [{ type: "config", file: config.file, path: configKeyOf(b) }],
-            scope,
-            actions: [],
-          }),
-        );
+      if (!hasPerEntryUses || (entryPath !== null && m.code.scope.examined.includes(entryPath))) {
+        for (const b of env.bindings) {
+          if (b.name === null || used.has(b.name)) continue;
+          out.push(
+            result(rule, {
+              subject: `${env.name}.${b.name}`,
+              status: "pass",
+              freshness: "current",
+              provenance: "observed",
+              severity: "info",
+              message: `${b.name} is declared in the ${env.name} environment but not used in the examined code.`,
+              evidence: [{ type: "config", file: config.file, path: configKeyOf(b) }],
+              scope,
+              actions: [],
+            }),
+          );
+        }
       }
     }
     return out;
