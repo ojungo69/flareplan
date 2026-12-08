@@ -13,7 +13,7 @@ import { type Digest, digest, digestText, merkle } from "./canonical.ts";
 import { didYouMean, FlareplanError } from "./errors.ts";
 import { makeId } from "./ids.ts";
 import { openLedger } from "./ledger.ts";
-import { isSecretsFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
+import { cleanOrphanPublishLink, isSecretsFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
 import type { ErrorInfo } from "./schema/actions.ts";
 import type { AccountSnapshot } from "./schema/account.ts";
 import { ProjectSettings, RequirementInput } from "./schema/inputs.ts";
@@ -124,8 +124,10 @@ function errno(e: unknown): string | undefined {
 }
 
 async function readInput(root: StateRoot, rel: string): Promise<{ value: unknown; positions: PositionOf }> {
+  const path = await safePath(root.root, rel);
+  if (rel === "flareplan.yaml") await cleanOrphanPublishLink(path, await safePath(root.privateDir, "publish"));
   const opts = rel === "flareplan.yaml" ? { retryTransientHardLink: true } : undefined;
-  return readYaml(await readFileCapped(await safePath(root.root, rel), MAX_INPUT_BYTES, opts), rel);
+  return readYaml(await readFileCapped(path, MAX_INPUT_BYTES, opts), rel);
 }
 
 export async function loadSettings(root: StateRoot): Promise<ProjectSettings> {

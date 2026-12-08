@@ -4,7 +4,7 @@ import { sha256Hex } from "../core/canonical.ts";
 import { loadModel, loadRequirements } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { makeId } from "../core/ids.ts";
-import { readOrNull, safePath, type StateRoot } from "../core/paths.ts";
+import { cleanOrphanPublishLink, readOrNull, safePath, type StateRoot } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
 import type { DiscoverResult, Model } from "../core/schema/model.ts";
 import { readYaml } from "../core/schema/parse.ts";
@@ -124,7 +124,9 @@ async function finishStart(root: StateRoot, statement: string, { key, created }:
   // The file lists them, but until the agent confirms or changes them they are the lexicon's guess.
   const result: DiscoverResult = { ...found, capabilities_source: await capabilitiesSource(root, req) };
   const scaffold = proposalFile(key);
-  const existing = await readOrNull(await safePath(root.root, scaffold), MAX_PROPOSAL_BYTES);
+  const scaffoldPath = await safePath(root.root, scaffold);
+  await cleanOrphanPublishLink(scaffoldPath, await safePath(root.privateDir, "publish"));
+  const existing = await readOrNull(scaffoldPath, MAX_PROPOSAL_BYTES);
   if (existing === null) await writeScaffoldLocked(root, m, req, found, key, now);
   else if (!(await verifyExistingProposal(root, key, existing, id))) {
     throw new FlareplanError("E_VALIDATION", { path: scaffold, expected: `a proposal for ${id}. Move the existing proposal to its own key, then retry start.`, got: "proposal_key_occupied" });

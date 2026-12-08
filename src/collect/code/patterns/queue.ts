@@ -1195,6 +1195,115 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       return { fn: inner.fn, unconfirmed: unconfirmed || inner.unconfirmed || reboundThis };
     };
     const fnRef = (expr: N, depth = 0): N | null => fnRefInfo(expr, depth)?.fn ?? null;
+    const isSafeFnUse = (node: N, parent: N | undefined): boolean => {
+      if (parent?.type === "CallExpression" && parent.callee === node) return true;
+      if (parent?.type === "MemberExpression" && parent.object === node && (memberName(parent) === "call" || memberName(parent) === "apply")) {
+        const m = outerOf(parent, ctx);
+        return m.parent?.type === "CallExpression" && m.parent.callee === m.cur;
+      }
+      return false;
+    };
+    const fnCallApplyUnconfirmed = (fnExpr: N, targetFn: N, depth = 0): boolean => {
+      if (depth > CHAIN_MAX) return true;
+      if (
+        changedObjects.has("Function") ||
+        changedObjects.has("globalThis") ||
+        changedObjects.has("self") ||
+        changedGlobals.has("Function") ||
+        changedGlobals.has(null) ||
+        (idents.get("Function") ?? []).some((r) => !declarationOf(r, ctx) && !namesOnly(ctx, r))
+      ) {
+        return true;
+      }
+      if (targetFn.type === "FunctionExpression" && targetFn.id && changed(targetFn.id)) return true;
+      const e = unwrap(fnExpr);
+      if (changed(e)) return true;
+      if (e.type === "Identifier") {
+        const visited = new Set<unknown>();
+        let cur: N | null = e;
+        while (cur && cur.type === "Identifier") {
+          const decl = declarationOf(cur, ctx);
+          if (!decl || visited.has(decl)) return true;
+          visited.add(decl);
+          if (changed(cur)) return true;
+          const siteParent = ctx.parent.get(decl.site);
+          if (siteParent?.type === "ExportNamedDeclaration" || siteParent?.type === "ExportDefaultDeclaration") return true;
+          if (decl.site.type === "VariableDeclarator" && siteParent && ctx.parent.get(siteParent)?.type === "ExportNamedDeclaration") return true;
+          for (const r of idents.get(cur.name) ?? []) {
+            if (!within(r, decl.scope) || namesOnly(ctx, r) || declarationOf(r, ctx) !== decl || isDeclId(r, decl)) continue;
+            const { cur: node, parent } = outerOf(r, ctx);
+            if (!isSafeFnUse(node, parent)) return true;
+          }
+          const rawInit = valueOf(cur);
+          const init = rawInit ? unwrap(rawInit) : null;
+          if (init?.type === "Identifier") cur = init;
+          else break;
+        }
+        return false;
+      }
+      if (e.type === "MemberExpression") {
+        const obj = unwrap(e.object);
+        const propName = memberName(e);
+        if (propName === null) return true;
+        if (obj.type === "ThisExpression") {
+          if (holder?.type === "ClassBody") {
+            const cls = ctx.parent.get(holder);
+            if (cls?.id && changed(cls.id)) return true;
+          }
+          if (holder) {
+            for (const node of nodesWithin(ctx, holder)) {
+              if (node.type !== "ThisExpression") continue;
+              const { cur: thisNode, parent } = outerOf(node, ctx);
+              if (parent?.type === "MemberExpression" && parent.object === thisNode && memberName(parent) === propName) {
+                const m = outerOf(parent, ctx);
+                if (!isSafeFnUse(m.cur, m.parent)) return true;
+              }
+            }
+          }
+          let initVal: N | null = null;
+          if (holder?.type === "ClassBody") {
+            for (const m of holder.body as N[]) {
+              if (m.type === "MethodDefinition" && !m.static && m.kind !== "constructor" && keyName(m.key, m.computed) === propName) {
+                initVal = m.value ? unwrap(m.value) : null;
+              }
+            }
+            for (const m of holder.body as N[]) {
+              if (m.type === "PropertyDefinition" && !m.static && keyName(m.key, m.computed) === propName) {
+                initVal = m.value ? unwrap(m.value) : null;
+              }
+            }
+          } else if (holder?.type === "ObjectExpression") {
+            const prop = (holder.properties as N[]).findLast((p) => p.type === "Property" && keyName(p.key, p.computed) === propName);
+            if (prop?.kind === "init" && prop.value) initVal = unwrap(prop.value);
+          }
+          if (initVal && !isFunction(initVal)) return fnCallApplyUnconfirmed(initVal, targetFn, depth + 1);
+          return false;
+        }
+        if (obj.type === "Identifier") {
+          const decl = declarationOf(obj, ctx);
+          if (!decl) return true;
+          for (const r of idents.get(obj.name) ?? []) {
+            if (!within(r, decl.scope) || namesOnly(ctx, r) || declarationOf(r, ctx) !== decl || isDeclId(r, decl)) continue;
+            const { cur: oNode, parent } = outerOf(r, ctx);
+            if (parent?.type === "MemberExpression" && parent.object === oNode && memberName(parent) === propName) {
+              const m = outerOf(parent, ctx);
+              if (!isSafeFnUse(m.cur, m.parent)) return true;
+            }
+          }
+          const rawObj = valueOf(obj);
+          const initObj = rawObj ? unwrap(rawObj) : null;
+          if (initObj?.type === "ObjectExpression") {
+            const prop = (initObj.properties as N[]).findLast((p) => p.type === "Property" && keyName(p.key, p.computed) === propName);
+            if (prop?.kind !== "init") return true;
+            const val = prop.value ? unwrap(prop.value) : null;
+            if (val && !isFunction(val)) return fnCallApplyUnconfirmed(val, targetFn, depth + 1);
+          }
+          return false;
+        }
+        return true;
+      }
+      return true;
+    };
     const targetOf = (n: N): Target | null => {
       if (n.type !== "CallExpression") return null;
       const callee = unwrap(n.callee);
@@ -1205,12 +1314,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const via = fnRefInfo(callee.object);
       if (!via) return null;
       const firstArg = n.arguments[0] as N | undefined;
-      const thisArg = firstArg && firstArg.type !== "SpreadElement" ? firstArg : null;
+      const firstSpread = firstArg?.type === "SpreadElement";
+      const thisArg = firstArg && !firstSpread ? firstArg : null;
+      const memberUnconfirmed = fnCallApplyUnconfirmed(callee.object, via.fn);
       const receiverUnconfirmed = fnUsesThis(via.fn) && !isHolderThis(thisArg);
-      const list = n.arguments[1] ? unwrap(n.arguments[1]) : null;
-      const applyList = !n.arguments[1] ? [] : list?.type === "ArrayExpression" && list.elements.every(Boolean) ? list.elements : [];
-      const argsKnown = method === "call" || !n.arguments[1] || (list?.type === "ArrayExpression" && list.elements.every(Boolean));
-      return withArgs(via.fn, method === "call" ? n.arguments.slice(1) : applyList, false, argsKnown, via.unconfirmed || receiverUnconfirmed);
+      const secondArg = !firstSpread ? (n.arguments[1] as N | undefined) : undefined;
+      const list = secondArg && secondArg.type !== "SpreadElement" ? unwrap(secondArg) : null;
+      const applyList = !secondArg ? [] : list?.type === "ArrayExpression" && list.elements.every(Boolean) ? list.elements : [];
+      const callArgs = firstSpread ? [] : method === "call" ? n.arguments.slice(1) : applyList;
+      const argsKnown = !firstSpread && (method === "call" || !secondArg || (list?.type === "ArrayExpression" && list.elements.every(Boolean)));
+      return withArgs(via.fn, callArgs, false, argsKnown, via.unconfirmed || memberUnconfirmed || receiverUnconfirmed || firstSpread);
     };
     const callbackOf = (leaf: N, messages: boolean): Target[] => {
       const bind = leaf.type === "CallExpression" && memberName(unwrap(leaf.callee)) === "bind";

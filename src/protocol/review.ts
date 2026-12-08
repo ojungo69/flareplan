@@ -7,7 +7,7 @@ import { FlareplanError } from "../core/errors.ts";
 import { KEY_RE, legacyId, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
 import { acquireLock } from "../core/lock.ts";
-import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { cleanOrphanPublishLink, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -48,10 +48,15 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   if (!inside(real, root.repo) && !inside(real, root.root)) {
     throw new FlareplanError("E_OUT_OF_ROOT", { path: file, expected: "a file inside the repository or the state root" });
   }
-  const rel = relative(inside(real, root.root) ? root.root : root.repo, real);
+  const inStateRoot = inside(real, root.root);
+  const rel = relative(inStateRoot ? root.root : root.repo, real);
   const arg = cliPath(root, real);
   try {
-    const raw = await readFileCapped(real, MAX_PROPOSAL_BYTES, inside(real, root.root) ? { retryTransientHardLink: true } : undefined);
+    const key = basename(real, ".json");
+    if (inStateRoot && KEY_RE.test(key) && real === join(root.root, proposalFile(key))) {
+      await cleanOrphanPublishLink(real, await safePath(root.privateDir, "publish"));
+    }
+    const raw = await readFileCapped(real, MAX_PROPOSAL_BYTES, inStateRoot ? { retryTransientHardLink: true } : undefined);
     return { value: JSON.parse(raw), rel, arg, path: real, rawDigest: digestText(raw) };
   } catch (e) {
     if (e instanceof FlareplanError) throw e;

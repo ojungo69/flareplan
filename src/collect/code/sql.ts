@@ -25,6 +25,7 @@ export const SQL_FACT_MAX = 500;
 
 const IDENT = String.raw`(?:"(?:[^"]|"")+"|\x60(?:[^\x60]|\x60\x60)+\x60|\[[^\]]+\]|[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*)`;
 const NAME = String.raw`(${IDENT}(?:\s*\.\s*${IDENT})?)`;
+const WINDOW_CLAUSE_AFTER = new RegExp(String.raw`^\s+${IDENT}\s+AS\s*\(`, "i");
 
 /**
  * Comments out, string literals blanked to `''`, whitespace collapsed: no keyword or `?` inside a string is read as
@@ -122,7 +123,9 @@ function outerWhere(s: string): { found: boolean; ambiguous: boolean; clause: st
       } else if (word === "UNION" || word === "INTERSECT" || word === "EXCEPT") {
         if (whereStart >= 0 && whereEnd === -1) whereEnd = i;
         ambiguous = true;
-      } else if (word === "RETURNING" || word === "HAVING" || word === "WINDOW" || word === "LIMIT") {
+      } else if (word === "RETURNING" || word === "HAVING" || word === "LIMIT") {
+        if (whereStart >= 0 && whereEnd === -1) whereEnd = i;
+      } else if (word === "WINDOW" && WINDOW_CLAUSE_AFTER.test(s.slice(end))) {
         if (whereStart >= 0 && whereEnd === -1) whereEnd = i;
       } else if ((word === "GROUP" || word === "ORDER") && /^\s+BY(?![\w$\u0080-\uffff])/i.test(masked.slice(end))) {
         if (whereStart >= 0 && whereEnd === -1) whereEnd = i;

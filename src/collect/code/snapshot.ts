@@ -312,7 +312,7 @@ function withEntryExports(
   parsed: ParsedFile[],
   resolvedImports: Map<string, Map<string, string>>,
   notExamined: NotExamined,
-  declaredDoClasses: ReadonlySet<string>,
+  declaredDoClassesByEntry: ReadonlyMap<string, ReadonlySet<string>>,
 ): CodeFact[] {
   if (entries.length === 0) return facts;
   type ResolvedExport = { file: string; local: string } | "opaque" | "ambiguous" | null;
@@ -328,7 +328,7 @@ function withEntryExports(
   type ResolvedBinding = BindingLeaf | "opaque" | "ambiguous" | null;
   let totalSteps = 0;
   let capReached = false;
-  const resolveBinding = (startFile: string, startName: string): ResolvedBinding => {
+  const resolveBinding = (startFile: string, startName: string, recordNotes: boolean): ResolvedBinding => {
     const visited = new Set<string>();
     const queue: [string, string][] = [[startFile, startName]];
     let leaf: ResolvedBinding = null;
@@ -374,7 +374,7 @@ function withEntryExports(
         }
         const target = resolvedImports.get(filePath)?.get(direct.from);
         if (!target || !byPath.get(target)?.exports) {
-          noteUnresolved(filePath, direct.from);
+          if (recordNotes) noteUnresolved(filePath, direct.from);
           addLeaf("opaque");
           continue;
         }
@@ -385,7 +385,7 @@ function withEntryExports(
       for (const spec of p.exports.star) {
         const target = resolvedImports.get(filePath)?.get(spec);
         if (!target || !byPath.get(target)?.exports) {
-          noteUnresolved(filePath, spec);
+          if (recordNotes) noteUnresolved(filePath, spec);
           unresolvedStar = true;
           continue;
         }
@@ -395,8 +395,8 @@ function withEntryExports(
     if (unresolvedStar && leaf !== null) return "ambiguous";
     return leaf;
   };
-  const resolveExport = (startFile: string, startName: string): ResolvedExport => {
-    let cur = resolveBinding(startFile, startName);
+  const resolveExport = (startFile: string, startName: string, recordNotes: boolean): ResolvedExport => {
+    let cur = resolveBinding(startFile, startName, recordNotes);
     const seenBindings = new Set<string>();
     while (cur && cur !== "opaque" && cur !== "ambiguous" && cur.valueFrom !== undefined) {
       const bKey = `${cur.file}\0${cur.binding}`;
@@ -404,22 +404,29 @@ function withEntryExports(
       seenBindings.add(bKey);
       const target = resolvedImports.get(cur.file)?.get(cur.valueFrom);
       if (!target || !byPath.get(target)?.exports || !cur.valueLocal) {
-        noteUnresolved(cur.file, cur.valueFrom);
+        if (recordNotes) noteUnresolved(cur.file, cur.valueFrom);
         return "opaque";
       }
-      cur = resolveBinding(target, cur.valueLocal);
+      cur = resolveBinding(target, cur.valueLocal, recordNotes);
     }
     if (!cur || cur === "opaque" || cur === "ambiguous") return cur;
     return cur.local === null ? "opaque" : { file: cur.file, local: cur.local };
   };
 
-  const entryOrigins = new Map<string, Map<string, Set<string>>>();
+  type EntryData = {
+    normEntry: string;
+    declared: ReadonlySet<string>;
+    otherCandidates: Set<string>;
+    byOrigin: Map<string, Set<string>>;
+  };
+  const entryData: EntryData[] = [];
   for (const rawEntry of entries) {
     const normEntry = posix.normalize(rawEntry);
-    const candidateNames = new Set<string>();
+    const declared = declaredDoClassesByEntry.get(normEntry) ?? new Set<string>();
+    const allNames = new Set<string>();
     const entryParsed = byPath.get(normEntry);
     for (const e of entryParsed?.exports?.named ?? []) {
-      if (e.exported !== "default") candidateNames.add(e.exported);
+      if (e.exported !== "default") allNames.add(e.exported);
     }
     const starQueue = [normEntry];
     const visitedStar = new Set<string>();
@@ -430,33 +437,47 @@ function withEntryExports(
       const ex = byPath.get(filePath)?.exports;
       if (!ex) continue;
       for (const e of ex.named) {
-        if (e.exported !== "default") candidateNames.add(e.exported);
+        if (e.exported !== "default") allNames.add(e.exported);
       }
       for (const spec of ex.star) {
         const target = resolvedImports.get(filePath)?.get(spec);
-        if (!target || !byPath.get(target)?.exports) {
-          noteUnresolved(filePath, spec);
-          continue;
-        }
+        if (!target || !byPath.get(target)?.exports) continue;
         if (!visitedStar.has(target)) starQueue.push(target);
       }
     }
+    const otherCandidates = new Set([...allNames].filter((n) => !declared.has(n)));
+    entryData.push({ normEntry, declared, otherCandidates, byOrigin: new Map<string, Set<string>>() });
+  }
 
-    const byOrigin = new Map<string, Set<string>>();
-    for (const expName of candidateNames) {
-      const origin = resolveExport(normEntry, expName);
+  for (const { normEntry, declared, byOrigin } of entryData) {
+    for (const expName of declared) {
+      const origin = resolveExport(normEntry, expName, true);
       if (capReached) {
         noteUnresolved(normEntry, "export graph cap reached");
         break;
       }
       if (origin === "opaque" || origin === "ambiguous") {
-        if (declaredDoClasses.has(expName)) noteUnresolved(normEntry, expName);
+        noteUnresolved(normEntry, expName);
         continue;
       }
       if (!origin) continue;
       const key = `${origin.file}\0${origin.local}`;
       (byOrigin.get(key) ?? byOrigin.set(key, new Set()).get(key)!).add(expName);
     }
+  }
+  for (const { normEntry, otherCandidates, byOrigin } of entryData) {
+    if (capReached) break;
+    for (const expName of otherCandidates) {
+      const origin = resolveExport(normEntry, expName, false);
+      if (capReached) break;
+      if (!origin || origin === "opaque" || origin === "ambiguous") continue;
+      const key = `${origin.file}\0${origin.local}`;
+      (byOrigin.get(key) ?? byOrigin.set(key, new Set()).get(key)!).add(expName);
+    }
+  }
+
+  const entryOrigins = new Map<string, Map<string, Set<string>>>();
+  for (const { normEntry, byOrigin } of entryData) {
     entryOrigins.set(normEntry, byOrigin);
   }
 
@@ -575,11 +596,19 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   }
   const migrations = await readMigrations(repo, config, configDir, notExamined);
   files.push(...migrations.files);
-  const declaredDoClasses = new Set(
-    bindingsOf(config).flatMap((b) => (b.type === "durable_object" && b.script_name === null ? [b.class_name] : [])),
-  );
+  const declaredDoClassesByEntry = new Map<string, Set<string>>();
+  for (const env of config?.environments ?? []) {
+    const { rawMain } = resolveEnvMain(config!, env);
+    const entryPath = resolveEntry(rawMain);
+    if (entryPath === null) continue;
+    for (const b of env.bindings) {
+      if (b.type === "durable_object" && b.script_name === null) {
+        (declaredDoClassesByEntry.get(entryPath) ?? declaredDoClassesByEntry.set(entryPath, new Set()).get(entryPath)!).add(b.class_name);
+      }
+    }
+  }
   facts = withEntryUses(facts, allEntries, walked.resolvedImports);
-  facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClasses);
+  facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`
