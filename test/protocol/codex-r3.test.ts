@@ -11,6 +11,7 @@ import { sha256Hex } from "../../src/core/canonical.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { createFileExclusive, readFileCapped, resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import { ProjectConfig } from "../../src/core/schema/config.ts";
+import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { discover } from "../../src/discover/discover.ts";
 import { loadCatalog } from "../../src/discover/catalog.ts";
@@ -206,7 +207,14 @@ describe("Codex round-3 findings: review --adr ledger verification, proposal ret
         { ...env0, name: "nondlq", account_id_hash: sha(2), bindings: [], queue_consumers: [{ queue: hostileQueue, max_retries: 3, dead_letter_queue: null }], unresolved: [] },
       ],
     });
-    const results = queuesConsumerDlq.evaluate({ ...base, config: cfg });
+    const deployedSettings = ProjectSettings.parse({
+      project: "p",
+      environments: {
+        default: { account: "a", deployed: true },
+        [hostileEnv]: { account: "a", deployed: true },
+      },
+    });
+    const results = queuesConsumerDlq.evaluate({ ...base, config: cfg, settings: deployedSettings });
     expect(results).toHaveLength(3);
     for (const r of results) {
       expect(r.subject).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");

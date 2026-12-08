@@ -11,6 +11,7 @@ import type { CommandContext } from "../../src/commands/context.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import { ProjectConfig } from "../../src/core/schema/config.ts";
+import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
 import { codeWatchDigest, inventoryLimitsWatch } from "../../src/protocol/code-watch.ts";
@@ -132,7 +133,14 @@ describe("Codex round-5 findings: paginate, dlq subject, impact IDs and snapshot
         { ...env0, name: "nondlq", account_id_hash: sha(2), bindings: [], queue_consumers: [{ queue: hostileQueue, max_retries: 3, dead_letter_queue: null }], unresolved: [] },
       ],
     });
-    const results = queuesConsumerDlq.evaluate({ ...baseModel, config: cfg });
+    const deployedSettings = ProjectSettings.parse({
+      project: "p",
+      environments: {
+        default: { account: "a", deployed: true },
+        [hostileEnv]: { account: "a", deployed: true },
+      },
+    });
+    const results = queuesConsumerDlq.evaluate({ ...baseModel, config: cfg, settings: deployedSettings });
     expect(results.map((r) => r.subject)).toEqual([
       "queues.consumers[0]",
       "environments[1].queues.consumers[0]",

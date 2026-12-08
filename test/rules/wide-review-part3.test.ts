@@ -317,7 +317,14 @@ describe("wide-review Commit 3: rules", () => {
     const acctA = digestText("account-a");
     const acctB = digestText("account-b");
 
-    // Same confirmed account via account_id_hash -> workerB's DLQ consumer is exempt.
+    // Same confirmed account via account_id_hash and confirmed deployment -> workerB's DLQ consumer is exempt.
+    const deployedSettings = ProjectSettings.parse({
+      project: "p",
+      environments: {
+        default: { account: "main", deployed: true },
+        "dlq-worker": { account: "main", deployed: true },
+      },
+    });
     const sameAcctCfg = {
       ...m.config!,
       environments: [
@@ -325,7 +332,7 @@ describe("wide-review Commit 3: rules", () => {
         { ...envA, name: "dlq-worker", account_id_hash: acctA, bindings: [], queue_consumers: [dlqConsumer] },
       ],
     };
-    const sameRes = queuesConsumerDlq.evaluate({ ...m, config: sameAcctCfg });
+    const sameRes = queuesConsumerDlq.evaluate({ ...m, config: sameAcctCfg, settings: deployedSettings });
     expect(sameRes.find((r) => r.subject === "environments[1].queues.consumers[0]")).toBeUndefined();
 
     // Same confirmed account via settings label -> exempt.
@@ -369,7 +376,7 @@ describe("wide-review Commit 3: rules", () => {
         sameAcctCfg.environments[1]!,
       ],
     };
-    expect(queuesConsumerDlq.evaluate({ ...m, config: withProdCfg }))
+    expect(queuesConsumerDlq.evaluate({ ...m, config: withProdCfg, settings: deployedSettings }))
       .toContainEqual(expect.objectContaining({ subject: "environments[1].queues.consumers[0]", status: "unknown" }));
   });
 });

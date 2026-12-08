@@ -10,6 +10,7 @@ import { openLedger } from "../../src/core/ledger.ts";
 import { acquireLock } from "../../src/core/lock.ts";
 import { readFileCapped, resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import { ProjectConfig } from "../../src/core/schema/config.ts";
+import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { Decision } from "../../src/core/schema/records.ts";
 import { attest } from "../../src/protocol/attest.ts";
@@ -177,13 +178,24 @@ describe("Codex round-2 findings: rules, changes and lock", () => {
         ],
       });
 
-    // Clean config exempts the DLQ consumer.
-    expect(queuesConsumerDlq.evaluate({ ...base, config: makeCfg([]) }).filter((r) => r.subject === "environments[1].queues.consumers[0]")).toEqual([]);
+    const deployedSettings = ProjectSettings.parse({
+      project: "p",
+      environments: {
+        default: { account: "main", deployed: true },
+        dlq: { account: "main", deployed: true },
+      },
+    });
+
+    // Clean config exempts the deployed DLQ consumer.
+    expect(
+      queuesConsumerDlq.evaluate({ ...base, config: makeCfg([]), settings: deployedSettings })
+        .filter((r) => r.subject === "environments[1].queues.consumers[0]"),
+    ).toEqual([]);
 
     // Same-account unresolved producer config keeps the DLQ consumer check unknown.
     for (const key of ["queues.producers", "queues", "*", "env"]) {
       const results = queuesConsumerDlq
-        .evaluate({ ...base, config: makeCfg([{ key, reason: "non-literal value" }]) })
+        .evaluate({ ...base, config: makeCfg([{ key, reason: "non-literal value" }]), settings: deployedSettings })
         .filter((r) => r.subject === "environments[1].queues.consumers[0]");
       expect(results, `unresolved=${key}`).toEqual([
         expect.objectContaining({

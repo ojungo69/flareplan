@@ -11,7 +11,7 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 11,
+  version: 12,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -31,9 +31,9 @@ export const queuesConsumerDlq: Rule = {
     const nameCounts = new Map<string, number>();
     for (const e of m.config.environments) nameCounts.set(e.name, (nameCounts.get(e.name) ?? 0) + 1);
     const duplicateNames = new Set([...nameCounts].filter(([, count]) => count > 1).map(([name]) => name));
-    const envIsUndeployed = (other: EnvConfig): boolean => !duplicateNames.has(other.name) && envDeployed(m, other) === false;
+    const envIsDeployed = (other: EnvConfig): boolean => !duplicateNames.has(other.name) && envDeployed(m, other) === true;
     const crossEnvConsumerMatches = (other: EnvConfig, env: EnvConfig): boolean =>
-      other === env || (sameAccount(other, env) === true && !envIsUndeployed(other));
+      other === env || (sameAccount(other, env) === true && envIsDeployed(other));
     const noLoss = m.requirements.some((r) => r.input.semantics.no_message_loss === true);
     const severity = noLoss ? ("high" as const) : ("low" as const);
     const out: CheckResult[] = [];

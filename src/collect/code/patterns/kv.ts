@@ -138,27 +138,56 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     } else if (n.type === "ReturnStatement" && n.argument) {
       for (const d of baseDecls(n.argument)) recordMutation(d, n);
     }
-    const target = n.type === "AssignmentExpression" ? unwrap(n.left)
+    const topTarget = n.type === "AssignmentExpression" ? unwrap(n.left)
       : n.type === "UpdateExpression" ? unwrap(n.argument)
-      : n.type === "UnaryExpression" && n.operator === "delete" ? unwrap(n.argument) : null;
-    if (!target) continue;
-    let root = target;
-    while (root.type === "MemberExpression") root = unwrap(root.object);
-    const d = root.type === "Identifier" ? declarationOf(root, ctx) : null;
-    if (target !== root && n.type === "AssignmentExpression") {
-      for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
-    }
-    if (!d) continue;
-    if (target !== root) recordMutation(d, n);
-    const { cur, parent } = outerOf(n, ctx);
-    const definite = target === root && n.type === "AssignmentExpression" && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
-    (writes.get(d) ?? writes.set(d, []).get(d)!).push({ node: n, value: definite ? n.right : null, definite });
-    if (ctx.fnOf.get(d.site) !== ctx.fnOf.get(n)) crossFunctionWrites.add(d);
-    for (let p = ctx.parent.get(n); p && p !== ctx.fnOf.get(n)?.node; p = ctx.parent.get(p)) {
-      if (!LOOPS.has(p.type)) continue;
-      const last = loopWrites.get(p) ?? loopWrites.set(p, new Map()).get(p)!;
-      last.set(d, Math.max(n.end, last.get(d) ?? 0));
-    }
+      : n.type === "UnaryExpression" && n.operator === "delete" ? unwrap(n.argument)
+      : (n.type === "ForOfStatement" || n.type === "ForInStatement") && n.left.type !== "VariableDeclaration" ? unwrap(n.left) : null;
+    if (!topTarget) continue;
+    const recordTarget = (raw: N, allowDefinite: boolean) => {
+      const target = unwrap(raw);
+      if (target.type === "ObjectPattern") {
+        if (n.type === "AssignmentExpression") for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
+        for (const prop of target.properties as N[]) {
+          if (prop.type === "RestElement") recordTarget(prop.argument, false);
+          else if (prop.type === "Property" && prop.value) recordTarget(prop.value, false);
+        }
+        return;
+      }
+      if (target.type === "ArrayPattern") {
+        if (n.type === "AssignmentExpression") for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
+        for (const el of target.elements as (N | null)[]) {
+          if (el) recordTarget(el, false);
+        }
+        return;
+      }
+      if (target.type === "RestElement") {
+        recordTarget(target.argument, false);
+        return;
+      }
+      if (target.type === "AssignmentPattern") {
+        recordTarget(target.left, false);
+        return;
+      }
+      let root = target;
+      while (root.type === "MemberExpression") root = unwrap(root.object);
+      const d = root.type === "Identifier" ? declarationOf(root, ctx) : null;
+      if (target !== root && n.type === "AssignmentExpression") {
+        for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
+      }
+      if (!d) return;
+      if (target !== root) recordMutation(d, n);
+      const { cur, parent } = outerOf(n, ctx);
+      const definite = allowDefinite && target === root && n.type === "AssignmentExpression" && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
+      const writeNode = n.type === "ForOfStatement" || n.type === "ForInStatement" ? n.left : n;
+      (writes.get(d) ?? writes.set(d, []).get(d)!).push({ node: writeNode, value: definite ? n.right : null, definite });
+      if (ctx.fnOf.get(d.site) !== ctx.fnOf.get(n)) crossFunctionWrites.add(d);
+      for (let p: N | undefined = LOOPS.has(n.type) ? n : ctx.parent.get(n); p && p !== ctx.fnOf.get(n)?.node; p = ctx.parent.get(p)) {
+        if (!LOOPS.has(p.type)) continue;
+        const last = loopWrites.get(p) ?? loopWrites.set(p, new Map()).get(p)!;
+        last.set(d, Math.max(n.end, last.get(d) ?? 0));
+      }
+    };
+    recordTarget(topTarget, true);
   }
   const isStrictlyAfterRead = (readNode: N, mutation: N, fn: NonNullable<ReturnType<typeof ctx.fnOf.get>>): boolean => {
     if (ctx.fnOf.get(mutation) !== fn) return false;

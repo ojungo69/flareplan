@@ -114,7 +114,7 @@ export async function absentWatchedPaths(root: StateRoot, d: Decision, cur: Deci
   }
   if (paths.size === 0) return absent;
   const scanned = new Set(m.code.files.map((f) => f.path));
-  const skipped = (path: string) => scanned.has(path) || isFileNotExamined(m.code, path, { skipNotConfigured: true, skipWalkCap: true });
+  const skipped = (path: string) => scanned.has(path) || isFileNotExamined(m.code, path, { skipNotConfigured: true, skipWalkCap: true, skipUnresolvedEntrypoint: true });
   for (const path of paths) {
     if (skipped(path)) continue;
     try {

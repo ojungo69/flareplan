@@ -83,18 +83,19 @@ function atOrAfter(file: string, firstSkipped: string): boolean {
 export function isFileNotExamined(
   code: { files: readonly { path: string }[]; scope: { not_examined: readonly { item: string; reason: string }[] } },
   file: string,
-  opts?: { includeInFile?: boolean; skipNotConfigured?: boolean; skipWalkCap?: boolean },
+  opts?: { includeInFile?: boolean; skipNotConfigured?: boolean; skipWalkCap?: boolean; skipUnresolvedEntrypoint?: boolean },
 ): boolean {
   const norm = posix.normalize(file);
   const scanned = code.files.some((f) => f.path === norm);
   const includeInFile = opts?.includeInFile ?? false;
   const skipNotConfigured = opts?.skipNotConfigured ?? false;
   const skipWalkCap = opts?.skipWalkCap ?? false;
+  const skipUnresolvedEntrypoint = opts?.skipUnresolvedEntrypoint ?? false;
   return code.scope.not_examined.some(({ item, reason }) => {
     if (skipNotConfigured && reason === "not_configured") return false;
     if (item === "." || norm === item || norm.startsWith(`${item}/`)) return true;
     if (includeInFile && (item.replace(/#.*$|:\d+$/, "") === norm || item.startsWith(`${norm}: `))) return true;
-    if (!scanned && UNRESOLVED_ENTRYPOINT.test(item)) return true;
+    if (!scanned && !skipUnresolvedEntrypoint && UNRESOLVED_ENTRYPOINT.test(item)) return true;
     if (!scanned && !skipWalkCap) {
       const cap = WALK_CAP.exec(item);
       if (cap) {

@@ -365,7 +365,7 @@ function serializeStaticVal(v: StaticVal): string {
 type Role = "env" | "batch" | "messages" | "message";
 type Decl = NonNullable<ReturnType<typeof declarationOf>>;
 type AckOrigin = { kind: "param"; index: number } | { kind: "decl"; decl: Decl };
-type Target = { fn: N; given: Map<string, Role>; givenValues: Map<string, StaticVal>; args: N[]; unconfirmed?: boolean };
+type Target = { fn: N; given: Map<string, Role>; givenValues: Map<string, StaticVal>; undefinedParams: Set<number>; args: N[]; unconfirmed?: boolean };
 type Bound = {
   scope: N;
   from: N | null;
@@ -427,7 +427,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   const keyOf = (t: Target) => {
     const roles = [...t.given].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, role]) => `${name}:${role}`).join("\0");
     const vals = [...t.givenValues].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, v]) => `${name}=${serializeStaticVal(v)}`).join("\0");
-    return `${ctx.index.get(t.fn)}\0${roles}\x01${vals}`;
+    const undef = [...t.undefinedParams].sort((a, b) => a - b).join(",");
+    return `${ctx.index.get(t.fn)}\0${roles}\x01${vals}\x02${undef}`;
   };
   const topValues = new Map<string, N>();
   const topConsts = new Map<string, N>();
@@ -536,7 +537,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return false;
   };
 
-  const scopeOf = (f: N, given: Map<string, Role>, givenValues: Map<string, StaticVal>, captured?: (ref: N) => Bound | null) => {
+  const scopeOf = (f: N, given: Map<string, Role>, givenValues: Map<string, StaticVal>, undefinedParams: ReadonlySet<number>, captured?: (ref: N) => Bound | null) => {
     const nodes = nodesWithin(ctx, f);
     const bound = new Map<string, Bound[]>();
     const bind = (name: string, b: Bound) => bound.set(name, [...(bound.get(name) ?? []), b]);
@@ -1003,6 +1004,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const withArgs = (fn: N, args: N[], message = false, argsKnown = true, unconfirmed = false): Target => {
       const given = new Map<string, Role>();
       const givenValues = new Map<string, StaticVal>();
+      const undefinedParams = new Set<number>();
       let spreadSeen = false;
       for (const [i, p] of fn.params.entries()) {
         const arg = args[i];
@@ -1025,6 +1027,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         } else if (argsKnown && !spreadSeen && !(message && i === args.length)) {
           argVal = { kind: "prim", value: undefined };
         }
+        if (argVal?.kind === "prim" && argVal.value === undefined) undefinedParams.add(i);
         if (!argVal) continue;
         if (p.type === "Identifier") givenValues.set(p.name, argVal);
         else if (p.type === "AssignmentPattern") {
@@ -1059,7 +1062,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           }
         }
       }
-      return unconfirmed ? { fn, given, givenValues, args, unconfirmed: true } : { fn, given, givenValues, args };
+      return unconfirmed ? { fn, given, givenValues, undefinedParams, args, unconfirmed: true } : { fn, given, givenValues, undefinedParams, args };
     };
     const leafMemo = new Map<N, N[]>();
     const leavesOf = (expr: N, depth = 0): N[] => {
@@ -1509,23 +1512,30 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const list = unwrap(n.right);
       return !n.await && (list.type === "ArrayExpression" || roleOf(list) === "messages");
     };
-    const alwaysExits = (stmt: N | null | undefined, allowBreakContinue: boolean, depth = 0): boolean => {
+    const alwaysExits = (stmt: N | null | undefined, allowBreakContinue: boolean, depth = 0, innerLabels: ReadonlySet<string> = new Set()): boolean => {
       if (!stmt || depth > MAX_STATIC_DEPTH) return false;
       if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
-      if (allowBreakContinue && (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") && !stmt.label) return true;
+      if (allowBreakContinue && (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement")) {
+        return !stmt.label || !innerLabels.has(stmt.label.name);
+      }
+      if (stmt.type === "LabeledStatement") {
+        const nextLabels = new Set(innerLabels);
+        if (stmt.label?.name) nextLabels.add(stmt.label.name);
+        return alwaysExits(stmt.body, allowBreakContinue, depth + 1, nextLabels);
+      }
       if (stmt.type === "BlockStatement") {
-        return (stmt.body as N[]).some((s) => alwaysExits(s, allowBreakContinue, depth + 1));
+        return (stmt.body as N[]).some((s) => alwaysExits(s, allowBreakContinue, depth + 1, innerLabels));
       }
       if (stmt.type === "IfStatement") {
         const t = staticTruthiness(stmt.test);
-        if (t === true) return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1);
-        if (t === false) return stmt.alternate ? alwaysExits(stmt.alternate, allowBreakContinue, depth + 1) : false;
-        return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1) && !!stmt.alternate && alwaysExits(stmt.alternate, allowBreakContinue, depth + 1);
+        if (t === true) return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1, innerLabels);
+        if (t === false) return stmt.alternate ? alwaysExits(stmt.alternate, allowBreakContinue, depth + 1, innerLabels) : false;
+        return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1, innerLabels) && !!stmt.alternate && alwaysExits(stmt.alternate, allowBreakContinue, depth + 1, innerLabels);
       }
       if (stmt.type === "TryStatement") {
-        if (stmt.finalizer && alwaysExits(stmt.finalizer, allowBreakContinue, depth + 1)) return true;
-        return alwaysExits(stmt.block, allowBreakContinue, depth + 1) &&
-          (!stmt.handler || alwaysExits(stmt.handler.body, allowBreakContinue, depth + 1));
+        if (stmt.finalizer && alwaysExits(stmt.finalizer, allowBreakContinue, depth + 1, innerLabels)) return true;
+        return alwaysExits(stmt.block, allowBreakContinue, depth + 1, innerLabels) &&
+          (!stmt.handler || alwaysExits(stmt.handler.body, allowBreakContinue, depth + 1, innerLabels));
       }
       return false;
     };
@@ -1637,6 +1647,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (idx > 0 && stmts.slice(0, idx).some((s) => alwaysExits(s, true))) return false;
         } else if (p.type === "SwitchStatement") {
           if (!switchCaseReachable(p, cur)) return false;
+        } else if (p.type === "AssignmentPattern" && p.right === cur) {
+          const paramIdx = (f.params as N[]).indexOf(p);
+          if (paramIdx < 0 || !undefinedParams.has(paramIdx)) return false;
         }
       }
       return true;
@@ -1675,8 +1688,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     let effective = t;
     let effectiveOrigins = argOrigins;
     let key = part ? `${part}:${keyOf(effective)}` : keyOf(effective);
-    if (!followed.has(key) && effective.givenValues.size > 0 && (fnVisits.get(effective.fn) ?? 0) >= MAX_SPECIALIZED_VISITS) {
-      effective = { ...effective, givenValues: new Map() };
+    if (!followed.has(key) && (effective.givenValues.size > 0 || effective.undefinedParams.size > 0) && (fnVisits.get(effective.fn) ?? 0) >= MAX_SPECIALIZED_VISITS) {
+      effective = { ...effective, givenValues: new Map(), undefinedParams: new Set() };
       effectiveOrigins = undefined;
       key = part ? `${part}:${keyOf(effective)}` : keyOf(effective);
     }
@@ -1687,10 +1700,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const own: Visit = { nodes: [], unseen: [], ackOrigins: [], asyncAckOrigins: [] };
     followed.set(key, own);
     fnAsync.set(key, Boolean(effective.fn.async));
-    visit(effective.fn, key, own, effective.given, effective.givenValues, owner);
+    visit(effective.fn, key, own, effective.given, effective.givenValues, effective.undefinedParams, owner);
   };
-  const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, givenValues: Map<string, StaticVal>, parent?: Lexical) => {
-    const s = scopeOf(f, names, givenValues, parent?.scope.resolve);
+  const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, givenValues: Map<string, StaticVal>, undefinedParams: ReadonlySet<number>, parent?: Lexical) => {
+    const s = scopeOf(f, names, givenValues, undefinedParams, parent?.scope.resolve);
     roleAt.set(key, s.roleOf);
     const lexical: Lexical = { key, scope: s, parts: new Set(), parent };
     // A nested helper is evaluated where it is called, with the roles of its captured scope and arguments.
@@ -1812,11 +1825,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     if (prop.type === "Property" && keyName(prop.key, prop.computed) === "messages" && prop.value.type === "Identifier") roles.set(prop.value.name, "messages");
   }
   if (!entryEnv) for (const name of boundNames(env)) roles.set(name, "env");
-  visit(root, null, null, roles, new Map());
+  visit(root, null, null, roles, new Map(), new Set());
   // JavaScript runs some functions without a call written for them (a getter read, a thenable awaited): one no call
   // was seen for still counts, where it is written.
   for (const { fn, owner } of deferred) {
-    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map(), givenValues: new Map(), args: [] }, owner.key ?? fn.start, owner);
+    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map(), givenValues: new Map(), undefinedParams: new Set(), args: [] }, owner.key ?? fn.start, owner);
   }
   // A function runs at every position in the consumer its callers run at, through any chain of calls (recursion too):
   // its effects and unseen code count at each of them.

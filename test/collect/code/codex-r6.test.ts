@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { digestText } from "../../../src/core/canonical.ts";
 import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
+import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { d1CheckThenAct } from "../../../src/rules/d1-check-then-act.ts";
 import { doClassDeclaration } from "../../../src/rules/do-class-declaration.ts";
 import { queuesConsumerDlq } from "../../../src/rules/queues-consumer-dlq.ts";
@@ -129,7 +130,14 @@ describe("Codex round-6 findings: D1 INSERT triggers, DO class expressions, cros
     const acctA = digestText("acct-a");
     const acctB = digestText("acct-b");
 
-    // Chained on same confirmed account: default (`jobs` -> `retry`) and dlq-worker (`retry` -> `archive`), nothing reads `archive`.
+    // Chained on same confirmed account with confirmed deployment: default (`jobs` -> `retry`) and dlq-worker (`retry` -> `archive`), nothing reads `archive`.
+    const deployedSettings = ProjectSettings.parse({
+      project: "p",
+      environments: {
+        default: { account: "a", deployed: true },
+        "dlq-worker": { account: "a", deployed: true },
+      },
+    });
     const chainedSameAccount = {
       ...m.config!,
       environments: [
@@ -137,7 +145,7 @@ describe("Codex round-6 findings: D1 INSERT triggers, DO class expressions, cros
         { ...env0, name: "dlq-worker", account_id_hash: acctA, bindings: [], queue_consumers: [{ queue: "retry", max_retries: 3, dead_letter_queue: "archive" }], unresolved: [] },
       ],
     };
-    const sameRes = queuesConsumerDlq.evaluate({ ...m, config: chainedSameAccount });
+    const sameRes = queuesConsumerDlq.evaluate({ ...m, config: chainedSameAccount, settings: deployedSettings });
     // `retry` is consumed in dlq-worker on the same confirmed account -> default/jobs must NOT report dlq_without_consumer.
     expect(sameRes.find((r) => r.subject === "queues.consumers[0]")).toBeUndefined();
     // `dlq-worker/retry` declares its own `dead_letter_queue: "archive"` -> NOT exempt, and nothing consumes `archive`.
