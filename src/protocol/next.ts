@@ -9,6 +9,7 @@ import { CodeKey, type Severity } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
 import { linkCodeAction } from "./requirements.ts";
+import { codeScanGaps, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
 import { type ObligationKind, obligationKey, obligationTemplate } from "../rules/templates.ts";
 
 // flareplan next (spec §13.3): every pending Action in one ranked list, split into what the agent can do now and
@@ -36,13 +37,61 @@ export interface NextOptions {
  * decisions to review, impacts to triage.
  */
 function recordActions(m: Model, results: readonly CheckResult[], impacts: readonly ChangeImpact[], linkActions: readonly Action[]): Action[] {
-  const asked = new Set(actionsOf(results).flatMap((a) => (a.do.argv[1] === "attest" ? [a.do.argv[2]] : [])));
+  const ruleActions = actionsOf(results);
+  const asked = new Set(ruleActions.flatMap((a) => (a.do.argv[1] === "attest" ? [a.do.argv[2]] : [])));
+  const reviewedDecisions = new Set(
+    ruleActions.flatMap((a) => (a.kind === "resolve_conflict" && a.do.argv[1] === "review" && typeof a.why.params.existing === "string" ? [a.why.params.existing] : [])),
+  );
+  const scanBlockedDecisions = new Set(
+    ruleActions.flatMap((a) => (a.why.template === "obligation_code_scan_incomplete" ? a.blocking : [])),
+  );
   const out: Action[] = [...linkActions];
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
     for (const o of d.obligations) {
-      // A waiver is a person's call and is not undone here; a strong pass needs nothing more.
-      if (o.candidate !== d.selected || o.status === "waived" || (o.status === "passed" && o.strength === "strong")) continue;
+      // A waiver is a person's call and is not undone here; a current strong pass needs nothing more.
+      if (o.candidate !== d.selected || o.status === "waived") continue;
+      if (obligationCurrent(m, d, o).current) continue;
+      const hasPassingRun = o.last_run !== null && o.last_run.exit_code === 0 && o.last_run.tests_counted >= 1;
+      if (m.code && hasPassingRun) {
+        const depDrift = staleCodeDeps(m, d);
+        const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
+        const testDrift = testChanged(m, o);
+        if (hasStaleDeps || testDrift) {
+          if (!reviewedDecisions.has(d.id)) {
+            reviewedDecisions.add(d.id);
+            out.push(
+              makeAction(`next:${d.id}:stale-decision`, {
+                kind: "resolve_conflict",
+                actor: "agent",
+                blocking: [d.id],
+                template: "obligation_stale_decision",
+                params: { existing: d.id, expect_revision: d.revision },
+                argv: ["review", "<proposal.json>"],
+                doneWhen: `Update decision.existing ${d.id} with expect_revision against the current code and registered test, then attest its open obligations again.`,
+              }),
+            );
+          }
+          continue;
+        }
+        const gaps = codeScanGaps(m.code);
+        if (gaps.length > 0) {
+          if (!scanBlockedDecisions.has(d.id)) {
+            scanBlockedDecisions.add(d.id);
+            out.push(
+              makeAction(`next:${d.id}:scan-incomplete`, {
+                kind: "ask_user",
+                actor: "user",
+                blocking: [d.id],
+                template: "obligation_code_scan_incomplete",
+                argv: ["check"],
+                doneWhen: `Restore readable, statically discoverable source for the skipped inputs, then attest ${o.id} again.`,
+              }),
+            );
+          }
+          continue;
+        }
+      }
       // A pass stays weak without a control that fails, however often it runs: only a review of the test changes it.
       const noControl = o.negative_control === null;
       if (o.status === "passed" && (noControl || o.last_run?.negative_control === "passed_unexpectedly")) {
@@ -67,7 +116,7 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
           kind: "run_obligation",
           actor: "agent",
           blocking: [d.id],
-          template: o.status === "open" ? "obligation_not_run" : o.status === "failed" ? "obligation_failed" : "obligation_weak",
+          template: o.status === "open" ? "obligation_not_run" : o.status === "failed" ? "obligation_failed" : o.status === "passed" && o.strength === "strong" ? "obligation_stale" : "obligation_weak",
           argv: ["attest", o.id],
           doneWhen: `${o.id} has a passing run whose negative control fails as expected`,
         }),

@@ -7,7 +7,7 @@ import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { bracketDepth } from "../code/scan.ts";
 import { detectConfig } from "./detect.ts";
 import { loadInheritanceTable } from "./inheritance.ts";
-import { normalizeConfig } from "./normalize.ts";
+import { type EnvTsconfig, normalizeConfig } from "./normalize.ts";
 import { readConfigTs, readJsonc, readToml, type RawConfigRead } from "./read.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -39,35 +39,7 @@ export interface LoadedConfig {
   /** The config file that was read, for the snapshot's file list; null when none was read. */
   file: { path: string; digest: Digest } | null;
   notExamined: NotExamined;
-  tsconfig?: { paths: string[]; unresolved: boolean };
-}
-
-function extractTsconfigMeta(rawValue: unknown, config: ProjectConfig): { paths: string[]; unresolved: boolean } {
-  const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-  const paths = new Set<string>();
-  let unresolved = config.environments.some((env) => env.unresolved.some((u) => u.key === "*" || u.key === "env" || u.key === "tsconfig"));
-  const readField = (obj: Record<string, unknown>, envIdx: number) => {
-    if (!Object.hasOwn(obj, "tsconfig")) return;
-    const val = obj.tsconfig;
-    if (typeof val === "string" && val.trim() !== "") {
-      const env = config.environments[envIdx];
-      if (!env?.unresolved.some((u) => u.key === "*" || u.key === "tsconfig")) paths.add(val.trim());
-    } else {
-      unresolved = true;
-    }
-  };
-  if (isObj(rawValue)) {
-    readField(rawValue, 0);
-    if (isObj(rawValue.env)) {
-      const entries = Object.entries(rawValue.env);
-      for (const [name, envRaw] of entries) {
-        if (!isObj(envRaw)) continue;
-        const idx = config.environments.findIndex((e, i) => i > 0 && e.name === name);
-        if (idx > 0) readField(envRaw, idx);
-      }
-    }
-  }
-  return { paths: [...paths], unresolved };
+  tsconfigByEnv?: EnvTsconfig[];
 }
 
 /** Picks and reads the project's Wrangler or cf config (spec §8.1). Several candidates and no `config:` setting: none is picked. */
@@ -95,6 +67,7 @@ export async function loadProjectConfig(repo: string, settings: ProjectSettings)
 
   let read: RawConfigRead;
   let normalized: ProjectConfig;
+  const meta: { tsconfigs?: EnvTsconfig[] } = {};
   try {
     read = chosen.format === "wrangler-toml" ? readToml(text) : chosen.format === "cloudflare-config-ts" ? await readConfigTs(text, chosen.file) : readJsonc(text);
     if (read.unreadable) {
@@ -105,7 +78,7 @@ export async function loadProjectConfig(repo: string, settings: ProjectSettings)
       notExamined.push({ item: item(chosen.file), reason: "unsupported_syntax" });
       return { config: null, file, notExamined };
     }
-    normalized = normalizeConfig(read, chosen.file, chosen.format, loadInheritanceTable(), file.digest);
+    normalized = normalizeConfig(read, chosen.file, chosen.format, loadInheritanceTable(), file.digest, meta);
   } catch (e) {
     // A stack overflow on nesting the guard did not catch: the file is not examined, and its text never reported.
     if (e instanceof RangeError) return tooDeep();
@@ -113,12 +86,11 @@ export async function loadProjectConfig(repo: string, settings: ProjectSettings)
   }
 
   const config = { ...normalized, candidates: candidates.includes(chosen.file) ? candidates : [chosen.file, ...candidates] };
-  const tsconfig = extractTsconfigMeta(read.value, config);
   // What the reader could not resolve is reported, not dropped (spec §6.6 scope).
   for (const d of config.dynamic) notExamined.push({ item: item(`${chosen.file}#${d.path}`), reason: "unsupported_syntax" });
   for (const k of config.unknown_keys) notExamined.push({ item: item(`${chosen.file}#${k.path}`), reason: "unknown_binding_kind" });
   for (const env of config.environments) {
     for (const u of env.unresolved) notExamined.push({ item: item(`${chosen.file}#${env.name === "default" ? "" : `env.${env.name}.`}${u.key}`), reason: "other" });
   }
-  return { config, file, notExamined, tsconfig };
+  return { config, file, notExamined, tsconfigByEnv: meta.tsconfigs };
 }

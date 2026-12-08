@@ -9,6 +9,7 @@ import { CodeKey } from "../core/schema/common.ts";
 import { localRuns } from "../protocol/attest.ts";
 import { allowedCodeGlob, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 import { currentDeps, depFiles, explainDecision } from "../protocol/explain.ts";
+import { codeScanGaps, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 /** flareplan explain DEC: the decision's reasons, its reconsider-when conditions and its open obligations. */
@@ -147,6 +148,77 @@ export const explain: Command = (argv, ctx) =>
             }),
       ),
     ];
+    const deadDecision = new Set(["rejected", "deprecated", "superseded"]);
+    if (!deadDecision.has(d.status)) {
+      const liveObls = d.obligations.filter((o) => o.candidate === d.selected && o.status !== "waived");
+      const depDrift = staleCodeDeps(m, d);
+      const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
+      const gaps = codeScanGaps(m.code);
+      if (liveObls.length > 0 && hasStaleDeps) {
+        actions.push(
+          makeAction(`${d.id}:obligations:stale-decision`, {
+            kind: "resolve_conflict",
+            actor: "agent",
+            blocking: [d.id],
+            template: "obligation_stale_decision",
+            params: { existing: d.id, expect_revision: d.revision },
+            argv: ["review", "<proposal.json>"],
+            doneWhen: `Update decision.existing ${d.id} with expect_revision against the current code, then attest its open obligations again.`,
+          }),
+        );
+        for (const [i, p] of [...depDrift.missing, ...depDrift.changed].entries()) {
+          untrusted.push({ source: `${d.id}#stale_code_deps[${i}]`, provenance: "observed", text: p.slice(0, 300) });
+        }
+      } else {
+        let gapsNoted = false;
+        for (const [idx, o] of liveObls.entries()) {
+          const hasPassingRun = o.last_run !== null && o.last_run.exit_code === 0 && o.last_run.tests_counted >= 1;
+          if (!hasPassingRun) continue;
+          if (testChanged(m, o, files)) {
+            actions.push(
+              makeAction(`${d.id}:${o.id}:stale-test`, {
+                kind: "resolve_conflict",
+                actor: "agent",
+                blocking: [d.id],
+                template: "obligation_stale_decision",
+                params: { existing: d.id, expect_revision: d.revision },
+                argv: ["review", "<proposal.json>"],
+                doneWhen: `Update decision.existing ${d.id} with expect_revision to register the current test for ${o.id}, then attest ${o.id} again.`,
+              }),
+            );
+            untrusted.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file.slice(0, 300) });
+          } else if (gaps.length > 0) {
+            actions.push(
+              makeAction(`${d.id}:${o.id}:scan-incomplete`, {
+                kind: "ask_user",
+                actor: "user",
+                blocking: [d.id],
+                template: "obligation_code_scan_incomplete",
+                argv: ["check"],
+                doneWhen: `Restore readable, statically discoverable source for the skipped inputs, then attest ${o.id} again.`,
+              }),
+            );
+            if (!gapsNoted) {
+              gapsNoted = true;
+              for (const [i, g] of [...new Set(gaps)].entries()) {
+                untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g.slice(0, 300) });
+              }
+            }
+          } else if (o.status === "passed" && o.strength === "strong" && !obligationCurrent(m, d, o, files).current) {
+            actions.push(
+              makeAction(`${d.id}:${o.id}:stale`, {
+                kind: "run_obligation",
+                actor: "agent",
+                blocking: [d.id],
+                template: "obligation_stale",
+                argv: ["attest", o.id],
+                doneWhen: `${o.id} has a current passing run whose negative control fails as expected`,
+              }),
+            );
+          }
+        }
+      }
+    }
     return {
       parts: {
         results: [ex],

@@ -88,7 +88,8 @@ function fingerprint(code: CodeSnapshot) {
   return fingerprint;
 }
 
-function staleDeps(m: Model, d: Decision): { missing: string[]; changed: string[] } {
+export function staleCodeDeps(m: Model, d: Decision): { missing: string[]; changed: string[] } {
+  if (!m.code) return { missing: [], changed: [] };
   const { files } = fingerprint(m.code);
   const missing = new Set<string>();
   const changed = new Set<string>();
@@ -103,16 +104,49 @@ function staleDeps(m: Model, d: Decision): { missing: string[]; changed: string[
   return { missing: [...missing], changed: [...changed] };
 }
 
+export function codeScanGaps(code: CodeSnapshot): string[] {
+  return fingerprint(code).gaps;
+}
+
 export function depsDigest(m: Model, d: Decision): Digest | undefined {
-  const { missing, changed } = staleDeps(m, d);
+  const { missing, changed } = staleCodeDeps(m, d);
   return missing.length || changed.length ? undefined : fingerprint(m.code).digest;
 }
 
 /** A proof requires the test as registered, even when the Worker source scan does not include it. */
-const testChanged = (m: Model, o: Obligation) => {
-  const now = m.obligationTests ? m.obligationTests.get(o.test.file) : fingerprint(m.code).files.get(o.test.file);
+export const testChanged = (m: Model, o: Obligation, files?: ReadonlyMap<string, Digest>) => {
+  const now = m.obligationTests ? m.obligationTests.get(o.test.file) : (files?.get(o.test.file) ?? fingerprint(m.code).files.get(o.test.file));
   return now !== o.test.file_digest;
 };
+
+export type ObligationFreshness =
+  | { current: true }
+  | {
+      current: false;
+      reason: "not_passed" | "stale_deps" | "test_changed" | "scan_incomplete" | "stale_code";
+      missing?: string[];
+      changed?: string[];
+      gaps?: string[];
+    };
+
+/** Whether a strong passing obligation still holds against the current decision code deps, test file and complete scan. */
+export function obligationCurrent(m: Model, d: Decision, o: Obligation, files?: ReadonlyMap<string, Digest>): ObligationFreshness {
+  if (o.status !== "passed" || o.strength !== "strong") return { current: false, reason: "not_passed" };
+  if (!m.code) return { current: true };
+  if (!o.last_run) return { current: false, reason: "not_passed" };
+  const depDrift = staleCodeDeps(m, d);
+  if (depDrift.missing.length > 0 || depDrift.changed.length > 0) {
+    return { current: false, reason: "stale_deps", missing: depDrift.missing, changed: depDrift.changed };
+  }
+  if (testChanged(m, o, files)) return { current: false, reason: "test_changed" };
+  const gaps = codeScanGaps(m.code);
+  if (gaps.length > 0) return { current: false, reason: "scan_incomplete", gaps };
+  const currentDigest = fingerprint(m.code).digest;
+  if (o.last_run.code_digest === undefined || o.last_run.code_digest !== currentDigest) {
+    return { current: false, reason: "stale_code" };
+  }
+  return { current: true };
+}
 
 // A test written for a longer limit than the requirement's says nothing about the requirement's, and a declared limit
 // counts only when attest found the test enforcing it with the template's native comparison.
@@ -134,8 +168,20 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       const run = o.last_run;
       const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
-      const depDrift = staleDeps(m, d);
-      if (!run || !(failed || passed)) found.push({ s: "open", d, o });
+      const depDrift = staleCodeDeps(m, d);
+      if (!run || !(failed || passed)) {
+        if (run && run.exit_code === 0 && run.tests_counted >= 1) {
+          if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o) || depDrift.missing.length > 0 || depDrift.changed.length > 0) {
+            found.push({ s: "stale", d, o, failed: false, rereview: true });
+          } else if (gaps.length > 0) {
+            found.push({ s: "scan_incomplete", d, o, gaps });
+          } else {
+            found.push({ s: "open", d, o });
+          }
+        } else {
+          found.push({ s: "open", d, o });
+        }
+      }
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
       // every cited code dependency must match its recorded digest, and the registered test must be the one now in the repository.
       else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, failed: !!failed, rereview: true });
@@ -205,7 +251,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
   // A stale proof whose decision records other code or another test is cleared by a review that records the current
   // ones; running the test again would only be stale again.
   const rereview = (p: Extract<Proof, { s: "stale" }>) => {
-    const { missing, changed } = staleDeps(m, p.d);
+    const { missing, changed } = staleCodeDeps(m, p.d);
     const test = testChanged(m, p.o) ? `. Register a readable current test for ${p.o.test.file}` : "";
     const repairMissing = missing.length ? `. Replace or remove the citations of missing dependencies (${missing.join(", ")}), or restore those files` : "";
     const repairChanged = changed.length ? `. Re-cite or rebase against the current version of changed dependencies (${changed.join(", ")})` : "";
@@ -286,7 +332,9 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
     : unreviewedMeasurement ? " The run passed, but its measurement and limit assertion have not been reviewed."
     : proof.s === "scan_incomplete" ? " The code scan left inputs unexamined, so the registered run cannot verify the current code."
     : proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
-    : proof.s === "stale" ? ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`
+    : proof.s === "stale" ? (!proof.failed && proof.o.status === "open" && proof.rereview
+      ? " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof."
+      : ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`)
     : "";
   const actions = [...(f.actions ?? []), ...proofAction];
   return result(rule, {

@@ -27,8 +27,10 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
   let fallback = MIN_TTL_SECONDS;
   if (typeof f.cache_ttl_seconds === "number" && Number.isSafeInteger(f.cache_ttl_seconds) && f.cache_ttl_seconds >= MIN_TTL_SECONDS) fallback = f.cache_ttl_seconds;
   else if (ttlVar === undefined && f.cache_ttl_seconds === undefined) fallback = DEFAULT_TTL_SECONDS;
-  const envs = (m.config?.environments ?? []).filter((env) => {
-    if (!m.config || f.used_by === undefined) return true;
+  const envs = (m.config?.environments ?? []).filter((env, envIndex) => {
+    if (!m.config) return true;
+    if (f.used_by_envs !== undefined) return f.used_by_envs.includes(envIndex);
+    if (f.used_by === undefined) return true;
     const { rawMain, mainUnresolved } = resolveEnvMain(m.config, env);
     if (mainUnresolved || rawMain === null) return false;
     const entryPath = resolveConfigPath(posix.dirname(m.config.file), rawMain);
@@ -44,7 +46,7 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 24,
+  version: 25,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],

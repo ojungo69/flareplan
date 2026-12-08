@@ -204,6 +204,12 @@ function clearContainer(root: Obj, path: (string | number)[], kept: string[] | u
   return container;
 }
 
+export interface EnvTsconfig {
+  env: string;
+  path: string | null;
+  unresolved: boolean;
+}
+
 /**
  * Turns a raw config read into a ProjectConfig. Named environments get the top level's inherited keys only, as the
  * table says; a key whose inheritance is unknown is listed in that environment's `unresolved`, never guessed.
@@ -211,7 +217,14 @@ function clearContainer(root: Obj, path: (string | number)[], kept: string[] | u
  * `bindings.kv(…)` calls) is not mapped: its keys land in unknown_keys and dynamic, so no binding is read from it.
  * Map it once dogfooding (Tasks 17 and 19) confirms the cf config contract.
  */
-export function normalizeConfig(read: RawConfigRead, file: string, format: ProjectConfig["format"], table: InheritanceTable, fileDigest: Digest): ProjectConfig {
+export function normalizeConfig(
+  read: RawConfigRead,
+  file: string,
+  format: ProjectConfig["format"],
+  table: InheritanceTable,
+  fileDigest: Digest,
+  meta?: { tsconfigs?: EnvTsconfig[] },
+): ProjectConfig {
   // Work on a copy: dynamic parts are cleared below and the caller's read must stay intact.
   const root: Obj = isObj(read.value) ? (structuredClone(read.value) as Obj) : {};
   // Own keys only: a config key named `constructor` must not find Object.prototype's.
@@ -246,17 +259,39 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
 
   const envsRaw = isObj(root.env) ? root.env : {};
   const topEnv = envOf("default", root, root, [], cleared);
-  for (const k of lost.get(null) ?? []) topEnv.unresolved.push({ key: k, reason: DYNAMIC_REASON });
+  const lostTop = lost.get(null) ?? new Set<string>();
+  for (const k of lostTop) topEnv.unresolved.push({ key: k, reason: DYNAMIC_REASON });
   if (root.env !== undefined && !isObj(root.env)) topEnv.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
+
+  const hasTopTs = Object.hasOwn(root, "tsconfig");
+  const topTsPath = hasTopTs && typeof root.tsconfig === "string" && root.tsconfig.trim() !== "" ? root.tsconfig.trim() : null;
+  const topTsInvalid = hasTopTs && topTsPath === null;
+  const topTsUnresolved = topTsInvalid || (!hasTopTs && (lostTop.has("*") || lostTop.has("tsconfig")));
+  const topTs: EnvTsconfig = { env: "default", path: topTsPath, unresolved: topTsUnresolved };
+  const tsInheritance = status("tsconfig");
+  const namedTs: EnvTsconfig[] = [];
 
   const named = Object.entries(envsRaw).map(([name, raw]) => {
     const own: Obj = isObj(raw) ? raw : {};
     const unresolved: Unresolved = [];
     if (!isObj(raw)) unresolved.push({ key: "*", reason: "this environment is not an object, so none of its keys are known" });
     const effective: Obj = { ...own };
-    const lostTop = lost.get(null) ?? new Set<string>();
     // An environment whose own keys are not all known (a spread over it) may override what it would inherit.
     const open = !isObj(raw) || (lost.get(name)?.has("*") ?? false);
+    const envLost = lost.get(name) ?? new Set<string>();
+    const hasOwnTs = Object.hasOwn(own, "tsconfig");
+    const ownTsPath = hasOwnTs && typeof own.tsconfig === "string" && own.tsconfig.trim() !== "" ? own.tsconfig.trim() : null;
+    const ownTsInvalid = hasOwnTs && ownTsPath === null;
+    const envTsBlocked = open || envLost.has("tsconfig");
+    if (hasOwnTs) namedTs.push({ env: name, path: ownTsPath, unresolved: ownTsInvalid });
+    else if (envTsBlocked) namedTs.push({ env: name, path: null, unresolved: true });
+    else if (tsInheritance === "inherited" || tsInheritance === "top_level_only") {
+      namedTs.push({ env: name, path: topTsPath, unresolved: topTsUnresolved });
+    } else if (tsInheritance === "not_inherited") {
+      namedTs.push({ env: name, path: null, unresolved: false });
+    } else {
+      namedTs.push({ env: name, path: null, unresolved: hasTopTs || topTsUnresolved });
+    }
     for (const key of new Set([...Object.keys(root), ...lostTop])) {
       const topKey = key === "queues.producers" || key === "queues.consumers" ? "queues" : key;
       // `name` is never copied: an environment without its own name deploys as <top name>-<env> (env-worker-name).
@@ -274,6 +309,7 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
     // An environment whose own keys are not all known may set its own name: none is guessed for it.
     return envOf(name, effective, root, unresolved, cleared, open);
   });
+  if (meta) meta.tsconfigs = [topTs, ...namedTs];
 
   const keyLines = (obj: Obj, prefix: (string | number)[]) =>
     Object.keys(obj)

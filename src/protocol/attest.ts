@@ -21,7 +21,7 @@ import type { Binding } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import { type Decision, type Obligation, ObligationRun } from "../core/schema/records.ts";
 import { configKeyOf, configUnreadableAction } from "../rules/binding-declared-vs-used.ts";
-import { depsDigest } from "../rules/heuristic-support.ts";
+import { codeScanGaps, depsDigest, staleCodeDeps } from "../rules/heuristic-support.ts";
 import { obligationFile, obligationKey } from "../rules/templates.ts";
 
 // flareplan attest (spec §9.5): runs one registered test, never a command string. CLI only: the MCP server must
@@ -60,6 +60,10 @@ export interface AttestOutcome {
   /** Why the negative control proves nothing; null when it failed as expected. */
   control_reason: RunReason | "passed" | "no_negative_control" | "main_run_failed" | "main_run_inconclusive" | null;
   propagation_bound_unverified?: true;
+  /** Cited code dependencies changed or missing since the decision was reviewed; re-review is required before proof counts. */
+  stale_deps?: { missing: string[]; changed: string[] };
+  /** Code scan gaps that prevent binding the test run to a complete snapshot digest. */
+  scan_gaps?: string[];
 }
 
 /** E_REMOTE_BINDING with the resources the run would reach; their names are untrusted text (spec §13.2). */
@@ -577,7 +581,7 @@ export function runLocation(runs: ReadonlyMap<string, unknown> | undefined, run:
 const runnerParam = (runner: string) => (/^[A-Za-z0-9_.-]{1,60}$/.test(runner) ? runner : "<runner>");
 
 /** What to do after a run that gave no verdict on the code; running it again as it is helps only after a timeout. */
-export function followUp({ decision: d, obligation: o, reason: mainReason, control_reason: controlReason, propagation_bound_unverified }: AttestOutcome): Action[] {
+export function followUp({ decision: d, obligation: o, reason: mainReason, control_reason: controlReason, propagation_bound_unverified, stale_deps, scan_gaps }: AttestOutcome): Action[] {
   const reason = mainReason ?? (unidentifiedFile(controlReason) || controlReason === "test_files_mismatch" ? controlReason : null);
   if (reason === "killed") {
     return [makeAction(`attest:${o.id}:killed`, { kind: "run_obligation", actor: "agent", blocking: [d.id], template: "attest_killed", argv: ["attest", o.id], doneWhen: `${o.id} has a run that finished within 300 s` })];
@@ -617,6 +621,33 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
         params: { existing: d.id, expect_revision: d.revision },
         argv: ["review", "<proposal.json>"],
         doneWhen: `${o.id} runs only the registered file. Adjust the test path in review or the Vitest runner configuration in config.json so that it selects that file alone.`,
+      }),
+    ];
+  }
+  if (stale_deps && (stale_deps.missing.length > 0 || stale_deps.changed.length > 0)) {
+    const repairMissing = stale_deps.missing.length ? ` (missing: ${stale_deps.missing.join(", ")})` : "";
+    const repairChanged = stale_deps.changed.length ? ` (changed: ${stale_deps.changed.join(", ")})` : "";
+    return [
+      makeAction(`attest:${o.id}:stale-deps`, {
+        kind: "resolve_conflict",
+        actor: "agent",
+        blocking: [d.id],
+        template: "obligation_stale_decision",
+        params: { existing: d.id, expect_revision: d.revision },
+        argv: ["review", "<proposal.json>"],
+        doneWhen: `Update decision.existing ${d.id} with expect_revision against the current code${repairMissing}${repairChanged}. Then attest ${o.id} again.`.slice(0, 300),
+      }),
+    ];
+  }
+  if (scan_gaps && scan_gaps.length > 0) {
+    return [
+      makeAction(`attest:${o.id}:scan-incomplete`, {
+        kind: "ask_user",
+        actor: "user",
+        blocking: [d.id],
+        template: "obligation_code_scan_incomplete",
+        argv: ["check"],
+        doneWhen: `Restore readable, statically discoverable source for the skipped inputs (${scan_gaps.slice(0, 3).join(", ")}), then attest ${o.id} again.`.slice(0, 300),
       }),
     ];
   }
@@ -781,7 +812,11 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     remote_allowed: remote,
   });
   const outputDigest = digest({ main: main.outputDigest, control: controlDigest });
+  const depDrift = staleCodeDeps(m, d);
+  const scanGaps = codeScanGaps(m.code);
   const codeDigest = depsDigest(m, d);
+  const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
+  const hasScanGaps = !hasStaleDeps && scanGaps.length > 0;
   const bound = reason === null ? await propagationBound(testText, main) : null;
   const counted = main.fileReason === null ? (main.summary?.counted ?? 0) : 0;
   const run: ObligationRun = {
@@ -797,13 +832,14 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     ...(bound !== null ? { max_seconds: bound, bound_checked: true as const, bound_check: "immutable_native_comparison" as const } : {}),
     remote_allowed: remote,
   };
-  const strength = status !== "passed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";
-  const obligation: Obligation = { ...o, status, last_run: run, strength };
+  const obligationStatus = reason === null && codeDigest === undefined ? "open" : status;
+  const strength = obligationStatus !== "passed" ? "none" : control.result === "failed_as_expected" ? "strong" : "weak";
+  const obligation: Obligation = { ...o, status: obligationStatus, last_run: run, strength };
 
   // This machine's record first: a revision conflict on the ledger must not lose the fact that it ran here.
   const path = await safePath(root.privateDir, runRel(run.run));
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFileAtomic(path, `${JSON.stringify({ obligation: o.id, decision: d.id, run, status, strength, reason, control_reason: control.reason })}\n`, 0o600);
+  await writeFileAtomic(path, `${JSON.stringify({ obligation: o.id, decision: d.id, run, status: obligationStatus, strength, reason, control_reason: control.reason })}\n`, 0o600);
 
   const { revision, parent_revision: _p, updated_at: _u, updated_by: _b, schema_version: _s, kind: _k, ...content } = d;
   const ledger = await openLedger(root);
@@ -823,5 +859,13 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
       (!isTemplateObligation && key.startsWith("kv.flag-read:") && d.requirements.includes(id) && o.candidate === d.selected &&
         !d.obligations.some((other) => other.candidate === d.selected && other.id !== o.id && matchesPropagation(other, key)) &&
         claims.some((claim) => claim.about === id && claim.evidence.some((ev) => "code" in ev && ev.code === key)))));
-  return { decision, obligation, reason, control_reason: control.reason, ...(needsBound ? { propagation_bound_unverified: true } : {}) };
+  return {
+    decision,
+    obligation,
+    reason,
+    control_reason: control.reason,
+    ...(needsBound ? { propagation_bound_unverified: true } : {}),
+    ...(reason === null && hasStaleDeps ? { stale_deps: depDrift } : {}),
+    ...(reason === null && hasScanGaps ? { scan_gaps: scanGaps } : {}),
+  };
 }

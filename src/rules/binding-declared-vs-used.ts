@@ -85,7 +85,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 21,
+  version: 22,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -120,6 +120,7 @@ export const bindingDeclaredVsUsed: Rule = {
     const top = config.environments[0]!;
     const legacyUses = uses.length > 0 && uses.every((f) => f.used_by === undefined);
     const hasPerEntryUses = uses.some((f) => f.used_by !== undefined) || (uses.length === 0 && configEntrypoints(config).length > 0);
+    const hasPerEnvUses = uses.some((f) => f.used_by_envs !== undefined);
     const configDir = posix.dirname(config.file);
     const secretCandidates = new Set(m.code.secret_names.map((s) => s.name));
     const out: CheckResult[] = [];
@@ -167,11 +168,19 @@ export const bindingDeclaredVsUsed: Rule = {
         );
         continue;
       }
-      const envUses = !hasPerEntryUses ? uses : entryPath !== null ? uses.filter((f) => f.used_by?.includes(entryPath)) : [];
+      const envUses = hasPerEnvUses
+        ? uses.filter((f) => f.used_by_envs?.includes(envIndex))
+        : !hasPerEntryUses
+          ? uses
+          : entryPath !== null
+            ? uses.filter((f) => f.used_by?.includes(entryPath))
+            : [];
       const used = Map.groupBy(envUses, (f) => f.binding);
-      const envPossibleUses = !hasPerEntryUses || entryPath === null
-        ? []
-        : uses.filter((f) => f.possible_used_by?.includes(entryPath) && !f.used_by?.includes(entryPath));
+      const envPossibleUses = hasPerEnvUses
+        ? uses.filter((f) => f.possible_used_by_envs?.includes(envIndex) && !f.used_by_envs?.includes(envIndex))
+        : !hasPerEntryUses || entryPath === null
+          ? []
+          : uses.filter((f) => f.possible_used_by?.includes(entryPath) && !f.used_by?.includes(entryPath));
       const possibleUsed = Map.groupBy(
         envPossibleUses.filter((f) => !used.has(f.binding)),
         (f) => f.binding,

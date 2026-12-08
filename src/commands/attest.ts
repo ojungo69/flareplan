@@ -29,14 +29,27 @@ export const attest: Command = (argv, ctx) =>
     const control =
       run.negative_control === "failed_as_expected" ? "negative control failed as expected" : `negative control ${run.negative_control}${out.control_reason ? ` (${out.control_reason})` : ""}`;
     const head = o.status === "passed" ? `passed, ${o.strength}`
-      : o.status === "open" ? "inconclusive (the file Vitest ran could not be identified)"
+      : o.status === "open"
+        ? out.stale_deps ? "run passed, open (cited code changed; re-review required)"
+          : out.scan_gaps ? "run passed, open (code scan incomplete)"
+          : "inconclusive (the file Vitest ran could not be identified)"
       : `failed (${out.reason})`;
     return {
       parts: {
-        results: [{ obligation: o, decision: { id: out.decision.id, revision: out.decision.revision }, reason: out.reason, control_reason: out.control_reason, test_label: label, ran_here: true, adr }],
+        results: [{
+          obligation: o,
+          decision: { id: out.decision.id, revision: out.decision.revision },
+          reason: out.reason,
+          control_reason: out.control_reason,
+          ...(out.stale_deps ? { stale_deps: out.stale_deps } : {}),
+          ...(out.scan_gaps ? { scan_gaps: out.scan_gaps } : {}),
+          test_label: label,
+          ran_here: true,
+          adr,
+        }],
         actions: followUp(out),
         errors: [],
-        summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}${run.remote_allowed?.length ? `; ran with --allow-remote ${run.remote_allowed.join(",")}` : ""}`,
+        summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}${run.remote_allowed?.length ? `; ran with --allow-remote ${run.remote_allowed.join(",")}` : ""}`.slice(0, 300),
         failed: o.status === "failed",
       },
     };

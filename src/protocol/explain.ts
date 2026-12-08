@@ -6,6 +6,7 @@ import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Decision, DecisionDeps, DecisionJudgment, Obligation } from "../core/schema/records.ts";
+import { obligationCurrent } from "../rules/heuristic-support.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { isSecretsFile, runLocation, testLabel } from "./attest.ts";
 import { normalizeCodeGlob } from "./code-watch.ts";
@@ -134,7 +135,7 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
     decision: { id: d.id, title: d.title, status: d.status, review: d.review, selected: d.selected },
     why,
     reconsider_when: reconsider,
-    open_obligations: mine.filter((o) => o.status !== "waived" && !(o.status === "passed" && o.strength === "strong")).map((o) => o.id),
+    open_obligations: mine.filter((o) => o.status !== "waived" && !obligationCurrent(m, d, o, opts.files).current).map((o) => o.id),
     obligations: mine.map((o) => ({
       id: o.id,
       statement: o.statement,

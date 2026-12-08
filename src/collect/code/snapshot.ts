@@ -2,14 +2,14 @@ import { posix } from "node:path";
 import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
 import { type CodeFact, CodeSnapshot, D1Mitigation } from "../../core/schema/code.ts";
-import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
+import { RelPath, type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { Binding, EnvConfig, ProjectConfig } from "../../core/schema/config.ts";
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
 import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertDefaultValues, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
-import { createInlineTypeResolver } from "./tsconfig.ts";
+import { createInlineTypeResolver, type InlineTypeMode } from "./tsconfig.ts";
 import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -701,18 +701,27 @@ export function configEntrypoints(config: ProjectConfig | null): string[] {
   ];
 }
 
-/** Attach `used_by` and `possible_used_by` (the normalized Worker entrypoints that reach each file via runtime or uncertain inline-type imports). */
-function withEntryUses(
+/** Attach `used_by`, `used_by_envs`, `possible_used_by`, and `possible_used_by_envs` per environment. */
+async function withEntryUses(
   facts: CodeFact[],
-  entries: readonly string[],
+  envEntries: readonly { envIndex: number; entryPath: string }[],
   resolvedImports: Map<string, Map<string, string>>,
-  uncertainImports: Map<string, Map<string, string>>,
+  inlineTypeImports: Map<string, Map<string, string>>,
+  modeForEnv: (envIndex: number, fromFile: string) => Promise<InlineTypeMode>,
   includeEmpty = false,
-): CodeFact[] {
-  if (entries.length === 0 && !includeEmpty) return facts;
-  const entriesByFile = new Map<string, Set<string>>();
-  const possibleByFile = new Map<string, Set<string>>();
-  const traverse = (rawEntry: string, includeUncertain: boolean, out: Map<string, Set<string>>) => {
+): Promise<CodeFact[]> {
+  if (envEntries.length === 0 && !includeEmpty) return facts;
+  const definiteEntriesByFile = new Map<string, Set<string>>();
+  const definiteEnvsByFile = new Map<string, Set<number>>();
+  const possibleEntriesByFile = new Map<string, Set<string>>();
+  const possibleEnvsByFile = new Map<string, Set<number>>();
+  const traverse = async (
+    envIndex: number,
+    rawEntry: string,
+    includeUnknown: boolean,
+    outEntries: Map<string, Set<string>>,
+    outEnvs: Map<string, Set<number>>,
+  ) => {
     const normEntry = posix.normalize(rawEntry);
     const queue = [normEntry];
     const visited = new Set<string>();
@@ -720,31 +729,41 @@ function withEntryUses(
       const file = queue.pop()!;
       if (visited.has(file)) continue;
       visited.add(file);
-      (out.get(file) ?? out.set(file, new Set()).get(file)!).add(normEntry);
+      (outEntries.get(file) ?? outEntries.set(file, new Set()).get(file)!).add(normEntry);
+      (outEnvs.get(file) ?? outEnvs.set(file, new Set()).get(file)!).add(envIndex);
       for (const next of resolvedImports.get(file)?.values() ?? []) {
         if (!visited.has(next)) queue.push(next);
       }
-      if (includeUncertain) {
-        for (const next of uncertainImports.get(file)?.values() ?? []) {
-          if (!visited.has(next)) queue.push(next);
+      const inlineTargets = inlineTypeImports.get(file);
+      if (inlineTargets && inlineTargets.size > 0) {
+        const mode = await modeForEnv(envIndex, file);
+        if (mode === "preserve" || (includeUnknown && mode === "unknown")) {
+          for (const next of inlineTargets.values()) {
+            if (!visited.has(next)) queue.push(next);
+          }
         }
       }
     }
   };
-  for (const rawEntry of entries) {
-    traverse(rawEntry, false, entriesByFile);
-    if (uncertainImports.size > 0) traverse(rawEntry, true, possibleByFile);
+  for (const { envIndex, entryPath } of envEntries) {
+    await traverse(envIndex, entryPath, false, definiteEntriesByFile, definiteEnvsByFile);
+    if (inlineTypeImports.size > 0) await traverse(envIndex, entryPath, true, possibleEntriesByFile, possibleEnvsByFile);
   }
   return facts.map((f) => {
     if (f.kind !== "env.use" && f.kind !== "kv.flag-read") return f;
-    const definite = entriesByFile.get(f.loc.file);
-    const usedBy = [...(definite ?? [])].sort(byText);
-    if (f.kind === "kv.flag-read") return { ...f, used_by: usedBy };
-    const possible = [...(possibleByFile.get(f.loc.file) ?? [])].filter((e) => !definite?.has(e)).sort(byText);
+    const defEntries = definiteEntriesByFile.get(f.loc.file);
+    const defEnvs = definiteEnvsByFile.get(f.loc.file);
+    const usedBy = [...(defEntries ?? [])].sort(byText);
+    const usedByEnvs = [...(defEnvs ?? [])].sort((a, b) => a - b);
+    if (f.kind === "kv.flag-read") return { ...f, used_by: usedBy, used_by_envs: usedByEnvs };
+    const possible = [...(possibleEntriesByFile.get(f.loc.file) ?? [])].filter((e) => !defEntries?.has(e)).sort(byText);
+    const possibleEnvs = [...(possibleEnvsByFile.get(f.loc.file) ?? [])].filter((e) => !defEnvs?.has(e)).sort((a, b) => a - b);
     return {
       ...f,
       used_by: usedBy,
+      used_by_envs: usedByEnvs,
       ...(possible.length > 0 ? { possible_used_by: possible } : {}),
+      ...(possibleEnvs.length > 0 ? { possible_used_by_envs: possibleEnvs } : {}),
     };
   });
 }
@@ -761,9 +780,35 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const topEntry = resolveEntry(config?.main);
   const allEntries = configEntrypoints(config);
   const hasUnresolvedMain = config !== null && config.environments.some((env) => resolveEnvMain(config, env).mainUnresolved);
-  const tsconfigResolver = createInlineTypeResolver(repo, configDir, loaded.tsconfig);
-  const walked = await walkSources(repo, allEntries.length > 0 ? allEntries : null, WALK_LIMITS, bindingKinds(config), tsconfigResolver.modeFor);
-  files.push(...tsconfigResolver.readFiles());
+  const envEntries: { envIndex: number; entryPath: string }[] = [];
+  const entryEnvs = new Map<string, number[]>();
+  for (const [envIndex, env] of (config?.environments ?? []).entries()) {
+    const { rawMain, mainUnresolved } = resolveEnvMain(config!, env);
+    if (mainUnresolved) continue;
+    const entryPath = resolveEntry(rawMain);
+    if (entryPath === null) continue;
+    envEntries.push({ envIndex, entryPath });
+    (entryEnvs.get(entryPath) ?? entryEnvs.set(entryPath, []).get(entryPath)!).push(envIndex);
+  }
+  const tsconfigResolver = createInlineTypeResolver(repo, configDir, loaded.tsconfigByEnv, config?.file);
+  const walked = await walkSources(
+    repo,
+    allEntries.length > 0 ? allEntries : null,
+    WALK_LIMITS,
+    bindingKinds(config),
+    (file, envIndex) => (envIndex !== undefined ? tsconfigResolver.modeForEnv(envIndex, file) : tsconfigResolver.modeFor(file)),
+    entryEnvs.size > 0 ? entryEnvs : undefined,
+  );
+  const unparsed = new Set<string>();
+  for (const f of tsconfigResolver.readFiles()) {
+    if (RelPath.safeParse(f.path).success && f.path.length <= 300) {
+      files.push({ path: f.path, digest: f.digest });
+      if (!f.parsed) unparsed.add(f.path);
+    } else {
+      notExamined.push({ item: f.path.slice(0, 300), reason: "other" });
+    }
+  }
+  notExamined.push(...tsconfigResolver.notExamined());
   notExamined.push(...walked.notExamined);
   if (config !== null && allEntries.length > 0 && hasUnresolvedMain) {
     notExamined.push({ item: `${config.file}: unresolved main entrypoint`, reason: "other" });
@@ -773,7 +818,6 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const secrets = new Map<string, string>();
   for (const name of config?.environments.flatMap((e) => e.secrets_required) ?? []) if (!secrets.has(name)) secrets.set(name, config!.file);
   let facts: CodeFact[] = [];
-  const unparsed = new Set<string>();
   for (const [i, r] of walked.parsed.entries()) {
     // Its digest still counts: fixing the file must change the snapshot.
     files.push({ path: r.path, digest: digestText(walked.files[i]!.text) });
@@ -813,7 +857,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     }
   }
   const unresolvedReexports: UnresolvedReexport[] = [];
-  facts = withEntryUses(facts, allEntries, walked.resolvedImports, walked.uncertainImports, hasUnresolvedMain);
+  facts = await withEntryUses(facts, envEntries, walked.resolvedImports, walked.inlineTypeImports, tsconfigResolver.modeForEnv, hasUnresolvedMain);
   facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry, unresolvedReexports);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 
