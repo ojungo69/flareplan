@@ -168,6 +168,17 @@ function pidIsDead(pid: number): boolean {
   }
 }
 
+async function unlinkAndClearJournal(tmpPath: string, journalPath: string | null): Promise<void> {
+  let removed = false;
+  try {
+    await unlink(tmpPath);
+    removed = true;
+  } catch (e) {
+    if (errno(e) === "ENOENT") removed = true;
+  }
+  if (removed && journalPath) await rm(journalPath, { force: true }).catch(() => {});
+}
+
 /**
  * Remove an orphaned publish temp hard link ONLY when a matching record in FlarePlan's private publish journal
  * proves this host and PID namespace created that link for this target inode and the creator PID is dead.
@@ -212,8 +223,7 @@ export async function cleanOrphanPublishLink(path: string, journalDir?: string, 
     }
     if (!st || !st.isFile() || st.nlink !== 2 || rec.dev !== st.dev || rec.ino !== st.ino) continue;
     if (!cst.isFile() || cst.dev !== st.dev || cst.ino !== st.ino) continue;
-    await unlink(rec.tmp).catch(() => {});
-    await rm(journalPath, { force: true }).catch(() => {});
+    await unlinkAndClearJournal(rec.tmp, journalPath);
     return;
   }
 }
@@ -265,8 +275,7 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
       });
     }
   } finally {
-    await unlink(tmp).catch(() => {});
-    if (journalPath) await rm(journalPath, { force: true }).catch(() => {});
+    await unlinkAndClearJournal(tmp, journalPath);
   }
 }
 

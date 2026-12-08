@@ -1,4 +1,4 @@
-import { basename, join, sep } from "node:path";
+import { basename, sep } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { targetLabel } from "../collect/account/identity.ts";
 import { assertKey, KEY_RE } from "../core/ids.ts";
@@ -42,7 +42,7 @@ export async function initProject(root: StateRoot, opts: { project?: string }): 
 
 async function initInputs(root: StateRoot, requested: string | undefined): Promise<{ created: boolean; settings: ProjectSettings }> {
   const yamlPath = await safePath(root.root, "flareplan.yaml");
-  const journalDir = join(root.privateDir, "publish");
+  const journalDir = await safePath(root.privateDir, "publish");
   await cleanOrphanPublishLink(yamlPath, journalDir);
   let existing: string | null = null;
   try {

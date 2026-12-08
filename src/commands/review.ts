@@ -91,7 +91,7 @@ export const review: Command = (argv, ctx) =>
     const reviewed = judgments
       ? await applyJudgments(root, resolve(ctx.cwd, flags.judgments as string), ctx.now, lang)
       : await reviewProposal(root, resolve(ctx.cwd, positionals[0]!), { now: ctx.now, rebase: flags.rebase === true, lang });
-    const { decision, results, actions, adr } = reviewed;
+    const { decision, results, actions, untrusted, adr } = reviewed;
     // The agent's inference and FlarePlan's checks stay apart (spec §9.4 step 4).
     const judged = judgments
       ? [{ judgments: decision.judgments.map((j) => ({ about: j.about, verdict: j.verdict, effective_verdict: j.accepted ? j.verdict : "insufficient", accepted: j.accepted, reason: j.reason, by: "agent", provenance: "inferred" })) }]
@@ -103,6 +103,7 @@ export const review: Command = (argv, ctx) =>
         results: [decisionResult(decision), ...judged, ...base, { adr }, ...results],
         actions,
         errors: [],
+        untrusted,
         summary: summaryOf(results, actions, `${decision.id}: `),
         failed: hasCountedFail(results, flags.strict === true),
       },

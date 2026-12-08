@@ -1,4 +1,5 @@
 import { makeAction } from "../core/actions.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -134,3 +135,36 @@ export const queuesConsumerDlq: Rule = {
     return out;
   },
 };
+
+const DLQ_ACTION_TEMPLATES = new Set(["dlq_producers_unresolved", "consumer_without_dlq", "dlq_without_consumer"]);
+
+/** External environment/queue names and real Wrangler config paths for `queues.consumer-dlq` actions (spec §13.2). */
+export function configQueueUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
+  const cfg = model?.config;
+  if (!cfg) return [];
+  const seen = new Set<string>();
+  const out: Untrusted[] = [];
+  const push = (source: string, text: string | null) => {
+    if (!text) return;
+    const key = `${source}\0${text}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ source, provenance: "observed", text });
+  };
+  for (const a of actions) {
+    if (!DLQ_ACTION_TEMPLATES.has(a.why.template)) continue;
+    const ei = a.why.params.env_index;
+    const ci = a.why.params.consumer_index;
+    const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : "queues.consumers";
+    if (typeof ei !== "number" || typeof ci !== "number") continue;
+    const env = cfg.environments[ei];
+    const consumer = env?.queue_consumers[ci];
+    if (!env || !consumer) continue;
+    const wranglerPath = env.name === "default" ? `queues.consumers[${ci}]` : `env.${env.name}.queues.consumers[${ci}]`;
+    push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
+    push(`config ${cfg.file}#${configPath}.env`, env.name);
+    push(`config ${cfg.file}#${configPath}.queue`, consumer.queue);
+    push(`config ${cfg.file}#${configPath}.dead_letter_queue`, consumer.dead_letter_queue);
+  }
+  return out;
+}

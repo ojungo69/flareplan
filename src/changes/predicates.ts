@@ -69,17 +69,20 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
     // Missing current digest without confirmed ENOENT or scanned file observation leaves the file's state unknown.
     const hasUnverified = () =>
       keys.some((key) => cur.code[key] === undefined && !absent?.has(pathOfCodeDep(key)) && !observedCodeFileChanged(key) && !observedCodeFileUnchanged(key));
+    const exactPath = !/[*?[\\]/.test(p.code_changed);
+    if (observedChange()) return "fired";
+    if (exactPath && keys.length > 0 && !entrypointLimitsWatch(m, p.code_changed)) {
+      return hasUnverified() ? "not_evaluated" : "not_fired";
+    }
     if (prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
       const before = prev.code_globs[p.code_changed];
       const after = codeWatchDigest(m, p.code_changed);
-      if (observedChange()) return "fired";
       // Recorded dependencies also include files outside the source scan, such as a registered test.
       if (before == null || after === null) return "not_evaluated";
       if (before !== after) return "fired";
       return hasUnverified() ? "not_evaluated" : "not_fired";
     }
     // Older records can compare recorded files. A new matching path has no known baseline.
-    if (observedChange()) return "fired";
     if (entrypointLimitsWatch(m, p.code_changed) || inventoryLimitsWatch(m, p.code_changed)) return "not_evaluated";
     if (m.code.scope.not_examined.length > 0 || hasUnverified()) return "not_evaluated";
     const known = new Set(keys.map(pathOfCodeDep));

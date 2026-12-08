@@ -188,6 +188,8 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
   });
 }
 
+const MAX_EXPORT_RESOLVE_STEPS = 50_000;
+
 /**
  * Attach `exported_names` (for top-level `config.main`) and `exported_by` (for all resolved Worker entrypoints,
  * including `env.<name>.main`) to each `do.class` fact that is exported by those entrypoints.
@@ -199,12 +201,11 @@ function withEntryExports(
   parsed: ParsedFile[],
   resolvedImports: Map<string, Map<string, string>>,
   notExamined: NotExamined,
+  declaredDoClasses: ReadonlySet<string>,
 ): CodeFact[] {
   if (entries.length === 0) return facts;
   type ResolvedExport = { file: string; local: string } | "opaque" | "ambiguous" | null;
-  type ResolveStep = { value: ResolvedExport; cyclic: boolean; unresolvedStar: boolean };
   const byPath = new Map(parsed.filter((p) => p.ok).map((p) => [p.path, p]));
-  const cleanMemo = new Map<string, { value: ResolvedExport; unresolvedStar: boolean }>();
   const notedUnresolved = new Set<string>();
   const noteUnresolved = (filePath: string, spec: string) => {
     const item = `${filePath}: ${spec}`;
@@ -212,74 +213,63 @@ function withEntryExports(
     notedUnresolved.add(item);
     notExamined.push({ item, reason: "other" });
   };
-  const resolveExport = (filePath: string, expName: string, resolveSet: Set<string>): ResolveStep => {
-    const key = `${filePath}\0${expName}`;
-    if (cleanMemo.has(key)) return { ...cleanMemo.get(key)!, cyclic: false };
-    if (resolveSet.has(key)) return { value: null, cyclic: true, unresolvedStar: false };
-    const p = byPath.get(filePath);
-    if (!p?.exports) return { value: null, cyclic: false, unresolvedStar: false };
-    const direct = p.exports.named.find((e) => e.exported === expName);
-    if (direct) {
-      if (direct.local === null) {
-        cleanMemo.set(key, { value: "opaque", unresolvedStar: false });
-        return { value: "opaque", cyclic: false, unresolvedStar: false };
-      }
-      if (direct.from === null) {
-        const origin = { file: filePath, local: direct.local };
-        cleanMemo.set(key, { value: origin, unresolvedStar: false });
-        return { value: origin, cyclic: false, unresolvedStar: false };
-      }
-      const target = resolvedImports.get(filePath)?.get(direct.from);
-      if (!target || !byPath.get(target)?.exports) {
-        noteUnresolved(filePath, direct.from);
-        cleanMemo.set(key, { value: "opaque", unresolvedStar: false });
-        return { value: "opaque", cyclic: false, unresolvedStar: false };
-      }
-      resolveSet.add(key);
-      try {
-        const res = resolveExport(target, direct.local, resolveSet);
-        const step = { value: res.value, unresolvedStar: false };
-        if (!res.cyclic) cleanMemo.set(key, step);
-        return { ...step, cyclic: res.cyclic };
-      } finally {
-        resolveSet.delete(key);
-      }
-    }
-    if (expName === "default") {
-      cleanMemo.set(key, { value: null, unresolvedStar: false });
-      return { value: null, cyclic: false, unresolvedStar: false };
-    }
-    resolveSet.add(key);
-    let starOut: ResolvedExport = null;
-    let cyclic = false;
+  let totalSteps = 0;
+  let capReached = false;
+  const resolveExport = (startFile: string, startName: string): ResolvedExport => {
+    const visited = new Set<string>();
+    const queue: [string, string][] = [[startFile, startName]];
+    let leaf: ResolvedExport = null;
     let unresolvedStar = false;
-    try {
+    let head = 0;
+    while (head < queue.length) {
+      if (++totalSteps > MAX_EXPORT_RESOLVE_STEPS) {
+        capReached = true;
+        return "opaque";
+      }
+      const [filePath, expName] = queue[head++]!;
+      const key = `${filePath}\0${expName}`;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const p = byPath.get(filePath);
+      if (!p?.exports) continue;
+      const addLeaf = (r: ResolvedExport) => {
+        if (r === null || leaf === "ambiguous") return;
+        if (r === "ambiguous") leaf = "ambiguous";
+        else if (leaf === null) leaf = r;
+        else if (leaf === "opaque" || r === "opaque" || leaf.file !== r.file || leaf.local !== r.local) leaf = "ambiguous";
+      };
+      const direct = p.exports.named.find((e) => e.exported === expName);
+      if (direct) {
+        if (direct.local === null) {
+          addLeaf("opaque");
+          continue;
+        }
+        if (direct.from === null) {
+          addLeaf({ file: filePath, local: direct.local });
+          continue;
+        }
+        const target = resolvedImports.get(filePath)?.get(direct.from);
+        if (!target || !byPath.get(target)?.exports) {
+          noteUnresolved(filePath, direct.from);
+          addLeaf("opaque");
+          continue;
+        }
+        queue.push([target, direct.local]);
+        continue;
+      }
+      if (expName === "default") continue;
       for (const spec of p.exports.star) {
         const target = resolvedImports.get(filePath)?.get(spec);
         if (!target || !byPath.get(target)?.exports) {
+          noteUnresolved(filePath, spec);
           unresolvedStar = true;
           continue;
         }
-        const res = resolveExport(target, expName, resolveSet);
-        cyclic ||= res.cyclic;
-        unresolvedStar ||= res.unresolvedStar;
-        const r = res.value;
-        if (r === null) continue;
-        if (starOut === "ambiguous") continue;
-        if (r === "ambiguous") {
-          starOut = "ambiguous";
-        } else if (starOut === null) {
-          starOut = r;
-        } else if (starOut === "opaque" || r === "opaque" || starOut.file !== r.file || starOut.local !== r.local) {
-          starOut = "ambiguous";
-        }
+        queue.push([target, expName]);
       }
-      if (unresolvedStar && starOut !== null) starOut = "ambiguous";
-      if (!cyclic) cleanMemo.set(key, { value: starOut, unresolvedStar });
-      return { value: starOut, cyclic, unresolvedStar };
-    } finally {
-      resolveSet.delete(key);
     }
+    if (unresolvedStar && leaf !== null) return "ambiguous";
+    return leaf;
   };
 
   const entryOrigins = new Map<string, Map<string, Set<string>>>();
@@ -313,8 +303,16 @@ function withEntryExports(
 
     const byOrigin = new Map<string, Set<string>>();
     for (const expName of candidateNames) {
-      const origin = resolveExport(normEntry, expName, new Set()).value;
-      if (!origin || origin === "opaque" || origin === "ambiguous") continue;
+      const origin = resolveExport(normEntry, expName);
+      if (capReached) {
+        noteUnresolved(normEntry, "export graph cap reached");
+        break;
+      }
+      if (origin === "opaque" || origin === "ambiguous") {
+        if (declaredDoClasses.has(expName)) noteUnresolved(normEntry, expName);
+        continue;
+      }
+      if (!origin) continue;
       const key = `${origin.file}\0${origin.local}`;
       (byOrigin.get(key) ?? byOrigin.set(key, new Set()).get(key)!).add(expName);
     }
@@ -432,8 +430,11 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   }
   const migrations = await readMigrations(repo, config, configDir, notExamined);
   files.push(...migrations.files);
+  const declaredDoClasses = new Set(
+    bindingsOf(config).flatMap((b) => (b.type === "durable_object" && b.script_name === null ? [b.class_name] : [])),
+  );
   facts = withEntryUses(facts, allEntries, walked.resolvedImports);
-  facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined);
+  facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClasses);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`

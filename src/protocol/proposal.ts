@@ -195,7 +195,7 @@ export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requir
   const rel = proposalFile(key);
   const taken = () => new FlareplanError("E_VALIDATION", { path: rel, expected: "a proposal key that is not taken (edit the existing file instead)", got: key });
   const path = await safePath(root.root, rel);
-  const journalDir = join(root.privateDir, "publish");
+  const journalDir = await safePath(root.privateDir, "publish");
   await cleanOrphanPublishLink(path, journalDir);
   if (await fileExists(path)) throw taken();
   const scaffold = scaffoldOf(req, found, m, key);

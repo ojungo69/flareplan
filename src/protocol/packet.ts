@@ -5,7 +5,7 @@ import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { KEY_MAX, KEY_RE, makeId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
 import type { StateRoot } from "../core/paths.ts";
-import type { Action, ErrorInfo } from "../core/schema/actions.ts";
+import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import { type Judgment, JudgmentsInput } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
@@ -134,7 +134,7 @@ export async function applyJudgments(
   file: string,
   now: string,
   lang: MadrLang = "en",
-): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; adr: string }> {
+): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string }> {
   const { value, rel } = await readAgentJson(root, file, "a judgments JSON file");
   const input = parseInput(JudgmentsInput, value, rel);
   const m = await loadModel(root, { now });

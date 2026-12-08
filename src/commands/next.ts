@@ -9,6 +9,7 @@ import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { countAttempts, nextActions, type ObligationTemplateOut, STUCK_AFTER, templatesFor, waivedObligations } from "../protocol/next.ts";
 import { ALL_RULES } from "../rules/index.ts";
+import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 /** At most this many actions in the brief form: `next --brief` and the SessionStart hook (spec §13.6). */
@@ -107,6 +108,7 @@ export const next: Command = (argv, ctx) =>
         results: [{ agent: agent.map((a) => a.id), waiting_on_user: user.map((a) => a.id), stuck, templates, waived }],
         actions,
         errors: [],
+        untrusted: configQueueUntrusted(m, actions),
         summary: counts.join(", "),
       },
       ...(brief ? { render: () => briefText({ agent, user, counts, repoArg, repeatFlags }) } : {}),

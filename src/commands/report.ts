@@ -1,3 +1,4 @@
+import { actionsOf } from "../core/actions.ts";
 import { fileCheckCache, loadModel, loadSettings, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { stringifyRedactedJson } from "../core/output.ts";
@@ -6,6 +7,7 @@ import { localRuns } from "../protocol/attest.ts";
 import { renderReportHtml } from "../report/html.ts";
 import { buildReport, renderReportMarkdown } from "../report/report.ts";
 import { ALL_RULES } from "../rules/index.ts";
+import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import { type Command, langOf, runCommand, stateRootFor } from "./context.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
@@ -34,10 +36,12 @@ export const report: Command = (argv, ctx) =>
     const settings = model?.settings ?? (await loadSettings(root).catch(() => null));
     // Where each proof last ran (here / elsewhere), for the HTML proof table only.
     const runs = format === "html" && model ? await localRuns(root, model.decisions.flatMap((d) => d.obligations.flatMap((o) => (o.last_run ? [o.last_run.run] : [])))) : undefined;
-    const doc = buildReport(model ?? { settings: { project: settings?.project ?? "unknown" }, decisions: [], now: ctx.now }, [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])], lang, model !== null, format === "html", runs);
+    const checkResults = [...found, ...(model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [])];
+    const doc = buildReport(model ?? { settings: { project: settings?.project ?? "unknown" }, decisions: [], now: ctx.now }, checkResults, lang, model !== null, format === "html", runs);
     const redact = (t: string) => redactOutput(t, known);
     // The HTML carries documentation text (quotes, headings): keep it only in untrusted[] for --json, and display it in standalone HTML.
-    const untrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
+    const htmlUntrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
+    const untrusted: Untrusted[] = [...htmlUntrusted, ...configQueueUntrusted(model, actionsOf(checkResults))];
     const markdown = format === "md" ? renderReportMarkdown(doc, redact) : null;
     const html = format === "html" ? renderReportHtml(doc, redact) : null;
     const htmlJson = format === "html" ? renderReportHtml(doc, redact, { omitExternalText: true }) : null;

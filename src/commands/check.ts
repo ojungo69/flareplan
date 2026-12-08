@@ -8,6 +8,7 @@ import type { CheckResult } from "../core/schema/records.ts";
 import { evaluatePredicate } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
+import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
 
@@ -95,36 +96,6 @@ function fullReview(m: Model): { overview: object; results: CheckResult[]; untru
   return { overview, results, untrusted };
 }
 
-function configQueueUntrusted(model: Model | null, results: readonly CheckResult[]): Untrusted[] {
-  const cfg = model?.config;
-  if (!cfg) return [];
-  const seen = new Set<string>();
-  const out: Untrusted[] = [];
-  const push = (source: string, text: string | null) => {
-    if (!text) return;
-    const key = `${source}\0${text}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ source, provenance: "observed", text });
-  };
-  for (const r of results) {
-    if (r.rule !== "queues.consumer-dlq") continue;
-    for (const a of r.actions) {
-      const ei = a.why.params.env_index;
-      const ci = a.why.params.consumer_index;
-      const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : "queues.consumers";
-      if (typeof ei !== "number" || typeof ci !== "number") continue;
-      const env = cfg.environments[ei];
-      const consumer = env?.queue_consumers[ci];
-      if (!env || !consumer) continue;
-      push(`config ${cfg.file}#${configPath}.env`, env.name);
-      push(`config ${cfg.file}#${configPath}.queue`, consumer.queue);
-      push(`config ${cfg.file}#${configPath}.dead_letter_queue`, consumer.dead_letter_queue);
-    }
-  }
-  return out;
-}
-
 /**
  * flareplan check: re-snapshots the code and recomputes only the rules whose inputs changed.
  * --changed lists only the results recomputed in this run; exit code, actions and summary still count every result.
@@ -142,7 +113,7 @@ export const check: Command = (argv, ctx) =>
     const all = [...found, ...checks, ...(full?.results ?? [])];
     const shown = flags.changed === true ? all.filter((r) => !r.reused) : all;
     const actions = actionsOf(all);
-    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, all)];
+    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, actions)];
     const overview = full ? [full.overview] : [];
     const note = flags.changed === true ? `; showing ${shown.length} changed of ${all.length}` : "";
     const stopped = model ? "" : "ledger unreadable, no rule ran: ";

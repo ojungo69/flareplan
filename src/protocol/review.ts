@@ -8,13 +8,14 @@ import { KEY_RE, legacyId, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
 import { acquireLock } from "../core/lock.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
-import type { Action, ErrorInfo } from "../core/schema/actions.ts";
+import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/schema/records.ts";
 import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
+import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { isSecretsFile } from "./attest.ts";
 import { codeWatchDigest, matchesCodeGlob } from "./code-watch.ts";
 import { assertProposalDigestLocked, codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBaseLocked } from "./proposal.ts";
@@ -296,7 +297,7 @@ export async function reviewProposal(
   root: StateRoot,
   file: string,
   opts: { now: string; rebase?: boolean; lang?: MadrLang },
-): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; adr: string; base: ProposalBaseStatus }> {
+): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string; base: ProposalBaseStatus }> {
   const { value, arg, path, rawDigest } = await readAgentJson(root, file, "a proposal JSON file");
   const model = await loadModel(root, { now: opts.now });
   const [first, ...rest] = validateProposal(value, model);
@@ -425,10 +426,11 @@ export async function checkAndWriteAdr(
   decision: Decision,
   lang: MadrLang | "keep",
   opts?: { strictRevision?: boolean },
-): Promise<{ results: CheckResult[]; actions: Action[]; adr: string }> {
+): Promise<{ results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string }> {
   const m = { ...model, decisions: [...model.decisions.filter((d) => d.id !== decision.id), decision] };
   const results = await runChecks(m, ALL_RULES, fileCheckCache(root));
-  return { results, actions: actionsOf(results), adr: await writeAdr(root, decision, m, lang, results, opts) };
+  const actions = actionsOf(results);
+  return { results, actions, untrusted: configQueueUntrusted(m, actions), adr: await writeAdr(root, decision, m, lang, results, opts) };
 }
 
 /**
