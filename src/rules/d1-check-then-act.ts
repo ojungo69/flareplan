@@ -6,7 +6,7 @@ import type { Rule } from "./types.ts";
 
 export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
-  version: 37,
+  version: 38,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],
@@ -35,7 +35,7 @@ export const d1CheckThenAct: Rule = {
           status: req && !unresolved ? "fail" : "unknown",
           severity: "high",
           message: f.conflict_default_unknown
-            ? "The checked D1 write can skip a duplicate only if an omitted unique column's default produces a conflict. The default expression leaves this unresolved."
+            ? "The checked D1 write can skip a duplicate only if a unique key or default value produces a conflict, which static analysis cannot establish here."
             : f.conflict_trigger_unknown
               ? "Static analysis could not rule out an INSERT trigger or unparsed constraint change affecting this table, so it cannot establish whether concurrent writes can both succeed."
               : f.intervening_clear_unknown

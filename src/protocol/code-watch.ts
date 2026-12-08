@@ -165,6 +165,22 @@ export function inventoryLimitsWatch(m: Model, glob: string): boolean {
 
 export const CODE_GLOBS_VERSION = 2 as const;
 
+/**
+ * Whether a normalized glob matches the exact same set of normalized repo-relative paths as raw `node:path`
+ * `matchesGlob` on `glob`: leading `.` / `/`, trailing `/` / `.`, and `..` that strips the root before `**` change
+ * `matchesGlob` semantics, whereas repeated `/` or interior `/./` or non-leading `x/..` do not.
+ */
+function legacyGlobMatchesNormalized(glob: string, norm: string): boolean {
+  if (glob === norm) return true;
+  if (!allowedCodeGlob(glob)) return false;
+  const segs = glob.split("/");
+  if (segs[0] === "" || segs[0] === ".") return false;
+  const last = segs.at(-1);
+  if (last === "" || last === ".") return false;
+  if ((norm === "**" || norm.startsWith("**/")) && segs[0] !== "**") return false;
+  return true;
+}
+
 /** Whether a recorded `code_globs` entry was computed with a pre-normalization matcher whose results differ for `glob`. */
 export function isLegacyIncompatibleCodeGlob(
   deps: { code_globs?: Record<string, Digest | null>; code_globs_version?: number },
@@ -172,7 +188,7 @@ export function isLegacyIncompatibleCodeGlob(
 ): boolean {
   if (!deps.code_globs || !Object.hasOwn(deps.code_globs, glob)) return false;
   const norm = normalizeCodeGlob(glob);
-  return norm !== null && norm !== glob && deps.code_globs_version !== CODE_GLOBS_VERSION;
+  return norm !== null && deps.code_globs_version !== CODE_GLOBS_VERSION && !legacyGlobMatchesNormalized(glob, norm);
 }
 
 /** Recorded baseline digest for `glob` when compatible with current normalized matching; null if missing or legacy-incompatible. */

@@ -215,6 +215,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       intervening_other_deletes: otherDeletes,
       intervening_other_updates: otherUpdates,
       inserted_fixed_non_null: fixedNonNullCols,
+      inserted_known_null: knownNullCols,
       rowid_same_non_null: rowidSameNonNullCols,
       pos_value_count: posValueCount,
       pos_fixed_non_null: posFixedNonNullCols,
@@ -263,6 +264,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
         : 0;
       const hasRowidCollision = rowidMentionCount > 1;
       const fixedNonNull = new Set(fixedNonNullCols ?? []);
+      const knownNull = new Set(knownNullCols ?? []);
       const rowidSameNonNull = rowidSameNonNullCols ?? [];
       const posFixedNonNull = new Set(posFixedNonNullCols ?? []);
       const posKnownNull = new Set(posKnownNullCols ?? []);
@@ -290,7 +292,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       };
       const canConflict = (c: Constraint, mode: "fixed" | "possible") => {
         if (c.rowidAlias) {
-          if (hasRowidCollision) return false;
+          if (hasRowidCollision) return mode === "possible";
           const targetCol = c.columns[0];
           if (!targetCol) return false;
           if (supplied === "all") {
@@ -307,7 +309,10 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
             return mode === "possible";
           }
           const rawCol = supplied.find((col) => col === targetCol || (targetCol === rowidPkCol && isUnshadowedRowid(col)));
-          return rawCol !== undefined && confirmedNonNullRowidKey(rawCol);
+          if (rawCol === undefined) return false;
+          if (knownNull.has(rawCol)) return false;
+          if (confirmedNonNullRowidKey(rawCol)) return true;
+          return mode === "possible";
         }
         if (effectiveSupplied === "all") return true;
         return c.columns.every((col) => effectiveSupplied.includes(col) || (mode === "fixed" ? tableInfo?.defaults.get(col) === "fixed" : tableInfo?.defaults.has(col)));
@@ -317,9 +322,11 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
           ? supplied.filter(isUnshadowedRowid)
           : [];
       const hasImplicitRowid = implicitRowidCols.length === 1 && confirmedNonNullRowidKey(implicitRowidCols[0]!);
+      const hasPossibleImplicitRowid =
+        implicitRowidCols.length > 0 && !(implicitRowidCols.length === 1 && knownNull.has(implicitRowidCols[0]!));
       const hasKnownKey = hasImplicitRowid || constraints.some((c) => canConflict(c, "fixed"));
       if (!hasKnownKey) {
-        const hasPossibleKey = constraints.some((c) => canConflict(c, "possible"));
+        const hasPossibleKey = hasPossibleImplicitRowid || constraints.some((c) => canConflict(c, "possible"));
         const mitigations = f.mitigations.filter((m) => m !== "checks_changes" && m !== "returning" && m !== "on_conflict");
         const lostCheck = mitigations.length < f.mitigations.length;
         f = {

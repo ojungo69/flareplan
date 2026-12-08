@@ -99,6 +99,7 @@ export const CodeFact = z.discriminatedUnion("kind", [
     same_value_columns: z.array(z.string()).optional(),
     non_null_columns: z.array(z.string()).optional(),
     inserted_fixed_non_null: z.array(z.string()).optional(),
+    inserted_known_null: z.array(z.string()).optional(),
     rowid_same_non_null: z.array(z.string()).optional(),
     pos_value_count: z.number().int().nonnegative().optional(),
     pos_fixed_non_null: z.array(z.number().int().nonnegative()).optional(),

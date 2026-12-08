@@ -99,25 +99,6 @@ describe("Codex round-24 code & rule findings", () => {
         ],
       ],
       [
-        "implicit rowid with nullable unguarded param",
-        "CREATE TABLE slots (slot TEXT, note TEXT);",
-        [
-          'if (await env.DB.prepare("SELECT rowid FROM slots WHERE slot = ?").bind(slot).first()) return false;',
-          'const r = await env.DB.prepare("INSERT OR IGNORE INTO slots (rowid, slot, note) VALUES (?, ?, ?)").bind(id, slot, note).run();',
-          "return r.meta.changes === 1;",
-        ],
-      ],
-      [
-        "implicit rowid with non-constant non-matching key",
-        "CREATE TABLE slots (slot TEXT, note TEXT);",
-        [
-          "if (!reqId) return false;",
-          'if (await env.DB.prepare("SELECT rowid FROM slots WHERE slot = ?").bind(slot).first()) return false;',
-          'const r = await env.DB.prepare("INSERT OR IGNORE INTO slots (rowid, slot, note) VALUES (?, ?, ?)").bind(reqId, slot, note).run();',
-          "return r.meta.changes === 1;",
-        ],
-      ],
-      [
         "INTEGER PRIMARY KEY via rowid with SQL literal NULL",
         "CREATE TABLE slots (id INTEGER PRIMARY KEY DEFAULT 42, note TEXT);",
         [
@@ -132,15 +113,6 @@ describe("Codex round-24 code & rule findings", () => {
         [
           'if (await env.DB.prepare("SELECT id FROM slots WHERE note = ?").bind(note).first()) return false;',
           'const r = await env.DB.prepare("INSERT OR IGNORE INTO slots (rowid, note) VALUES (?, ?)").bind(null, note).run();',
-          "return r.meta.changes === 1;",
-        ],
-      ],
-      [
-        "INTEGER PRIMARY KEY via rowid with nullable unguarded param",
-        "CREATE TABLE slots (id INTEGER PRIMARY KEY DEFAULT 42, note TEXT);",
-        [
-          'if (await env.DB.prepare("SELECT id FROM slots WHERE note = ?").bind(note).first()) return false;',
-          'const r = await env.DB.prepare("INSERT OR IGNORE INTO slots (rowid, note) VALUES (?, ?)").bind(id, note).run();',
           "return r.meta.changes === 1;",
         ],
       ],
@@ -165,7 +137,44 @@ describe("Codex round-24 code & rule findings", () => {
     ])("withholds rowid/PK mitigation for %s", async (label, ddl, bodyLines) => {
       const { fact, results } = await runD1Case(`r24-null-rowid-${label.replace(/\W+/g, "-")}`, ddl, bodyLines);
       expect(fact.mitigations, label).toEqual([]);
+      expect(fact.conflict_default_unknown, label).toBeUndefined();
       expect(results, label).toMatchObject([{ status: "fail" }]);
+    });
+
+    it.each([
+      [
+        "implicit rowid with nullable unguarded param",
+        "CREATE TABLE slots (slot TEXT, note TEXT);",
+        [
+          'if (await env.DB.prepare("SELECT rowid FROM slots WHERE slot = ?").bind(slot).first()) return false;',
+          'const r = await env.DB.prepare("INSERT OR IGNORE INTO slots (rowid, slot, note) VALUES (?, ?, ?)").bind(id, slot, note).run();',
+          "return r.meta.changes === 1;",
+        ],
+      ],
+      [
+        "implicit rowid with non-constant non-matching key",
+        "CREATE TABLE slots (slot TEXT, note TEXT);",
+        [
+          "if (!reqId) return false;",
+          'if (await env.DB.prepare("SELECT rowid FROM slots WHERE slot = ?").bind(slot).first()) return false;',
+          'const r = await env.DB.prepare("INSERT OR IGNORE INTO slots (rowid, slot, note) VALUES (?, ?, ?)").bind(reqId, slot, note).run();',
+          "return r.meta.changes === 1;",
+        ],
+      ],
+      [
+        "INTEGER PRIMARY KEY via rowid with nullable unguarded param",
+        "CREATE TABLE slots (id INTEGER PRIMARY KEY DEFAULT 42, note TEXT);",
+        [
+          'if (await env.DB.prepare("SELECT id FROM slots WHERE note = ?").bind(note).first()) return false;',
+          'const r = await env.DB.prepare("INSERT OR IGNORE INTO slots (rowid, note) VALUES (?, ?)").bind(id, note).run();',
+          "return r.meta.changes === 1;",
+        ],
+      ],
+    ])("marks unresolved non-constant rowid/PK parameter unknown (never fail or pass) for %s", async (label, ddl, bodyLines) => {
+      const { fact, results } = await runD1Case(`r24-unk-rowid-${label.replace(/\W+/g, "-")}`, ddl, bodyLines);
+      expect(fact.mitigations, label).toEqual([]);
+      expect(fact.conflict_default_unknown, label).toBe(true);
+      expect(results, label).toMatchObject([{ status: "unknown" }]);
     });
 
     it("positive controls: keeps checks_changes and on_conflict for constant or proven same non-null rowid/PK values", async () => {

@@ -24,7 +24,7 @@ import {
   unwrap,
   within,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, ROWID_ALIASES, singleRowColumnlessInsertValues, singleRowInsertValues, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, ROWID_ALIASES, singleRowColumnlessInsertValues, singleRowInsertRawValues, singleRowInsertValues, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
 import { isGlobalFetch } from "./handlers.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
@@ -248,6 +248,7 @@ function variables(ctx: Ctx): Variables {
   // A variable may also hold a member of another variable, such as `const key = row.key`.
   const aliases: [N, N][] = [];
   const inits = new Map<string, { declarator: N; init: N }>();
+  const multiInit = new Set<string>();
   const nonNullGuards = new Map<string, N[]>();
   for (const n of ctx.nodes) {
     if (n.type === "IfStatement" && alwaysExits(n.consequent)) {
@@ -265,7 +266,15 @@ function variables(ctx: Ctx): Variables {
       if (n.id.type === "Identifier" && n.init) {
         aliases.push([n.id, n.init]);
         const k = keyOf(n.id);
-        if (k !== null) inits.set(k, { declarator: n, init: n.init });
+        if (k !== null) {
+          if (inits.has(k) || multiInit.has(k)) {
+            inits.delete(k);
+            multiInit.add(k);
+            looped.add(k);
+          } else {
+            inits.set(k, { declarator: n, init: n.init });
+          }
+        }
       }
     } else if (n.type === "AssignmentExpression") {
       targets.push(n.left);
@@ -392,6 +401,62 @@ function variables(ctx: Ctx): Variables {
     }
     return false;
   };
+  const literalArg = (node: N): BindArg | null => {
+    const num = numericLiteral(node);
+    if (num !== null) {
+      const canonical = canonicalNumber(num);
+      return canonical !== null ? { value: canonical, nonNull: true } : null;
+    }
+    if (node.type === "Literal" && (typeof node.value === "string" || typeof node.value === "boolean")) {
+      return { value: `=${JSON.stringify(node.value)}`, nonNull: true };
+    }
+    if (node.type === "Literal" && node.value === null) return { value: null, nonNull: false, isNull: true };
+    return null;
+  };
+  const constLiteralOf = (key: string, path: string[], readNode: N, seen = new Set<string>()): BindArg | null => {
+    if ((path.length === 0 ? rebound : changing).has(key)) return null;
+    if (path.length > 0 && mayEscape(key, path)) return null;
+    const sig = JSON.stringify([key, ...path]);
+    if (seen.has(sig)) return null;
+    seen.add(sig);
+    const entry = inits.get(key);
+    if (!entry || !initializedBefore(entry.declarator, readNode, ctx)) return null;
+    const e = unwrap(entry.init);
+    if (path.length === 0) {
+      const lit = literalArg(e);
+      if (lit) return lit;
+      const mp = memberPath(e);
+      if (mp.key !== null && !mp.path.includes(null)) return constLiteralOf(mp.key, mp.path as string[], e, seen);
+      return null;
+    }
+    if (isPlainObjectLiteral(e)) {
+      let cur: N = e;
+      for (let i = 0; i < path.length; i++) {
+        if (!isPlainObjectLiteral(cur)) return null;
+        const prop = (cur.properties as N[]).findLast((p) => p.type === "Property" && p.kind === "init" && keyName(p.key, p.computed) === path[i]);
+        if (!prop) return null;
+        const val = unwrap(prop.value);
+        if (i + 1 === path.length) {
+          const lit = literalArg(val);
+          if (lit) return lit;
+          const mp = memberPath(val);
+          if (mp.key !== null && !mp.path.includes(null)) return constLiteralOf(mp.key, mp.path as string[], prop.value, seen);
+          return null;
+        }
+        if (isPlainObjectLiteral(val)) {
+          cur = val;
+          continue;
+        }
+        const mp = memberPath(val);
+        if (mp.key !== null && !mp.path.includes(null)) return constLiteralOf(mp.key, [...(mp.path as string[]), ...path.slice(i + 1)], prop.value, seen);
+        return null;
+      }
+      return null;
+    }
+    const mp = memberPath(e);
+    if (mp.key !== null && !mp.path.includes(null)) return constLiteralOf(mp.key, [...(mp.path as string[]), ...path], e, seen);
+    return null;
+  };
   return {
     keyOf,
     references,
@@ -399,15 +464,13 @@ function variables(ctx: Ctx): Variables {
     membersChanged: (key) => membersSet.has(key),
     valueOf(arg, runNode) {
       const a = unwrap(arg);
-      const num = numericLiteral(a);
-      if (num !== null) return { value: canonicalNumber(num), nonNull: true };
-      if (a.type === "Literal" && (typeof a.value === "string" || typeof a.value === "boolean")) {
-        return { value: `=${JSON.stringify(a.value)}`, nonNull: true };
-      }
-      if (a.type === "Literal" && a.value === null) return { value: null, nonNull: false, isNull: true };
+      const lit = literalArg(a);
+      if (lit) return lit;
       const { key, path } = memberPath(a);
       if (key === null || path.includes(null) || (path.length === 0 ? rebound : changing).has(key)) return { value: null, nonNull: false };
       if (path.length > 0 && (mayEscape(key, path) || !isPlainData(key, path as string[]))) return { value: null, nonNull: false };
+      const folded = constLiteralOf(key, path as string[], runNode);
+      if (folded) return folded;
       const nonNull = path.length === 0 && varIsNonNull(key, runNode);
       return { value: JSON.stringify([key, ...path]), nonNull };
     },
@@ -1092,7 +1155,237 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       }
       unseenClearRefs.set(t, list);
     }
-    return { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop, vars };
+    const reverseCallers = new Map<Fn, Set<Fn>>();
+    const addReverseCaller = (target: Fn, caller: Fn) => {
+      let callers = reverseCallers.get(target);
+      if (!callers) {
+        callers = new Set();
+        reverseCallers.set(target, callers);
+      }
+      callers.add(caller);
+    };
+    for (const [caller, edges] of directEdges) {
+      for (const e of edges) addReverseCaller(e.target, caller);
+    }
+    for (const [caller, refs] of escapeRefs) {
+      for (const r of refs) addReverseCaller(r.target, caller);
+    }
+    type ClearIndex = {
+      matchingClears: D1Stmt[];
+      directClearsByUnit: Map<Fn, { t: D1Stmt; x: D1Run }[]>;
+      unseenClearsByUnit: Map<Fn, { t: D1Stmt; r: { unit: Fn; node: N } }[]>;
+      canReachClear: Set<Fn>;
+    };
+    const clearIndexCache = new Map<string, ClearIndex>();
+    const clearIndexFor = (binding: string): ClearIndex => {
+      const hit = clearIndexCache.get(binding);
+      if (hit) return hit;
+      const matchingClears = clearStmts.filter((t) => t.binding === binding && t.shape.table !== null);
+      const directClearsByUnit = new Map<Fn, { t: D1Stmt; x: D1Run }[]>();
+      const unseenClearsByUnit = new Map<Fn, { t: D1Stmt; r: { unit: Fn; node: N } }[]>();
+      const canReachClear = new Set<Fn>();
+      const queue: Fn[] = [];
+      const enqueue = (unit: Fn) => {
+        if (canReachClear.has(unit)) return;
+        canReachClear.add(unit);
+        queue.push(unit);
+      };
+      for (const t of matchingClears) {
+        for (const x of t.runs) {
+          (directClearsByUnit.get(x.unit) ?? directClearsByUnit.set(x.unit, []).get(x.unit)!).push({ t, x });
+          enqueue(x.unit);
+        }
+        for (const r of unseenClearRefs.get(t) ?? []) {
+          (unseenClearsByUnit.get(r.unit) ?? unseenClearsByUnit.set(r.unit, []).get(r.unit)!).push({ t, r });
+          enqueue(r.unit);
+        }
+      }
+      for (let i = 0; i < queue.length; i++) {
+        for (const caller of reverseCallers.get(queue[i]!) ?? []) enqueue(caller);
+      }
+      const entry: ClearIndex = { matchingClears, directClearsByUnit, unseenClearsByUnit, canReachClear };
+      clearIndexCache.set(binding, entry);
+      return entry;
+    };
+    const staticTruth = (expr: N, paramTruth?: Map<string, boolean>, depth = 0): boolean | null => {
+      if (depth > 16) return null;
+      const e = unwrap(expr);
+      if (e.type === "Literal") {
+        if (e.regex || e.bigint !== undefined) return null;
+        return Boolean(e.value);
+      }
+      if (e.type === "TemplateLiteral" && e.expressions.length === 0) return Boolean(e.quasis[0]?.value.cooked ?? "");
+      if (e.type === "Identifier") {
+        if (!declared(e, ctx.fnOf.get(e)!)) {
+          if (e.name === "undefined" || e.name === "NaN") return false;
+          if (e.name === "Infinity") return true;
+          return null;
+        }
+        const k = vars.keyOf(e);
+        if (!k || !vars.fixed(k)) return null;
+        if (paramTruth?.has(k)) return paramTruth.get(k)!;
+        const d = declarationOf(e, ctx);
+        if (d?.site.type === "VariableDeclarator" && d.site.id.type === "Identifier" && d.site.init && initializedBefore(d.site, e, ctx)) {
+          return staticTruth(d.site.init, paramTruth, depth + 1);
+        }
+        return null;
+      }
+      if (e.type === "UnaryExpression") {
+        if (e.operator === "!") {
+          const inner = staticTruth(e.argument, paramTruth, depth + 1);
+          return inner === null ? null : !inner;
+        }
+        if (e.operator === "void") {
+          const v = e.argument;
+          if (unwrap(v).type === "Literal" || unwrap(v).type === "Identifier") return false;
+        }
+        return null;
+      }
+      if (e.type === "LogicalExpression") {
+        const lt = staticTruth(e.left, paramTruth, depth + 1);
+        if (e.operator === "&&") {
+          if (lt === false) return false;
+          const rt = staticTruth(e.right, paramTruth, depth + 1);
+          if (lt === true) return rt;
+          return rt === false ? false : null;
+        }
+        if (e.operator === "||") {
+          if (lt === true) return true;
+          const rt = staticTruth(e.right, paramTruth, depth + 1);
+          if (lt === false) return rt;
+          return rt === true ? true : null;
+        }
+      }
+      if (e.type === "ConditionalExpression") {
+        const t = staticTruth(e.test, paramTruth, depth + 1);
+        if (t === true) return staticTruth(e.consequent, paramTruth, depth + 1);
+        if (t === false) return staticTruth(e.alternate, paramTruth, depth + 1);
+        return null;
+      }
+      if (e.type === "BinaryExpression" && (e.operator === "===" || e.operator === "!==" || e.operator === "==" || e.operator === "!=")) {
+        const primOf = (x: N): string | number | boolean | null | undefined | symbol => {
+          const u = unwrap(x);
+          if (u.type === "Literal" && !u.regex && u.bigint === undefined) return u.value as string | number | boolean | null;
+          if (u.type === "Identifier" && !declared(u, ctx.fnOf.get(u)!) && u.name === "undefined") return undefined;
+          return Symbol.for("unknown");
+        };
+        const lv = primOf(e.left);
+        const rv = primOf(e.right);
+        if (typeof lv === "symbol" || typeof rv === "symbol") return null;
+        if (e.operator === "===") return lv === rv;
+        if (e.operator === "!==") return lv !== rv;
+        if (e.operator === "==") return lv == rv;
+        return lv != rv;
+      }
+      return null;
+    };
+    const callParamTruth = (call: N, target: Fn, callerTruth?: Map<string, boolean>): Map<string, boolean> => {
+      const map = new Map<string, boolean>();
+      const fnNode = target.node;
+      if (!fnNode || (call.arguments as N[]).some((a) => a.type === "SpreadElement")) return map;
+      const params = (fnNode.params ?? []) as N[];
+      for (let i = 0; i < params.length; i++) {
+        const p = params[i]!;
+        if (p.type !== "Identifier") continue;
+        const k = vars.keyOf(p);
+        if (!k || !vars.fixed(k)) continue;
+        const arg = call.arguments[i] as N | undefined;
+        const t = arg ? staticTruth(arg, callerTruth) : false;
+        if (t !== null) map.set(k, t);
+      }
+      return map;
+    };
+    const alwaysExitsCache = new Map<N, boolean>();
+    const mayExitCache = new Map<N, boolean>();
+    const alwaysExitsStmt = (stmt: N | null | undefined, paramTruth?: Map<string, boolean>, depth = 0): boolean => {
+      if (!stmt || depth > 16) return false;
+      const useCache = !paramTruth && depth === 0;
+      if (useCache && alwaysExitsCache.has(stmt)) return alwaysExitsCache.get(stmt)!;
+      let res = false;
+      if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") res = true;
+      else if ((stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") && !stmt.label) res = true;
+      else if (stmt.type === "BlockStatement") res = (stmt.body as N[]).some((b) => alwaysExitsStmt(b, paramTruth, depth + 1));
+      else if (stmt.type === "IfStatement") {
+        const t = staticTruth(stmt.test, paramTruth);
+        if (t === true) res = alwaysExitsStmt(stmt.consequent, paramTruth, depth + 1);
+        else if (t === false) res = stmt.alternate ? alwaysExitsStmt(stmt.alternate, paramTruth, depth + 1) : false;
+        else res = alwaysExitsStmt(stmt.consequent, paramTruth, depth + 1) && !!stmt.alternate && alwaysExitsStmt(stmt.alternate, paramTruth, depth + 1);
+      } else if (stmt.type === "TryStatement") {
+        res =
+          alwaysExitsStmt(stmt.finalizer, paramTruth, depth + 1) ||
+          (alwaysExitsStmt(stmt.block, paramTruth, depth + 1) && (!stmt.handler || alwaysExitsStmt(stmt.handler.body, paramTruth, depth + 1)));
+      }
+      if (useCache) alwaysExitsCache.set(stmt, res);
+      return res;
+    };
+    const mayExitStmt = (stmt: N | null | undefined, paramTruth?: Map<string, boolean>, depth = 0): boolean => {
+      if (!stmt || depth > 16) return false;
+      const useCache = !paramTruth && depth === 0;
+      if (useCache && mayExitCache.has(stmt)) return mayExitCache.get(stmt)!;
+      let res = false;
+      if (["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(stmt.type)) res = true;
+      else if (stmt.type === "BlockStatement") res = (stmt.body as N[]).some((b) => mayExitStmt(b, paramTruth, depth + 1));
+      else if (stmt.type === "IfStatement") {
+        const t = staticTruth(stmt.test, paramTruth);
+        if (t === true) res = mayExitStmt(stmt.consequent, paramTruth, depth + 1);
+        else if (t === false) res = stmt.alternate ? mayExitStmt(stmt.alternate, paramTruth, depth + 1) : false;
+        else res = mayExitStmt(stmt.consequent, paramTruth, depth + 1) || (!!stmt.alternate && mayExitStmt(stmt.alternate, paramTruth, depth + 1));
+      } else if (stmt.type === "TryStatement") {
+        res =
+          mayExitStmt(stmt.finalizer, paramTruth, depth + 1) ||
+          mayExitStmt(stmt.block, paramTruth, depth + 1) ||
+          (!!stmt.handler && mayExitStmt(stmt.handler.body, paramTruth, depth + 1));
+      } else if (LOOPS.has(stmt.type)) res = mayExitStmt(stmt.body, paramTruth, depth + 1);
+      else if (stmt.type === "SwitchStatement") res = (stmt.cases as N[]).some((c) => (c.consequent as N[]).some((b) => mayExitStmt(b, paramTruth, depth + 1)));
+      if (useCache) mayExitCache.set(stmt, res);
+      return res;
+    };
+    type ExecState = "always" | "maybe" | "never";
+    const execState = (node: N, unit: Fn, paramTruth?: Map<string, boolean>, guardedWrite?: N): ExecState => {
+      let state: ExecState = "always";
+      const mergeExec = (next: ExecState) => {
+        if (next === "never") state = "never";
+        else if (next === "maybe" && state === "always") state = "maybe";
+      };
+      for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== unit.node && p; cur = p, p = ctx.parent.get(p)) {
+        const enclosesWrite = Boolean(guardedWrite && within(guardedWrite, p));
+        if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
+          const t = staticTruth(p.test, paramTruth);
+          if (cur === p.consequent && t === false) return "never";
+          if (cur === p.alternate && t === true) return "never";
+          if (t === null && !enclosesWrite && (cur === p.consequent || cur === p.alternate)) mergeExec("maybe");
+        } else if (p.type === "LogicalExpression" && p.right === cur) {
+          const lt = staticTruth(p.left, paramTruth);
+          if (p.operator === "&&" && lt === false) return "never";
+          if (p.operator === "||" && lt === true) return "never";
+          if (!enclosesWrite && ((p.operator === "&&" && lt !== true) || (p.operator === "||" && lt !== false) || p.operator === "??")) {
+            mergeExec("maybe");
+          }
+        } else if (p.type === "WhileStatement" && p.body === cur) {
+          if (staticTruth(p.test, paramTruth) === false) return "never";
+          if (!enclosesWrite) mergeExec("maybe");
+        } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur)) {
+          if (p.test && staticTruth(p.test, paramTruth) === false) return "never";
+          if (!enclosesWrite) mergeExec("maybe");
+        } else if ((p.type === "ForOfStatement" || p.type === "ForInStatement") && p.body === cur) {
+          if (!enclosesWrite) mergeExec("maybe");
+        } else if (p.type === "CatchClause" || p.type === "SwitchStatement") {
+          if (!enclosesWrite) mergeExec("maybe");
+        } else if (p.type === "BlockStatement" || p.type === "SwitchCase") {
+          const blockStmts = (p.type === "BlockStatement" ? p.body : p.consequent) as N[];
+          const idx = blockStmts.indexOf(cur);
+          if (idx > 0) {
+            for (let i = 0; i < idx; i++) {
+              const b = blockStmts[i]!;
+              if (alwaysExitsStmt(b, paramTruth)) return "never";
+              if (!enclosesWrite && mayExitStmt(b, paramTruth)) mergeExec("maybe");
+            }
+          }
+        }
+      }
+      return state;
+    };
+    return { directEdges, escapeRefs, clearIndexFor, callParamTruth, execState, isAwaited, settledAtReturn, sharesLoop, vars };
   })();
   for (const s of stmts) {
     if (s.sql === null) continue;
@@ -1145,6 +1438,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         same: rawSame,
         nonNull: rawNonNull,
         fixedNonNull: rawFixedNonNull,
+        knownNull: rawKnownNull,
         rowidSameNonNull: rawRowidSameNonNull,
         posValueCount: rawPosValueCount,
         posFixedNonNull: rawPosFixedNonNull,
@@ -1153,7 +1447,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       } =
         s.shape.op === "insert" && !read.stmt.executionUnseen && !s.executionUnseen
           ? sameValues(read.stmt, read.runs, s, runs, after, last)
-          : { same: [], nonNull: [], fixedNonNull: [], rowidSameNonNull: [], posValueCount: undefined, posFixedNonNull: [], posSameNonNull: [], posKnownNull: [] };
+          : { same: [], nonNull: [], fixedNonNull: [], knownNull: [], rowidSameNonNull: [], posValueCount: undefined, posFixedNonNull: [], posSameNonNull: [], posKnownNull: [] };
       type ClearVerdict = "none" | "unknown" | "overlaps";
       type ClearState = { verdict: ClearVerdict; updateTrigger: boolean; deleteTrigger: boolean; otherDeletes: Set<string>; otherUpdates: Set<string> };
       const CLEAR_RANK: Record<ClearVerdict, number> = { none: 0, unknown: 1, overlaps: 2 };
@@ -1188,11 +1482,9 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const clearState: ClearState = (() => {
         if (s.shape.op !== "insert" || !helperGraph) return emptyClear();
         const sameTable = (t: D1Stmt) => t.shape.table !== null && sqlLower(t.shape.table) === sqlLower(table);
-        const matchingClears = clearStmts.filter(
-          (t) => t.binding === s.binding && t.shape.table !== null,
-        );
+        const { directEdges, escapeRefs, clearIndexFor, callParamTruth, execState, isAwaited, settledAtReturn, sharesLoop, vars } = helperGraph;
+        const { matchingClears, directClearsByUnit, unseenClearsByUnit, canReachClear } = clearIndexFor(s.binding);
         if (matchingClears.length === 0) return emptyClear();
-        const { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop, vars } = helperGraph;
         const resolvePins = (sql: string, stmtRuns: D1Run[], entries: Iterable<[string, string]>): Map<string, string> => {
           const pins = new Map<string, string>();
           if (stmtRuns.length === 0) return pins;
@@ -1273,198 +1565,6 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           }
           return map;
         };
-        const directClearsByUnit = new Map<Fn, { t: D1Stmt; x: D1Run }[]>();
-        const canReachClear = new Set<Fn>();
-        for (const t of matchingClears) {
-          for (const x of t.runs) {
-            (directClearsByUnit.get(x.unit) ?? directClearsByUnit.set(x.unit, []).get(x.unit)!).push({ t, x });
-            canReachClear.add(x.unit);
-          }
-          for (const r of unseenClearRefs.get(t) ?? []) canReachClear.add(r.unit);
-        }
-        let reachChanged = true;
-        while (reachChanged) {
-          reachChanged = false;
-          for (const [caller, edges] of directEdges) {
-            if (!canReachClear.has(caller) && edges.some((e) => canReachClear.has(e.target))) {
-              canReachClear.add(caller);
-              reachChanged = true;
-            }
-          }
-          for (const [caller, refs] of escapeRefs) {
-            if (!canReachClear.has(caller) && refs.some((r) => canReachClear.has(r.target))) {
-              canReachClear.add(caller);
-              reachChanged = true;
-            }
-          }
-        }
-        const staticTruth = (expr: N, paramTruth?: Map<string, boolean>, depth = 0): boolean | null => {
-          if (depth > 16) return null;
-          const e = unwrap(expr);
-          if (e.type === "Literal") {
-            if (e.regex || e.bigint !== undefined) return null;
-            return Boolean(e.value);
-          }
-          if (e.type === "TemplateLiteral" && e.expressions.length === 0) return Boolean(e.quasis[0]?.value.cooked ?? "");
-          if (e.type === "Identifier") {
-            if (!declared(e, ctx.fnOf.get(e)!)) {
-              if (e.name === "undefined" || e.name === "NaN") return false;
-              if (e.name === "Infinity") return true;
-              return null;
-            }
-            const k = vars.keyOf(e);
-            if (!k || !vars.fixed(k)) return null;
-            if (paramTruth?.has(k)) return paramTruth.get(k)!;
-            const d = declarationOf(e, ctx);
-            if (d?.site.type === "VariableDeclarator" && d.site.id.type === "Identifier" && d.site.init && initializedBefore(d.site, e, ctx)) {
-              return staticTruth(d.site.init, paramTruth, depth + 1);
-            }
-            return null;
-          }
-          if (e.type === "UnaryExpression") {
-            if (e.operator === "!") {
-              const inner = staticTruth(e.argument, paramTruth, depth + 1);
-              return inner === null ? null : !inner;
-            }
-            if (e.operator === "void") {
-              const v = e.argument;
-              if (unwrap(v).type === "Literal" || unwrap(v).type === "Identifier") return false;
-            }
-            return null;
-          }
-          if (e.type === "LogicalExpression") {
-            const lt = staticTruth(e.left, paramTruth, depth + 1);
-            if (e.operator === "&&") {
-              if (lt === false) return false;
-              const rt = staticTruth(e.right, paramTruth, depth + 1);
-              if (lt === true) return rt;
-              return rt === false ? false : null;
-            }
-            if (e.operator === "||") {
-              if (lt === true) return true;
-              const rt = staticTruth(e.right, paramTruth, depth + 1);
-              if (lt === false) return rt;
-              return rt === true ? true : null;
-            }
-          }
-          if (e.type === "ConditionalExpression") {
-            const t = staticTruth(e.test, paramTruth, depth + 1);
-            if (t === true) return staticTruth(e.consequent, paramTruth, depth + 1);
-            if (t === false) return staticTruth(e.alternate, paramTruth, depth + 1);
-            return null;
-          }
-          if (e.type === "BinaryExpression" && (e.operator === "===" || e.operator === "!==" || e.operator === "==" || e.operator === "!=")) {
-            const primOf = (x: N): string | number | boolean | null | undefined | symbol => {
-              const u = unwrap(x);
-              if (u.type === "Literal" && !u.regex && u.bigint === undefined) return u.value as string | number | boolean | null;
-              if (u.type === "Identifier" && !declared(u, ctx.fnOf.get(u)!) && u.name === "undefined") return undefined;
-              return Symbol.for("unknown");
-            };
-            const lv = primOf(e.left);
-            const rv = primOf(e.right);
-            if (typeof lv === "symbol" || typeof rv === "symbol") return null;
-            if (e.operator === "===") return lv === rv;
-            if (e.operator === "!==") return lv !== rv;
-            if (e.operator === "==") return lv == rv;
-            return lv != rv;
-          }
-          return null;
-        };
-        const callParamTruth = (call: N, target: Fn, callerTruth?: Map<string, boolean>): Map<string, boolean> => {
-          const map = new Map<string, boolean>();
-          const fnNode = target.node;
-          if (!fnNode || (call.arguments as N[]).some((a) => a.type === "SpreadElement")) return map;
-          const params = (fnNode.params ?? []) as N[];
-          for (let i = 0; i < params.length; i++) {
-            const p = params[i]!;
-            if (p.type !== "Identifier") continue;
-            const k = vars.keyOf(p);
-            if (!k || !vars.fixed(k)) continue;
-            const arg = call.arguments[i] as N | undefined;
-            const t = arg ? staticTruth(arg, callerTruth) : false;
-            if (t !== null) map.set(k, t);
-          }
-          return map;
-        };
-        const alwaysExitsStmt = (stmt: N | null | undefined, paramTruth?: Map<string, boolean>, depth = 0): boolean => {
-          if (!stmt || depth > 16) return false;
-          if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
-          if ((stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") && !stmt.label) return true;
-          if (stmt.type === "BlockStatement") return (stmt.body as N[]).some((b) => alwaysExitsStmt(b, paramTruth, depth + 1));
-          if (stmt.type === "IfStatement") {
-            const t = staticTruth(stmt.test, paramTruth);
-            if (t === true) return alwaysExitsStmt(stmt.consequent, paramTruth, depth + 1);
-            if (t === false) return stmt.alternate ? alwaysExitsStmt(stmt.alternate, paramTruth, depth + 1) : false;
-            return alwaysExitsStmt(stmt.consequent, paramTruth, depth + 1) && !!stmt.alternate && alwaysExitsStmt(stmt.alternate, paramTruth, depth + 1);
-          }
-          if (stmt.type === "TryStatement") {
-            return alwaysExitsStmt(stmt.finalizer, paramTruth, depth + 1) ||
-              (alwaysExitsStmt(stmt.block, paramTruth, depth + 1) && (!stmt.handler || alwaysExitsStmt(stmt.handler.body, paramTruth, depth + 1)));
-          }
-          return false;
-        };
-        const mayExitStmt = (stmt: N | null | undefined, paramTruth?: Map<string, boolean>, depth = 0): boolean => {
-          if (!stmt || depth > 16) return false;
-          if (["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(stmt.type)) return true;
-          if (stmt.type === "BlockStatement") return (stmt.body as N[]).some((b) => mayExitStmt(b, paramTruth, depth + 1));
-          if (stmt.type === "IfStatement") {
-            const t = staticTruth(stmt.test, paramTruth);
-            if (t === true) return mayExitStmt(stmt.consequent, paramTruth, depth + 1);
-            if (t === false) return stmt.alternate ? mayExitStmt(stmt.alternate, paramTruth, depth + 1) : false;
-            return mayExitStmt(stmt.consequent, paramTruth, depth + 1) || (!!stmt.alternate && mayExitStmt(stmt.alternate, paramTruth, depth + 1));
-          }
-          if (stmt.type === "TryStatement") {
-            return mayExitStmt(stmt.finalizer, paramTruth, depth + 1) ||
-              mayExitStmt(stmt.block, paramTruth, depth + 1) ||
-              (!!stmt.handler && mayExitStmt(stmt.handler.body, paramTruth, depth + 1));
-          }
-          if (LOOPS.has(stmt.type)) return mayExitStmt(stmt.body, paramTruth, depth + 1);
-          if (stmt.type === "SwitchStatement") return (stmt.cases as N[]).some((c) => (c.consequent as N[]).some((b) => mayExitStmt(b, paramTruth, depth + 1)));
-          return false;
-        };
-        type ExecState = "always" | "maybe" | "never";
-        const execState = (node: N, unit: Fn, paramTruth?: Map<string, boolean>, guardedWrite?: N): ExecState => {
-          let state: ExecState = "always";
-          const mergeExec = (next: ExecState) => {
-            if (next === "never") state = "never";
-            else if (next === "maybe" && state === "always") state = "maybe";
-          };
-          for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== unit.node && p; cur = p, p = ctx.parent.get(p)) {
-            const enclosesWrite = Boolean(guardedWrite && within(guardedWrite, p));
-            if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
-              const t = staticTruth(p.test, paramTruth);
-              if (cur === p.consequent && t === false) return "never";
-              if (cur === p.alternate && t === true) return "never";
-              if (t === null && !enclosesWrite && (cur === p.consequent || cur === p.alternate)) mergeExec("maybe");
-            } else if (p.type === "LogicalExpression" && p.right === cur) {
-              const lt = staticTruth(p.left, paramTruth);
-              if (p.operator === "&&" && lt === false) return "never";
-              if (p.operator === "||" && lt === true) return "never";
-              if (!enclosesWrite && ((p.operator === "&&" && lt !== true) || (p.operator === "||" && lt !== false) || p.operator === "??")) {
-                mergeExec("maybe");
-              }
-            } else if (p.type === "WhileStatement" && p.body === cur) {
-              if (staticTruth(p.test, paramTruth) === false) return "never";
-              if (!enclosesWrite) mergeExec("maybe");
-            } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur)) {
-              if (p.test && staticTruth(p.test, paramTruth) === false) return "never";
-              if (!enclosesWrite) mergeExec("maybe");
-            } else if ((p.type === "ForOfStatement" || p.type === "ForInStatement") && p.body === cur) {
-              if (!enclosesWrite) mergeExec("maybe");
-            } else if (p.type === "CatchClause" || p.type === "SwitchStatement") {
-              if (!enclosesWrite) mergeExec("maybe");
-            } else if (p.type === "BlockStatement" || p.type === "SwitchCase") {
-              const stmts = (p.type === "BlockStatement" ? p.body : p.consequent) as N[];
-              const idx = stmts.indexOf(cur);
-              if (idx > 0) {
-                const prior = stmts.slice(0, idx);
-                if (prior.some((b) => alwaysExitsStmt(b, paramTruth))) return "never";
-                if (!enclosesWrite && prior.some((b) => mayExitStmt(b, paramTruth))) mergeExec("maybe");
-              }
-            }
-          }
-          return state;
-        };
         const unseenOutcome = (t: D1Stmt): ClearState => {
           if (!sameTable(t)) return stateOfOther(t);
           if (t.shape.op !== "update") return { verdict: "unknown", updateTrigger: false, deleteTrigger: t.shape.op === "delete", otherDeletes: new Set(), otherUpdates: new Set() };
@@ -1489,11 +1589,9 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             state = mergeClear(state, st, st.verdict === "overlaps" ? "unknown" : st.verdict);
           }
         }
-        for (const t of matchingClears) {
-          for (const r of unseenClearRefs.get(t) ?? []) {
-            if (r.unit === execUnit && execState(r.node, execUnit, undefined, writeNode) !== "never" && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
-              state = mergeClear(state, unseenOutcome(t));
-            }
+        for (const { t, r } of unseenClearsByUnit.get(execUnit) ?? []) {
+          if (execState(r.node, execUnit, undefined, writeNode) !== "never" && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
+            state = mergeClear(state, unseenOutcome(t));
           }
         }
         let steps = 0;
@@ -1522,8 +1620,8 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             out = mergeClear(out, st);
             if (ctx.fnOf.get(x.node) !== unit || !settledAtReturn(x.node) || exec !== "always") settled = false;
           }
-          for (const t of matchingClears) {
-            if ((unseenClearRefs.get(t) ?? []).some((r) => r.unit === unit && execState(r.node, unit, paramTruth) !== "never")) {
+          for (const { t, r } of unseenClearsByUnit.get(unit) ?? []) {
+            if (execState(r.node, unit, paramTruth) !== "never") {
               out = mergeClear(out, unseenOutcome(t));
               settled = false;
             }
@@ -1584,6 +1682,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const same = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
       const nonNull = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
       const fixedNonNull = clearState.verdict === "none" ? rawFixedNonNull : [];
+      const knownNull = clearState.verdict === "none" ? rawKnownNull : [];
       const rowidSameNonNull = clearState.verdict === "none" ? rawRowidSameNonNull : [];
       const posValueCount = clearState.verdict === "none" ? rawPosValueCount : undefined;
       const posFixedNonNull = clearState.verdict === "none" ? rawPosFixedNonNull : [];
@@ -1609,6 +1708,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           ...(same.length > 0 ? { same_value_columns: same } : {}),
           ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
           ...(fixedNonNull.length > 0 ? { inserted_fixed_non_null: fixedNonNull } : {}),
+          ...(knownNull.length > 0 ? { inserted_known_null: knownNull } : {}),
           ...(rowidSameNonNull.length > 0 ? { rowid_same_non_null: rowidSameNonNull } : {}),
           ...(posValueCount !== undefined ? { pos_value_count: posValueCount } : {}),
           ...(posFixedNonNull.length > 0 ? { pos_fixed_non_null: posFixedNonNull } : {}),
@@ -1659,6 +1759,7 @@ function sameValues(
   same: string[];
   nonNull: string[];
   fixedNonNull: string[];
+  knownNull: string[];
   rowidSameNonNull: string[];
   posValueCount?: number;
   posFixedNonNull: number[];
@@ -1669,17 +1770,24 @@ function sameValues(
   const tests = checkRuns.filter((r) => r.at < last).map((r) => argsOf(check, r));
   const writes = writeRuns.filter((r) => r.at > after).map((r) => argsOf(write, r));
   const given = insertedValues(write.sql ?? "");
+  const rawSqlGiven = singleRowInsertRawValues(write.sql ?? "");
   const rawGiven = singleRowInsertValues(write.sql ?? "");
   const checkPins = pinnedValues(check.sql ?? "");
   const same: string[] = [];
   const nonNull: string[] = [];
   const fixedNonNull: string[] = [];
+  const knownNull: string[] = [];
   const rowidSameNonNull: string[] = [];
   const posVals = singleRowColumnlessInsertValues(write.sql ?? "");
   const posValueCount = posVals?.length;
   const posFixedNonNull: number[] = [];
   const posSameNonNull: string[] = [];
   const posKnownNull: number[] = [];
+  const isKnownNullToken = (token: string) =>
+    /^NULL$/i.test(token) || (token.startsWith("?") && writes.length > 0 && writes.every((args) => resolveToken(token, args).isNull === true));
+  for (const [column, token] of rawSqlGiven) {
+    if (isKnownNullToken(token)) knownNull.push(column);
+  }
   for (const [column, token] of checkPins) {
     const first = resolveToken(token, tests[0] ?? null);
     const set = given.get(column);
@@ -1766,10 +1874,11 @@ function sameValues(
       }
     }
   }
-  return {
+    return {
     same: same.sort(),
     nonNull: nonNull.sort(),
     fixedNonNull: fixedNonNull.sort(),
+    knownNull: knownNull.sort(),
     rowidSameNonNull: rowidSameNonNull.sort(),
     ...(posValueCount !== undefined ? { posValueCount } : {}),
     posFixedNonNull,

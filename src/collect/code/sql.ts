@@ -367,6 +367,15 @@ export function singleRowColumnlessInsertValues(sql: string): string[] | null {
 }
 
 /**
+ * The raw column-to-value map of a single-row `INSERT … (columns) VALUES (…)` including non-VALUE expressions such as NULL,
+ * used to check key nullability without silently dropping non-literal or non-VALUE slots.
+ */
+export function singleRowInsertRawValues(sql: string): Map<string, string> {
+  const parsed = parsedSingleRowInsert(sql);
+  return parsed ? new Map(parsed.names.map((c, i) => [c, parsed.values[i]!] as const)) : new Map();
+}
+
+/**
  * The raw column-to-value map of a single-row `INSERT … (columns) VALUES (…)` without discarding multi-column rowid
  * aliases, used to check key nullability/sameness per column.
  */
