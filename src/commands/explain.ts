@@ -1,11 +1,12 @@
-import { absentWatchedPaths } from "../changes/predicates.ts";
+import { absentWatchedPaths, pathOfCodeDep } from "../changes/predicates.ts";
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
+import { CodeKey } from "../core/schema/common.ts";
 import { localRuns } from "../protocol/attest.ts";
-import { allowedCodeGlob, entrypointLimitsWatch, inventoryLimitsWatch } from "../protocol/code-watch.ts";
+import { allowedCodeGlob, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 import { currentDeps, depFiles, explainDecision } from "../protocol/explain.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
@@ -23,7 +24,8 @@ export const explain: Command = (argv, ctx) =>
     }
     const runs = d.obligations.flatMap((o) => (o.last_run ? [o.last_run.run] : []));
     const files = await depFiles(root, d, m);
-    const absent = await absentWatchedPaths(root, d, currentDeps(d, m, files), m);
+    const cur = currentDeps(d, m, files);
+    const absent = await absentWatchedPaths(root, d, cur, m);
     const ex = explainDecision(d, m, { files, absent, localRuns: await localRuns(root, runs) });
     const n = (s: string) => ex.reconsider_when.filter((r) => r.status === s).length;
     const unknownGlobs = new Map<string, number>();
@@ -37,18 +39,36 @@ export const explain: Command = (argv, ctx) =>
       provenance: "inferred",
       text: glob,
     }));
+    const scannedFiles = new Set(m.code.files.map((f) => f.path));
     const missingFactWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
       status === "not_evaluated" && "fact_changed" in predicate && !Object.hasOwn(d.deps.facts, predicate.fact_changed) ? [predicate.fact_changed] : []));
     const missingReqWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
       status === "not_evaluated" && "requirement_changed" in predicate && !Object.hasOwn(d.deps.requirements, predicate.requirement_changed) ? [predicate.requirement_changed] : []));
     const actions = [
       ...[...unknownGlobs].map(([glob, watchIndex]) => {
-        const allowed = allowedCodeGlob(glob);
+        const norm = normalizeCodeGlob(glob);
+        const allowed = norm !== null && allowedCodeGlob(norm);
+        const exactWatch = norm !== null && !/[*?[\\]/.test(norm);
+        const matchedDeps = allowed ? Object.keys(d.deps.code).filter((k) => matchesCodeGlob(pathOfCodeDep(k), glob)) : [];
+        const unverifiedPaths = [
+          ...new Set(
+            matchedDeps.flatMap((k) => {
+              if (cur.code[k] !== undefined) return [];
+              const p = pathOfCodeDep(k);
+              if (absent.has(p)) return [];
+              if (CodeKey.safeParse(k).success && scannedFiles.has(p)) return [];
+              return [p];
+            }),
+          ),
+        ].sort();
         const entrypoint = allowed && entrypointLimitsWatch(m, glob);
-        const uninventoried = allowed && !entrypoint && inventoryLimitsWatch(m, glob);
+        const uninventoried = allowed && !entrypoint && !(exactWatch && matchedDeps.length > 0) && inventoryLimitsWatch(m, glob);
         const partial = allowed && m.code.scope.not_examined.length > 0;
+        const unreadable = allowed && !entrypoint && !uninventoried && !partial && unverifiedPaths.length > 0;
         let template = "code_watch_glob_invalid";
         let doneWhen = "The proposal replaces the invalid code_changed glob and review records the updated watch.";
+        let argv: string[] = partial && !uninventoried ? ["inspect"] : ["review", "<proposal.json>", "--rebase"];
+        let params: Record<string, string | number> = { decision: d.id, watch_index: watchIndex };
         if (entrypoint) {
           template = "code_watch_entrypoint_scan";
           const scan = partial ? "Use inspect to identify and resolve skipped inputs until it reports a complete scan. " : "Use inspect to identify the files the Worker scan covers. ";
@@ -59,6 +79,18 @@ export const explain: Command = (argv, ctx) =>
         } else if (partial) {
           template = "code_watch_partial_scan";
           doneWhen = "Inspect reports a complete scan of the watched code. Re-run explain to check the watch.";
+        } else if (unreadable) {
+          template = "code_watch_dep_unreadable";
+          argv = ["explain", d.id];
+          params = { decision: d.id, watch_index: watchIndex, existing: d.id, expect_revision: d.revision };
+          doneWhen = "Restore each unreadable watched file (including any registered test) as a regular readable file in the repository and re-run explain, or replace it in an update proposal for this decision and run review.";
+          for (const [i, p] of unverifiedPaths.entries()) {
+            untrusted.push({
+              source: `${d.id}#reconsider_when[${watchIndex}].unreadable[${i}]`,
+              provenance: "observed",
+              text: p,
+            });
+          }
         } else if (allowed) {
           template = "code_watch_baseline_missing";
           doneWhen = "Review records a baseline for the watch against the current complete scan.";
@@ -66,8 +98,8 @@ export const explain: Command = (argv, ctx) =>
         return makeAction(`${d.id}:watch:${glob}`, {
           kind: "resolve_conflict", actor: "agent", blocking: [d.id],
           template,
-          params: { decision: d.id, watch_index: watchIndex },
-          argv: partial && !uninventoried ? ["inspect"] : ["review", "<proposal.json>", "--rebase"],
+          params,
+          argv,
           doneWhen,
         });
       }),

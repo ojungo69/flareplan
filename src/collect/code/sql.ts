@@ -88,10 +88,58 @@ function tableAfter(s: string, keyword: string): string | null {
   return m?.[1] ? unquote(m[1]) : null;
 }
 
-/** The WHERE clause of stripped SQL, without the clauses after it; "" when there is none. */
+/** Top-level WHERE clause of stripped SQL, ignoring subqueries and compound statements. */
+function outerWhere(s: string): { found: boolean; ambiguous: boolean; clause: string } {
+  const masked = maskNames(s);
+  let depth = 0;
+  let unbalanced = false;
+  let ambiguous = false;
+  let whereStart = -1;
+  let whereEnd = -1;
+  for (let i = 0; i < masked.length; i++) {
+    const ch = masked[i]!;
+    if (ch === "(") {
+      depth++;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth === 0) unbalanced = true;
+      else depth--;
+      continue;
+    }
+    if (depth === 0 && ch === ";") {
+      if (whereStart >= 0 && whereEnd === -1) whereEnd = i;
+      if (masked.slice(i + 1).trim() !== "") ambiguous = true;
+      continue;
+    }
+    if (depth === 0 && /[A-Za-z]/.test(ch) && (i === 0 || !IDENT_CHAR.test(masked[i - 1]!))) {
+      let end = i + 1;
+      while (end < masked.length && IDENT_CHAR.test(masked[end]!)) end++;
+      const word = masked.slice(i, end).toUpperCase();
+      if (word === "WHERE") {
+        if (whereStart === -1) whereStart = end;
+        else ambiguous = true;
+      } else if (word === "UNION" || word === "INTERSECT" || word === "EXCEPT") {
+        if (whereStart >= 0 && whereEnd === -1) whereEnd = i;
+        ambiguous = true;
+      } else if (word === "RETURNING" || word === "HAVING" || word === "WINDOW" || word === "LIMIT") {
+        if (whereStart >= 0 && whereEnd === -1) whereEnd = i;
+      } else if ((word === "GROUP" || word === "ORDER") && /^\s+BY(?![\w$\u0080-\uffff])/i.test(masked.slice(end))) {
+        if (whereStart >= 0 && whereEnd === -1) whereEnd = i;
+      }
+      i = end - 1;
+    }
+  }
+  if (depth !== 0 || unbalanced) return { found: true, ambiguous: true, clause: "" };
+  if (ambiguous) return { found: whereStart >= 0, ambiguous: true, clause: "" };
+  if (whereStart === -1) return { found: false, ambiguous: false, clause: "" };
+  return { found: true, ambiguous: false, clause: s.slice(whereStart, whereEnd === -1 ? s.length : whereEnd) };
+}
+
+/** The WHERE clause of stripped SQL, without the clauses after it; "" when there is none or the clause is ambiguous. */
 function whereOf(s: string): string {
-  const m = /\bWHERE\b(.*?)(?:\bRETURNING\b|\bGROUP\s+BY\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i.exec(maskNames(s));
-  return m ? s.slice(m.index + 5, m.index + 5 + m[1]!.length) : "";
+  const w = outerWhere(s);
+  return w.ambiguous || !w.found ? "" : w.clause;
 }
 
 /** SQLite folds only ASCII letters when comparing identifiers (non-ASCII characters stay case-sensitive). */
@@ -225,7 +273,11 @@ export const updatedColumns = (sql: string): Set<string> =>
 const setColumns = (s: string): Set<string> => updatedColumns(s);
 
 /** Columns potentially tested by a SELECT, even when its predicate supplies no comparable values. */
-export const predicateColumns = (sql: string): Set<string> => mentioned(whereOf(strip(sql)));
+export const predicateColumns = (sql: string): Set<string> => {
+  const s = strip(sql);
+  const w = outerWhere(s);
+  return mentioned(w.ambiguous ? s : w.found ? w.clause : "");
+};
 
 export interface WhereConjunct {
   qualifier: string | null;
@@ -246,9 +298,10 @@ export interface WhereConjuncts {
  */
 export function whereConjuncts(sql: string): WhereConjuncts {
   const { s } = numbered(sql);
-  const hasWhere = /\bWHERE\b/i.test(maskNames(s));
-  if (!hasWhere) return { hasWhere: false, allPinned: false, entries: [], qualified: [] };
-  const where = whereOf(s);
+  const w = outerWhere(s);
+  if (w.ambiguous) return { hasWhere: true, allPinned: false, entries: [], qualified: [] };
+  if (!w.found) return { hasWhere: false, allPinned: false, entries: [], qualified: [] };
+  const where = w.clause;
   const keywords = maskNames(where);
   if (where.trim() === "" || /[()]|\b(?:OR|BETWEEN|CASE)\b/i.test(keywords)) {
     return { hasWhere: true, allPinned: false, entries: [], qualified: [] };

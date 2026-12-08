@@ -158,6 +158,13 @@ function publishJournalPrefix(path: string): string {
   return sha256Hex(path).slice(0, 16);
 }
 
+function isPublishTempPath(targetPath: string, tmpPath: string, pid: number): boolean {
+  if (tmpPath === targetPath) return false;
+  const name = basename(tmpPath);
+  if (tmpPath !== join(dirname(targetPath), name)) return false;
+  return new RegExp(`^\\.${escapeRe(basename(targetPath))}\\.${pid}\\.[0-9a-f]{8}\\.tmp$`).test(name);
+}
+
 function pidIsDead(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
@@ -206,12 +213,13 @@ export async function cleanOrphanPublishLink(path: string, journalDir?: string, 
     if (
       rec.path !== path ||
       typeof rec.tmp !== "string" ||
+      rec.tmp === path ||
       rec.tmp === ownTmp ||
-      dirname(rec.tmp) !== dirname(path) ||
       rec.host !== hostname() ||
       (rec.pidns ?? null) !== ns ||
       typeof rec.pid !== "number" ||
-      !pidIsDead(rec.pid)
+      !pidIsDead(rec.pid) ||
+      !isPublishTempPath(path, rec.tmp, rec.pid)
     ) {
       continue;
     }

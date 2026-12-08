@@ -511,6 +511,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       (p?.type === "UnaryExpression" && p.operator === "delete"),
     );
   };
+  const fnUsesThis = (fnNode: N): boolean =>
+    fnNode.type !== "ArrowFunctionExpression" &&
+    nodesWithin(ctx, fnNode).some((node) => {
+      if (node.type !== "ThisExpression") return false;
+      let ownerFn = ctx.fnOf.get(node)?.node;
+      while (ownerFn && ownerFn.type === "ArrowFunctionExpression" && ownerFn !== fnNode) {
+        ownerFn = ctx.fnOf.get(ownerFn)?.parent?.node;
+      }
+      return ownerFn === fnNode;
+    });
   const fnThisMutatesOrEscapes = (fnNode: N): boolean => {
     for (const node of nodesWithin(ctx, fnNode)) {
       if (node.type !== "ThisExpression") continue;
@@ -1121,6 +1131,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       seen.delete(initObj);
       return false;
     };
+    const isHolderThis = (expr: N | null | undefined): boolean => {
+      if (!expr) return false;
+      const e = unwrap(expr);
+      if (e.type !== "ThisExpression" || changed(e)) return false;
+      for (let fn = ctx.fnOf.get(e)?.node; fn; fn = ctx.fnOf.get(fn)?.parent?.node) {
+        if ([...methods.values()].includes(fn)) return true;
+        if (fn.type !== "ArrowFunctionExpression") break;
+      }
+      return false;
+    };
     /** A literal object's statically selected method. Escaping or `this`-mutating objects remain unconfirmed (side effects only). */
     const fnRefInfo = (expr: N, depth = 0, seenObjs?: Set<N>): { fn: N; unconfirmed: boolean } | null => {
       if (depth > CHAIN_MAX) return null;
@@ -1170,7 +1190,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const val = unwrap(prop.value);
       if (isFunction(val)) return { fn: val, unconfirmed };
       const inner = fnRefInfo(val, depth + 1, seenObjs);
-      return inner ? { fn: inner.fn, unconfirmed: unconfirmed || inner.unconfirmed } : null;
+      if (!inner) return null;
+      const reboundThis = [...methods.values()].includes(inner.fn) && fnUsesThis(inner.fn);
+      return { fn: inner.fn, unconfirmed: unconfirmed || inner.unconfirmed || reboundThis };
     };
     const fnRef = (expr: N, depth = 0): N | null => fnRefInfo(expr, depth)?.fn ?? null;
     const targetOf = (n: N): Target | null => {
@@ -1182,10 +1204,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (method !== "call" && method !== "apply") return null;
       const via = fnRefInfo(callee.object);
       if (!via) return null;
+      const firstArg = n.arguments[0] as N | undefined;
+      const thisArg = firstArg && firstArg.type !== "SpreadElement" ? firstArg : null;
+      const receiverUnconfirmed = fnUsesThis(via.fn) && !isHolderThis(thisArg);
       const list = n.arguments[1] ? unwrap(n.arguments[1]) : null;
       const applyList = !n.arguments[1] ? [] : list?.type === "ArrayExpression" && list.elements.every(Boolean) ? list.elements : [];
       const argsKnown = method === "call" || !n.arguments[1] || (list?.type === "ArrayExpression" && list.elements.every(Boolean));
-      return withArgs(via.fn, method === "call" ? n.arguments.slice(1) : applyList, false, argsKnown, via.unconfirmed);
+      return withArgs(via.fn, method === "call" ? n.arguments.slice(1) : applyList, false, argsKnown, via.unconfirmed || receiverUnconfirmed);
     };
     const callbackOf = (leaf: N, messages: boolean): Target[] => {
       const bind = leaf.type === "CallExpression" && memberName(unwrap(leaf.callee)) === "bind";
