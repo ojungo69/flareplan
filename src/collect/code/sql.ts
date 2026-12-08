@@ -568,18 +568,48 @@ function columnDefault(rest: string, clauses: string): ColumnDefault | undefined
   return literal[0].toUpperCase() === "NULL" ? undefined : "fixed";
 }
 
+function extractFkActions(text: string, fkDeleteParents: Set<string>, fkUpdateParents: Set<string>): void {
+  const masked = columnClauses(text);
+  const refMatches = [...masked.matchAll(/(?<![\w$\u0080-\uffff])REFERENCES(?![\w$\u0080-\uffff])/gi)];
+  const nameRe = new RegExp(String.raw`^\s*${NAME}`);
+  for (let i = 0; i < refMatches.length; i++) {
+    const start = refMatches[i]!.index + refMatches[i]![0].length;
+    const end = i + 1 < refMatches.length ? refMatches[i + 1]!.index : text.length;
+    const rawSlice = text.slice(start, end);
+    const m = nameRe.exec(rawSlice);
+    if (!m?.[1]) continue;
+    const refTable = sqlLower(splitQualified(m[1]).name);
+    const clauses = columnClauses(rawSlice.slice(m[0].length));
+    if (/(?<![\w$\u0080-\uffff])ON\s+DELETE\s+(?:CASCADE|SET\s+NULL|SET\s+DEFAULT)(?![\w$\u0080-\uffff])/i.test(clauses)) {
+      fkDeleteParents.add(refTable);
+    }
+    if (/(?<![\w$\u0080-\uffff])ON\s+UPDATE\s+(?:CASCADE|SET\s+NULL|SET\s+DEFAULT)(?![\w$\u0080-\uffff])/i.test(clauses)) {
+      fkUpdateParents.add(refTable);
+    }
+  }
+}
+
 /** The column and table constraints in the body of a CREATE TABLE. */
 function tableDefinition(
   table: string,
   body: string,
   withoutRowid = false,
-): { constraints: Constraint[]; defaults: Map<string, ColumnDefault>; notNull: Set<string>; notNullSoftConflict: Set<string> } {
+): {
+  constraints: Constraint[];
+  defaults: Map<string, ColumnDefault>;
+  notNull: Set<string>;
+  notNullSoftConflict: Set<string>;
+  fkDeleteParents: Set<string>;
+  fkUpdateParents: Set<string>;
+} {
   const constraints: Constraint[] = [];
   const tableLevelPks: Constraint[] = [];
   const defaults = new Map<string, ColumnDefault>();
   const notNull = new Set<string>();
   const notNullSoftConflict = new Set<string>();
   const integerCols = new Set<string>();
+  const fkDeleteParents = new Set<string>();
+  const fkUpdateParents = new Set<string>();
   for (const raw of splitTop(body)) {
     const part = raw.trim().replace(new RegExp(String.raw`^CONSTRAINT\s+${IDENT}\s+`, "i"), "");
     const tableLevel = /^(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i.exec(part);
@@ -589,13 +619,17 @@ function tableDefinition(
       const c: Constraint = { table, columns: columns(tableLevel[2] ?? ""), primaryKey: !/^UNIQUE/i.test(tableLevel[1] ?? ""), ownConflict };
       constraints.push(c);
       if (c.primaryKey) tableLevelPks.push(c);
-    } else if (/^(?:CHECK|FOREIGN\s+KEY)\s*\(/i.test(part)) continue;
-    else {
+    } else if (/^CHECK\s*\(/i.test(part)) continue;
+    else if (/^FOREIGN\s+KEY\s*\(/i.test(part)) {
+      extractFkActions(part, fkDeleteParents, fkUpdateParents);
+      continue;
+    } else {
       // Read after the column's name, so a column named "unique" declares nothing.
       const column = new RegExp(`^${IDENT}`).exec(part)?.[0] ?? "";
       if (!column) continue;
       const col = sqlLower(unquote(column));
       const rest = part.slice(column.length);
+      extractFkActions(rest, fkDeleteParents, fkUpdateParents);
       const clauses = columnClauses(rest);
       const isInteger = /^INTEGER(?=\s+(?:CONSTRAINT|PRIMARY|NOT|UNIQUE|CHECK|DEFAULT|COLLATE|REFERENCES|GENERATED|AS)\b|\s*$)/i.test(rest.trimStart());
       if (isInteger) integerCols.add(col);
@@ -623,7 +657,7 @@ function tableDefinition(
       if (c.columns.length === 1 && integerCols.has(c.columns[0]!)) c.rowidAlias = true;
     }
   }
-  return { constraints, defaults, notNull, notNullSoftConflict };
+  return { constraints, defaults, notNull, notNullSoftConflict, fkDeleteParents, fkUpdateParents };
 }
 
 /**
@@ -646,6 +680,8 @@ export function migratedSchema(sqlTexts: string[]) {
     hasUpdateTrigger: boolean;
     hasDeleteTrigger: boolean;
     mayHaveExternalTrigger: boolean;
+    fkDeleteParents: Set<string>;
+    fkUpdateParents: Set<string>;
     unknownSchema: boolean;
   };
   const emptyTable = (): TableState => ({
@@ -661,6 +697,8 @@ export function migratedSchema(sqlTexts: string[]) {
     hasUpdateTrigger: false,
     hasDeleteTrigger: false,
     mayHaveExternalTrigger: false,
+    fkDeleteParents: new Set<string>(),
+    fkUpdateParents: new Set<string>(),
     unknownSchema: false,
   });
   const tables = new Map<string, TableState>();
@@ -764,6 +802,8 @@ export function migratedSchema(sqlTexts: string[]) {
           for (const [col, value] of def.defaults) t.defaults.set(col, value);
           for (const col of def.notNull) t.notNull.add(col);
           for (const col of def.notNullSoftConflict) t.notNullSoftConflict.add(col);
+          for (const parent of def.fkDeleteParents) t.fkDeleteParents.add(parent);
+          for (const parent of def.fkUpdateParents) t.fkUpdateParents.add(parent);
         }
       } else if ((m = DROP_COLUMN.exec(s))) {
         const tq = splitQualified(m[1]!);
@@ -835,8 +875,14 @@ export function migratedSchema(sqlTexts: string[]) {
           hasUpdateTrigger: t?.hasUpdateTrigger ?? false,
           hasDeleteTrigger: t?.hasDeleteTrigger ?? false,
           mayHaveExternalTrigger: !t?.created || Boolean(t?.mayHaveExternalTrigger),
+          fkDeleteParents: new Set(t?.fkDeleteParents ?? []),
+          fkUpdateParents: new Set(t?.fkUpdateParents ?? []),
           unknownSchema: t?.unknownSchema ?? false,
         });
+        for (const other of tables.values()) {
+          if (other.fkDeleteParents.delete(from)) other.fkDeleteParents.add(toLower);
+          if (other.fkUpdateParents.delete(from)) other.fkUpdateParents.add(toLower);
+        }
         for (const [index, table] of indexes) if (table === from) indexes.set(index, toLower);
         for (const tr of triggers.values()) if (tr.tableSchema !== "temp" && tr.table === from) tr.table = toLower;
       } else if (CREATE_TRIGGER_START.test(s) || /^DROP\s+TRIGGER(?=\s|["\x60\[]|$)/i.test(s)) {

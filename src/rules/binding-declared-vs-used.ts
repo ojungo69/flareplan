@@ -332,9 +332,10 @@ export function configMainUntrusted(model: Model | null, actions: readonly Actio
     if (typeof ei !== "number") continue;
     const env = cfg.environments[ei];
     if (!env) continue;
-    const wranglerPath = env.name === "default" ? "main" : pathKey(["env", env.name, "main"]);
+    const isTopLevel = ei === 0 && env.name === "default";
+    const wranglerPath = isTopLevel ? "main" : pathKey(["env", env.name, "main"]);
     push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
-    if (env.name !== "default") push(`config ${cfg.file}#${configPath}.env`, env.name);
+    if (!isTopLevel) push(`config ${cfg.file}#${configPath}.env`, env.name);
   }
   return out;
 }

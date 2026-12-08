@@ -7,7 +7,7 @@ import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Decision, DecisionDeps, SourceFact } from "../core/schema/records.ts";
-import { allowedCodeGlob, codeWatchDigest, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob } from "../protocol/code-watch.ts";
+import { allowedCodeGlob, codeWatchDigest, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 
 // The signature is the contract that explain and check --full call (spec §7.1).
 export type PredicateStatus = "fired" | "not_fired" | "not_evaluated";
@@ -46,7 +46,8 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
   }
   if ("requirement_changed" in p) return compare(prev.requirements[p.requirement_changed], cur.requirements[p.requirement_changed]);
   if ("code_changed" in p) {
-    if (!allowedCodeGlob(p.code_changed)) return "not_evaluated";
+    const norm = normalizeCodeGlob(p.code_changed);
+    if (norm === null || !allowedCodeGlob(norm)) return "not_evaluated";
     const keys = codeMatches(p.code_changed, prev);
     const scannedFiles = new Map(m.code.files.map((f) => [f.path, f.digest]));
     // A CodeKey that disappeared from a file whose digest changed is an observed file change, even under a partial scan.
@@ -69,7 +70,7 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
     // Missing current digest without confirmed ENOENT or scanned file observation leaves the file's state unknown.
     const hasUnverified = () =>
       keys.some((key) => cur.code[key] === undefined && !absent?.has(pathOfCodeDep(key)) && !observedCodeFileChanged(key) && !observedCodeFileUnchanged(key));
-    const exactPath = !/[*?[\\]/.test(p.code_changed);
+    const exactPath = !/[*?[\\]/.test(norm);
     if (observedChange()) return "fired";
     if (exactPath && keys.length > 0 && !entrypointLimitsWatch(m, p.code_changed)) {
       return hasUnverified() ? "not_evaluated" : "not_fired";

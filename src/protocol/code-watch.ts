@@ -40,13 +40,20 @@ function isInventoriedSourceGlob(norm: string): boolean {
   return exts !== null && exts.every((ext) => SOURCE_GLOB.test(ext) && !DECL_GLOB.test(`${stem}${ext}`));
 }
 
+/** Normalizes a repo-relative code watch glob without allowing empty paths or `..` traversal. */
+export function normalizeCodeGlob(glob: string): string | null {
+  if (!glob || glob.split("/").includes("..")) return null;
+  return posix.normalize(glob);
+}
+
 /** Only a whole path segment is a globstar. Every other star counts toward the backtracking limit. */
 export function allowedCodeGlob(glob: string): boolean {
   return !/[{}]|[@!+*?]\(/.test(glob) && glob.split("/").filter((part) => part !== "**").join("/").split("*").length <= 4;
 }
 
 export function matchesCodeGlob(file: string, glob: string): boolean {
-  return allowedCodeGlob(glob) && matchesGlob(file, glob);
+  const norm = normalizeCodeGlob(glob);
+  return norm !== null && allowedCodeGlob(norm) && matchesGlob(file, norm);
 }
 
 /** Whether a glob segment can match a dot-prefixed entry skipped by `listFiles` (e.g. `.foo`, `\\.foo`, `[.]foo`). */
@@ -83,8 +90,8 @@ function segmentMayMatchExcluded(s: string): boolean {
 }
 
 function isInventoriedMigrationWatch(m: Model, glob: string): boolean {
-  if (glob.split("/").includes("..")) return false;
-  const norm = posix.normalize(glob);
+  const norm = normalizeCodeGlob(glob);
+  if (norm === null) return false;
   const segs = norm.split("/");
   if (segs.some(segmentMayMatchExcluded)) return false;
   return isConfiguredMigrationGlob(m, norm);
@@ -95,8 +102,10 @@ function isInventoriedMigrationWatch(m: Model, glob: string): boolean {
  * except for direct-child `*.sql` migration globs which `readMigrations` collects independently of `main`.
  */
 export function entrypointLimitsWatch(m: Model, glob: string): boolean {
+  const norm = normalizeCodeGlob(glob);
+  if (norm === null) return hasEntrypoint(m);
   if (isInventoriedMigrationWatch(m, glob)) return false;
-  return hasEntrypoint(m) && (/[*?[\\]/.test(glob) || !m.code.files.some((f) => f.path === glob));
+  return hasEntrypoint(m) && (/[*?[\\]/.test(norm) || !m.code.files.some((f) => f.path === norm));
 }
 
 function migrationDirs(m: Model): Set<string> {
@@ -130,10 +139,10 @@ function isConfiguredMigrationGlob(m: Model, norm: string): boolean {
  * `glob` is an exact file already present in `m.code.files`.
  */
 export function inventoryLimitsWatch(m: Model, glob: string): boolean {
-  const hasWildcard = /[*?[\\]/.test(glob);
-  if (!hasWildcard && m.code.files.some((f) => f.path === glob)) return false;
-  if (glob.split("/").includes("..")) return true;
-  const norm = posix.normalize(glob);
+  const norm = normalizeCodeGlob(glob);
+  if (norm === null) return true;
+  const hasWildcard = /[*?[\\]/.test(norm);
+  if (!hasWildcard && m.code.files.some((f) => f.path === norm)) return false;
   const segs = norm.split("/");
   if (segs.some(segmentMayMatchExcluded)) return true;
   if (isConfiguredMigrationGlob(m, norm)) return false;
@@ -144,6 +153,7 @@ export function inventoryLimitsWatch(m: Model, glob: string): boolean {
 
 /** The digest of the matching scanned set, including an empty set. A partial or incomplete inventory cannot establish that set. */
 export function codeWatchDigest(m: Model, glob: string): Digest | null {
-  if (!allowedCodeGlob(glob) || entrypointLimitsWatch(m, glob) || inventoryLimitsWatch(m, glob) || m.code.scope.not_examined.length > 0) return null;
-  return digest(Object.fromEntries(m.code.files.filter((f) => matchesGlob(f.path, glob)).map((f) => [f.path, f.digest])));
+  const norm = normalizeCodeGlob(glob);
+  if (norm === null || !allowedCodeGlob(norm) || entrypointLimitsWatch(m, glob) || inventoryLimitsWatch(m, glob) || m.code.scope.not_examined.length > 0) return null;
+  return digest(Object.fromEntries(m.code.files.filter((f) => matchesGlob(f.path, norm)).map((f) => [f.path, f.digest])));
 }

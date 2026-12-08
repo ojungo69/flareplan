@@ -8,7 +8,7 @@ import { CodeKey, Status } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
-import { codeWatchDigest, matchesCodeGlob } from "../protocol/code-watch.ts";
+import { codeWatchDigest, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 import { absentWatchedPaths, currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
@@ -40,7 +40,8 @@ function digestsOf(
   if ("fact_changed" in p) return { before: prev.facts[p.fact_changed] ?? null, after: cur.facts[p.fact_changed] ?? null };
   if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
   if ("code_changed" in p) {
-    const matches = (path: string) => exactPath ? path === p.code_changed : matchesCodeGlob(path, p.code_changed);
+    const normGlob = normalizeCodeGlob(p.code_changed);
+    const matches = (path: string) => (exactPath ? normGlob !== null && path === normGlob : matchesCodeGlob(path, p.code_changed));
     const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([key]) => matches(pathOfCodeDep(key))));
     const before = pick(prev);
     const after = pick(cur);

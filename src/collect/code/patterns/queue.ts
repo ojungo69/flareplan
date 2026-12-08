@@ -475,6 +475,39 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return false;
   };
 
+  const isWriteTarget = (expr: N): boolean => {
+    let cur = expr;
+    let p = ctx.parent.get(cur);
+    while (p) {
+      if (unwrap(p) !== p || (p.type === "Property" && p.value === cur) || p.type === "ObjectPattern" || p.type === "ArrayPattern" || p.type === "RestElement" || (p.type === "AssignmentPattern" && p.left === cur)) {
+        cur = p;
+        p = ctx.parent.get(p);
+        continue;
+      }
+      break;
+    }
+    return Boolean(
+      (p?.type === "AssignmentExpression" && p.left === cur) ||
+      ((p?.type === "ForInStatement" || p?.type === "ForOfStatement") && p.left === cur) ||
+      p?.type === "UpdateExpression" ||
+      (p?.type === "UnaryExpression" && p.operator === "delete"),
+    );
+  };
+  const fnThisMutatesOrEscapes = (fnNode: N): boolean => {
+    for (const node of nodesWithin(ctx, fnNode)) {
+      if (node.type !== "ThisExpression") continue;
+      let ownerFn = ctx.fnOf.get(node)?.node;
+      while (ownerFn && ownerFn.type === "ArrowFunctionExpression" && ownerFn !== fnNode) {
+        ownerFn = ctx.fnOf.get(ownerFn)?.parent?.node;
+      }
+      if (ownerFn !== fnNode) continue;
+      const { cur, parent } = outerOf(node, ctx);
+      if (parent?.type !== "MemberExpression" || parent.object !== cur || memberName(parent) === null) return true;
+      if (isWriteTarget(parent)) return true;
+    }
+    return false;
+  };
+
   const scopeOf = (f: N, given: Map<string, Role>, givenValues: Map<string, StaticVal>, captured?: (ref: N) => Bound | null) => {
     const nodes = nodesWithin(ctx, f);
     const bound = new Map<string, Bound[]>();
@@ -1017,8 +1050,32 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       leafMemo.set(e, distinct);
       return distinct;
     };
-    /** A literal object's statically selected method. Escaping objects remain unconfirmed (side effects only). */
-    const fnRefInfo = (expr: N, depth = 0): { fn: N; unconfirmed: boolean } | null => {
+    const objectThisMutatesOrEscapes = (initObj: N, seen = new Set<N>()): boolean => {
+      if (seen.has(initObj)) return true;
+      seen.add(initObj);
+      const isFnNode = (x: N): boolean => isFunction(x);
+      for (const p of initObj.properties as N[]) {
+        if (p.type !== "Property" || p.kind !== "init" || keyName(p.key, p.computed) === null) return true;
+        const val = unwrap(p.value);
+        if (isFnNode(val)) {
+          if (fnThisMutatesOrEscapes(val)) return true;
+        } else if (val.type === "Literal" || (val.type === "TemplateLiteral" && val.expressions.length === 0) || (val.type === "Identifier" && global(val, "undefined"))) {
+          continue;
+        } else if (val.type === "ObjectExpression") {
+          if (objectThisMutatesOrEscapes(val, seen)) return true;
+        } else if (val.type === "Identifier") {
+          const ref = fnRefInfo(val, 0, seen);
+          if (!ref || ref.unconfirmed || fnThisMutatesOrEscapes(ref.fn)) return true;
+        } else {
+          seen.delete(initObj);
+          return true;
+        }
+      }
+      seen.delete(initObj);
+      return false;
+    };
+    /** A literal object's statically selected method. Escaping or `this`-mutating objects remain unconfirmed (side effects only). */
+    const fnRefInfo = (expr: N, depth = 0, seenObjs?: Set<N>): { fn: N; unconfirmed: boolean } | null => {
       if (depth > CHAIN_MAX) return null;
       const e = unwrap(expr);
       if (e.type === "Identifier") {
@@ -1030,7 +1087,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const topFn = declarationOf(e, ctx)?.scope === program && functions.get(e.name) === init;
         if (isFunction(init) && (parts.has(init) || topFn || (!!captured && !!local) || init === f)) return { fn: init, unconfirmed: false };
         if (init?.type === "Identifier" && (local ? local.fixed : declarationOf(e, ctx)?.scope === program && topConsts.has(e.name))) {
-          return fnRefInfo(init, depth + 1);
+          return fnRefInfo(init, depth + 1, seenObjs);
         }
         return null;
       }
@@ -1043,24 +1100,28 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         for (let fn = ctx.fnOf.get(e)?.node; fn; fn = ctx.fnOf.get(fn)?.parent?.node) {
           if ([...methods.values()].includes(fn)) {
             const target = methods.get(method) ?? null;
-            return target ? { fn: target, unconfirmed: false } : null;
+            if (!target) return null;
+            const thisMutates =
+              [...methods.values()].some((mfn) => fnThisMutatesOrEscapes(mfn)) ||
+              (holder?.type === "ObjectExpression" && objectThisMutatesOrEscapes(holder, seenObjs));
+            return { fn: target, unconfirmed: thisMutates };
           }
           if (fn.type !== "ArrowFunctionExpression") break;
         }
         return null;
       }
       if (obj.type !== "Identifier") return null;
-      const unconfirmed = objectEscapesInFn(obj);
       const objLocal = resolve(obj);
       if (redeclared.has(obj) || (objLocal && (!objLocal.simple || objLocal.loop))) return null;
       const rawObj = valueOf(obj);
       const init = rawObj ? unwrap(rawObj) : null;
       if (init?.type !== "ObjectExpression" || init.properties.some((p: N) => p.type !== "Property" || keyName(p.key, p.computed) === null)) return null;
+      const unconfirmed = objectEscapesInFn(obj) || objectThisMutatesOrEscapes(init, seenObjs);
       const prop = (init.properties as N[]).findLast((p) => keyName(p.key, p.computed) === method);
       if (prop?.kind !== "init") return null;
       const val = unwrap(prop.value);
       if (isFunction(val)) return { fn: val, unconfirmed };
-      const inner = fnRefInfo(val, depth + 1);
+      const inner = fnRefInfo(val, depth + 1, seenObjs);
       return inner ? { fn: inner.fn, unconfirmed: unconfirmed || inner.unconfirmed } : null;
     };
     const fnRef = (expr: N, depth = 0): N | null => fnRefInfo(expr, depth)?.fn ?? null;

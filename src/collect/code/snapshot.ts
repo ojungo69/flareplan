@@ -13,7 +13,17 @@ import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type Unique = CodeSnapshot["unique_constraints"][number];
-type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean; hasUpdateTrigger: boolean; hasDeleteTrigger: boolean; mayHaveExternalTrigger: boolean; unknownSchema: boolean };
+type TableInfo = {
+  whole: boolean;
+  defaults: Map<string, ColumnDefault>;
+  hasInsertTrigger: boolean;
+  hasUpdateTrigger: boolean;
+  hasDeleteTrigger: boolean;
+  mayHaveExternalTrigger: boolean;
+  fkDeleteParents: Set<string>;
+  fkUpdateParents: Set<string>;
+  unknownSchema: boolean;
+};
 type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolean; unknownSchema: boolean };
 
 // Wrangler's default when a D1 binding names no migrations_dir ("wrangler d1 migrations create" makes `migrations`).
@@ -97,7 +107,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
       tablesIn.set(dir, {
-        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, unknownSchema: t.unknownSchema }])),
+        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, fkDeleteParents: t.fkDeleteParents, fkUpdateParents: t.fkUpdateParents, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
         unknownSchema,
       });
@@ -117,6 +127,28 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   return { files, constraints: [...unique.values()], byBinding, tables };
 }
 
+/** Whether a cascading DELETE or UPDATE FK chain from `targetTable` can be triggered by writing `sourceTable`. */
+function reachesFkCascade(tables: Map<string, TableInfo> | undefined, targetTable: string, sourceTable: string, kind: "delete" | "update"): boolean {
+  if (!tables) return false;
+  const target = sqlLower(targetTable);
+  const source = sqlLower(sourceTable);
+  const visited = new Set<string>();
+  const queue = [target];
+  for (const cur of queue) {
+    const info = tables.get(cur);
+    if (!info) continue;
+    const parents = kind === "delete" ? info.fkDeleteParents : info.fkUpdateParents;
+    for (const parent of parents) {
+      if (parent === source) return true;
+      if (!visited.has(parent)) {
+        visited.add(parent);
+        queue.push(parent);
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * A check-then-act gains `unique_constraint` when a UNIQUE or PRIMARY KEY of its own database covers only columns
  * that the SELECT pinned with `=` and the INSERT sets to that same value (`same_value_columns`): the second INSERT of
@@ -134,7 +166,13 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
   type D1CheckFact = Extract<CodeFact, { kind: "d1.check-then-act" }>;
   return facts.map((fact) => {
     if (fact.kind !== "d1.check-then-act") return fact;
-    const { intervening_update_trigger: hasUpdateBetween, intervening_delete_trigger: hasDeleteBetween, ...baseFact } = fact;
+    const {
+      intervening_update_trigger: hasUpdateBetween,
+      intervening_delete_trigger: hasDeleteBetween,
+      intervening_other_deletes: otherDeletes,
+      intervening_other_updates: otherUpdates,
+      ...baseFact
+    } = fact;
     let f: D1CheckFact = baseFact;
     const dirInfo = tables.get(f.binding);
     const tableInfo = dirInfo?.tables.get(sqlLower(f.table));
@@ -144,7 +182,8 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       !tableInfo.mayHaveExternalTrigger &&
       !tableInfo.unknownSchema &&
       !dirInfo?.unknownTriggers &&
-      !dirInfo?.unknownSchema,
+      !dirInfo?.unknownSchema &&
+      !reachesFkCascade(dirInfo?.tables, f.table, f.table, "update"),
     );
     const deleteTriggerRuledOut = Boolean(
       tableInfo?.whole &&
@@ -152,9 +191,34 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       !tableInfo.mayHaveExternalTrigger &&
       !tableInfo.unknownSchema &&
       !dirInfo?.unknownTriggers &&
-      !dirInfo?.unknownSchema,
+      !dirInfo?.unknownSchema &&
+      !reachesFkCascade(dirInfo?.tables, f.table, f.table, "delete"),
     );
-    const interveningTriggerRisk = (Boolean(hasUpdateBetween) && !updateTriggerRuledOut) || (Boolean(hasDeleteBetween) && !deleteTriggerRuledOut);
+    const otherDeleteRisk = (otherDeletes ?? []).some(
+      (tbl) =>
+        !tableInfo?.whole ||
+        tableInfo.unknownSchema ||
+        Boolean(dirInfo?.unknownSchema) ||
+        Boolean(dirInfo?.unknownTriggers) ||
+        Boolean(dirInfo?.tables.get(tbl)?.hasDeleteTrigger) ||
+        Boolean(dirInfo?.tables.get(tbl)?.mayHaveExternalTrigger) ||
+        reachesFkCascade(dirInfo?.tables, f.table, tbl, "delete"),
+    );
+    const otherUpdateRisk = (otherUpdates ?? []).some(
+      (tbl) =>
+        !tableInfo?.whole ||
+        tableInfo.unknownSchema ||
+        Boolean(dirInfo?.unknownSchema) ||
+        Boolean(dirInfo?.unknownTriggers) ||
+        Boolean(dirInfo?.tables.get(tbl)?.hasUpdateTrigger) ||
+        Boolean(dirInfo?.tables.get(tbl)?.mayHaveExternalTrigger) ||
+        reachesFkCascade(dirInfo?.tables, f.table, tbl, "update"),
+    );
+    const interveningTriggerRisk =
+      (Boolean(hasUpdateBetween) && !updateTriggerRuledOut) ||
+      (Boolean(hasDeleteBetween) && !deleteTriggerRuledOut) ||
+      otherDeleteRisk ||
+      otherUpdateRisk;
     const check = statements.get(at(f.select_loc));
     const write = statements.get(at(f.write_loc));
     if (!check || !write || check.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) {

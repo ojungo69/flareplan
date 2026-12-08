@@ -192,6 +192,18 @@ function nullGuardedVar(test: N, keyOf: (id: N) => string | null): string | null
 
 const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
 
+/** Whether a declaration's initializer runs before `readNode` can observe it (avoids hoisted/TDZ folding). */
+function initializedBefore(declarator: N, readNode: N, ctx: Ctx): boolean {
+  if (within(readNode, declarator)) return false;
+  const declStmt = ctx.parent.get(declarator);
+  if (!declStmt || declStmt.type !== "VariableDeclaration") return false;
+  const stmt = ctx.parent.get(declStmt)?.type === "ExportNamedDeclaration" ? ctx.parent.get(declStmt)! : declStmt;
+  if (declStmt.kind === "var") {
+    return ctx.fnOf.get(readNode) === ctx.fnOf.get(declStmt) && afterStatement(stmt, readNode, ctx);
+  }
+  return !(ctx.fnOf.get(readNode) === ctx.fnOf.get(declStmt) && readNode.start < declarator.end);
+}
+
 /** The file's variables, read once: where each name is declared, and which variables are ever set again. */
 function variables(ctx: Ctx): Variables {
   const keys = new Map<N, string>();
@@ -227,7 +239,7 @@ function variables(ctx: Ctx): Variables {
   };
   // A variable may also hold a member of another variable, such as `const key = row.key`.
   const aliases: [N, N][] = [];
-  const inits = new Map<string, N>();
+  const inits = new Map<string, { declarator: N; init: N }>();
   const nonNullGuards = new Map<string, N[]>();
   for (const n of ctx.nodes) {
     if (n.type === "IfStatement" && alwaysExits(n.consequent)) {
@@ -245,7 +257,7 @@ function variables(ctx: Ctx): Variables {
       if (n.id.type === "Identifier" && n.init) {
         aliases.push([n.id, n.init]);
         const k = keyOf(n.id);
-        if (k !== null) inits.set(k, n.init);
+        if (k !== null) inits.set(k, { declarator: n, init: n.init });
       }
     } else if (n.type === "AssignmentExpression") {
       targets.push(n.left);
@@ -330,7 +342,7 @@ function variables(ctx: Ctx): Variables {
   const isPlainData = (key: string, path: string[], seen = new Set<string>()): boolean => {
     if (rebound.has(key) || seen.has(key)) return false;
     seen.add(key);
-    const init = inits.get(key);
+    const init = inits.get(key)?.init;
     if (!init) return false;
     const e = unwrap(init);
     if (isJsonDataSource(e, ctx)) return true;
@@ -362,9 +374,9 @@ function variables(ctx: Ctx): Variables {
     if (rebound.has(key) || seen.has(key)) return false;
     seen.add(key);
     if ((nonNullGuards.get(key) ?? []).some((stmt) => afterStatement(stmt, runNode, ctx))) return true;
-    const init = inits.get(key);
-    if (!init) return false;
-    const e = unwrap(init);
+    const entry = inits.get(key);
+    if (!entry || !initializedBefore(entry.declarator, runNode, ctx)) return false;
+    const e = unwrap(entry.init);
     if (isNonNullInit(e, ctx)) return true;
     if (e.type === "Identifier") {
       const k = keyOf(e);
@@ -710,29 +722,91 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       }
       return false;
     };
-    const objPropImmutable = (objIdent: N, initObj: N): boolean => {
+    const isWriteTarget = (expr: N): boolean => {
+      let cur = expr;
+      let p = ctx.parent.get(cur);
+      while (p) {
+        if (unwrap(p) !== p) {
+          cur = p;
+          p = ctx.parent.get(p);
+          continue;
+        }
+        if (p.type === "Property" && p.value === cur) {
+          cur = p;
+          p = ctx.parent.get(p);
+          continue;
+        }
+        if (p.type === "ObjectPattern" || p.type === "ArrayPattern" || p.type === "RestElement") {
+          cur = p;
+          p = ctx.parent.get(p);
+          continue;
+        }
+        if (p.type === "AssignmentPattern" && p.left === cur) {
+          cur = p;
+          p = ctx.parent.get(p);
+          continue;
+        }
+        break;
+      }
+      return Boolean(
+        (p?.type === "AssignmentExpression" && p.left === cur) ||
+        ((p?.type === "ForInStatement" || p?.type === "ForOfStatement") && p.left === cur) ||
+        p?.type === "UpdateExpression" ||
+        (p?.type === "UnaryExpression" && p.operator === "delete"),
+      );
+    };
+    const fnMutatesOrEscapesThis = (fnNode: N): boolean => {
+      for (const node of nodesWithin(ctx, fnNode)) {
+        if (node.type !== "ThisExpression") continue;
+        let ownerFn = ctx.fnOf.get(node)?.node;
+        while (ownerFn && ownerFn.type === "ArrowFunctionExpression" && ownerFn !== fnNode) {
+          ownerFn = ctx.fnOf.get(ownerFn)?.parent?.node;
+        }
+        if (ownerFn !== fnNode) continue;
+        const { cur, parent } = outerOf(node, ctx);
+        if (parent?.type !== "MemberExpression" || parent.object !== cur || memberName(parent) === null) return true;
+        if (isWriteTarget(parent)) return true;
+      }
+      return false;
+    };
+    const objPropImmutable = (objIdent: N, initObj: N, seen = new Set<N>()): boolean => {
+      if (seen.has(initObj)) return false;
+      seen.add(initObj);
       const k = vars.keyOf(objIdent);
       if (!k || !vars.fixed(k) || vars.membersChanged(k)) return false;
       const d = declarationOf(objIdent, ctx);
       if (!d || d.site.type !== "VariableDeclarator" || !d.site.init) return false;
       const vd = ctx.parent.get(d.site);
       if (vd && ctx.parent.get(vd)?.type === "ExportNamedDeclaration") return false;
-      if ((initObj.properties as N[]).some((p) => p.type !== "Property" || keyName(p.key, p.computed) === null)) return false;
+      if ((initObj.properties as N[]).some((p) => p.type !== "Property" || p.kind !== "init" || keyName(p.key, p.computed) === null)) return false;
       for (const r of vars.references.get(k) ?? []) {
         if (r === d.site.id || namesOnly(ctx, r)) continue;
         const { cur, parent } = outerOf(r, ctx);
         if (parent?.type !== "MemberExpression" || parent.object !== cur || memberName(parent) === null) return false;
       }
-      for (const node of nodesWithin(ctx, initObj)) {
-        if (node.type !== "ThisExpression") continue;
-        const { cur, parent } = outerOf(node, ctx);
-        if (parent?.type !== "MemberExpression" || parent.object !== cur || memberName(parent) === null) return false;
-        const outer = outerOf(parent, ctx);
-        if (
-          (outer.parent?.type === "AssignmentExpression" && outer.parent.left === outer.cur) ||
-          outer.parent?.type === "UpdateExpression" ||
-          (outer.parent?.type === "UnaryExpression" && outer.parent.operator === "delete")
-        ) {
+      for (const prop of initObj.properties as N[]) {
+        const val = unwrap(prop.value);
+        const isFnNode = (x: N): boolean => isFunction(x);
+        if (isFnNode(val)) {
+          if (fnMutatesOrEscapesThis(val)) return false;
+        } else if (val.type === "Literal" || (val.type === "TemplateLiteral" && val.expressions.length === 0)) {
+          continue;
+        } else if (val.type === "Identifier") {
+          const fnDecl = declarationOf(val, ctx);
+          const fnKey = vars.keyOf(val);
+          if (fnDecl?.site.type === "FunctionDeclaration") {
+            if (fnMutatesOrEscapesThis(fnDecl.site)) return false;
+          } else if (fnDecl?.site.type === "VariableDeclarator" && fnDecl.site.id.type === "Identifier" && fnKey && vars.fixed(fnKey) && fnDecl.site.init) {
+            const inner = unwrap(fnDecl.site.init);
+            if (isFnNode(inner)) {
+              if (fnMutatesOrEscapesThis(inner)) return false;
+            } else {
+              return false;
+            }
+          } else {
+            return false;
+          }
+        } else {
           return false;
         }
       }
@@ -958,25 +1032,42 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           ? sameValues(read.stmt, read.runs, s, runs, after, last)
           : { same: [], nonNull: [] };
       type ClearVerdict = "none" | "unknown" | "overlaps";
-      type ClearState = { verdict: ClearVerdict; updateTrigger: boolean; deleteTrigger: boolean };
+      type ClearState = { verdict: ClearVerdict; updateTrigger: boolean; deleteTrigger: boolean; otherDeletes: Set<string>; otherUpdates: Set<string> };
       const CLEAR_RANK: Record<ClearVerdict, number> = { none: 0, unknown: 1, overlaps: 2 };
-      const EMPTY_CLEAR: ClearState = { verdict: "none", updateTrigger: false, deleteTrigger: false };
+      const emptyClear = (): ClearState => ({ verdict: "none", updateTrigger: false, deleteTrigger: false, otherDeletes: new Set(), otherUpdates: new Set() });
+      const hasClearEffect = (st: ClearState): boolean =>
+        st.verdict !== "none" || st.updateTrigger || st.deleteTrigger || st.otherDeletes.size > 0 || st.otherUpdates.size > 0;
       const mergeClear = (acc: ClearState, step: ClearState, nextVerdict: ClearVerdict = step.verdict): ClearState => ({
         verdict: CLEAR_RANK[acc.verdict] >= CLEAR_RANK[nextVerdict] ? acc.verdict : nextVerdict,
         updateTrigger: acc.updateTrigger || step.updateTrigger,
         deleteTrigger: acc.deleteTrigger || step.deleteTrigger,
+        otherDeletes: new Set([...acc.otherDeletes, ...step.otherDeletes]),
+        otherUpdates: new Set([...acc.otherUpdates, ...step.otherUpdates]),
       });
       const stateOfKind = (t: D1Stmt, k: "disjoint" | "noop_update" | "unknown" | "overlaps"): ClearState => ({
         verdict: k === "disjoint" || k === "noop_update" ? "none" : k,
         updateTrigger: t.shape.op === "update",
         deleteTrigger: t.shape.op === "delete",
+        otherDeletes: new Set(),
+        otherUpdates: new Set(),
       });
+      const stateOfOther = (t: D1Stmt): ClearState => {
+        const tbl = sqlLower(t.shape.table!);
+        return {
+          verdict: "none",
+          updateTrigger: false,
+          deleteTrigger: false,
+          otherDeletes: t.shape.op === "delete" ? new Set([tbl]) : new Set(),
+          otherUpdates: t.shape.op === "update" ? new Set([tbl]) : new Set(),
+        };
+      };
       const clearState: ClearState = (() => {
-        if (s.shape.op !== "insert" || !helperGraph) return EMPTY_CLEAR;
+        if (s.shape.op !== "insert" || !helperGraph) return emptyClear();
+        const sameTable = (t: D1Stmt) => t.shape.table !== null && sqlLower(t.shape.table) === sqlLower(table);
         const matchingClears = clearStmts.filter(
-          (t) => t.binding === s.binding && sqlLower(t.shape.table ?? "") === sqlLower(table),
+          (t) => t.binding === s.binding && t.shape.table !== null,
         );
-        if (matchingClears.length === 0) return EMPTY_CLEAR;
+        if (matchingClears.length === 0) return emptyClear();
         const { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop, vars } = helperGraph;
         const resolvePins = (sql: string, stmtRuns: D1Run[], entries: Iterable<[string, string]>): Map<string, string> => {
           const pins = new Map<string, string>();
@@ -1099,7 +1190,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             if (!k || !vars.fixed(k)) return null;
             if (paramTruth?.has(k)) return paramTruth.get(k)!;
             const d = declarationOf(e, ctx);
-            if (d?.site.type === "VariableDeclarator" && d.site.id.type === "Identifier" && d.site.init) {
+            if (d?.site.type === "VariableDeclarator" && d.site.id.type === "Identifier" && d.site.init && initializedBefore(d.site, e, ctx)) {
               return staticTruth(d.site.init, paramTruth, depth + 1);
             }
             return null;
@@ -1249,19 +1340,24 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           return state;
         };
         const unseenOutcome = (t: D1Stmt): ClearState => {
-          if (t.shape.op !== "update") return { verdict: "unknown", updateTrigger: false, deleteTrigger: t.shape.op === "delete" };
+          if (!sameTable(t)) return stateOfOther(t);
+          if (t.shape.op !== "update") return { verdict: "unknown", updateTrigger: false, deleteTrigger: t.shape.op === "delete", otherDeletes: new Set(), otherUpdates: new Set() };
           const ua = updateAssignments(t.sql ?? "");
           return !ua.orReplace && !ua.assignments.some((a) => !a.selfAssign && keyed.includes(a.column))
-            ? { verdict: "none", updateTrigger: true, deleteTrigger: false }
-            : { verdict: "unknown", updateTrigger: true, deleteTrigger: false };
+            ? { verdict: "none", updateTrigger: true, deleteTrigger: false, otherDeletes: new Set(), otherUpdates: new Set() }
+            : { verdict: "unknown", updateTrigger: true, deleteTrigger: false, otherDeletes: new Set(), otherUpdates: new Set() };
         };
-        let state: ClearState = EMPTY_CLEAR;
+        let state: ClearState = emptyClear();
         for (const { t, x } of directClearsByUnit.get(execUnit) ?? []) {
-          const kind = classifyClearRun(t, x);
           const exec = execState(x.node, execUnit, undefined, writeNode);
           if (exec === "never") continue;
-          const effKind = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
-          const st = stateOfKind(t, effKind);
+          const st = sameTable(t)
+            ? (() => {
+                const kind = classifyClearRun(t, x);
+                const effKind = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
+                return stateOfKind(t, effKind);
+              })()
+            : stateOfOther(t);
           if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) state = mergeClear(state, st);
           else if (sharesLoop(execUnit, x.node, readNode, writeNode) || (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node)))) {
             state = mergeClear(state, st, st.verdict === "overlaps" ? "unknown" : st.verdict);
@@ -1282,17 +1378,22 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           visiting: Set<Fn>,
           depth: number,
         ): ClearState & { settled: boolean } => {
-          if (!canReachClear.has(unit)) return { ...EMPTY_CLEAR, settled: true };
-          if (++steps > 256 || depth > 16 || visiting.has(unit)) return { verdict: "unknown", updateTrigger: false, deleteTrigger: false, settled: false };
+          if (!canReachClear.has(unit)) return { ...emptyClear(), settled: true };
+          if (++steps > 256 || depth > 16 || visiting.has(unit)) return { ...emptyClear(), verdict: "unknown", settled: false };
           visiting.add(unit);
-          let out: ClearState = EMPTY_CLEAR;
+          let out: ClearState = emptyClear();
           let settled = true;
           for (const { t, x } of directClearsByUnit.get(unit) ?? []) {
-            const kind = classifyClearRun(t, x, paramMap);
             const exec = execState(x.node, unit, paramTruth);
             if (exec === "never") continue;
-            const effKind = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
-            out = mergeClear(out, stateOfKind(t, effKind));
+            const st = sameTable(t)
+              ? (() => {
+                  const kind = classifyClearRun(t, x, paramMap);
+                  const effKind = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
+                  return stateOfKind(t, effKind);
+                })()
+              : stateOfOther(t);
+            out = mergeClear(out, st);
             if (ctx.fnOf.get(x.node) !== unit || !settledAtReturn(x.node) || exec !== "always") settled = false;
           }
           for (const t of matchingClears) {
@@ -1306,14 +1407,14 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             const exec = execState(e.call, unit, paramTruth);
             if (exec === "never") continue;
             const child = inspectUnit(e.target, callParamMap(e.call, e.target, paramMap), callParamTruth(e.call, e.target, paramTruth), visiting, depth + 1);
-            if (child.verdict === "none" && !child.updateTrigger && !child.deleteTrigger) continue;
+            if (!hasClearEffect(child)) continue;
             out = mergeClear(out, child, e.directInUnit && exec === "always" ? child.verdict : child.verdict === "none" ? "none" : "unknown");
             if (!e.directInUnit || exec !== "always" || !e.settledAtReturn || !child.settled) settled = false;
           }
           for (const r of escapeRefs.get(unit) ?? []) {
             if (!canReachClear.has(r.target) || execState(r.node, unit, paramTruth) === "never") continue;
             const esc = inspectUnit(r.target, undefined, undefined, visiting, depth + 1);
-            if (esc.verdict !== "none" || esc.updateTrigger || esc.deleteTrigger) {
+            if (hasClearEffect(esc)) {
               out = mergeClear(out, esc, esc.verdict === "none" ? "none" : "unknown");
               settled = false;
             }
@@ -1326,7 +1427,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           const exec = execState(e.call, execUnit, undefined, writeNode);
           if (exec === "never") continue;
           const res = inspectUnit(e.target, callParamMap(e.call, e.target), callParamTruth(e.call, e.target), new Set([execUnit]), 0);
-          if (res.verdict === "none" && !res.updateTrigger && !res.deleteTrigger) continue;
+          if (!hasClearEffect(res)) continue;
           if (e.call.start > after && e.call.start < last) {
             state = mergeClear(state, res, e.directInUnit && exec === "always" ? res.verdict : res.verdict === "none" ? "none" : "unknown");
           } else if (sharesLoop(execUnit, e.call, readNode, writeNode) || (e.call.start < last && (!e.directInUnit || exec !== "always" || !e.settledBeforeNext || !res.settled))) {
@@ -1337,7 +1438,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           if (!canReachClear.has(r.target) || execState(r.node, execUnit, undefined, writeNode) === "never") continue;
           if (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) {
             const esc = inspectUnit(r.target, undefined, undefined, new Set([execUnit]), 0);
-            if (esc.verdict !== "none" || esc.updateTrigger || esc.deleteTrigger) {
+            if (hasClearEffect(esc)) {
               state = mergeClear(state, esc, esc.verdict === "none" ? "none" : "unknown");
             }
           }
@@ -1348,6 +1449,8 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const clearUnknown = !overwrites && clearState.verdict === "unknown" && (rawMitigations.length > 0 || rawSame.length > 0);
       const hasUpdateTrig = !overwrites && clearState.verdict === "none" && clearState.updateTrigger && (rawMitigations.length > 0 || rawSame.length > 0);
       const hasDeleteTrig = !overwrites && clearState.verdict === "none" && clearState.deleteTrigger && (rawMitigations.length > 0 || rawSame.length > 0);
+      const otherDeletes = !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0) ? [...clearState.otherDeletes].sort() : [];
+      const otherUpdates = !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0) ? [...clearState.otherUpdates].sort() : [];
       const same = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
       const nonNull = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
       const execFn = unitName(execUnit);
@@ -1365,6 +1468,8 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           ...(clearUnknown ? { intervening_clear_unknown: true as const } : {}),
           ...(hasUpdateTrig ? { intervening_update_trigger: true as const } : {}),
           ...(hasDeleteTrig ? { intervening_delete_trigger: true as const } : {}),
+          ...(otherDeletes.length > 0 ? { intervening_other_deletes: otherDeletes } : {}),
+          ...(otherUpdates.length > 0 ? { intervening_other_updates: otherUpdates } : {}),
           ...(same.length > 0 ? { same_value_columns: same } : {}),
           ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
         },
