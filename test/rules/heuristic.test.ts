@@ -666,7 +666,7 @@ describe("config.plaintext-secret (draft)", () => {
 describe("queues.consumer-dlq (draft)", () => {
   it("is unknown, high when a requirement forbids message loss, for a consumer without a DLQ", () => {
     const [r] = only(queuesConsumerDlq, heuristicModel("notify-queue"));
-    expect(r).toMatchObject({ subject: "default.booking-notices", status: "unknown", severity: "high" });
+    expect(r).toMatchObject({ subject: "queues.consumers[0]", status: "unknown", severity: "high" });
     expect(r?.evidence).toContainEqual({ type: "fact", id: "SF-queues-dlq-no-dlq-deleted" });
     const m = heuristicModel("notify-queue");
     expect(only(queuesConsumerDlq, { ...m, requirements: [] })[0]).toMatchObject({ severity: "low" });
@@ -685,14 +685,15 @@ describe("queues.consumer-dlq: a dead letter queue that also receives normal mes
   const withProducer = (into: string) => {
     const m = heuristicModel("clean-queue-worker");
     const env = m.config!.environments[0]!;
-    const dlq = env.queue_consumers.find((c) => env.queue_consumers.some((o) => o.dead_letter_queue === c.queue))!.queue;
+    const dlqIdx = env.queue_consumers.findIndex((c) => env.queue_consumers.some((o) => o.dead_letter_queue === c.queue));
+    const dlq = env.queue_consumers[dlqIdx]!.queue;
     const producer = { type: "queue_producer" as const, name: "OUT", queue: into === "dlq" ? dlq : "unrelated" };
-    return { m, dlq, model: { ...m, config: { ...m.config!, environments: [{ ...env, bindings: [...env.bindings, producer] }] } } };
+    return { m, dlqIdx, model: { ...m, config: { ...m.config!, environments: [{ ...env, bindings: [...env.bindings, producer] }] } } };
   };
 
   it("still asks its consumer for a DLQ when a producer binding sends it messages", () => {
-    const { model, dlq } = withProducer("dlq");
-    expect(only(queuesConsumerDlq, model)).toMatchObject([{ subject: `default.${dlq}`, status: "unknown" }]);
+    const { model, dlqIdx } = withProducer("dlq");
+    expect(only(queuesConsumerDlq, model)).toMatchObject([{ subject: `queues.consumers[${dlqIdx}]`, status: "unknown" }]);
   });
 
   it("keeps exempting the consumer of a DLQ nothing produces into", () => {
@@ -970,7 +971,8 @@ describe("review regressions", () => {
     const m = heuristicModel("clean-queue-worker");
     const env = m.config!.environments[0]!;
     const dlq = env.queue_consumers[0]!.dead_letter_queue!;
+    const dlqIdx = env.queue_consumers.findIndex((c) => c.queue === dlq);
     const other = { ...env, name: "staging", queue_consumers: [], bindings: [{ type: "queue_producer" as const, name: "OUT", queue: dlq }] };
-    expect(only(queuesConsumerDlq, { ...m, config: { ...m.config!, environments: [env, other] } })).toMatchObject([{ status: "unknown", subject: `default.${dlq}` }]);
+    expect(only(queuesConsumerDlq, { ...m, config: { ...m.config!, environments: [env, other] } })).toMatchObject([{ status: "unknown", subject: `queues.consumers[${dlqIdx}]` }]);
   });
 });

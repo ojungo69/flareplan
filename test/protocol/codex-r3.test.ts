@@ -199,6 +199,9 @@ describe("Codex round-3 findings: review --adr ledger verification, proposal ret
     const results = queuesConsumerDlq.evaluate({ ...base, config: cfg });
     expect(results).toHaveLength(3);
     for (const r of results) {
+      expect(r.subject).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
+      expect(r.subject).not.toContain("echo evil");
+      expect(r.subject).not.toContain("UNTRUSTED");
       expect(r.message).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
       expect(r.message).not.toContain("echo evil");
       for (const a of r.actions) {

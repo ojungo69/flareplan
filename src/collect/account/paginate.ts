@@ -34,6 +34,7 @@ export async function paginate(
   let totalPages: number | undefined;
   let totalCount: number | undefined;
   let pageSize: number | undefined;
+  let minNonFinalCount: number | undefined;
   let raw = 0;
   let unmapped = 0;
   let cursor: string | undefined;
@@ -92,6 +93,14 @@ export async function paginate(
       if (total === null) return done("partial", r.items.length < (per_page ?? PER_PAGE) ? "short_page_inferred" : "total_unknown");
       // When total_pages > 1 (or this is a subsequent page), an empty page contradicts the reported page count.
       if (r.items.length === 0 && (fetched > 1 || total >= 2)) return done("partial", "listing_changed");
+      // Before the final page, returning fewer items than page size shows a truncated/mutated page even without total_count.
+      const expectedPageSize = per_page ?? pageSize;
+      if (fetched < total) {
+        minNonFinalCount = Math.min(minNonFinalCount ?? Infinity, r.items.length);
+        if (expectedPageSize !== undefined && (expectedPageSize <= 0 || r.items.length < expectedPageSize)) {
+          return done("partial", "listing_changed");
+        }
+      }
       if (fetched >= total) break;
     } else if (spec.pagination === "cursor") {
       if (r.info.cursor === undefined) break;
@@ -104,5 +113,8 @@ export async function paginate(
   // A missing cursor alone does not prove the end: cf may have dropped or renamed it. total_count must agree.
   if (spec.pagination === "cursor" && totalCount === undefined) return done("partial", "total_unknown");
   if (totalCount !== undefined && raw !== totalCount) return done("partial", "count_mismatch");
+  if (pageSize !== undefined && minNonFinalCount !== undefined && (pageSize <= 0 || minNonFinalCount < pageSize)) {
+    return done("partial", "listing_changed");
+  }
   return done("complete", null);
 }

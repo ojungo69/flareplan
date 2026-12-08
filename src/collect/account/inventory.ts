@@ -17,14 +17,37 @@ export function accountDigest(s: Omit<AccountSnapshot, "id" | "digest">): Digest
 // shortcut: one fixed threshold, make it a setting if projects need another.
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
 
+export type SnapshotFreshnessIssue = "expired" | "future" | "invalid";
+
 /**
- * Whether a result that rests on the snapshot is stale at `now`: a resource may have been created or removed since.
- * The engine adds this flag (not the clock) to the account part of the reuse digest, so crossing the line re-evaluates.
+ * Classifies why an account snapshot cannot be relied upon at `now`, or null when it falls within 7 days of `taken_at`.
+ * The engine folds this issue (not the raw clock) into the account reuse digest so crossing any boundary re-evaluates.
  */
-export const snapshotStale = (s: Pick<AccountSnapshot, "taken_at">, now: string): boolean => {
-  const age = Date.parse(now) - Date.parse(s.taken_at);
-  return !(age >= 0 && age <= STALE_AFTER_MS);
-};
+export function snapshotStaleness(s: Pick<AccountSnapshot, "taken_at">, now: string): SnapshotFreshnessIssue | null {
+  const takenMs = Date.parse(s.taken_at);
+  const nowMs = Date.parse(now);
+  if (!Number.isFinite(takenMs) || !Number.isFinite(nowMs)) return "invalid";
+  const age = nowMs - takenMs;
+  if (age < 0) return "future";
+  if (age > STALE_AFTER_MS) return "expired";
+  return null;
+}
+
+export function snapshotStaleReason(issue: SnapshotFreshnessIssue): string {
+  switch (issue) {
+    case "expired":
+      return "the snapshot is older than 7 days";
+    case "future":
+      return "the snapshot timestamp is in the future";
+    case "invalid":
+      return "the snapshot timestamp is invalid";
+  }
+}
+
+/**
+ * Whether a result that rests on the snapshot cannot be relied upon at `now` (expired, future-dated or invalid).
+ */
+export const snapshotStale = (s: Pick<AccountSnapshot, "taken_at">, now: string): boolean => snapshotStaleness(s, now) !== null;
 
 const reaches = (i: Identity, accountId: string) => i.authenticated && i.accounts.some((a) => a.id === accountId);
 const sameIdentity = (a: Identity, b: Identity) =>

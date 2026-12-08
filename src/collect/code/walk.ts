@@ -17,7 +17,9 @@ const DECLARATION = /\.d\.[cm]?ts$/;
 const CODE_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 const JS_TO_TS: Record<string, string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 // A code key cannot hold whitespace, '#', a quote, a backtick or an invisible or control character (UNSAFE_CHARS), and must fit 300 characters with its kind and symbol.
+const UNSAFE_RE = new RegExp(`[${UNSAFE_CHARS}]`, "u");
 const UNKEYABLE = new RegExp(`[\\s#'\`${UNSAFE_CHARS}]`, "u");
+const MAX_SCOPE_ITEM = 300;
 const KEYABLE = (p: string) => !UNKEYABLE.test(p) && p.length <= 200;
 
 function langOf(path: string): SourceFile["lang"] {
@@ -131,8 +133,17 @@ export async function listFiles(
   let visited = 0;
   let omissions = 0;
   const under = dir === "." ? "" : ` under ${dir}`;
+  const safeUnder = under !== "" && !UNSAFE_RE.test(under) && under.length <= 180 ? under : "";
   const noteCap = (path: string, kind: "file" | "entry" | "omission", limit: number) => {
-    notExamined.push({ item: `${path} and later files${under}: ${kind} cap ${limit} reached`, reason: "too_large" });
+    const suffix = ` and later files${safeUnder}: ${kind} cap ${limit} reached`;
+    const budget = MAX_SCOPE_ITEM - suffix.length;
+    let head = ".";
+    if (!UNSAFE_RE.test(path) && budget > 0) {
+      let cut = path.length <= budget ? path : path.slice(0, budget);
+      if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+      if (cut.length > 0) head = cut;
+    }
+    notExamined.push({ item: `${head}${suffix}`, reason: "too_large" });
     capped = true;
   };
   const pushNote = (path: string, item: string, reason: NotExamined[number]["reason"]): boolean => {

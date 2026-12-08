@@ -8,6 +8,38 @@ const DECL_GLOB = /\.d\.[cm]?ts$/;
 const DEFAULT_MIGRATIONS_DIR = "migrations";
 const hasEntrypoint = (m: Model): boolean => configEntrypoints(m.config).length > 0;
 
+/** Expand simple non-negated character classes `[abc]` in an extension pattern up to `limit` combinations. */
+function expandCharClasses(pattern: string, limit = 64): string[] | null {
+  let out = [""];
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === "*" || ch === "?" || ch === "\\") return null;
+    if (ch === "[") {
+      const close = pattern.indexOf("]", i + 1);
+      if (close < 0) return null;
+      const body = pattern.slice(i + 1, close);
+      if (!body || body.startsWith("!") || body.startsWith("^") || body.includes("-") || body.includes("[")) return null;
+      const chars = [...body];
+      if (out.length * chars.length > limit) return null;
+      out = out.flatMap((prefix) => chars.map((c) => `${prefix}${c}`));
+      i = close;
+      continue;
+    }
+    out = out.map((prefix) => `${prefix}${ch}`);
+  }
+  return out;
+}
+
+/** Whether every possible path extension matches only walked non-`.d.ts` JS/TS sources. */
+function isInventoriedSourceGlob(norm: string): boolean {
+  const base = posix.basename(norm);
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return false;
+  const stem = base.slice(0, dot);
+  const exts = expandCharClasses(base.slice(dot));
+  return exts !== null && exts.every((ext) => SOURCE_GLOB.test(ext) && !DECL_GLOB.test(`${stem}${ext}`));
+}
+
 /** Only a whole path segment is a globstar. Every other star counts toward the backtracking limit. */
 export function allowedCodeGlob(glob: string): boolean {
   return !/[{}]|[@!+*?]\(/.test(glob) && glob.split("/").filter((part) => part !== "**").join("/").split("*").length <= 4;
@@ -58,7 +90,7 @@ export function inventoryLimitsWatch(m: Model, glob: string): boolean {
   const norm = posix.normalize(glob);
   const segs = norm.split("/");
   if (segs.some((s) => s === ".." || s === "node_modules" || (s.startsWith(".") && s !== "."))) return true;
-  if (SOURCE_GLOB.test(norm) && !DECL_GLOB.test(norm)) return false;
+  if (isInventoriedSourceGlob(norm)) return false;
   if (isConfiguredMigrationGlob(m, norm)) return false;
   return true;
 }

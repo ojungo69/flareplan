@@ -3,7 +3,7 @@ import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
 import { type CodeFact, CodeSnapshot, D1Mitigation } from "../../core/schema/code.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
-import type { Binding, ProjectConfig } from "../../core/schema/config.ts";
+import type { Binding, EnvConfig, ProjectConfig } from "../../core/schema/config.ts";
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
@@ -351,6 +351,14 @@ function withEntryExports(
       ...(hasAnyBy ? { exported_by: exportedBy } : {}),
     };
   });
+}
+
+/** Resolves an environment's effective `main`: a literal `env.main` retained after a spread still wins over `*`. */
+export function resolveEnvMain(config: ProjectConfig, env: EnvConfig): { rawMain: string | null; mainUnresolved: boolean } {
+  const unreadMain = env.unresolved.some((u) => u.key === "*" || u.key === "main");
+  if (typeof env.main === "string") return { rawMain: env.main, mainUnresolved: false };
+  if (env.main === null) return { rawMain: null, mainUnresolved: unreadMain };
+  return unreadMain ? { rawMain: null, mainUnresolved: true } : { rawMain: config.main, mainUnresolved: false };
 }
 
 /** Normalized repo-relative Worker entrypoints resolved from top-level and environment `main` fields. */

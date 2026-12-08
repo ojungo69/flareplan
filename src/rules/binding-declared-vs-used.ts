@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { snapshotStale } from "../collect/account/inventory.ts";
+import { resolveEnvMain } from "../collect/code/snapshot.ts";
 import { CONFIG_NAMES } from "../collect/config/detect.ts";
 import { makeAction } from "../core/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -82,7 +83,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 11,
+  version: 12,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -121,8 +122,7 @@ export const bindingDeclaredVsUsed: Rule = {
     const out: CheckResult[] = [];
     for (const env of config.environments) {
       const isTop = env === top;
-      const mainUnresolved = env.unresolved.some((u) => u.key === "*" || u.key === "main");
-      const rawMain = mainUnresolved ? null : env.main !== undefined ? env.main : config.main;
+      const { rawMain, mainUnresolved } = resolveEnvMain(config, env);
       const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
       if (hasPerEntryUses && mainUnresolved) {
         const subject = `${env.name}.main`;

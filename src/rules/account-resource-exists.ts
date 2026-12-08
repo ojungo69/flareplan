@@ -1,5 +1,5 @@
 import { configAccountUnmapped, configAccountUnreadable, UNLABELED } from "../collect/account/identity.ts";
-import { snapshotStale } from "../collect/account/inventory.ts";
+import { snapshotStaleReason, snapshotStaleness } from "../collect/account/inventory.ts";
 import { makeAction } from "../core/actions.ts";
 import type { OpName, Resource } from "../core/schema/account.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -94,7 +94,7 @@ function unresolvedHow(env: string, label: string): string {
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 8,
+  version: 9,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
@@ -126,9 +126,11 @@ export const accountResourceExists: Rule = {
         }),
       ];
     }
-    // A result that rests on an old snapshot is not current: the resource may have been created or removed since.
-    const aged = snapshotStale(account, m.now);
-    const age = aged ? " The snapshot is older than 7 days." : "";
+    // A result that rests on a stale or future/invalid-timestamp snapshot is not current.
+    const staleIssue = snapshotStaleness(account, m.now);
+    const aged = staleIssue !== null;
+    const reasonText = staleIssue ? snapshotStaleReason(staleIssue) : "";
+    const age = staleIssue ? ` ${reasonText[0]!.toUpperCase()}${reasonText.slice(1)}.` : "";
     const out: CheckResult[] = [];
     for (const env of m.config.environments) {
       const deployed = envDeployed(m, env);

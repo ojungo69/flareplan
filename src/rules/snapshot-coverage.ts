@@ -1,5 +1,5 @@
 import { ALLOWLIST } from "../collect/account/allowlist.ts";
-import { snapshotStale } from "../collect/account/inventory.ts";
+import { snapshotStaleReason, snapshotStaleness } from "../collect/account/inventory.ts";
 import { listingAction } from "../collect/account/listing.ts";
 import { makeAction } from "../core/actions.ts";
 import { type OpCoverage, OpName } from "../core/schema/account.ts";
@@ -40,7 +40,7 @@ export function coverageAction(op: OpName, coverage: OpCoverage | undefined, cfV
 
 export const snapshotCoverage: Rule = {
   id: "snapshot.coverage",
-  version: 7,
+  version: 8,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -80,8 +80,9 @@ export const snapshotCoverage: Rule = {
       examined: [m.config!.file, ...(account ? [`account snapshot ${account.id}`] : [])],
       not_examined: account ? [] : [{ item: "account", reason: "not_configured" as const }],
     };
-    // A complete listing older than 7 days may miss resources created or removed since (as account.resource-exists says).
-    const stale = account !== null && snapshotStale(account, m.now);
+    // A complete listing older than 7 days (or dated inconsistently with `now`) may miss resources created or removed since.
+    const staleIssue = account !== null ? snapshotStaleness(account, m.now) : null;
+    const stale = staleIssue !== null;
     return [...ops].sort().map((op) => {
       const coverage = account?.operations.find((o) => o.op === op);
       // Only a complete listing is evidence; anything else means the listing itself is unavailable.
@@ -104,7 +105,7 @@ export const snapshotCoverage: Rule = {
             ...base,
             status: "unknown",
             severity: "medium",
-            message: `${op} was listed completely, but the snapshot is older than 7 days.`,
+            message: `${op} was listed completely, but ${snapshotStaleReason(staleIssue!)}.`,
             evidence,
             actions: [noSnapshotAction(op, "listing_stale")],
           });

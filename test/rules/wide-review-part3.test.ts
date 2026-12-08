@@ -326,7 +326,7 @@ describe("wide-review Commit 3: rules", () => {
       ],
     };
     const sameRes = queuesConsumerDlq.evaluate({ ...m, config: sameAcctCfg });
-    expect(sameRes.find((r) => r.subject === `dlq-worker.${dlqConsumer.queue}`)).toBeUndefined();
+    expect(sameRes.find((r) => r.subject === "environments[1].queues.consumers[0]")).toBeUndefined();
 
     // Same confirmed account via settings label -> exempt.
     const byLabelCfg = {
@@ -344,7 +344,7 @@ describe("wide-review Commit 3: rules", () => {
       },
     });
     expect(queuesConsumerDlq.evaluate({ ...m, config: byLabelCfg, settings: byLabelSettings })
-      .find((r) => r.subject === `dlq-worker.${dlqConsumer.queue}`)).toBeUndefined();
+      .find((r) => r.subject === "environments[1].queues.consumers[0]")).toBeUndefined();
 
     // Different accounts -> NOT exempt.
     const diffAcctCfg = {
@@ -355,11 +355,11 @@ describe("wide-review Commit 3: rules", () => {
       ],
     };
     expect(queuesConsumerDlq.evaluate({ ...m, config: diffAcctCfg }))
-      .toContainEqual(expect.objectContaining({ subject: `dlq-worker.${dlqConsumer.queue}`, status: "unknown" }));
+      .toContainEqual(expect.objectContaining({ subject: "environments[1].queues.consumers[0]", status: "unknown" }));
 
     // Unconfirmed accounts (no hash, no shared settings label) -> NOT exempt.
     expect(queuesConsumerDlq.evaluate({ ...m, config: byLabelCfg, settings: ProjectSettings.parse({ project: "p" }) }))
-      .toContainEqual(expect.objectContaining({ subject: `dlq-worker.${dlqConsumer.queue}`, status: "unknown" }));
+      .toContainEqual(expect.objectContaining({ subject: "environments[1].queues.consumers[0]", status: "unknown" }));
 
     // Producer sending normal messages to the DLQ on the same account -> NOT exempt.
     const withProdCfg = {
@@ -370,6 +370,6 @@ describe("wide-review Commit 3: rules", () => {
       ],
     };
     expect(queuesConsumerDlq.evaluate({ ...m, config: withProdCfg }))
-      .toContainEqual(expect.objectContaining({ subject: `dlq-worker.${dlqConsumer.queue}`, status: "unknown" }));
+      .toContainEqual(expect.objectContaining({ subject: "environments[1].queues.consumers[0]", status: "unknown" }));
   });
 });

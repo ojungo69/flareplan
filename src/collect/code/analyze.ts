@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, type Ctx, type Draft, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, boundNames, type Ctx, type Draft, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -237,9 +237,12 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
         const d = s.declaration;
         if ((d.type === "ClassDeclaration" || d.type === "FunctionDeclaration") && d.id?.type === "Identifier") {
           named.push({ exported: d.id.name, local: d.id.name, from: null });
+        } else if (d.type === "TSEnumDeclaration" && d.id?.type === "Identifier") {
+          named.push({ exported: d.id.name, local: null, from: null });
         } else if (d.type === "VariableDeclaration") {
           for (const v of d.declarations as N[]) {
             if (v.id?.type === "Identifier") named.push({ exported: v.id.name, local: v.id.name, from: null });
+            else for (const name of boundNames(v.id)) named.push({ exported: name, local: null, from: null });
           }
         }
       }

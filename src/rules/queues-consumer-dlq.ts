@@ -8,7 +8,7 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 6,
+  version: 7,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -50,8 +50,8 @@ export const queuesConsumerDlq: Rule = {
           sameAccount(other, env) === true && other.queue_consumers.some((o) => o.dead_letter_queue === c.queue),
         );
         if (!producedInto && isDlq && unresolvedProducers.length === 0) continue;
-        const subject = `${env.name}.${c.queue}`.slice(0, 300);
-        const consumerPath = env.name === "default" ? `queues.consumers[${consumerIndex}]` : `environments[${envIndex}].queues.consumers[${consumerIndex}]`;
+        const consumerPath = envIndex === 0 && env.name === "default" ? `queues.consumers[${consumerIndex}]` : `environments[${envIndex}].queues.consumers[${consumerIndex}]`;
+        const subject = consumerPath;
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, severity, scope };
         const params = { env_index: envIndex, consumer_index: consumerIndex, config_path: consumerPath };

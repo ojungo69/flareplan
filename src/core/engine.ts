@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import * as z from "zod";
-import { snapshotStale } from "../collect/account/inventory.ts";
+import { snapshotStaleness } from "../collect/account/inventory.ts";
 import { loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../collect/config/inheritance.ts";
@@ -28,8 +28,8 @@ const PARTS: Record<ModelPart, (m: Model) => Digest> = {
   settings: (m) => digest(m.settings),
   config: (m) => digest(m.config),
   code: (m) => m.code.digest,
-  // The snapshot's age enters only as the stale flag the rules read, so a result made current is not reused once stale.
-  account: (m) => (m.account ? digest({ snapshot: m.account.digest, stale: snapshotStale(m.account, m.now) }) : digest(null)),
+  // The snapshot's age enters only via its staleness classification, so crossing expiry/clock boundaries invalidates reuse.
+  account: (m) => (m.account ? digest({ snapshot: m.account.digest, stale: snapshotStaleness(m.account, m.now) }) : digest(null)),
   requirements: (m) => merkle(m.requirements.map((r) => [r.id, r.digest] as const)),
   decisions: (m) => merkle(m.decisions.map((d) => [d.id, d.revision] as const)),
   obligation_tests: (m) => digest(m.obligationTests ? merkle([...m.obligationTests]) : null),

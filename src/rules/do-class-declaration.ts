@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { resolveEnvMain } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -7,7 +8,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 10,
+  version: 11,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -29,8 +30,7 @@ export const doClassDeclaration: Rule = {
     for (const env of m.config?.environments ?? []) {
       const prefix = env.name === "default" ? "" : `env.${env.name}.`;
       const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
-      const mainUnresolved = unread("main");
-      const rawMain = mainUnresolved ? null : env.main !== undefined ? env.main : m.config!.main;
+      const { rawMain, mainUnresolved } = resolveEnvMain(m.config!, env);
       const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
       const classes = new Set(
         entryPath === null

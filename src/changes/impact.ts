@@ -177,7 +177,7 @@ async function readStatuses(root: StateRoot): Promise<Record<string, StatusRecor
   }
 }
 
-interface StatusChange { rule: string; from: CheckResult["status"]; to: CheckResult["status"]; after: Digest; occurrence: number }
+interface StatusChange { rule: string; from: CheckResult["status"]; to: CheckResult["status"]; after: Digest }
 
 /**
  * Last status per rule and subject, kept in the private state dir so a status change can be told from "unchanged" (spec §7 step 5).
@@ -197,10 +197,9 @@ async function statusChanges(root: StateRoot, results: readonly CheckResult[], d
     const k = statusKey(r.rule, r.subject);
     const before = prev?.[k];
     const transition = before !== undefined && before.status !== r.status;
-    const n = before === undefined ? 0 : transition ? before.n + 1 : before.n;
-    next[k] = { status: r.status, n };
+    next[k] = { status: r.status, n: 0 };
     if (transition) {
-      changed.set(r.subject, [...(changed.get(r.subject) ?? []), { rule: r.rule, from: before.status, to: r.status, after: r.inputs_digest, occurrence: n }]);
+      changed.set(r.subject, [...(changed.get(r.subject) ?? []), { rule: r.rule, from: before.status, to: r.status, after: r.inputs_digest }]);
     }
   }
   const save = async () => {
@@ -245,6 +244,19 @@ export async function notifyingImpacts(root: StateRoot, m: Model, now: string): 
  */
 export async function computeImpacts(root: StateRoot, m: Model, now: string, results?: readonly CheckResult[], deferredRules?: ReadonlySet<string>): Promise<ChangeImpact[]> {
   const ledger = await openLedger(root);
+  const existingImpacts = results ? await ledger.list("ChangeImpact") : [];
+  const priorStatusExits = (decisionId: string, d: Decision, rule: string, subject: string, to: CheckResult["status"]): number => {
+    let count = 0;
+    for (const imp of existingImpacts) {
+      if (imp.decision !== decisionId || !("rule_status_changed" in imp.trigger)) continue;
+      const t = imp.trigger.rule_status_changed;
+      if (t.rule !== rule || t.from !== to) continue;
+      if (t.subject === subject || (t.subject === undefined && (subject === d.id || Object.hasOwn(d.deps.facts, subject)))) {
+        count++;
+      }
+    }
+    return count;
+  };
   const status = results ? await statusChanges(root, results, deferredRules) : null;
   const statusChanged = status?.changed ?? new Map<string, StatusChange[]>();
   const written: ChangeImpact[] = [];
@@ -277,7 +289,8 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
         const transition = { rule: c.rule, from: c.from, to: c.to };
         const key = `${canonicalize({ rule_status_changed: transition })}\0${subject}`;
         const trigger = { rule_status_changed: { ...transition, subject } };
-        planned.set(key, { trigger, before: null, after: c.after, reasons: [d.context], notify: true, occurrence: c.occurrence > 1 ? c.occurrence : undefined });
+        const exits = priorStatusExits(d.id, d, c.rule, subject, c.to);
+        planned.set(key, { trigger, before: null, after: c.after, reasons: [d.context], notify: true, occurrence: exits > 0 ? exits : undefined });
       }
     }
     for (const id of Object.keys(d.deps.facts)) if (d.deps.facts[id] !== cur.facts[id]) silent({ fact_changed: id });

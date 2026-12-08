@@ -178,16 +178,16 @@ describe("Codex round-2 findings: rules, changes and lock", () => {
       });
 
     // Clean config exempts the DLQ consumer.
-    expect(queuesConsumerDlq.evaluate({ ...base, config: makeCfg([]) }).filter((r) => r.subject === "dlq.jobs-dlq")).toEqual([]);
+    expect(queuesConsumerDlq.evaluate({ ...base, config: makeCfg([]) }).filter((r) => r.subject === "environments[1].queues.consumers[0]")).toEqual([]);
 
     // Same-account unresolved producer config keeps the DLQ consumer check unknown.
     for (const key of ["queues.producers", "queues", "*", "env"]) {
       const results = queuesConsumerDlq
         .evaluate({ ...base, config: makeCfg([{ key, reason: "non-literal value" }]) })
-        .filter((r) => r.subject === "dlq.jobs-dlq");
+        .filter((r) => r.subject === "environments[1].queues.consumers[0]");
       expect(results, `unresolved=${key}`).toEqual([
         expect.objectContaining({
-          subject: "dlq.jobs-dlq",
+          subject: "environments[1].queues.consumers[0]",
           status: "unknown",
           actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_producers_unresolved" }) })],
         }),
