@@ -19,7 +19,7 @@ import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
 import { doClassUntrusted } from "../rules/do-class-declaration.ts";
 import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { isSecretsFile } from "./attest.ts";
-import { codeWatchDigest, matchesCodeGlob } from "./code-watch.ts";
+import { CODE_GLOBS_VERSION, codeWatchDigest, isLegacyIncompatibleCodeGlob, matchesCodeGlob } from "./code-watch.ts";
 import { assertProposalDigestLocked, codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBaseLocked } from "./proposal.ts";
 import { withEditLock } from "./requirements.ts";
 
@@ -173,6 +173,7 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps, keep?: Dec
   return {
     ...deps,
     code_globs: Object.fromEntries(globs),
+    code_globs_version: CODE_GLOBS_VERSION,
     ...(unscanned.length > 0 ? { unscanned_code: unscanned } : {}),
   };
 }
@@ -184,8 +185,26 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps, keep?: Dec
 function asRecorded(was: DecisionDeps, now: DecisionDeps, cited: DecisionDeps, rebase = false): DecisionDeps {
   const keep = (part: "requirements" | "facts" | "code") =>
     rebase ? now[part] : Object.fromEntries(Object.entries(now[part]).filter(([k]) => Object.hasOwn(cited[part], k) || Object.hasOwn(was[part], k)));
-  const codeGlobs = rebase ? now.code_globs : was.code_globs && Object.fromEntries(Object.entries(now.code_globs ?? {}).filter(([k]) => Object.hasOwn(was.code_globs!, k)));
-  return { ...now, requirements: keep("requirements"), facts: keep("facts"), code: keep("code"), code_globs: codeGlobs, unscanned_code: was.unscanned_code, rules: was.rules };
+  const codeGlobs = rebase
+    ? now.code_globs
+    : was.code_globs &&
+      Object.fromEntries(
+        Object.entries(was.code_globs)
+          .filter(([k]) => Object.hasOwn(now.code_globs ?? {}, k))
+          .map(([k, prevDigest]) => [k, isLegacyIncompatibleCodeGlob(was, k) ? prevDigest : (now.code_globs?.[k] ?? null)]),
+      );
+  const { code_globs_version: _v, ...restNow } = now;
+  const version = rebase ? now.code_globs_version : was.code_globs_version;
+  return {
+    ...restNow,
+    requirements: keep("requirements"),
+    facts: keep("facts"),
+    code: keep("code"),
+    code_globs: codeGlobs,
+    ...(version !== undefined ? { code_globs_version: version } : {}),
+    unscanned_code: was.unscanned_code,
+    rules: was.rules,
+  };
 }
 
 /** Decision.inputs_digest: a Merkle hash over the proposal and every recorded dependency (spec §6.3). */
@@ -199,6 +218,7 @@ export function decisionInputsDigest(proposalDigest: Digest, deps: DecisionDeps)
     ...entries("fact", deps.facts),
     ...entries("code", deps.code),
     ...Object.entries(deps.code_globs ?? {}).map(([glob, d]) => [`code-glob:${glob}`, digest(d)] as const),
+    ...(deps.code_globs_version !== undefined ? ([["code-globs-version", digest(deps.code_globs_version)]] as const) : []),
   ]);
 }
 

@@ -77,7 +77,8 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       if (b.type !== "d1") continue;
       // shortcut: a migrations_pattern glob is not matched, so its binding gets no constraint; match it if that hides real ones.
       if (b.migrations_pattern) notExamined.push({ item: posix.join(configDir, b.migrations_pattern), reason: "other" });
-      const dir = hidden || b.migrations_pattern ? null : posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR));
+      const rawDir = hidden || b.migrations_pattern ? null : posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR));
+      const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
       dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
     }

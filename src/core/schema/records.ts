@@ -122,6 +122,8 @@ export const DecisionDeps = z.object({
   facts: z.record(SfId, Digest),
   code: z.record(z.union([CodeKey, RelPath]), Digest),
   code_globs: z.record(z.string().max(200), Digest.nullable()).optional(),
+  /** Version of the `code_globs` matcher (2 = normalized globs); absent on legacy records written before normalization. */
+  code_globs_version: z.literal(2).optional(),
   /** Paths in `code` matching a watched glob that were outside the code snapshot's scanned files when recorded. */
   unscanned_code: z.array(RelPath).optional(),
   snapshot: SnapId.nullable(),

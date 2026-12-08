@@ -125,25 +125,27 @@ describe("Codex round-5 findings: paginate, dlq subject, impact IDs and snapshot
           bindings: [],
           queue_consumers: [
             { queue: hostileQueue, max_retries: 3, dead_letter_queue: "missing-dlq; echo evil" },
-            { queue: "relay", max_retries: 3, dead_letter_queue: hostileDlq },
           ],
           unresolved: [],
         },
-        { ...env0, name: hostileEnv, account_id_hash: sha(1), bindings: [], queue_consumers: [{ queue: hostileDlq, max_retries: 3, dead_letter_queue: null }], unresolved: [{ key: "queues.producers", reason: "dynamic" }] },
+        {
+          ...env0,
+          name: hostileEnv,
+          account_id_hash: sha(1),
+          bindings: [],
+          queue_consumers: [
+            { queue: "relay", max_retries: 3, dead_letter_queue: hostileDlq },
+            { queue: hostileDlq, max_retries: 3, dead_letter_queue: null },
+          ],
+          unresolved: [{ key: "queues.producers", reason: "dynamic" }],
+        },
         { ...env0, name: "nondlq", account_id_hash: sha(2), bindings: [], queue_consumers: [{ queue: hostileQueue, max_retries: 3, dead_letter_queue: null }], unresolved: [] },
       ],
     });
-    const deployedSettings = ProjectSettings.parse({
-      project: "p",
-      environments: {
-        default: { account: "a", deployed: true },
-        [hostileEnv]: { account: "a", deployed: true },
-      },
-    });
-    const results = queuesConsumerDlq.evaluate({ ...baseModel, config: cfg, settings: deployedSettings });
+    const results = queuesConsumerDlq.evaluate({ ...baseModel, config: cfg });
     expect(results.map((r) => r.subject)).toEqual([
       "queues.consumers[0]",
-      "environments[1].queues.consumers[0]",
+      "environments[1].queues.consumers[1]",
       "environments[2].queues.consumers[0]",
     ]);
     for (const r of results) {

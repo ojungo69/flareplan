@@ -365,7 +365,7 @@ function serializeStaticVal(v: StaticVal): string {
 type Role = "env" | "batch" | "messages" | "message";
 type Decl = NonNullable<ReturnType<typeof declarationOf>>;
 type AckOrigin = { kind: "param"; index: number } | { kind: "decl"; decl: Decl };
-type Target = { fn: N; given: Map<string, Role>; givenValues: Map<string, StaticVal>; undefinedParams: Set<number>; args: N[]; unconfirmed?: boolean };
+type Target = { fn: N; given: Map<string, Role>; givenValues: Map<string, StaticVal>; paramValues: Map<number, StaticVal>; args: N[]; unconfirmed?: boolean };
 type Bound = {
   scope: N;
   from: N | null;
@@ -427,8 +427,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   const keyOf = (t: Target) => {
     const roles = [...t.given].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, role]) => `${name}:${role}`).join("\0");
     const vals = [...t.givenValues].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, v]) => `${name}=${serializeStaticVal(v)}`).join("\0");
-    const undef = [...t.undefinedParams].sort((a, b) => a - b).join(",");
-    return `${ctx.index.get(t.fn)}\0${roles}\x01${vals}\x02${undef}`;
+    const params = [...t.paramValues].sort(([a], [b]) => a - b).map(([idx, v]) => `${idx}=${serializeStaticVal(v)}`).join("\0");
+    return `${ctx.index.get(t.fn)}\0${roles}\x01${vals}\x02${params}`;
   };
   const topValues = new Map<string, N>();
   const topConsts = new Map<string, N>();
@@ -537,7 +537,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return false;
   };
 
-  const scopeOf = (f: N, given: Map<string, Role>, givenValues: Map<string, StaticVal>, undefinedParams: ReadonlySet<number>, captured?: (ref: N) => Bound | null) => {
+  const scopeOf = (f: N, given: Map<string, Role>, givenValues: Map<string, StaticVal>, paramValues: ReadonlyMap<number, StaticVal>, captured?: (ref: N) => Bound | null) => {
     const nodes = nodesWithin(ctx, f);
     const bound = new Map<string, Bound[]>();
     const bind = (name: string, b: Bound) => bound.set(name, [...(bound.get(name) ?? []), b]);
@@ -1004,7 +1004,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const withArgs = (fn: N, args: N[], message = false, argsKnown = true, unconfirmed = false): Target => {
       const given = new Map<string, Role>();
       const givenValues = new Map<string, StaticVal>();
-      const undefinedParams = new Set<number>();
+      const paramValues = new Map<number, StaticVal>();
       let spreadSeen = false;
       for (const [i, p] of fn.params.entries()) {
         const arg = args[i];
@@ -1027,8 +1027,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         } else if (argsKnown && !spreadSeen && !(message && i === args.length)) {
           argVal = { kind: "prim", value: undefined };
         }
-        if (argVal?.kind === "prim" && argVal.value === undefined) undefinedParams.add(i);
         if (!argVal) continue;
+        paramValues.set(i, argVal);
         if (p.type === "Identifier") givenValues.set(p.name, argVal);
         else if (p.type === "AssignmentPattern") {
           if (p.left.type === "Identifier") givenValues.set(p.left.name, argVal);
@@ -1062,7 +1062,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           }
         }
       }
-      return unconfirmed ? { fn, given, givenValues, undefinedParams, args, unconfirmed: true } : { fn, given, givenValues, undefinedParams, args };
+      return unconfirmed ? { fn, given, givenValues, paramValues, args, unconfirmed: true } : { fn, given, givenValues, paramValues, args };
     };
     const leafMemo = new Map<N, N[]>();
     const leavesOf = (expr: N, depth = 0): N[] => {
@@ -1618,6 +1618,70 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       return false;
     };
+    const destructuringObjectVal = (objPat: N, depth: number): StaticVal | null => {
+      if (depth > MAX_STATIC_DEPTH) return null;
+      const paramIdx = (f.params as N[]).indexOf(objPat);
+      if (paramIdx >= 0) return paramValues.get(paramIdx) ?? null;
+      const parent = ctx.parent.get(objPat);
+      if (!parent) return null;
+      if (parent.type === "VariableDeclarator" && parent.id === objPat && parent.init) {
+        const u = unwrap(parent.init);
+        return staticValueOf(parent.init, 0, u.type === "Identifier" ? u : undefined);
+      }
+      if (parent.type === "AssignmentExpression" && parent.left === objPat && parent.operator === "=") {
+        const u = unwrap(parent.right);
+        return staticValueOf(parent.right, 0, u.type === "Identifier" ? u : undefined);
+      }
+      if (parent.type === "AssignmentPattern" && parent.left === objPat) {
+        if (assignmentDefaultRuns(parent, depth + 1)) {
+          const pIdx = (f.params as N[]).indexOf(parent);
+          return pIdx >= 0 ? pureObjectDefault(parent.right) : staticValueOf(parent.right);
+        }
+        const pIdx = (f.params as N[]).indexOf(parent);
+        if (pIdx >= 0) return paramValues.get(pIdx) ?? null;
+      }
+      return null;
+    };
+    const assignmentDefaultRuns = (p: N, depth = 0): boolean => {
+      if (depth > MAX_STATIC_DEPTH) return false;
+      const paramIdx = (f.params as N[]).indexOf(p);
+      if (paramIdx >= 0) {
+        const pv = paramValues.get(paramIdx);
+        return pv?.kind === "prim" && pv.value === undefined;
+      }
+      const parent = ctx.parent.get(p);
+      if (!parent) return false;
+      if (parent.type === "Property" && parent.value === p) {
+        const key = keyName(parent.key, parent.computed);
+        const objPat = ctx.parent.get(parent);
+        if (key === null || objPat?.type !== "ObjectPattern") return false;
+        const objVal = destructuringObjectVal(objPat, depth + 1);
+        if (!objVal || objVal.kind !== "obj") return false;
+        const pv = propOfObj(objVal, key);
+        return pv?.kind === "prim" && pv.value === undefined;
+      }
+      if (parent.type === "ArrayPattern") {
+        const elemIdx = (parent.elements as (N | null)[]).indexOf(p);
+        if (elemIdx < 0) return false;
+        const arrParent = ctx.parent.get(parent);
+        let arrExpr: N | null = null;
+        if (arrParent?.type === "VariableDeclarator" && arrParent.id === parent && arrParent.init) arrExpr = unwrap(arrParent.init);
+        else if (arrParent?.type === "AssignmentExpression" && arrParent.left === parent && arrParent.operator === "=") arrExpr = unwrap(arrParent.right);
+        else if (arrParent?.type === "AssignmentPattern" && arrParent.left === parent && assignmentDefaultRuns(arrParent, depth + 1)) arrExpr = unwrap(arrParent.right);
+        if (!arrExpr || arrExpr.type !== "ArrayExpression") return false;
+        const els = arrExpr.elements as (N | null)[];
+        const checkLimit = Math.min(elemIdx + 1, els.length);
+        for (let i = 0; i < checkLimit; i++) {
+          if (els[i]?.type === "SpreadElement") return false;
+        }
+        if (elemIdx >= els.length) return true;
+        const el = els[elemIdx];
+        if (!el) return true;
+        const ev = staticValueOf(el);
+        return ev?.kind === "prim" && ev.value === undefined;
+      }
+      return false;
+    };
     const branchReachable = (node: N): boolean => {
       for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== f && p; cur = p, p = ctx.parent.get(p)) {
         if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
@@ -1648,8 +1712,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         } else if (p.type === "SwitchStatement") {
           if (!switchCaseReachable(p, cur)) return false;
         } else if (p.type === "AssignmentPattern" && p.right === cur) {
-          const paramIdx = (f.params as N[]).indexOf(p);
-          if (paramIdx < 0 || !undefinedParams.has(paramIdx)) return false;
+          if (!assignmentDefaultRuns(p)) return false;
         }
       }
       return true;
@@ -1688,8 +1751,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     let effective = t;
     let effectiveOrigins = argOrigins;
     let key = part ? `${part}:${keyOf(effective)}` : keyOf(effective);
-    if (!followed.has(key) && (effective.givenValues.size > 0 || effective.undefinedParams.size > 0) && (fnVisits.get(effective.fn) ?? 0) >= MAX_SPECIALIZED_VISITS) {
-      effective = { ...effective, givenValues: new Map(), undefinedParams: new Set() };
+    if (!followed.has(key) && (effective.givenValues.size > 0 || effective.paramValues.size > 0) && (fnVisits.get(effective.fn) ?? 0) >= MAX_SPECIALIZED_VISITS) {
+      effective = { ...effective, givenValues: new Map(), paramValues: new Map() };
       effectiveOrigins = undefined;
       key = part ? `${part}:${keyOf(effective)}` : keyOf(effective);
     }
@@ -1700,10 +1763,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const own: Visit = { nodes: [], unseen: [], ackOrigins: [], asyncAckOrigins: [] };
     followed.set(key, own);
     fnAsync.set(key, Boolean(effective.fn.async));
-    visit(effective.fn, key, own, effective.given, effective.givenValues, effective.undefinedParams, owner);
+    visit(effective.fn, key, own, effective.given, effective.givenValues, effective.paramValues, owner);
   };
-  const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, givenValues: Map<string, StaticVal>, undefinedParams: ReadonlySet<number>, parent?: Lexical) => {
-    const s = scopeOf(f, names, givenValues, undefinedParams, parent?.scope.resolve);
+  const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, givenValues: Map<string, StaticVal>, paramValues: ReadonlyMap<number, StaticVal>, parent?: Lexical) => {
+    const s = scopeOf(f, names, givenValues, paramValues, parent?.scope.resolve);
     roleAt.set(key, s.roleOf);
     const lexical: Lexical = { key, scope: s, parts: new Set(), parent };
     // A nested helper is evaluated where it is called, with the roles of its captured scope and arguments.
@@ -1825,11 +1888,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     if (prop.type === "Property" && keyName(prop.key, prop.computed) === "messages" && prop.value.type === "Identifier") roles.set(prop.value.name, "messages");
   }
   if (!entryEnv) for (const name of boundNames(env)) roles.set(name, "env");
-  visit(root, null, null, roles, new Map(), new Set());
+  visit(root, null, null, roles, new Map(), new Map());
   // JavaScript runs some functions without a call written for them (a getter read, a thenable awaited): one no call
   // was seen for still counts, where it is written.
   for (const { fn, owner } of deferred) {
-    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map(), givenValues: new Map(), undefinedParams: new Set(), args: [] }, owner.key ?? fn.start, owner);
+    if (!called.has(placement(fn, owner))) follow({ fn, given: new Map(), givenValues: new Map(), paramValues: new Map(), args: [] }, owner.key ?? fn.start, owner);
   }
   // A function runs at every position in the consumer its callers run at, through any chain of calls (recursion too):
   // its effects and unseen code count at each of them.

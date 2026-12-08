@@ -7,7 +7,7 @@ import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Decision, DecisionDeps, SourceFact } from "../core/schema/records.ts";
-import { allowedCodeGlob, codeWatchDigest, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
+import { allowedCodeGlob, codeWatchDigest, comparableCodeGlobBaseline, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 
 // The signature is the contract that explain and check --full call (spec §7.1).
 export type PredicateStatus = "fired" | "not_fired" | "not_evaluated";
@@ -76,7 +76,7 @@ export function evaluatePredicate(p: Predicate, prev: DecisionDeps, cur: Decisio
       return hasUnverified() ? "not_evaluated" : "not_fired";
     }
     if (prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
-      const before = prev.code_globs[p.code_changed];
+      const before = comparableCodeGlobBaseline(prev, p.code_changed);
       const after = codeWatchDigest(m, p.code_changed);
       // Recorded dependencies also include files outside the source scan, such as a registered test.
       if (before == null || after === null) return "not_evaluated";

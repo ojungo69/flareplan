@@ -199,22 +199,24 @@ describe("Codex round-3 findings: review --adr ledger verification, proposal ret
           bindings: [],
           queue_consumers: [
             { queue: hostileQueue, max_retries: 3, dead_letter_queue: "missing-dlq; echo evil" },
-            { queue: "relay", max_retries: 3, dead_letter_queue: hostileDlq },
           ],
           unresolved: [],
         },
-        { ...env0, name: hostileEnv, account_id_hash: sha(1), bindings: [], queue_consumers: [{ queue: hostileDlq, max_retries: 3, dead_letter_queue: null }], unresolved: [{ key: "queues.producers", reason: "dynamic" }] },
+        {
+          ...env0,
+          name: hostileEnv,
+          account_id_hash: sha(1),
+          bindings: [],
+          queue_consumers: [
+            { queue: "relay", max_retries: 3, dead_letter_queue: hostileDlq },
+            { queue: hostileDlq, max_retries: 3, dead_letter_queue: null },
+          ],
+          unresolved: [{ key: "queues.producers", reason: "dynamic" }],
+        },
         { ...env0, name: "nondlq", account_id_hash: sha(2), bindings: [], queue_consumers: [{ queue: hostileQueue, max_retries: 3, dead_letter_queue: null }], unresolved: [] },
       ],
     });
-    const deployedSettings = ProjectSettings.parse({
-      project: "p",
-      environments: {
-        default: { account: "a", deployed: true },
-        [hostileEnv]: { account: "a", deployed: true },
-      },
-    });
-    const results = queuesConsumerDlq.evaluate({ ...base, config: cfg, settings: deployedSettings });
+    const results = queuesConsumerDlq.evaluate({ ...base, config: cfg });
     expect(results).toHaveLength(3);
     for (const r of results) {
       expect(r.subject).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");

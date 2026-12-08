@@ -77,7 +77,8 @@ describe("Codex round-19 protocol, queues & discover findings", () => {
         }),
       );
 
-      // Positive control: deployed: true matches normally.
+      // Even when both environments are marked deployed: true, cross-env consumers remain unknown
+      // because environments deploy independently and remote consumer subscriptions are not inspected.
       const bothDeployedSettings = ProjectSettings.parse({
         project: "p",
         environments: {
@@ -90,7 +91,20 @@ describe("Codex round-19 protocol, queues & discover findings", () => {
         config: cfg,
         settings: bothDeployedSettings,
       });
-      expect(deployedRes).toEqual([]);
+      expect(deployedRes).toContainEqual(
+        expect.objectContaining({
+          subject: "queues.consumers[0]",
+          status: "unknown",
+          actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_without_consumer" }) })],
+        }),
+      );
+      expect(deployedRes).toContainEqual(
+        expect.objectContaining({
+          subject: "environments[1].queues.consumers[0]",
+          status: "unknown",
+          actions: [expect.objectContaining({ why: expect.objectContaining({ template: "consumer_without_dlq" }) })],
+        }),
+      );
 
       // Same-environment control: a single undeployed staging environment holding both consumers sees its own consumer.
       const sameEnvCfg = {

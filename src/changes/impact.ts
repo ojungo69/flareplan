@@ -8,7 +8,7 @@ import { CodeKey, Status } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
-import { codeWatchDigest, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
+import { codeWatchDigest, comparableCodeGlobBaseline, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 import { absentWatchedPaths, currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
@@ -46,7 +46,7 @@ function digestsOf(
     const before = pick(prev);
     const after = pick(cur);
     if (!exactPath && prev.code_globs && Object.hasOwn(prev.code_globs, p.code_changed)) {
-      const baseline = prev.code_globs[p.code_changed] ?? null;
+      const baseline = comparableCodeGlobBaseline(prev, p.code_changed);
       const scan = codeWatchDigest(m, p.code_changed);
       const combined = { before: digest({ scan: baseline, dependencies: before }), after: digest({ scan, dependencies: after }) };
       const edits = new Set<string>();

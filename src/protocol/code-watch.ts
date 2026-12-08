@@ -126,7 +126,8 @@ function migrationDirs(m: Model): Set<string> {
     const hidden = env.unresolved.some((u) => u.key === "d1_databases");
     for (const b of env.bindings) {
       if (b.type !== "d1" || hidden || b.migrations_pattern) continue;
-      dirs.add(posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR)));
+      const norm = posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR));
+      dirs.add(norm === "/" ? "/" : norm.replace(/\/+$/, "") || ".");
     }
   }
   return dirs;
@@ -159,6 +160,28 @@ export function inventoryLimitsWatch(m: Model, glob: string): boolean {
   if (hasEntrypoint(m)) return true;
   if (isInventoriedSourceGlob(norm)) return false;
   return true;
+}
+
+export const CODE_GLOBS_VERSION = 2 as const;
+
+/** Whether a recorded `code_globs` entry was computed with a pre-normalization matcher whose results differ for `glob`. */
+export function isLegacyIncompatibleCodeGlob(
+  deps: { code_globs?: Record<string, Digest | null>; code_globs_version?: number },
+  glob: string,
+): boolean {
+  if (!deps.code_globs || !Object.hasOwn(deps.code_globs, glob)) return false;
+  const norm = normalizeCodeGlob(glob);
+  return norm !== null && norm !== glob && deps.code_globs_version !== CODE_GLOBS_VERSION;
+}
+
+/** Recorded baseline digest for `glob` when compatible with current normalized matching; null if missing or legacy-incompatible. */
+export function comparableCodeGlobBaseline(
+  deps: { code_globs?: Record<string, Digest | null>; code_globs_version?: number },
+  glob: string,
+): Digest | null {
+  if (!deps.code_globs || !Object.hasOwn(deps.code_globs, glob)) return null;
+  if (isLegacyIncompatibleCodeGlob(deps, glob)) return null;
+  return deps.code_globs[glob] ?? null;
 }
 
 /** The digest of the matching scanned set, including an empty set. A partial or incomplete inventory cannot establish that set. */

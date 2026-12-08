@@ -164,15 +164,18 @@ describe("Codex round-2 findings: rules, changes and lock", () => {
             name: "default",
             account_id_hash: sha(1),
             bindings: [],
-            queue_consumers: [{ queue: "jobs", max_retries: 3, dead_letter_queue: "jobs-dlq" }],
+            queue_consumers: [
+              { queue: "jobs", max_retries: 3, dead_letter_queue: "jobs-dlq" },
+              { queue: "jobs-dlq", max_retries: 3, dead_letter_queue: null },
+            ],
             unresolved: [],
           },
           {
             ...env0,
-            name: "dlq",
+            name: "other",
             account_id_hash: sha(1),
             bindings: [],
-            queue_consumers: [{ queue: "jobs-dlq", max_retries: 3, dead_letter_queue: null }],
+            queue_consumers: [],
             unresolved,
           },
         ],
@@ -182,24 +185,21 @@ describe("Codex round-2 findings: rules, changes and lock", () => {
       project: "p",
       environments: {
         default: { account: "main", deployed: true },
-        dlq: { account: "main", deployed: true },
+        other: { account: "main", deployed: true },
       },
     });
 
-    // Clean config exempts the deployed DLQ consumer.
-    expect(
-      queuesConsumerDlq.evaluate({ ...base, config: makeCfg([]), settings: deployedSettings })
-        .filter((r) => r.subject === "environments[1].queues.consumers[0]"),
-    ).toEqual([]);
+    // Clean config exempts the same-environment DLQ consumer.
+    expect(queuesConsumerDlq.evaluate({ ...base, config: makeCfg([]), settings: deployedSettings })).toEqual([]);
 
     // Same-account unresolved producer config keeps the DLQ consumer check unknown.
     for (const key of ["queues.producers", "queues", "*", "env"]) {
       const results = queuesConsumerDlq
         .evaluate({ ...base, config: makeCfg([{ key, reason: "non-literal value" }]), settings: deployedSettings })
-        .filter((r) => r.subject === "environments[1].queues.consumers[0]");
+        .filter((r) => r.subject === "queues.consumers[1]");
       expect(results, `unresolved=${key}`).toEqual([
         expect.objectContaining({
-          subject: "environments[1].queues.consumers[0]",
+          subject: "queues.consumers[1]",
           status: "unknown",
           actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_producers_unresolved" }) })],
         }),

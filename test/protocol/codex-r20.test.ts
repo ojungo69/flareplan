@@ -81,7 +81,8 @@ describe("Codex round-20 DLQ deployment & watched deletion findings", () => {
       });
       expect(bothUnknownRes).toHaveLength(2);
 
-      // Positive control 1: both explicitly deployed: true in settings -> matched.
+      // Even when settings or workers.list confirm deployment of both Workers, cross-env DLQ checks remain unknown
+      // because workers.list does not prove queue consumer subscriptions in the other environment.
       const bothDeployedSettings = ProjectSettings.parse({
         project: "p",
         environments: {
@@ -89,9 +90,14 @@ describe("Codex round-20 DLQ deployment & watched deletion findings", () => {
           staging: { account: "main", deployed: true },
         },
       });
-      expect(queuesConsumerDlq.evaluate({ ...m, config: cfg, settings: bothDeployedSettings })).toEqual([]);
+      expect(queuesConsumerDlq.evaluate({ ...m, config: cfg, settings: bothDeployedSettings })).toContainEqual(
+        expect.objectContaining({
+          subject: "queues.consumers[0]",
+          status: "unknown",
+          actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_without_consumer" }) })],
+        }),
+      );
 
-      // Positive control 2: fresh complete workers.list snapshot on the matching account confirms both deployed -> matched.
       const freshAccount = AccountSnapshot.parse({
         ...baseAccount,
         taken_at: m.now,
@@ -120,7 +126,13 @@ describe("Codex round-20 DLQ deployment & watched deletion findings", () => {
           settings: ProjectSettings.parse({ project: "p" }),
           account: freshAccount,
         }),
-      ).toEqual([]);
+      ).toContainEqual(
+        expect.objectContaining({
+          subject: "queues.consumers[0]",
+          status: "unknown",
+          actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_without_consumer" }) })],
+        }),
+      );
     });
   });
 

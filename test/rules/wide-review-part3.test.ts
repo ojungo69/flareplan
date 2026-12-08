@@ -309,15 +309,14 @@ describe("wide-review Commit 3: rules", () => {
     expect(r?.actions[0]?.done_when).toContain("src/helper.ts");
   });
 
-  it("CR-64 exempts a DLQ consumer in another environment on the same confirmed account, but not across different or unconfirmed accounts", () => {
+  it("CR-64 refuses cross-environment DLQ exemption across separate environments while keeping same-env exemption and cross-env producer checks", () => {
     const m = heuristicModel("clean-queue-worker");
     const envA = m.config!.environments[0]!;
     const mainConsumer = envA.queue_consumers.find((c) => c.dead_letter_queue !== null)!;
     const dlqConsumer = envA.queue_consumers.find((c) => c.queue === mainConsumer.dead_letter_queue)!;
     const acctA = digestText("account-a");
-    const acctB = digestText("account-b");
 
-    // Same confirmed account via account_id_hash and confirmed deployment -> workerB's DLQ consumer is exempt.
+    // Same confirmed account + deployed settings across two environments -> NOT exempt in cross-env, AND default flags missing DLQ consumer.
     const deployedSettings = ProjectSettings.parse({
       project: "p",
       environments: {
@@ -325,58 +324,45 @@ describe("wide-review Commit 3: rules", () => {
         "dlq-worker": { account: "main", deployed: true },
       },
     });
-    const sameAcctCfg = {
+    const crossEnvCfg = {
       ...m.config!,
       environments: [
         { ...envA, name: "default", account_id_hash: acctA, queue_consumers: [mainConsumer] },
         { ...envA, name: "dlq-worker", account_id_hash: acctA, bindings: [], queue_consumers: [dlqConsumer] },
       ],
     };
-    const sameRes = queuesConsumerDlq.evaluate({ ...m, config: sameAcctCfg, settings: deployedSettings });
-    expect(sameRes.find((r) => r.subject === "environments[1].queues.consumers[0]")).toBeUndefined();
+    const crossRes = queuesConsumerDlq.evaluate({ ...m, config: crossEnvCfg, settings: deployedSettings });
+    expect(crossRes).toContainEqual(
+      expect.objectContaining({
+        subject: "queues.consumers[0]",
+        status: "unknown",
+        actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_without_consumer" }) })],
+      }),
+    );
+    expect(crossRes).toContainEqual(
+      expect.objectContaining({
+        subject: "environments[1].queues.consumers[0]",
+        status: "unknown",
+        actions: [expect.objectContaining({ why: expect.objectContaining({ template: "consumer_without_dlq" }) })],
+      }),
+    );
 
-    // Same confirmed account via settings label -> exempt.
-    const byLabelCfg = {
+    // Same-environment control: clean-queue-worker keeps both consumers in default -> silent.
+    const sameEnvCfg = {
       ...m.config!,
-      environments: [
-        { ...envA, name: "default", account_id_hash: null, queue_consumers: [mainConsumer] },
-        { ...envA, name: "dlq-worker", account_id_hash: null, bindings: [], queue_consumers: [dlqConsumer] },
-      ],
+      environments: [{ ...envA, name: "default", account_id_hash: acctA, queue_consumers: [mainConsumer, dlqConsumer] }],
     };
-    const byLabelSettings = ProjectSettings.parse({
-      project: "p",
-      environments: {
-        default: { account: "main", deployed: true },
-        "dlq-worker": { account: "main", deployed: true },
-      },
-    });
-    expect(queuesConsumerDlq.evaluate({ ...m, config: byLabelCfg, settings: byLabelSettings })
-      .find((r) => r.subject === "environments[1].queues.consumers[0]")).toBeUndefined();
+    expect(queuesConsumerDlq.evaluate({ ...m, config: sameEnvCfg, settings: deployedSettings })).toEqual([]);
 
-    // Different accounts -> NOT exempt.
-    const diffAcctCfg = {
-      ...m.config!,
-      environments: [
-        { ...envA, name: "default", account_id_hash: acctA, queue_consumers: [mainConsumer] },
-        { ...envA, name: "dlq-worker", account_id_hash: acctB, bindings: [], queue_consumers: [dlqConsumer] },
-      ],
-    };
-    expect(queuesConsumerDlq.evaluate({ ...m, config: diffAcctCfg }))
-      .toContainEqual(expect.objectContaining({ subject: "environments[1].queues.consumers[0]", status: "unknown" }));
-
-    // Unconfirmed accounts (no hash, no shared settings label) -> NOT exempt.
-    expect(queuesConsumerDlq.evaluate({ ...m, config: byLabelCfg, settings: ProjectSettings.parse({ project: "p" }) }))
-      .toContainEqual(expect.objectContaining({ subject: "environments[1].queues.consumers[0]", status: "unknown" }));
-
-    // Producer sending normal messages to the DLQ on the same account -> NOT exempt.
+    // Producer sending normal messages to the DLQ from another env on the same account -> same-env DLQ consumer is NOT exempt.
     const withProdCfg = {
-      ...sameAcctCfg,
+      ...sameEnvCfg,
       environments: [
-        { ...sameAcctCfg.environments[0]!, bindings: [{ type: "queue_producer" as const, name: "OUT", queue: dlqConsumer.queue }] },
-        sameAcctCfg.environments[1]!,
+        sameEnvCfg.environments[0]!,
+        { ...envA, name: "producer", account_id_hash: acctA, queue_consumers: [], bindings: [{ type: "queue_producer" as const, name: "OUT", queue: dlqConsumer.queue }] },
       ],
     };
     expect(queuesConsumerDlq.evaluate({ ...m, config: withProdCfg, settings: deployedSettings }))
-      .toContainEqual(expect.objectContaining({ subject: "environments[1].queues.consumers[0]", status: "unknown" }));
+      .toContainEqual(expect.objectContaining({ subject: "queues.consumers[1]", status: "unknown" }));
   });
 });

@@ -124,13 +124,36 @@ describe("Codex round-6 findings: D1 INSERT triggers, DO class expressions, cros
     expect(res.find((r) => r.subject === "default.SHADOW")).toMatchObject({ status: "unknown" });
   });
 
-  it("R6-3 checks chained DLQs across same-account environments and stops exempting DLQ consumers that set their own DLQ", () => {
+  it("R6-3 checks chained DLQs within an environment while keeping cross-env consumers unknown even on the same confirmed account", () => {
     const m = heuristicModel("notify-queue");
     const env0 = m.config!.environments[0]!;
     const acctA = digestText("acct-a");
-    const acctB = digestText("acct-b");
 
-    // Chained on same confirmed account with confirmed deployment: default (`jobs` -> `retry`) and dlq-worker (`retry` -> `archive`), nothing reads `archive`.
+    // Chained within one environment: `jobs` -> `retry` and `retry` -> `archive` (nothing reads `archive`).
+    const chainedSameEnv = {
+      ...m.config!,
+      environments: [
+        {
+          ...env0,
+          name: "default",
+          account_id_hash: acctA,
+          bindings: [],
+          queue_consumers: [
+            { queue: "jobs", max_retries: 3, dead_letter_queue: "retry" },
+            { queue: "retry", max_retries: 3, dead_letter_queue: "archive" },
+          ],
+          unresolved: [],
+        },
+      ],
+    };
+    const sameEnvRes = queuesConsumerDlq.evaluate({ ...m, config: chainedSameEnv });
+    expect(sameEnvRes.find((r) => r.subject === "queues.consumers[0]")).toBeUndefined();
+    expect(sameEnvRes.find((r) => r.subject === "queues.consumers[1]")).toMatchObject({
+      status: "unknown",
+      actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_without_consumer" }) })],
+    });
+
+    // Across environments on the same confirmed account with deployed settings: neither is exempt/satisfied.
     const deployedSettings = ProjectSettings.parse({
       project: "p",
       environments: {
@@ -138,36 +161,19 @@ describe("Codex round-6 findings: D1 INSERT triggers, DO class expressions, cros
         "dlq-worker": { account: "a", deployed: true },
       },
     });
-    const chainedSameAccount = {
+    const chainedCrossEnv = {
       ...m.config!,
       environments: [
         { ...env0, name: "default", account_id_hash: acctA, bindings: [], queue_consumers: [{ queue: "jobs", max_retries: 3, dead_letter_queue: "retry" }], unresolved: [] },
         { ...env0, name: "dlq-worker", account_id_hash: acctA, bindings: [], queue_consumers: [{ queue: "retry", max_retries: 3, dead_letter_queue: "archive" }], unresolved: [] },
       ],
     };
-    const sameRes = queuesConsumerDlq.evaluate({ ...m, config: chainedSameAccount, settings: deployedSettings });
-    // `retry` is consumed in dlq-worker on the same confirmed account -> default/jobs must NOT report dlq_without_consumer.
-    expect(sameRes.find((r) => r.subject === "queues.consumers[0]")).toBeUndefined();
-    // `dlq-worker/retry` declares its own `dead_letter_queue: "archive"` -> NOT exempt, and nothing consumes `archive`.
-    expect(sameRes.find((r) => r.subject === "environments[1].queues.consumers[0]")).toMatchObject({
+    const crossRes = queuesConsumerDlq.evaluate({ ...m, config: chainedCrossEnv, settings: deployedSettings });
+    expect(crossRes.find((r) => r.subject === "queues.consumers[0]")).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_without_consumer" }) })],
     });
-
-    // Negative control: different confirmed accounts -> `jobs` -> `retry` is NOT considered consumed across accounts.
-    const differentAccounts = {
-      ...m.config!,
-      environments: [
-        { ...env0, name: "default", account_id_hash: acctA, bindings: [], queue_consumers: [{ queue: "jobs", max_retries: 3, dead_letter_queue: "retry" }], unresolved: [] },
-        { ...env0, name: "dlq-worker", account_id_hash: acctB, bindings: [], queue_consumers: [{ queue: "retry", max_retries: 3, dead_letter_queue: "archive" }], unresolved: [] },
-      ],
-    };
-    const diffRes = queuesConsumerDlq.evaluate({ ...m, config: differentAccounts });
-    expect(diffRes.find((r) => r.subject === "queues.consumers[0]")).toMatchObject({
-      status: "unknown",
-      actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_without_consumer" }) })],
-    });
-    expect(diffRes.find((r) => r.subject === "environments[1].queues.consumers[0]")).toMatchObject({
+    expect(crossRes.find((r) => r.subject === "environments[1].queues.consumers[0]")).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "dlq_without_consumer" }) })],
     });
