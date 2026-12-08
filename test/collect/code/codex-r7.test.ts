@@ -99,11 +99,11 @@ describe("Codex round-7 findings: DO aliases, unresolved star behind named re-ex
     expect(snapB.scope.not_examined).toContainEqual({ item: "src/index.ts: Counter", reason: "other" });
     expect(snapB.scope.not_examined).toContainEqual({ item: "src/index.ts: Wrapped", reason: "other" });
     const resB = doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snapB.config, code: snapB });
-    expect(resB.find((r) => r.subject === "default.COUNTER")).toMatchObject({
+    expect(resB.find((r) => r.subject === "durable_objects.bindings[0]")).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "do_class_export_unconfirmed" }) })],
     });
-    expect(resB.find((r) => r.subject === "default.WRAPPED")).toMatchObject({
+    expect(resB.find((r) => r.subject === "durable_objects.bindings[1]")).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "do_class_export_unconfirmed" }) })],
     });
@@ -124,7 +124,7 @@ describe("Codex round-7 findings: DO aliases, unresolved star behind named re-ex
     const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
     expect(snap.scope.not_examined).toContainEqual({ item: "src/barrel.ts: unscanned-do-pkg", reason: "other" });
     const res = doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snap.config, code: snap });
-    expect(res.find((r) => r.subject === "default.COUNTER")).toMatchObject({
+    expect(res.find((r) => r.subject === "durable_objects.bindings[0]")).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "do_class_export_unconfirmed" }) })],
     });

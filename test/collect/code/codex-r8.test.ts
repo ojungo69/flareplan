@@ -218,7 +218,7 @@ describe("Codex round-8 findings: D1 helpers, DO export* binding identity, D1 nu
       expect(cls1?.exported_by).toBeUndefined();
       expect(snap1.scope.not_examined).toContainEqual({ item: "src/index.ts: C", reason: "other" });
       expect(doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snap1.config, code: snap1 })).toMatchObject([
-        { subject: "default.COUNTER", status: "unknown" },
+        { subject: "durable_objects.bindings[0]", status: "unknown" },
       ]);
 
       const mixed = join(dir, "mixed-binding");
@@ -239,7 +239,7 @@ describe("Codex round-8 findings: D1 helpers, DO export* binding identity, D1 nu
       expect(cls2?.exported_names).toBeUndefined();
       expect(snap2.scope.not_examined).toContainEqual({ item: "src/index.ts: C", reason: "other" });
       expect(doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: snap2.config, code: snap2 })).toMatchObject([
-        { subject: "default.COUNTER", status: "unknown" },
+        { subject: "durable_objects.bindings[0]", status: "unknown" },
       ]);
 
       // Positive control 1: two `export *` branches transparently re-exporting the exact same ES binding still resolve.

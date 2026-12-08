@@ -1,6 +1,8 @@
 import { posix } from "node:path";
 import { resolveEnvMain } from "../collect/code/snapshot.ts";
+import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { configScope, factRefs } from "./heuristic-support.ts";
@@ -8,7 +10,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 15,
+  version: 16,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -27,8 +29,10 @@ export const doClassDeclaration: Rule = {
     const doFacts = m.code.facts.filter((f): f is Extract<typeof f, { kind: "do.class" }> => f.kind === "do.class");
     const hasPerEntryExports = doFacts.some((f) => f.exported_by !== undefined);
     const configDir = m.config ? posix.dirname(m.config.file) : ".";
-    for (const env of m.config?.environments ?? []) {
-      const prefix = env.name === "default" ? "" : `env.${env.name}.`;
+    for (const [envIndex, env] of (m.config?.environments ?? []).entries()) {
+      const isTopLevel = envIndex === 0 && env.name === "default";
+      const prefix = isTopLevel ? "" : `env.${env.name}.`;
+      const envPrefix = isTopLevel ? "" : `environments[${envIndex}].`;
       const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
       const { rawMain, mainUnresolved } = resolveEnvMain(m.config!, env);
       const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
@@ -64,7 +68,8 @@ export const doClassDeclaration: Rule = {
       }
       if (env.do.migrations.length > 0 && unread("exports")) {
         // exports behind a spread or a non-literal part may also declare Durable Objects, which is exclusive with migrations.
-        const subject = `${env.name}.durable_objects`;
+        const configPath = `${envPrefix}durable_objects`;
+        const subject = isTopLevel ? "default.durable_objects" : configPath;
         out.push(result(rule, {
           subject,
           freshness: "current",
@@ -74,15 +79,15 @@ export const doClassDeclaration: Rule = {
           severity: "medium",
           message: "This environment declares Durable Object migrations, and exports could not be read literally, so whether it uses both declaration forms is not known.",
           evidence: [
-            { type: "config", file: m.config!.file, path: `${prefix}migrations`.slice(0, 200) },
-            { type: "config", file: m.config!.file, path: `${prefix}exports`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: `${envPrefix}migrations`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: `${envPrefix}exports`.slice(0, 200) },
           ],
           actions: [
             makeAction(`${rule.id}:${subject}`, {
               kind: "ask_user",
               actor: "user",
               template: "do_exports_unresolved",
-              params: { env: env.name },
+              params: { env_index: envIndex, config_path: configPath },
               argv: ["check"],
               doneWhen: "exports in the config is written literally, so exports and migrations can be compared",
             }),
@@ -92,7 +97,8 @@ export const doClassDeclaration: Rule = {
       }
       if (env.do.exports.length > 0 && unread("migrations")) {
         // migrations behind a spread or a non-literal part may also declare Durable Objects, which is exclusive with exports.
-        const subject = `${env.name}.durable_objects`;
+        const configPath = `${envPrefix}durable_objects`;
+        const subject = isTopLevel ? "default.durable_objects" : configPath;
         out.push(result(rule, {
           subject,
           freshness: "current",
@@ -102,15 +108,15 @@ export const doClassDeclaration: Rule = {
           severity: "medium",
           message: "This environment declares Durable Object exports, and migrations could not be read literally, so whether it uses both declaration forms is not known.",
           evidence: [
-            { type: "config", file: m.config!.file, path: `${prefix}exports`.slice(0, 200) },
-            { type: "config", file: m.config!.file, path: `${prefix}migrations`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: `${envPrefix}exports`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: `${envPrefix}migrations`.slice(0, 200) },
           ],
           actions: [
             makeAction(`${rule.id}:${subject}`, {
               kind: "ask_user",
               actor: "user",
               template: "do_migrations_unresolved",
-              params: { env: env.name },
+              params: { env_index: envIndex, config_path: configPath },
               argv: ["check"],
               doneWhen: "migrations in the config is written literally, so exports and migrations can be compared",
             }),
@@ -118,8 +124,14 @@ export const doClassDeclaration: Rule = {
         }));
         continue;
       }
+      let doIdx = 0;
       for (const b of env.bindings) {
-        if (b.type !== "durable_object" || b.script_name !== null) continue;
+        if (b.type !== "durable_object") continue;
+        const doNorm = doIdx++;
+        if (b.script_name !== null) continue;
+        const rawIndex = b.raw_index ?? doNorm;
+        const bindingPath = `${envPrefix}durable_objects.bindings[${rawIndex}]`;
+        const mainPath = `${envPrefix}main`;
         const subject = `${env.name}.${b.name}`;
         const inExports = env.do.exports.some((e) => e.class_name === b.class_name);
         const inMigrations = env.do.migrations.some((mg) => mg.classes.includes(b.class_name));
@@ -151,17 +163,21 @@ export const doClassDeclaration: Rule = {
         } else {
           // Never state absence from a list that was not read: "*" is a spread, so neither list was read in full.
           const notRead = [unread("exports") ? "exports" : null, unread("migrations") ? "migrations" : null].filter((x) => x !== null);
+          let resultSubject = subject;
           let message = `${b.class_name} has no declaration in exports or migrations.`;
           let resultScope = scope;
           let template = "do_class_undeclared";
+          let actionParams: Record<string, string | number> = { binding: b.name, env: env.name };
           let argv = ["check"];
           let doneWhen = `${b.class_name} is declared in exports and found in the code, or the binding is confirmed to belong to another Worker`;
           if (inExports) {
             if (mainUnresolved) {
-              message = `${b.class_name} is declared in exports, but this environment's entrypoint (main) could not be read literally, so whether it exports that class is not known.`;
+              resultSubject = bindingPath;
+              message = `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} could not be read literally, so whether it exports that class is not known.`;
               template = "do_class_export_unconfirmed";
+              actionParams = { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath };
               argv = ["check"];
-              doneWhen = `main in the config is written literally for ${env.name} and exports ${b.class_name}`;
+              doneWhen = `main at ${mainPath} in the config is written literally and exports the Durable Object class bound at ${bindingPath}`;
             } else if (rawMain === null) {
               message = `${b.class_name} is declared in exports, but the config has no readable entrypoint (main), so whether the Worker exports that class is not known.`;
             } else if (!entryExamined || m.code.scope.not_examined.length > 0) {
@@ -176,12 +192,14 @@ export const doClassDeclaration: Rule = {
                 examined: [...scope.examined, `code snapshot ${m.code.id}`],
                 not_examined: gaps,
               };
+              resultSubject = bindingPath;
               message = entryExamined
-                ? `${b.class_name} is declared in exports, but parts of the code were not examined, so whether the Worker entrypoint exports that Durable Object class could not be confirmed.`
-                : `${b.class_name} is declared in exports, but the environment's entrypoint was not examined in this code snapshot, so whether it exports that class could not be confirmed.`;
+                ? `The Durable Object binding at ${bindingPath} is declared in exports, but parts of the code were not examined, so whether the Worker entrypoint exports that Durable Object class could not be confirmed.`
+                : `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} was not examined in this code snapshot, so whether it exports that class could not be confirmed.`;
               template = "do_class_export_unconfirmed";
+              actionParams = { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath };
               argv = ["inspect"];
-              doneWhen = `inspect examines the skipped files or imports and confirms whether the Worker entrypoint exports ${b.class_name}`;
+              doneWhen = `inspect examines the skipped files or imports and confirms whether the Worker entrypoint at ${mainPath} exports the Durable Object class bound at ${bindingPath}`;
             } else {
               message = `${b.class_name} is declared in exports, but the Worker entrypoint does not export a Durable Object class with that name.`;
             }
@@ -191,6 +209,7 @@ export const doClassDeclaration: Rule = {
           out.push(
             result(rule, {
               ...base,
+              subject: resultSubject,
               scope: resultScope,
               status: "unknown",
               provenance: "inferred",
@@ -198,11 +217,11 @@ export const doClassDeclaration: Rule = {
               message,
               evidence,
               actions: [
-                makeAction(`${rule.id}:${subject}`, {
+                makeAction(`${rule.id}:${resultSubject}`, {
                   kind: "ask_user",
                   actor: "user",
                   template,
-                  params: { binding: b.name, env: env.name },
+                  params: actionParams,
                   argv,
                   doneWhen,
                 }),
@@ -215,3 +234,58 @@ export const doClassDeclaration: Rule = {
     return out;
   },
 };
+
+/** External environment, binding and class names and real Wrangler config paths for unresolved DO actions (spec §13.2). */
+export function doClassUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
+  const cfg = model?.config;
+  if (!cfg) return [];
+  const seen = new Set<string>();
+  const out: Untrusted[] = [];
+  const push = (source: string, text: string | null | undefined) => {
+    if (!text) return;
+    const key = `${source}\0${text}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ source, provenance: "observed", text });
+  };
+  for (const a of actions) {
+    const t = a.why.template;
+    if (t !== "do_exports_unresolved" && t !== "do_migrations_unresolved" && t !== "do_class_export_unconfirmed") continue;
+    const ei = a.why.params.env_index;
+    if (typeof ei !== "number") continue;
+    const env = cfg.environments[ei];
+    if (!env) continue;
+    const isTopLevel = ei === 0 && env.name === "default";
+    if (t === "do_exports_unresolved" || t === "do_migrations_unresolved") {
+      const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : `${isTopLevel ? "" : `environments[${ei}].`}durable_objects`;
+      if (!isTopLevel) {
+        const field = t === "do_exports_unresolved" ? "exports" : "migrations";
+        push(`config ${cfg.file}#${configPath}.wrangler_path`, pathKey(["env", env.name, field]));
+        push(`config ${cfg.file}#${configPath}.env`, env.name);
+      }
+      continue;
+    }
+    const bi = a.why.params.binding_index;
+    if (typeof bi !== "number") continue;
+    const configPath =
+      typeof a.why.params.config_path === "string"
+        ? a.why.params.config_path
+        : `${isTopLevel ? "" : `environments[${ei}].`}durable_objects.bindings[${bi}]`;
+    let doIdx = 0;
+    const binding = env.bindings.find((b) => {
+      if (b.type !== "durable_object") return false;
+      const idx = doIdx++;
+      return (b.raw_index ?? idx) === bi;
+    });
+    const wranglerPath = isTopLevel
+      ? `durable_objects.bindings[${bi}]`
+      : `${pathKey(["env", env.name, "durable_objects", "bindings"])}[${bi}]`;
+    push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
+    if (!isTopLevel) push(`config ${cfg.file}#${configPath}.env`, env.name);
+    if (binding?.type === "durable_object") {
+      push(`config ${cfg.file}#${configPath}.binding`, binding.name);
+      push(`config ${cfg.file}#${configPath}.class_name`, binding.class_name);
+    }
+  }
+  return out;
+}

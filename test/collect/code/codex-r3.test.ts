@@ -272,7 +272,7 @@ describe("Codex round-3 findings: code scanner and rules", () => {
       ],
     };
     const unresResults = doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: unresolvedCfg, code });
-    expect(unresResults.find((r) => r.subject === "staging.COUNTER")).toMatchObject({
+    expect(unresResults.find((r) => r.subject === "environments[1].durable_objects.bindings[0]")).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "do_class_export_unconfirmed" }) })],
     });

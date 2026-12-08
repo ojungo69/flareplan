@@ -22,7 +22,11 @@ function resourceNameKey(resource: Resource): string | null {
 
 /** Literal resource references, with account knowledge applied only to names on the accounts being compared. */
 export function resourceIdentities(config: ProjectConfig, settings: ProjectSettings) {
-  const label = (e: EnvConfig) => settings.environments?.[e.name]?.account;
+  const envIndex = new Map(config.environments.map((e, i) => [e, i]));
+  const nameCounts = new Map<string, number>();
+  for (const e of config.environments) nameCounts.set(e.name, (nameCounts.get(e.name) ?? 0) + 1);
+  const duplicateNames = new Set([...nameCounts].filter(([, count]) => count > 1).map(([name]) => name));
+  const label = (e: EnvConfig) => (duplicateNames.has(e.name) ? undefined : settings.environments?.[e.name]?.account);
   const idsByLabel = new Map<string, Set<string>>();
   for (const env of config.environments) {
     if (configAccountUnmapped(config, env)) continue;
@@ -33,15 +37,15 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
   // unmapped accountId FlarePlan cannot compare) the one account_id written for the environments of its flareplan.yaml
   // label, else that label; null when not known. Equal ones are one account and two account_ids two; any other pair
   // is not known (two labels may name one account).
-  const accounts = new Map(
+  const accounts = new Map<EnvConfig, string | null>(
     config.environments.map((e) => {
-      if (configAccountUnmapped(config, e)) return [e.name, null] as const;
+      if (configAccountUnmapped(config, e)) return [e, null] as const;
       const l = label(e);
       const ids = l === undefined ? undefined : idsByLabel.get(l);
-      return [e.name, e.account_id_hash ?? (l === undefined || (ids && ids.size > 1) ? null : (ids?.values().next().value ?? `label:${l}`))] as const;
+      return [e, e.account_id_hash ?? (l === undefined || (ids && ids.size > 1) ? null : (ids?.values().next().value ?? `label:${l}`))] as const;
     }),
   );
-  const accountKey = (env: EnvConfig) => accounts.get(env.name) ?? `env:${env.name}`;
+  const accountKey = (env: EnvConfig) => accounts.get(env) ?? `env:${envIndex.get(env) ?? env.name}`;
   const sameAccount = (a: EnvConfig, b: EnvConfig): boolean | null => {
     const [x, y] = [accountKey(a), accountKey(b)];
     return x === y ? true : x.startsWith("sha256:") && y.startsWith("sha256:") ? false : null;
@@ -86,7 +90,7 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
 
 export const envResourceMapping: Rule = {
   id: "env.resource-mapping",
-  version: 7,
+  version: 8,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -152,7 +156,7 @@ export const envResourceMapping: Rule = {
       // One config entry per environment that uses the resource: the top level's own key, a named one's under env.<name>.
       const evidence = [...envs].map(([e, bs]) => {
         const b = bs.values().next().value!;
-        return { type: "config" as const, file: config.file, path: (e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) };
+        return { type: "config" as const, file: config.file, path: (config.environments[0] === e && e.name === "default" ? configKeyOf(b) : `env.${e.name}.${configKeyOf(b)}`).slice(0, 200) };
       });
       if (maybe) {
         const databaseUnknown = key.startsWith("?d1:database_unknown:");

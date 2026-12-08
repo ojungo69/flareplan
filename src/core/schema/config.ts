@@ -32,6 +32,8 @@ export const Binding = z.discriminatedUnion("type", [
     class_name: z.string(),
     /** null when the config leaves it out (the class is this Worker's); "" when it is not stated literally. */
     script_name: z.string().nullable(),
+    /** Original 0-based index in `durable_objects.bindings` when earlier skipped entries shift normalized positions. */
+    raw_index: z.int().min(0).optional(),
   }),
   z.object({ type: z.literal("service"), name: z.string(), service: z.string() }),
   z.object({

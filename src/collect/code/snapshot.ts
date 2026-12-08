@@ -13,7 +13,7 @@ import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type Unique = CodeSnapshot["unique_constraints"][number];
-type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean; hasUpdateTrigger: boolean; mayHaveExternalTrigger: boolean; unknownSchema: boolean };
+type TableInfo = { whole: boolean; defaults: Map<string, ColumnDefault>; hasInsertTrigger: boolean; hasUpdateTrigger: boolean; hasDeleteTrigger: boolean; mayHaveExternalTrigger: boolean; unknownSchema: boolean };
 type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolean; unknownSchema: boolean };
 
 // Wrangler's default when a D1 binding names no migrations_dir ("wrangler d1 migrations create" makes `migrations`).
@@ -97,7 +97,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
       tablesIn.set(dir, {
-        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, unknownSchema: t.unknownSchema }])),
+        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
         unknownSchema,
       });
@@ -131,17 +131,42 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
 function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constraint[]>, tables: Map<string, MigrationTables>): CodeFact[] {
   const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`;
   const statements = new Map(facts.flatMap((f) => (f.kind === "d1.statement" ? [[at(f.loc), f] as const] : [])));
+  type D1CheckFact = Extract<CodeFact, { kind: "d1.check-then-act" }>;
   return facts.map((fact) => {
     if (fact.kind !== "d1.check-then-act") return fact;
-    let f = fact;
+    const { intervening_update_trigger: hasUpdateBetween, intervening_delete_trigger: hasDeleteBetween, ...baseFact } = fact;
+    let f: D1CheckFact = baseFact;
+    const dirInfo = tables.get(f.binding);
+    const tableInfo = dirInfo?.tables.get(sqlLower(f.table));
+    const updateTriggerRuledOut = Boolean(
+      tableInfo?.whole &&
+      !tableInfo.hasUpdateTrigger &&
+      !tableInfo.mayHaveExternalTrigger &&
+      !tableInfo.unknownSchema &&
+      !dirInfo?.unknownTriggers &&
+      !dirInfo?.unknownSchema,
+    );
+    const deleteTriggerRuledOut = Boolean(
+      tableInfo?.whole &&
+      !tableInfo.hasDeleteTrigger &&
+      !tableInfo.mayHaveExternalTrigger &&
+      !tableInfo.unknownSchema &&
+      !dirInfo?.unknownTriggers &&
+      !dirInfo?.unknownSchema,
+    );
+    const interveningTriggerRisk = (Boolean(hasUpdateBetween) && !updateTriggerRuledOut) || (Boolean(hasDeleteBetween) && !deleteTriggerRuledOut);
     const check = statements.get(at(f.select_loc));
     const write = statements.get(at(f.write_loc));
-    if (!check || !write || check.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) return f;
+    if (!check || !write || check.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) {
+      if (interveningTriggerRisk && f.mitigations.length > 0) {
+        const { same_value_columns: _s, non_null_columns: _n, ...stripped } = f;
+        return { ...stripped, mitigations: [], intervening_clear_unknown: true as const };
+      }
+      return f;
+    }
     const shape = classifySql(write.sql);
     const supplied = insertColumns(write.sql);
     const constraints = (byBinding.get(f.binding) ?? []).filter((c) => sqlLower(c.table) === sqlLower(f.table));
-    const dirInfo = tables.get(f.binding);
-    const tableInfo = dirInfo?.tables.get(sqlLower(f.table));
     const triggerRisk = shape.op === "insert" && Boolean(tableInfo?.hasInsertTrigger || dirInfo?.unknownTriggers);
     const externalTriggerRisk = shape.op === "insert" && Boolean(tableInfo?.mayHaveExternalTrigger);
     const schemaRisk = shape.op === "insert" && Boolean(tableInfo?.unknownSchema || dirInfo?.unknownSchema);
@@ -171,46 +196,31 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       f.mitigations.includes("checks_changes") ||
       f.mitigations.includes("on_conflict") ||
       f.mitigations.includes("returning");
-    if (!externalTriggerRisk && !(shape.onConflict && !(shape.ignoresDuplicate && runChecksConflict))) {
-      const same = f.same_value_columns ?? [];
-      const nonNull = f.non_null_columns ?? [];
-      const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql, c.columns);
-      const nonNullEnough = (c: Constraint) => {
-        if (c.allNotNull) return true;
-        const schemaNotNull = new Set(c.notNullColumns ?? []);
-        return c.columns.length > 0 && c.columns.every((col) => schemaNotNull.has(col) || nonNull.includes(col));
-      };
-      const updateTriggerRuledOut = Boolean(
-        tableInfo?.whole &&
-        !tableInfo.hasUpdateTrigger &&
-        !tableInfo.mayHaveExternalTrigger &&
-        !tableInfo.unknownSchema &&
-        !dirInfo?.unknownTriggers &&
-        !dirInfo?.unknownSchema,
-      );
-      if (f.keyed_noop_update) {
-        const { keyed_noop_update: _k, ...clean } = f;
-        f = clean;
-        if (!updateTriggerRuledOut) {
-          const hadMitigation =
-            f.mitigations.length > 0 ||
-            constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col))) ||
-            schemaRisk ||
-            externalTriggerRisk;
-          const { same_value_columns: _s, non_null_columns: _n, intervening_clear_unknown: _u, ...stripped } = f;
-          f = hadMitigation ? { ...stripped, mitigations: [], intervening_clear_unknown: true as const } : { ...stripped, mitigations: [] };
-          return (schemaRisk || externalTriggerRisk) && f.mitigations.length === 0 && !f.conflict_default_unknown && !f.intervening_clear_unknown
-            ? { ...f, conflict_trigger_unknown: true as const }
-            : f;
-        }
-      }
+    const same = f.same_value_columns ?? [];
+    const nonNull = f.non_null_columns ?? [];
+    const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql, c.columns);
+    const nonNullEnough = (c: Constraint) => {
+      if (c.allNotNull) return true;
+      const schemaNotNull = new Set(c.notNullColumns ?? []);
+      return c.columns.length > 0 && c.columns.every((col) => schemaNotNull.has(col) || nonNull.includes(col));
+    };
+    const canAddUnique = !externalTriggerRisk && !(shape.onConflict && !(shape.ignoresDuplicate && runChecksConflict));
+    const wouldHaveUnique = canAddUnique && constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)));
+    if (interveningTriggerRisk) {
+      const hadMitigation = f.mitigations.length > 0 || wouldHaveUnique || schemaRisk || externalTriggerRisk;
+      const { same_value_columns: _s, non_null_columns: _n, intervening_clear_unknown: _u, ...stripped } = f;
+      f = hadMitigation ? { ...stripped, mitigations: [], intervening_clear_unknown: true as const } : { ...stripped, mitigations: [] };
+      return (schemaRisk || externalTriggerRisk) && f.mitigations.length === 0 && !f.conflict_default_unknown && !f.intervening_clear_unknown
+        ? { ...f, conflict_trigger_unknown: true as const }
+        : f;
+    }
+    if (canAddUnique) {
       if (f.intervening_clear_unknown) {
         if (same.length > 0) {
-          const wouldHaveUnique = constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)));
           const { same_value_columns: _s, non_null_columns: _n, intervening_clear_unknown: _u, ...stripped } = f;
           f = wouldHaveUnique || schemaRisk || externalTriggerRisk ? { ...stripped, intervening_clear_unknown: true as const } : stripped;
         }
-      } else if (constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)))) {
+      } else if (wouldHaveUnique) {
         const kept = f.mitigations;
         f = { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
       }

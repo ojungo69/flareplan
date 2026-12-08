@@ -87,7 +87,8 @@ export const CodeFact = z.discriminatedUnion("kind", [
     conflict_default_unknown: z.literal(true).optional(),
     conflict_trigger_unknown: z.literal(true).optional(),
     intervening_clear_unknown: z.literal(true).optional(),
-    keyed_noop_update: z.literal(true).optional(),
+    intervening_update_trigger: z.literal(true).optional(),
+    intervening_delete_trigger: z.literal(true).optional(),
     /**
      * Columns, lower case, that the check pins with `=` and the write, an INSERT, sets to that same value: one variable
      * never set again (or a member of it) or one number. Only on these does a UNIQUE constraint fail the second INSERT.

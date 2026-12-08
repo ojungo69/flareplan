@@ -62,7 +62,7 @@ describe("Codex round-9 findings: DO alias init order, D1 disjoint clears, KV co
       expect(cls1?.exported_names).toBeUndefined();
       expect(cls1?.exported_by).toBeUndefined();
       expect(doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: outOfOrder.config, code: outOfOrder })).toMatchObject([
-        { subject: "default.COUNTER", status: "unknown" },
+        { subject: "durable_objects.bindings[0]", status: "unknown" },
       ]);
 
       const sameDeclOutOfOrder = await scanDo("same-var-out-of-order", {
@@ -77,7 +77,7 @@ describe("Codex round-9 findings: DO alias init order, D1 disjoint clears, KV co
       expect(cls2?.exported_names).toBeUndefined();
       expect(cls2?.exported_by).toBeUndefined();
       expect(doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: sameDeclOutOfOrder.config, code: sameDeclOutOfOrder })).toMatchObject([
-        { subject: "default.COUNTER", status: "unknown" },
+        { subject: "durable_objects.bindings[0]", status: "unknown" },
       ]);
 
       const importedOutOfOrder = await scanDo("imported-var-out-of-order", {
@@ -93,7 +93,7 @@ describe("Codex round-9 findings: DO alias init order, D1 disjoint clears, KV co
       const cls3 = ofKind(importedOutOfOrder.facts, "do.class")[0];
       expect(cls3?.exported_names).toBeUndefined();
       expect(doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: importedOutOfOrder.config, code: importedOutOfOrder })).toMatchObject([
-        { subject: "default.COUNTER", status: "unknown" },
+        { subject: "durable_objects.bindings[0]", status: "unknown" },
       ]);
     });
 

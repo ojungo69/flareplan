@@ -644,6 +644,7 @@ export function migratedSchema(sqlTexts: string[]) {
     notNullSoftConflict: Set<string>;
     hasInsertTrigger: boolean;
     hasUpdateTrigger: boolean;
+    hasDeleteTrigger: boolean;
     mayHaveExternalTrigger: boolean;
     unknownSchema: boolean;
   };
@@ -658,6 +659,7 @@ export function migratedSchema(sqlTexts: string[]) {
     notNullSoftConflict: new Set<string>(),
     hasInsertTrigger: false,
     hasUpdateTrigger: false,
+    hasDeleteTrigger: false,
     mayHaveExternalTrigger: false,
     unknownSchema: false,
   });
@@ -666,7 +668,7 @@ export function migratedSchema(sqlTexts: string[]) {
   // Indexes and triggers for persistent tables; temp tables/indexes stay separate so they never shadow main.
   const indexes = new Map<string, string>();
   const tempIndexes = new Map<string, string>();
-  const triggers = new Map<string, { table: string; tableSchema: string; isInsert: boolean; isUpdate: boolean }>();
+  const triggers = new Map<string, { table: string; tableSchema: string; isInsert: boolean; isUpdate: boolean; isDelete: boolean }>();
   let unknownTriggers = false;
   let unknownSchema = false;
   for (const text of sqlTexts) {
@@ -787,6 +789,7 @@ export function migratedSchema(sqlTexts: string[]) {
           tableSchema: tSchema ?? (onTemp ? "temp" : "main"),
           isInsert: /^INSERT$/i.test(m[4] ?? ""),
           isUpdate: /^UPDATE\b/i.test(m[4] ?? ""),
+          isDelete: /^DELETE$/i.test(m[4] ?? ""),
         });
       } else if ((m = RENAME.exec(s))) {
         const fq = splitQualified(m[1] ?? "");
@@ -830,6 +833,7 @@ export function migratedSchema(sqlTexts: string[]) {
           notNullSoftConflict: t?.notNullSoftConflict ?? new Set(),
           hasInsertTrigger: t?.hasInsertTrigger ?? false,
           hasUpdateTrigger: t?.hasUpdateTrigger ?? false,
+          hasDeleteTrigger: t?.hasDeleteTrigger ?? false,
           mayHaveExternalTrigger: !t?.created || Boolean(t?.mayHaveExternalTrigger),
           unknownSchema: t?.unknownSchema ?? false,
         });
@@ -849,6 +853,7 @@ export function migratedSchema(sqlTexts: string[]) {
             t.whole = false;
             t.hasInsertTrigger = true;
             t.hasUpdateTrigger = true;
+            t.hasDeleteTrigger = true;
             t.unknownSchema = true;
             tables.set(lower, t);
             // An unparsed RENAME TO may rename this table onto any name queried later.
@@ -885,16 +890,18 @@ export function migratedSchema(sqlTexts: string[]) {
     }
   }
   for (const tr of triggers.values()) {
-    if (tr.tableSchema === "temp" || (!tr.isInsert && !tr.isUpdate)) continue;
+    if (tr.tableSchema === "temp" || (!tr.isInsert && !tr.isUpdate && !tr.isDelete)) continue;
     const t = tables.get(tr.table) ?? emptyTable();
     if (tr.isInsert) t.hasInsertTrigger = true;
     if (tr.isUpdate) t.hasUpdateTrigger = true;
+    if (tr.isDelete) t.hasDeleteTrigger = true;
     tables.set(tr.table, t);
   }
   for (const t of tables.values()) {
     if (unknownTriggers) {
       t.hasInsertTrigger = true;
       t.hasUpdateTrigger = true;
+      t.hasDeleteTrigger = true;
     }
     for (const c of t.constraints) {
       const pkNotNull = c.primaryKey && (t.withoutRowid || t.strict);

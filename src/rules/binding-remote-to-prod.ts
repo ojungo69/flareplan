@@ -11,7 +11,7 @@ const askUser = (subject: string, template: string, params: Record<string, strin
 
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
-  version: 8,
+  version: 9,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],

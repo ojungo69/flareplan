@@ -9,6 +9,7 @@ import { evaluatePredicate } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
+import { doClassUntrusted } from "../rules/do-class-declaration.ts";
 import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
@@ -115,7 +116,7 @@ export const check: Command = (argv, ctx) =>
     const all = [...found, ...checks, ...(full?.results ?? [])];
     const shown = flags.changed === true ? all.filter((r) => !r.reused) : all;
     const actions = actionsOf(all);
-    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, actions), ...configMainUntrusted(model, actions)];
+    const untrusted = [...(full?.untrusted ?? []), ...configQueueUntrusted(model, actions), ...configMainUntrusted(model, actions), ...doClassUntrusted(model, actions)];
     const overview = full ? [full.overview] : [];
     const note = flags.changed === true ? `; showing ${shown.length} changed of ${all.length}` : "";
     const stopped = model ? "" : "ledger unreadable, no rule ran: ";

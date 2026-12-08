@@ -957,18 +957,26 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         s.shape.op === "insert" && !read.stmt.executionUnseen && !s.executionUnseen
           ? sameValues(read.stmt, read.runs, s, runs, after, last)
           : { same: [], nonNull: [] };
-      type ClearVerdict = "none" | "noop_update" | "unknown" | "overlaps";
-      const CLEAR_RANK: Record<ClearVerdict, number> = { none: 0, noop_update: 1, unknown: 2, overlaps: 3 };
-      const mergeVerdict = (a: ClearVerdict, b: ClearVerdict): ClearVerdict => (CLEAR_RANK[a] >= CLEAR_RANK[b] ? a : b);
-      const clearVerdict: ClearVerdict = (() => {
-        if (s.shape.op !== "insert" || !helperGraph) return "none";
+      type ClearVerdict = "none" | "unknown" | "overlaps";
+      type ClearState = { verdict: ClearVerdict; updateTrigger: boolean; deleteTrigger: boolean };
+      const CLEAR_RANK: Record<ClearVerdict, number> = { none: 0, unknown: 1, overlaps: 2 };
+      const EMPTY_CLEAR: ClearState = { verdict: "none", updateTrigger: false, deleteTrigger: false };
+      const mergeClear = (acc: ClearState, step: ClearState, nextVerdict: ClearVerdict = step.verdict): ClearState => ({
+        verdict: CLEAR_RANK[acc.verdict] >= CLEAR_RANK[nextVerdict] ? acc.verdict : nextVerdict,
+        updateTrigger: acc.updateTrigger || step.updateTrigger,
+        deleteTrigger: acc.deleteTrigger || step.deleteTrigger,
+      });
+      const stateOfKind = (t: D1Stmt, k: "disjoint" | "noop_update" | "unknown" | "overlaps"): ClearState => ({
+        verdict: k === "disjoint" || k === "noop_update" ? "none" : k,
+        updateTrigger: t.shape.op === "update",
+        deleteTrigger: t.shape.op === "delete",
+      });
+      const clearState: ClearState = (() => {
+        if (s.shape.op !== "insert" || !helperGraph) return EMPTY_CLEAR;
         const matchingClears = clearStmts.filter(
-          (t) =>
-            t.binding === s.binding &&
-            sqlLower(t.shape.table ?? "") === sqlLower(table) &&
-            (t.shape.op === "delete" || updateAssignments(t.sql ?? "").assignments.some((a) => keyed.includes(a.column))),
+          (t) => t.binding === s.binding && sqlLower(t.shape.table ?? "") === sqlLower(table),
         );
-        if (matchingClears.length === 0) return "none";
+        if (matchingClears.length === 0) return EMPTY_CLEAR;
         const { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop, vars } = helperGraph;
         const resolvePins = (sql: string, stmtRuns: D1Run[], entries: Iterable<[string, string]>): Map<string, string> => {
           const pins = new Map<string, string>();
@@ -1001,7 +1009,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             if (ua.hasFrom) return q.qualifier !== null && targetSet!.has(q.qualifier);
             return q.qualifier === null || targetSet!.has(q.qualifier);
           };
-          if (wc.hasWhere) {
+          if (wc.hasWhere && !ua?.orReplace) {
             for (const c of wc.qualified) {
               if (!isTargetConjunct(c)) continue;
               const vClear = resolveWithParams(c.token, runArgs, paramMap);
@@ -1240,27 +1248,29 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           }
           return state;
         };
-        const unseenOutcome = (t: D1Stmt): ClearVerdict => {
-          if (t.shape.op !== "update") return "unknown";
+        const unseenOutcome = (t: D1Stmt): ClearState => {
+          if (t.shape.op !== "update") return { verdict: "unknown", updateTrigger: false, deleteTrigger: t.shape.op === "delete" };
           const ua = updateAssignments(t.sql ?? "");
-          return !ua.orReplace && !ua.assignments.some((a) => !a.selfAssign && keyed.includes(a.column)) ? "noop_update" : "unknown";
+          return !ua.orReplace && !ua.assignments.some((a) => !a.selfAssign && keyed.includes(a.column))
+            ? { verdict: "none", updateTrigger: true, deleteTrigger: false }
+            : { verdict: "unknown", updateTrigger: true, deleteTrigger: false };
         };
-        let verdict: ClearVerdict = "none";
+        let state: ClearState = EMPTY_CLEAR;
         for (const { t, x } of directClearsByUnit.get(execUnit) ?? []) {
           const kind = classifyClearRun(t, x);
-          if (kind === "disjoint") continue;
           const exec = execState(x.node, execUnit, undefined, writeNode);
           if (exec === "never") continue;
-          const effKind: ClearVerdict = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
-          if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) verdict = mergeVerdict(verdict, effKind);
+          const effKind = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
+          const st = stateOfKind(t, effKind);
+          if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) state = mergeClear(state, st);
           else if (sharesLoop(execUnit, x.node, readNode, writeNode) || (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node)))) {
-            verdict = mergeVerdict(verdict, kind === "noop_update" ? "noop_update" : "unknown");
+            state = mergeClear(state, st, st.verdict === "overlaps" ? "unknown" : st.verdict);
           }
         }
         for (const t of matchingClears) {
           for (const r of unseenClearRefs.get(t) ?? []) {
             if (r.unit === execUnit && execState(r.node, execUnit, undefined, writeNode) !== "never" && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
-              verdict = mergeVerdict(verdict, unseenOutcome(t));
+              state = mergeClear(state, unseenOutcome(t));
             }
           }
         }
@@ -1271,24 +1281,23 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           paramTruth: Map<string, boolean> | undefined,
           visiting: Set<Fn>,
           depth: number,
-        ): { outcome: ClearVerdict; settled: boolean } => {
-          if (!canReachClear.has(unit)) return { outcome: "none", settled: true };
-          if (++steps > 256 || depth > 16 || visiting.has(unit)) return { outcome: "unknown", settled: false };
+        ): ClearState & { settled: boolean } => {
+          if (!canReachClear.has(unit)) return { ...EMPTY_CLEAR, settled: true };
+          if (++steps > 256 || depth > 16 || visiting.has(unit)) return { verdict: "unknown", updateTrigger: false, deleteTrigger: false, settled: false };
           visiting.add(unit);
-          let outcome: ClearVerdict = "none";
+          let out: ClearState = EMPTY_CLEAR;
           let settled = true;
           for (const { t, x } of directClearsByUnit.get(unit) ?? []) {
             const kind = classifyClearRun(t, x, paramMap);
-            if (kind === "disjoint") continue;
             const exec = execState(x.node, unit, paramTruth);
             if (exec === "never") continue;
-            const effKind: ClearVerdict = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
-            outcome = mergeVerdict(outcome, effKind);
+            const effKind = exec === "maybe" && kind === "overlaps" ? "unknown" : kind;
+            out = mergeClear(out, stateOfKind(t, effKind));
             if (ctx.fnOf.get(x.node) !== unit || !settledAtReturn(x.node) || exec !== "always") settled = false;
           }
           for (const t of matchingClears) {
             if ((unseenClearRefs.get(t) ?? []).some((r) => r.unit === unit && execState(r.node, unit, paramTruth) !== "never")) {
-              outcome = mergeVerdict(outcome, unseenOutcome(t));
+              out = mergeClear(out, unseenOutcome(t));
               settled = false;
             }
           }
@@ -1297,49 +1306,50 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             const exec = execState(e.call, unit, paramTruth);
             if (exec === "never") continue;
             const child = inspectUnit(e.target, callParamMap(e.call, e.target, paramMap), callParamTruth(e.call, e.target, paramTruth), visiting, depth + 1);
-            if (child.outcome === "none") continue;
-            outcome = mergeVerdict(outcome, e.directInUnit && exec === "always" ? child.outcome : child.outcome === "noop_update" ? "noop_update" : "unknown");
+            if (child.verdict === "none" && !child.updateTrigger && !child.deleteTrigger) continue;
+            out = mergeClear(out, child, e.directInUnit && exec === "always" ? child.verdict : child.verdict === "none" ? "none" : "unknown");
             if (!e.directInUnit || exec !== "always" || !e.settledAtReturn || !child.settled) settled = false;
           }
           for (const r of escapeRefs.get(unit) ?? []) {
             if (!canReachClear.has(r.target) || execState(r.node, unit, paramTruth) === "never") continue;
             const esc = inspectUnit(r.target, undefined, undefined, visiting, depth + 1);
-            if (esc.outcome !== "none") {
-              outcome = mergeVerdict(outcome, esc.outcome === "noop_update" ? "noop_update" : "unknown");
+            if (esc.verdict !== "none" || esc.updateTrigger || esc.deleteTrigger) {
+              out = mergeClear(out, esc, esc.verdict === "none" ? "none" : "unknown");
               settled = false;
             }
           }
           visiting.delete(unit);
-          return { outcome, settled };
+          return { ...out, settled };
         };
         for (const e of directEdges.get(execUnit) ?? []) {
           if (!canReachClear.has(e.target)) continue;
           const exec = execState(e.call, execUnit, undefined, writeNode);
           if (exec === "never") continue;
           const res = inspectUnit(e.target, callParamMap(e.call, e.target), callParamTruth(e.call, e.target), new Set([execUnit]), 0);
-          if (res.outcome === "none") continue;
+          if (res.verdict === "none" && !res.updateTrigger && !res.deleteTrigger) continue;
           if (e.call.start > after && e.call.start < last) {
-            verdict = mergeVerdict(verdict, e.directInUnit && exec === "always" ? res.outcome : res.outcome === "noop_update" ? "noop_update" : "unknown");
+            state = mergeClear(state, res, e.directInUnit && exec === "always" ? res.verdict : res.verdict === "none" ? "none" : "unknown");
           } else if (sharesLoop(execUnit, e.call, readNode, writeNode) || (e.call.start < last && (!e.directInUnit || exec !== "always" || !e.settledBeforeNext || !res.settled))) {
-            verdict = mergeVerdict(verdict, res.outcome === "noop_update" ? "noop_update" : "unknown");
+            state = mergeClear(state, res, res.verdict === "none" ? "none" : "unknown");
           }
         }
         for (const r of escapeRefs.get(execUnit) ?? []) {
           if (!canReachClear.has(r.target) || execState(r.node, execUnit, undefined, writeNode) === "never") continue;
           if (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) {
             const esc = inspectUnit(r.target, undefined, undefined, new Set([execUnit]), 0);
-            if (esc.outcome !== "none") {
-              verdict = mergeVerdict(verdict, esc.outcome === "noop_update" ? "noop_update" : "unknown");
+            if (esc.verdict !== "none" || esc.updateTrigger || esc.deleteTrigger) {
+              state = mergeClear(state, esc, esc.verdict === "none" ? "none" : "unknown");
             }
           }
         }
-        return verdict;
+        return state;
       })();
-      const mitigations = clearVerdict === "none" || clearVerdict === "noop_update" ? rawMitigations : [];
-      const clearUnknown = !overwrites && clearVerdict === "unknown" && (rawMitigations.length > 0 || rawSame.length > 0);
-      const keyedNoopUpdate = !overwrites && clearVerdict === "noop_update" && (rawMitigations.length > 0 || rawSame.length > 0);
-      const same = clearVerdict === "none" || clearVerdict === "noop_update" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
-      const nonNull = clearVerdict === "none" || clearVerdict === "noop_update" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
+      const mitigations = clearState.verdict === "none" ? rawMitigations : [];
+      const clearUnknown = !overwrites && clearState.verdict === "unknown" && (rawMitigations.length > 0 || rawSame.length > 0);
+      const hasUpdateTrig = !overwrites && clearState.verdict === "none" && clearState.updateTrigger && (rawMitigations.length > 0 || rawSame.length > 0);
+      const hasDeleteTrig = !overwrites && clearState.verdict === "none" && clearState.deleteTrigger && (rawMitigations.length > 0 || rawSame.length > 0);
+      const same = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
+      const nonNull = clearState.verdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
       const execFn = unitName(execUnit);
       drafts.push({
         symbol: execFn,
@@ -1353,7 +1363,8 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           write_loc: locAt(ctx, s.call.start),
           mitigations,
           ...(clearUnknown ? { intervening_clear_unknown: true as const } : {}),
-          ...(keyedNoopUpdate ? { keyed_noop_update: true as const } : {}),
+          ...(hasUpdateTrig ? { intervening_update_trigger: true as const } : {}),
+          ...(hasDeleteTrig ? { intervening_delete_trigger: true as const } : {}),
           ...(same.length > 0 ? { same_value_columns: same } : {}),
           ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
         },

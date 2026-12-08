@@ -49,11 +49,44 @@ export function matchesCodeGlob(file: string, glob: string): boolean {
   return allowedCodeGlob(glob) && matchesGlob(file, glob);
 }
 
+/** Whether a glob segment can match a dot-prefixed entry skipped by `listFiles` (e.g. `.foo`, `\\.foo`, `[.]foo`). */
+function segmentMayMatchDot(s: string): boolean {
+  if (s === ".") return false;
+  if (s.startsWith(".") || s.startsWith("\\.")) return true;
+  if (!s.startsWith("[")) return false;
+  let i = 1;
+  if (s[i] === "!" || s[i] === "^") return true;
+  if (s[i] === "]") i++;
+  let close = -1;
+  for (; i < s.length; i++) {
+    if (s[i] === "\\" && i + 1 < s.length) {
+      i++;
+      continue;
+    }
+    if (s[i] === "]") {
+      close = i;
+      break;
+    }
+  }
+  if (close < 0) return true;
+  const atom = s.slice(0, close + 1);
+  return matchesGlob(".", atom) || atom.includes(".");
+}
+
+/** Whether a glob segment explicitly targets an entry `listFiles` skips (`..`, dot entries, or `node_modules`). */
+function segmentMayMatchExcluded(s: string): boolean {
+  if (s === "." || s === "**") return false;
+  if (s === ".." || s === "node_modules") return true;
+  if (segmentMayMatchDot(s)) return true;
+  if (!s.includes("*") && matchesGlob("node_modules", s)) return true;
+  return false;
+}
+
 function isInventoriedMigrationWatch(m: Model, glob: string): boolean {
   if (glob.split("/").includes("..")) return false;
   const norm = posix.normalize(glob);
   const segs = norm.split("/");
-  if (segs.some((s) => s === ".." || s === "node_modules" || (s.startsWith(".") && s !== "."))) return false;
+  if (segs.some(segmentMayMatchExcluded)) return false;
   return isConfiguredMigrationGlob(m, norm);
 }
 
@@ -84,7 +117,7 @@ function isConfiguredMigrationGlob(m: Model, norm: string): boolean {
   if (!norm.endsWith(".sql") || norm.includes("**")) return false;
   const dir = posix.dirname(norm);
   const base = posix.basename(norm);
-  if (base.startsWith(".") || /[*?[\\]/.test(dir)) return false;
+  if (segmentMayMatchExcluded(base) || /[*?[\\]/.test(dir)) return false;
   return migrationDirs(m).has(dir);
 }
 
@@ -102,7 +135,7 @@ export function inventoryLimitsWatch(m: Model, glob: string): boolean {
   if (glob.split("/").includes("..")) return true;
   const norm = posix.normalize(glob);
   const segs = norm.split("/");
-  if (segs.some((s) => s === ".." || s === "node_modules" || (s.startsWith(".") && s !== "."))) return true;
+  if (segs.some(segmentMayMatchExcluded)) return true;
   if (isConfiguredMigrationGlob(m, norm)) return false;
   if (hasEntrypoint(m)) return true;
   if (isInventoriedSourceGlob(norm)) return false;

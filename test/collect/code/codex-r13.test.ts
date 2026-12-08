@@ -158,7 +158,7 @@ describe("Codex round-13 findings", () => {
       expect(resNoMig.fact.intervening_clear_unknown).toBe(true);
       expect(resNoMig.results.find((r) => r.subject === resNoMig.fact.key)).toMatchObject({ status: "unknown" });
 
-      // Positive control: UPDATE WHERE is statically disjoint from the checked/inserted key.
+      // An UPDATE trigger still blocks mitigations even when WHERE is statically disjoint; clean whole migrations keep them.
       const triggerDisjoint = await scanD1("self-assign-trigger-disjoint", {
         "migrations/0001_init.sql": schemaWithTrigger,
         "src/index.ts": [
@@ -170,7 +170,24 @@ describe("Codex round-13 findings", () => {
           "}",
         ].join("\n"),
       });
-      const resDisjoint = evalD1(triggerDisjoint);
+      const resTrigDisjoint = evalD1(triggerDisjoint);
+      expect(resTrigDisjoint.fact.mitigations).toEqual([]);
+      expect(resTrigDisjoint.fact.intervening_clear_unknown).toBe(true);
+      expect(resTrigDisjoint.results.find((r) => r.subject === resTrigDisjoint.fact.key)).toMatchObject({ status: "unknown" });
+
+      // Positive control: UPDATE WHERE is statically disjoint and whole migrations prove no UPDATE trigger exists.
+      const cleanDisjoint = await scanD1("self-assign-clean-disjoint", {
+        "migrations/0001_init.sql": "CREATE TABLE reservations (slot INTEGER NOT NULL UNIQUE, note TEXT);\n",
+        "src/index.ts": [
+          "export async function reserve(env: { DB: D1Database }, note: string) {",
+          '  if (await env.DB.prepare("SELECT 1 FROM reservations WHERE slot = ?").bind(1).first()) return false;',
+          '  await env.DB.prepare("UPDATE reservations SET slot = slot WHERE slot = 2").run();',
+          '  const r = await env.DB.prepare("INSERT OR IGNORE INTO reservations (slot, note) VALUES (?, ?)").bind(1, note).run();',
+          "  return r.meta.changes === 1;",
+          "}",
+        ].join("\n"),
+      });
+      const resDisjoint = evalD1(cleanDisjoint);
       expect(resDisjoint.fact.mitigations).toEqual(expect.arrayContaining(["checks_changes", "on_conflict", "unique_constraint"]));
       expect(resDisjoint.fact.intervening_clear_unknown).toBeUndefined();
       expect(resDisjoint.results.filter((r) => r.subject === resDisjoint.fact.key)).toEqual([]);

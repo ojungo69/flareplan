@@ -48,7 +48,7 @@ const ACCOUNT_KEYS = ["account_id", "accountId"];
  * level's is not copied into it, as the spread may override it). A person may say which account it is (the label mapping).
  */
 export function configAccountUnreadable(config: ProjectConfig, env: EnvConfig): boolean {
-  const at = env.name === "default" ? "" : `env.${env.name}`;
+  const at = config.environments[0] === env && env.name === "default" ? "" : `env.${env.name}`;
   const paths = new Set([at, ...ACCOUNT_KEYS.map((k) => (at === "" ? k : `${at}.${k}`))]);
   return env.unresolved.some((u) => u.key === "*" || u.key === "account_id") || config.dynamic.some((d) => paths.has(d.path));
 }
@@ -61,7 +61,7 @@ export function configAccountUnreadable(config: ProjectConfig, env: EnvConfig): 
  */
 export function configAccountUnmapped(config: ProjectConfig, env: EnvConfig): boolean {
   if (env.account_id_hash !== null || configAccountUnreadable(config, env)) return false;
-  const path = env.name === "default" ? "accountId" : `env.${env.name}.accountId`;
+  const path = config.environments[0] === env && env.name === "default" ? "accountId" : `env.${env.name}.accountId`;
   return config.unknown_keys.some((k) => k.path === path) || env.unresolved.some((u) => u.key === "accountId");
 }
 

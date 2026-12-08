@@ -153,7 +153,7 @@ describe("Codex round-5 findings: code scanner, walk caps and rules", () => {
       environments: loadedB.config!.environments.map((e) => (e.name === "staging" ? { ...e, unresolved: [{ key: "main", reason: "dynamic" }] } : e)),
     };
     const doResB = doClassDeclaration.evaluate({ ...heuristicModel("clean-do"), config: doCfgB, code: codeB });
-    expect(doResB.find((r) => r.subject === "staging.COUNTER")).toMatchObject({
+    expect(doResB.find((r) => r.subject === "environments[1].durable_objects.bindings[0]")).toMatchObject({
       status: "unknown",
       actions: [expect.objectContaining({ why: expect.objectContaining({ template: "do_class_export_unconfirmed" }) })],
     });

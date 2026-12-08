@@ -107,12 +107,26 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
   // "" (here, for class_name and for a consumer's queue) is a name the config does not state literally: never looked up.
   each("queues", list("queues", queues.producers), "binding", (b, name) => ({ type: "queue_producer", name, queue: str(b.queue) ?? "" }));
   const durable = table("durable_objects", v.durable_objects);
-  each("durable_objects", list("durable_objects", durable.bindings), "name", (b, name) => ({
-    type: "durable_object",
-    name,
-    class_name: str(b.class_name) ?? "",
-    script_name: optional(b, "script_name"),
-  }));
+  if (durable.bindings !== undefined && !(Array.isArray(durable.bindings) && durable.bindings.every(isObj))) {
+    wrong("durable_objects");
+  }
+  let doNormIndex = 0;
+  for (const [rawIndex, entry] of (Array.isArray(durable.bindings) ? durable.bindings : []).entries()) {
+    if (!isObj(entry)) continue;
+    const name = str(entry.name);
+    if (!name) {
+      unresolved.push({ key: "durable_objects", reason: "an entry has no literal binding name" });
+      continue;
+    }
+    out.push({
+      type: "durable_object",
+      name,
+      class_name: str(entry.class_name) ?? "",
+      script_name: optional(entry, "script_name"),
+      ...(rawIndex !== doNormIndex ? { raw_index: rawIndex } : {}),
+    });
+    doNormIndex++;
+  }
   each("services", list("services", v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "" }));
   for (const [key, nameKey] of Object.entries(OTHER_BINDING_KEYS)) {
     const raw = v[key];
