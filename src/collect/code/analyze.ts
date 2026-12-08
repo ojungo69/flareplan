@@ -212,7 +212,6 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
   const imports = new Map<string, { imported: string; from: string }>();
   const nsImports = new Map<string, string>();
   const knownNonDo = new Set<string>();
-  const aliasDecls: { id: string; init: string }[] = [];
   for (const s of program.body as N[]) {
     if (s.type !== "ImportDeclaration" || s.importKind === "type" || typeof s.source?.value !== "string") continue;
     for (const sp of s.specifiers as N[]) {
@@ -229,6 +228,9 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
   }
   const importAliases = new Map<string, { imported: string; from: string }>();
   for (const s of program.body as N[]) {
+    if (s.type === "FunctionDeclaration" && !s.declare && s.id?.type === "Identifier") knownNonDo.add(s.id.name);
+  }
+  for (const s of program.body as N[]) {
     const decl = s.type === "ExportNamedDeclaration" && s.exportKind !== "type" ? s.declaration : s;
     if (!decl || decl.declare) continue;
     if ((decl.type === "FunctionDeclaration" || decl.type === "TSEnumDeclaration" || decl.type === "ClassDeclaration") && decl.id?.type === "Identifier") {
@@ -238,31 +240,20 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
     if (decl.type !== "VariableDeclaration") continue;
     for (const v of decl.declarations as N[]) {
       if (v.id?.type !== "Identifier" || !v.init || !isUnwrittenModuleLocal(v.id, ctx)) continue;
+      if (imports.has(v.id.name) || importAliases.has(v.id.name)) continue;
       const init = unwrap(v.init);
       if (init.type === "MemberExpression" && !init.computed && init.object?.type === "Identifier" && nsImports.has(init.object.name)) {
         const prop = keyName(init.property, false);
         if (prop) importAliases.set(v.id.name, { imported: prop, from: nsImports.get(init.object.name)! });
       } else if (init.type === "Identifier" && isUnwrittenModuleLocal(init, ctx)) {
-        aliasDecls.push({ id: v.id.name, init: init.name });
+        // Resolve aliases in source order: forward references to an uninitialized `var` evaluate to undefined.
+        const target = imports.get(init.name) ?? importAliases.get(init.name);
+        if (target) importAliases.set(v.id.name, target);
+        else if (knownNonDo.has(init.name)) knownNonDo.add(v.id.name);
       } else if (NON_DO_INIT_TYPES.has(init.type)) {
         knownNonDo.add(v.id.name);
       }
     }
-  }
-  for (;;) {
-    let changed = false;
-    for (const { id, init } of aliasDecls) {
-      if (imports.has(id) || importAliases.has(id)) continue;
-      const target = imports.get(init) ?? importAliases.get(init);
-      if (target) {
-        importAliases.set(id, target);
-        changed = true;
-      } else if (knownNonDo.has(init) && !knownNonDo.has(id)) {
-        knownNonDo.add(id);
-        changed = true;
-      }
-    }
-    if (!changed) break;
   }
   const localExport = (exported: string, local: string): { exported: string; local: string | null; from: string | null; binding?: string } => {
     const imp = imports.get(local);
@@ -327,7 +318,6 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
 function moduleDoClassBindings(program: N, ctx: Ctx): { line: number; column: number; local: string }[] {
   const out: { line: number; column: number; local: string }[] = [];
   const byLocal = new Map<string, { line: number; column: number }>();
-  const varDecls: { id: N; init: N }[] = [];
   const push = (local: string, loc: { line: number; column: number }) => {
     out.push({ line: loc.line, column: loc.column, local });
   };
@@ -364,23 +354,15 @@ function moduleDoClassBindings(program: N, ctx: Ctx): { line: number; column: nu
           byLocal.set(v.id.name, loc);
           push(v.id.name, loc);
         } else if (init.type === "Identifier") {
-          varDecls.push({ id: v.id, init });
+          // Only bind aliases initialized after their target declaration has been initialized.
+          const target = byLocal.get(init.name);
+          if (target) {
+            byLocal.set(v.id.name, target);
+            push(v.id.name, target);
+          }
         }
       }
     }
-  }
-  for (;;) {
-    let changed = false;
-    for (const { id, init } of varDecls) {
-      if (byLocal.has(id.name)) continue;
-      const target = byLocal.get(init.name);
-      if (target) {
-        byLocal.set(id.name, target);
-        push(id.name, target);
-        changed = true;
-      }
-    }
-    if (!changed) break;
   }
   return [...new Map(out.map((b) => [`${b.line}:${b.column}\0${b.local}`, b])).values()];
 }

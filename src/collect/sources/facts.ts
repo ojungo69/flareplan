@@ -491,6 +491,7 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     for (const fact of targets) {
       if (fact.retired) {
         next.set(fact.id, { ...fact, freshness: "stale", needs_review: false });
+        reasons.set(fact.id, "retired");
         continue;
       }
       const page = await pageOf(fact.url);
@@ -506,7 +507,7 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     for (const topic of new Set(targets.map(topicOf))) {
       for (const [id, freshness] of markConflicts([...next.values()], topic)) next.set(id, { ...next.get(id)!, freshness });
     }
-    const isTarget = new Set(targets.map((x) => x.id));
+    const isTarget = new Set(fetchTargets.map((x) => x.id));
     const rows: SyncRow[] = [];
     for (const before of facts) {
       const refreshed = next.get(before.id)!;

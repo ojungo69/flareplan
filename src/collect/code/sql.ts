@@ -114,23 +114,44 @@ export const updatedColumns = (sql: string): Set<string> => setColumns(strip(sql
 /** Columns potentially tested by a SELECT, even when its predicate supplies no comparable values. */
 export const predicateColumns = (sql: string): Set<string> => mentioned(whereOf(strip(sql)));
 
+export interface WhereConjuncts {
+  hasWhere: boolean;
+  allPinned: boolean;
+  entries: [string, string][];
+}
+
+/**
+ * Splits a WHERE clause joined by top-level ANDs into simple `col = ?N` / `col = <number>` pairs, recording whether
+ * a WHERE clause existed at all and whether every conjunct in it took that simple pinned form.
+ */
+export function whereConjuncts(sql: string): WhereConjuncts {
+  const { s } = numbered(sql);
+  const hasWhere = /\bWHERE\b/i.test(maskNames(s));
+  if (!hasWhere) return { hasWhere: false, allPinned: false, entries: [] };
+  const where = whereOf(s);
+  const keywords = maskNames(where);
+  if (where.trim() === "" || /[()]|\b(?:OR|BETWEEN|CASE)\b/i.test(keywords)) {
+    return { hasWhere: true, allPinned: false, entries: [] };
+  }
+  const cuts = [...keywords.matchAll(/\bAND\b/gi)].map((m) => m.index);
+  const tests = cuts.concat(where.length).map((end, i) => where.slice(i === 0 ? 0 : cuts[i - 1]! + 3, end));
+  const entries: [string, string][] = [];
+  let allPinned = true;
+  for (const test of tests) {
+    const m = new RegExp(String.raw`^\s*${NAME}\s*==?\s*(${VALUE})\s*$`).exec(test);
+    if (m?.[1] && m[2]) entries.push([sqlLower(unquote(m[1])), m[2]]);
+    else allPinned = false;
+  }
+  return { hasWhere: true, allPinned, entries };
+}
+
 /**
  * The value the WHERE pins each column to with `col = ?N` or `col = <number>`, by lower-case name, when its tests are
  * joined by AND only. A column compared with anything else (another column, an expression, a string) is not pinned
  * to a value this can compare, and nothing is pinned without a WHERE or with OR or parentheses, which can widen it.
  */
 export function pinnedValues(sql: string): Map<string, string> {
-  const where = whereOf(numbered(sql).s);
-  const keywords = maskNames(where);
-  if (where === "" || /[()]|\b(?:OR|BETWEEN|CASE)\b/i.test(keywords)) return new Map();
-  const cuts = [...keywords.matchAll(/\bAND\b/gi)].map((m) => m.index);
-  const tests = cuts.concat(where.length).map((end, i) => where.slice(i === 0 ? 0 : cuts[i - 1]! + 3, end));
-  return new Map(
-    tests.flatMap((test) => {
-      const m = new RegExp(String.raw`^\s*${NAME}\s*==?\s*(${VALUE})\s*$`).exec(test);
-      return m?.[1] && m[2] ? [[sqlLower(unquote(m[1])), m[2]] as const] : [];
-    }),
-  );
+  return new Map(whereConjuncts(sql).entries);
 }
 
 /**

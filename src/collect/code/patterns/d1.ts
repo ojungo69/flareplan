@@ -23,7 +23,7 @@ import {
   unwrap,
   within,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, sqlLower, type SqlShape, updatedColumns } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, sqlLower, type SqlShape, updatedColumns, whereConjuncts } from "../sql.ts";
 import { isGlobalFetch } from "./handlers.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
@@ -826,7 +826,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       }
       unseenClearRefs.set(t, list);
     }
-    return { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop };
+    return { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop, vars };
   })();
   for (const s of stmts) {
     if (s.sql === null) continue;
@@ -865,77 +865,192 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const keyed = [...predicateColumns(read.stmt.sql ?? "")];
       const readNode = read.runs[0]!.node;
       const writeNode = runs.at(-1)!.node;
-      const cleared = (() => {
-        if (s.shape.op !== "insert" || !helperGraph) return false;
+      const overwrites = s.shape.onConflict && !s.shape.ignoresDuplicate;
+      const conditional = s.shape.conditional || s.shape.ignoresDuplicate;
+      const rawMitigations: D1Mitigation[] = [];
+      if (!overwrites) {
+        if (s.shape.conditional) rawMitigations.push("conditional_where");
+        if (conditional && checked) rawMitigations.push("checks_changes");
+        // A returned row names the winner only to code that actually reads returned rows.
+        if (conditional && s.shape.returning && checkedRows) rawMitigations.push("returning");
+        if (s.shape.ignoresDuplicate && checked) rawMitigations.push("on_conflict");
+      }
+      const { same: rawSame, nonNull: rawNonNull } =
+        s.shape.op === "insert" && !read.stmt.executionUnseen && !s.executionUnseen
+          ? sameValues(read.stmt, read.runs, s, runs, after, last)
+          : { same: [], nonNull: [] };
+      type ClearVerdict = "none" | "unknown" | "overlaps";
+      const mergeVerdict = (a: ClearVerdict, b: ClearVerdict): ClearVerdict =>
+        a === "overlaps" || b === "overlaps" ? "overlaps" : a === "unknown" || b === "unknown" ? "unknown" : "none";
+      const clearVerdict: ClearVerdict = (() => {
+        if (s.shape.op !== "insert" || !helperGraph) return "none";
         const matchingClears = clearStmts.filter(
           (t) =>
             t.binding === s.binding &&
             sqlLower(t.shape.table ?? "") === sqlLower(table) &&
             (t.shape.op === "delete" || keyed.some((c) => updatedColumns(t.sql ?? "").has(c))),
         );
-        if (matchingClears.length === 0) return false;
-        const { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop } = helperGraph;
-        const unitState = new Map<Fn, "settled" | "uncertain">();
-        const raiseState = (u: Fn, state: "settled" | "uncertain"): boolean => {
-          const prev = unitState.get(u);
-          if (prev === "uncertain" || prev === state) return false;
-          unitState.set(u, state);
-          return true;
+        if (matchingClears.length === 0) return "none";
+        const { directEdges, escapeRefs, unseenClearRefs, isAwaited, settledAtReturn, sharesLoop, vars } = helperGraph;
+        const resolvePins = (sql: string, stmtRuns: D1Run[], entries: Iterable<[string, string]>): Map<string, string> => {
+          const pins = new Map<string, string>();
+          if (stmtRuns.length === 0) return pins;
+          const expected = paramCount(sql);
+          const argsList = stmtRuns.map((r) => (r.args?.length === expected ? r.args : null));
+          for (const [col, token] of entries) {
+            const first = resolveToken(token, argsList[0] ?? null);
+            if (first.value !== null && argsList.every((args) => resolveToken(token, args).value === first.value)) {
+              pins.set(col, first.value);
+            }
+          }
+          return pins;
         };
+        const insertPins = !s.executionUnseen
+          ? resolvePins(s.sql, runs.filter((r) => r.at > after), insertedValues(s.sql))
+          : new Map<string, string>();
+        const checkPins = !read.stmt.executionUnseen
+          ? resolvePins(read.stmt.sql ?? "", read.runs.filter((r) => r.at < last), pinnedValues(read.stmt.sql ?? ""))
+          : new Map<string, string>();
+        const resolveWithParams = (token: string, args: BindArg[] | null, paramMap?: Map<string, BindArg>): string | null => {
+          const v = resolveToken(token, args).value;
+          if (v === null) return null;
+          return paramMap?.get(v)?.value ?? v;
+        };
+        const classifyClearRun = (t: D1Stmt, x: D1Run, paramMap?: Map<string, BindArg>): "disjoint" | "unknown" | "overlaps" => {
+          const wc = whereConjuncts(t.sql ?? "");
+          if (!wc.hasWhere) return "overlaps";
+          const runArgs = x.args?.length === paramCount(t.sql ?? "") ? x.args : null;
+          for (const [col, token] of wc.entries) {
+            const vClear = resolveWithParams(token, runArgs, paramMap);
+            const vRow = insertPins.get(col);
+            if (vClear !== null && vRow !== undefined && valuesDisjoint(vClear, vRow)) return "disjoint";
+          }
+          if (wc.allPinned && wc.entries.length > 0) {
+            const allMatch = wc.entries.every(([col, token]) => {
+              const vClear = resolveWithParams(token, runArgs, paramMap);
+              const vRow = insertPins.get(col) ?? checkPins.get(col);
+              return vClear !== null && vRow !== undefined && vClear === vRow;
+            });
+            if (allMatch) return "overlaps";
+          }
+          return "unknown";
+        };
+        const callParamMap = (call: N, target: Fn, callerParams?: Map<string, BindArg>): Map<string, BindArg> => {
+          const map = new Map<string, BindArg>();
+          const fnNode = target.node;
+          if (!fnNode || (call.arguments as N[]).some((a) => a.type === "SpreadElement")) return map;
+          const params = (fnNode.params ?? []) as N[];
+          for (let i = 0; i < params.length; i++) {
+            const p = params[i]!;
+            const arg = call.arguments[i] as N | undefined;
+            if (p.type !== "Identifier" || !arg) continue;
+            const k = vars.keyOf(p);
+            if (!k || !vars.fixed(k)) continue;
+            const val = vars.valueOf(arg, call);
+            const resolved = val.value !== null && callerParams?.has(val.value) ? callerParams.get(val.value)! : val;
+            map.set(JSON.stringify([k]), resolved);
+          }
+          return map;
+        };
+        const directClearsByUnit = new Map<Fn, { t: D1Stmt; x: D1Run }[]>();
+        const canReachClear = new Set<Fn>();
         for (const t of matchingClears) {
           for (const x of t.runs) {
-            if (x.unit === execUnit) {
-              if ((x.at > after && x.at < last) || sharesLoop(execUnit, x.node, readNode, writeNode)) return true;
-              if (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node))) return true;
-            }
-            raiseState(x.unit, ctx.fnOf.get(x.node) === x.unit && settledAtReturn(x.node) ? "settled" : "uncertain");
+            (directClearsByUnit.get(x.unit) ?? directClearsByUnit.set(x.unit, []).get(x.unit)!).push({ t, x });
+            canReachClear.add(x.unit);
           }
-          for (const r of unseenClearRefs.get(t) ?? []) {
-            if (r.unit === execUnit && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) return true;
-            raiseState(r.unit, "uncertain");
-          }
+          for (const r of unseenClearRefs.get(t) ?? []) canReachClear.add(r.unit);
         }
-        let changed = true;
-        while (changed) {
-          changed = false;
+        let reachChanged = true;
+        while (reachChanged) {
+          reachChanged = false;
           for (const [caller, edges] of directEdges) {
-            for (const e of edges) {
-              const ts = unitState.get(e.target);
-              if (!ts) continue;
-              const propagated = ts === "settled" && e.directInUnit && e.settledAtReturn ? "settled" : "uncertain";
-              if (raiseState(caller, propagated)) changed = true;
+            if (!canReachClear.has(caller) && edges.some((e) => canReachClear.has(e.target))) {
+              canReachClear.add(caller);
+              reachChanged = true;
             }
           }
           for (const [caller, refs] of escapeRefs) {
-            if (refs.some((r) => unitState.has(r.target)) && raiseState(caller, "uncertain")) changed = true;
+            if (!canReachClear.has(caller) && refs.some((r) => canReachClear.has(r.target))) {
+              canReachClear.add(caller);
+              reachChanged = true;
+            }
           }
         }
+        let verdict: ClearVerdict = "none";
+        for (const { t, x } of directClearsByUnit.get(execUnit) ?? []) {
+          const kind = classifyClearRun(t, x);
+          if (kind === "disjoint") continue;
+          if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) verdict = mergeVerdict(verdict, kind);
+          else if (sharesLoop(execUnit, x.node, readNode, writeNode) || (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node)))) {
+            verdict = mergeVerdict(verdict, "unknown");
+          }
+        }
+        for (const t of matchingClears) {
+          for (const r of unseenClearRefs.get(t) ?? []) {
+            if (r.unit === execUnit && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
+              verdict = mergeVerdict(verdict, "unknown");
+            }
+          }
+        }
+        let steps = 0;
+        const inspectUnit = (unit: Fn, paramMap: Map<string, BindArg> | undefined, visiting: Set<Fn>, depth: number): { outcome: ClearVerdict; settled: boolean } => {
+          if (!canReachClear.has(unit)) return { outcome: "none", settled: true };
+          if (++steps > 256 || depth > 16 || visiting.has(unit)) return { outcome: "unknown", settled: false };
+          visiting.add(unit);
+          let outcome: ClearVerdict = "none";
+          let settled = true;
+          for (const { t, x } of directClearsByUnit.get(unit) ?? []) {
+            const kind = classifyClearRun(t, x, paramMap);
+            if (kind === "disjoint") continue;
+            outcome = mergeVerdict(outcome, kind);
+            if (ctx.fnOf.get(x.node) !== unit || !settledAtReturn(x.node)) settled = false;
+          }
+          for (const t of matchingClears) {
+            if ((unseenClearRefs.get(t) ?? []).some((r) => r.unit === unit)) {
+              outcome = mergeVerdict(outcome, "unknown");
+              settled = false;
+            }
+          }
+          for (const e of directEdges.get(unit) ?? []) {
+            if (!canReachClear.has(e.target)) continue;
+            const child = inspectUnit(e.target, callParamMap(e.call, e.target, paramMap), visiting, depth + 1);
+            if (child.outcome === "none") continue;
+            outcome = mergeVerdict(outcome, e.directInUnit ? child.outcome : "unknown");
+            if (!e.directInUnit || !e.settledAtReturn || !child.settled) settled = false;
+          }
+          for (const r of escapeRefs.get(unit) ?? []) {
+            if (!canReachClear.has(r.target)) continue;
+            if (inspectUnit(r.target, undefined, visiting, depth + 1).outcome !== "none") {
+              outcome = mergeVerdict(outcome, "unknown");
+              settled = false;
+            }
+          }
+          visiting.delete(unit);
+          return { outcome, settled };
+        };
         for (const e of directEdges.get(execUnit) ?? []) {
-          const ts = unitState.get(e.target);
-          if (!ts) continue;
-          if ((e.call.start > after && e.call.start < last) || sharesLoop(execUnit, e.call, readNode, writeNode)) return true;
-          if (e.call.start < last && (!e.directInUnit || !e.settledBeforeNext || ts === "uncertain")) return true;
+          if (!canReachClear.has(e.target)) continue;
+          const res = inspectUnit(e.target, callParamMap(e.call, e.target), new Set([execUnit]), 0);
+          if (res.outcome === "none") continue;
+          if (e.call.start > after && e.call.start < last) {
+            verdict = mergeVerdict(verdict, e.directInUnit ? res.outcome : "unknown");
+          } else if (sharesLoop(execUnit, e.call, readNode, writeNode) || (e.call.start < last && (!e.directInUnit || !e.settledBeforeNext || !res.settled))) {
+            verdict = mergeVerdict(verdict, "unknown");
+          }
         }
         for (const r of escapeRefs.get(execUnit) ?? []) {
-          if (!unitState.has(r.target)) continue;
-          if (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) return true;
+          if (!canReachClear.has(r.target)) continue;
+          if ((r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) && inspectUnit(r.target, undefined, new Set([execUnit]), 0).outcome !== "none") {
+            verdict = mergeVerdict(verdict, "unknown");
+          }
         }
-        return false;
+        return verdict;
       })();
-      const overwrites = s.shape.onConflict && !s.shape.ignoresDuplicate;
-      const conditional = s.shape.conditional || s.shape.ignoresDuplicate;
-      const mitigations: D1Mitigation[] = [];
-      if (!overwrites && !cleared) {
-        if (s.shape.conditional) mitigations.push("conditional_where");
-        if (conditional && checked) mitigations.push("checks_changes");
-        // A returned row names the winner only to code that actually reads returned rows.
-        if (conditional && s.shape.returning && checkedRows) mitigations.push("returning");
-        if (s.shape.ignoresDuplicate && checked) mitigations.push("on_conflict");
-      }
-      const { same, nonNull } =
-        s.shape.op === "insert" && !cleared && !read.stmt.executionUnseen && !s.executionUnseen
-          ? sameValues(read.stmt, read.runs, s, runs, after, last)
-          : { same: [], nonNull: [] };
+      const mitigations = clearVerdict === "none" ? rawMitigations : [];
+      const clearUnknown = !overwrites && clearVerdict === "unknown" && (rawMitigations.length > 0 || rawSame.length > 0);
+      const same = clearVerdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawSame : [];
+      const nonNull = clearVerdict === "none" || (clearUnknown && rawMitigations.length === 0) ? rawNonNull : [];
       const execFn = unitName(execUnit);
       drafts.push({
         symbol: execFn,
@@ -948,6 +1063,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           select_loc: locAt(ctx, read.stmt.call.start),
           write_loc: locAt(ctx, s.call.start),
           mitigations,
+          ...(clearUnknown ? { intervening_clear_unknown: true as const } : {}),
           ...(same.length > 0 ? { same_value_columns: same } : {}),
           ...(nonNull.length > 0 ? { non_null_columns: nonNull } : {}),
         },
@@ -957,17 +1073,31 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
   return drafts;
 }
 
+const NUMERIC_STR = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function valuesDisjoint(a: string, b: string): boolean {
+  const isNum = (s: string) => s.startsWith("=I:") || s.startsWith("=R:");
+  if (isNum(a) && isNum(b)) return Number(a.slice(3)) !== Number(b.slice(3));
+  if (a.startsWith('="') && b.startsWith('="')) {
+    const sa = JSON.parse(a.slice(1)) as string;
+    const sb = JSON.parse(b.slice(1)) as string;
+    return !NUMERIC_STR.test(sa.trim()) && !NUMERIC_STR.test(sb.trim()) && sa.trim().toLowerCase() !== sb.trim().toLowerCase();
+  }
+  return false;
+}
+
+function resolveToken(token: string, args: BindArg[] | null): BindArg {
+  if (token.startsWith("?")) return args?.[Number(token.slice(1)) - 1] ?? { value: null, nonNull: false };
+  const isReal = /[.eE]/.test(token);
+  return { value: canonicalNumber(Number(token), isReal ? "real" : "int") ?? token, nonNull: true };
+}
+
 /**
  * The columns every applicable check and INSERT pins to the same value (see
  * Variables.valueOf), sorted, along with the subset proven non-null on the JS/SQL side.
  */
 function sameValues(check: D1Stmt, checkRuns: D1Run[], write: D1Stmt, writeRuns: D1Run[], after: number, last: number): { same: string[]; nonNull: string[] } {
   const argsOf = (s: D1Stmt, r: D1Run) => (r.args?.length === paramCount(s.sql ?? "") ? r.args : null);
-  const resolveToken = (token: string, args: BindArg[] | null): BindArg => {
-    if (token.startsWith("?")) return args?.[Number(token.slice(1)) - 1] ?? { value: null, nonNull: false };
-    const isReal = /[.eE]/.test(token);
-    return { value: canonicalNumber(Number(token), isReal ? "real" : "int") ?? token, nonNull: true };
-  };
   const tests = checkRuns.filter((r) => r.at < last).map((r) => argsOf(check, r));
   const writes = writeRuns.filter((r) => r.at > after).map((r) => argsOf(write, r));
   const given = insertedValues(write.sql ?? "");

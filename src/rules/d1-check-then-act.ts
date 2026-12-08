@@ -6,7 +6,7 @@ import type { Rule } from "./types.ts";
 
 export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
-  version: 21,
+  version: 22,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],
@@ -26,7 +26,7 @@ export const d1CheckThenAct: Rule = {
       // constraint of the same database covers what the SELECT tested. Any UNIQUE column of the table is not enough.
       if (f.mitigations.length > 0) continue;
       const req = m.requirements.find((r) => r.input.capabilities.some((c) => ATOMIC_CAPS.has(c)) && r.input.links?.code?.includes(f.key));
-      const unresolved = Boolean(f.conflict_default_unknown || f.conflict_trigger_unknown);
+      const unresolved = Boolean(f.conflict_default_unknown || f.conflict_trigger_unknown || f.intervening_clear_unknown);
       out.push(
         withProof(d1CheckThenAct, m, {
           kind: "concurrent-claims",
@@ -38,9 +38,11 @@ export const d1CheckThenAct: Rule = {
             ? "The checked D1 write can skip a duplicate only if an omitted unique column's default produces a conflict. The default expression leaves this unresolved."
             : f.conflict_trigger_unknown
               ? "Static analysis could not rule out an INSERT trigger or unparsed constraint change affecting this table, so it cannot establish whether concurrent writes can both succeed."
-              : req
-              ? "A requirement that needs a single winner is linked to a D1 check-then-act with no conditional write, changes() check, RETURNING or UNIQUE constraint, so two requests can both pass the check."
-              : "A D1 read is followed by a write on the same table with no conditional write, changes() check, RETURNING or UNIQUE constraint. If this needs a single winner, two requests can both pass the check.",
+              : f.intervening_clear_unknown
+                ? "An intervening D1 DELETE or key UPDATE on this table could not be statically ruled out from overlapping the checked row, so static analysis cannot establish whether concurrent writes can both succeed."
+                : req
+                  ? "A requirement that needs a single winner is linked to a D1 check-then-act with no conditional write, changes() check, RETURNING or UNIQUE constraint, so two requests can both pass the check."
+                  : "A D1 read is followed by a write on the same table with no conditional write, changes() check, RETURNING or UNIQUE constraint. If this needs a single winner, two requests can both pass the check.",
           evidence: [{ type: "code", key: f.key }, ...factRefs("SF-d1-conditional-update", "SF-d1-batch-atomic")],
           scope,
           ...(req

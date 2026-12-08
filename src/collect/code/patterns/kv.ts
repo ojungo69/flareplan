@@ -102,27 +102,41 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     (objectAliases.get(a) ?? objectAliases.set(a, []).get(a)!).push(b);
     (objectAliases.get(b) ?? objectAliases.set(b, []).get(b)!).push(a);
   };
-  const baseDecl = (expr: N): Declaration | null => {
-    let e = unwrap(expr);
-    while (e.type === "MemberExpression") e = unwrap(e.object);
-    return e.type === "Identifier" ? (declarationOf(e, ctx) ?? null) : null;
+  const baseDecls = (expr: N, seen = new Set<N>()): Declaration[] => {
+    const e = unwrap(expr);
+    if (seen.has(e)) return [];
+    seen.add(e);
+    if (e.type === "ConditionalExpression") return [...baseDecls(e.consequent, seen), ...baseDecls(e.alternate, seen)];
+    if (e.type === "LogicalExpression") return [...baseDecls(e.left, seen), ...baseDecls(e.right, seen)];
+    if (e.type === "SequenceExpression" && e.expressions.length > 0) return baseDecls(e.expressions.at(-1)!, seen);
+    let root = e;
+    while (root.type === "MemberExpression") root = unwrap(root.object);
+    const d = root.type === "Identifier" ? (declarationOf(root, ctx) ?? null) : null;
+    return d ? [d] : [];
   };
   for (const n of ctx.nodes) {
     if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.init) {
       const a = declarationOf(n.id, ctx);
-      const b = baseDecl(n.init);
-      if (a && b) linkAlias(a, b);
+      if (a) for (const b of baseDecls(n.init)) linkAlias(a, b);
     } else if (n.type === "AssignmentExpression" && unwrap(n.left).type === "Identifier") {
       const a = declarationOf(unwrap(n.left), ctx);
-      const b = baseDecl(n.right);
-      if (a && b) linkAlias(a, b);
+      if (a) for (const b of baseDecls(n.right)) linkAlias(a, b);
     } else if (n.type === "CallExpression" || n.type === "NewExpression") {
       for (const arg of n.arguments as N[]) {
         const inner = unwrap(arg.type === "SpreadElement" ? arg.argument : arg);
         if (kvOptionArgs.has(inner)) continue;
-        const d = baseDecl(inner);
-        if (d) recordMutation(d, n);
+        for (const d of baseDecls(inner)) recordMutation(d, n);
       }
+    } else if (n.type === "Property" && ctx.parent.get(n)?.type === "ObjectExpression" && n.value) {
+      for (const d of baseDecls(n.value)) recordMutation(d, n);
+    } else if (n.type === "ArrayExpression") {
+      for (const el of n.elements as (N | null)[]) {
+        if (!el) continue;
+        const inner = unwrap(el.type === "SpreadElement" ? el.argument : el);
+        for (const d of baseDecls(inner)) recordMutation(d, n);
+      }
+    } else if (n.type === "ReturnStatement" && n.argument) {
+      for (const d of baseDecls(n.argument)) recordMutation(d, n);
     }
     const target = n.type === "AssignmentExpression" ? unwrap(n.left)
       : n.type === "UpdateExpression" ? unwrap(n.argument)
@@ -131,6 +145,9 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     let root = target;
     while (root.type === "MemberExpression") root = unwrap(root.object);
     const d = root.type === "Identifier" ? declarationOf(root, ctx) : null;
+    if (target !== root && n.type === "AssignmentExpression") {
+      for (const rhs of baseDecls(n.right)) recordMutation(rhs, n);
+    }
     if (!d) continue;
     if (target !== root) recordMutation(d, n);
     const { cur, parent } = outerOf(n, ctx);

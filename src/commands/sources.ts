@@ -84,11 +84,12 @@ export const sources: Command = (argv, ctx) =>
     const ledger = await openLedger(await stateRootFor(flags, ctx));
     if (sub === "sync") {
       const rows = await syncFacts(ledger, ctx.fetcher, ctx.now);
-      const n = (p: (r: (typeof rows)[number]) => boolean) => rows.filter(p).length;
+      const syncedRows = rows.filter((r) => r.reason !== "retired");
+      const n = (p: (r: (typeof rows)[number]) => boolean) => syncedRows.filter(p).length;
       const counts = (["current", "stale", "conflict", "unavailable"] as const).map((fr) => `${fr} ${n((r) => r.freshness === fr)}`).join(", ");
-      const synced = new Set(rows.map((r) => r.id));
+      const synced = new Set(syncedRows.map((r) => r.id));
       const actions = conflictActions((await listFacts(ledger)).filter((f) => synced.has(f.id)));
-      return { parts: { results: rows, actions, errors: [], summary: `synced ${rows.length} facts: ${counts}; needs_review ${n((r) => r.needs_review)}; changed ${n((r) => r.changed)}` } };
+      return { parts: { results: rows, actions, errors: [], summary: `synced ${syncedRows.length} facts: ${counts}; needs_review ${n((r) => r.needs_review)}; changed ${n((r) => r.changed)}` } };
     }
     // Missing flags stay undefined: addFact validates its input and names each missing field.
     const input = { url: args[0], key: str(flags.key), quote: str(flags.quote), claim: str(flags.claim), appliesTo: str(flags["applies-to"]) } as AddInput;

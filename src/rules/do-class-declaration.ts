@@ -8,7 +8,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 14,
+  version: 15,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],

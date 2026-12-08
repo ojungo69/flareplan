@@ -623,7 +623,7 @@ const NODE_VALUE_FLAGS = new Set([
   "--dns-result-order", "--max-http-header-size", "--max-old-space-size", "--max-old-space-size-percentage",
   "--v8-pool-size", "--diagnostic-dir", "--report-directory", "--report-dir", "--report-filename", "--report-signal",
   "--redirect-warnings", "--heapsnapshot-signal", "--heapsnapshot-near-heap-limit", "--disable-proto",
-  "--disable-warning", "--icu-data-dir", "--openssl-config", "--tls-cipher-list", "--tls-keylog",
+  "--disable-warning", "--icu-data-dir", "--openssl-config", "--tls-cipher-list", "--tls-keylog", "--use-largepages",
   "--cpu-prof-dir", "--cpu-prof-interval", "--cpu-prof-name", "--heap-prof-dir", "--heap-prof-interval",
   "--heap-prof-name", "--debug-port", "--inspect-port", "--inspect-publish-uid", "--secure-heap", "--secure-heap-min", "--trace-event-categories",
   "--trace-event-file-pattern", "--trace-require-module", "--network-family-autoselection-attempt-timeout",
@@ -648,7 +648,8 @@ function nodeTestFlagIndex(runner: readonly string[]): number {
   for (let i = 1; i < runner.length; i++) {
     const arg = runner[i]!;
     if (arg === "--") return i === runner.length - 1 ? flagIndex : -1;
-    if (NODE_VALUE_FLAGS.has(arg)) {
+    const canon = arg.startsWith("--") ? `--${arg.slice(2).replaceAll("_", "-")}` : arg;
+    if (NODE_VALUE_FLAGS.has(canon)) {
       if (i + 1 >= runner.length) return -1;
       i++;
       continue;

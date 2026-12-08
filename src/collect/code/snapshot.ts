@@ -176,10 +176,19 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       const nonNull = f.non_null_columns ?? [];
       const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql, c.columns);
       const nonNullEnough = (c: Constraint) => Boolean(c.allNotNull) || c.columns.every((col) => nonNull.includes(col));
-      if (constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)))) {
+      if (f.intervening_clear_unknown) {
+        if (same.length > 0) {
+          const wouldHaveUnique = constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)));
+          const { same_value_columns: _s, non_null_columns: _n, intervening_clear_unknown: _u, ...stripped } = f;
+          f = wouldHaveUnique || schemaRisk || externalTriggerRisk ? { ...stripped, intervening_clear_unknown: true as const } : stripped;
+        }
+      } else if (constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)))) {
         const kept = f.mitigations;
         f = { ...f, mitigations: D1Mitigation.options.filter((m) => m === "unique_constraint" || kept.includes(m)) };
       }
+    } else if (f.intervening_clear_unknown && f.same_value_columns) {
+      const { same_value_columns: _s, non_null_columns: _n, ...stripped } = f;
+      f = stripped;
     }
     if ((schemaRisk || externalTriggerRisk) && f.mitigations.length === 0 && !f.conflict_default_unknown) {
       f = { ...f, conflict_trigger_unknown: true as const };
