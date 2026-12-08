@@ -23,7 +23,7 @@ import {
   unwrap,
   within,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, sqlLower, type SqlShape, updatedColumns, whereConjuncts } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
 import { isGlobalFetch } from "./handlers.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
@@ -914,9 +914,23 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           return paramMap?.get(v)?.value ?? v;
         };
         const classifyClearRun = (t: D1Stmt, x: D1Run, paramMap?: Map<string, BindArg>): "disjoint" | "unknown" | "overlaps" => {
+          const runArgs = x.args?.length === paramCount(t.sql ?? "") ? x.args : null;
+          if (t.shape.op === "update") {
+            const ua = updateAssignments(t.sql ?? "");
+            if (!ua.orReplace) {
+              const touched = ua.assignments.filter((a) => !a.selfAssign && keyed.includes(a.column));
+              if (touched.length === 0) return "disjoint";
+              const allUnchanged = touched.every((a) => {
+                if (a.pinnedValue === null) return false;
+                const vNew = resolveWithParams(a.pinnedValue, runArgs, paramMap);
+                const vRow = insertPins.get(a.column);
+                return vNew !== null && vRow !== undefined && vNew === vRow;
+              });
+              if (allUnchanged) return "disjoint";
+            }
+          }
           const wc = whereConjuncts(t.sql ?? "");
           if (!wc.hasWhere) return "overlaps";
-          const runArgs = x.args?.length === paramCount(t.sql ?? "") ? x.args : null;
           for (const [col, token] of wc.entries) {
             const vClear = resolveWithParams(token, runArgs, paramMap);
             const vRow = insertPins.get(col);

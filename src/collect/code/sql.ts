@@ -101,15 +101,127 @@ export const sqlLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLo
 const mentioned = (clause: string) =>
   new Set([...clause.replace(/'(?:[^']|'')*'/g, " ").matchAll(new RegExp(NAME, "g"))].map((m) => sqlLower(unquote(m[1] ?? ""))));
 
-/** The columns an UPDATE assigns: `SET a = ?, b = b + 1, (c, d) = (?, ?)`. */
-function setColumns(s: string): Set<string> {
-  const m = /\bSET\b(.*?)(?:\bFROM\b|\bWHERE\b|\bRETURNING\b|$)/i.exec(maskNames(s));
-  const set = m ? s.slice(m.index + 3, m.index + 3 + m[1]!.length) : "";
-  return new Set(splitTop(set).flatMap((a) => [...mentioned(a.split("=")[0] ?? "")]));
+export interface UpdateAssignment {
+  column: string;
+  selfAssign: boolean;
+  pinnedValue: string | null;
 }
 
-/** The columns an UPDATE sets, lower case. */
-export const updatedColumns = (sql: string): Set<string> => setColumns(strip(sql));
+export interface UpdateAssignments {
+  orReplace: boolean;
+  hasFrom: boolean;
+  assignments: UpdateAssignment[];
+}
+
+function stripOuterParens(expr: string): string {
+  let e = expr.trim();
+  while (e.startsWith("(") && e.endsWith(")")) {
+    const inner = balanced(e, 0);
+    if (inner.length + 2 !== e.length) break;
+    e = inner.trim();
+  }
+  return e;
+}
+
+function updateClauseSpan(masked: string): { prefixEnd: number; setStart: number; setEnd: number; hasFrom: boolean } | null {
+  let depth = 0;
+  let setIdx = -1;
+  let i = 0;
+  while (i < masked.length) {
+    const ch = masked[i]!;
+    if (ch === "(") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      i++;
+      continue;
+    }
+    if (depth === 0 && /[A-Za-z]/.test(ch) && (i === 0 || !IDENT_CHAR.test(masked[i - 1]!))) {
+      let end = i + 1;
+      while (end < masked.length && IDENT_CHAR.test(masked[end]!)) end++;
+      const word = masked.slice(i, end).toUpperCase();
+      if (setIdx === -1) {
+        if (word === "SET") setIdx = i;
+      } else if (word === "FROM" || word === "WHERE" || word === "RETURNING") {
+        return { prefixEnd: setIdx, setStart: setIdx + 3, setEnd: i, hasFrom: word === "FROM" };
+      }
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return setIdx === -1 ? null : { prefixEnd: setIdx, setStart: setIdx + 3, setEnd: masked.length, hasFrom: false };
+}
+
+const SQL_LITERAL_KEYWORD = /^(?:NULL|TRUE|FALSE|CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP)$/i;
+
+/** Parses top-level `SET` assignments in an `UPDATE`, identifying no-op self-assignments (`col = col`) and pinned values. */
+export function updateAssignments(sql: string): UpdateAssignments {
+  const { s } = numbered(sql);
+  const empty: UpdateAssignments = { orReplace: false, hasFrom: false, assignments: [] };
+  const masked = maskNames(s);
+  if (!/^UPDATE\b/i.test(masked)) return empty;
+  const span = updateClauseSpan(masked);
+  if (!span) return empty;
+  const prefix = s.slice(0, span.prefixEnd).trim();
+  const pm = new RegExp(String.raw`^UPDATE(?:\s+OR\s+(\w+))?\s+${NAME}(?:\s+(?:AS\s+)?(${IDENT}))?\s*$`, "i").exec(prefix);
+  const orReplace = /^REPLACE$/i.test(pm?.[1] ?? "");
+  const targetNames = new Set<string>();
+  if (pm?.[3]) targetNames.add(sqlLower(unquotePart(pm[3])));
+  else if (pm?.[2]) targetNames.add(sqlLower(splitQualified(pm[2]).name));
+
+  const classifyRhs = (column: string, expr: string): UpdateAssignment => {
+    const inner = stripOuterParens(expr);
+    let selfAssign = false;
+    if (!orReplace && !span.hasFrom && !SQL_LITERAL_KEYWORD.test(inner)) {
+      const mName = new RegExp(`^${NAME}$`).exec(inner);
+      if (mName?.[1]) {
+        const q = splitQualified(mName[1]);
+        selfAssign = sqlLower(q.name) === column && (q.schema === null || targetNames.has(sqlLower(q.schema)));
+      }
+    }
+    const pinnedValue = new RegExp(`^(${VALUE})$`).test(inner) ? inner : null;
+    return { column, selfAssign, pinnedValue };
+  };
+
+  const set = s.slice(span.setStart, span.setEnd);
+  const raw: UpdateAssignment[] = [];
+  for (const part of splitTop(set)) {
+    const eq = maskNames(part).indexOf("=");
+    if (eq < 0) continue;
+    const lhs = part.slice(0, eq).trim();
+    const rhs = part.slice(eq + 1).trim();
+    if (lhs.startsWith("(") && lhs.endsWith(")") && balanced(lhs, 0).length + 2 === lhs.length) {
+      const cols = columns(balanced(lhs, 0));
+      if (rhs.startsWith("(") && rhs.endsWith(")") && balanced(rhs, 0).length + 2 === rhs.length) {
+        const rhsItems = splitTop(balanced(rhs, 0)).map((v) => v.trim());
+        if (rhsItems.length === cols.length) {
+          for (let i = 0; i < cols.length; i++) raw.push(classifyRhs(cols[i]!, rhsItems[i]!));
+          continue;
+        }
+      }
+      for (const column of cols) raw.push({ column, selfAssign: false, pinnedValue: null });
+    } else {
+      for (const column of mentioned(lhs)) raw.push(classifyRhs(column, rhs));
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const a of raw) counts.set(a.column, (counts.get(a.column) ?? 0) + 1);
+  const assignments = raw.map((a) =>
+    (counts.get(a.column) ?? 0) > 1 ? { column: a.column, selfAssign: false, pinnedValue: null } : a,
+  );
+  return { orReplace, hasFrom: span.hasFrom, assignments };
+}
+
+/** The columns an UPDATE modifies (excluding no-op self-assignments such as `slot = slot`), lower case. */
+export const updatedColumns = (sql: string): Set<string> =>
+  new Set(updateAssignments(sql).assignments.filter((a) => !a.selfAssign).map((a) => a.column));
+
+/** The columns an UPDATE modifies, operating on already-stripped SQL. */
+const setColumns = (s: string): Set<string> => updatedColumns(s);
 
 /** Columns potentially tested by a SELECT, even when its predicate supplies no comparable values. */
 export const predicateColumns = (sql: string): Set<string> => mentioned(whereOf(strip(sql)));
@@ -391,6 +503,7 @@ export type Constraint = {
   ownConflict: boolean;
   rowidAlias?: boolean;
   allNotNull?: boolean;
+  notNullColumns?: string[];
 };
 
 /** Hide expressions in parentheses so CHECK, generated values, and REFERENCES arguments are not column clauses. */
@@ -757,8 +870,12 @@ export function migratedSchema(sqlTexts: string[]) {
   for (const t of tables.values()) {
     if (unknownTriggers) t.hasInsertTrigger = true;
     for (const c of t.constraints) {
-      const softNotNull = c.columns.some((col) => t.notNullSoftConflict.has(col));
-      c.allNotNull = !c.rowidAlias && !softNotNull && (c.columns.every((col) => t.notNull.has(col)) || (c.primaryKey && (t.withoutRowid || t.strict)));
+      const pkNotNull = c.primaryKey && (t.withoutRowid || t.strict);
+      const strictNotNull = c.rowidAlias
+        ? []
+        : c.columns.filter((col) => !t.notNullSoftConflict.has(col) && (t.notNull.has(col) || pkNotNull));
+      c.notNullColumns = strictNotNull;
+      c.allNotNull = strictNotNull.length === c.columns.length && c.columns.length > 0;
     }
   }
   return { tables, unknownTriggers, unknownSchema };

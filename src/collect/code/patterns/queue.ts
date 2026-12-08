@@ -69,24 +69,24 @@ function effectsByCall(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[]): Map<N, SideEffect
 }
 
 /** Function-valued members by name: methods, class fields and object properties holding a function. */
-function methodsOf(members: N[], functions: ReadonlyMap<string, N>): Map<string, N> {
+function methodsOf(members: N[], functions: ReadonlyMap<string, N>, ctx: Ctx, program: N): Map<string, N> {
   const out = new Map<string, N>();
   for (const m of members) {
     // A getter runs when the member is read: calling the member calls what the getter returns, not the getter.
     if (m.kind === "get" || m.kind === "set") continue;
     const name = m.type === "MethodDefinition" || m.type === "PropertyDefinition" || m.type === "Property" ? keyName(m.key, m.computed) : null;
     const value = m.value ? unwrap(m.value) : null;
-    // `{ handle }` and `{ handle: handleFn }` name a top-level function.
-    const fn = value?.type === "Identifier" ? functions.get(value.name) : value;
+    // `{ handle }` and `{ handle: handleFn }` name a top-level function only when lexically bound at program scope.
+    const fn = value?.type === "Identifier" ? (declarationOf(value, ctx)?.scope === program ? functions.get(value.name) : undefined) : value;
     if (name !== null && isFunction(fn)) out.set(name, fn);
   }
   return out;
 }
 
 /** Methods of the class or object literal holding `fn`, so `this.process(m)` can be followed. */
-function siblingMethods(ctx: Ctx, fn: N, functions: ReadonlyMap<string, N>): Map<string, N> {
+function siblingMethods(ctx: Ctx, fn: N, functions: ReadonlyMap<string, N>, program: N): Map<string, N> {
   const body = ctx.parent.get(ctx.parent.get(fn) ?? fn);
-  return methodsOf(body?.type === "ClassBody" ? body.body : body?.type === "ObjectExpression" ? body.properties : [], functions);
+  return methodsOf(body?.type === "ClassBody" ? body.body : body?.type === "ObjectExpression" ? body.properties : [], functions, ctx, program);
 }
 
 /** A value written to a name or a member after its declaration; `value` is null when what is written is not seen. */
@@ -383,9 +383,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   const out: Placed[] = [];
   const writes = writesOf(ctx);
   const writesAt = new Set([...writes.members.map((w) => w.at), ...[...writes.names.values()].flatMap((list) => list.map((w) => w.at))]);
-  const functions = new Map([...ctx.functions].filter(([name]) => !writes.names.has(name)));
-  const methods = siblingMethods(ctx, root, functions);
   const program = ctx.nodes[0]!;
+  const functions = new Map([...ctx.functions].filter(([name]) => !writes.names.has(name)));
+  const methods = siblingMethods(ctx, root, functions, program);
   const tops = topNames(program);
   // Every identifier by name, so the references a top-level value has outside a scope are found without a walk each.
   const idents = new Map<string, N[]>();
@@ -1016,12 +1016,21 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       return distinct;
     };
     /** A literal object's statically selected method. Unknown writes or escapes invalidate the selection. */
-    const fnRef = (expr: N): N | null => {
+    const fnRef = (expr: N, depth = 0): N | null => {
+      if (depth > CHAIN_MAX) return null;
       const e = unwrap(expr);
       if (e.type === "Identifier") {
         if (rewriteOf(e)) return null;
-        const init = valueOf(e);
-        return isFunction(init) && (parts.has(init) || functions.get(e.name) === init || !!captured && !!resolve(e) || init === f) ? init : null;
+        const local = resolve(e);
+        if (redeclared.has(e) || (local && (!local.simple || local.loop))) return null;
+        const rawInit = valueOf(e);
+        const init = rawInit ? unwrap(rawInit) : null;
+        const topFn = declarationOf(e, ctx)?.scope === program && functions.get(e.name) === init;
+        if (isFunction(init) && (parts.has(init) || topFn || (!!captured && !!local) || init === f)) return init;
+        if (init?.type === "Identifier" && (local ? local.fixed : declarationOf(e, ctx)?.scope === program && topConsts.has(e.name))) {
+          return fnRef(init, depth + 1);
+        }
+        return null;
       }
       const method = memberName(e);
       if (method === null) return null;
@@ -1036,12 +1045,15 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         return null;
       }
       if (obj.type !== "Identifier") return null;
-      const init = valueOf(obj);
+      const objLocal = resolve(obj);
+      if (redeclared.has(obj) || (objLocal && (!objLocal.simple || objLocal.loop))) return null;
+      const rawObj = valueOf(obj);
+      const init = rawObj ? unwrap(rawObj) : null;
       if (init?.type !== "ObjectExpression" || init.properties.some((p: N) => p.type !== "Property" || keyName(p.key, p.computed) === null)) return null;
       const prop = (init.properties as N[]).findLast((p) => keyName(p.key, p.computed) === method);
       if (prop?.kind !== "init") return null;
       const val = unwrap(prop.value);
-      return val.type === "Identifier" ? functions.get(val.name) ?? null : isFunction(val) ? val : null;
+      return isFunction(val) ? val : fnRef(val, depth + 1);
     };
     const targetOf = (n: N): Target | null => {
       if (n.type !== "CallExpression") return null;
@@ -1298,6 +1310,48 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       return false;
     };
+    const isEmptyIterable = (expr: N, depth = 0): boolean => {
+      if (depth > MAX_STATIC_DEPTH) return false;
+      const e = unwrap(expr);
+      if (e.type === "ArrayExpression") {
+        return e.elements.every((el: N | null) => el?.type === "SpreadElement" && isEmptyIterable(el.argument, depth + 1));
+      }
+      const sv = staticValueOf(e, depth);
+      if (sv?.kind === "prim" && sv.value === "") return true;
+      if (e.type === "NewExpression") {
+        const callee = unwrap(e.callee);
+        if (callee.type === "Identifier") {
+          if (global(callee, "Set") || global(callee, "Map")) {
+            return e.arguments.length === 0 || (e.arguments.length === 1 && e.arguments[0]!.type !== "SpreadElement" && isEmptyIterable(e.arguments[0]!, depth + 1));
+          }
+          if (global(callee, "Array")) {
+            if (e.arguments.length === 0) return true;
+            if (e.arguments.length === 1 && e.arguments[0]!.type !== "SpreadElement") {
+              const av = staticValueOf(e.arguments[0]!, depth + 1);
+              return av?.kind === "prim" && av.value === 0;
+            }
+          }
+        }
+      }
+      if (e.type === "Identifier" && !rewriteOf(e) && !changed(e) && !redeclared.has(e)) {
+        const decl = declarationOf(e, ctx);
+        if (!decl) return false;
+        const varDecl = decl.site.type === "VariableDeclarator" ? ctx.parent.get(decl.site) : null;
+        if (varDecl && ctx.parent.get(varDecl)?.type === "ExportNamedDeclaration") return false;
+        const local = resolve(e);
+        if (local && (!local.fixed || !local.simple || local.loop)) return false;
+        const rawInit = local ? local.from : decl.scope === program ? (topConsts.get(e.name) ?? null) : null;
+        if (!rawInit || !isEmptyIterable(rawInit, depth + 1)) return false;
+        const refs = (idents.get(e.name) ?? []).filter(
+          (r) => !namesOnly(ctx, r) && declarationOf(r, ctx) === decl && !isDeclId(r, decl),
+        );
+        return refs.length > 0 && refs.every((r) => {
+          const { cur, parent } = outerOf(r, ctx);
+          return parent?.type === "ForOfStatement" && parent.right === cur;
+        });
+      }
+      return false;
+    };
     const branchReachable = (node: N): boolean => {
       for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== f && p; cur = p, p = ctx.parent.get(p)) {
         if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
@@ -1315,6 +1369,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (staticTruthiness(p.test) === false) return false;
         } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur) && p.test) {
           if (staticTruthiness(p.test) === false) return false;
+        } else if (p.type === "ForOfStatement" && p.body === cur) {
+          if (isEmptyIterable(p.right)) return false;
         } else if (p.type === "BlockStatement") {
           const stmts = p.body as N[];
           const idx = stmts.indexOf(cur);

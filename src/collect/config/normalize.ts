@@ -140,10 +140,14 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: 
     worker_name_provenance: own ? "documented" : "inferred",
     account_id_hash: typeof v.account_id === "string" ? digestText(v.account_id) : null,
     bindings: bindingsOf(v, unresolved, cleared),
-    queue_consumers: objs(queues.consumers).map((c) => ({
+    queue_consumers: (Array.isArray(queues.consumers)
+      ? queues.consumers.flatMap((entry, rawIndex) => (isObj(entry) ? [{ entry, rawIndex }] : []))
+      : []
+    ).map(({ entry: c, rawIndex }, normIndex) => ({
       queue: str(c.queue) ?? "",
       max_retries: Number.isInteger(c.max_retries) ? (c.max_retries as number) : null,
       dead_letter_queue: str(c.dead_letter_queue),
+      ...(rawIndex !== normIndex ? { raw_index: rawIndex } : {}),
     })),
     secrets_required: strs(isObj(v.secrets) ? v.secrets.required : undefined),
     crons: strs(isObj(v.triggers) ? v.triggers.crons : undefined),

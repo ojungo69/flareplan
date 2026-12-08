@@ -9,7 +9,7 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 8,
+  version: 9,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -51,11 +51,12 @@ export const queuesConsumerDlq: Rule = {
           sameAccount(other, env) === true && other.queue_consumers.some((o) => o.dead_letter_queue === c.queue),
         );
         if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length === 0) continue;
-        const consumerPath = envIndex === 0 && env.name === "default" ? `queues.consumers[${consumerIndex}]` : `environments[${envIndex}].queues.consumers[${consumerIndex}]`;
+        const rawIndex = c.raw_index ?? consumerIndex;
+        const consumerPath = envIndex === 0 && env.name === "default" ? `queues.consumers[${rawIndex}]` : `environments[${envIndex}].queues.consumers[${rawIndex}]`;
         const subject = consumerPath;
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, severity, scope };
-        const params = { env_index: envIndex, consumer_index: consumerIndex, config_path: consumerPath };
+        const params = { env_index: envIndex, consumer_index: rawIndex, config_path: consumerPath };
         if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length > 0) {
           out.push(
             result(rule, {
@@ -158,7 +159,7 @@ export function configQueueUntrusted(model: Model | null, actions: readonly Acti
     const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : "queues.consumers";
     if (typeof ei !== "number" || typeof ci !== "number") continue;
     const env = cfg.environments[ei];
-    const consumer = env?.queue_consumers[ci];
+    const consumer = env?.queue_consumers.find((c, idx) => (c.raw_index ?? idx) === ci);
     if (!env || !consumer) continue;
     const wranglerPath = env.name === "default" ? `queues.consumers[${ci}]` : `env.${env.name}.queues.consumers[${ci}]`;
     push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);

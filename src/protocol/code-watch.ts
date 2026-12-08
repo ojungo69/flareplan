@@ -49,8 +49,20 @@ export function matchesCodeGlob(file: string, glob: string): boolean {
   return allowedCodeGlob(glob) && matchesGlob(file, glob);
 }
 
-/** A scan rooted at any Wrangler entrypoint (top-level or per-environment `main`) can establish a named file, not a matching set. */
+function isInventoriedMigrationWatch(m: Model, glob: string): boolean {
+  if (glob.split("/").includes("..")) return false;
+  const norm = posix.normalize(glob);
+  const segs = norm.split("/");
+  if (segs.some((s) => s === ".." || s === "node_modules" || (s.startsWith(".") && s !== "."))) return false;
+  return isConfiguredMigrationGlob(m, norm);
+}
+
+/**
+ * A scan rooted at any Wrangler entrypoint (top-level or per-environment `main`) can establish a named file, not a matching set,
+ * except for direct-child `*.sql` migration globs which `readMigrations` collects independently of `main`.
+ */
 export function entrypointLimitsWatch(m: Model, glob: string): boolean {
+  if (isInventoriedMigrationWatch(m, glob)) return false;
   return hasEntrypoint(m) && (/[*?[\\]/.test(glob) || !m.code.files.some((f) => f.path === glob));
 }
 
@@ -78,20 +90,22 @@ function isConfiguredMigrationGlob(m: Model, norm: string): boolean {
 
 /**
  * Whether the code snapshot does not completely inventory every file `glob` could match.
- * Without any configured `main` (top-level or `env.<name>.main`), `walkSources` inventories only non-`.d.ts` JS/TS sources (outside dot-entries and
- * `node_modules`) and `readMigrations` inventories only direct-child `*.sql` files under configured D1
- * `migrations_dir` directories. Arbitrary paths (e.g. `schema.sql`, `*.d.ts`, or broad wildcards) cannot be proven empty
- * or unchanged from the snapshot alone unless `glob` is an exact file already present in `m.code.files`.
+ * `readMigrations` always inventories direct-child `*.sql` files under configured D1 `migrations_dir` directories,
+ * independently of `main` entrypoints. Otherwise, when no `main` (top-level or `env.<name>.main`) is configured,
+ * `walkSources` inventories only non-`.d.ts` JS/TS sources (outside dot-entries and `node_modules`). Arbitrary paths
+ * (e.g. `schema.sql`, `*.d.ts`, or broad wildcards) cannot be proven empty or unchanged from the snapshot alone unless
+ * `glob` is an exact file already present in `m.code.files`.
  */
 export function inventoryLimitsWatch(m: Model, glob: string): boolean {
   const hasWildcard = /[*?[\\]/.test(glob);
   if (!hasWildcard && m.code.files.some((f) => f.path === glob)) return false;
-  if (hasEntrypoint(m)) return true;
+  if (glob.split("/").includes("..")) return true;
   const norm = posix.normalize(glob);
   const segs = norm.split("/");
   if (segs.some((s) => s === ".." || s === "node_modules" || (s.startsWith(".") && s !== "."))) return true;
-  if (isInventoriedSourceGlob(norm)) return false;
   if (isConfiguredMigrationGlob(m, norm)) return false;
+  if (hasEntrypoint(m)) return true;
+  if (isInventoriedSourceGlob(norm)) return false;
   return true;
 }
 

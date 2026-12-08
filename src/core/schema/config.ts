@@ -50,6 +50,8 @@ export const QueueConsumer = z.object({
   queue: z.string(),
   max_retries: z.int().nullable(),
   dead_letter_queue: z.string().nullable(),
+  /** Original 0-based index in `queues.consumers` when earlier non-object entries were skipped during normalization. */
+  raw_index: z.int().min(0).optional(),
 });
 export type QueueConsumer = z.infer<typeof QueueConsumer>;
 

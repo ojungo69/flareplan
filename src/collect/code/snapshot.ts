@@ -175,7 +175,11 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       const same = f.same_value_columns ?? [];
       const nonNull = f.non_null_columns ?? [];
       const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql, c.columns);
-      const nonNullEnough = (c: Constraint) => Boolean(c.allNotNull) || c.columns.every((col) => nonNull.includes(col));
+      const nonNullEnough = (c: Constraint) => {
+        if (c.allNotNull) return true;
+        const schemaNotNull = new Set(c.notNullColumns ?? []);
+        return c.columns.length > 0 && c.columns.every((col) => schemaNotNull.has(col) || nonNull.includes(col));
+      };
       if (f.intervening_clear_unknown) {
         if (same.length > 0) {
           const wouldHaveUnique = constraints.some((c) => fails(c) && nonNullEnough(c) && c.columns.every((col) => same.includes(col)));
