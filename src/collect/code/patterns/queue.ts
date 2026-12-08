@@ -68,17 +68,35 @@ function effectsByCall(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[]): Map<N, SideEffect
   return out;
 }
 
-/** Function-valued members by name: methods, class fields and object properties holding a function. */
-function methodsOf(members: N[], functions: ReadonlyMap<string, N>, ctx: Ctx, program: N): Map<string, N> {
+/** Function-valued members by name: instance methods, fields and object properties holding a function. */
+function methodsOf(holder: N | undefined, functions: ReadonlyMap<string, N>, ctx: Ctx, program: N): Map<string, N> {
   const out = new Map<string, N>();
-  for (const m of members) {
+  const resolveVal = (m: N): N | null => {
     // A getter runs when the member is read: calling the member calls what the getter returns, not the getter.
-    if (m.kind === "get" || m.kind === "set") continue;
-    const name = m.type === "MethodDefinition" || m.type === "PropertyDefinition" || m.type === "Property" ? keyName(m.key, m.computed) : null;
+    if (m.kind === "get" || m.kind === "set") return null;
     const value = m.value ? unwrap(m.value) : null;
     // `{ handle }` and `{ handle: handleFn }` name a top-level function only when lexically bound at program scope.
     const fn = value?.type === "Identifier" ? (declarationOf(value, ctx)?.scope === program ? functions.get(value.name) : undefined) : value;
-    if (name !== null && isFunction(fn)) out.set(name, fn);
+    return isFunction(fn) ? fn : null;
+  };
+  const record = (m: N) => {
+    const name = keyName(m.key, m.computed);
+    if (name === null) return;
+    const fn = resolveVal(m);
+    if (fn) out.set(name, fn);
+    else out.delete(name);
+  };
+  if (holder?.type === "ClassBody") {
+    for (const m of holder.body as N[]) {
+      if (m.type === "MethodDefinition" && !m.static && m.kind !== "constructor") record(m);
+    }
+    for (const m of holder.body as N[]) {
+      if (m.type === "PropertyDefinition" && !m.static) record(m);
+    }
+  } else if (holder?.type === "ObjectExpression") {
+    for (const m of holder.properties as N[]) {
+      if (m.type === "Property") record(m);
+    }
   }
   return out;
 }
@@ -86,7 +104,7 @@ function methodsOf(members: N[], functions: ReadonlyMap<string, N>, ctx: Ctx, pr
 /** Methods of the class or object literal holding `fn`, so `this.process(m)` can be followed. */
 function siblingMethods(ctx: Ctx, fn: N, functions: ReadonlyMap<string, N>, program: N): Map<string, N> {
   const body = ctx.parent.get(ctx.parent.get(fn) ?? fn);
-  return methodsOf(body?.type === "ClassBody" ? body.body : body?.type === "ObjectExpression" ? body.properties : [], functions, ctx, program);
+  return methodsOf(body, functions, ctx, program);
 }
 
 /** A value written to a name or a member after its declaration; `value` is null when what is written is not seen. */
@@ -469,7 +487,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     if (!entryEnv || changed(expr)) return false;
     for (let fn = ctx.fnOf.get(expr); fn?.node; fn = fn.parent ?? undefined) {
       const parent = ctx.parent.get(fn.node);
-      if (parent && ctx.parent.get(parent) === holder) return true;
+      if (parent && !parent.static && ctx.parent.get(parent) === holder) return true;
       if (fn.node.type !== "ArrowFunctionExpression") return false;
     }
     return false;
@@ -1050,6 +1068,35 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       leafMemo.set(e, distinct);
       return distinct;
     };
+    const classThisMutatesOrEscapes = (body: N): boolean => {
+      for (const m of body.body as N[]) {
+        if (m.type === "StaticBlock" || m.static) continue;
+        if (m.type === "MethodDefinition") {
+          if (m.kind !== "constructor" && keyName(m.key, m.computed) === null) return true;
+          if (isFunction(m.value) && fnThisMutatesOrEscapes(m.value)) return true;
+        } else if (m.type === "PropertyDefinition") {
+          if (keyName(m.key, m.computed) === null) return true;
+          const val = m.value ? unwrap(m.value) : null;
+          if (!val) continue;
+          if (isFunction(val)) {
+            if (fnThisMutatesOrEscapes(val)) return true;
+          } else {
+            const fieldOwner = ctx.fnOf.get(val)?.node;
+            for (const node of nodesWithin(ctx, val)) {
+              if (node.type !== "ThisExpression") continue;
+              let ownerFn = ctx.fnOf.get(node)?.node;
+              while (ownerFn && ownerFn.type === "ArrowFunctionExpression" && ownerFn !== fieldOwner && within(ownerFn, val)) {
+                ownerFn = ctx.fnOf.get(ownerFn)?.parent?.node;
+              }
+              if (ownerFn !== fieldOwner) continue;
+              const { cur, parent } = outerOf(node, ctx);
+              if (parent?.type !== "MemberExpression" || parent.object !== cur || memberName(parent) === null || isWriteTarget(parent)) return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
     const objectThisMutatesOrEscapes = (initObj: N, seen = new Set<N>()): boolean => {
       if (seen.has(initObj)) return true;
       seen.add(initObj);
@@ -1103,7 +1150,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
             if (!target) return null;
             const thisMutates =
               [...methods.values()].some((mfn) => fnThisMutatesOrEscapes(mfn)) ||
-              (holder?.type === "ObjectExpression" && objectThisMutatesOrEscapes(holder, seenObjs));
+              (holder?.type === "ObjectExpression" && objectThisMutatesOrEscapes(holder, seenObjs)) ||
+              (holder?.type === "ClassBody" && classThisMutatesOrEscapes(holder));
             return { fn: target, unconfirmed: thisMutates };
           }
           if (fn.type !== "ArrowFunctionExpression") break;

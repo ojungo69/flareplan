@@ -14,14 +14,17 @@ import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
 type NotExamined = Scope["not_examined"];
 type Unique = CodeSnapshot["unique_constraints"][number];
 type TableInfo = {
+  created: boolean;
   whole: boolean;
   defaults: Map<string, ColumnDefault>;
   hasInsertTrigger: boolean;
   hasUpdateTrigger: boolean;
   hasDeleteTrigger: boolean;
   mayHaveExternalTrigger: boolean;
-  fkDeleteParents: Set<string>;
+  fkDeleteCascadeParents: Set<string>;
+  fkDeleteUpdateParents: Set<string>;
   fkUpdateParents: Set<string>;
+  hasReplaceConflict: boolean;
   unknownSchema: boolean;
 };
 type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolean; unknownSchema: boolean };
@@ -107,7 +110,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
     if (whole) {
       tablesIn.set(dir, {
-        tables: new Map([...tables].map(([name, t]) => [name, { whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, fkDeleteParents: t.fkDeleteParents, fkUpdateParents: t.fkUpdateParents, unknownSchema: t.unknownSchema }])),
+        tables: new Map([...tables].map(([name, t]) => [name, { created: t.created, whole: t.whole, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, fkDeleteCascadeParents: t.fkDeleteCascadeParents, fkDeleteUpdateParents: t.fkDeleteUpdateParents, fkUpdateParents: t.fkUpdateParents, hasReplaceConflict: t.hasReplaceConflict, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
         unknownSchema,
       });
@@ -127,22 +130,57 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   return { files, constraints: [...unique.values()], byBinding, tables };
 }
 
-/** Whether a cascading DELETE or UPDATE FK chain from `targetTable` can be triggered by writing `sourceTable`. */
-function reachesFkCascade(tables: Map<string, TableInfo> | undefined, targetTable: string, sourceTable: string, kind: "delete" | "update"): boolean {
-  if (!tables) return false;
+/** Whether a DELETE or UPDATE on `sourceTable` can fire a trigger or cascade into `targetTable`. */
+function interveningWriteRisk(dirInfo: MigrationTables | undefined, targetTable: string, sourceTable: string, op: "delete" | "update"): boolean {
+  if (!dirInfo || dirInfo.unknownSchema || dirInfo.unknownTriggers) return true;
   const target = sqlLower(targetTable);
   const source = sqlLower(sourceTable);
-  const visited = new Set<string>();
-  const queue = [target];
+  const targetInfo = dirInfo.tables.get(target);
+  if (!targetInfo?.whole || targetInfo.unknownSchema) return true;
+  for (const t of dirInfo.tables.values()) {
+    if (!t.created || t.unknownSchema) return true;
+  }
+  const delToDel = new Map<string, string[]>();
+  const delToUpd = new Map<string, string[]>();
+  const updToUpd = new Map<string, string[]>();
+  const addChild = (map: Map<string, string[]>, parent: string, child: string) => {
+    const list = map.get(parent);
+    if (list) list.push(child);
+    else map.set(parent, [child]);
+  };
+  for (const [child, info] of dirInfo.tables) {
+    for (const parent of info.fkDeleteCascadeParents) addChild(delToDel, parent, child);
+    for (const parent of info.fkDeleteUpdateParents) addChild(delToUpd, parent, child);
+    for (const parent of info.fkUpdateParents) addChild(updToUpd, parent, child);
+  }
+  const visited = new Set<string>([`${source}\0${op}`]);
+  const queue: { table: string; op: "delete" | "update" }[] = [{ table: source, op }];
   for (const cur of queue) {
-    const info = tables.get(cur);
-    if (!info) continue;
-    const parents = kind === "delete" ? info.fkDeleteParents : info.fkUpdateParents;
-    for (const parent of parents) {
-      if (parent === source) return true;
-      if (!visited.has(parent)) {
-        visited.add(parent);
-        queue.push(parent);
+    const info = dirInfo.tables.get(cur.table);
+    if (!info || !info.created || info.unknownSchema || info.mayHaveExternalTrigger) return true;
+    if (cur.op === "delete" && info.hasDeleteTrigger) return true;
+    if (cur.op === "update" && info.hasUpdateTrigger) return true;
+    if (cur.op === "update" && info.hasReplaceConflict) {
+      if (cur.table === target) return true;
+      const key = `${cur.table}\0delete`;
+      if (!visited.has(key)) {
+        visited.add(key);
+        queue.push({ table: cur.table, op: "delete" });
+      }
+    }
+    const nextEdges: { table: string; op: "delete" | "update" }[] =
+      cur.op === "delete"
+        ? [
+            ...(delToDel.get(cur.table) ?? []).map((table) => ({ table, op: "delete" as const })),
+            ...(delToUpd.get(cur.table) ?? []).map((table) => ({ table, op: "update" as const })),
+          ]
+        : (updToUpd.get(cur.table) ?? []).map((table) => ({ table, op: "update" as const }));
+    for (const next of nextEdges) {
+      if (next.table === target) return true;
+      const key = `${next.table}\0${next.op}`;
+      if (!visited.has(key)) {
+        visited.add(key);
+        queue.push(next);
       }
     }
   }
@@ -176,49 +214,11 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     let f: D1CheckFact = baseFact;
     const dirInfo = tables.get(f.binding);
     const tableInfo = dirInfo?.tables.get(sqlLower(f.table));
-    const updateTriggerRuledOut = Boolean(
-      tableInfo?.whole &&
-      !tableInfo.hasUpdateTrigger &&
-      !tableInfo.mayHaveExternalTrigger &&
-      !tableInfo.unknownSchema &&
-      !dirInfo?.unknownTriggers &&
-      !dirInfo?.unknownSchema &&
-      !reachesFkCascade(dirInfo?.tables, f.table, f.table, "update"),
-    );
-    const deleteTriggerRuledOut = Boolean(
-      tableInfo?.whole &&
-      !tableInfo.hasDeleteTrigger &&
-      !tableInfo.mayHaveExternalTrigger &&
-      !tableInfo.unknownSchema &&
-      !dirInfo?.unknownTriggers &&
-      !dirInfo?.unknownSchema &&
-      !reachesFkCascade(dirInfo?.tables, f.table, f.table, "delete"),
-    );
-    const otherDeleteRisk = (otherDeletes ?? []).some(
-      (tbl) =>
-        !tableInfo?.whole ||
-        tableInfo.unknownSchema ||
-        Boolean(dirInfo?.unknownSchema) ||
-        Boolean(dirInfo?.unknownTriggers) ||
-        Boolean(dirInfo?.tables.get(tbl)?.hasDeleteTrigger) ||
-        Boolean(dirInfo?.tables.get(tbl)?.mayHaveExternalTrigger) ||
-        reachesFkCascade(dirInfo?.tables, f.table, tbl, "delete"),
-    );
-    const otherUpdateRisk = (otherUpdates ?? []).some(
-      (tbl) =>
-        !tableInfo?.whole ||
-        tableInfo.unknownSchema ||
-        Boolean(dirInfo?.unknownSchema) ||
-        Boolean(dirInfo?.unknownTriggers) ||
-        Boolean(dirInfo?.tables.get(tbl)?.hasUpdateTrigger) ||
-        Boolean(dirInfo?.tables.get(tbl)?.mayHaveExternalTrigger) ||
-        reachesFkCascade(dirInfo?.tables, f.table, tbl, "update"),
-    );
     const interveningTriggerRisk =
-      (Boolean(hasUpdateBetween) && !updateTriggerRuledOut) ||
-      (Boolean(hasDeleteBetween) && !deleteTriggerRuledOut) ||
-      otherDeleteRisk ||
-      otherUpdateRisk;
+      (Boolean(hasUpdateBetween) && interveningWriteRisk(dirInfo, f.table, f.table, "update")) ||
+      (Boolean(hasDeleteBetween) && interveningWriteRisk(dirInfo, f.table, f.table, "delete")) ||
+      (otherDeletes ?? []).some((tbl) => interveningWriteRisk(dirInfo, f.table, tbl, "delete")) ||
+      (otherUpdates ?? []).some((tbl) => interveningWriteRisk(dirInfo, f.table, tbl, "update"));
     const check = statements.get(at(f.select_loc));
     const write = statements.get(at(f.write_loc));
     if (!check || !write || check.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) {

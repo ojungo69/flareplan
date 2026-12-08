@@ -842,16 +842,15 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         if (obj.type === "ThisExpression") {
           for (let p = ctx.parent.get(ctx.fnOf.get(node)?.node ?? node); p; p = ctx.parent.get(p)) {
             if (p.type === "ClassDeclaration" || p.type === "ClassExpression") {
-              for (const m of p.body?.body ?? []) {
-                if ((m.type === "MethodDefinition" || m.type === "PropertyDefinition") && !m.static && keyName(m.key, m.computed) === prop && m.value) {
-                  return resolveFnUnit(m.value, depth + 1, seen);
-                }
-              }
-              return null;
+              const body = (p.body?.body ?? []) as N[];
+              const field = body.findLast((m) => m.type === "PropertyDefinition" && !m.static && keyName(m.key, m.computed) === prop);
+              if (field) return field.value ? resolveFnUnit(field.value, depth + 1, seen) : null;
+              const method = body.findLast((m) => m.type === "MethodDefinition" && !m.static && m.kind !== "constructor" && keyName(m.key, m.computed) === prop);
+              return method && method.kind === "method" && method.value ? resolveFnUnit(method.value, depth + 1, seen) : null;
             }
             if (p.type === "ObjectExpression") {
-              const m = (p.properties as N[]).findLast((q) => q.type === "Property" && q.kind === "init" && keyName(q.key, q.computed) === prop);
-              return m?.value ? resolveFnUnit(m.value, depth + 1, seen) : null;
+              const m = (p.properties as N[]).findLast((q) => q.type === "Property" && keyName(q.key, q.computed) === prop);
+              return m?.kind === "init" && m.value ? resolveFnUnit(m.value, depth + 1, seen) : null;
             }
           }
         } else if (obj.type === "Identifier") {
@@ -893,10 +892,112 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         }
       }
     }
-    type CallEdge = { call: N; target: Fn; directInUnit: boolean; settledBeforeNext: boolean; settledAtReturn: boolean };
+    type CallEdge = { call: N; argCall?: N; target: Fn; directInUnit: boolean; settledBeforeNext: boolean; settledAtReturn: boolean; partialAdvance?: boolean };
     const directEdges = new Map<Fn, CallEdge[]>();
     const escapeRefs = new Map<Fn, { node: N; target: Fn }[]>();
     const directCallees = new Set<N>();
+    const hasDirectYield = (fnNode: N): boolean =>
+      nodesWithin(ctx, fnNode).some((node) => node.type === "YieldExpression" && ctx.fnOf.get(node)?.node === fnNode);
+    const mayBreakForOf = (loopBody: N, ownerFn: Fn | undefined): boolean =>
+      nodesWithin(ctx, loopBody).some(
+        (node) =>
+          ctx.fnOf.get(node) === ownerFn &&
+          (node.type === "BreakStatement" || node.type === "ReturnStatement" || node.type === "ThrowStatement"),
+      );
+    const isDiscarded = (cur: N, parent: N | undefined): boolean =>
+      Boolean(
+        (parent?.type === "ExpressionStatement" && parent.expression === cur) ||
+        (parent?.type === "UnaryExpression" && parent.operator === "void" && parent.argument === cur) ||
+        (parent?.type === "SequenceExpression" && parent.expressions.at(-1) !== cur),
+      );
+    const unwrapParent = (node: N): { cur: N; parent: N | undefined } => {
+      let cur = node;
+      let parent = ctx.parent.get(cur);
+      while (parent && unwrap(parent) !== parent) {
+        cur = parent;
+        parent = ctx.parent.get(parent);
+      }
+      return { cur, parent };
+    };
+    const recordGeneratorUse = (expr: N, argCall: N, target: Fn, targetHasYield: boolean, seenVars: Set<string>): void => {
+      const pushEdge = (site: N, settledBeforeNext: boolean, settledAtReturn: boolean, partialAdvance = false) => {
+        const siteFn = ctx.fnOf.get(site)!;
+        const siteUnit = unitOf(siteFn);
+        (directEdges.get(siteUnit) ?? directEdges.set(siteUnit, []).get(siteUnit)!).push({
+          call: site,
+          argCall,
+          target,
+          directInUnit: siteFn === siteUnit,
+          settledBeforeNext,
+          settledAtReturn,
+          partialAdvance,
+        });
+      };
+      const pushEscape = (node: N) => {
+        const u = unitOf(ctx.fnOf.get(node)!);
+        (escapeRefs.get(u) ?? escapeRefs.set(u, []).get(u)!).push({ node, target });
+      };
+      const { cur, parent } = outerOf(expr, ctx);
+      if (isDiscarded(cur, parent)) return;
+      if (
+        parent?.type === "VariableDeclarator" &&
+        parent.init === cur &&
+        parent.id.type === "Identifier" &&
+        !ctx.parent.get(ctx.parent.get(parent)!)?.type.startsWith("Export")
+      ) {
+        const k = vars.keyOf(parent.id);
+        if (k !== null && vars.fixed(k) && !seenVars.has(k)) {
+          seenVars.add(k);
+          for (const r of vars.references.get(k) ?? []) {
+            if (r === parent.id || namesOnly(ctx, r)) continue;
+            if (!initializedBefore(parent, r, ctx)) {
+              const used = outerOf(r, ctx);
+              if (!isDiscarded(used.cur, used.parent)) pushEscape(r);
+              continue;
+            }
+            recordGeneratorUse(r, argCall, target, targetHasYield, seenVars);
+          }
+          return;
+        }
+      }
+      if (parent?.type === "ForOfStatement" && parent.right === cur) {
+        if (target.node?.async && !parent.await) return;
+        const partial = targetHasYield && mayBreakForOf(parent.body, ctx.fnOf.get(parent));
+        pushEdge(parent, true, true, partial);
+        return;
+      }
+      if (parent?.type === "MemberExpression" && parent.object === cur) {
+        const prop = memberName(parent);
+        const { cur: memCur, parent: memParent } = unwrapParent(parent);
+        if (prop === "next" && memParent?.type === "CallExpression" && memParent.callee === memCur) {
+          const isAsyncGen = Boolean(target.node?.async);
+          pushEdge(memParent, isAsyncGen ? isAwaited(memParent) : true, isAsyncGen ? settledAtReturn(memParent) : true, targetHasYield);
+          return;
+        }
+        if (seenVars.size === 0 && (prop === "return" || prop === "throw") && memParent?.type === "CallExpression" && memParent.callee === memCur) {
+          return;
+        }
+      }
+      if (parent?.type === "YieldExpression" && parent.delegate && parent.argument === cur) {
+        if (target.node?.async && !ctx.fnOf.get(parent)?.node?.async) return;
+        pushEdge(parent, true, true, targetHasYield);
+        return;
+      }
+      if (!target.node?.async) {
+        if (parent?.type === "SpreadElement" && parent.argument === cur) {
+          const pType = ctx.parent.get(parent)?.type;
+          if (pType === "ArrayExpression" || pType === "CallExpression" || pType === "NewExpression") {
+            pushEdge(parent, true, true, false);
+            return;
+          }
+        }
+        if (parent?.type === "VariableDeclarator" && parent.init === cur && parent.id.type === "ArrayPattern") {
+          pushEdge(parent, true, true, targetHasYield);
+          return;
+        }
+      }
+      pushEscape(expr);
+    };
     for (const n of ctx.nodes) {
       if (n.type !== "CallExpression") continue;
       const callee = unwrap(n.callee);
@@ -926,6 +1027,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         continue;
       }
       directCallees.add(callee);
+      if (target.node?.generator) {
+        recordGeneratorUse(n, n, target, hasDirectYield(target.node), new Set());
+        continue;
+      }
       (directEdges.get(unit) ?? directEdges.set(unit, []).get(unit)!).push({
         call: n,
         target,
@@ -1053,11 +1158,12 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       });
       const stateOfOther = (t: D1Stmt): ClearState => {
         const tbl = sqlLower(t.shape.table!);
+        const orReplace = t.shape.op === "update" && updateAssignments(t.sql ?? "").orReplace;
         return {
           verdict: "none",
           updateTrigger: false,
           deleteTrigger: false,
-          otherDeletes: t.shape.op === "delete" ? new Set([tbl]) : new Set(),
+          otherDeletes: t.shape.op === "delete" || orReplace ? new Set([tbl]) : new Set(),
           otherUpdates: t.shape.op === "update" ? new Set([tbl]) : new Set(),
         };
       };
@@ -1406,9 +1512,11 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             if (!canReachClear.has(e.target)) continue;
             const exec = execState(e.call, unit, paramTruth);
             if (exec === "never") continue;
-            const child = inspectUnit(e.target, callParamMap(e.call, e.target, paramMap), callParamTruth(e.call, e.target, paramTruth), visiting, depth + 1);
+            const argNode = e.argCall ?? e.call;
+            const child = inspectUnit(e.target, callParamMap(argNode, e.target, paramMap), callParamTruth(argNode, e.target, paramTruth), visiting, depth + 1);
             if (!hasClearEffect(child)) continue;
-            out = mergeClear(out, child, e.directInUnit && exec === "always" ? child.verdict : child.verdict === "none" ? "none" : "unknown");
+            const exact = e.directInUnit && exec === "always" && !e.partialAdvance;
+            out = mergeClear(out, child, exact ? child.verdict : child.verdict === "none" ? "none" : "unknown");
             if (!e.directInUnit || exec !== "always" || !e.settledAtReturn || !child.settled) settled = false;
           }
           for (const r of escapeRefs.get(unit) ?? []) {
@@ -1426,10 +1534,12 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           if (!canReachClear.has(e.target)) continue;
           const exec = execState(e.call, execUnit, undefined, writeNode);
           if (exec === "never") continue;
-          const res = inspectUnit(e.target, callParamMap(e.call, e.target), callParamTruth(e.call, e.target), new Set([execUnit]), 0);
+          const argNode = e.argCall ?? e.call;
+          const res = inspectUnit(e.target, callParamMap(argNode, e.target), callParamTruth(argNode, e.target), new Set([execUnit]), 0);
           if (!hasClearEffect(res)) continue;
           if (e.call.start > after && e.call.start < last) {
-            state = mergeClear(state, res, e.directInUnit && exec === "always" ? res.verdict : res.verdict === "none" ? "none" : "unknown");
+            const exact = e.directInUnit && exec === "always" && !e.partialAdvance;
+            state = mergeClear(state, res, exact ? res.verdict : res.verdict === "none" ? "none" : "unknown");
           } else if (sharesLoop(execUnit, e.call, readNode, writeNode) || (e.call.start < last && (!e.directInUnit || exec !== "always" || !e.settledBeforeNext || !res.settled))) {
             state = mergeClear(state, res, res.verdict === "none" ? "none" : "unknown");
           }
