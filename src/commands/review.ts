@@ -10,6 +10,7 @@ import type { MadrLang } from "../report/madr.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { hasCountedFail } from "../rules/index.ts";
 import { type Command, type Flags, runCommand, stateRootFor, summaryOf } from "./context.ts";
+import { ledgerProblems, problemResult } from "./doctor.ts";
 
 const USAGE = "flareplan review <proposal.json> [--rebase] | review --packet DEC-… | review --judgments <file> | review --adr DEC-…";
 const LANGS = ["en", "ja"];
@@ -38,6 +39,16 @@ export const review: Command = (argv, ctx) =>
 
     if (adrOnly) {
       const id = assertId(flags.adr as string, "DEC");
+      const problems = await ledgerProblems(root);
+      const broken = problems.find((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable" || p.problem === "missing_event" || p.problem === "out_of_band_edit");
+      if (broken) {
+        throw new FlareplanError("E_VALIDATION", {
+          path: broken.path,
+          expected: "a verified ledger (run flareplan doctor)",
+          got: broken.problem,
+          fix: problemResult(broken.problem, broken.path).actions[0],
+        });
+      }
       const m = await loadModel(root, { now: ctx.now });
       const d = m.decisions.find((x) => x.id === id);
       if (!d) {

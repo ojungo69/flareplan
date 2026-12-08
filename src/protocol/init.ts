@@ -1,4 +1,4 @@
-import { basename, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { targetLabel } from "../collect/account/identity.ts";
 import { assertKey, KEY_RE } from "../core/ids.ts";
@@ -53,12 +53,13 @@ async function initInputs(root: StateRoot, requested: string | undefined): Promi
   const priv = root.root.startsWith(root.home + sep);
   for (const dir of DIRS) await mkdir(await safePath(root.root, dir), { recursive: true, ...(priv ? { mode: 0o700 } : {}) });
   // Own file, so an edit by the user survives a second init: only whether it exists matters, never what it holds.
-  await createFileExclusive(await safePath(root.root, ".gitattributes"), "ledger/events.jsonl merge=union\n", priv ? 0o600 : undefined);
+  const journalDir = join(root.privateDir, "publish");
+  await createFileExclusive(await safePath(root.root, ".gitattributes"), "ledger/events.jsonl merge=union\n", priv ? 0o600 : undefined, journalDir);
   let created = false;
   if (existing === null) {
     const text = template(requested ?? projectKeyFrom(basename(root.repo)));
     // A user may have created the settings since the read. Preserve their file too.
-    created = await createFileExclusive(yamlPath, text, priv ? 0o600 : undefined);
+    created = await createFileExclusive(yamlPath, text, priv ? 0o600 : undefined, journalDir);
     existing = created ? text : await readFileCapped(yamlPath, MAX_SETTINGS_BYTES);
   }
   const { value, positions } = readYaml(existing, "flareplan.yaml");

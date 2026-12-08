@@ -235,6 +235,34 @@ function skipsEffect(test: N, duplicate: boolean, effect: N, ctx: Ctx): boolean 
   return false;
 }
 
+function isAwaited(expr: N, ctx: Ctx): boolean {
+  let c = expr;
+  let p = ctx.parent.get(c);
+  while (p && unwrap(p) !== p) [c, p] = [p, ctx.parent.get(p)];
+  return p?.type === "AwaitExpression";
+}
+
+function isReturnedFrom(expr: N, ctx: Ctx, fn: N): boolean {
+  let c = expr;
+  let p = ctx.parent.get(c);
+  while (p && unwrap(p) !== p) [c, p] = [p, ctx.parent.get(p)];
+  return (p?.type === "ReturnStatement" && ctx.fnOf.get(p)?.node === fn) ||
+    (p === fn && fn.type === "ArrowFunctionExpression" && p.body === c);
+}
+
+function isSettledPromiseArray(expr: N, ctx: Ctx, fn: N): boolean {
+  let c = expr;
+  let p = ctx.parent.get(c);
+  while (p && unwrap(p) !== p) [c, p] = [p, ctx.parent.get(p)];
+  if (!p || p.type !== "CallExpression" || p.arguments.length !== 1 || unwrap(p.arguments[0]) !== unwrap(expr)) return false;
+  const callee = unwrap(p.callee);
+  const method = callee.type === "MemberExpression" ? memberName(callee) : null;
+  if (method !== "all" && method !== "allSettled") return false;
+  const obj = unwrap(callee.object);
+  if (obj.type !== "Identifier" || obj.name !== "Promise" || declarationOf(obj, ctx) !== undefined) return false;
+  return isAwaited(p, ctx) || isReturnedFrom(p, ctx, fn);
+}
+
 /**
  * Whether a function written in place runs where it stands: handed to a call (`forEach((m) => …)`, also inside an
  * object or array literal), called at once, or returned (also inside a literal) to run where the call that makes it
@@ -773,9 +801,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
    * consumer or the key of a function that calls it. A call that gives other names known values is followed again.
    */
   type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[]; ackOrigins: AckOrigin[] };
-  type CallEdge = { fromKey: string | null; at: number | null; toKey: string; argOrigins: (AckOrigin | null)[] };
+  type CallEdge = { fromKey: string | null; at: number | null; toKey: string; argOrigins: (AckOrigin | null)[]; awaited: boolean; returned: boolean };
   type Lexical = { key: string | null; scope: ReturnType<typeof scopeOf>; parts: Set<N>; parent?: Lexical };
   const followed = new Map<string, Visit>();
+  const fnAsync = new Map<string, boolean>();
   const callers = new Map<string, (number | string)[]>();
   const callEdges: CallEdge[] = [];
   const callsTo = new Map<N, Set<N>>();
@@ -785,7 +814,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   const deferred: { fn: N; owner: Lexical }[] = [];
   const called = new Set<string>();
   const placement = (fn: N, owner: Lexical) => `${owner.key ?? "~"}>${ctx.index.get(fn)}`;
-  const follow = (t: Target, from: number | string, lexical?: Lexical, argOrigins?: (AckOrigin | null)[]) => {
+  const follow = (t: Target, from: number | string, lexical?: Lexical, argOrigins?: (AckOrigin | null)[], awaited = false, returned = false) => {
     if (t.fn === root) return;
     let owner = lexical;
     while (owner && !owner.parts.has(t.fn)) owner = owner.parent;
@@ -793,10 +822,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     if (part) called.add(part);
     const key = part ? `${part}:${keyOf(t)}` : keyOf(t);
     (callers.get(key) ?? callers.set(key, []).get(key)!).push(from);
-    if (argOrigins !== undefined) callEdges.push({ fromKey: typeof from === "string" ? from : null, at: typeof from === "number" ? from : null, toKey: key, argOrigins });
+    if (argOrigins !== undefined) callEdges.push({ fromKey: typeof from === "string" ? from : null, at: typeof from === "number" ? from : null, toKey: key, argOrigins, awaited, returned });
     if (followed.has(key)) return;
     const own: Visit = { nodes: [], unseen: [], ackOrigins: [] };
     followed.set(key, own);
+    fnAsync.set(key, Boolean(t.fn.async));
     visit(t.fn, key, own, t.given, owner);
   };
   const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, parent?: Lexical) => {
@@ -830,7 +860,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         return origins;
       };
-      const run = (t: Target) => follow(t, key ?? n.start, lexical, argsOf(t));
+      const run = (t: Target, awaited: boolean, returned: boolean) => follow(t, key ?? n.start, lexical, argsOf(t), awaited, returned);
       const effect = s.effect(n);
       if (effect || !effectOf.has(n)) {
         if (own) {
@@ -847,7 +877,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (!s.allowed(n, target)) notSeen();
       if (target) {
         (callsTo.get(target.fn) ?? callsTo.set(target.fn, new Set()).get(target.fn)!).add(n);
-        run(target);
+        run(target, isAwaited(n, ctx), key !== null && isReturnedFrom(n, ctx, f));
       }
       // Still collect effects from callbacks we can name when the caller itself is outside the allowlist.
       if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
@@ -859,10 +889,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
       }
       const messages = s.messageIterator(n);
+      const iterMethod = n.type === "CallExpression" ? memberName(unwrap(n.callee)) : null;
+      const iterSettled = messages && iterMethod !== "forEach" && isSettledPromiseArray(n, ctx, f);
       const takesData = s.allowed(n, null) && !messages;
       for (const [i, arg] of n.arguments.entries()) {
         if (takesData) continue;
-        for (const leaf of s.leavesOf(arg)) for (const cb of s.callbackOf(leaf, messages && i === 0)) run(cb);
+        for (const leaf of s.leavesOf(arg)) for (const cb of s.callbackOf(leaf, messages && i === 0)) run(cb, iterSettled, false);
       }
     }
   };
@@ -901,17 +933,24 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       for (const node of own.unseen) unseen.push({ node, at, visit: key });
     }
   }
-  const ackedParams = new Map<string, Set<number>>();
-  const ackedDecls = new Map<string, Set<Decl>>();
+  const syncAckedParams = new Map<string, Set<number>>();
+  const syncAckedDecls = new Map<string, Set<Decl>>();
+  const asyncAckedParams = new Map<string, Set<number>>();
+  const asyncAckedDecls = new Map<string, Set<Decl>>();
   for (const [key, own] of followed) {
-    const params = new Set<number>();
-    const decls = new Set<Decl>();
+    const syncP = new Set<number>();
+    const syncD = new Set<Decl>();
+    const asyncP = new Set<number>();
+    const asyncD = new Set<Decl>();
+    const isAsync = fnAsync.get(key) === true;
     for (const origin of own.ackOrigins) {
-      if (origin.kind === "param") params.add(origin.index);
-      else decls.add(origin.decl);
+      if (origin.kind === "param") (isAsync ? asyncP : syncP).add(origin.index);
+      else (isAsync ? asyncD : syncD).add(origin.decl);
     }
-    ackedParams.set(key, params);
-    ackedDecls.set(key, decls);
+    syncAckedParams.set(key, syncP);
+    syncAckedDecls.set(key, syncD);
+    asyncAckedParams.set(key, asyncP);
+    asyncAckedDecls.set(key, asyncD);
   }
   const rootAckSeen = new Set<string>(rootAcks.map((a) => `${a.at}\0${a.decl.site.start}`));
   const addRootAck = (at: number, decl: Decl): boolean => {
@@ -923,28 +962,39 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   };
   for (let changed = true; changed; ) {
     changed = false;
-    for (const { fromKey, at, toKey, argOrigins } of callEdges) {
-      for (const idx of ackedParams.get(toKey) ?? []) {
-        const arg = argOrigins[idx];
-        if (!arg) continue;
-        if (fromKey === null) {
-          if (arg.kind === "decl" && at !== null && addRootAck(at, arg.decl)) changed = true;
-        } else if (arg.kind === "param") {
-          const set = ackedParams.get(fromKey)!;
-          if (!set.has(arg.index)) { set.add(arg.index); changed = true; }
-        } else {
-          const set = ackedDecls.get(fromKey)!;
-          if (!set.has(arg.decl)) { set.add(arg.decl); changed = true; }
+    for (const { fromKey, at, toKey, argOrigins, awaited, returned } of callEdges) {
+      const fromAsync = fromKey !== null && fnAsync.get(fromKey) === true;
+      const forward = (idxSet: Set<number>, declSet: Set<Decl>, asyncOrigin: boolean) => {
+        // An async helper's ack cannot complete reliably unless its caller awaits it or returns its promise to a caller that does.
+        if (asyncOrigin && !(awaited || (fromKey !== null && returned))) return;
+        for (const idx of idxSet) {
+          const arg = argOrigins[idx];
+          if (!arg) continue;
+          if (fromKey === null) {
+            if (arg.kind === "decl" && at !== null && addRootAck(at, arg.decl)) changed = true;
+          } else {
+            const targetAsync = fromAsync || asyncOrigin;
+            if (arg.kind === "param") {
+              const set = (targetAsync ? asyncAckedParams : syncAckedParams).get(fromKey)!;
+              if (!set.has(arg.index)) { set.add(arg.index); changed = true; }
+            } else {
+              const set = (targetAsync ? asyncAckedDecls : syncAckedDecls).get(fromKey)!;
+              if (!set.has(arg.decl)) { set.add(arg.decl); changed = true; }
+            }
+          }
         }
-      }
-      for (const decl of ackedDecls.get(toKey) ?? []) {
-        if (fromKey === null) {
-          if (at !== null && addRootAck(at, decl)) changed = true;
-        } else {
-          const set = ackedDecls.get(fromKey)!;
-          if (!set.has(decl)) { set.add(decl); changed = true; }
+        for (const decl of declSet) {
+          if (fromKey === null) {
+            if (at !== null && addRootAck(at, decl)) changed = true;
+          } else {
+            const targetAsync = fromAsync || asyncOrigin;
+            const set = (targetAsync ? asyncAckedDecls : syncAckedDecls).get(fromKey)!;
+            if (!set.has(decl)) { set.add(decl); changed = true; }
+          }
         }
-      }
+      };
+      forward(syncAckedParams.get(toKey)!, syncAckedDecls.get(toKey)!, false);
+      forward(asyncAckedParams.get(toKey)!, asyncAckedDecls.get(toKey)!, true);
     }
   }
   const returns = new Map<N, N | null>();
@@ -1055,7 +1105,7 @@ function messageLoops(ctx: Ctx, consumer: N): { variable: string; body: N; decl?
       const cb = n.arguments[0] ? unwrap(n.arguments[0]) : null;
       const method = callee.type === "MemberExpression" ? memberName(callee) : null;
       if (!method || !LOOP_METHODS.has(method) || !isMessages(callee.object) || !isFunction(cb)) continue;
-      if (method === "forEach" && cb.async) continue;
+      if (cb.async && (method === "forEach" || !isSettledPromiseArray(n, ctx, consumer))) continue;
       if (cb.params[0]?.type === "Identifier") out.push({ variable: cb.params[0].name, body: cb.body, decl: declarationOf(cb.params[0], ctx) ?? undefined });
     }
   }

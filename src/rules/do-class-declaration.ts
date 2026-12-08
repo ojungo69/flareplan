@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -6,7 +7,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 8,
+  version: 9,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -22,10 +23,27 @@ export const doClassDeclaration: Rule = {
     const rule = doClassDeclaration;
     const scope = configScope(m);
     const out: CheckResult[] = [];
-    const classes = new Set(m.code.facts.flatMap((f) => (f.kind === "do.class" ? (f.exported_names ?? []) : [])));
+    const doFacts = m.code.facts.filter((f): f is Extract<typeof f, { kind: "do.class" }> => f.kind === "do.class");
+    const hasPerEntryExports = doFacts.some((f) => f.exported_by !== undefined);
+    const configDir = m.config ? posix.dirname(m.config.file) : ".";
     for (const env of m.config?.environments ?? []) {
       const prefix = env.name === "default" ? "" : `env.${env.name}.`;
       const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
+      const mainUnresolved = unread("main");
+      const rawMain = mainUnresolved ? null : env.main !== undefined ? env.main : m.config!.main;
+      const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
+      const classes = new Set(
+        entryPath === null
+          ? []
+          : doFacts.flatMap((f) =>
+              hasPerEntryExports
+                ? (f.exported_by?.[entryPath] ?? [])
+                : rawMain === m.config!.main
+                  ? (f.exported_names ?? [])
+                  : [],
+            ),
+      );
+      const entryExamined = entryPath !== null && (m.code.scope.examined.includes(entryPath) || (rawMain === m.config!.main && classes.size > 0));
       if (env.do.exports.length > 0 && env.do.migrations.length > 0) {
         out.push(result(rule, {
           subject: `${env.name}.durable_objects`,
@@ -139,9 +157,14 @@ export const doClassDeclaration: Rule = {
           let argv = ["check"];
           let doneWhen = `${b.class_name} is declared in exports and found in the code, or the binding is confirmed to belong to another Worker`;
           if (inExports) {
-            if (m.config!.main === null) {
+            if (mainUnresolved) {
+              message = `${b.class_name} is declared in exports, but this environment's entrypoint (main) could not be read literally, so whether it exports that class is not known.`;
+              template = "do_class_export_unconfirmed";
+              argv = ["check"];
+              doneWhen = `main in the config is written literally for ${env.name} and exports ${b.class_name}`;
+            } else if (rawMain === null) {
               message = `${b.class_name} is declared in exports, but the config has no readable entrypoint (main), so whether the Worker exports that class is not known.`;
-            } else if (m.code.scope.not_examined.length > 0) {
+            } else if (!entryExamined || m.code.scope.not_examined.length > 0) {
               const seenGaps = new Set<string>();
               const gaps = [...scope.not_examined, ...m.code.scope.not_examined].filter((g) => {
                 const k = `${g.item}\0${g.reason}`;
@@ -153,7 +176,9 @@ export const doClassDeclaration: Rule = {
                 examined: [...scope.examined, `code snapshot ${m.code.id}`],
                 not_examined: gaps,
               };
-              message = `${b.class_name} is declared in exports, but parts of the code were not examined, so whether the Worker entrypoint exports that Durable Object class could not be confirmed.`;
+              message = entryExamined
+                ? `${b.class_name} is declared in exports, but parts of the code were not examined, so whether the Worker entrypoint exports that Durable Object class could not be confirmed.`
+                : `${b.class_name} is declared in exports, but the environment's entrypoint was not examined in this code snapshot, so whether it exports that class could not be confirmed.`;
               template = "do_class_export_unconfirmed";
               argv = ["inspect"];
               doneWhen = `inspect examines the skipped files or imports and confirms whether the Worker entrypoint exports ${b.class_name}`;

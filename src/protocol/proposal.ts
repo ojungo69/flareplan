@@ -1,5 +1,5 @@
 import { lstat, mkdir, rename, rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import * as z from "zod";
 import { isFileNotExamined } from "../collect/code/walk.ts";
 import { makeAction } from "../core/actions.ts";
@@ -195,7 +195,8 @@ export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requir
   const rel = proposalFile(key);
   const taken = () => new FlareplanError("E_VALIDATION", { path: rel, expected: "a proposal key that is not taken (edit the existing file instead)", got: key });
   const path = await safePath(root.root, rel);
-  await cleanOrphanPublishLink(path);
+  const journalDir = join(root.privateDir, "publish");
+  await cleanOrphanPublishLink(path, journalDir);
   if (await fileExists(path)) throw taken();
   const scaffold = scaffoldOf(req, found, m, key);
   const cited = scaffold.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
@@ -208,7 +209,7 @@ export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requir
   await writeFileAtomic(pending, `${JSON.stringify({ version: 1, requirement: req.id, created_at: now, ...base }, null, 2)}\n`, 0o600);
   let published = false;
   try {
-    published = await createFileExclusive(path, `${JSON.stringify(scaffold, null, 2)}\n`);
+    published = await createFileExclusive(path, `${JSON.stringify(scaffold, null, 2)}\n`, 0o644, journalDir);
     if (!published) throw taken();
   } finally {
     if (!published) await rm(pending, { force: true });

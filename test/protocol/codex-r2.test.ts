@@ -258,15 +258,27 @@ describe("Codex round-2 findings: R2-10 orphan publish links", () => {
   });
   afterEach(() => t.done());
 
-  it("R2-10 cleans up a dead-PID orphaned publish link on proposal new retry without overwriting", async () => {
+  it("R2-10 cleans up a recorded dead-PID orphaned publish link on proposal new retry without overwriting", async () => {
     await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
     const propPath = join(t.repo, ".flareplan/inputs/proposals/booking-path.json");
     const orig = await readFile(propPath, "utf8");
     const orphanTmp = join(t.repo, ".flareplan/inputs/proposals/.booking-path.json.99999999.deadbeef.tmp");
     await link(propPath, orphanTmp);
     expect(lstatSync(propPath).nlink).toBe(2);
+    const { readlink } = await import("node:fs/promises");
+    const { hostname } = await import("node:os");
+    const { sha256Hex } = await import("../../src/core/canonical.ts");
+    const journalDir = join(t.root.privateDir, "publish");
+    await mkdir(journalDir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(propPath);
+    const pidns = await readlink("/proc/self/ns/pid").catch(() => null);
+    await writeFile(
+      join(journalDir, `${sha256Hex(propPath).slice(0, 16)}.json`),
+      JSON.stringify({ path: propPath, tmp: orphanTmp, pid: 99999999, host: hostname(), ...(pidns ? { pidns } : {}), dev: st.dev, ino: st.ino }),
+      { mode: 0o600 },
+    );
 
-    // Retrying `proposal new` with the same key still rejects overwriting, AND cleans up the dead-PID hard link.
+    // Retrying `proposal new` with the same key still rejects overwriting, AND cleans up the recorded dead-PID hard link.
     await expect(newProposal(t.root, "REQ-no-double-booking", "booking-path", T1)).rejects.toMatchObject({ code: "E_VALIDATION" });
     expect(lstatSync(propPath).nlink).toBe(1);
     expect(await readFileCapped(propPath, 1024 * 1024)).toBe(orig);

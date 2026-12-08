@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, unlink } from "node:fs/promises";
-import { homedir } from "node:os";
+import { chmod, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, unlink } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { makeAction } from "./actions.ts";
@@ -149,6 +149,15 @@ const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV"]);
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+let pidNsPromise: Promise<string | null> | null = null;
+function currentPidNs(): Promise<string | null> {
+  return (pidNsPromise ??= readlink("/proc/self/ns/pid").catch(() => null));
+}
+
+function publishJournalPrefix(path: string): string {
+  return sha256Hex(path).slice(0, 16);
+}
+
 function pidIsDead(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
@@ -159,39 +168,77 @@ function pidIsDead(pid: number): boolean {
   }
 }
 
-/** Remove an orphaned `.name.<dead-pid>.<8hex>.tmp` link left if an earlier createFileExclusive crashed after link(). */
-export async function cleanOrphanPublishLink(path: string, ownTmp?: string): Promise<void> {
+/**
+ * Remove an orphaned publish temp hard link ONLY when a matching record in FlarePlan's private publish journal
+ * proves this host and PID namespace created that link for this target inode and the creator PID is dead.
+ */
+export async function cleanOrphanPublishLink(path: string, journalDir?: string, ownTmp?: string): Promise<void> {
+  if (!journalDir) return;
   const st = await lstat(path).catch(() => null);
-  if (!st || !st.isFile() || st.nlink !== 2) return;
-  const dir = dirname(path);
-  const pattern = new RegExp(`^\\.${escapeRe(basename(path))}\\.(\\d+)\\.[0-9a-f]{8}\\.tmp$`);
-  const entries = await readdir(dir).catch(() => [] as string[]);
+  const prefix = publishJournalPrefix(path);
+  const pattern = new RegExp(`^${prefix}(?:\\.[0-9a-f]{8})?\\.json$`);
+  const entries = (await readdir(journalDir).catch(() => [] as string[])).filter((name) => pattern.test(name));
+  if (entries.length === 0) return;
+  const ns = await currentPidNs();
   for (const name of entries) {
-    const m = pattern.exec(name);
-    if (!m) continue;
-    const candidate = join(dir, name);
-    if (candidate === ownTmp || !pidIsDead(Number(m[1]))) continue;
-    const cst = await lstat(candidate).catch(() => null);
-    if (cst && cst.isFile() && cst.dev === st.dev && cst.ino === st.ino) {
-      await unlink(candidate).catch(() => {});
-      return;
+    const journalPath = join(journalDir, name);
+    const raw = await readOrNull(journalPath, 16 * 1024);
+    if (raw === null) continue;
+    let rec: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      rec = parsed as Record<string, unknown>;
+    } catch {
+      continue;
     }
+    if (
+      rec.path !== path ||
+      typeof rec.tmp !== "string" ||
+      rec.tmp === ownTmp ||
+      dirname(rec.tmp) !== dirname(path) ||
+      rec.host !== hostname() ||
+      (rec.pidns ?? null) !== ns ||
+      typeof rec.pid !== "number" ||
+      !pidIsDead(rec.pid)
+    ) {
+      continue;
+    }
+    const cst = await lstat(rec.tmp).catch(() => null);
+    if (!cst) {
+      // Temp file was already removed before/after crash; prune the dead journal entry.
+      await rm(journalPath, { force: true }).catch(() => {});
+      continue;
+    }
+    if (!st || !st.isFile() || st.nlink !== 2 || rec.dev !== st.dev || rec.ino !== st.ino) continue;
+    if (!cst.isFile() || cst.dev !== st.dev || cst.ino !== st.ino) continue;
+    await unlink(rec.tmp).catch(() => {});
+    await rm(journalPath, { force: true }).catch(() => {});
+    return;
   }
 }
 
 /**
- * Creates `path` only if absent by linking a complete temp file. On EEXIST, cleans up an orphaned temp link
- * from a crashed publish on the same inode so retries recover automatically.
+ * Creates `path` only if absent by linking a complete temp file. When `journalDir` is provided (under privateDir),
+ * records the in-flight publish temp link and on EEXIST cleans up an orphaned link from a dead local-host/pidns publish.
  */
-export async function createFileExclusive(path: string, data: string, mode = 0o644): Promise<boolean> {
+export async function createFileExclusive(path: string, data: string, mode = 0o644, journalDir?: string): Promise<boolean> {
   const tmp = await writeTemp(path, data, mode);
+  let journalPath: string | null = null;
+  if (journalDir) {
+    await mkdir(journalDir, { recursive: true, mode: 0o700 });
+    const st = await lstat(tmp);
+    const pidns = await currentPidNs();
+    journalPath = join(journalDir, `${publishJournalPrefix(path)}.${randomUUID().slice(0, 8)}.json`);
+    await writeFileAtomic(journalPath, JSON.stringify({ path, tmp, pid: process.pid, host: hostname(), ...(pidns ? { pidns } : {}), dev: st.dev, ino: st.ino }), 0o600);
+  }
   try {
     await link(tmp, path);
     return true;
   } catch (e) {
     const code = errno(e);
     if (code === "EEXIST") {
-      await cleanOrphanPublishLink(path, tmp);
+      await cleanOrphanPublishLink(path, journalDir, tmp);
       return false;
     }
     if (!NO_HARD_LINKS.has(code ?? "")) throw e;
@@ -217,6 +264,7 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
     });
   } finally {
     await unlink(tmp).catch(() => {});
+    if (journalPath) await rm(journalPath, { force: true }).catch(() => {});
   }
 }
 

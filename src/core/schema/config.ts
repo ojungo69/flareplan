@@ -72,6 +72,7 @@ export type InheritanceTable = z.infer<typeof InheritanceTable>;
 export const EnvConfig = z.object({
   /** "default" is the top level. */
   name: z.string(),
+  main: z.string().nullable().optional(),
   worker_name: z.string().nullable(),
   worker_name_provenance: z.enum(["documented", "inferred"]),
   account_id_hash: Digest.nullable(),

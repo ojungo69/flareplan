@@ -126,9 +126,24 @@ describe("wide-review Commit 5: core, commands, reports and scripts", () => {
     await expect(readFileCapped(target, 1024)).rejects.toMatchObject({ code: "E_NOT_ALLOWED", info: { got: "hard_link" } });
     await unlink(hardlink);
 
-    // Dead-PID orphan temp link recovered by createFileExclusive on EEXIST retry.
+    // Dead-PID orphan temp link recovered when backed by a private publish journal record; unrecorded links are left alone.
     await link(target, sibling);
     expect(await createFileExclusive(target, '{"new":true}\n')).toBe(false);
+    await expect(readFileCapped(target, 1024)).rejects.toMatchObject({ code: "E_NOT_ALLOWED", info: { got: "hard_link" } });
+    const { lstatSync } = await import("node:fs");
+    const { readlink } = await import("node:fs/promises");
+    const { hostname } = await import("node:os");
+    const { sha256Hex } = await import("../../src/core/canonical.ts");
+    const journalDir = join(dir, "publish-journal");
+    await mkdir(journalDir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(target);
+    const pidns = await readlink("/proc/self/ns/pid").catch(() => null);
+    await writeFile(
+      join(journalDir, `${sha256Hex(target).slice(0, 16)}.json`),
+      JSON.stringify({ path: target, tmp: sibling, pid: 99999999, host: hostname(), ...(pidns ? { pidns } : {}), dev: st.dev, ino: st.ino }),
+      { mode: 0o600 },
+    );
+    expect(await createFileExclusive(target, '{"new":true}\n', 0o644, journalDir)).toBe(false);
     expect(await readFileCapped(target, 1024)).toBe('{"ok":true}\n');
   });
 

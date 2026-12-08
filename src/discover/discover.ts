@@ -163,27 +163,35 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   const covers = (p: Product, c: string) => (!PRE_GA.has(p.status.value) || !gaCoverage.has(c)) && provides(p, c, m.facts);
 
   const rank = (p: Product) => (PRE_GA.has(p.status.value) ? 1 : 0);
-  // Greedy cover of what the status quo lacks: the product that closes most of it, GA before beta, then catalog order.
-  const unused = catalog.products.filter((p) => !inUse.includes(p.id));
+  const partialRank = (p: Product) => (unconfirmed.has(p.id) ? 0 : 1);
+  // Greedy cover of what the status quo lacks: include unconfirmed products so minimal-change can explicitly configure them across all environments.
+  const unused = catalog.products.filter((p) => !inUse.includes(p.id) || unconfirmed.has(p.id));
   const score = (rest: string[]) => unused.map((p) => ({ p, n: rest.filter((c) => covers(p, c)).length })).filter((x) => x.n > 0);
   const plan = (first?: Product): string[] => {
     const added: string[] = first ? [first.id] : [];
     let rest = lacking.filter((c) => !first || !covers(first, c));
     for (;;) {
-      const best = score(rest).filter((x) => !added.includes(x.p.id)).sort((a, b) => b.n - a.n || rank(a.p) - rank(b.p))[0];
+      const best = score(rest)
+        .filter((x) => !added.includes(x.p.id))
+        .sort((a, b) => b.n - a.n || rank(a.p) - rank(b.p) || partialRank(a.p) - partialRank(b.p))[0];
       if (!best) break;
       added.push(best.p.id);
       rest = rest.filter((c) => !covers(best.p, c));
     }
     return added;
   };
+  const plannedMode = (planned: readonly string[]): Mode => {
+    const remaining = new Set([...unconfirmed].filter((id) => !planned.includes(id)));
+    return { ...mode, unconfirmed: remaining };
+  };
 
   const minimal = plan();
-  candidates.push(candidate(catalog, "minimal-change", "minimal-change", [...inUse, ...minimal], capabilities, mode));
+  candidates.push(candidate(catalog, "minimal-change", "minimal-change", uniq([...inUse, ...minimal]), capabilities, plannedMode(minimal)));
   const first = score(lacking);
   const top = Math.max(0, ...first.map((x) => x.n));
   for (const { p } of first.filter((x) => x.n === top && x.p.id !== minimal[0])) {
-    candidates.push(candidate(catalog, `add-${p.id}`, "new-service", [...inUse, ...plan(p)], capabilities, mode));
+    const extra = plan(p);
+    candidates.push(candidate(catalog, `add-${p.id}`, "new-service", uniq([...inUse, ...extra]), capabilities, plannedMode(extra)));
   }
 
   const { source_of_truth, external_writers } = req.input.semantics;

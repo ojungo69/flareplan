@@ -232,7 +232,7 @@ async function resolveImport(repo: string, from: string, spec: string, notExamin
  */
 export async function walkSources(
   repo: string,
-  entry: string | null,
+  entry: string | readonly string[] | null,
   limits: { maxFiles: number; maxFileBytes: number; maxDepth: number; maxTotalChars?: number },
   bindings: BindingKinds = {},
 ): Promise<{ files: { path: string; text: string }[]; parsed: ParsedFile[]; notExamined: NotExamined; resolvedImports: Map<string, Map<string, string>> }> {
@@ -243,7 +243,9 @@ export async function walkSources(
   const seen = new Set<string>();
   let chars = 0;
   const isSource = (n: string) => SOURCE.test(n) && !DECLARATION.test(n);
-  let frontier = entry === null ? await listFiles(repo, ".", isSource, notExamined, limits.maxFiles) : [posix.normalize(entry)];
+  const entries = entry === null ? [] : typeof entry === "string" ? [posix.normalize(entry)] : [...new Set(entry.map((e) => posix.normalize(e)))];
+  const hasEntries = entries.length > 0;
+  let frontier = hasEntries ? entries : await listFiles(repo, ".", isSource, notExamined, limits.maxFiles);
   for (let depth = 0; frontier.length > 0; depth++) {
     if (depth > limits.maxDepth) {
       for (const p of frontier) notExamined.push({ item: p, reason: "too_deep" });
@@ -269,7 +271,7 @@ export async function walkSources(
     for (const [i, r] of results.entries()) {
       files.push(batch[i]!);
       parsed.push(r);
-      if (entry === null) continue;
+      if (!hasEntries) continue;
       const edges = new Map<string, string>();
       for (const spec of r.imports) {
         const target = await resolveImport(repo, r.path, spec, notExamined);

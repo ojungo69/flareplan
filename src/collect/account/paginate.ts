@@ -90,6 +90,8 @@ export async function paginate(
       total = totalPages ?? (totalCount !== undefined && per_page ? Math.ceil(totalCount / per_page) : total);
       // A short page suggests the end, but without a total nothing proves it (spec §8.2: strict completeness).
       if (total === null) return done("partial", r.items.length < (per_page ?? PER_PAGE) ? "short_page_inferred" : "total_unknown");
+      // When total_pages > 1 (or this is a subsequent page), an empty page contradicts the reported page count.
+      if (r.items.length === 0 && (fetched > 1 || total >= 2)) return done("partial", "listing_changed");
       if (fetched >= total) break;
     } else if (spec.pagination === "cursor") {
       if (r.info.cursor === undefined) break;

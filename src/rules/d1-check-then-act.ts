@@ -6,7 +6,7 @@ import type { Rule } from "./types.ts";
 
 export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
-  version: 17,
+  version: 18,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],

@@ -134,6 +134,7 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: 
   const own = name === "default" || typeof v.name === "string";
   return {
     name,
+    main: str(v.main),
     worker_name: own ? str(v.name) : topName && !open ? `${topName}-${name}` : null,
     // The documented env-worker-name rule is a naming convention, not something the config states.
     worker_name_provenance: own ? "documented" : "inferred",
@@ -227,8 +228,9 @@ export function normalizeConfig(read: RawConfigRead, file: string, format: Proje
       const s = status(key);
       // Top-level-only keys apply to the Worker as a whole and so to every environment (env-top-level-only); an
       // inherited key is the environment's for certain only when nothing unseen there may override it.
-      if ((s === "top_level_only" || (s === "inherited" && !open)) && Object.hasOwn(root, key)) effective[key] = root[key];
-      if (lostTop.has(key) && (s === "inherited" || s === "unknown")) unresolved.push({ key, reason: DYNAMIC_REASON });
+      const blocked = lost.get(name)?.has(key) ?? false;
+      if ((s === "top_level_only" || (s === "inherited" && !open && !blocked)) && Object.hasOwn(root, key)) effective[key] = root[key];
+      if ((lostTop.has(key) || blocked) && (s === "inherited" || s === "unknown")) unresolved.push({ key, reason: DYNAMIC_REASON });
       else if (s === "unknown") unresolved.push({ key, reason: known(key) ? "inheritance of this key is unknown" : "key is not in the inheritance table" });
     }
     if (lostTop.has("*")) unresolved.push({ key: "*", reason: DYNAMIC_REASON });
