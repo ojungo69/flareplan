@@ -78,8 +78,8 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
       // shortcut: a migrations_pattern glob is not matched, so its binding gets no constraint; match it if that hides real ones.
-      if (b.migrations_pattern) notExamined.push({ item: posix.join(configDir, b.migrations_pattern), reason: "other" });
-      const rawDir = hidden || b.migrations_pattern ? null : posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR));
+      if (b.migrations_pattern) notExamined.push({ item: resolveConfigPath(configDir, b.migrations_pattern)!, reason: "other" });
+      const rawDir = hidden || b.migrations_pattern ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
       const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
       dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
@@ -387,7 +387,7 @@ function withEntryExports(
   type ResolvedBinding = BindingLeaf | "opaque" | "ambiguous" | null;
   let totalSteps = 0;
   let capReached = false;
-  const resolveBinding = (startFile: string, startName: string, recordNotes: boolean): ResolvedBinding => {
+  const resolveBinding = (entryFile: string, startFile: string, startName: string, recordNotes: boolean): ResolvedBinding => {
     const visited = new Set<string>();
     const queue: [string, string][] = [[startFile, startName]];
     let leaf: ResolvedBinding = null;
@@ -434,7 +434,7 @@ function withEntryExports(
         }
         const target = resolvedImports.get(filePath)?.get(direct.from);
         if (!target || !byPath.get(target)?.exports) {
-          if (recordNotes) noteUnresolvedReexport(startFile, filePath, direct.line ?? null, direct.from);
+          if (recordNotes) noteUnresolvedReexport(entryFile, filePath, direct.line ?? null, direct.from);
           addLeaf("opaque");
           continue;
         }
@@ -445,7 +445,7 @@ function withEntryExports(
       for (const [idx, spec] of p.exports.star.entries()) {
         const target = resolvedImports.get(filePath)?.get(spec);
         if (!target || !byPath.get(target)?.exports) {
-          if (recordNotes) noteUnresolvedReexport(startFile, filePath, p.exports.starLines?.[idx] ?? null, spec);
+          if (recordNotes) noteUnresolvedReexport(entryFile, filePath, p.exports.starLines?.[idx] ?? null, spec);
           unresolvedStar = true;
           continue;
         }
@@ -456,7 +456,7 @@ function withEntryExports(
     return leaf;
   };
   const resolveExport = (startFile: string, startName: string, recordNotes: boolean): ResolvedExport => {
-    let cur = resolveBinding(startFile, startName, recordNotes);
+    let cur = resolveBinding(startFile, startFile, startName, recordNotes);
     const seenBindings = new Set<string>();
     while (cur && cur !== "opaque" && cur !== "ambiguous" && cur.valueFrom !== undefined) {
       const bKey = `${cur.file}\0${cur.binding}`;
@@ -467,7 +467,7 @@ function withEntryExports(
         if (recordNotes) noteUnresolvedReexport(startFile, cur.file, cur.valueLine ?? null, cur.valueFrom);
         return "opaque";
       }
-      cur = resolveBinding(target, cur.valueLocal, recordNotes);
+      cur = resolveBinding(startFile, target, cur.valueLocal, recordNotes);
     }
     if (!cur || cur === "opaque" || cur === "ambiguous") return cur;
     return cur.local === null ? "opaque" : { file: cur.file, local: cur.local };
@@ -582,13 +582,32 @@ export function resolveEnvMain(config: ProjectConfig, env: EnvConfig): { rawMain
   return unreadMain ? { rawMain: null, mainUnresolved: true } : { rawMain: config.main, mainUnresolved: false };
 }
 
+/** Whether a config path is absolute (POSIX `/...`, Windows drive `C:...`, or backslash root `\...`). */
+export function isAbsoluteConfigPath(p: string): boolean {
+  return p.startsWith("/") || p.startsWith("\\") || /^[A-Za-z]:/.test(p);
+}
+
+/** Resolves a Wrangler config path against `configDir`, preserving absolute paths rather than joining them under `configDir`. */
+export function resolveConfigPath(configDir: string, raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const slash = raw.replaceAll("\\", "/");
+  if (isAbsoluteConfigPath(raw)) {
+    if (/^[A-Za-z]:/.test(slash)) {
+      const drive = slash.slice(0, 2);
+      const rest = slash.slice(2);
+      return `${drive}${posix.normalize(rest || "/")}`;
+    }
+    return posix.normalize(slash);
+  }
+  return posix.normalize(posix.join(configDir, slash));
+}
+
 /** Normalized repo-relative Worker entrypoints resolved from top-level and environment `main` fields. */
 export function configEntrypoints(config: ProjectConfig | null): string[] {
   if (!config) return [];
   const configDir = posix.dirname(config.file);
-  const resolveEntry = (m: string | null | undefined) => (m ? posix.normalize(posix.join(configDir, m)) : null);
   return [
-    ...new Set([resolveEntry(config.main), ...config.environments.map((e) => resolveEntry(e.main))].filter((x): x is string => x !== null)),
+    ...new Set([resolveConfigPath(configDir, config.main), ...config.environments.map((e) => resolveConfigPath(configDir, e.main))].filter((x): x is string => x !== null)),
   ];
 }
 
@@ -625,7 +644,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const files: { path: string; digest: Digest }[] = loaded.file ? [loaded.file] : [];
   // Wrangler resolves `main` and `migrations_dir` against the config file's directory.
   const configDir = config ? posix.dirname(config.file) : ".";
-  const resolveEntry = (m: string | null | undefined) => (m ? posix.normalize(posix.join(configDir, m)) : null);
+  const resolveEntry = (m: string | null | undefined) => resolveConfigPath(configDir, m);
   const topEntry = resolveEntry(config?.main);
   const allEntries = configEntrypoints(config);
   const hasUnresolvedMain = config !== null && config.environments.some((env) => resolveEnvMain(config, env).mainUnresolved);

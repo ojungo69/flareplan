@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { resolveEnvMain } from "../collect/code/snapshot.ts";
+import { resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
@@ -10,7 +10,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 20,
+  version: 21,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -35,7 +35,7 @@ export const doClassDeclaration: Rule = {
       const envPrefix = isTopLevel ? "" : `environments[${envIndex}].`;
       const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
       const { rawMain, mainUnresolved } = resolveEnvMain(m.config!, env);
-      const entryPath = rawMain !== null ? posix.normalize(posix.join(configDir, rawMain)) : null;
+      const entryPath = resolveConfigPath(configDir, rawMain);
       const classes = new Set(
         entryPath === null
           ? []
@@ -287,7 +287,7 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
       push(`config ${cfg.file}#${configPath}.class_name`, binding.class_name);
     }
     const { rawMain } = resolveEnvMain(cfg, env);
-    const entryPath = rawMain !== null ? posix.normalize(posix.join(posix.dirname(cfg.file), rawMain)) : null;
+    const entryPath = resolveConfigPath(posix.dirname(cfg.file), rawMain);
     for (const u of model?.code.unresolved_reexports ?? []) {
       if (entryPath !== null && u.entry === entryPath) {
         push(`code ${u.file}${u.line !== null ? `:${u.line}` : ""}#unresolved_reexport`, u.specifier);

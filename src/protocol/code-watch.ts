@@ -1,5 +1,5 @@
 import { matchesGlob, posix } from "node:path";
-import { configEntrypoints } from "../collect/code/snapshot.ts";
+import { configEntrypoints, resolveConfigPath } from "../collect/code/snapshot.ts";
 import { type Digest, digest } from "../core/canonical.ts";
 import type { Model } from "../core/schema/model.ts";
 
@@ -126,7 +126,7 @@ function migrationDirs(m: Model): Set<string> {
     const hidden = env.unresolved.some((u) => u.key === "d1_databases");
     for (const b of env.bindings) {
       if (b.type !== "d1" || hidden || b.migrations_pattern) continue;
-      const norm = posix.normalize(posix.join(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR));
+      const norm = resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR)!;
       dirs.add(norm === "/" ? "/" : norm.replace(/\/+$/, "") || ".");
     }
   }

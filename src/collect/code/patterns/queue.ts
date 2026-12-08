@@ -1680,16 +1680,54 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (depth === 0) exprThrowsMemo.set(raw, out);
       return out;
     };
-    type StmtFlow = { alwaysThrows: boolean; canReturn: boolean; canBreak: boolean; canContinue: boolean; labels: ReadonlySet<string> };
+    type StmtFlow = {
+      canFallThrough: boolean;
+      alwaysThrows: boolean;
+      canReturn: boolean;
+      canBreak: boolean;
+      canContinue: boolean;
+      breakLabels: ReadonlySet<string>;
+      continueLabels: ReadonlySet<string>;
+    };
     const EMPTY_LABELS: ReadonlySet<string> = new Set();
-    const NO_FLOW: StmtFlow = { alwaysThrows: false, canReturn: false, canBreak: false, canContinue: false, labels: EMPTY_LABELS };
-    const ALWAYS_THROWS_FLOW: StmtFlow = { alwaysThrows: true, canReturn: false, canBreak: false, canContinue: false, labels: EMPTY_LABELS };
+    const NO_FLOW: StmtFlow = {
+      canFallThrough: true,
+      alwaysThrows: false,
+      canReturn: false,
+      canBreak: false,
+      canContinue: false,
+      breakLabels: EMPTY_LABELS,
+      continueLabels: EMPTY_LABELS,
+    };
+    const ALWAYS_THROWS_FLOW: StmtFlow = {
+      canFallThrough: false,
+      alwaysThrows: true,
+      canReturn: false,
+      canBreak: false,
+      canContinue: false,
+      breakLabels: EMPTY_LABELS,
+      continueLabels: EMPTY_LABELS,
+    };
     const unionLabels = (a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> => {
       if (a.size === 0) return b;
       if (b.size === 0) return a;
       const out = new Set(a);
       for (const l of b) out.add(l);
       return out;
+    };
+    const withoutLabel = (s: ReadonlySet<string>, name: string): ReadonlySet<string> => {
+      if (!s.has(name)) return s;
+      const out = new Set(s);
+      out.delete(name);
+      return out;
+    };
+    const withoutLabels = (s: ReadonlySet<string>, drop: ReadonlySet<string>): ReadonlySet<string> => {
+      if (s.size === 0 || drop.size === 0) return s;
+      let out: Set<string> | null = null;
+      for (const l of s) {
+        if (drop.has(l)) (out ??= new Set(s)).delete(l);
+      }
+      return out ?? s;
     };
     const stmtFlowMemo = new Map<N, StmtFlow>();
     const stmtFlow = (stmt: N | null | undefined, depth = 0): StmtFlow => {
@@ -1702,17 +1740,17 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         if (stmt.type === "ReturnStatement") {
           return stmt.argument && exprAlwaysThrows(stmt.argument)
             ? ALWAYS_THROWS_FLOW
-            : { alwaysThrows: false, canReturn: true, canBreak: false, canContinue: false, labels: EMPTY_LABELS };
+            : { canFallThrough: false, alwaysThrows: false, canReturn: true, canBreak: false, canContinue: false, breakLabels: EMPTY_LABELS, continueLabels: EMPTY_LABELS };
         }
         if (stmt.type === "BreakStatement") {
           return stmt.label
-            ? { alwaysThrows: false, canReturn: false, canBreak: false, canContinue: false, labels: new Set([stmt.label.name]) }
-            : { alwaysThrows: false, canReturn: false, canBreak: true, canContinue: false, labels: EMPTY_LABELS };
+            ? { canFallThrough: false, alwaysThrows: false, canReturn: false, canBreak: false, canContinue: false, breakLabels: new Set([stmt.label.name]), continueLabels: EMPTY_LABELS }
+            : { canFallThrough: false, alwaysThrows: false, canReturn: false, canBreak: true, canContinue: false, breakLabels: EMPTY_LABELS, continueLabels: EMPTY_LABELS };
         }
         if (stmt.type === "ContinueStatement") {
           return stmt.label
-            ? { alwaysThrows: false, canReturn: false, canBreak: false, canContinue: false, labels: new Set([stmt.label.name]) }
-            : { alwaysThrows: false, canReturn: false, canBreak: false, canContinue: true, labels: EMPTY_LABELS };
+            ? { canFallThrough: false, alwaysThrows: false, canReturn: false, canBreak: false, canContinue: false, breakLabels: EMPTY_LABELS, continueLabels: new Set([stmt.label.name]) }
+            : { canFallThrough: false, alwaysThrows: false, canReturn: false, canBreak: false, canContinue: true, breakLabels: EMPTY_LABELS, continueLabels: EMPTY_LABELS };
         }
         if (stmt.type === "ExpressionStatement") return exprAlwaysThrows(stmt.expression) ? ALWAYS_THROWS_FLOW : NO_FLOW;
         if (stmt.type === "VariableDeclaration") {
@@ -1722,32 +1760,45 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           let canReturn = false;
           let canBreak = false;
           let canContinue = false;
-          let labels: ReadonlySet<string> = EMPTY_LABELS;
+          let breakLabels: ReadonlySet<string> = EMPTY_LABELS;
+          let continueLabels: ReadonlySet<string> = EMPTY_LABELS;
           for (const s of stmt.body as N[]) {
             const r = stmtFlow(s, depth + 1);
             canReturn ||= r.canReturn;
             canBreak ||= r.canBreak;
             canContinue ||= r.canContinue;
-            labels = unionLabels(labels, r.labels);
-            if (r.alwaysThrows) {
+            breakLabels = unionLabels(breakLabels, r.breakLabels);
+            continueLabels = unionLabels(continueLabels, r.continueLabels);
+            if (!r.canFallThrough) {
               return {
-                alwaysThrows: !canReturn && !canBreak && !canContinue && labels.size === 0,
+                canFallThrough: false,
+                alwaysThrows: r.alwaysThrows && !canReturn && !canBreak && !canContinue && breakLabels.size === 0 && continueLabels.size === 0,
                 canReturn,
                 canBreak,
                 canContinue,
-                labels,
+                breakLabels,
+                continueLabels,
               };
             }
           }
-          return { alwaysThrows: false, canReturn, canBreak, canContinue, labels };
+          return { canFallThrough: true, alwaysThrows: false, canReturn, canBreak, canContinue, breakLabels, continueLabels };
         }
         if (stmt.type === "LabeledStatement") {
           const inner = stmtFlow(stmt.body, depth + 1);
           const name = stmt.label?.name;
-          if (!name || !inner.labels.has(name)) return inner;
-          const nextLabels = new Set(inner.labels);
-          nextLabels.delete(name);
-          return { alwaysThrows: false, canReturn: inner.canReturn, canBreak: inner.canBreak, canContinue: inner.canContinue, labels: nextLabels };
+          if (!name) return inner;
+          const breaksHere = inner.breakLabels.has(name);
+          const continuesHere = inner.continueLabels.has(name);
+          if (!breaksHere && !continuesHere) return inner;
+          return {
+            canFallThrough: inner.canFallThrough || breaksHere,
+            alwaysThrows: !breaksHere && !continuesHere && inner.alwaysThrows,
+            canReturn: inner.canReturn,
+            canBreak: inner.canBreak,
+            canContinue: inner.canContinue,
+            breakLabels: withoutLabel(inner.breakLabels, name),
+            continueLabels: withoutLabel(inner.continueLabels, name),
+          };
         }
         if (stmt.type === "IfStatement") {
           if (exprAlwaysThrows(stmt.test)) return ALWAYS_THROWS_FLOW;
@@ -1757,25 +1808,31 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           const a = stmtFlow(stmt.consequent, depth + 1);
           const b = stmt.alternate ? stmtFlow(stmt.alternate, depth + 1) : NO_FLOW;
           return {
+            canFallThrough: a.canFallThrough || b.canFallThrough,
             alwaysThrows: a.alwaysThrows && b.alwaysThrows,
             canReturn: a.canReturn || b.canReturn,
             canBreak: a.canBreak || b.canBreak,
             canContinue: a.canContinue || b.canContinue,
-            labels: unionLabels(a.labels, b.labels),
+            breakLabels: unionLabels(a.breakLabels, b.breakLabels),
+            continueLabels: unionLabels(a.continueLabels, b.continueLabels),
           };
         }
         if (stmt.type === "TryStatement") {
           const fin = stmt.finalizer ? stmtFlow(stmt.finalizer, depth + 1) : null;
-          if (fin?.alwaysThrows) return ALWAYS_THROWS_FLOW;
+          if (fin && !fin.canFallThrough) return fin;
           const blk = stmtFlow(stmt.block, depth + 1);
           const hnd = stmt.handler ? stmtFlow(stmt.handler.body, depth + 1) : null;
-          const finEscapes = Boolean(fin && (fin.canReturn || fin.canBreak || fin.canContinue || fin.labels.size > 0));
+          const finEscapes = Boolean(
+            fin && (fin.canReturn || fin.canBreak || fin.canContinue || fin.breakLabels.size > 0 || fin.continueLabels.size > 0),
+          );
           return {
+            canFallThrough: blk.canFallThrough || Boolean(hnd?.canFallThrough),
             alwaysThrows: !finEscapes && blk.alwaysThrows && (!hnd || hnd.alwaysThrows),
             canReturn: blk.canReturn || Boolean(hnd?.canReturn) || Boolean(fin?.canReturn),
             canBreak: blk.canBreak || Boolean(hnd?.canBreak) || Boolean(fin?.canBreak),
             canContinue: blk.canContinue || Boolean(hnd?.canContinue) || Boolean(fin?.canContinue),
-            labels: unionLabels(unionLabels(blk.labels, hnd?.labels ?? EMPTY_LABELS), fin?.labels ?? EMPTY_LABELS),
+            breakLabels: unionLabels(unionLabels(blk.breakLabels, hnd?.breakLabels ?? EMPTY_LABELS), fin?.breakLabels ?? EMPTY_LABELS),
+            continueLabels: unionLabels(unionLabels(blk.continueLabels, hnd?.continueLabels ?? EMPTY_LABELS), fin?.continueLabels ?? EMPTY_LABELS),
           };
         }
         if (stmt.type === "WhileStatement") {
@@ -1783,43 +1840,90 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           const t = staticTruthiness(stmt.test);
           if (t === false) return NO_FLOW;
           const body = stmtFlow(stmt.body, depth + 1);
-          return { alwaysThrows: t === true && body.alwaysThrows, canReturn: body.canReturn, canBreak: false, canContinue: false, labels: body.labels };
+          return {
+            canFallThrough: t !== true || body.canBreak,
+            alwaysThrows: t === true && body.alwaysThrows,
+            canReturn: body.canReturn,
+            canBreak: false,
+            canContinue: false,
+            breakLabels: body.breakLabels,
+            continueLabels: body.continueLabels,
+          };
         }
         if (stmt.type === "DoWhileStatement") {
           const body = stmtFlow(stmt.body, depth + 1);
-          const testThrows = !body.canBreak && !body.canReturn && body.labels.size === 0 && exprAlwaysThrows(stmt.test);
-          return { alwaysThrows: body.alwaysThrows || testThrows, canReturn: body.canReturn, canBreak: false, canContinue: false, labels: body.labels };
+          const ownLabels = new Set<string>();
+          for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
+            if (p.label?.name) ownLabels.add(p.label.name);
+          }
+          const continuesHere = body.canContinue || [...body.continueLabels].some((l) => ownLabels.has(l));
+          const reachesTest = body.canFallThrough || continuesHere;
+          const testThrows =
+            !body.canBreak &&
+            !body.canReturn &&
+            body.breakLabels.size === 0 &&
+            [...body.continueLabels].every((l) => ownLabels.has(l)) &&
+            exprAlwaysThrows(stmt.test);
+          return {
+            canFallThrough: body.canBreak || (reachesTest && !exprAlwaysThrows(stmt.test) && staticTruthiness(stmt.test) !== true),
+            alwaysThrows: body.alwaysThrows || testThrows,
+            canReturn: body.canReturn,
+            canBreak: false,
+            canContinue: false,
+            breakLabels: body.breakLabels,
+            continueLabels: withoutLabels(body.continueLabels, ownLabels),
+          };
         }
         if (stmt.type === "ForStatement") {
           if (stmt.init && (stmt.init.type === "VariableDeclaration" ? stmtFlow(stmt.init, depth + 1).alwaysThrows : exprAlwaysThrows(stmt.init))) {
             return ALWAYS_THROWS_FLOW;
           }
           if (stmt.test && exprAlwaysThrows(stmt.test)) return ALWAYS_THROWS_FLOW;
-          if (stmt.test && staticTruthiness(stmt.test) === false) return NO_FLOW;
+          const t = stmt.test ? staticTruthiness(stmt.test) : true;
+          if (stmt.test && t === false) return NO_FLOW;
           const body = stmtFlow(stmt.body, depth + 1);
-          return { alwaysThrows: false, canReturn: body.canReturn, canBreak: false, canContinue: false, labels: body.labels };
+          const infinite = !stmt.test || t === true;
+          return {
+            canFallThrough: !infinite || body.canBreak,
+            alwaysThrows: infinite && body.alwaysThrows,
+            canReturn: body.canReturn,
+            canBreak: false,
+            canContinue: false,
+            breakLabels: body.breakLabels,
+            continueLabels: body.continueLabels,
+          };
         }
         if (stmt.type === "ForOfStatement" || stmt.type === "ForInStatement") {
           if (exprAlwaysThrows(stmt.right)) return ALWAYS_THROWS_FLOW;
           if (stmt.type === "ForOfStatement" && isEmptyIterable(stmt.right)) return NO_FLOW;
           const body = stmtFlow(stmt.body, depth + 1);
-          return { alwaysThrows: false, canReturn: body.canReturn, canBreak: false, canContinue: false, labels: body.labels };
+          return {
+            canFallThrough: true,
+            alwaysThrows: false,
+            canReturn: body.canReturn,
+            canBreak: false,
+            canContinue: false,
+            breakLabels: body.breakLabels,
+            continueLabels: body.continueLabels,
+          };
         }
         if (stmt.type === "SwitchStatement") {
           if (exprAlwaysThrows(stmt.discriminant)) return ALWAYS_THROWS_FLOW;
           let canReturn = false;
           let canContinue = false;
-          let labels: ReadonlySet<string> = EMPTY_LABELS;
+          let breakLabels: ReadonlySet<string> = EMPTY_LABELS;
+          let continueLabels: ReadonlySet<string> = EMPTY_LABELS;
           for (const c of stmt.cases as N[]) {
             for (const s of c.consequent as N[]) {
               const r = stmtFlow(s, depth + 1);
               canReturn ||= r.canReturn;
               canContinue ||= r.canContinue;
-              labels = unionLabels(labels, r.labels);
-              if (r.alwaysThrows) break;
+              breakLabels = unionLabels(breakLabels, r.breakLabels);
+              continueLabels = unionLabels(continueLabels, r.continueLabels);
+              if (!r.canFallThrough) break;
             }
           }
-          return { alwaysThrows: false, canReturn, canBreak: false, canContinue, labels };
+          return { canFallThrough: true, alwaysThrows: false, canReturn, canBreak: false, canContinue, breakLabels, continueLabels };
         }
         return NO_FLOW;
       };
@@ -1828,53 +1932,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       return res;
     };
     const stmtAlwaysThrows = (stmt: N | null | undefined) => stmtFlow(stmt).alwaysThrows;
-    const exitsMemo = [new Map<N, boolean>(), new Map<N, boolean>()];
-    const alwaysExits = (stmt: N | null | undefined, allowBreakContinue: boolean, depth = 0, innerLabels: ReadonlySet<string> = new Set()): boolean => {
-      if (!stmt || depth > 1000) return false;
-      const memo = innerLabels.size === 0 ? exitsMemo[Number(allowBreakContinue)] : undefined;
-      if (memo?.has(stmt)) return memo.get(stmt)!;
-      const compute = (): boolean => {
-        if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
-        if (stmt.type === "ExpressionStatement") return exprAlwaysThrows(stmt.expression);
-        if (stmt.type === "VariableDeclaration") return (stmt.declarations as N[]).some((d) => Boolean(d.init && exprAlwaysThrows(d.init)));
-        if (allowBreakContinue && (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement")) {
-          return !stmt.label || !innerLabels.has(stmt.label.name);
-        }
-        if (stmt.type === "LabeledStatement") {
-          const nextLabels = new Set(innerLabels);
-          if (stmt.label?.name) nextLabels.add(stmt.label.name);
-          return alwaysExits(stmt.body, allowBreakContinue, depth + 1, nextLabels);
-        }
-        if (stmt.type === "BlockStatement") {
-          return (stmt.body as N[]).some((s) => alwaysExits(s, allowBreakContinue, depth + 1, innerLabels));
-        }
-        if (stmt.type === "IfStatement") {
-          if (exprAlwaysThrows(stmt.test)) return true;
-          const t = staticTruthiness(stmt.test);
-          if (t === true) return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1, innerLabels);
-          if (t === false) return stmt.alternate ? alwaysExits(stmt.alternate, allowBreakContinue, depth + 1, innerLabels) : false;
-          return alwaysExits(stmt.consequent, allowBreakContinue, depth + 1, innerLabels) && !!stmt.alternate && alwaysExits(stmt.alternate, allowBreakContinue, depth + 1, innerLabels);
-        }
-        if (stmt.type === "WhileStatement") return exprAlwaysThrows(stmt.test);
-        if (stmt.type === "ForStatement") {
-          return (
-            (!!stmt.init && (stmt.init.type === "VariableDeclaration" ? alwaysExits(stmt.init, allowBreakContinue, depth + 1, innerLabels) : exprAlwaysThrows(stmt.init))) ||
-            (!!stmt.test && exprAlwaysThrows(stmt.test))
-          );
-        }
-        if (stmt.type === "ForOfStatement") return exprAlwaysThrows(stmt.right);
-        if (stmt.type === "SwitchStatement") return exprAlwaysThrows(stmt.discriminant);
-        if (stmt.type === "TryStatement") {
-          if (stmt.finalizer && alwaysExits(stmt.finalizer, allowBreakContinue, depth + 1, innerLabels)) return true;
-          return alwaysExits(stmt.block, allowBreakContinue, depth + 1, innerLabels) &&
-            (!stmt.handler || alwaysExits(stmt.handler.body, allowBreakContinue, depth + 1, innerLabels));
-        }
-        return false;
-      };
-      const out = compute();
-      if (memo) memo.set(stmt, out);
-      return out;
-    };
+    const alwaysExits = (stmt: N | null | undefined): boolean => !stmtFlow(stmt).canFallThrough;
     const switchCaseReachable = (sw: N, targetCase: N): boolean => {
       if (exprAlwaysThrows(sw.discriminant)) return false;
       const cases = sw.cases as N[];
@@ -1909,7 +1967,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       for (let i = 0; i < cases.length; i++) {
         if (canEnter[i]) flowing = true;
         if (i === targetIdx) return flowing;
-        if (flowing && (cases[i]!.consequent as N[]).some((s) => alwaysExits(s, true))) flowing = false;
+        if (flowing && (cases[i]!.consequent as N[]).some((s) => alwaysExits(s))) flowing = false;
       }
       return false;
     };
@@ -2070,18 +2128,18 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         } else if (p.type === "WhileStatement" && p.body === cur) {
           if (exprAlwaysThrows(p.test) || staticTruthiness(p.test) === false) return false;
         } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur)) {
-          if (p.init && (p.init.type === "VariableDeclaration" ? alwaysExits(p.init, true) : exprAlwaysThrows(p.init))) return false;
+          if (p.init && (p.init.type === "VariableDeclaration" ? alwaysExits(p.init) : exprAlwaysThrows(p.init))) return false;
           if (p.test && (exprAlwaysThrows(p.test) || staticTruthiness(p.test) === false)) return false;
         } else if (p.type === "ForOfStatement" && p.body === cur) {
           if (exprAlwaysThrows(p.right) || isEmptyIterable(p.right)) return false;
         } else if (p.type === "BlockStatement") {
           const stmts = p.body as N[];
           const idx = stmts.indexOf(cur);
-          if (idx > 0 && stmts.slice(0, idx).some((s) => alwaysExits(s, true))) return false;
+          if (idx > 0 && stmts.slice(0, idx).some((s) => alwaysExits(s))) return false;
         } else if (p.type === "SwitchCase") {
           const stmts = p.consequent as N[];
           const idx = stmts.indexOf(cur);
-          if (idx > 0 && stmts.slice(0, idx).some((s) => alwaysExits(s, true))) return false;
+          if (idx > 0 && stmts.slice(0, idx).some((s) => alwaysExits(s))) return false;
         } else if (p.type === "SwitchStatement") {
           if (!switchCaseReachable(p, cur)) return false;
         } else if (p.type === "AssignmentPattern" && p.right === cur) {

@@ -196,7 +196,10 @@ function asRecorded(was: DecisionDeps, now: DecisionDeps, cited: DecisionDeps, r
           .map(([k, prevDigest]) => [k, isLegacyIncompatibleCodeGlob(was, k) ? prevDigest : (now.code_globs?.[k] ?? null)]),
       );
   const { code_globs_version: _v, ...restNow } = now;
-  const version = rebase ? now.code_globs_version : was.code_globs_version;
+  const legacyIncompatible =
+    was.code_globs !== undefined &&
+    Object.entries(was.code_globs).some(([k, d]) => d !== null && isLegacyIncompatibleCodeGlob(was, k));
+  const version = rebase && legacyIncompatible ? now.code_globs_version : was.code_globs_version;
   return {
     ...restNow,
     requirements: keep("requirements"),

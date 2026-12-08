@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { resolveEnvMain } from "../collect/code/snapshot.ts";
+import { resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import type { CodeFact } from "../core/schema/code.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
@@ -31,7 +31,8 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
     if (!m.config || f.used_by === undefined) return true;
     const { rawMain, mainUnresolved } = resolveEnvMain(m.config, env);
     if (mainUnresolved || rawMain === null) return false;
-    return f.used_by.includes(posix.normalize(posix.join(posix.dirname(m.config.file), rawMain)));
+    const entryPath = resolveConfigPath(posix.dirname(m.config.file), rawMain);
+    return entryPath !== null && f.used_by.includes(entryPath);
   });
   return envs.reduce((longest, env) => {
     const ttl = varSeconds(env, ttlVar, ttlUnits);
@@ -43,7 +44,7 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 20,
+  version: 21,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
