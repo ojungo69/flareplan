@@ -337,6 +337,8 @@ export function pinnedValues(sql: string): Map<string, string> {
   return new Map(whereConjuncts(sql).entries);
 }
 
+export const ROWID_ALIASES = new Set(["rowid", "_rowid_", "oid"]);
+
 /**
  * The value a one-row `INSERT … (columns) VALUES (…)` gives each column, as pinnedValues writes it; none for other
  * statements.
@@ -351,8 +353,11 @@ export function insertedValues(sql: string): Map<string, string> {
   const row = balanced(s, open);
   const names = columns(m[2] ?? "");
   const values = splitTop(row).map((v) => v.trim());
-  // A second row gives the same columns other values.
+  // A second row gives the same columns other values; duplicate column names or SQLite rowid aliases alongside
+  // another column can overwrite a column's value without schema resolution.
   if (names.length !== values.length || /^\s*,/.test(s.slice(open + row.length + 2))) return new Map();
+  if (names.length !== new Set(names).size) return new Map();
+  if (names.length > 1 && names.some((c) => ROWID_ALIASES.has(c))) return new Map();
   return new Map(names.flatMap((c, i) => (new RegExp(`^(?:${VALUE})$`).test(values[i]!) ? [[c, values[i]!] as const] : [])));
 }
 

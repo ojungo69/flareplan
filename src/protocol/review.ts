@@ -54,7 +54,7 @@ export async function readAgentJson(root: StateRoot, file: string, expected: str
   try {
     const key = basename(real, ".json");
     if (inStateRoot && KEY_RE.test(key) && real === join(root.root, proposalFile(key))) {
-      await cleanOrphanPublishLink(real, await safePath(root.privateDir, "publish"));
+      await cleanOrphanPublishLink(real, await safePath(root.privateDir, "publish").catch(() => undefined));
     }
     const raw = await readFileCapped(real, MAX_PROPOSAL_BYTES, inStateRoot ? { retryTransientHardLink: true } : undefined);
     return { value: JSON.parse(raw), rel, arg, path: real, rawDigest: digestText(raw) };

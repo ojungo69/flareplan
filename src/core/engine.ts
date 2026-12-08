@@ -125,7 +125,7 @@ function errno(e: unknown): string | undefined {
 
 async function readInput(root: StateRoot, rel: string): Promise<{ value: unknown; positions: PositionOf }> {
   const path = await safePath(root.root, rel);
-  if (rel === "flareplan.yaml") await cleanOrphanPublishLink(path, await safePath(root.privateDir, "publish"));
+  if (rel === "flareplan.yaml") await cleanOrphanPublishLink(path, await safePath(root.privateDir, "publish").catch(() => undefined));
   const opts = rel === "flareplan.yaml" ? { retryTransientHardLink: true } : undefined;
   return readYaml(await readFileCapped(path, MAX_INPUT_BYTES, opts), rel);
 }

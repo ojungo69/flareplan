@@ -24,7 +24,7 @@ import {
   unwrap,
   within,
 } from "../ast.ts";
-import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
+import { classifySql, insertedValues, paramCount, pinnedValues, predicateColumns, ROWID_ALIASES, SQL_FACT_MAX, sqlLower, type SqlShape, updateAssignments, updatedColumns, whereConjuncts } from "../sql.ts";
 import { isGlobalFetch } from "./handlers.ts";
 
 const EXEC = new Set(["run", "all", "first", "raw"]);
@@ -145,7 +145,7 @@ function alwaysExits(stmt: N | null | undefined): boolean {
   return false;
 }
 
-function nullGuardedVar(test: N, keyOf: (id: N) => string | null): string | null {
+function nullGuardedVar(test: N, keyOf: (id: N) => string | null, ctx: Ctx): string | null {
   const e = unwrap(test);
   if (e.type === "UnaryExpression" && e.operator === "!") {
     const arg = unwrap(e.argument);
@@ -154,7 +154,9 @@ function nullGuardedVar(test: N, keyOf: (id: N) => string | null): string | null
   if (e.type === "BinaryExpression" && (e.operator === "==" || e.operator === "===")) {
     const left = unwrap(e.left);
     const right = unwrap(e.right);
-    const isNullish = (n: N) => (n.type === "Literal" && n.value === null) || (e.operator === "==" && n.type === "Identifier" && n.name === "undefined");
+    const isNullish = (n: N) =>
+      (n.type === "Literal" && n.value === null) ||
+      (e.operator === "==" && n.type === "Identifier" && n.name === "undefined" && !declared(n, ctx.fnOf.get(n)!));
     if (left.type === "Identifier" && isNullish(right)) return keyOf(left);
     if (right.type === "Identifier" && isNullish(left)) return keyOf(right);
   }
@@ -175,7 +177,13 @@ function nullGuardedVar(test: N, keyOf: (id: N) => string | null): string | null
       if (x.type !== "BinaryExpression" || (x.operator !== "===" && x.operator !== "==")) return null;
       const match = (a: N, b: N) => {
         if (a.type !== "Identifier") return null;
-        if (target === "null" ? b.type === "Literal" && b.value === null : b.type === "Identifier" && b.name === "undefined") return keyOf(a);
+        if (
+          target === "null"
+            ? b.type === "Literal" && b.value === null
+            : b.type === "Identifier" && b.name === "undefined" && !declared(b, ctx.fnOf.get(b)!)
+        ) {
+          return keyOf(a);
+        }
         return null;
       };
       return match(unwrap(x.left), unwrap(x.right)) ?? match(unwrap(x.right), unwrap(x.left));
@@ -243,7 +251,7 @@ function variables(ctx: Ctx): Variables {
   const nonNullGuards = new Map<string, N[]>();
   for (const n of ctx.nodes) {
     if (n.type === "IfStatement" && alwaysExits(n.consequent)) {
-      const guarded = nullGuardedVar(n.test, keyOf);
+      const guarded = nullGuardedVar(n.test, keyOf, ctx);
       if (guarded) (nonNullGuards.get(guarded) ?? nonNullGuards.set(guarded, []).get(guarded)!).push(n);
     }
     if (n.type === "VariableDeclarator") {
@@ -1214,7 +1222,9 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
               if (vClear !== null && vRow !== undefined && valuesDisjoint(vClear, vRow)) return "disjoint";
             }
           }
-          if (ua && !ua.orReplace) {
+          const touchesRowidAlias =
+            ua ? ua.assignments.some((a) => !a.selfAssign && ROWID_ALIASES.has(a.column)) || keyed.some((k) => ROWID_ALIASES.has(k)) : false;
+          if (ua && !ua.orReplace && !touchesRowidAlias) {
             const touched = ua.assignments.filter((a) => !a.selfAssign && keyed.includes(a.column));
             if (touched.length === 0) return "noop_update";
             const allUnchanged = touched.every((a) => {

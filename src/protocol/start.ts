@@ -125,7 +125,7 @@ async function finishStart(root: StateRoot, statement: string, { key, created }:
   const result: DiscoverResult = { ...found, capabilities_source: await capabilitiesSource(root, req) };
   const scaffold = proposalFile(key);
   const scaffoldPath = await safePath(root.root, scaffold);
-  await cleanOrphanPublishLink(scaffoldPath, await safePath(root.privateDir, "publish"));
+  await cleanOrphanPublishLink(scaffoldPath, await safePath(root.privateDir, "publish").catch(() => undefined));
   const existing = await readOrNull(scaffoldPath, MAX_PROPOSAL_BYTES);
   if (existing === null) await writeScaffoldLocked(root, m, req, found, key, now);
   else if (!(await verifyExistingProposal(root, key, existing, id))) {

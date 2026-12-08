@@ -992,7 +992,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const v = unwrap(p.value);
         if (v.type === "Literal" && !v.regex && v.bigint === undefined && (v.value === null || ["boolean", "number", "string"].includes(typeof v.value))) {
           props.set(k, v.value);
-        } else if (v.type === "Identifier" && v.name === "undefined") {
+        } else if (v.type === "Identifier" && global(v, "undefined")) {
           props.set(k, undefined);
         } else {
           props.delete(k);

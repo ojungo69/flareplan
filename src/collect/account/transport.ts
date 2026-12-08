@@ -28,6 +28,7 @@ export interface PageParams {
 export interface PageInfo {
   page?: number;
   per_page?: number;
+  count?: number;
   total_pages?: number;
   total_count?: number;
   cursor?: string;

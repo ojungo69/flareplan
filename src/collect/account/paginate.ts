@@ -70,6 +70,7 @@ export async function paginate(
     if ((total_pages !== undefined && totalPages !== undefined && total_pages !== totalPages) ||
         (total_count !== undefined && totalCount !== undefined && total_count !== totalCount) ||
         (per_page !== undefined && pageSize !== undefined && per_page !== pageSize)) return done("partial", "listing_changed");
+    if (r.info.count !== undefined && r.items.length !== r.info.count) return done("partial", "count_mismatch");
     const mapped = r.items.map((x) => spec.mapItem(x));
     const keys = new Set<string>();
     for (const resource of mapped) {

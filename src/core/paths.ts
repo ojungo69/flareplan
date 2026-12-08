@@ -200,7 +200,7 @@ export async function cleanOrphanPublishLink(path: string, journalDir?: string, 
   const ns = await currentPidNs();
   for (const name of entries) {
     const journalPath = join(journalDir, name);
-    const raw = await readOrNull(journalPath, 16 * 1024);
+    const raw = await readOrNull(journalPath, 16 * 1024).catch(() => null);
     if (raw === null) continue;
     let rec: Record<string, unknown>;
     try {

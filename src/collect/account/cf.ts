@@ -27,7 +27,7 @@ const PROFILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // A cursor comes from cf's own output and goes back as an argument; it must never read as a flag.
 const CURSOR = /^[A-Za-z0-9_.~+/=][A-Za-z0-9_.~+/=-]{0,1023}$/;
 const ACCOUNT_ID = /^[0-9a-f]{32}$/;
-const INFO_KEYS = ["page", "per_page", "total_pages", "total_count"] as const;
+const INFO_KEYS = ["page", "per_page", "count", "total_pages", "total_count"] as const;
 
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const fail = (kind: "denied" | "error" | "unsupported", reason: string, errorCodes: number[] = []): PageResult => ({ kind, reason, errorCodes });
