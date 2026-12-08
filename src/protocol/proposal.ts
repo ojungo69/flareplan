@@ -16,7 +16,7 @@ import { parseInput } from "../core/schema/parse.ts";
 import type { Requirement, SourceFact } from "../core/schema/records.ts";
 import { discover } from "../discover/discover.ts";
 import { hasGlob } from "./attest.ts";
-import { allowedCodeGlob } from "./code-watch.ts";
+import { allowedCodeGlob, normalizeCodeGlob } from "./code-watch.ts";
 import { withEditLock } from "./requirements.ts";
 
 export const MAX_PROPOSAL_BYTES = 1024 * 1024;
@@ -297,8 +297,16 @@ export function validateProposal(p: unknown, m: Model): ErrorInfo[] {
       if ("fact_changed" in pr) fact(pr.fact_changed, `${at}/fact_changed`);
       // Matching such a glob can take time without bound (braces expand; extglobs and many `*` backtrack), and review,
       // explain, check and changes all match it against every scanned file.
-      if ("code_changed" in pr && !allowedCodeGlob(pr.code_changed)) {
-        problems.push({ code: "E_VALIDATION", path: `${at}/code_changed`, expected: "a glob with at most three * outside whole ** segments, and no braces or extglobs: split it into several code_changed", got: pr.code_changed });
+      if ("code_changed" in pr) {
+        const norm = normalizeCodeGlob(pr.code_changed);
+        if (norm === null || !allowedCodeGlob(norm)) {
+          problems.push({
+            code: "E_VALIDATION",
+            path: `${at}/code_changed`,
+            expected: "a repo-relative glob with no leading /, no .. escape, at most three * outside whole ** segments, and no braces or extglobs: split it into several code_changed",
+            got: pr.code_changed,
+          });
+        }
       }
       // A predicate about a requirement that does not exist could never fire.
       if ("requirement_changed" in pr && !reqs.includes(pr.requirement_changed)) {

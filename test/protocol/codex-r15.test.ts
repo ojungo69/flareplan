@@ -55,15 +55,19 @@ describe("Codex round-15 findings: code-watch glob normalization", () => {
 
     const before = await loadModel(t.root, { now: T1 });
     expect(normalizeCodeGlob("./migrations/*.sql")).toBe("migrations/*.sql");
-    expect(normalizeCodeGlob("migrations/../migrations/*.sql")).toBeNull();
+    expect(normalizeCodeGlob("migrations/../migrations/*.sql")).toBe("migrations/*.sql");
+    expect(normalizeCodeGlob("migrations/../../outside/*.sql")).toBeNull();
+    expect(normalizeCodeGlob("../outside/*.sql")).toBeNull();
 
     expect(matchesCodeGlob("migrations/0001_init.sql", "./migrations/*.sql")).toBe(true);
-    expect(matchesCodeGlob("migrations/0001_init.sql", "migrations/../migrations/*.sql")).toBe(false);
+    expect(matchesCodeGlob("migrations/0001_init.sql", "migrations/../migrations/*.sql")).toBe(true);
+    expect(matchesCodeGlob("migrations/0001_init.sql", "migrations/../../outside/*.sql")).toBe(false);
     expect(entrypointLimitsWatch(before, "./migrations/*.sql")).toBe(false);
     expect(inventoryLimitsWatch(before, "./migrations/*.sql")).toBe(false);
     expect(codeWatchDigest(before, "./migrations/*.sql")).toEqual(codeWatchDigest(before, "migrations/*.sql"));
+    expect(codeWatchDigest(before, "migrations/../migrations/*.sql")).toEqual(codeWatchDigest(before, "migrations/*.sql"));
     expect(codeWatchDigest(before, "./migrations/*.sql")).not.toBeNull();
-    expect(codeWatchDigest(before, "migrations/../migrations/*.sql")).toBeNull();
+    expect(codeWatchDigest(before, "migrations/../../outside/*.sql")).toBeNull();
 
     // Establish baseline change record, then edit existing 0001_init.sql and add 0002_next.sql.
     await computeImpacts(t.root, before, T1);
@@ -71,7 +75,8 @@ describe("Codex round-15 findings: code-watch glob normalization", () => {
     await writeFile(join(t.repo, "migrations/0002_next.sql"), "CREATE TABLE extra (id INTEGER PRIMARY KEY);\n");
 
     const after = await loadModel(t.root, { now: T2 });
-    const explained = explainDecision(after.decisions.find((d) => d.id === decId)!, after);
+    const recorded = after.decisions.find((d) => d.id === decId)!;
+    const explained = explainDecision(recorded, after);
     expect(
       explained.reconsider_when.find((w) => "code_changed" in w.predicate && w.predicate.code_changed === "./migrations/*.sql")?.status,
     ).toBe("fired");
@@ -80,10 +85,24 @@ describe("Codex round-15 findings: code-watch glob normalization", () => {
     ).toBe("fired");
     expect(
       explained.reconsider_when.find((w) => "code_changed" in w.predicate && w.predicate.code_changed === "migrations/../migrations/*.sql")?.status,
+    ).toBe("fired");
+
+    // Legacy recorded escaping globs stay not_evaluated instead of falsely matching or failing.
+    const legacyEscape = {
+      ...recorded,
+      not_selected: recorded.not_selected.map((ns, i) =>
+        i === 0 ? { ...ns, reconsider_when: [...ns.reconsider_when, { code_changed: "migrations/../../outside/*.sql" }] } : ns,
+      ),
+    };
+    expect(
+      explainDecision(legacyEscape, after).reconsider_when.find(
+        (w) => "code_changed" in w.predicate && w.predicate.code_changed === "migrations/../../outside/*.sql",
+      )?.status,
     ).toBe("not_evaluated");
 
     const impacts = await computeImpacts(t.root, after, T2);
     expect(impacts).toContainEqual(expect.objectContaining({ trigger: { code_changed: "./migrations/*.sql" }, notify: true }));
     expect(impacts).toContainEqual(expect.objectContaining({ trigger: { code_changed: "migrations/./0001_init.sql" }, notify: true }));
+    expect(impacts).toContainEqual(expect.objectContaining({ trigger: { code_changed: "migrations/../migrations/*.sql" }, notify: true }));
   });
 });

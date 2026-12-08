@@ -63,6 +63,7 @@ export async function readInside(repo: string, rel: string, maxBytes: number, no
 }
 
 const WALK_CAP = /^(.+?) and later files(?: under (.+?))?: (?:file|entry|omission) cap \d+ reached$/;
+const UNRESOLVED_ENTRYPOINT = /: unresolved main entrypoint$/;
 
 function atOrAfter(file: string, firstSkipped: string): boolean {
   if (firstSkipped === ".") return true;
@@ -93,6 +94,7 @@ export function isFileNotExamined(
     if (skipNotConfigured && reason === "not_configured") return false;
     if (item === "." || norm === item || norm.startsWith(`${item}/`)) return true;
     if (includeInFile && (item.replace(/#.*$|:\d+$/, "") === norm || item.startsWith(`${norm}: `))) return true;
+    if (!scanned && UNRESOLVED_ENTRYPOINT.test(item)) return true;
     if (!scanned && !skipWalkCap) {
       const cap = WALK_CAP.exec(item);
       if (cap) {

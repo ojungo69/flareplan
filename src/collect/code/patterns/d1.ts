@@ -1597,6 +1597,8 @@ function valuesDisjoint(a: string, b: string): boolean {
   if (a.startsWith('="') && b.startsWith('="')) {
     const sa = JSON.parse(a.slice(1)) as string;
     const sb = JSON.parse(b.slice(1)) as string;
+    // SQLite's COLLATE NOCASE stops comparison at the first embedded NUL byte, so strings differing only after `\0` can collide.
+    if (sa.includes("\0") || sb.includes("\0")) return false;
     return !NUMERIC_STR.test(sa.trim()) && !NUMERIC_STR.test(sb.trim()) && sa.trim().toLowerCase() !== sb.trim().toLowerCase();
   }
   return false;

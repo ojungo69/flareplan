@@ -213,14 +213,15 @@ const SQL_LITERAL_KEYWORD = /^(?:NULL|TRUE|FALSE|CURRENT_DATE|CURRENT_TIME|CURRE
 /** Parses top-level `SET` assignments in an `UPDATE`, identifying no-op self-assignments (`col = col`) and pinned values. */
 export function updateAssignments(sql: string): UpdateAssignments {
   const { s } = numbered(sql);
-  const empty: UpdateAssignments = { orReplace: false, hasFrom: false, targetNames: [], assignments: [] };
   const masked = maskNames(s);
+  const orReplace = /^UPDATE\s+OR\s+REPLACE\b/i.test(masked);
+  const empty: UpdateAssignments = { orReplace, hasFrom: false, targetNames: [], assignments: [] };
   if (!/^UPDATE\b/i.test(masked)) return empty;
   const span = updateClauseSpan(masked);
   if (!span) return empty;
   const prefix = s.slice(0, span.prefixEnd).trim();
-  const pm = new RegExp(String.raw`^UPDATE(?:\s+OR\s+(\w+))?\s+${NAME}(?:\s+(?:AS\s+)?(${IDENT}))?\s*$`, "i").exec(prefix);
-  const orReplace = /^REPLACE$/i.test(pm?.[1] ?? "");
+  const cleanPrefix = prefix.replace(new RegExp(String.raw`\s+(?:INDEXED\s+BY\s+${IDENT}|NOT\s+INDEXED)\s*$`, "i"), "");
+  const pm = new RegExp(String.raw`^UPDATE(?:\s+OR\s+(\w+))?\s+${NAME}(?:\s+(?:AS\s+)?(${IDENT}))?\s*$`, "i").exec(cleanPrefix);
   const targetNames = new Set<string>();
   if (pm?.[3]) targetNames.add(sqlLower(unquotePart(pm[3])));
   else if (pm?.[2]) targetNames.add(sqlLower(splitQualified(pm[2]).name));

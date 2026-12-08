@@ -568,8 +568,12 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const resolveEntry = (m: string | null | undefined) => (m ? posix.normalize(posix.join(configDir, m)) : null);
   const topEntry = resolveEntry(config?.main);
   const allEntries = configEntrypoints(config);
+  const hasUnresolvedMain = config !== null && config.environments.some((env) => resolveEnvMain(config, env).mainUnresolved);
   const walked = await walkSources(repo, allEntries.length > 0 ? allEntries : null, WALK_LIMITS, bindingKinds(config));
   notExamined.push(...walked.notExamined);
+  if (config !== null && allEntries.length > 0 && hasUnresolvedMain) {
+    notExamined.push({ item: `${config.file}: unresolved main entrypoint`, reason: "other" });
+  }
 
   const declared = new Set(bindingsOf(config).flatMap((b) => (b.name === null ? [] : [b.name])));
   const secrets = new Map<string, string>();

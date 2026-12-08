@@ -40,10 +40,20 @@ function isInventoriedSourceGlob(norm: string): boolean {
   return exts !== null && exts.every((ext) => SOURCE_GLOB.test(ext) && !DECL_GLOB.test(`${stem}${ext}`));
 }
 
-/** Normalizes a repo-relative code watch glob without allowing empty paths or `..` traversal. */
+/** Normalizes a repo-relative code watch glob, resolving in-repo `..` over literal non-excluded segments and rejecting escapes. */
 export function normalizeCodeGlob(glob: string): string | null {
-  if (!glob || glob.split("/").includes("..")) return null;
-  return posix.normalize(glob);
+  if (!glob || glob.startsWith("/")) return null;
+  const stack: string[] = [];
+  for (const seg of glob.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      const prev = stack.pop();
+      if (prev === undefined || /[*?[\\]/.test(prev) || segmentMayMatchExcluded(prev)) return null;
+      continue;
+    }
+    stack.push(seg);
+  }
+  return stack.length === 0 ? null : stack.join("/");
 }
 
 /** Only a whole path segment is a globstar. Every other star counts toward the backtracking limit. */

@@ -4,13 +4,14 @@ import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
+import { envDeployed } from "./binding-declared-vs-used.ts";
 import { resourceIdentities } from "./env-resource-mapping.ts";
 import { configScope, factRefs } from "./heuristic-support.ts";
 import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
-  version: 10,
+  version: 11,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -21,12 +22,18 @@ export const queuesConsumerDlq: Rule = {
     "A dead letter queue's consumer is exempt unless it configures its own dead letter queue or a configured producer may also send regular messages to it.",
     "Severity is high when any requirement says no_message_loss, otherwise low.",
   ],
-  reads: ["config", "requirements", "settings"],
+  reads: ["config", "requirements", "settings", "account"],
   evaluate(m: Model): CheckResult[] {
     const rule = queuesConsumerDlq;
     if (!m.config) return [];
     const scope = configScope(m);
     const { sameAccount } = resourceIdentities(m.config, m.settings);
+    const nameCounts = new Map<string, number>();
+    for (const e of m.config.environments) nameCounts.set(e.name, (nameCounts.get(e.name) ?? 0) + 1);
+    const duplicateNames = new Set([...nameCounts].filter(([, count]) => count > 1).map(([name]) => name));
+    const envIsUndeployed = (other: EnvConfig): boolean => !duplicateNames.has(other.name) && envDeployed(m, other) === false;
+    const crossEnvConsumerMatches = (other: EnvConfig, env: EnvConfig): boolean =>
+      other === env || (sameAccount(other, env) === true && !envIsUndeployed(other));
     const noLoss = m.requirements.some((r) => r.input.semantics.no_message_loss === true);
     const severity = noLoss ? ("high" as const) : ("low" as const);
     const out: CheckResult[] = [];
@@ -49,7 +56,7 @@ export const queuesConsumerDlq: Rule = {
         // unless a producer binding may also send it normal messages or producer declarations in the account could not be read.
         const producedInto = producers.get(c.queue)?.some((producer) => sameAccount(producer, env) !== false);
         const isDlq = m.config.environments.some((other) =>
-          sameAccount(other, env) === true && other.queue_consumers.some((o) => o.dead_letter_queue === c.queue),
+          crossEnvConsumerMatches(other, env) && other.queue_consumers.some((o) => o.dead_letter_queue === c.queue),
         );
         if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length === 0) continue;
         const rawIndex = c.raw_index ?? consumerIndex;
@@ -109,14 +116,14 @@ export const queuesConsumerDlq: Rule = {
           );
         } else if (
           !m.config.environments.some(
-            (other) => sameAccount(other, env) === true && other.queue_consumers.some((o) => o.queue === c.dead_letter_queue),
+            (other) => crossEnvConsumerMatches(other, env) && other.queue_consumers.some((o) => o.queue === c.dead_letter_queue),
           )
         ) {
           out.push(
             result(rule, {
               ...base,
               status: "unknown",
-              message: `No consumer on the same confirmed account was found for the dead letter queue configured at ${consumerPath}. Failed messages left unread are deleted when the retention time ends.`,
+              message: `No deployed consumer on the same confirmed account was found for the dead letter queue configured at ${consumerPath}. Failed messages left unread are deleted when the retention time ends.`,
               evidence: [...evidence, ...factRefs("SF-queues-dlq-4day")],
               actions: [
                 makeAction(`${rule.id}:${consumerPath}`, {

@@ -103,6 +103,8 @@ interface Mode {
   facts: Model["facts"];
   /** Products carried over as status quo whose use is unconfirmed in at least one environment. */
   unconfirmed?: ReadonlySet<string>;
+  /** Unconfirmed status-quo products that this candidate adopts by configuring them explicitly across environments. */
+  configured?: ReadonlySet<string>;
 }
 
 function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: string[], needed: string[], mode: Mode): Candidate {
@@ -118,7 +120,18 @@ function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: 
       const statusFacts = preGa ? claims.flatMap((c) => chosen.find((p) => p.id === c.product)?.status.fact_ids ?? []) : [];
       (established ? out.satisfies : out.unverified).push(capability);
       out.facts.push({ capability, fact_ids: uniq([...claims.flatMap((c) => c.fact_ids), ...statusFacts]) });
-      for (const c of claims) if (c.condition !== null) out.conditions!.push({ product: c.product, capability, condition: c.condition });
+      const notedConfigured = new Set<string>();
+      for (const c of claims) {
+        if (c.condition !== null) out.conditions!.push({ product: c.product, capability, condition: c.condition });
+        if (mode.configured?.has(c.product) && !notedConfigured.has(c.product)) {
+          notedConfigured.add(c.product);
+          out.conditions!.push({
+            product: c.product,
+            capability,
+            condition: `Configure ${c.product} explicitly in every environment where its binding is missing or unresolved.`,
+          });
+        }
+      }
     } else {
       const gaps = chosen.flatMap((p) => (p.gaps ?? []).filter((g) => g.capability === capability));
       const gapFacts = uniq(gaps.flatMap((g) => g.fact_ids));
@@ -182,7 +195,8 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   };
   const plannedMode = (planned: readonly string[]): Mode => {
     const remaining = new Set([...unconfirmed].filter((id) => !planned.includes(id)));
-    return { ...mode, unconfirmed: remaining };
+    const configured = new Set(planned.filter((id) => unconfirmed.has(id)));
+    return { ...mode, unconfirmed: remaining, configured };
   };
 
   const minimal = plan();

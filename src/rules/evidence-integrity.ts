@@ -80,7 +80,7 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
-  version: 7,
+  version: 8,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
