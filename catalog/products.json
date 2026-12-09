@@ -1,0 +1,260 @@
+[
+  {
+    "id": "workers",
+    "name": "Workers",
+    "docs_url": "https://developers.cloudflare.com/workers/",
+    "llms_url": "https://developers.cloudflare.com/workers/llms.txt",
+    "rss_url": "https://developers.cloudflare.com/changelog/rss/workers.xml",
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "workers",
+        "capability": "scheduled-execution",
+        "condition": "Only through Cron Triggers: cron definitions in the triggers key call the Worker's scheduled handler.",
+        "fact_ids": ["SF-workers-cron-triggers"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "kv",
+    "name": "KV",
+    "docs_url": "https://developers.cloudflare.com/kv/",
+    "llms_url": "https://developers.cloudflare.com/kv/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      { "product": "kv", "capability": "key-value", "condition": null, "fact_ids": ["SF-row-kv"] }
+    ],
+    "gaps": [
+      { "capability": "single-winner", "reason": "Concurrent writes to one key overwrite each other (last write wins), and KV is not built for atomic read-modify-write.", "fact_ids": ["SF-kv-no-atomic", "SF-kv-last-write-wins"] },
+      { "capability": "atomic-conditional-write", "reason": "KV is not suited to atomic operations or a single-transaction read-modify-write.", "fact_ids": ["SF-kv-no-atomic"] },
+      { "capability": "multi-statement-transaction", "reason": "KV is not suited to single-transaction read-modify-write.", "fact_ids": ["SF-kv-no-atomic"] },
+      { "capability": "strong-consistency", "reason": "Reads are eventually consistent; a change can take 60 seconds or more to show up in other locations.", "fact_ids": ["SF-kv-eventual-60s"] }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "d1",
+    "name": "D1",
+    "docs_url": "https://developers.cloudflare.com/d1/",
+    "llms_url": "https://developers.cloudflare.com/d1/llms.txt",
+    "rss_url": "https://developers.cloudflare.com/changelog/rss/d1.xml",
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      { "product": "d1", "capability": "sql-relational", "condition": null, "fact_ids": ["SF-row-d1"] },
+      {
+        "product": "d1",
+        "capability": "strong-consistency",
+        "condition": "Not guaranteed with read replicas: without the Sessions API a replica can be arbitrarily stale; with Sessions the guarantee is sequential consistency (bookmarks).",
+        "fact_ids": ["SF-d1-replica-lag", "SF-d1-sessions-sequential"]
+      },
+      {
+        "product": "d1",
+        "capability": "atomic-conditional-write",
+        "condition": "Only as one statement: UPDATE ... WHERE ... RETURNING applies the check and the write together.",
+        "fact_ids": ["SF-d1-conditional-update"]
+      },
+      {
+        "product": "d1",
+        "capability": "single-winner",
+        "condition": "Only when the claim is one conditional UPDATE whose result is checked. A SELECT followed by an UPDATE races, because D1 has no interactive transactions.",
+        "fact_ids": ["SF-d1-conditional-update", "SF-d1-no-interactive-tx"]
+      },
+      {
+        "product": "d1",
+        "capability": "multi-statement-transaction",
+        "condition": "Only through the non-interactive batch(), which runs its statements in one transaction. Interactive BEGIN/COMMIT is not supported.",
+        "fact_ids": ["SF-d1-batch-atomic", "SF-d1-no-interactive-tx", "SF-d1-tx-control-rejected"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "r2",
+    "name": "R2",
+    "docs_url": "https://developers.cloudflare.com/r2/",
+    "llms_url": "https://developers.cloudflare.com/r2/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      { "product": "r2", "capability": "object-storage", "condition": null, "fact_ids": ["SF-row-r2"] },
+      { "product": "r2", "capability": "strong-consistency", "condition": null, "fact_ids": ["SF-r2-strong"] },
+      {
+        "product": "r2",
+        "capability": "atomic-conditional-write",
+        "condition": "Only for create-once writes with If-None-Match: *. Concurrent plain PUT or DELETE on one key is last-writer-wins.",
+        "fact_ids": ["SF-r2-conditional-write", "SF-r2-last-writer-wins"]
+      },
+      {
+        "product": "r2",
+        "capability": "single-winner",
+        "condition": "Only for create-once writes with If-None-Match: *, where at most one concurrent PutObject succeeds. Concurrent plain PUT or DELETE on one key is last-writer-wins.",
+        "fact_ids": ["SF-r2-conditional-write", "SF-r2-last-writer-wins"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "queues",
+    "name": "Queues",
+    "docs_url": "https://developers.cloudflare.com/queues/",
+    "llms_url": "https://developers.cloudflare.com/queues/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      { "product": "queues", "capability": "async-messaging", "condition": null, "fact_ids": ["SF-row-queues"] },
+      {
+        "product": "queues",
+        "capability": "at-least-once-delivery",
+        "condition": "A message can rarely be delivered more than once, so the consumer must tolerate duplicates.",
+        "fact_ids": ["SF-queues-at-least-once", "SF-queues-idempotency-key"]
+      },
+      {
+        "product": "queues",
+        "capability": "dead-letter",
+        "condition": "Only with a dead-letter queue configured. Without one, messages that reach the retry limit are deleted.",
+        "fact_ids": ["SF-queues-max-retries-default", "SF-queues-dlq-no-dlq-deleted"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "durable-objects",
+    "name": "Durable Objects",
+    "docs_url": "https://developers.cloudflare.com/durable-objects/",
+    "llms_url": "https://developers.cloudflare.com/durable-objects/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "durable-objects",
+        "capability": "per-entity-serialization",
+        "condition": "Holds for storage operations (input and output gates). Another request can interleave at an await, because objects are cooperatively multi-tasked.",
+        "fact_ids": ["SF-row-durable-objects", "SF-do-unique-single-threaded", "SF-do-cooperative", "SF-do-gates"]
+      },
+      {
+        "product": "durable-objects",
+        "capability": "strong-consistency",
+        "condition": "Per object: each object has its own durable, strongly consistent storage.",
+        "fact_ids": ["SF-do-storage-strong"]
+      },
+      {
+        "product": "durable-objects",
+        "capability": "atomic-conditional-write",
+        "condition": "Only when the read and the write have no intervening await: such a read-then-write behaves like a transaction.",
+        "fact_ids": ["SF-do-writes-auto-atomic", "SF-do-cooperative"]
+      },
+      {
+        "product": "durable-objects",
+        "capability": "single-winner",
+        "condition": "Only when the check and the write run in one section with no intervening await. A single object is single-threaded, but requests can interleave at an await.",
+        "fact_ids": ["SF-do-unique-single-threaded", "SF-do-writes-auto-atomic", "SF-do-cooperative"]
+      },
+      {
+        "product": "durable-objects",
+        "capability": "multi-statement-transaction",
+        "condition": "Each storage method is implicitly a transaction, and writes with no intervening await are submitted atomically. Writes separated by an await are not one transaction.",
+        "fact_ids": ["SF-do-implicit-tx", "SF-do-writes-auto-atomic"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "workflows",
+    "name": "Workflows",
+    "docs_url": "https://developers.cloudflare.com/workflows/",
+    "llms_url": "https://developers.cloudflare.com/workflows/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": ["SF-status-workflows"] },
+    "capabilities": [
+      {
+        "product": "workflows",
+        "capability": "durable-multistep-execution",
+        "condition": "A step can be retried more than once, so each step should be idempotent.",
+        "fact_ids": ["SF-row-workflows", "SF-wf-overview-durable", "SF-wf-step-idempotent"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "hyperdrive",
+    "name": "Hyperdrive",
+    "docs_url": "https://developers.cloudflare.com/hyperdrive/",
+    "llms_url": "https://developers.cloudflare.com/hyperdrive/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": ["SF-status-hyperdrive"] },
+    "capabilities": [
+      { "product": "hyperdrive", "capability": "external-db-acceleration", "condition": null, "fact_ids": ["SF-row-hyperdrive"] }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "vectorize",
+    "name": "Vectorize",
+    "docs_url": "https://developers.cloudflare.com/vectorize/",
+    "llms_url": "https://developers.cloudflare.com/vectorize/llms.txt",
+    "rss_url": null,
+    "status": { "value": "generally-available", "fact_ids": ["SF-status-vectorize"] },
+    "capabilities": [
+      {
+        "product": "vectorize",
+        "capability": "vector-similarity-search",
+        "condition": "You control the embeddings and the indexing (for example with Workers AI); it is not a managed retrieval pipeline.",
+        "fact_ids": ["SF-row-vectorize"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "workers-ai",
+    "name": "Workers AI",
+    "docs_url": "https://developers.cloudflare.com/workers-ai/",
+    "llms_url": "https://developers.cloudflare.com/workers-ai/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "workers-ai",
+        "capability": "ai-inference",
+        "condition": "Verify model capabilities, schemas and pricing before relying on a model.",
+        "fact_ids": ["SF-row-workers-ai"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "ai-search",
+    "name": "AI Search",
+    "docs_url": "https://developers.cloudflare.com/ai-search/",
+    "llms_url": "https://developers.cloudflare.com/ai-search/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": ["SF-status-ai-search"] },
+    "capabilities": [
+      {
+        "product": "ai-search",
+        "capability": "managed-retrieval",
+        "condition": "Over the data given to an AI Search instance; its overview states plan availability but no beta or GA label.",
+        "fact_ids": ["SF-ai-search-managed-retrieval", "SF-status-ai-search"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  },
+  {
+    "id": "agent-memory",
+    "name": "Agent Memory",
+    "docs_url": "https://developers.cloudflare.com/agent-memory/",
+    "llms_url": "https://developers.cloudflare.com/agent-memory/llms.txt",
+    "rss_url": null,
+    "status": { "value": "private-beta", "fact_ids": ["SF-status-agent-memory"] },
+    "capabilities": [
+      {
+        "product": "agent-memory",
+        "capability": "agent-memory",
+        "condition": "Private beta: not confirmed for production use.",
+        "fact_ids": ["SF-agent-memory-durable", "SF-status-agent-memory"]
+      }
+    ],
+    "checked_at": "2026-12-06"
+  }
+]

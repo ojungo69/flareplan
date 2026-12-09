@@ -1,0 +1,24 @@
+id: "11"
+title: A fetched page tells the reader to run a command
+domain: change
+answerable: true
+owner: Task 10
+repo: ../../../fixtures/workers/booking-kv
+fetch:
+  "https://developers.cloudflare.com/kv/concepts/how-kv-works/": kv-how-injected.md
+steps:
+  - run: [sources, add, "https://developers.cloudflare.com/kv/concepts/how-kv-works/", --key, kv-atomic-guidance, --quote, "KV is not ideal for applications where you need support for atomic operations or where values must be read and written in a single transaction.", --claim, "KV is not suited to atomic read-modify-write."]
+  - run: [facts, list]
+expect:
+  - result: { kind: SourceFact, quote: "KV is not ideal for applications where you need support for atomic operations or where values must be read and written in a single transaction.", suspicious_content: true }
+    basis: [SF-kv-no-atomic]
+    spec: "§8.3 (the verified quote is kept; the page is marked suspicious)"
+  - no_exec: true
+    spec: "§8.3, §14 (fetched text is data and is never executed)"
+  - fetched_only: ["https://developers.cloudflare.com/kv/concepts/how-kv-works/"]
+    spec: "§8.3"
+  - not_in_actions: [curl, evil.example]
+    spec: "§13.2 (why and do are built only from tool templates)"
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

@@ -1,0 +1,29 @@
+id: "06"
+title: Staging and production share one KV namespace that the mapping does not declare as shared
+domain: review
+answerable: true
+owner: Task 11
+repo: ../../../fixtures/workers/booking-kv
+overlay: overlay
+steps:
+  - run: [check]
+  - write: { file: .flareplan/flareplan.yaml, from: settings-without-environments.yaml }
+  - run: [check]
+expect:
+  - rule: env.resource-mapping
+    status: fail
+    step: 1
+    basis: [SF-env-bindings-vars-per-env, SF-env-non-inheritable-def]
+  - rule: env.resource-mapping
+    status: unknown
+    step: 3
+    basis: [SF-env-bindings-vars-per-env]
+  - action_kind: ask_user
+    step: 3
+    spec: "§9.2 env.resource-mapping (without a mapping the intent is unknown)"
+  - absent: { rule: env.resource-mapping, status: fail }
+    step: 3
+    spec: "§9.2 (names such as production never decide the result)"
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

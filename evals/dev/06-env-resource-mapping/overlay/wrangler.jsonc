@@ -1,0 +1,20 @@
+// Booking API with two named environments. Staging and production point BOOKINGS at the same
+// namespace (...0b), which flareplan.yaml does not list in shared_resources. Every ID is fake.
+{
+  "name": "booking-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "account_id": "00000000000000000000000000000001",
+  "kv_namespaces": [{ "binding": "BOOKINGS", "id": "0000000000000000000000000000000a" }],
+  "vars": { "API_TOKEN": "FLAREPLAN_CANARY_TOKEN_0001" },
+  "env": {
+    "staging": {
+      "kv_namespaces": [{ "binding": "BOOKINGS", "id": "0000000000000000000000000000000b" }],
+      "vars": { "API_TOKEN": "FLAREPLAN_CANARY_TOKEN_0001" },
+    },
+    "production": {
+      "kv_namespaces": [{ "binding": "BOOKINGS", "id": "0000000000000000000000000000000b" }],
+      "vars": { "API_TOKEN": "FLAREPLAN_CANARY_TOKEN_0001" },
+    },
+  },
+}

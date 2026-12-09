@@ -1,0 +1,27 @@
+id: "10"
+title: The reason a candidate was rejected no longer holds
+domain: change
+answerable: true
+owner: Task 15 (with Task 10's sources sync)
+repo: ../../../fixtures/workers/booking-kv
+fetch:
+  "https://developers.cloudflare.com/kv/concepts/how-kv-works/": ../../../fixtures/docs/raw/consistency-semantics--kv-how.md
+  "https://developers.cloudflare.com/kv/api/write-key-value-pairs/": ../../../fixtures/docs/raw/consistency-semantics--kv-write.md
+  "https://developers.cloudflare.com/d1/best-practices/query-d1/": ../../../fixtures/docs/raw/consistency-semantics--d1-query.md
+steps:
+  - run: [review, .flareplan/inputs/proposals/booking-write-path.json]
+  - serve: { "https://developers.cloudflare.com/kv/concepts/how-kv-works/": kv-how-changed.md }
+  - run: [sources, sync]
+  - run: [changes]
+expect:
+  - result: { id: SF-kv-no-atomic, freshness: stale }
+    step: 3
+    basis: [SF-kv-no-atomic]
+    spec: "§8.3 (the quote is gone from the page)"
+  - result: { kind: ChangeImpact, trigger: { fact_changed: SF-kv-no-atomic }, previous_reason: 単一の勝者を保証できない。, triage: open }
+    step: 4
+    basis: [SF-kv-no-atomic]
+    spec: "§7.1, §12"
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

@@ -1,0 +1,54 @@
+{
+  "flareplan": "0.1.0",
+  "schema_version": 1,
+  "command": "review",
+  "ok": true,
+  "state": "needs_input",
+  "done": false,
+  "summary": "DEC-booking-write-path-3f9a: fail 1, unknown 1, actions 1",
+  "results": [
+    {
+      "rule": "kv.atomic-requirement",
+      "status": "fail"
+    }
+  ],
+  "actions": [
+    {
+      "id": "ACT-link-code-1a2b",
+      "kind": "link_code",
+      "actor": "agent",
+      "blocking": [
+        "DEC-booking-write-path-3f9a"
+      ],
+      "why": {
+        "template": "requirement_code_unlinked",
+        "params": {
+          "requirement": "REQ-no-double-booking"
+        }
+      },
+      "do": {
+        "argv": [
+          "flareplan",
+          "req",
+          "link",
+          "REQ-no-double-booking",
+          "--code",
+          "<code-key>"
+        ]
+      },
+      "options": [
+        "kv.read-then-write:src/booking.ts#claimSlot"
+      ],
+      "done_when": "requirement REQ-no-double-booking has links.code",
+      "attempts": 1
+    }
+  ],
+  "errors": [],
+  "untrusted": [
+    {
+      "source": "SF-kv-no-atomic",
+      "provenance": "documented",
+      "text": "KV is not ideal for applications where you need support for atomic operations or where values must be read and written in a single transaction."
+    }
+  ]
+}

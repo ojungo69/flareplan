@@ -1,0 +1,7 @@
+// A second project on the same (fake) account, for shared-allowance cost cases. account_id is a canary.
+{
+  "name": "booking-admin",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "account_id": "00000000000000000000000000000001",
+}

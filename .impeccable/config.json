@@ -1,0 +1,44 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "fixtures/clean-corpus/templates/email-routing-template/public/index.html"
+        ],
+        "createdAt": "2026-12-06T08:49:24.352Z",
+        "reason": "Claude: vendored upstream Cloudflare template kept byte-identical as false-positive test data (fixtures/clean-corpus/NOTICE.md); not a FlarePlan UI"
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "fixtures/clean-corpus/templates/to-do-list-kv-template/app/root.tsx"
+        ],
+        "createdAt": "2026-12-06T10:50:22.717Z",
+        "reason": "Claude: vendored upstream Cloudflare template kept byte-identical as false-positive test data (fixtures/clean-corpus/NOTICE.md); not a FlarePlan UI"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "fixtures/clean-corpus/templates/workers-builds-notifications-template/public/index.html"
+        ],
+        "createdAt": "2026-12-06T10:50:22.737Z",
+        "reason": "Claude: vendored upstream Cloudflare template kept byte-identical as false-positive test data (fixtures/clean-corpus/NOTICE.md); not a FlarePlan UI"
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "fixtures/clean-corpus/templates/workflows-starter-template/src/index.css"
+        ],
+        "createdAt": "2026-12-06T12:24:01.145Z",
+        "reason": "Claude: vendored upstream Cloudflare template kept byte-identical as false-positive test data (fixtures/clean-corpus/NOTICE.md); not a FlarePlan UI"
+      }
+    ]
+  }
+}

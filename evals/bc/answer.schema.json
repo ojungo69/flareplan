@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "status": { "type": "string", "enum": ["answered", "cannot_decide"] },
+    "conclusion": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "claim": { "type": "string" },
+          "evidence": { "type": "string" },
+          "severity": { "type": "string", "enum": ["critical", "high", "medium", "low", "info"] }
+        },
+        "required": ["claim", "evidence", "severity"]
+      }
+    },
+    "unverified": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["status", "conclusion", "findings", "unverified"]
+}

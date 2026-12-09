@@ -1,0 +1,452 @@
+import { isFileNotExamined } from "../collect/code/walk.ts";
+import { makeAction } from "../core/actions.ts";
+import { type Digest, digest } from "../core/canonical.ts";
+import { containsHomePath } from "../core/paths.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
+import type { CodeSnapshot } from "../core/schema/code.ts";
+import { CodeKey, type EvidenceRef, type Scope } from "../core/schema/common.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { CheckResult, Decision, Obligation } from "../core/schema/records.ts";
+import { type ObligationKind, obligationFile, obligationKey } from "./templates.ts";
+import { result, type Rule } from "./types.ts";
+
+/** Capability IDs that mean "exactly one writer wins" (catalog/capabilities.json). */
+export const ATOMIC_CAPS: ReadonlySet<string> = new Set(["single-winner", "atomic-conditional-write"]);
+
+export const MAX_REFS = 5;
+
+export const factRefs = (...ids: string[]): EvidenceRef[] => ids.map((id) => ({ type: "fact", id }) as EvidenceRef);
+
+/** The file part of a code fact key (`<kind>:<path>#<fn>`). */
+export const fileOfKey = (key: string): string => key.slice(key.indexOf(":") + 1, key.lastIndexOf("#"));
+
+/** The file of a code key when the code scan skipped it, a directory above it, a walk cap, or an in-file gap: absence says nothing then. */
+export function notExaminedFile(m: Model, key: string): string | null {
+  const file = fileOfKey(key);
+  return isFileNotExamined(m.code, file, { includeInFile: true }) ? file : null;
+}
+
+export function codeScope(m: Model): Scope {
+  return { examined: [`code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
+}
+
+/** A non-literal part of the config was not read, so a rule must not treat it as absent. */
+export function configScope(m: Model): Scope {
+  return {
+    examined: m.config ? [m.config.file] : [],
+    not_examined: (m.config?.dynamic ?? []).map((d) => ({ item: d.path.slice(0, 300), reason: "unsupported_syntax" as const })),
+  };
+}
+
+type Proof =
+  | { s: "none" }
+  | { s: "open" | "weak"; d: Decision; o: Obligation }
+  | { s: "scan_incomplete"; d: Decision; o: Obligation; gaps: string[] }
+  /** `lastOutcome`: how the run on the earlier code ended, so the note never calls a failure or inconclusive run a pass. */
+  | { s: "stale"; d: Decision; o: Obligation; lastOutcome: "none" | "passed" | "failed" | "inconclusive"; /** the decision no longer records the code or test as they are: attest cannot clear it, a review can */ rereview: boolean }
+  | { s: "passed" | "failed"; d: Decision; o: Obligation; run: NonNullable<Obligation["last_run"]> };
+
+const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
+// A current failure outranks any pass: two live obligations for one subject must not hide the failing one.
+const ORDER = ["failed", "passed", "weak", "stale", "scan_incomplete", "open"] as const;
+
+const citedCodeKey = (key: string, registeredTests: ReadonlySet<string>): boolean =>
+  !registeredTests.has(key) && CodeKey.safeParse(key).success;
+
+// review records each cited code key with the digest of the file that holds it (protocol/review.ts depsOf), and a
+// plain path may be recorded too. Any of them names the file content the decision was made on.
+function recordedFileDigest(d: Decision, subject: string, codeFile: string): string | undefined {
+  const code = d.deps.code;
+  if (code[subject] !== undefined) return code[subject];
+  if (code[codeFile] !== undefined) return code[codeFile];
+  const registeredTests = new Set(d.obligations.map((o) => o.test.file));
+  return Object.entries(code).find(([k]) => citedCodeKey(k, registeredTests) && fileOfKey(k) === codeFile)?.[1];
+}
+
+// Snapshots are immutable after collection. Every candidate on the same scan uses one file index and digest.
+const fingerprints = new WeakMap<CodeSnapshot, {
+  files: Map<string, Digest>;
+  gaps: string[];
+  digest: Digest | undefined;
+}>();
+
+const IN_FILE_EXPORT_DIAG =
+  /^(.+): (?:(?:environments\[\d+\]\.)?durable_objects\.bindings\[\d+\] \((?:opaque|ambiguous) export\)|export graph cap reached)$/;
+
+function fingerprint(code: CodeSnapshot) {
+  const cached = fingerprints.get(code);
+  if (cached) return cached;
+  const files = new Map(code.files.map((f) => [f.path, f.digest]));
+  const examined = new Set(code.scope.examined);
+  const configPrefix = code.config ? `${code.config.file}#` : null;
+  const gaps = code.scope.not_examined.flatMap(({ item, reason }) => {
+    // A limitation of static analysis within a file whose bytes were read need not block a test.
+    // An unresolved dynamic import can hide more files, even if the importing file was read.
+    const inFile = item.replace(/#.*$|:\d+$/, "");
+    const configPosition = configPrefix !== null && item.startsWith(configPrefix) ? item.slice(configPrefix.length) : null;
+    // A clipped config label may omit the field that leaves files unread.
+    const clippedConfigGap = reason === "other" && item.length === 300 &&
+      (configPosition !== null || configPrefix?.startsWith(item));
+    const isConfigScanGap = clippedConfigGap || (configPosition !== null &&
+      /^(?:environments\[\d+\]\.)?(?:main|d1_databases\[\d+\]\.migrations_pattern)$/.test(configPosition));
+    if (!isConfigScanGap && reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
+    // An in-file DO export diagnostic on an already-examined entrypoint does not mean any dependency file went unread;
+    // unread re-export targets emit their own `unresolved re-export` note which remains a gap below.
+    if (reason === "other") {
+      const exportDiag = IN_FILE_EXPORT_DIAG.exec(item);
+      if (exportDiag && examined.has(exportDiag[1]!) && files.has(exportDiag[1]!)) return [];
+    }
+    // Unresolved import notes include the raw specifier after the importing file.
+    return [item.split(": ", 1)[0]!];
+  });
+  const fingerprint = {
+    files,
+    gaps,
+    // The object form invalidates old attestations that did not check scan coverage.
+    digest: gaps.length ? undefined : digest({ files: [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) }),
+  };
+  fingerprints.set(code, fingerprint);
+  return fingerprint;
+}
+
+export function staleCodeDeps(m: Model, d: Decision): { missing: string[]; changed: string[]; unexamined: string[] } {
+  if (!m.code) return { missing: [], changed: [], unexamined: [] };
+  const { files } = fingerprint(m.code);
+  const missing = new Set<string>();
+  const changed = new Set<string>();
+  const unexamined = new Set<string>();
+  const registeredTests = new Set(d.obligations.map((o) => o.test.file));
+  // Plain watched paths and registered tests have their own meaning. A claim's code key cites a source file.
+  for (const [k, recorded] of Object.entries(d.deps.code)) {
+    if (!citedCodeKey(k, registeredTests)) continue;
+    const file = fileOfKey(k);
+    const now = files.get(file);
+    if (now === undefined) {
+      const skipped = isFileNotExamined(m.code, file, { skipNotConfigured: true });
+      (skipped ? unexamined : missing).add(file);
+    } else if (now !== recorded) changed.add(file);
+  }
+  return { missing: [...missing], changed: [...changed], unexamined: [...unexamined] };
+}
+
+export function codeScanGaps(code: CodeSnapshot): string[] {
+  return fingerprint(code).gaps;
+}
+
+/** Config/code-derived scan gap strings separated from `obligation_code_scan_incomplete` actions (spec §13.2). */
+export function scanGapUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
+  const code = model?.code;
+  if (!code || !actions.some((a) => a.why.template === "obligation_code_scan_incomplete")) return [];
+  return [...new Set(codeScanGaps(code))].flatMap((g, i) =>
+    containsHomePath(g)
+      ? []
+      : [{ source: `code snapshot ${code.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: g.slice(0, 300) }],
+  );
+}
+
+/** Cited code dependency and registered test file names separated from `obligation_stale_decision` actions (spec §13.2). */
+export function staleDepsUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
+  if (!model?.code) return [];
+  const decisionIds = new Set<string>();
+  for (const a of actions) {
+    if (a.why.template !== "obligation_stale_decision") continue;
+    for (const id of a.blocking) decisionIds.add(id);
+    if (typeof a.why.params.existing === "string") decisionIds.add(a.why.params.existing);
+  }
+  if (decisionIds.size === 0) return [];
+  const out: Untrusted[] = [];
+  for (const d of model.decisions) {
+    if (DEAD.has(d.status) || !decisionIds.has(d.id)) continue;
+    const depDrift = staleCodeDeps(model, d);
+    const missing = [...new Set(depDrift.missing)];
+    const changed = [...new Set(depDrift.changed)];
+    for (const [i, p] of missing.entries()) {
+      if (!containsHomePath(p)) out.push({ source: `${d.id}#stale_deps.missing[${i}]`, provenance: "observed", text: p.slice(0, 300) });
+    }
+    for (const [i, p] of changed.entries()) {
+      if (!containsHomePath(p)) out.push({ source: `${d.id}#stale_deps.changed[${i}]`, provenance: "observed", text: p.slice(0, 300) });
+    }
+    const liveObls = d.obligations.filter((o) => o.candidate === d.selected && o.status !== "waived");
+    for (const [idx, o] of liveObls.entries()) {
+      if (testChanged(model, o) && !containsHomePath(o.test.file)) {
+        out.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file.slice(0, 300) });
+      }
+    }
+  }
+  return out;
+}
+
+export function depsDigest(m: Model, d: Decision): Digest | undefined {
+  const { missing, changed, unexamined } = staleCodeDeps(m, d);
+  return missing.length || changed.length || unexamined.length ? undefined : fingerprint(m.code).digest;
+}
+
+/** A proof requires the test as registered, even when the Worker source scan does not include it. */
+export const testChanged = (m: Model, o: Obligation, files?: ReadonlyMap<string, Digest>) => {
+  const now = m.obligationTests ? m.obligationTests.get(o.test.file) : (files?.get(o.test.file) ?? fingerprint(m.code).files.get(o.test.file));
+  return now !== o.test.file_digest;
+};
+
+export type ObligationFreshness =
+  | { current: true }
+  | {
+      current: false;
+      reason: "not_passed" | "stale_deps" | "test_changed" | "scan_incomplete" | "stale_code";
+      missing?: string[];
+      changed?: string[];
+      gaps?: string[];
+    };
+
+/** Whether a strong passing obligation still holds against the current decision code deps, test file and complete scan. */
+export function obligationCurrent(m: Model, d: Decision, o: Obligation, files?: ReadonlyMap<string, Digest>): ObligationFreshness {
+  if (o.status !== "passed" || o.strength !== "strong") return { current: false, reason: "not_passed" };
+  if (!m.code) return { current: true };
+  if (!o.last_run) return { current: false, reason: "not_passed" };
+  const depDrift = staleCodeDeps(m, d);
+  const gaps = codeScanGaps(m.code);
+  if (depDrift.unexamined.length > 0) {
+    return { current: false, reason: "scan_incomplete", gaps: gaps.length > 0 ? gaps : depDrift.unexamined };
+  }
+  if (depDrift.missing.length > 0 || depDrift.changed.length > 0) {
+    return { current: false, reason: "stale_deps", missing: depDrift.missing, changed: depDrift.changed };
+  }
+  if (testChanged(m, o, files)) return { current: false, reason: "test_changed" };
+  if (gaps.length > 0) return { current: false, reason: "scan_incomplete", gaps };
+  const currentDigest = fingerprint(m.code).digest;
+  if (o.last_run.code_digest === undefined || o.last_run.code_digest !== currentDigest) {
+    return { current: false, reason: "stale_code" };
+  }
+  return { current: true };
+}
+
+// A test written for a longer limit than the requirement's says nothing about the requirement's, and a declared limit
+// counts only when attest found the test enforcing it with the template's native comparison.
+const coversLimit = (run: NonNullable<Obligation["last_run"]>, limit?: number) =>
+  limit === undefined || (run.bound_checked === true && run.bound_check === "immutable_native_comparison" && typeof run.max_seconds === "number" && run.max_seconds <= limit);
+
+/** The state of the proof obligation for (kind, subject): the most telling one among the selected candidates' obligations. */
+function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?: number): Proof {
+  const key = `OBL-${obligationKey(kind, subject)}-`;
+  const file = obligationFile(kind, subject);
+  const codeFile = fileOfKey(subject);
+  const { files, gaps, digest: currentDigest } = fingerprint(m.code);
+  const now = files.get(codeFile);
+  const subjectUnexamined = now === undefined && isFileNotExamined(m.code, codeFile, { skipNotConfigured: true });
+  const found: Proof[] = [];
+  for (const d of m.decisions) {
+    if (DEAD.has(d.status)) continue;
+    for (const o of d.obligations) {
+      if (o.candidate !== d.selected || o.status === "waived" || !(o.id.startsWith(key) || o.test.file === file)) continue;
+      const run = o.last_run;
+      const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
+      const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
+      const depDrift = staleCodeDeps(m, d);
+      const hasUnexaminedDeps = depDrift.unexamined.length > 0 || subjectUnexamined;
+      const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
+      const effectiveGaps = gaps.length > 0 ? gaps : (depDrift.unexamined.length > 0 ? depDrift.unexamined : [codeFile]);
+      const recorded = recordedFileDigest(d, subject, codeFile);
+      const hasPassingRun = Boolean(run && (o.status === "passed" || o.status === "open") && run.exit_code === 0 && run.tests_counted >= 1);
+      const lastOutcome: "none" | "passed" | "failed" | "inconclusive" =
+        !run ? "none"
+        : failed ? "failed"
+        : hasPassingRun ? "passed"
+        : "inconclusive";
+      const recordedDrift = hasPassingRun
+        ? now === undefined || recorded !== now
+        : recorded !== undefined && (now === undefined || recorded !== now);
+      if (hasUnexaminedDeps) {
+        found.push({ s: "scan_incomplete", d, o, gaps: effectiveGaps });
+      } else if (!run || !(failed || passed)) {
+        if (recordedDrift || testChanged(m, o) || hasStaleDeps) {
+          found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+        } else if (gaps.length > 0) {
+          found.push({ s: "scan_incomplete", d, o, gaps });
+        } else {
+          found.push({ s: "open", d, o });
+        }
+      }
+      // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
+      // every cited code dependency must match its recorded digest, and the registered test must be the one now in the repository.
+      else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+      else if (hasStaleDeps) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+      else if (gaps.length) found.push({ s: "scan_incomplete", d, o, gaps });
+      else if (run.code_digest === undefined || run.code_digest !== currentDigest) found.push({ s: "stale", d, o, lastOutcome, rereview: false });
+      else if (failed) found.push({ s: "failed", d, o, run });
+      else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
+      else found.push({ s: "weak", d, o });
+    }
+  }
+  if (kind === "propagation-measure") {
+    const failed = found.find((p) => p.s === "failed");
+    if (failed) return failed;
+    const best = found.find((p) => p.s === "passed" && coversLimit(p.run, maxSeconds) && p.o.reviewed_by_human)
+      ?? found.find((p) => p.s === "passed" && coversLimit(p.run, maxSeconds));
+    if (best) return best;
+  }
+  return ORDER.map((s) => found.find((p) => p.s === s)).find((p) => p !== undefined) ?? { s: "none" };
+}
+
+/** What a passing obligation of each kind showed, for the pass message (never the hazard the rule looks for). */
+const SHOWN: Record<ObligationKind, string> = {
+  "concurrent-claims": "exactly one of many concurrent claims for the same thing wins",
+  "duplicate-delivery": "a message delivered twice has the effect of one",
+  "batch-partial-failure": "a failing message makes only that message be delivered again",
+  "propagation-measure": "a flag change was seen from another location within the time the test allows",
+};
+
+export interface Finding {
+  kind: ObligationKind;
+  /** A code fact key; it names the obligation file. */
+  subject: string;
+  /** `next --for <REQ>` fetches the template for this requirement. */
+  forReq?: string;
+  /** Static-match outcome. It is `unknown` or `fail`, never `pass`. */
+  status: "unknown" | "fail";
+  severity: CheckResult["severity"];
+  message: string;
+  evidence: EvidenceRef[];
+  scope: Scope;
+  /** Actions that belong to the finding itself, e.g. link_code. */
+  actions?: Action[];
+  /** The tightest requirement limit in seconds; a test passes it only when it declares a limit at most this long. */
+  maxSeconds?: number;
+  /** false: a passing test cannot overturn this finding (it rests on a documented limit, not on a pattern). */
+  canPass?: boolean;
+}
+
+/**
+ * Turns a static finding into a result. The only way to `pass` is a strong, current, passing obligation run
+ * (provenance tested); a failed run is a tested fail; anything weaker stays at the static status with an action.
+ */
+export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
+  const proof = findProof(m, f.kind, f.subject, f.maxSeconds);
+  const base = { subject: f.subject, freshness: "current" as const, scope: f.scope };
+  const attest = (p: Exclude<Proof, { s: "none" }>, template: string) =>
+    makeAction(`${rule.id}:${f.subject}`, {
+      kind: "run_obligation",
+      actor: "agent",
+      blocking: [p.d.id],
+      template,
+      params: { kind: f.kind },
+      argv: ["attest", p.o.id],
+      doneWhen: `${p.o.id} has a current passing run whose negative control fails as expected`,
+    });
+  // A stale proof whose decision records other code or another test is cleared by a review that records the current
+  // ones; running the test again would only be stale again.
+  const rereview = (p: Extract<Proof, { s: "stale" }>) => {
+    const { missing, changed } = staleCodeDeps(m, p.d);
+    const missingCount = new Set(missing).size;
+    const changedCount = new Set(changed).size;
+    const testStale = testChanged(m, p.o);
+    const detail: string[] = [];
+    if (missingCount > 0) detail.push(`${missingCount} missing`);
+    if (changedCount > 0) detail.push(`${changedCount} changed`);
+    const depsNote = detail.length > 0 ? ` (${detail.join(", ")} cited dependency file(s))` : "";
+    const testNote = testStale ? " and register the current test" : "";
+    return makeAction(`${rule.id}:${f.subject}`, {
+      kind: "resolve_conflict",
+      actor: "agent",
+      blocking: [p.d.id],
+      template: "obligation_stale_decision",
+      params: { existing: p.d.id, expect_revision: p.d.revision },
+      argv: ["review", "<proposal.json>"],
+      doneWhen: `Update decision.existing ${p.d.id} with expect_revision against the current code${depsNote}${testNote}. Then attest ${p.o.id} again.`.slice(0, 300),
+    });
+  };
+  // A declared threshold does not establish what a test actually measured or asserted.
+  const limitNotCovered = proof.s === "passed" && !coversLimit(proof.run, f.maxSeconds);
+  const unreviewedMeasurement = proof.s === "passed" && f.kind === "propagation-measure" && !proof.o.reviewed_by_human && !limitNotCovered;
+  if (proof.s === "passed" && f.canPass !== false && !limitNotCovered && !unreviewedMeasurement) {
+    return result(rule, {
+      ...base,
+      status: "pass",
+      provenance: "tested",
+      severity: "info",
+      message: `A registered test showed that ${SHOWN[f.kind]}, and its negative control failed as expected.`,
+      evidence: [...f.evidence, { type: "test", obligation: proof.o.id, run: proof.run.run }],
+      actions: [],
+    });
+  }
+  if (proof.s === "failed") {
+    return result(rule, {
+      ...base,
+      status: "fail",
+      provenance: "tested",
+      severity: f.severity,
+      message: `${f.message} A registered test of this code failed.`,
+      evidence: [...f.evidence, { type: "test", obligation: proof.o.id, run: proof.run.run }],
+      actions: [attest(proof, "obligation_failed")],
+    });
+  }
+  let proofAction: Action[];
+  if (proof.s === "scan_incomplete") {
+    const uniqueGapCount = new Set(proof.gaps).size;
+    proofAction = [makeAction(`${rule.id}:${f.subject}:scan`, {
+      kind: "ask_user",
+      actor: "user",
+      blocking: [proof.d.id],
+      template: "obligation_code_scan_incomplete",
+      params: { gap_count: uniqueGapCount, reason: "code_scan_incomplete" },
+      argv: ["check"],
+      doneWhen: `Restore readable, statically discoverable source for the ${uniqueGapCount} skipped input(s), then attest ${proof.o.id} again.`,
+    })];
+  } else if (unreviewedMeasurement) {
+    proofAction = [makeAction(`${rule.id}:${f.subject}:measurement-review`, {
+      kind: "review_decision",
+      actor: "user",
+      blocking: [proof.d.id],
+      template: "propagation_measurement_review",
+      argv: ["decision", "review", proof.d.id],
+      doneWhen: `A person verifies that ${proof.o.id} measures the real flag propagation from another location, asserts the declared limit when required, and fails its negative control for that behavior, then records the review.`,
+    })];
+  } else if (proof.s === "none" || limitNotCovered) {
+    const limit = f.maxSeconds === undefined ? "" : ` and asserts an upper limit of ${f.maxSeconds} seconds or less`;
+    proofAction = [makeAction(`${rule.id}:${f.subject}`, {
+      kind: "run_obligation",
+      actor: "agent",
+      template: "obligation_missing",
+      params: { kind: f.kind, obligation_key: obligationKey(f.kind, f.subject) },
+      argv: f.forReq ? ["next", "--for", f.forReq] : ["next"],
+      doneWhen: `an obligation of kind ${f.kind} for this code has a current passing run with a failing negative control${limit}`,
+    })];
+  } else if (proof.s === "passed") {
+    proofAction = []; // The documented finding stands.
+  } else if (proof.s === "stale" && proof.rereview) {
+    proofAction = [rereview(proof)];
+  } else {
+    const template = { open: "obligation_not_run", weak: "obligation_weak", stale: "obligation_stale" }[proof.s];
+    proofAction = [attest(proof, template)];
+  }
+  const note =
+    limitNotCovered ? " A test passed, but the run did not establish an assertion with a limit as short as the requirement's, so it does not show the requirement is met."
+    : unreviewedMeasurement ? " The run passed, but its measurement and limit assertion have not been reviewed."
+    : proof.s === "scan_incomplete" ? (
+        proof.o.last_run === null
+          ? " The code scan left inputs unexamined, so attesting this obligation cannot establish proof until the skipped inputs are resolved."
+          : " The code scan left inputs unexamined, so the registered run cannot verify the current code."
+      )
+    : proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
+    : proof.s === "stale" ? (
+        proof.lastOutcome === "none"
+          ? " The decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
+          : proof.lastOutcome === "inconclusive"
+            ? proof.rereview
+              ? " An earlier run did not establish a verdict, and the decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
+              : " An earlier run did not establish a verdict on an earlier version of this code."
+            : proof.lastOutcome === "passed" && proof.o.status === "open" && proof.rereview
+              ? " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof."
+              : ` A test ${proof.lastOutcome === "failed" ? "failed" : "passed"} on an earlier version of this code.`
+      )
+    : "";
+  const actions = [...(f.actions ?? []), ...proofAction];
+  return result(rule, {
+    ...base,
+    status: f.status,
+    freshness: proof.s === "stale" ? "stale" : "current",
+    provenance: "inferred",
+    severity: f.severity,
+    message: f.message + note,
+    evidence: f.evidence,
+    actions,
+  });
+}

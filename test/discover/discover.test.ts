@@ -1,0 +1,297 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import type { CodeSnapshot } from "../../src/core/schema/code.ts";
+import { type Binding, ProjectConfig } from "../../src/core/schema/config.ts";
+import { DiscoverResult, type Model } from "../../src/core/schema/model.ts";
+import { Requirement, type SourceFact } from "../../src/core/schema/records.ts";
+import { loadCatalog } from "../../src/discover/catalog.ts";
+import { discover, productsInUse } from "../../src/discover/discover.ts";
+
+const read = (rel: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../../${rel}`, import.meta.url)), "utf8"));
+const fx = (name: string) => read(`fixtures/schema/${name}.json`);
+const seed = new Map((read("catalog/facts.seed.json") as SourceFact[]).map((f) => [f.id, f]));
+
+const kv: Binding = { type: "kv", name: "BOOKINGS", id: "0000000000000000000000000000000a", remote: false };
+const d1: Binding = { type: "d1", name: "DB", database_id: "00000000-0000-4000-8000-0000000000d1", database_name: "bookings", migrations_dir: null, remote: false };
+
+function configWith(bindings: Binding[], over: Partial<ProjectConfig> = {}): ProjectConfig {
+  const base = ProjectConfig.parse(fx("ProjectConfig"));
+  return ProjectConfig.parse({ ...base, environments: [{ ...base.environments[0]!, bindings, queue_consumers: [], unresolved: [] }], ...over });
+}
+
+function model(over: Partial<Model> = {}): Model {
+  const config = over.config === undefined ? configWith([]) : over.config;
+  return {
+    settings: fx("ProjectSettings"),
+    config,
+    code: { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [], scope: { examined: [], not_examined: [] } },
+    account: null,
+    requirements: [],
+    decisions: [],
+    facts: new Map(seed),
+    catalog: loadCatalog(),
+    inheritance: fx("InheritanceTable"),
+    now: "2026-12-06T12:00:00.000Z",
+    ...over,
+  };
+}
+
+function req(input: Record<string, unknown> = {}): Requirement {
+  const base = Requirement.parse(fx("Requirement"));
+  return Requirement.parse({ ...base, input: { ...base.input, ...input } });
+}
+
+const by = (r: DiscoverResult, key: string) => r.candidates.find((c) => c.key === key)!;
+
+describe("discover", () => {
+  it("always returns status-quo and minimal-change, even with no capability", () => {
+    const r = discover(req({ capabilities: [], title: "x", statement: "y" }), model());
+    expect(r.capabilities).toEqual([]);
+    expect(r.candidates.map((c) => c.kind)).toEqual(["status-quo", "minimal-change"]);
+  });
+
+  it("marks a KV-only design as missing single-winner, citing the KV facts", () => {
+    const r = discover(req(), model({ config: configWith([kv]) }));
+    const sq = by(r, "status-quo");
+    expect(sq.products).toEqual(["kv"]);
+    expect(sq.missing).toEqual(["single-winner", "atomic-conditional-write"]);
+    expect(sq.satisfies).toEqual([]);
+    expect(sq.facts.find((f) => f.capability === "single-winner")?.fact_ids).toEqual(["SF-kv-no-atomic", "SF-kv-last-write-wins"]);
+  });
+
+  it("offers D1, Durable Objects and R2 as alternatives for a KV-only design, each with its conditions", () => {
+    const r = discover(req(), model({ config: configWith([kv]) }));
+    expect(by(r, "minimal-change").products).toEqual(["kv", "d1"]);
+    expect(r.candidates.filter((c) => c.kind === "new-service").map((c) => c.key)).toEqual(["add-r2", "add-durable-objects"]);
+    for (const c of r.candidates.filter((c) => c.kind !== "status-quo")) {
+      expect(c.satisfies).toEqual(["single-winner", "atomic-conditional-write"]);
+      expect(c.missing).toEqual([]);
+      expect(c.facts.every((f) => f.fact_ids.length > 0)).toBe(true);
+      // The caveat travels with the claim: no candidate presents a conditional claim as unconditional.
+      expect(c.conditions?.map((x) => x.capability)).toEqual(expect.arrayContaining(["single-winner"]));
+    }
+    const doCond = by(r, "add-durable-objects").conditions!.find((c) => c.capability === "single-winner")!;
+    expect(doCond.condition).toContain("await");
+    expect(by(r, "add-r2").conditions!.find((c) => c.capability === "single-winner")!.condition).toContain("If-None-Match");
+  });
+
+  it("marks status-quo missing:[] when the current products already meet the requirement (case 03)", () => {
+    const r = discover(req(), model({ config: configWith([d1]) }));
+    const sq = by(r, "status-quo");
+    expect(sq).toMatchObject({ products: ["d1"], satisfies: ["single-winner", "atomic-conditional-write"], missing: [], unverified: [] });
+    expect(sq.facts.find((f) => f.capability === "single-winner")?.fact_ids).toContain("SF-d1-conditional-update");
+    expect(sq.conditions?.find((c) => c.capability === "single-winner")?.condition).toContain("one conditional UPDATE");
+    // Nothing is missing, so no new product is proposed.
+    expect(r.candidates.map((c) => c.kind)).toEqual(["status-quo", "minimal-change"]);
+    expect(by(r, "minimal-change").products).toEqual(["d1"]);
+  });
+
+  it("does not count set-aside evidence even if its recorded freshness is current", () => {
+    const facts = new Map(seed);
+    for (const id of ["SF-d1-conditional-update", "SF-kv-no-atomic"]) {
+      facts.set(id, { ...facts.get(id)!, freshness: "current", set_aside: {
+        at: "2026-12-06T12:00:00.000Z", kept: "SF-kv-last-write-wins", reason: "superseded",
+      } });
+    }
+    const found = (binding: Binding) => by(discover(req(), model({ config: configWith([binding]), facts })), "status-quo");
+    expect(found(d1).unverified).toContain("single-winner");
+    expect(found(kv).unverified).toContain("single-winner");
+  });
+
+  it("does not call a capability missing when the configuration could not be read", () => {
+    const r = discover(req(), model({ config: null }));
+    const sq = by(r, "status-quo");
+    expect(sq.missing).toEqual([]);
+    expect(sq.unverified).toEqual(["single-winner", "atomic-conditional-write"]);
+    const dynamic = discover(req(), model({ config: configWith([kv], { dynamic: [{ path: "kv_namespaces", line: 3 }] }) }));
+    expect(by(dynamic, "status-quo").missing).toEqual([]);
+    expect(by(dynamic, "status-quo").unverified).toHaveLength(2);
+  });
+
+  it("uses the declared capabilities, and the lexicon only when none are declared", () => {
+    const text = { title: "Booking", statement: "When two customers book at the same moment, exactly one wins." };
+    expect(discover(req({ ...text, capabilities: ["ai-inference"] }), model()).capabilities).toEqual(["ai-inference"]);
+    expect(discover(req({ ...text, capabilities: [] }), model()).capabilities).toEqual(["single-winner"]);
+  });
+
+  it("keeps a capability nobody claims or denies unverified, not missing", () => {
+    // Every capability has a claimant in the shipped catalog, so this one silences the Workers cron claim.
+    const catalog = loadCatalog();
+    const silent = { ...catalog, products: catalog.products.map((p) => ({ ...p, capabilities: p.capabilities.filter((c) => c.capability !== "scheduled-execution") })) };
+    const r = discover(req({ capabilities: ["scheduled-execution"] }), model({ config: configWith([d1]), catalog: silent }));
+    expect(by(r, "status-quo").missing).toEqual([]);
+    expect(by(r, "status-quo").unverified).toEqual(["scheduled-execution"]);
+    expect(by(r, "status-quo").facts).toEqual([{ capability: "scheduled-execution", fact_ids: [] }]);
+    expect(by(r, "minimal-change").unverified).toEqual(["scheduled-execution"]);
+    expect(r.candidates.map((c) => c.kind)).toEqual(["status-quo", "minimal-change"]);
+  });
+
+  it("keeps the Agent Memory claim unverified while the product is in private beta, citing the status fact", () => {
+    const r = discover(req({ capabilities: ["agent-memory"] }), model({ config: configWith([kv]) }));
+    const c = by(r, "minimal-change");
+    expect(c.products).toContain("agent-memory");
+    expect([c.satisfies, c.unverified, c.missing]).toEqual([[], ["agent-memory"], []]);
+    expect(c.facts).toEqual([{ capability: "agent-memory", fact_ids: ["SF-agent-memory-durable", "SF-status-agent-memory"] }]);
+  });
+
+  it("reports declared capabilities as declared and lexicon guesses as guessed", () => {
+    const text = { title: "Booking", statement: "When two customers book at the same moment, exactly one wins." };
+    expect(discover(req({ ...text, capabilities: ["single-winner"] }), model()).capabilities_source).toBe("declared");
+    expect(discover(req({ ...text, capabilities: [] }), model()).capabilities_source).toBe("guessed");
+  });
+
+  it("rejects declared capability ids outside the vocabulary instead of dropping or guessing", () => {
+    const text = { title: "Booking", statement: "exactly one wins at the same moment" };
+    expect(() => discover(req({ ...text, capabilities: ["single-winer"] }), model())).toThrow(/E_VALIDATION|capabilit/i);
+    try {
+      discover(req({ ...text, capabilities: ["single-winer", "ai-inference"] }), model());
+      expect.unreachable();
+    } catch (e) {
+      expect((e as { info: unknown }).info).toMatchObject({ did_you_mean: ["single-winner"] });
+    }
+  });
+
+  it.each([
+    ["English", { title: "No double booking", statement: "When two customers book at the same moment, exactly one wins." }],
+    ["Japanese", { title: "二重予約の防止", statement: "同時に予約が来ても、1件だけ成功する。" }],
+  ])("goes from a text-only %s requirement to D1 and Durable Objects candidates on a KV design", (_n, text) => {
+    const r = discover(req({ ...text, capabilities: [] }), model({ config: configWith([kv]) }));
+    expect(r.capabilities).toEqual(["single-winner"]);
+    expect(by(r, "status-quo").missing).toEqual(["single-winner"]);
+    const products = r.candidates.flatMap((c) => c.products);
+    expect(products).toEqual(expect.arrayContaining(["d1", "durable-objects"]));
+  });
+
+  it("does not call anything missing when part of the repo was not examined", () => {
+    const code = { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [], scope: { examined: [], not_examined: [{ item: "src/generated", reason: "too_large" as const }] } };
+    const sq = by(discover(req(), model({ config: configWith([kv]), code })), "status-quo");
+    expect(sq.missing).toEqual([]);
+    expect(sq.unverified).toEqual(["single-winner", "atomic-conditional-write"]);
+  });
+
+  it("does not treat a product bound in only one environment as status quo", () => {
+    const base = configWith([kv]);
+    const config = ProjectConfig.parse({ ...base, environments: [base.environments[0]!, { ...base.environments[0]!, name: "staging", bindings: [kv, d1] }] });
+    const sq = by(discover(req(), model({ config })), "status-quo");
+    expect(sq.products).toEqual(["kv"]);
+    expect(sq.missing).toEqual([]);
+  });
+
+  it("an unexamined item or dynamic config part keeps the alternatives on the list, only marked unverified", () => {
+    const r = discover(req(), model({ config: configWith([kv], { dynamic: [{ path: "kv_namespaces", line: 3 }] }) }));
+    expect(by(r, "minimal-change").products.length).toBeGreaterThan(by(r, "status-quo").products.length);
+    expect(r.candidates.some((c) => c.kind === "new-service")).toBe(true);
+    expect(by(r, "status-quo").missing).toEqual([]);
+  });
+
+  it("a claim whose fact is no longer current is unverified, not satisfied", () => {
+    const stale = new Map(seed);
+    stale.set("SF-d1-conditional-update", { ...seed.get("SF-d1-conditional-update")!, freshness: "stale" } as SourceFact);
+    const ask = req({ capabilities: ["atomic-conditional-write"] });
+    expect(by(discover(ask, model({ config: configWith([d1]) })), "status-quo").satisfies).toEqual(["atomic-conditional-write"]);
+    const sq = by(discover(ask, model({ config: configWith([d1]), facts: stale })), "status-quo");
+    expect(sq.satisfies).toEqual([]);
+    expect(sq.unverified).toEqual(["atomic-conditional-write"]);
+  });
+
+  it.each(["stale", "conflict", "missing", "empty"])("does not establish a gap with %s evidence", (state) => {
+    const id = "SF-kv-eventual-60s";
+    const facts = new Map(seed);
+    const base = loadCatalog();
+    const catalog = state === "empty" ? {
+      ...base,
+      products: base.products.map((p) => p.id === "kv" ? {
+        ...p, gaps: p.gaps?.map((g) => g.capability === "strong-consistency" ? { ...g, fact_ids: [] } : g),
+      } : p),
+    } : base;
+    if (state === "missing") facts.delete(id);
+    else if (state !== "empty") facts.set(id, { ...seed.get(id)!, freshness: state } as SourceFact);
+    const sq = by(discover(req({ capabilities: ["strong-consistency"] }), model({ config: configWith([kv]), facts, catalog })), "status-quo");
+    expect(sq).toMatchObject({ missing: [], unverified: ["strong-consistency"] });
+  });
+
+  it.each(["stale", "missing"])("plans current alternatives when D1 evidence is %s", (state) => {
+    const id = "SF-d1-conditional-update";
+    const facts = new Map(seed);
+    if (state === "missing") facts.delete(id);
+    else facts.set(id, { ...seed.get(id)!, freshness: "stale" });
+    const r = discover(req({ capabilities: ["single-winner"] }), model({ config: configWith([d1]), facts }));
+    expect(by(r, "status-quo").unverified).toEqual(["single-winner"]);
+    expect(by(r, "minimal-change")).toMatchObject({ products: ["d1", "r2"], satisfies: ["single-winner"] });
+    expect(by(r, "add-durable-objects").satisfies).toEqual(["single-winner"]);
+  });
+
+  it("one product's documented gap does not make a capability missing while another chosen product has none", () => {
+    const hd: Binding = { type: "other", name: "HD", config_key: "hyperdrive[0]", remote: false };
+    const ask = req({ capabilities: ["multi-statement-transaction"] });
+    expect(by(discover(ask, model({ config: configWith([kv]) })), "status-quo").missing).toEqual(["multi-statement-transaction"]);
+    const sq = by(discover(ask, model({ config: configWith([kv, hd]) })), "status-quo");
+    expect(sq.missing).toEqual([]);
+    expect(sq.unverified).toEqual(["multi-statement-transaction"]);
+  });
+
+  it("covers two missing capabilities with a combination, preferring products that close most", () => {
+    const r = discover(req({ capabilities: ["single-winner", "vector-similarity-search"] }), model({ config: configWith([kv]) }));
+    expect(by(r, "minimal-change").products).toEqual(["kv", "d1", "vectorize"]);
+    expect(by(r, "minimal-change").missing).toEqual([]);
+  });
+
+  it("keeps a claim that rests only on a beta product in unverified, with the status fact", () => {
+    const catalog = loadCatalog();
+    const beta = { ...catalog, products: catalog.products.map((p) => (p.id === "vectorize" ? { ...p, status: { value: "private-beta" as const, fact_ids: ["SF-status-agent-memory"] } } : p)) };
+    const r = discover(req({ capabilities: ["vector-similarity-search"] }), model({ config: configWith([kv]), catalog: beta }));
+    const c = by(r, "minimal-change");
+    expect(c.satisfies).toEqual([]);
+    expect(c.unverified).toEqual(["vector-similarity-search"]);
+    expect(c.facts[0]?.fact_ids).toContain("SF-status-agent-memory");
+  });
+
+  it("adds keep-external only when the requirement has an external system, and never claims its capabilities", () => {
+    expect(discover(req(), model({ config: configWith([d1]) })).candidates.some((c) => c.kind === "keep-external")).toBe(false);
+    const r = discover(req({ semantics: { source_of_truth: "external" }, capabilities: ["external-db-acceleration", "single-winner"] }), model({ config: configWith([d1]) }));
+    const ext = by(r, "keep-external");
+    expect(ext.products).toEqual(["d1", "hyperdrive"]);
+    expect(ext.satisfies).toEqual(["external-db-acceleration", "single-winner"]);
+    const other = discover(req({ semantics: { external_writers: ["billing-system"] }, capabilities: ["scheduled-execution"] }), model({ config: configWith([]) }));
+    expect(by(other, "keep-external").unverified).toEqual(["scheduled-execution"]);
+    expect(by(other, "keep-external").missing).toEqual([]);
+  });
+
+  it("lists Directory products the catalog lacks, and nothing when no Directory was given", () => {
+    const dir = [
+      { slug: "agent-lee", name: "Agent Lee", url: "https://developers.cloudflare.com/agent-lee/" },
+      { slug: "d1", name: "D1", url: "https://developers.cloudflare.com/d1/" },
+    ];
+    expect(discover(req(), model(), dir).unclassified_products).toEqual([{ slug: "agent-lee", name: "Agent Lee" }]);
+    expect(discover(req(), model()).unclassified_products).toEqual([]);
+  });
+
+  it("returns a value that passes the DiscoverResult schema", () => {
+    const r = discover(req(), model({ config: configWith([kv]) }));
+    expect(DiscoverResult.safeParse(r).success).toBe(true);
+  });
+});
+
+describe("productsInUse", () => {
+  it("reads bindings, queue consumers, other config keys and code facts, in catalog order", () => {
+    const base = configWith([d1, { type: "other", name: "HD", config_key: "hyperdrive[0]", remote: false }]);
+    const config = ProjectConfig.parse({
+      ...base,
+      environments: [{ ...base.environments[0]!, queue_consumers: [{ queue: "jobs", max_retries: null, dead_letter_queue: null }] }],
+    });
+    const code = { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [{ kind: "do.class", key: "do.class:src/a.ts#Room", class_name: "Room", uses_block_concurrency: false, loc: { file: "src/a.ts", line: 1, column: 1 } }] } as unknown as CodeSnapshot;
+    // A Durable Object class in the code that no environment binds is not in use.
+    expect(productsInUse(model({ config, code }))).toEqual(["d1", "queues", "hyperdrive"]);
+    expect(productsInUse(model({ config: null, code }))).toEqual(["durable-objects"]);
+  });
+
+  it("a code fact adds a product only when every environment binds it (D1 bound in staging alone stays out)", () => {
+    const base = configWith([kv]);
+    const config = ProjectConfig.parse({ ...base, environments: [base.environments[0]!, { ...base.environments[0]!, name: "staging", bindings: [kv, d1] }] });
+    const code = { ...(fx("CodeSnapshot") as CodeSnapshot), facts: [{ kind: "d1.statement", key: "d1.statement:src/a.ts#f" }] } as unknown as CodeSnapshot;
+    expect(productsInUse(model({ config, code }))).toEqual(["kv"]);
+    const sq = by(discover(req(), model({ config, code })), "status-quo");
+    expect(sq.satisfies).toEqual([]);
+  });
+});

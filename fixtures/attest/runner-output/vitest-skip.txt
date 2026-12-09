@@ -1,0 +1,10 @@
+
+ RUN  v5.1.2 /tmp/example-repo
+
+ ↓ test/skip.test.ts (2 tests | 1 skipped | 1 todo)
+
+ Test Files  1 skipped (1)
+      Tests  1 skipped | 1 todo (2)
+   Start at  21:06:06
+   Duration  88ms (import 55%, transform 25%, worker 20%, environment 1%)
+

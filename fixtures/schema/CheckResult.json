@@ -1,0 +1,75 @@
+{
+  "rule": "kv.atomic-requirement",
+  "rule_version": 1,
+  "rule_kind": "heuristic",
+  "subject": "REQ-no-double-booking",
+  "status": "fail",
+  "freshness": "current",
+  "provenance": "inferred",
+  "severity": "high",
+  "message": "REQ-no-double-booking needs a single winner, but kv.read-then-write:src/booking.ts#claimSlot reads then writes KV; the docs say KV is not ideal for atomic operations.",
+  "evidence": [
+    {
+      "type": "fact",
+      "id": "SF-kv-no-atomic"
+    },
+    {
+      "type": "code",
+      "key": "kv.read-then-write:src/booking.ts#claimSlot"
+    },
+    {
+      "type": "observation",
+      "snapshot": "SNAP-account-7b1d",
+      "resource": "kv_namespace/00000000000000000000000000000001"
+    },
+    {
+      "type": "test",
+      "obligation": "OBL-single-winner-5d2e",
+      "run": "sha256:0000000000000000000000000000000000000000000000000000000000000052"
+    },
+    {
+      "type": "config",
+      "file": "wrangler.jsonc",
+      "path": "kv_namespaces/0/binding",
+      "line": 12
+    }
+  ],
+  "scope": {
+    "examined": [
+      "src/booking.ts"
+    ],
+    "not_examined": [
+      {
+        "item": "src/plugins.ts: import(name)",
+        "reason": "dynamic_import"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "ACT-single-winner-77aa",
+      "kind": "run_obligation",
+      "actor": "agent",
+      "blocking": [
+        "DEC-booking-write-path-3f9a"
+      ],
+      "why": {
+        "template": "heuristic_needs_test",
+        "params": {
+          "rule": "kv.atomic-requirement"
+        }
+      },
+      "do": {
+        "argv": [
+          "flareplan",
+          "attest",
+          "OBL-single-winner-5d2e"
+        ]
+      },
+      "done_when": "obligation OBL-single-winner-5d2e has a passing run with a failing negative control",
+      "attempts": 0
+    }
+  ],
+  "inputs_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000071",
+  "reused": false
+}

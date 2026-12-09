@@ -1,0 +1,80 @@
+{
+  "products": [
+    {
+      "id": "d1",
+      "name": "D1",
+      "docs_url": "https://developers.cloudflare.com/d1/",
+      "llms_url": "https://developers.cloudflare.com/d1/llms.txt",
+      "rss_url": null,
+      "status": {
+        "value": "unknown",
+        "fact_ids": []
+      },
+      "capabilities": [
+        {
+          "product": "d1",
+          "capability": "atomic-conditional-write",
+          "condition": "check and write in one UPDATE ... WHERE ... RETURNING statement",
+          "fact_ids": [
+            "SF-d1-conditional-update"
+          ]
+        },
+        {
+          "product": "d1",
+          "capability": "multi-statement-transaction",
+          "condition": "batch() only; no interactive transactions",
+          "fact_ids": [
+            "SF-d1-batch-atomic",
+            "SF-d1-no-interactive-tx"
+          ]
+        }
+      ],
+      "checked_at": "2026-12-06"
+    },
+    {
+      "id": "durable-objects",
+      "name": "Durable Objects",
+      "docs_url": "https://developers.cloudflare.com/durable-objects/",
+      "llms_url": null,
+      "rss_url": null,
+      "status": {
+        "value": "unknown",
+        "fact_ids": []
+      },
+      "capabilities": [
+        {
+          "product": "durable-objects",
+          "capability": "per-entity-serialization",
+          "condition": "storage operations; requests can interleave across await",
+          "fact_ids": [
+            "SF-do-cooperative",
+            "SF-do-gates"
+          ]
+        }
+      ],
+      "checked_at": "2026-12-06"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "atomic-conditional-write",
+      "label_en": "Atomic conditional write",
+      "label_ja": "条件付きの原子的な書き込み"
+    },
+    {
+      "id": "multi-statement-transaction",
+      "label_en": "Multi-statement transaction",
+      "label_ja": "複数の文のトランザクション"
+    },
+    {
+      "id": "per-entity-serialization",
+      "label_en": "Per-entity serialization",
+      "label_ja": "対象ごとの直列化"
+    },
+    {
+      "id": "single-winner",
+      "label_en": "Single winner under concurrent requests",
+      "label_ja": "同時の要求でも勝者は 1 件"
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "capabilities": [
+    "single-winner",
+    "atomic-conditional-write"
+  ],
+  "candidates": [
+    {
+      "key": "status-quo",
+      "kind": "status-quo",
+      "products": [
+        "kv"
+      ],
+      "satisfies": [],
+      "missing": [
+        "single-winner",
+        "atomic-conditional-write"
+      ],
+      "unverified": [],
+      "facts": [
+        {
+          "capability": "atomic-conditional-write",
+          "fact_ids": [
+            "SF-kv-no-atomic"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "minimal-change-d1",
+      "kind": "minimal-change",
+      "products": [
+        "d1"
+      ],
+      "satisfies": [
+        "atomic-conditional-write"
+      ],
+      "missing": [],
+      "unverified": [
+        "single-winner"
+      ],
+      "facts": [
+        {
+          "capability": "atomic-conditional-write",
+          "fact_ids": [
+            "SF-d1-conditional-update"
+          ]
+        }
+      ]
+    }
+  ],
+  "unclassified_products": [
+    {
+      "slug": "example-new-product",
+      "name": "Example New Product"
+    }
+  ]
+}

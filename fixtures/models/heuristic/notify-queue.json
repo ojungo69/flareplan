@@ -1,0 +1,68 @@
+{
+  "requirements": [
+    {
+      "key": "notify-once",
+      "title": "example notify-once",
+      "statement": "example statement",
+      "priority": "must",
+      "capabilities": [
+        "async-messaging"
+      ],
+      "semantics": {
+        "no_message_loss": true
+      },
+      "links": {
+        "code": [
+          "queue.consumer:src/index.ts#queue"
+        ]
+      }
+    }
+  ],
+  "facts": [
+    {
+      "kind": "queue.consumer",
+      "key": "queue.consumer:src/index.ts#queue",
+      "fn": "queue",
+      "side_effects": [
+        "external_fetch"
+      ],
+      "per_message_ack": false,
+      "dedup_signals": [],
+      "loc": {
+        "file": "src/index.ts",
+        "line": 49,
+        "column": 2
+      }
+    }
+  ],
+  "env": {
+    "bindings": [
+      {
+        "type": "queue_producer",
+        "name": "NOTIFY_QUEUE",
+        "queue": "booking-notices"
+      },
+      {
+        "type": "var",
+        "name": "WEBHOOK_URL",
+        "kept_value": null,
+        "value_type": "string",
+        "length": 36
+      },
+      {
+        "type": "var",
+        "name": "API_TOKEN",
+        "kept_value": null,
+        "value_type": "string",
+        "length": 27
+      }
+    ],
+    "queue_consumers": [
+      {
+        "queue": "booking-notices",
+        "max_retries": null,
+        "dead_letter_queue": null
+      }
+    ]
+  }
+}

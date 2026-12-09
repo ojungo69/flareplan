@@ -1,0 +1,14 @@
+key: no-double-booking
+title: 同じ枠の二重予約を防ぐ
+statement: 同じ予約枠に同時に要求が来ても、確定するのは 1 件だけにする。
+priority: must
+capabilities: [single-winner, atomic-conditional-write]
+semantics:
+  slot_model: fixed
+  source_of_truth: d1
+  external_writers: []
+  max_propagation_seconds: null
+links:
+  code: ["d1.statement:src/booking.ts#claimSlot"]
+assumptions:
+  - 予約枠は 15 分単位の固定枠

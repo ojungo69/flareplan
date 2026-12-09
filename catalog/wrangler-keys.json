@@ -1,0 +1,604 @@
+{
+  "wrangler_version": "4.171.0",
+  "schema_sha256": "c5124054309c268896e9f008892d4cbbdc18438c617dcd9d82420b924598d976",
+  "keys": {
+    "$schema": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.$schema"
+      ]
+    },
+    "access": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.access",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "account_id": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.account_id",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "addresses": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.addresses"
+      ]
+    },
+    "agent_memory": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.agent_memory"
+      ]
+    },
+    "ai": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.ai"
+      ]
+    },
+    "ai_search": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.ai_search"
+      ]
+    },
+    "ai_search_namespaces": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.ai_search_namespaces"
+      ]
+    },
+    "alias": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.alias"
+      ]
+    },
+    "analytics": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.analytics"
+      ]
+    },
+    "analytics_engine_datasets": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.analytics_engine_datasets"
+      ]
+    },
+    "artifacts": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.artifacts"
+      ]
+    },
+    "assets": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.assets",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "base_dir": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.base_dir",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "browser": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.browser"
+      ]
+    },
+    "build": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.build",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "cache": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.cache",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "cloudchamber": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.cloudchamber"
+      ]
+    },
+    "compatibility_date": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.compatibility_date",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "compatibility_flags": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.compatibility_flags",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "compliance_region": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.compliance_region",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "connect": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.connect"
+      ]
+    },
+    "containers": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.containers"
+      ]
+    },
+    "d1_databases": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.d1_databases"
+      ]
+    },
+    "data_blobs": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.data_blobs"
+      ]
+    },
+    "define": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.define"
+      ]
+    },
+    "dependencies_instrumentation": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.dependencies_instrumentation"
+      ]
+    },
+    "dev": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.dev"
+      ]
+    },
+    "dispatch_namespaces": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.dispatch_namespaces"
+      ]
+    },
+    "durable_objects": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.durable_objects",
+        "SF-env-non-inheritable-def"
+      ]
+    },
+    "env": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.env"
+      ]
+    },
+    "exports": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.exports",
+        "SF-do-exports-env-inherit"
+      ]
+    },
+    "find_additional_modules": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.find_additional_modules",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "first_party_worker": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.first_party_worker",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "flagship": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.flagship"
+      ]
+    },
+    "hyperdrive": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.hyperdrive"
+      ]
+    },
+    "images": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.images"
+      ]
+    },
+    "jsx_factory": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.jsx_factory",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "jsx_fragment": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.jsx_fragment",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "k2": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.k2",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "keep_names": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.keep_names",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "keep_vars": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.keep_vars"
+      ]
+    },
+    "kv_namespaces": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.kv_namespaces"
+      ]
+    },
+    "limits": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.limits",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "logfwdr": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.logfwdr",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "logpush": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.logpush",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "main": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.main",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "media": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.media"
+      ]
+    },
+    "migrations": {
+      "status": "unknown",
+      "sources": [
+        "wrangler-schema#RawEnvironment.migrations"
+      ]
+    },
+    "minify": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.minify",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "mtls_certificates": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.mtls_certificates"
+      ]
+    },
+    "name": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.name",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "no_bundle": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.no_bundle",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "observability": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.observability",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "oidc_tokens": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.oidc_tokens"
+      ]
+    },
+    "pages_build_output_dir": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.pages_build_output_dir"
+      ]
+    },
+    "pipelines": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.pipelines"
+      ]
+    },
+    "placement": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.placement",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "preserve_file_names": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.preserve_file_names",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "preview_urls": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.preview_urls",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "previews": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.previews",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "python_modules": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.python_modules",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "queues": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.queues"
+      ]
+    },
+    "r2_buckets": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.r2_buckets"
+      ]
+    },
+    "ratelimits": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.ratelimits"
+      ]
+    },
+    "realtimekit": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.realtimekit"
+      ]
+    },
+    "route": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.route",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "routes": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.routes",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "rules": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.rules",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "secrets": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.secrets",
+        "SF-env-secrets-non-inheritable"
+      ]
+    },
+    "secrets_store_secrets": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.secrets_store_secrets"
+      ]
+    },
+    "send_email": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.send_email"
+      ]
+    },
+    "send_metrics": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.send_metrics"
+      ]
+    },
+    "services": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.services"
+      ]
+    },
+    "site": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.site"
+      ]
+    },
+    "stream": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.stream"
+      ]
+    },
+    "streaming_tail_consumers": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.streaming_tail_consumers"
+      ]
+    },
+    "tail_consumers": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.tail_consumers"
+      ]
+    },
+    "text_blobs": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.text_blobs"
+      ]
+    },
+    "triggers": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.triggers",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "tsconfig": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.tsconfig",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "unsafe": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.unsafe"
+      ]
+    },
+    "unsafe_hello_world": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.unsafe_hello_world"
+      ]
+    },
+    "upload_source_maps": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.upload_source_maps",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "vars": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.vars",
+        "SF-env-bindings-vars-per-env"
+      ]
+    },
+    "vectorize": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.vectorize"
+      ]
+    },
+    "version_metadata": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.version_metadata",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "vpc_networks": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.vpc_networks"
+      ]
+    },
+    "vpc_services": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.vpc_services"
+      ]
+    },
+    "wasm_modules": {
+      "status": "top_level_only",
+      "sources": [
+        "wrangler-schema#RawConfig.wasm_modules"
+      ]
+    },
+    "worker_loaders": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.worker_loaders"
+      ]
+    },
+    "workers_dev": {
+      "status": "inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.workers_dev",
+        "https://github.com/cloudflare/workers-sdk/blob/wrangler@4.171.0/packages/workers-utils/src/config/validation.ts"
+      ]
+    },
+    "workflows": {
+      "status": "not_inherited",
+      "sources": [
+        "wrangler-schema#RawEnvironment.workflows"
+      ]
+    }
+  }
+}

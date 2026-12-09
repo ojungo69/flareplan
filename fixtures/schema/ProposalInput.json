@@ -1,0 +1,142 @@
+{
+  "proposal_version": 1,
+  "decision": {
+    "key": "booking-write-path",
+    "existing": null
+  },
+  "title": "予約の書き込み経路",
+  "requirements": [
+    "REQ-no-double-booking"
+  ],
+  "context": "予約の確定はいま KV の get→put で行っている。",
+  "drivers": [
+    "二重予約を防ぐ",
+    "既存の D1 を活かす"
+  ],
+  "candidates": [
+    {
+      "key": "status-quo",
+      "kind": "status-quo",
+      "title": "いまの KV の get→put のまま",
+      "products": [
+        "kv"
+      ],
+      "claims": [
+        {
+          "about": "REQ-no-double-booking",
+          "verdict": "contradicts",
+          "text": "KV は原子的な読み書きに向かない。",
+          "evidence": [
+            {
+              "fact": "SF-kv-no-atomic"
+            },
+            {
+              "code": "kv.read-then-write:src/booking.ts#claimSlot"
+            },
+            {
+              "observation": "SNAP-account-7b1d:kv_namespace/00000000000000000000000000000001"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "d1-conditional-update",
+      "kind": "minimal-change",
+      "title": "D1 の条件付き UPDATE で確定する",
+      "products": [
+        "d1"
+      ],
+      "claims": [
+        {
+          "about": "REQ-no-double-booking",
+          "verdict": "supports",
+          "text": "条件付き UPDATE と changes の確認で、勝者を 1 件にできる。",
+          "evidence": [
+            {
+              "fact": "SF-d1-conditional-update"
+            }
+          ]
+        }
+      ],
+      "obligations": [
+        {
+          "key": "single-winner",
+          "level": 1,
+          "statement": "同じ枠への同時要求 20 件で、成功は 1 件だけ",
+          "test": {
+            "runner": "vitest",
+            "file": "test/booking.concurrency.test.ts",
+            "args": [
+              "--reporter",
+              "json"
+            ]
+          },
+          "negative_control": {
+            "env": {
+              "BOOKING_IMPL": "kv"
+            },
+            "expect": "fail"
+          }
+        }
+      ]
+    },
+    {
+      "key": "do-coordinator",
+      "kind": "new-service",
+      "title": "Durable Object で枠ごとに直列化する",
+      "products": [
+        "durable-objects"
+      ],
+      "claims": []
+    }
+  ],
+  "selected": "d1-conditional-update",
+  "not_selected": [
+    {
+      "candidate": "status-quo",
+      "state": "rejected",
+      "reason": "単一の勝者を保証できない。",
+      "reconsider_when": [
+        {
+          "fact_changed": "SF-kv-no-atomic"
+        },
+        {
+          "code_changed": "src/booking.ts"
+        }
+      ]
+    },
+    {
+      "candidate": "do-coordinator",
+      "state": "deferred",
+      "reason": "枠ごとの協調は、いまの要件では要らない。",
+      "reconsider_when": [
+        {
+          "requirement_changed": "REQ-no-double-booking"
+        },
+        {
+          "after": "2027-06-01"
+        },
+        {
+          "usage_over": {
+            "metric": "d1.rows_written",
+            "per": "day",
+            "value": 100000
+          }
+        },
+        {
+          "plan_is": "paid"
+        },
+        {
+          "product_status": {
+            "product": "d1",
+            "is": "deprecated"
+          }
+        },
+        {
+          "manual": "予約枠を可変長にするなら見直す"
+        }
+      ]
+    }
+  ]
+}

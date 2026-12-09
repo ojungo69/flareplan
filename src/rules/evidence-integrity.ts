@@ -1,0 +1,255 @@
+import { makeAction } from "../core/actions.ts";
+import { ID_MAX } from "../core/ids.ts";
+import type { EvidenceRef } from "../core/schema/common.ts";
+import type { Model } from "../core/schema/model.ts";
+import type { Action } from "../core/schema/actions.ts";
+import type { OpName } from "../core/schema/account.ts";
+import type { CheckResult, Decision } from "../core/schema/records.ts";
+import { notExaminedFile } from "./heuristic-support.ts";
+import { coverageAction } from "./snapshot-coverage.ts";
+import { result, type Rule } from "./types.ts";
+
+type Ref = { fact: string } | { code: string } | { observation: string };
+
+// Claim observations are written `<SNAP id>:<resource type>/<id or name>`; the ID part follows the ID grammar.
+const OBSERVATION = /^(SNAP-[a-z0-9]+(?:-[a-z0-9]+){0,7}):([a-z0-9_]+)\/(.+)$/;
+
+function refsOf(d: Decision): Ref[] {
+  return [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)];
+}
+
+/** The listing that fills each resource type, and the fields that identify one (what `inspect` prints for it). */
+const TYPES: Record<string, { op: OpName; ids: string[] }> = {
+  worker: { op: "workers.list", ids: ["name"] },
+  worker_bindings: { op: "workers.settings", ids: ["worker"] },
+  kv_namespace: { op: "kv.namespaces.list", ids: ["id", "title"] },
+  d1_database: { op: "d1.databases.list", ids: ["id", "name"] },
+  r2_bucket: { op: "r2.buckets.list", ids: ["name"] },
+  queue: { op: "queues.list", ids: ["id", "name"] },
+  do_namespace: { op: "do.namespaces.list", ids: ["id", "name"] },
+};
+
+type Seen = { state: "found" | "absent" } | { state: "other_snapshot" } | { state: "partial"; action: Action };
+
+function reviseObservation(d: Decision, snapshot: string, template: string, goal: string): Action {
+  return makeAction(`evidence.integrity:${d.id}:${template}`, {
+    kind: "resolve_conflict",
+    actor: "agent",
+    blocking: [d.id],
+    template,
+    params: { existing: d.id, expect_revision: d.revision },
+    argv: ["review", "<proposal.json>", "--rebase"],
+    doneWhen: `Edit the original proposal or create an update with the decision's key, candidates and selection. Set decision.existing to ${d.id} and decision.expect_revision to the current revision. ${goal} Review the proposal against ${snapshot}.`,
+  });
+}
+
+/**
+ * Only the current snapshot's contents are kept, so an observation naming another snapshot cannot be checked. Absent
+ * from the cited snapshot counts only when that snapshot's listing for the type was complete (spec §8.2); a resource
+ * the listing did show is found whatever its status.
+ */
+function observation(m: Model, d: Decision, text: string): Seen {
+  const o = OBSERVATION.exec(text);
+  const t = o && Object.hasOwn(TYPES, o[2]!) ? TYPES[o[2]!] : undefined; // `constructor` and `__proto__` are not types
+  if (!o || !t) return { state: "absent" }; // it cannot name anything
+  const account = m.account;
+  if (!account || account.id !== o[1]) return { state: "other_snapshot" };
+  const found = account.resources.some((r) => r.type === o[2] && t.ids.some((k) => (r as Record<string, unknown>)[k] === o[3]));
+  if (found) return { state: "found" };
+  // An R2 observation has a name but no jurisdiction. Even a complete listing covers just one jurisdiction.
+  if (t.op === "r2.buckets.list") {
+    return { state: "partial", action: reviseObservation(d, account.id, "r2_observation_unverified",
+      "Verify the bucket in its jurisdiction. Cite an observation actually present in the current snapshot, or revise the affected claims and cite other verifiable evidence.") };
+  }
+  const ops = account.operations.filter((c) => c.op === t.op && (t.op !== "workers.settings" || c.target === o[3]));
+  const incomplete = ops.find((c) => c.status !== "complete");
+  if (ops.length > 0 && !incomplete) return { state: "absent" };
+  if (t.op === "workers.settings") {
+    return { state: "partial", action: reviseObservation(d, account.id, "worker_settings_observation_unverified",
+      "Verify settings for the cited Worker and cite evidence the check can verify, or revise the affected claims.") };
+  }
+  return { state: "partial", action: coverageAction(t.op, incomplete, account.cf_version) };
+}
+
+function toEvidence(ref: Ref): EvidenceRef[] {
+  if ("fact" in ref) return [{ type: "fact", id: ref.fact }];
+  if ("code" in ref) return [{ type: "code", key: ref.code }];
+  const o = OBSERVATION.exec(ref.observation);
+  return o && o[1]!.length <= ID_MAX ? [{ type: "observation", snapshot: o[1]!, resource: `${o[2]}/${o[3]}`.slice(0, 200) }] : [];
+}
+
+export const evidenceIntegrity: Rule = {
+  id: "evidence.integrity",
+  version: 10,
+  kind: "deterministic",
+  maturity: "reviewed",
+  products: [],
+  sources: [],
+  limitations: [
+    "An observation is checked only against the current account snapshot; one that names another snapshot, or any when none is loaded, is unknown, never fail.",
+    "An observation of a resource the snapshot lacks fails only when that listing was complete; a denied, partial or skipped listing is unknown.",
+    "A Worker settings listing covers its named Worker. An unmatched R2 observation is unknown because the reference does not specify a jurisdiction.",
+    "A code key whose file the code scan could not examine is unknown, never fail.",
+  ],
+  reads: ["decisions", "facts", "code", "account"],
+  evaluate(m: Model): CheckResult[] {
+    const codeKeys = new Set(m.code.facts.map((f) => f.key));
+    return m.decisions.map((d) => {
+      const refs = refsOf(d);
+      let missing = 0;
+      const missingFacts: string[] = [];
+      const missingCode: string[] = [];
+      const missingObs: string[] = [];
+      const notCurrent: string[] = [];
+      const retired: string[] = [];
+      let otherSnapshot = 0; // cites a snapshot that is not the one loaded, or none is
+      const partial: Action[] = []; // the listing cannot establish whether the resource is absent
+      const notScanned: string[] = [];
+      for (const ref of refs) {
+        if ("fact" in ref) {
+          const f = m.facts.get(ref.fact);
+          if (!f) {
+            missing++;
+            missingFacts.push(ref.fact);
+          } else if (f.retired) {
+            retired.push(ref.fact);
+          } else if (f.freshness !== "current") {
+            notCurrent.push(ref.fact);
+          }
+        } else if ("code" in ref) {
+          if (!codeKeys.has(ref.code)) {
+            // A file the scan skipped says nothing about its keys: unknown, never absent.
+            const file = notExaminedFile(m, ref.code);
+            if (file === null) {
+              missing++;
+              missingCode.push(ref.code);
+            }
+            else notScanned.push(file);
+          }
+        } else {
+          // Absent from the very snapshot the claim cites means the claim names a resource that is not there.
+          const seen = observation(m, d, ref.observation);
+          if (seen.state === "absent") {
+            missing++;
+            const o = OBSERVATION.exec(ref.observation);
+            missingObs.push(o && Object.hasOwn(TYPES, o[2]!) ? o[2]! : "malformed");
+          }
+          else if (seen.state === "other_snapshot") otherSnapshot++;
+          else if (seen.state === "partial") partial.push(seen.action);
+        }
+      }
+      const firstUnfresh = notCurrent[0] ?? retired[0];
+      const base = {
+        subject: d.id,
+        freshness: firstUnfresh !== undefined ? m.facts.get(firstUnfresh)!.freshness : ("current" as const),
+        provenance: "observed" as const,
+        evidence: refs.flatMap(toEvidence),
+        scope: { examined: [`decision ${d.id}`, `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined },
+      };
+      if (missing > 0) {
+        const parts = [`${missing} of ${refs.length} evidence references do not resolve.`];
+        if (missingFacts.length > 0) parts.push(`Missing facts: ${[...new Set(missingFacts)].slice(0, 5).join(", ")}.`);
+        if (missingCode.length > 0) parts.push(`Missing code: ${[...new Set(missingCode)].slice(0, 5).join(", ")}.`);
+        if (missingObs.length > 0) parts.push(`Missing observations (${missingObs.length}): ${[...new Set(missingObs)].slice(0, 5).join(", ")}.`);
+        return result(evidenceIntegrity, {
+          ...base,
+          status: "fail",
+          severity: "high",
+          message: parts.join(" ").slice(0, 500),
+          actions: [],
+        });
+      }
+      // Nothing cited means nothing was checked, which is not the same as every reference resolving.
+      if (refs.length === 0) {
+        return result(evidenceIntegrity, {
+          ...base,
+          status: "unknown",
+          severity: "medium",
+          message: "The decision cites no evidence, so there is nothing to check.",
+          actions: [
+            makeAction(`evidence.integrity:${d.id}:none`, {
+              kind: "ask_user",
+              actor: "user",
+              blocking: [d.id],
+              template: "decision_no_evidence",
+              params: { decision: d.id },
+              argv: ["check"],
+              doneWhen: `${d.id} cites at least one fact, code key or observation`,
+            }),
+          ],
+        });
+      }
+      const actions = [
+        ...notCurrent.map((id) =>
+          makeAction(`evidence.integrity:${id}`, {
+            kind: "fetch_source",
+            actor: "agent",
+            blocking: [d.id],
+            template: "fact_not_current",
+            params: { fact: id },
+            argv: ["sources", "sync"],
+            doneWhen: `${id} is current`,
+          }),
+        ),
+        ...[...new Set(retired)].map((id) =>
+          makeAction(`evidence.integrity:${d.id}:retired:${id}`, {
+            kind: "resolve_conflict",
+            actor: "agent",
+            blocking: [d.id],
+            template: "fact_retired",
+            params: { existing: d.id, expect_revision: d.revision, fact: id },
+            argv: ["review", "<proposal.json>", "--rebase"],
+            doneWhen: `Edit the original proposal or create an update with the decision's key, candidates and selection. Set decision.existing to ${d.id} and decision.expect_revision to the current revision. Replace or remove retired fact ${id}, then review the proposal.`,
+          }),
+        ),
+        ...[...new Map(partial.map((a) => [a.id, a])).values()],
+        ...(notScanned.length > 0
+          ? [
+              makeAction(`evidence.integrity:${d.id}:unexamined`, {
+                kind: "ask_user",
+                actor: "user",
+                blocking: [d.id],
+                template: "code_not_examined",
+                params: { decision: d.id, count: notScanned.length },
+                argv: ["check"],
+                doneWhen: `${[...new Set(notScanned)].slice(0, 3).join(", ")} is examined by the code scan`.slice(0, 300),
+              }),
+            ]
+          : []),
+        // The cited snapshot was replaced by a newer one (its ID follows its content), so inspecting again cannot bring it back.
+        ...(otherSnapshot > 0 && m.account
+          ? [
+              reviseObservation(d, m.account.id, "observation_other_snapshot",
+                "Replace the old observation references with observations verified in the current snapshot. Have the updated claims judged again if the decision previously had judgments."),
+            ]
+          : []),
+        ...(otherSnapshot > 0 && !m.account
+          ? [
+              makeAction(`evidence.integrity:${d.id}:observation`, {
+                kind: "refresh_snapshot",
+                actor: "agent",
+                blocking: [d.id],
+                template: "observation_unverified",
+                params: { decision: d.id, count: otherSnapshot },
+                argv: ["inspect", "--account"],
+                doneWhen: "an account snapshot is loaded",
+              }),
+            ]
+          : []),
+      ];
+      if (actions.length > 0) {
+        const factSummary = retired.length > 0
+          ? `${notCurrent.length} cited facts are not current, ${retired.length} cited facts are retired`
+          : `${notCurrent.length} cited facts are not current`;
+        return result(evidenceIntegrity, {
+          ...base,
+          status: "unknown",
+          severity: "high",
+          message: `${factSummary}, ${otherSnapshot + partial.length} observations cannot be checked against the account snapshot and ${notScanned.length} code keys are in files the scan did not examine.`,
+          actions,
+        });
+      }
+      return result(evidenceIntegrity, { ...base, status: "pass", severity: "info", message: `All ${refs.length} evidence references resolve.`, actions: [] });
+    });
+  },
+};

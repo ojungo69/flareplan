@@ -1,0 +1,141 @@
+{
+  "format": "wrangler-jsonc",
+  "file": "wrangler.jsonc",
+  "file_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000011",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "environments": [
+    {
+      "name": "default",
+      "worker_name": "booking-app",
+      "worker_name_provenance": "documented",
+      "account_id_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000012",
+      "bindings": [
+        {
+          "type": "kv",
+          "name": "AUTH_CACHE",
+          "id": "00000000000000000000000000000001",
+          "remote": false
+        },
+        {
+          "type": "d1",
+          "name": "DB",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "database_name": "example-db",
+          "migrations_dir": "migrations",
+          "remote": false
+        },
+        {
+          "type": "r2",
+          "name": "FILES",
+          "bucket_name": "example-bucket",
+          "jurisdiction": "default",
+          "remote": true
+        },
+        {
+          "type": "queue_producer",
+          "name": "NOTIFY",
+          "queue": "example-queue"
+        },
+        {
+          "type": "durable_object",
+          "name": "SLOTS",
+          "class_name": "SlotCoordinator",
+          "script_name": null
+        },
+        {
+          "type": "service",
+          "name": "AUTH",
+          "service": "example-auth-worker"
+        },
+        {
+          "type": "var",
+          "name": "KILL_SWITCH_CACHE_MS",
+          "kept_value": "30000",
+          "value_type": "string",
+          "length": 5
+        },
+        {
+          "type": "var",
+          "name": "API_TOKEN",
+          "kept_value": null,
+          "value_type": "string",
+          "length": 40
+        },
+        {
+          "type": "other",
+          "name": null,
+          "config_key": "ai",
+          "remote": false
+        }
+      ],
+      "queue_consumers": [
+        {
+          "queue": "example-queue",
+          "max_retries": 3,
+          "dead_letter_queue": null
+        }
+      ],
+      "secrets_required": [
+        "STRIPE_KEY"
+      ],
+      "crons": [
+        "*/5 * * * *"
+      ],
+      "do": {
+        "exports": [
+          {
+            "class_name": "SlotCoordinator",
+            "state": "created",
+            "storage": "sqlite"
+          }
+        ],
+        "migrations": []
+      },
+      "unresolved": []
+    },
+    {
+      "name": "staging",
+      "worker_name": "booking-app-staging",
+      "worker_name_provenance": "inferred",
+      "account_id_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000012",
+      "bindings": [
+        {
+          "type": "kv",
+          "name": "AUTH_CACHE",
+          "id": "00000000000000000000000000000002",
+          "remote": false
+        }
+      ],
+      "queue_consumers": [],
+      "secrets_required": [],
+      "crons": [],
+      "do": {
+        "exports": [
+          {
+            "class_name": "SlotCoordinator",
+            "state": "created",
+            "storage": "sqlite"
+          }
+        ],
+        "migrations": []
+      },
+      "unresolved": [
+        {
+          "key": "migrations",
+          "reason": "inheritance_unknown"
+        }
+      ]
+    }
+  ],
+  "unknown_keys": [
+    {
+      "path": "foo",
+      "line": 42
+    }
+  ],
+  "dynamic": [],
+  "candidates": [
+    "wrangler.jsonc"
+  ]
+}

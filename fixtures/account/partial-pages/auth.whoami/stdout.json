@@ -1,0 +1,29 @@
+{
+ "authenticated": true,
+ "authSource": "oauth",
+ "email": "user@example.invalid",
+ "expiresAt": "2026-01-01T00:00:00Z",
+ "profile": {
+  "name": "default",
+  "overridden": false,
+  "source": "default"
+ },
+ "scopes": [
+  "account:read",
+  "workers:read"
+ ],
+ "tokenValid": true,
+ "accounts": [
+  {
+   "created_on": "2026-01-01T00:00:00Z",
+   "id": "00000000000000000000000000000001",
+   "legacy_flags": {},
+   "name": "example-account-1",
+   "settings": {
+    "abuse_contact_email": "user@example.invalid",
+    "enforce_twofactor": false
+   },
+   "type": "standard"
+  }
+ ]
+}

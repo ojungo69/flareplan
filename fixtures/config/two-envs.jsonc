@@ -1,0 +1,20 @@
+{
+  "name": "example-api",
+  "main": "src/index.ts",
+  "account_id": "0000000000000000000000000000a001",
+  "kv_namespaces": [{ "binding": "BOOKINGS", "id": "0000000000000000000000000000000a" }],
+  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
+  "exports": { "Room": { "type": "durable-object", "state": "created", "storage": "sqlite" } },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "triggers": { "crons": ["0 * * * *"] },
+  "env": {
+    "staging": {
+      "kv_namespaces": [{ "binding": "BOOKINGS", "id": "0000000000000000000000000000000b" }],
+    },
+    "production": {
+      "name": "example-api-live",
+      "kv_namespaces": [{ "binding": "BOOKINGS", "id": "0000000000000000000000000000000c" }],
+      "d1_databases": [{ "binding": "DB", "database_id": "0000000000000000000000000000d002" }],
+    },
+  },
+}

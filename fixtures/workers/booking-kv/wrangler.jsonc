@@ -1,0 +1,16 @@
+// Booking API fixture. Every ID is fake. Two canaries are planted on purpose and must never
+// appear in FlarePlan output: the account_id below and the API_TOKEN value.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "booking-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "account_id": "00000000000000000000000000000001",
+  "kv_namespaces": [
+    // Slots are confirmed with a read-then-write on this namespace.
+    { "binding": "BOOKINGS", "id": "0000000000000000000000000000000a" },
+  ],
+  "vars": {
+    "API_TOKEN": "FLAREPLAN_CANARY_TOKEN_0001",
+  },
+}

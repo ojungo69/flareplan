@@ -1,0 +1,11 @@
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+✔ test/fake.test.mjs (67.667792ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 72.837583

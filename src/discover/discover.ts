@@ -1,0 +1,218 @@
+import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { DiscoverResult, type Model, type Product } from "../core/schema/model.ts";
+import type { Requirement } from "../core/schema/records.ts";
+import type { DirectoryEntry } from "./directory.ts";
+import { guessCapabilities } from "./lexicon.ts";
+
+export { guessCapabilities } from "./lexicon.ts";
+
+type Candidate = DiscoverResult["candidates"][number];
+type Catalog = Model["catalog"];
+
+const PRE_GA = new Set(["beta", "private-beta"]);
+const uniq = <T>(xs: T[]) => [...new Set(xs)];
+const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) =>
+  claim.fact_ids.length > 0 &&
+  claim.fact_ids.every((id) => {
+    const fact = facts.get(id);
+    return fact?.freshness === "current" && !fact.set_aside && !fact.retired;
+  });
+const provides = (p: Product, capability: string, facts: Model["facts"]) => p.capabilities.some((c) => c.capability === capability && currentEvidence(c, facts));
+
+// Wrangler config keys for products that have no typed Binding variant; the config reader reports them as "other".
+const OTHER_KEY_PRODUCT: Record<string, string> = { hyperdrive: "hyperdrive", vectorize: "vectorize", ai: "workers-ai", workflows: "workflows" };
+
+function envProducts(env: NonNullable<Model["config"]>["environments"][number]): Set<string> {
+  const used = new Set<string>();
+  if (env.queue_consumers.length > 0) used.add("queues");
+  for (const b of env.bindings) {
+    if (b.type === "kv" || b.type === "d1" || b.type === "r2") used.add(b.type);
+    else if (b.type === "queue_producer") used.add("queues");
+    else if (b.type === "durable_object") used.add("durable-objects");
+    else if (b.type === "other") {
+      const product = OTHER_KEY_PRODUCT[b.config_key.split(/[.[]/)[0] ?? ""];
+      if (product) used.add(product);
+    }
+  }
+  return used;
+}
+
+const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
+
+/** True when the environments bind different products, so "this project uses X" holds only for some of them. */
+export function environmentsDiffer(m: Model): boolean {
+  const sets = (m.config?.environments ?? []).map(envProducts);
+  return sets.some((s) => !sameSet(s, sets[0]!));
+}
+
+/** The catalog product a code fact belongs to; undefined for facts that name none (env.use, handler, fetch.external). */
+export function factProduct(kind: string): string | undefined {
+  if (kind.startsWith("kv.")) return "kv";
+  if (kind.startsWith("d1.")) return "d1";
+  if (kind.startsWith("queue.")) return "queues";
+  return kind === "do.class" ? "durable-objects" : undefined;
+}
+
+const PRODUCT_CONFIG_KEYS: Record<string, readonly string[]> = {
+  kv: ["kv_namespaces"],
+  d1: ["d1_databases"],
+  r2: ["r2_buckets"],
+  queues: ["queues", "queues.producers", "queues.consumers"],
+  "durable-objects": ["durable_objects", "durable_objects.bindings", "migrations", "exports"],
+};
+
+function envMayHaveProduct(env: NonNullable<Model["config"]>["environments"][number], product: string): boolean {
+  const keys = PRODUCT_CONFIG_KEYS[product] ?? [];
+  return env.unresolved.some((u) => u.key === "*" || keys.includes(u.key));
+}
+
+/**
+ * Catalog products used in every environment. The code facts add a product only when no environment list rules it out:
+ * code that calls a binding declared in staging alone is not status quo for production, whereas an environment whose
+ * bindings for that product are unresolved cannot rule it out. Without a readable config the code facts are all there is.
+ */
+export function productsInUse(m: Model): string[] {
+  const envs = m.config?.environments ?? [];
+  const sets = envs.map(envProducts);
+  const used = new Set<string>(sets.length === 0 ? [] : [...sets[0]!].filter((x) => sets.every((s) => s.has(x))));
+  for (const f of m.code.facts) {
+    const product = factProduct(f.kind);
+    if (product && envs.every((env, i) => sets[i]!.has(product) || envMayHaveProduct(env, product))) used.add(product);
+  }
+  return m.catalog.products.map((p) => p.id).filter((id) => used.has(id));
+}
+
+function unconfirmedProducts(m: Model, inUse: readonly string[]): Set<string> {
+  const envs = m.config?.environments ?? [];
+  const sets = envs.map(envProducts);
+  return new Set(inUse.filter((id) => envs.length === 0 || !sets.every((s) => s.has(id))));
+}
+
+/** The Directory entries that no catalog product accounts for, matched by docs URL (never by name). */
+export function unclassifiedProducts(directory: DirectoryEntry[], catalog: Catalog): { slug: string; name: string }[] {
+  const known = new Set(catalog.products.map((p) => new URL(p.docs_url).href));
+  return directory.filter((e) => !known.has(new URL(e.url).href)).map((e) => ({ slug: e.slug, name: e.name }));
+}
+
+interface Mode {
+  /** Capabilities nobody here claims cannot be called missing: the product list may be partial. */
+  incomplete?: boolean;
+  /** An external system's capabilities are not in the catalog, so what it gives is unverified. */
+  external?: boolean;
+  /** A claim whose facts are not all current in here is no longer established. */
+  facts: Model["facts"];
+  /** Products carried over as status quo whose use is unconfirmed in at least one environment. */
+  unconfirmed?: ReadonlySet<string>;
+  /** Unconfirmed status-quo products that this candidate adopts by configuring them explicitly across environments. */
+  configured?: ReadonlySet<string>;
+}
+
+function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: string[], needed: string[], mode: Mode): Candidate {
+  const chosen = catalog.products.filter((p) => ids.includes(p.id));
+  const out: Candidate = { key, kind, products: chosen.map((p) => p.id), satisfies: [], missing: [], unverified: [], facts: [], conditions: [] };
+  for (const capability of needed) {
+    const claims = chosen.flatMap((p) => p.capabilities.filter((c) => c.capability === capability));
+    if (claims.length > 0) {
+      // A claim whose facts went stale, into conflict or away is no longer established; a claim without facts has none to lose.
+      // A claim that rests only on a product still in beta is not confirmed for production use.
+      const preGa = !chosen.some((p) => !PRE_GA.has(p.status.value) && provides(p, capability, mode.facts));
+      const established = chosen.some((p) => !PRE_GA.has(p.status.value) && !mode.unconfirmed?.has(p.id) && provides(p, capability, mode.facts));
+      const statusFacts = preGa ? claims.flatMap((c) => chosen.find((p) => p.id === c.product)?.status.fact_ids ?? []) : [];
+      (established ? out.satisfies : out.unverified).push(capability);
+      out.facts.push({ capability, fact_ids: uniq([...claims.flatMap((c) => c.fact_ids), ...statusFacts]) });
+      const notedConfigured = new Set<string>();
+      for (const c of claims) {
+        if (c.condition !== null) out.conditions!.push({ product: c.product, capability, condition: c.condition });
+        if (mode.configured?.has(c.product) && !notedConfigured.has(c.product)) {
+          notedConfigured.add(c.product);
+          out.conditions!.push({
+            product: c.product,
+            capability,
+            condition: `Configure ${c.product} explicitly in every environment where its binding is missing or unresolved.`,
+          });
+        }
+      }
+    } else {
+      const gaps = chosen.flatMap((p) => (p.gaps ?? []).filter((g) => g.capability === capability));
+      const gapFacts = uniq(gaps.flatMap((g) => g.fact_ids));
+      out.facts.push({ capability, fact_ids: gapFacts });
+      // "Missing" is a negative claim: it needs a documented gap in every chosen product. A product the catalog is silent
+      // about (Hyperdrive's external database, say) may give the capability, so one product's gap is not enough.
+      const everyProductGap = chosen.length > 0 && chosen.every((p) => (p.gaps ?? []).some((g) => g.capability === capability && g.fact_ids.length > 0 && currentEvidence(g, mode.facts)));
+      (mode.incomplete || mode.external || !everyProductGap ? out.unverified : out.missing).push(capability);
+    }
+  }
+  return out;
+}
+
+/**
+ * Candidate designs for a requirement (spec §10): status quo and minimal change always, other ways to cover what is
+ * missing, and keeping an external system when the requirement has one. No scores. `directory` is the product listing
+ * already fetched by the caller; without it `unclassified_products` is empty because nothing was checked.
+ */
+export function discover(req: Requirement, m: Model, directory: DirectoryEntry[] = []): DiscoverResult {
+  const catalog = m.catalog;
+  const known = new Set(catalog.capabilities.map((c) => c.id));
+  // Capabilities the agent wrote win; the lexicon guess only fills in when none are declared.
+  const unknown = req.input.capabilities.filter((c) => !known.has(c));
+  if (unknown.length > 0) {
+    const allowed = [...known];
+    throw new FlareplanError("E_VALIDATION", { path: "requirement.input.capabilities", expected: "capability ids from the catalog", got: String(unknown.length), allowed, did_you_mean: didYouMean(unknown[0]!.slice(0, 80), allowed) });
+  }
+  const declared = req.input.capabilities.length > 0;
+  const capabilities = uniq(declared ? req.input.capabilities : guessCapabilities(`${req.input.title}\n${req.input.statement}`).map((g) => g.capability));
+
+  const inUse = productsInUse(m);
+  const unconfirmed = unconfirmedProducts(m, inUse);
+  // A partly scanned repo (code.scope.not_examined) or environments that bind different products cannot prove an absence.
+  const inventoryComplete = m.config !== null && m.config.dynamic.length === 0 && m.config.environments.every((e) => e.unresolved.length === 0) && m.code.scope.not_examined.length === 0 && !environmentsDiffer(m);
+  const mode: Mode = { incomplete: !inventoryComplete, facts: m.facts, unconfirmed };
+  const statusQuo = candidate(catalog, "status-quo", "status-quo", inUse, capabilities, mode);
+  const candidates: Candidate[] = [statusQuo];
+
+  // A beta product is still worth showing when no current GA claim exists. Its candidate stays unverified.
+  const lacking = capabilities.filter((c) => !statusQuo.satisfies.includes(c));
+  const gaCoverage = new Set(lacking.filter((c) => catalog.products.some((p) => !PRE_GA.has(p.status.value) && provides(p, c, m.facts))));
+  const covers = (p: Product, c: string) => (!PRE_GA.has(p.status.value) || !gaCoverage.has(c)) && provides(p, c, m.facts);
+
+  const rank = (p: Product) => (PRE_GA.has(p.status.value) ? 1 : 0);
+  const partialRank = (p: Product) => (unconfirmed.has(p.id) ? 0 : 1);
+  // Greedy cover of what the status quo lacks: include unconfirmed products so minimal-change can explicitly configure them across all environments.
+  const unused = catalog.products.filter((p) => !inUse.includes(p.id) || unconfirmed.has(p.id));
+  const score = (rest: string[]) => unused.map((p) => ({ p, n: rest.filter((c) => covers(p, c)).length })).filter((x) => x.n > 0);
+  const plan = (first?: Product): string[] => {
+    const added: string[] = first ? [first.id] : [];
+    let rest = lacking.filter((c) => !first || !covers(first, c));
+    for (;;) {
+      const best = score(rest)
+        .filter((x) => !added.includes(x.p.id))
+        .sort((a, b) => b.n - a.n || rank(a.p) - rank(b.p) || partialRank(a.p) - partialRank(b.p))[0];
+      if (!best) break;
+      added.push(best.p.id);
+      rest = rest.filter((c) => !covers(best.p, c));
+    }
+    return added;
+  };
+  const plannedMode = (planned: readonly string[]): Mode => {
+    const remaining = new Set([...unconfirmed].filter((id) => !planned.includes(id)));
+    const configured = new Set(planned.filter((id) => unconfirmed.has(id)));
+    return { ...mode, unconfirmed: remaining, configured };
+  };
+
+  const minimal = plan();
+  candidates.push(candidate(catalog, "minimal-change", "minimal-change", uniq([...inUse, ...minimal]), capabilities, plannedMode(minimal)));
+  const first = score(lacking);
+  const top = Math.max(0, ...first.map((x) => x.n));
+  for (const { p } of first.filter((x) => x.n === top && x.p.id !== minimal[0])) {
+    const extra = plan(p);
+    candidates.push(candidate(catalog, `add-${p.id}`, "new-service", uniq([...inUse, ...extra]), capabilities, plannedMode(extra)));
+  }
+
+  const { source_of_truth, external_writers } = req.input.semantics;
+  if (source_of_truth === "external" || (external_writers ?? []).length > 0) {
+    const extra = source_of_truth === "external" ? ["hyperdrive"] : [];
+    candidates.push(candidate(catalog, "keep-external", "keep-external", [...inUse, ...extra], capabilities, { external: true, facts: m.facts, unconfirmed }));
+  }
+
+  return DiscoverResult.parse({ capabilities, capabilities_source: declared ? "declared" : "guessed", candidates, unclassified_products: unclassifiedProducts(directory, catalog) });
+}

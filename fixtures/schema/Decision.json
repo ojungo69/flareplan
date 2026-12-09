@@ -1,0 +1,186 @@
+{
+  "kind": "Decision",
+  "schema_version": 1,
+  "id": "DEC-booking-write-path-3f9a",
+  "parent_revision": null,
+  "updated_at": "2026-12-06T05:40:00Z",
+  "updated_by": "agent",
+  "key": "booking-write-path",
+  "title": "予約の書き込み経路",
+  "status": "proposed",
+  "review": "draft",
+  "requirements": [
+    "REQ-no-double-booking"
+  ],
+  "context": "予約の確定はいま KV の get→put で行っている。",
+  "drivers": [
+    "二重予約を防ぐ",
+    "既存の D1 を活かす"
+  ],
+  "candidates": [
+    {
+      "key": "status-quo",
+      "kind": "status-quo",
+      "title": "いまの KV の get→put のまま",
+      "products": [
+        "kv"
+      ],
+      "claims": [
+        {
+          "about": "REQ-no-double-booking",
+          "verdict": "contradicts",
+          "text": "KV は原子的な読み書きに向かない。",
+          "evidence": [
+            {
+              "fact": "SF-kv-no-atomic"
+            },
+            {
+              "code": "kv.read-then-write:src/booking.ts#claimSlot"
+            },
+            {
+              "observation": "SNAP-account-7b1d:kv_namespace/00000000000000000000000000000001"
+            }
+          ],
+          "by": "agent",
+          "provenance": "inferred"
+        }
+      ]
+    },
+    {
+      "key": "d1-conditional-update",
+      "kind": "minimal-change",
+      "title": "D1 の条件付き UPDATE で確定する",
+      "products": [
+        "d1"
+      ],
+      "claims": [
+        {
+          "about": "REQ-no-double-booking",
+          "verdict": "supports",
+          "text": "条件付き UPDATE と changes の確認で、勝者を 1 件にできる。",
+          "evidence": [
+            {
+              "fact": "SF-d1-conditional-update"
+            }
+          ],
+          "by": "agent",
+          "provenance": "inferred"
+        }
+      ],
+      "obligations": [
+        {
+          "key": "single-winner",
+          "level": 1,
+          "statement": "同じ枠への同時要求 20 件で、成功は 1 件だけ",
+          "test": {
+            "runner": "vitest",
+            "file": "test/booking.concurrency.test.ts",
+            "args": [
+              "--reporter",
+              "json"
+            ]
+          },
+          "negative_control": {
+            "env": {
+              "BOOKING_IMPL": "kv"
+            },
+            "expect": "fail"
+          }
+        }
+      ]
+    }
+  ],
+  "selected": "d1-conditional-update",
+  "not_selected": [
+    {
+      "candidate": "status-quo",
+      "state": "rejected",
+      "reason": "単一の勝者を保証できない。",
+      "reconsider_when": [
+        {
+          "fact_changed": "SF-kv-no-atomic"
+        },
+        {
+          "code_changed": "src/booking.ts"
+        }
+      ]
+    }
+  ],
+  "obligations": [
+    {
+      "id": "OBL-single-winner-5d2e",
+      "candidate": "d1-conditional-update",
+      "statement": "同じ枠への同時要求 20 件で、成功は 1 件だけ",
+      "level": 1,
+      "test": {
+        "runner": "vitest",
+        "file": "test/booking.concurrency.test.ts",
+        "file_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000051",
+        "args": [
+          "--reporter",
+          "json"
+        ]
+      },
+      "negative_control": {
+        "env": {
+          "BOOKING_IMPL": "kv"
+        },
+        "expect": "fail"
+      },
+      "status": "passed",
+      "last_run": {
+        "run": "sha256:0000000000000000000000000000000000000000000000000000000000000052",
+        "at": "2026-12-06T05:40:00Z",
+        "exit_code": 0,
+        "tests_counted": 1,
+        "output_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000053",
+        "inputs_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000054",
+        "negative_control": "failed_as_expected",
+        "local": true
+      },
+      "strength": "strong",
+      "reviewed_by_human": false
+    }
+  ],
+  "deps": {
+    "requirements": {
+      "REQ-no-double-booking": "sha256:977aac353cd09e6a33370b0bfcaeb802cb2b7caa5f81fbc20ca060de3a852f6d"
+    },
+    "facts": {
+      "SF-kv-no-atomic": "sha256:0000000000000000000000000000000000000000000000000000000000000061",
+      "SF-d1-conditional-update": "sha256:0000000000000000000000000000000000000000000000000000000000000062"
+    },
+    "code": {
+      "kv.read-then-write:src/booking.ts#claimSlot": "sha256:0000000000000000000000000000000000000000000000000000000000000063",
+      "src/booking.ts": "sha256:0000000000000000000000000000000000000000000000000000000000000022"
+    },
+    "snapshot": "SNAP-code-3e7c",
+    "rules": {
+      "kv.atomic-requirement": 1,
+      "evidence.integrity": 1
+    }
+  },
+  "inputs_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000064",
+  "judgments": [
+    {
+      "about": {
+        "requirement": "REQ-no-double-booking",
+        "candidate": "d1-conditional-update"
+      },
+      "verdict": "supports",
+      "reasoning": "条件付き UPDATE で確認と書き込みを一つの文にするので、同時の要求でも勝者は 1 件になる。",
+      "evidence": [
+        {
+          "fact": "SF-d1-conditional-update",
+          "quote_used": "check the condition and write in the same `UPDATE ... WHERE ... RETURNING ...` statement. D1 applies the check and the write together."
+        },
+        {
+          "code": "d1.statement:src/booking.ts#reserve"
+        }
+      ],
+      "accepted": true,
+      "reason": null
+    }
+  ],
+  "revision": "sha256:88a49beefe7e3d4d273b55b9d39c56938b82974e47f260a1d78a3a6f8713eb91"
+}

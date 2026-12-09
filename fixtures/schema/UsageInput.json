@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "plan": "paid",
+  "scenarios": {
+    "low": {
+      "workers.requests": 1000000,
+      "kv.reads": 500000,
+      "kv.writes": 1000
+    },
+    "mid": {
+      "workers.requests": 6000000,
+      "kv.reads": 3000000,
+      "kv.writes": 10000,
+      "d1.rows_written": 20000
+    },
+    "high": {
+      "workers.requests": 30000000,
+      "kv.reads": 15000000,
+      "kv.writes": 100000,
+      "d1.rows_written": 200000
+    }
+  },
+  "provenance": "estimated"
+}

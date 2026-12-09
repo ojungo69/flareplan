@@ -1,0 +1,21 @@
+id: "05"
+title: A queue consumer that ignores duplicate delivery
+domain: review
+answerable: true
+owner: Task 12
+repo: ../../../fixtures/workers/notify-queue
+steps:
+  - run: [check]
+expect:
+  - rule: queues.batch-redelivery
+    status: unknown
+    basis: [SF-queues-batch-retry-whole, SF-queues-at-least-once]
+  - rule: queues.idempotency
+    status: unknown
+    basis: [SF-queues-at-least-once, SF-queues-idempotency-key]
+  - action_kind: run_obligation
+    basis: [SF-queues-at-least-once]
+    spec: "§9.3 (duplicate-delivery test template)"
+  - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
+    basis: [SF-vars-not-for-secrets]
+    spec: "§14"

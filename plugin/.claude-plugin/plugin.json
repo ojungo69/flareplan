@@ -1,0 +1,13 @@
+{
+  "name": "flareplan",
+  "version": "0.1.0",
+  "description": "Evidence-carrying, re-verifiable design decisions for Cloudflare Workers projects",
+  "network": {
+    "hosts": [
+      "developers.cloudflare.com",
+      "blog.cloudflare.com",
+      "raw.githubusercontent.com",
+      "api.cloudflare.com"
+    ]
+  }
+}

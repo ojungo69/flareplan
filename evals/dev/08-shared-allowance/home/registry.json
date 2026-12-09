@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "projects": [
+    { "repo": "{{repo:main}}", "project": "booking-app", "account_label": "main" },
+    { "repo": "{{repo:admin}}", "project": "booking-admin", "account_label": "main" }
+  ],
+  "accounts": [{ "label": "main", "hash": "sha256:e0cca2965509df678c8064f5e0b9076016fa752f88a6c749768db83479450cc5" }]
+}

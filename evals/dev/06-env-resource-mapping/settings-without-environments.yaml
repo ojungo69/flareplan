@@ -1,0 +1,4 @@
+project: booking-app
+config: wrangler.jsonc
+accounts:
+  main: { cf_profile: default }

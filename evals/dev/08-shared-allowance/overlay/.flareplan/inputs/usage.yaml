@@ -1,0 +1,7 @@
+version: 1
+plan: paid
+provenance: estimated
+scenarios:
+  low: { workers.requests: 7000000, d1.storage_gb: 3 }
+  mid: { workers.requests: 7000000, d1.storage_gb: 3 }
+  high: { workers.requests: 7000000, d1.storage_gb: 3 }

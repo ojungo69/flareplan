@@ -1,0 +1,22 @@
+{
+  "packet": "PKT-booking-write-path-3f9a-d1",
+  "judgments": [
+    {
+      "about": {
+        "requirement": "REQ-no-double-booking",
+        "candidate": "d1-conditional-update"
+      },
+      "verdict": "supports",
+      "reasoning": "条件付き UPDATE で確認と書き込みを一つの文にするので、同時の要求でも勝者は 1 件になる。",
+      "evidence": [
+        {
+          "fact": "SF-d1-conditional-update",
+          "quote_used": "check the condition and write in the same `UPDATE ... WHERE ... RETURNING ...` statement. D1 applies the check and the write together."
+        },
+        {
+          "code": "d1.statement:src/booking.ts#reserve"
+        }
+      ]
+    }
+  ]
+}

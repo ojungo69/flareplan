@@ -1,0 +1,39 @@
+{
+  "code": "E_UNKNOWN_FACT",
+  "path": "/candidates/0/claims/0/evidence/0/fact",
+  "expected": "a fact ID present in the ledger or the seed catalog",
+  "got": "SF-kv-no-atomik",
+  "allowed": [
+    "SF-kv-no-atomic",
+    "SF-kv-last-write-wins"
+  ],
+  "did_you_mean": [
+    "SF-kv-no-atomic"
+  ],
+  "fix": {
+    "id": "ACT-add-fact-9a1b",
+    "kind": "fetch_source",
+    "actor": "agent",
+    "blocking": [],
+    "why": {
+      "template": "fact_unknown",
+      "params": {
+        "got": "SF-kv-no-atomik"
+      }
+    },
+    "do": {
+      "argv": [
+        "flareplan",
+        "sources",
+        "add",
+        "<url>",
+        "--quote",
+        "<quote>",
+        "--claim",
+        "<claim>"
+      ]
+    },
+    "done_when": "the proposal cites only facts that exist",
+    "attempts": 0
+  }
+}

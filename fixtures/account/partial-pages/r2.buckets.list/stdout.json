@@ -1,0 +1,48 @@
+{
+ "buckets": [
+  {
+   "name": "example-name-16",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-26",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-27",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-28",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-29",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-30",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-31",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-32",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-33",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-34",
+   "creation_date": "2026-01-01T00:00:00Z"
+  },
+  {
+   "name": "example-name-35",
+   "creation_date": "2026-01-01T00:00:00Z"
+  }
+ ]
+}

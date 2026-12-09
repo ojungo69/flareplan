@@ -1,0 +1,452 @@
+import { lstat, readdir } from "node:fs/promises";
+import { posix } from "node:path";
+import { FlareplanError } from "../../core/errors.ts";
+import { containsHomePath, readFileCapped, safePath } from "../../core/paths.ts";
+import type { Untrusted } from "../../core/schema/actions.ts";
+import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
+import type { ProjectConfig } from "../../core/schema/config.ts";
+import { type BindingKinds, type ParsedFile, parseSources, type SourceFile, type TypeImportKind } from "./scan.ts";
+import type { TypeImportModes } from "./tsconfig.ts";
+
+type NotExamined = Scope["not_examined"];
+export type ResolvedTypeImports = Map<string, Map<TypeImportKind, Map<string, string>>>;
+
+export const WALK_LIMITS = { maxFiles: 5000, maxFileBytes: 1024 * 1024, maxDepth: 50 } as const;
+/** Source text held at once (characters): a repository of many files near the per-file cap must not exhaust the heap. */
+const MAX_TOTAL_CHARS = 64 * 1024 * 1024;
+export const PARSE_TIMEOUT_MS = 20_000;
+
+const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const DECLARATION = /\.d\.[cm]?ts$/;
+const CODE_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const JS_TO_TS: Record<string, string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+// A code key cannot hold whitespace, '#', a quote, a backtick or an invisible or control character (UNSAFE_CHARS), and must fit 300 characters with its kind and symbol.
+const UNSAFE_RE = new RegExp(`[${UNSAFE_CHARS}]`, "u");
+const UNKEYABLE = new RegExp(`[\\s#'\`${UNSAFE_CHARS}]`, "u");
+const MAX_SCOPE_ITEM = 300;
+const KEYABLE = (p: string) => !UNKEYABLE.test(p) && p.length <= 200;
+
+function langOf(path: string): SourceFile["lang"] {
+  if (DECLARATION.test(path)) return "dts";
+  if (/\.[jt]sx$/.test(path)) return "tsx";
+  return /\.[cm]?ts$/.test(path) ? "ts" : "js";
+}
+
+/** Why a read failed, as a scope reason. Only FlareplanError and errno errors are expected here. */
+function reasonOf(e: unknown): NotExamined[number]["reason"] {
+  if (e instanceof FlareplanError) {
+    if (e.code === "E_VALIDATION") return "too_large";
+    if (e.code === "E_NOT_FOUND") return "not_configured";
+    return "outside_root";
+  }
+  const code = (e as NodeJS.ErrnoException | null)?.code;
+  if (code === "ENOENT") return "not_configured";
+  if (typeof code === "string") return "other";
+  throw e;
+}
+
+// Files that hold real values (`.dev.vars`, `.dev.vars.staging`, `.env.local`, …): only the two example files are
+// read, by exact name (spec §8.1). Matched in lower case, since macOS volumes open `.DEV.VARS` as `.dev.vars`.
+const SECRET_FILE = /^\.(?:dev\.vars(?:\..*)?|env)/;
+const EXAMPLE_FILES = new Set([".dev.vars.example", ".env.example"]);
+
+/** A file under the repo, never through a symlink (spec §8.1); null and a scope entry when it cannot be read. */
+export async function readInside(repo: string, rel: string, maxBytes: number, notExamined: NotExamined): Promise<string | null> {
+  if (containsHomePath(rel)) {
+    notExamined.push({ item: "home-path target omitted", reason: "outside_root" });
+    return null;
+  }
+  // The single read path, so a config `main` or an import cannot point it at a secrets file.
+  const name = posix.basename(posix.normalize(rel.replaceAll("\\", "/")));
+  if (SECRET_FILE.test(name.toLowerCase()) && !EXAMPLE_FILES.has(name)) {
+    notExamined.push({ item: rel.slice(0, 300), reason: "other" });
+    return null;
+  }
+  try {
+    return await readFileCapped(await safePath(repo, rel), maxBytes);
+  } catch (e) {
+    notExamined.push({ item: rel, reason: reasonOf(e) });
+    return null;
+  }
+}
+
+const WALK_CAP = /^(.+?) and later files(?: under (.+?))?: (?:file|entry|omission) cap \d+ reached$/;
+const UNRESOLVED_ENTRYPOINT = /: unresolved main entrypoint$/;
+const UNEXAMINED_CONFIG_MAIN = /#(?:environments\[\d+\]\.)?main$/;
+
+function configMainPath(config: ProjectConfig | null | undefined, item: string): string | null {
+  if (!config || !item.startsWith(`${config.file}#`)) return null;
+  const suffix = item.slice(config.file.length + 1);
+  const env = /^environments\[(\d+)\]\.main$/.exec(suffix);
+  const raw = suffix === "main" ? config.main : env ? config.environments[Number(env[1])]?.main : null;
+  if (!raw || raw.startsWith("/") || raw.startsWith("\\") || /^[A-Za-z]:/.test(raw)) return null;
+  return posix.normalize(posix.join(posix.dirname(config.file), raw));
+}
+
+function atOrAfter(file: string, firstSkipped: string): boolean {
+  if (firstSkipped === ".") return true;
+  const a = file.split("/");
+  const b = firstSkipped.split("/");
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    if (a[i] !== b[i]) return a[i]! > b[i]!;
+  }
+  return a.length >= b.length;
+}
+
+/**
+ * Whether `code.scope.not_examined` leaves `file` unexamined: exact file, parent directory, root ".",
+ * walk file/entry/omission cap when the file is absent from `code.files`, or (when `includeInFile`) an in-file gap.
+ */
+export function isFileNotExamined(
+  code: { config?: ProjectConfig | null; files: readonly { path: string }[]; scope: { not_examined: readonly { item: string; reason: string }[] } },
+  file: string,
+  opts?: { includeInFile?: boolean; skipNotConfigured?: boolean; skipWalkCap?: boolean; skipUnresolvedEntrypoint?: boolean },
+): boolean {
+  const norm = posix.normalize(file);
+  const scanned = code.files.some((f) => f.path === norm);
+  const includeInFile = opts?.includeInFile ?? false;
+  const skipNotConfigured = opts?.skipNotConfigured ?? false;
+  const skipWalkCap = opts?.skipWalkCap ?? false;
+  const skipUnresolvedEntrypoint = opts?.skipUnresolvedEntrypoint ?? false;
+  const directlyMissing = skipNotConfigured && code.scope.not_examined.some(({ item, reason }) =>
+    reason === "not_configured" && (item === norm || (UNEXAMINED_CONFIG_MAIN.test(item) && configMainPath(code.config, item) === norm)),
+  );
+  return code.scope.not_examined.some(({ item, reason }) => {
+    if (skipNotConfigured && reason === "not_configured") {
+      return !scanned && !skipUnresolvedEntrypoint && !directlyMissing && UNEXAMINED_CONFIG_MAIN.test(item);
+    }
+    if (item === "." || norm === item || norm.startsWith(`${item}/`)) return true;
+    if (includeInFile && (item.replace(/#.*$|:\d+$/, "") === norm || item.startsWith(`${norm}: `))) return true;
+    if (!scanned && !skipUnresolvedEntrypoint && (UNRESOLVED_ENTRYPOINT.test(item) || UNEXAMINED_CONFIG_MAIN.test(item))) return true;
+    if (!scanned && !skipWalkCap) {
+      const cap = WALK_CAP.exec(item);
+      if (cap) {
+        const [, firstSkipped, under] = cap;
+        if (under !== undefined && norm !== under && !norm.startsWith(`${under}/`)) return false;
+        return atOrAfter(norm, firstSkipped!);
+      }
+      if (reason === "too_large" && item.includes(" and later files")) return true;
+    }
+    return false;
+  });
+}
+
+export interface ListFilesOptions {
+  recursive?: boolean;
+  maxEntries?: number;
+  maxNotExamined?: number;
+}
+
+/**
+ * Files under `dir` that `accept` takes, skipping dot entries, node_modules and symlinks; at most `max`. A
+ * sub-directory whose entry names `skipDir` takes is left out whole. Visited entries and omission notes are also
+ * bounded independently of accepted files so huge trees of symlinks or unkeyable names cannot grow unboundedly.
+ */
+export async function listFiles(
+  repo: string,
+  dir: string,
+  accept: (name: string) => boolean,
+  notExamined: NotExamined,
+  max: number,
+  skipDir: (names: string[]) => boolean = () => false,
+  opts: ListFilesOptions = {},
+): Promise<string[]> {
+  const out: string[] = [];
+  const recursive = opts.recursive ?? true;
+  const maxEntries = opts.maxEntries ?? Math.max(max * 10, 50_000);
+  const maxNotExamined = opts.maxNotExamined ?? 500;
+  let capped = false;
+  let visited = 0;
+  let omissions = 0;
+  const under = dir === "." ? "" : ` under ${dir}`;
+  const safeUnder = under !== "" && !UNSAFE_RE.test(under) && under.length <= 180 ? under : "";
+  const noteCap = (path: string, kind: "file" | "entry" | "omission", limit: number) => {
+    const suffix = ` and later files${safeUnder}: ${kind} cap ${limit} reached`;
+    const budget = MAX_SCOPE_ITEM - suffix.length;
+    let head = ".";
+    if (!UNSAFE_RE.test(path) && budget > 0) {
+      let cut = path.length <= budget ? path : path.slice(0, budget);
+      if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+      if (cut.length > 0) head = cut;
+    }
+    notExamined.push({ item: `${head}${suffix}`, reason: "too_large" });
+    capped = true;
+  };
+  const pushNote = (path: string, item: string, reason: NotExamined[number]["reason"]): boolean => {
+    if (omissions >= maxNotExamined) {
+      noteCap(path, "omission", maxNotExamined);
+      return false;
+    }
+    omissions++;
+    notExamined.push({ item, reason });
+    return true;
+  };
+  const walk = async (rel: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(await safePath(repo, rel), { withFileTypes: true });
+    } catch (e) {
+      pushNote(rel, rel, reasonOf(e));
+      return;
+    }
+    if (rel !== dir && skipDir(entries.map((e) => e.name))) return;
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (capped) return;
+      const path = rel === "." ? e.name : posix.join(rel, e.name);
+      // Dot entries hold .dev.vars, .env and .git; none of them is ever read (spec §8.1).
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      if (visited >= maxEntries) {
+        noteCap(path, "entry", maxEntries);
+        return;
+      }
+      visited++;
+      // shortcut: every symlink counts as outside the repo, even one that points inside; resolve them if that hides code.
+      if (e.isSymbolicLink()) pushNote(path, path, "outside_root");
+      else if (e.isDirectory()) {
+        if (recursive) await walk(path);
+      } else if (e.isFile() && accept(e.name)) {
+        if (out.length >= max) {
+          // One entry for the rest: the walk stops here, so a huge tree cannot grow the scope without bound.
+          noteCap(path, "file", max);
+          return;
+        } else if (!KEYABLE(path)) pushNote(path, path.slice(0, 300), "other");
+        else out.push(path);
+      }
+    }
+  };
+  await walk(dir);
+  return out;
+}
+
+async function isFile(repo: string, rel: string): Promise<boolean | "symlink"> {
+  try {
+    return (await lstat(await safePath(repo, rel))).isFile();
+  } catch (e) {
+    if (e instanceof FlareplanError) return "symlink";
+    return false;
+  }
+}
+
+/**
+ * The repo path a relative import points at: the file itself, `.js` written for a `.ts` source, or an extension
+ * or `/index` added. Package imports are not followed; null for those and for data modules (json, wasm, …).
+ */
+async function resolveImport(repo: string, from: string, spec: string, notExamined: NotExamined): Promise<string | null> {
+  if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
+    // `#x`, `~/x`, `@/x` and `/x` are never npm packages: path aliases (tsconfig paths, package imports) not followed.
+    // shortcut: a workspace package (`@acme/db`) looks like any npm package and is skipped without a note.
+    if (/^(?:#|~\/|@\/|\/)/.test(spec)) {
+      if (containsHomePath(spec)) notExamined.push({ item: `${from}: home-path import omitted`.slice(0, 300), reason: "outside_root" });
+      else notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+    }
+    return null;
+  }
+  const base = posix.normalize(posix.join(posix.dirname(from), spec));
+  if (base.startsWith("../")) {
+    notExamined.push({ item: base.slice(0, 300), reason: "outside_root" });
+    return null;
+  }
+  const ext = posix.extname(base);
+  const isCode = CODE_EXT.includes(ext);
+  // A data module (json, wasm, text) that exists: nothing to parse.
+  if (!isCode && ext !== "" && (await isFile(repo, base)) === true) return null;
+  const candidates = isCode
+    ? [base, ...(JS_TO_TS[ext] ?? []).map((e) => base.slice(0, -ext.length) + e)]
+    : [...CODE_EXT.map((e) => base + e), ...CODE_EXT.map((e) => `${base}/index${e}`), `${base}.d.ts`];
+  for (const c of candidates) {
+    const found = await isFile(repo, c);
+    if (found === "symlink") {
+      notExamined.push({ item: c.slice(0, 300), reason: "outside_root" });
+      return null;
+    }
+    // A declaration file holds types only: nothing of it runs.
+    if (found) return DECLARATION.test(c) ? null : c;
+  }
+  notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+  return null;
+}
+
+const isNonBareSpec = (spec: string) =>
+  spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../") || /^(?:#|~\/|@\/|\/)/.test(spec);
+
+/**
+ * The Worker's sources, read and parsed: relative imports followed from `entry` (the config's `main`) up to
+ * `maxDepth` levels, one parser child per level. Without an entry, every source file under the repo is read.
+ */
+export async function walkSources(
+  repo: string,
+  entry: string | readonly string[] | null,
+  limits: { maxFiles: number; maxFileBytes: number; maxDepth: number; maxTotalChars?: number },
+  bindings: BindingKinds = {},
+  resolveTypeImportModes?: (fromFile: string, envIndex?: number) => Promise<TypeImportModes>,
+  entryEnvs?: ReadonlyMap<string, readonly number[]>,
+  entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string }[]>,
+): Promise<{
+  files: { path: string; text: string }[];
+  parsed: ParsedFile[];
+  notExamined: NotExamined;
+  resolvedImports: Map<string, Map<string, string>>;
+  typeImports: ResolvedTypeImports;
+  untrusted: Untrusted[];
+}> {
+  const notExamined: NotExamined = [];
+  const untrusted: Untrusted[] = [];
+  const files: SourceFile[] = [];
+  const parsed: ParsedFile[] = [];
+  const resolvedImports = new Map<string, Map<string, string>>();
+  const typeImports: ResolvedTypeImports = new Map();
+  const parsedByPath = new Map<string, ParsedFile>();
+  const cohortEnvs: (readonly number[])[] = [];
+  const cohortByKey = new Map<string, number>();
+  const internCohort = (rawEnvs: readonly number[]): number => {
+    const sorted = rawEnvs.length <= 1 ? [...rawEnvs] : [...new Set(rawEnvs)].sort((a, b) => a - b);
+    const key = sorted.join(",");
+    const existing = cohortByKey.get(key);
+    if (existing !== undefined) return existing;
+    const id = cohortEnvs.length;
+    cohortEnvs.push(sorted);
+    cohortByKey.set(key, id);
+    return id;
+  };
+  const fileCohorts = new Map<string, Set<number>>();
+  const propagatedCohorts = new Map<string, Set<number>>();
+  const unknownTypeNoted = new Set<string>();
+  const unknownTypeSpecs = new Set<string>();
+  const seen = new Set<string>();
+  let chars = 0;
+  const addFileCohort = (file: string, cohortId: number) => {
+    (fileCohorts.get(file) ?? fileCohorts.set(file, new Set()).get(file)!).add(cohortId);
+  };
+  const isSource = (n: string) => SOURCE.test(n) && !DECLARATION.test(n);
+  const entries = entry === null ? [] : typeof entry === "string" ? [posix.normalize(entry)] : [...new Set(entry.map((e) => posix.normalize(e)))];
+  const hasEntries = entries.length > 0;
+  if (hasEntries) {
+    for (const e of entries) {
+      addFileCohort(e, internCohort(entryEnvs?.get(e) ?? [-1]));
+    }
+  }
+  let frontier = hasEntries ? entries : await listFiles(repo, ".", isSource, notExamined, limits.maxFiles);
+  for (let depth = 0; frontier.length > 0; depth++) {
+    if (depth > limits.maxDepth) {
+      for (const p of frontier) notExamined.push({ item: p, reason: "too_deep" });
+      break;
+    }
+    const batch: SourceFile[] = [];
+    for (const path of frontier) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      const labels = depth === 0 && hasEntries ? entryLabels?.get(path) : undefined;
+      const entryNotes: NotExamined = [];
+      const targetNotes = labels && labels.length > 0 ? entryNotes : notExamined;
+      if (files.length + batch.length >= limits.maxFiles) targetNotes.push({ item: path, reason: "too_large" });
+      else if (!KEYABLE(path)) targetNotes.push({ item: path.slice(0, 300), reason: "other" });
+      else {
+        const text = await readInside(repo, path, limits.maxFileBytes, targetNotes);
+        if (text !== null && chars + text.length > (limits.maxTotalChars ?? MAX_TOTAL_CHARS)) targetNotes.push({ item: path, reason: "too_large" });
+        else if (text !== null) {
+          chars += text.length;
+          batch.push({ path, text, lang: langOf(path) });
+        }
+      }
+      if (labels && entryNotes.length > 0) {
+        for (const { reason } of entryNotes) {
+          for (const { label, raw } of labels) {
+            notExamined.push({ item: label.slice(0, 300), reason });
+            if (!containsHomePath(raw) && !containsHomePath(path)) {
+              untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: raw.slice(0, 300) });
+            }
+          }
+        }
+      }
+    }
+    const results = await parseSources(batch, { timeoutMs: PARSE_TIMEOUT_MS, bindings });
+    for (const [i, r] of results.entries()) {
+      files.push(batch[i]!);
+      parsed.push(r);
+      parsedByPath.set(r.path, r);
+      if (!hasEntries) continue;
+      const edges = new Map<string, string>();
+      for (const spec of r.imports) {
+        const target = await resolveImport(repo, r.path, spec, notExamined);
+        if (target !== null) edges.set(spec, target);
+      }
+      if (edges.size > 0) resolvedImports.set(r.path, edges);
+    }
+    if (!hasEntries) {
+      frontier = [];
+      break;
+    }
+    const work: { file: string; cohortId: number }[] = [];
+    for (const r of results) {
+      for (const cohortId of fileCohorts.get(r.path) ?? []) work.push({ file: r.path, cohortId });
+    }
+    const next = new Set<string>();
+    while (work.length > 0) {
+      const { file, cohortId } = work.pop()!;
+      const doneCohorts = propagatedCohorts.get(file) ?? propagatedCohorts.set(file, new Set()).get(file)!;
+      if (doneCohorts.has(cohortId)) continue;
+      doneCohorts.add(cohortId);
+      const pf = parsedByPath.get(file);
+      if (!pf) continue;
+      const reach = (target: string, cid: number) => {
+        addFileCohort(target, cid);
+        if (parsedByPath.has(target)) {
+          if (!propagatedCohorts.get(target)?.has(cid)) work.push({ file: target, cohortId: cid });
+        } else if (!seen.has(target)) {
+          next.add(target);
+        }
+      };
+      for (const target of resolvedImports.get(file)?.values() ?? []) reach(target, cohortId);
+      const typeSpecs = pf.typeImports?.filter(({ spec }) => isNonBareSpec(spec)) ?? [];
+      for (const [kind, specs] of Map.groupBy(typeSpecs, ({ kind }) => kind)) {
+        const envs = cohortEnvs[cohortId]!;
+        const followEnvs: number[] = [];
+        let sawUnknown = false;
+        for (const envIdx of envs) {
+          const modes = await resolveTypeImportModes?.(file, envIdx >= 0 ? envIdx : undefined);
+          const mode = modes?.[kind] ?? "unknown";
+          if (mode !== "erase") {
+            followEnvs.push(envIdx);
+            if (mode === "unknown") sawUnknown = true;
+          }
+        }
+        if (followEnvs.length === 0) continue;
+        const byKind = typeImports.get(file) ?? typeImports.set(file, new Map()).get(file)!;
+        let edges = byKind.get(kind);
+        if (!edges) {
+          edges = new Map();
+          for (const { spec } of specs) {
+            const target = await resolveImport(repo, file, spec, notExamined);
+            if (target !== null) edges.set(spec, target);
+          }
+          byKind.set(kind, edges);
+        }
+        if (sawUnknown && edges.size > 0) {
+          const label = kind === "inline" ? "inline type import" : "type import";
+          const noteKey = `${file}\0${label}`;
+          if (!unknownTypeNoted.has(noteKey)) {
+            unknownTypeNoted.add(noteKey);
+            notExamined.push({ item: `${file}: ${label} erasure unknown`.slice(0, 300), reason: "other" });
+          }
+          for (const spec of edges.keys()) {
+            const specKey = `${file}\0${spec}`;
+            if (unknownTypeSpecs.has(specKey)) continue;
+            unknownTypeSpecs.add(specKey);
+            if (containsHomePath(spec)) continue;
+            untrusted.push({
+              source: `code ${file}#${label.replaceAll(" ", "_")}`.slice(0, 200),
+              provenance: "observed",
+              text: spec.slice(0, 300),
+            });
+          }
+        }
+        const nextCohortId = followEnvs.length === envs.length ? cohortId : internCohort(followEnvs);
+        for (const target of edges.values()) reach(target, nextCohortId);
+      }
+    }
+    frontier = [...next];
+  }
+  untrusted.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  return { files, parsed, notExamined, resolvedImports, typeImports, untrusted };
+}

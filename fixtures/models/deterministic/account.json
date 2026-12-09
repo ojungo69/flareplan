@@ -1,0 +1,156 @@
+{
+  "kind": "AccountSnapshot",
+  "id": "SNAP-account-7b1d",
+  "taken_at": "2026-12-06T05:40:00Z",
+  "transport": "fixture",
+  "cf_version": null,
+  "account": {
+    "label": "main",
+    "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000012"
+  },
+  "profile": "default",
+  "identity_consistent": true,
+  "operations": [
+    {
+      "op": "workers.list",
+      "status": "complete",
+      "pages_fetched": 1,
+      "pages_total": 1,
+      "reason": null,
+      "error_codes": [],
+      "duration_ms": 120
+    },
+    {
+      "op": "workers.settings",
+      "status": "complete",
+      "pages_fetched": 1,
+      "pages_total": null,
+      "reason": null,
+      "error_codes": [],
+      "duration_ms": 120,
+      "target": "example-worker"
+    },
+    {
+      "op": "workers.settings",
+      "status": "denied",
+      "pages_fetched": 0,
+      "pages_total": null,
+      "reason": "requires Workers Scripts Read",
+      "error_codes": [
+        10000
+      ],
+      "duration_ms": 120,
+      "target": "example-worker-2"
+    },
+    {
+      "op": "kv.namespaces.list",
+      "status": "complete",
+      "pages_fetched": 1,
+      "pages_total": 1,
+      "reason": null,
+      "error_codes": [],
+      "duration_ms": 120
+    },
+    {
+      "op": "d1.databases.list",
+      "status": "complete",
+      "pages_fetched": 1,
+      "pages_total": 1,
+      "reason": null,
+      "error_codes": [],
+      "duration_ms": 120
+    },
+    {
+      "op": "r2.buckets.list",
+      "status": "complete",
+      "pages_fetched": 2,
+      "pages_total": 1,
+      "reason": null,
+      "error_codes": [],
+      "duration_ms": 120
+    },
+    {
+      "op": "queues.list",
+      "status": "complete",
+      "pages_fetched": 1,
+      "pages_total": 1,
+      "reason": null,
+      "error_codes": [],
+      "duration_ms": 120
+    },
+    {
+      "op": "do.namespaces.list",
+      "status": "complete",
+      "pages_fetched": 1,
+      "pages_total": 1,
+      "reason": null,
+      "error_codes": [],
+      "duration_ms": 120
+    }
+  ],
+  "resources": [
+    {
+      "type": "worker",
+      "name": "example-worker",
+      "compatibility_date": "2026-01-01"
+    },
+    {
+      "type": "worker_bindings",
+      "worker": "example-worker",
+      "bindings": [
+        {
+          "type": "kv_namespace",
+          "name": "AUTH_CACHE",
+          "ref": "00000000000000000000000000000001"
+        },
+        {
+          "type": "secret_text",
+          "name": "API_TOKEN",
+          "ref": null
+        }
+      ]
+    },
+    {
+      "type": "kv_namespace",
+      "id": "00000000000000000000000000000001",
+      "title": "example-title-1"
+    },
+    {
+      "type": "d1_database",
+      "id": "00000000-0000-0000-0000-000000000001",
+      "name": "example-db"
+    },
+    {
+      "type": "r2_bucket",
+      "name": "example-bucket"
+    },
+    {
+      "type": "queue",
+      "id": "00000000000000000000000000000002",
+      "name": "example-queue"
+    },
+    {
+      "type": "do_namespace",
+      "id": "00000000000000000000000000000003",
+      "name": "example-worker_SlotCoordinator",
+      "class": "SlotCoordinator",
+      "script": "example-worker"
+    },
+    {
+      "type": "kv_namespace",
+      "id": "00000000000000000000000000000002",
+      "title": "example-title-2"
+    },
+    {
+      "type": "kv_namespace",
+      "id": "00000000000000000000000000000003",
+      "title": "example-title-3"
+    },
+    {
+      "type": "worker",
+      "name": "example-worker-production",
+      "compatibility_date": "2026-01-01"
+    }
+  ],
+  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000041"
+}

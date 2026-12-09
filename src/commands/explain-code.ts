@@ -1,0 +1,110 @@
+import { ERROR_CODES, type ErrorCode, exitCodeFor, didYouMean, FlareplanError } from "../core/errors.ts";
+import { type Command, langOf, runCommand } from "./context.ts";
+
+interface Text {
+  meaning: string;
+  fix: string;
+}
+
+// Tool-owned text only (spec §13.2). Record<ErrorCode, ...> makes a new code without an entry a type error.
+const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
+  E_BAD_ID: {
+    en: { meaning: "A record ID does not match the ID grammar (REQ, SF, DEC, OBL, IMP, CAND, Q, ACT, SNAP or PKT, then lower-case words joined by hyphens, at most 80 characters).", fix: "Copy the ID from a previous flareplan output instead of typing it." },
+    ja: { meaning: "記録の ID が ID の文法に合っていません（REQ・SF・DEC・OBL・IMP・CAND・Q・ACT・SNAP・PKT の後に、小文字の語をハイフンでつないだもの。80 文字まで）。", fix: "ID は手で打たず、前の flareplan の出力からコピーしてください。" },
+  },
+  E_BAD_KEY: {
+    en: { meaning: "A key is not 1 to 7 lower-case words (letters and digits) joined by hyphens, or is longer than 60 characters.", fix: "Use a key such as booking-write-path." },
+    ja: { meaning: "キーが、小文字の英数字の語を 1〜7 個ハイフンでつないだ形になっていないか、60 文字を超えています。", fix: "booking-write-path のような形のキーにしてください。" },
+  },
+  E_VALIDATION: {
+    en: { meaning: "An input or a flag is invalid. The error names the path, what was expected and what was found; did_you_mean lists close matches.", fix: "Correct the value at the reported path and run the command again." },
+    ja: { meaning: "入力かフラグが正しくありません。エラーに、場所、期待した値、見つかった値が出ます。did_you_mean に近い候補が出ることがあります。", fix: "示された場所の値を直して、もう一度実行してください。" },
+  },
+  E_REVISION_CONFLICT: {
+    en: { meaning: "The record changed since you read it: expect_revision is not the current revision. Nothing was written (exit code 3).", fix: "Read the record again (explain DEC-...), merge your change into the current revision and send it with the new revision." },
+    ja: { meaning: "読んだあとに記録が変わりました。expect_revision が現在の revision と違うため、何も書いていません（終了コード 3）。", fix: "記録を読み直し（explain DEC-...）、いまの revision に変更を合わせて、新しい revision を付けて送り直してください。" },
+  },
+  E_STATE_ROOT: {
+    en: { meaning: "The state root is not <repo>/.flareplan or a directory under the FlarePlan home.", fix: "Remove --state-dir, or point it under the FlarePlan home. Run doctor to see what the state root resolves to." },
+    ja: { meaning: "状態の保存場所が、<repo>/.flareplan でも FlarePlan のホームの下でもありません。", fix: "--state-dir を外すか、FlarePlan のホームの下を指してください。doctor で解決先を確かめられます。" },
+  },
+  E_SYMLINK: {
+    en: { meaning: "A path inside the state root is a symbolic link or not a regular file or directory. FlarePlan never follows links there.", fix: "Run doctor to list them, then remove the link or replace it with a regular file." },
+    ja: { meaning: "状態の保存場所の中に、シンボリックリンクか、普通のファイルでもディレクトリでもないものがあります。FlarePlan はそこでリンクをたどりません。", fix: "doctor で一覧を出し、リンクを消すか、普通のファイルに置き換えてください。" },
+  },
+  E_OUT_OF_ROOT: {
+    en: { meaning: "A path points outside the state root or the repository, or contains .. segments.", fix: "Use a path inside the repository, for example .flareplan/inputs/proposals/<key>.json." },
+    ja: { meaning: "パスが状態の保存場所やリポジトリの外を指しているか、.. を含んでいます。", fix: ".flareplan/inputs/proposals/<key>.json のように、リポジトリの中のパスを使ってください。" },
+  },
+  E_LOCKED: {
+    en: { meaning: "FlarePlan could not acquire a lock in time (exit code 3). A lock naming a live PID stays in place regardless of age, even if the OS has reused the PID.", fix: "Check the PID and file named by the error. If no FlarePlan process with that PID is running and the file still contains the same lock, delete that file and retry. Otherwise wait and retry." },
+    ja: { meaning: "FlarePlan が時間内にロックを取得できませんでした（終了コード 3）。記録された PID のプロセスが動作中なら、OS が PID を再利用した場合も、経過時間にかかわらずロックは残ります。", fix: "エラーに表示された PID とファイルを確認してください。その PID の FlarePlan が動いておらず、ファイルが同じロックのままなら、そのファイルを削除して再実行してください。それ以外は、解放を待って再実行してください。" },
+  },
+  E_NOT_FOUND: {
+    en: { meaning: "A file or record that the command needs does not exist.", fix: "Check the name. Run init first if the state root is missing." },
+    ja: { meaning: "コマンドが必要とするファイルか記録がありません。", fix: "名前を確かめてください。状態の保存場所が無いときは、先に init を実行してください。" },
+  },
+  E_DERIVED_FIELD: {
+    en: { meaning: "An input you wrote contains a field FlarePlan computes itself (id, revision, parent_revision, updated_at, updated_by or digest).", fix: "Delete that field from the input file; FlarePlan fills it in." },
+    ja: { meaning: "書いた入力に、FlarePlan が自分で計算する項目（id、revision、parent_revision、updated_at、updated_by、digest）が入っています。", fix: "入力ファイルからその項目を消してください。FlarePlan が入れます。" },
+  },
+  E_UNKNOWN_FACT: {
+    en: { meaning: "An input cites a source fact (SF-...) that is neither in the packaged facts nor in the ledger.", fix: "Search with facts search, or add the page with sources add and cite the new fact." },
+    ja: { meaning: "入力が引用した根拠（SF-...）が、同梱の事実にも台帳にもありません。", fix: "facts search で探すか、sources add でページを加えて、新しい事実を引用してください。" },
+  },
+  E_FETCH_DENIED: {
+    en: { meaning: "FlarePlan refused to fetch a URL: only https pages on the allowed Cloudflare documentation hosts are fetched.", fix: "Use a page on developers.cloudflare.com, blog.cloudflare.com or raw.githubusercontent.com/cloudflare/." },
+    ja: { meaning: "FlarePlan が URL の取得を断りました。取得するのは、許可した Cloudflare の文書のホストにある https のページだけです。", fix: "developers.cloudflare.com、blog.cloudflare.com、または raw.githubusercontent.com/cloudflare/ のページを使ってください。" },
+  },
+  E_FETCH_FAILED: {
+    en: { meaning: "A page could not be fetched (network error, timeout, an error status or too large). The reason is a code, never the server's text.", fix: "Check the network and the URL, then run the command again." },
+    ja: { meaning: "ページを取得できませんでした（通信の失敗、時間切れ、エラーの応答、大きすぎる）。理由はコードで示し、サーバーの文は出しません。", fix: "通信と URL を確かめて、もう一度実行してください。" },
+  },
+  E_QUOTE_NOT_FOUND: {
+    en: { meaning: "The quote you gave is not in the fetched page, so no fact was recorded.", fix: "Copy a sentence from the page exactly (retry_with_quote) and run sources add again." },
+    ja: { meaning: "示した引用が、取得したページの中にないため、事実を記録しませんでした。", fix: "ページの文をそのままコピーして（retry_with_quote）、sources add をやり直してください。" },
+  },
+  E_NOT_ALLOWED: {
+    en: { meaning: "The operation is outside what FlarePlan allows: a cf command that is not on the read-only allowlist, a secret file such as .dev.vars, or an input from outside the repository.", fix: "Use an allowed operation. FlarePlan never reads secret files and never runs other cf commands." },
+    ja: { meaning: "FlarePlan が許していない操作です。読み取り専用の許可リストにない cf のコマンド、.dev.vars のような秘密のファイル、リポジトリの外の入力などです。", fix: "許可された操作を使ってください。FlarePlan は秘密のファイルを読まず、ほかの cf のコマンドも実行しません。" },
+  },
+  E_NEEDS_TTY: {
+    en: { meaning: "This operation needs a person at a terminal (decision review, obligation waive, suppress add, trust, facts resolve, confirming an account label), so it refuses to run without one. That stops an agent's shell as it is, but a pseudo-terminal (script, expect, tmux) passes the check: it deters, it does not guarantee that a person ran it.", fix: "Ask the user to run the printed command in their own terminal. An agent must never wrap it in a pseudo-terminal." },
+    ja: { meaning: "この操作は、端末の前にいる人が必要です（decision review、obligation waive、suppress add、trust、facts resolve、アカウントのラベルの確認）。端末が無ければ実行を断ります。エージェントのシェルはそのままでは止まりますが、疑似端末（script、expect、tmux）を使えば通れます。抑止であって、人が実行したことの保証ではありません。", fix: "表示されたコマンドを、ユーザー自身の端末で実行してもらってください。エージェントは、疑似端末で包んで実行してはいけません。" },
+  },
+  E_REMOTE_BINDING: {
+    en: { meaning: "attest refused to run a test because it could read or write real Cloudflare resources: a binding has remote: true, the test arguments contain --remote, or the obligation is level 2 or 3 (an integration test in a real environment, which can reach Cloudflare through cf, wrangler or fetch). The error lists them.", fix: "Set remote to false for the test's environment. If touching the real resource is intended, run attest again with --allow-remote naming each listed binding and, for a level-2 or level-3 obligation, its OBL ID." },
+    ja: { meaning: "attest がテストの実行を断りました。テストが本物の Cloudflare のリソースを読み書きするおそれがあります（バインディングが remote: true、テストの引数に --remote がある、または証明義務がレベル 2 か 3（本物の環境での結合テストで、cf、wrangler、fetch から Cloudflare に届く））。該当するものはエラーに並べます。", fix: "テスト用の環境では remote を false にしてください。本物のリソースに触れるのが意図どおりなら、並んだバインディングと、レベル 2 か 3 の証明義務ではその OBL の ID を --allow-remote に並べて、attest をもう一度実行してください。" },
+  },
+  E_INTERNAL: {
+    en: { meaning: "FlarePlan failed in a way it did not expect (exit code 5). The message is empty on purpose: no third-party text is printed.", fix: "Run doctor, then run the command again. If it repeats, report it with the command and the FlarePlan version." },
+    ja: { meaning: "FlarePlan が想定していない形で失敗しました（終了コード 5）。ほかのツールの文を出さないため、メッセージは空にしてあります。", fix: "doctor を実行して、もう一度試してください。続くときは、コマンドと FlarePlan の版を添えて報告してください。" },
+  },
+};
+
+export { EXPLANATIONS };
+
+/** flareplan explain-code E_...: what an error code means and how to fix it, in English and Japanese. */
+export const explainCode: Command = (argv, ctx) =>
+  runCommand(ctx, "explain-code", argv, {}, async ({ flags, positionals }) => {
+    const [code, ...extra] = positionals;
+    if (code === undefined || extra.length > 0) {
+      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "flareplan explain-code E_...", got: positionals.join(" ") || "missing", allowed: [...ERROR_CODES] });
+    }
+    if (!(ERROR_CODES as readonly string[]).includes(code)) {
+      throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "an error code", got: code, allowed: [...ERROR_CODES], did_you_mean: didYouMean(code, ERROR_CODES) });
+    }
+    const known = code as ErrorCode;
+    const { en, ja } = EXPLANATIONS[known];
+    const lang = langOf(flags);
+    const text = lang === "ja" ? ja : en;
+    return {
+      parts: {
+        results: [{ code: known, exit_code: exitCodeFor(known), en, ja }],
+        actions: [],
+        errors: [],
+        summary: `${known}: ${text.meaning}`,
+      },
+      render: () => `# ${known} (exit code ${exitCodeFor(known)})\n\n${text.meaning}\n\n${lang === "ja" ? "直し方" : "Fix"}: ${text.fix}`,
+    };
+  });

@@ -1,0 +1,36 @@
+{
+  "id": "REQ-no-double-booking",
+  "digest": "sha256:977aac353cd09e6a33370b0bfcaeb802cb2b7caa5f81fbc20ca060de3a852f6d",
+  "input": {
+    "key": "no-double-booking",
+    "title": "同じ枠の二重予約を防ぐ",
+    "statement": "同じ予約枠に同時に要求が来ても、確定するのは 1 件だけにする。",
+    "priority": "must",
+    "capabilities": [
+      "single-winner",
+      "atomic-conditional-write"
+    ],
+    "semantics": {
+      "slot_model": "fixed",
+      "source_of_truth": "d1",
+      "external_writers": [],
+      "max_propagation_seconds": null,
+      "no_message_loss": true
+    },
+    "links": {
+      "code": [
+        "kv.read-then-write:src/booking.ts#claimSlot"
+      ]
+    },
+    "assumptions": [
+      "予約枠は 15 分単位の固定枠"
+    ],
+    "verification": [
+      {
+        "level": 1,
+        "description": "同じ枠への同時要求 20 件で、成功は 1 件だけ"
+      }
+    ]
+  },
+  "file": ".flareplan/inputs/requirements/no-double-booking.yaml"
+}

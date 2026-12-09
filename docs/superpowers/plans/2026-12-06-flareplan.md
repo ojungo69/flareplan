@@ -411,6 +411,60 @@ export async function reviewProposal(root: StateRoot, file: string, opts: { now:
 
 Shared rule for P2: do not edit `src/core/schema/**` except to add optional fields with a test; coordinate other changes through the coordinator. Each task turns its owned dev cases green (`it.fails` → `it`).
 
+#### P2 coordination (added by the coordinator after P1)
+
+P2 runs in two waves. Wave 1 is Tasks 7–14 in parallel, one git worktree per task, merged by the coordinator. Wave 2 is Tasks 15–16 on the merged branch. The coordinator split every shared registry into per-owner files before wave 1, so no two owners need to edit the same file.
+
+**Ownership in wave 1.** An owner edits only the paths in its row. A dev case is flipped (delete `red: true` from its `case.yaml`) by the only owner listed for it; a joint case is flipped by the coordinator after the merge.
+
+| Task | Owns | Commands (`src/commands/<verb>.ts`) | Flips alone | Joint (flipped after merge) |
+|---|---|---|---|---|
+| 7 | `src/collect/config/**`, `scripts/wrangler-keys.ts`, `catalog/wrangler-keys.json`, `test/collect/config/**`, `fixtures/config/**` | — | — | 06 (with 11) |
+| 8 | `src/collect/code/**`, `test/collect/code/**`, `fixtures/code/**` | — | — | 04, 05 (with 12) |
+| 9 | `src/collect/account/**`, `test/collect/account/**`, `fixtures/account/**` | `inspect` | — | 07 (with 11) |
+| 10 | `src/collect/sources/**`, `scripts/seed-facts.ts`, `catalog/facts.seed.json`, `test/collect/sources/**`, `test/scripts/seed-facts.test.ts`, new files under `fixtures/docs/**` | `sources`, `facts` | 09, 11 | 10 (with 15) |
+| 11 | `src/rules/deterministic.ts` and the six deterministic rule files, `test/rules/` files for them and `test/rules/slice-rules.test.ts`, `fixtures/models/deterministic/**` | — | — | 06, 07 |
+| 12 | `src/rules/heuristic.ts`, the eight heuristic/draft rule files, `src/rules/templates.ts`, `test/rules/` files for them, `fixtures/models/heuristic/**` | — | — | 04, 05 |
+| 13 | `catalog/{products,capabilities,lexicon}.json`, `src/discover/**`, `test/discover/**`, `fixtures/discover/**` | `discover` | 02, 03 | 01 (with 15), 04 |
+| 14 | `catalog/prices.json`, `src/cost/**`, `test/cost/**`, `fixtures/cost/**` | `cost` | 08 | — |
+
+Nobody edits these in wave 1: `src/core/**` (except an optional schema field with a test), `src/commands/{context,index,stub,check,review}.ts`, `src/protocol/**`, `src/report/**`, `evals/dev/{harness.ts,dev.test.ts,harness.test.ts,README.md}`, `vitest.config.ts`, `test/setup.ts`, `package.json`, `pnpm-lock.yaml`, `tsconfig*.json`. If an edit there is unavoidable, keep it minimal and report it. An owner may change a case's steps but never the meaning of an expectation.
+
+**Seams the coordinator created (signatures are frozen; owners replace the bodies):**
+- `src/collect/config/load.ts` — `loadProjectConfig(repo, settings): Promise<LoadedConfig>` with `LoadedConfig = { config: ProjectConfig | null; file: { path; digest } | null; notExamined }`. Task 7 owns it; the code snapshot (Task 8) calls it and must not read config files itself.
+- `src/collect/config/inheritance.ts` — `loadInheritanceTable(): InheritanceTable`, called by `loadModel`. Task 7.
+- `src/collect/code/scan.ts` — `runParser(files, { timeoutMs })` and `runConfigParser(file, { timeoutMs }): Promise<ParsedConfig>`. Task 8 owns both. `runConfigParser` runs the same parser child in a config mode: it returns the literal value of `export default <object>` or `export default f(<object>)`, the paths of non-literal parts in `dynamic` (spread, identifier, call, template with substitutions), and the 1-based line of each literal in `lines`, keyed by dot/bracket paths such as `kv_namespaces[0].id`. It never runs the file. Task 7's `readConfigTs` calls it, and mocks it in tests.
+- `src/collect/account/store.ts` — `saveAccountSnapshot(root, snapshot)` and `loadLatestAccountSnapshot(root)`. Task 9 owns both. `loadModel` reads the latest snapshot when the caller passes none, so `inspect --account` followed by `check` sees the account.
+- `src/discover/catalog.ts` — `loadCatalog(): Catalog`, called by `loadModel`. Task 13.
+- `src/rules/index.ts` concatenates `DETERMINISTIC_RULES` (`deterministic.ts`, Task 11) and `HEURISTIC_RULES` (`heuristic.ts`, Task 12).
+- `src/commands/index.ts` registers every verb of spec §13.1 (except `mcp`). Each verb is a stub from `stub.ts` in its own file; the owner replaces that file and keeps the export name. A command runs through `runCommand` like `check.ts`.
+
+**Pinned contracts:**
+- `env.use` fact keys are `env.use:<path>#<BINDING>` with one fact per (file, binding); `fn` and `loc` are those of the first use. Every other kind uses `<kind>:<path>#<fn>[~n]` as above. Keys must not change when lines are added above.
+- An account hash is `digestText(<raw account id>)` everywhere: `EnvConfig.account_id_hash`, `AccountSnapshot.account.hash`, and `registry.json` `accounts[].hash`. Raw IDs are never stored.
+- Tests never use the network, the real home directory or the real `cf`; fixtures only. No new dependencies.
+
+#### P2 wave 2 coordination (added by the coordinator after merging wave 1)
+
+Wave 1 is merged: cases 02–09 and 11–12 pass; 01 and 10 stay red for wave 2. Task 15 is split into three owners (15A, 15B, 15C). Three integration fixers (IF-A, IF-B1, IF-B2) finish what the wave-1 reviews left open. All run in parallel worktrees.
+
+| Owner | Owns | Commands | Flips |
+|---|---|---|---|
+| 15A proposal path | `src/protocol/{start,requirements,proposal,packet,review}.ts`, `src/report/{madr,markdown}.ts`, `src/core/schema/parse.ts` (derived-field fix only), `test/protocol/` files for them, `test/report/**`, `fixtures/protocol/**` | `start`, `req`, `proposal`, `review` | 01 |
+| 15B obligations, human verbs, next, explain | `src/protocol/{attest,next,explain}.ts`, `test/protocol/` files for them, `fixtures/attest/**` | `attest`, `next`, `explain`, `decision`, `obligation`, `trust` | — |
+| 15C changes | `src/changes/**` (replaces the `evaluatePredicate` stub), `test/changes/**`, `fixtures/changes/**` | `changes`, `change`, `suppress` | 10 |
+| 16 CLI | `src/cli.ts`, `src/core/exec.ts` (new), `src/protocol/init.ts` (replaces the `ensureInitialized` stub), `src/report/report.ts` (new), `test/cli/**`, `test/commands/**` | `init`, `doctor`, `report`, `explain-code`, `check`; also `context.ts`, `stub.ts`, `index.ts` | — |
+| IF-A sources and facts | `src/collect/sources/**`, `test/collect/sources/**`, `scripts/seed-facts.ts`, `test/scripts/**`, `catalog/facts.seed.json`, `docs/research/2026-12-06-source-facts.json`, `catalog/products.json`, `test/discover/**` (only for product changes), `fixtures/docs/**`, and in `src/collect/account/allowlist.ts` only the `fact`/`requiredPermission` of `workers.list` and `do.namespaces.list` | `sources`, `facts` | — |
+| IF-B1 account and coverage | `src/collect/account/**` except `allowlist.ts`, `src/rules/{snapshot-coverage,account-resource-exists}.ts`, their tests and `fixtures/account/**` | `inspect` | — |
+| IF-B2 code, config and rule interplay | `src/collect/code/**`, `src/collect/config/**`, `src/rules/**` except the two IF-B1 rule files, their tests, `fixtures/{code,config,models}/**` | — | — |
+
+**Pinned decisions for wave 2:**
+- `Action.blocking` holds record IDs (`REQ-…`, `DEC-…`, `OBL-…`, `IMP-…`) or one of two scope tokens: `account` (the account snapshot) and `code` (the code snapshot). `next` ranks actions blocking a decision first, then scope tokens.
+- `registry.json` writers: `init` adds the project entry (`repo`, `project`, `account_label`); `inspect --account --confirm-label <label>` is human-only (TTY) and records `{label, hash}` for the single account reachable with that label's `cf_profile`. Nothing else writes it.
+- The real `ExecFn` (Task 16, `src/core/exec.ts`) uses `execFile` with `shell: false`, `stdio: ["ignore", "pipe", "pipe"]`, the given env as is (never merged with `process.env`), a `maxBuffer` cap and kill on timeout. `cli.ts` passes it and the real `httpFetcher` from `src/collect/sources/`.
+- Shipped account interfaces differ from Task 9's Interfaces block: `cfTransport(exec, { cfPath?, profile?, cwd, timeoutMs? })`, `Identity` has `principal` and `reason` (no account names), and `paginate` takes `{ maxPages }` (the per-call timeout lives in the transport).
+- A `queue.consumer` fact with `complete: false` lists only the side effects the scanner could follow; an empty list then means "not known", never "none".
+
 ### Task 7: Config readers, normalization, inheritance table
 
 **Files:** Create `src/collect/config/*.ts`, `scripts/wrangler-keys.ts`, `catalog/wrangler-keys.json`; Test `test/collect/config/*.test.ts`; Fixtures `fixtures/config/*`.
