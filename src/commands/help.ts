@@ -35,7 +35,10 @@ export const HELP = {
     ],
   },
   attest: { summary: "Runs a registered test and its negative control; records the run.", usage: ["flareplan attest OBL-… [--allow-remote <binding|OBL-…>[,…]]"] },
-  check: { summary: "Runs the rules; only what changed unless --full.", usage: ["flareplan check [--strict] [--changed] [--full]"] },
+  check: {
+    summary: "Runs the rules, reusing results whose inputs did not change; --full also reviews decisions and manual conditions.",
+    usage: ["flareplan check [--strict] [--changed] [--full]"],
+  },
   inspect: {
     summary: "Takes the code snapshot; with --account, a read-only account listing.",
     usage: ["flareplan inspect [--account]", "flareplan inspect --account --confirm-label <label> (person-only)"],
@@ -79,7 +82,8 @@ export const HELP = {
   suppress: {
     summary: "Person-only: suppresses a finding until a date or until a fact changes; confirms migrated suppressions.",
     usage: [
-      "flareplan suppress add (--decision DEC-… | --fact SF-…) --reason <why> (--until <YYYY-MM-DD> | --until-fact-changes)",
+      "flareplan suppress add (--decision DEC-… | --fact SF-…) --reason <why> --until <YYYY-MM-DD>",
+      "flareplan suppress add --fact SF-… --reason <why> --until-fact-changes",
       "flareplan suppress migrate [--confirm-digest <digest>]",
     ],
     personOnly: true,

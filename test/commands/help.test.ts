@@ -31,6 +31,17 @@ describe("help", () => {
     expect(listed(j.env).map((c) => c.name).sort()).toEqual([...names].sort());
   });
 
+  // Help is a flag of the command line, as the command's own parser reads it: not a flag's value, not after `--`.
+  it("answers --help only where the command's parser sees the flag", async () => {
+    for (const argv of [["--json", "--help"], ["--json", "-h"], ["check", "--full", "--help", "--json"], ["check", "--json", "-h"]]) {
+      const r = await sb.run(argv);
+      expect([r.exit, r.env?.command], argv.join(" ")).toEqual([0, "help"]);
+    }
+    for (const argv of [["start", "--json", "--", "--help"], ["req", "answer", "REQ-x", "Q-priority", "--value", "-h", "--json"], ["proposal", "new", "REQ-x", "--key", "--help", "--json"]]) {
+      expect((await sb.run(argv)).env?.command, argv.join(" ")).toBe(argv[0]);
+    }
+  });
+
   it.each(names)("shows the usage of %s", async (name) => {
     for (const argv of [[name, "--help"], [name, "-h"], ["help", name]]) {
       const r = await sb.run(argv);

@@ -22,14 +22,15 @@ describe("the envelope shown in the READMEs", () => {
       await cp(join(BOOKING_KV, "src"), join(s.repo, "src"), { recursive: true });
       await cp(join(BOOKING_KV, "wrangler.jsonc"), join(s.repo, "wrangler.jsonc"));
       const req = "REQ-two-customers-never-both-get";
-      for (const argv of [
-        ["init"],
-        ["start", "Two customers must never both get the same booking slot"],
-        ["req", "answer", req, "Q-priority", "--value", "must"],
-        ["req", "answer", req, "Q-capabilities", "--value", "single-winner,atomic-conditional-write"],
-        ["req", "link", req, "--code", "kv.read-then-write:src/booking.ts#claimSlot"],
-      ]) {
-        expect((await s.run([...argv, "--json"])).exit, argv.join(" ")).not.toBe(5);
+      // Each step's exit code as the quick start gets it: 4 while start's questions and Actions remain.
+      for (const [argv, exit] of [
+        [["init"], 0],
+        [["start", "Two customers must never both get the same booking slot"], 4],
+        [["req", "answer", req, "Q-priority", "--value", "must"], 4],
+        [["req", "answer", req, "Q-capabilities", "--value", "single-winner,atomic-conditional-write"], 4],
+        [["req", "link", req, "--code", "kv.read-then-write:src/booking.ts#claimSlot"], 4],
+      ] as const) {
+        expect((await s.run([...argv, "--json"])).exit, argv.join(" ")).toBe(exit);
       }
       const { out } = await s.run(["check", "--json"]);
       const env = JSON.parse(out) as { results: { rule: string }[]; actions: { kind: string }[] };
@@ -41,7 +42,7 @@ describe("the envelope shown in the READMEs", () => {
         actions: env.actions.filter((a) => a.kind === "run_obligation"),
       };
       expect(exampleAfter(await read("README.md"), "Here is `check --json` on the booking example")).toEqual(shown);
-      expect(exampleAfter(await read("README.ja.md"), "予約の例（`fixtures/workers/booking-kv`）で")).toEqual(shown);
+      expect(exampleAfter(await read("README.ja.md"), "次は、予約の例")).toEqual(shown);
     } finally {
       await s.cleanup();
     }

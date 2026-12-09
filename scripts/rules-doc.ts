@@ -26,8 +26,9 @@ export function renderRulesDoc(): string {
     "- A **deterministic** rule decides from what it observed (the Wrangler config, the code, an account listing) or from",
     "  documented facts.",
     "- A **heuristic** rule finds a risky pattern in the code. The pattern alone never passes: the rule fails when the",
-    "  evidence is enough, and otherwise is `unknown` with a proof obligation, a test that `flareplan attest` runs together",
-    "  with its negative control. It passes only with provenance `tested`.",
+    "  evidence is enough; otherwise it is `unknown`, and its Action says what resolves it: usually a proof obligation (a",
+    "  test that `flareplan attest` runs together with its negative control), sometimes a question for the person. It",
+    "  passes only with provenance `tested`.",
     "- A **draft** rule's `fail` does not count toward exit code 1 under `--strict`.",
     "- A rule's **version** changes whenever its results change, so a cached result of an older version is never reused.",
     "",
@@ -54,7 +55,13 @@ export function renderRulesDoc(): string {
   return `${out.join("\n").trimEnd()}\n`;
 }
 
-// Comparing paths works on every supported Node release and is false under vitest.
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  writeFileSync(new URL("../docs/rules.md", import.meta.url), renderRulesDoc());
-}
+// Comparing paths works on every supported Node release and is false under vitest; a path that does not resolve
+// (`node -e "import('./scripts/rules-doc.ts')" x`) is not this file either.
+const isEntry = (): boolean => {
+  try {
+    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+};
+if (isEntry()) writeFileSync(new URL("../docs/rules.md", import.meta.url), renderRulesDoc());

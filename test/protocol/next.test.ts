@@ -383,6 +383,9 @@ describe("flareplan next --for REQ hands out obligation templates", () => {
     expect(r!.templates[0]!.content).toContain(`"obligations"`);
     expect(r!.templates[0]!.content).toContain(`"${obligationKey("concurrent-claims", subject)}"`);
     expect(r!.templates[0]!.content).toContain("flareplan review");
+    for (const field of ['"level"', '"statement"', '"runner"', '"negative_control"', "decision.existing", "decision.expect_revision"]) {
+      expect(r!.templates[0]!.content).toContain(field);
+    }
 
     // Plain `next` hands out no template for an action that points at `next --for`.
     const plain = await run(s, ["next"]);

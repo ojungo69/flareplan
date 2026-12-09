@@ -55,6 +55,16 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
   return { flags, positionals };
 }
 
+/**
+ * True when `--help` or `-h` is a flag of this command line as the command's own parser reads it: a string flag's
+ * value (`--value -h`) and anything after `--` are not.
+ */
+export function asksForHelp(argv: string[], own: Record<string, FlagType>): boolean {
+  const options = Object.fromEntries(Object.entries({ ...GLOBAL_FLAGS, ...own }).map(([name, type]) => [name, { type }]));
+  const { tokens } = parseArgs({ args: argv, options: { ...options, help: { type: "boolean", short: "h" } }, strict: false, allowPositionals: true, tokens: true });
+  return tokens.some((t) => t.kind === "option" && t.name === "help");
+}
+
 /** Display language of reports and explanations; parseFlags already refused any other value. */
 export const langOf = (flags: Flags): Lang => (flags.lang === "ja" ? "ja" : "en");
 
@@ -93,6 +103,11 @@ export async function runCommand(
 ): Promise<number> {
   // Known before parsing, so a usage error still prints in the requested format.
   const json = argv.includes("--json");
+  if (asksForHelp(argv, own)) {
+    // help.ts imports this module, so it is loaded only when asked for.
+    const { help } = await import("./help.ts");
+    return help([command, ...(json ? ["--json"] : [])], ctx);
+  }
   // Filled by the body as soon as it holds a raw value (e.g. account IDs from `cf auth whoami`), so the error path
   // redacts them too (spec §14).
   const known: Known = { accountIds: [], canaries: [] };

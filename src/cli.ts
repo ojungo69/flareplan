@@ -22,9 +22,11 @@ export async function main(argv: string[], ctx: CommandContext = realContext()):
     return 0;
   }
   const json = argv.includes("--json") ? ["--json"] : [];
-  if (name === undefined || name === "--help" || name === "-h") return help(json, ctx);
+  const asked = (a: string | undefined) => a === "--help" || a === "-h";
+  if (name === undefined || asked(name) || (name === "--json" && asked(rest[0]))) return help(json, ctx);
   const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
-  if (command) return rest.includes("--help") || rest.includes("-h") ? help([name, ...json], ctx) : command(rest, ctx);
+  // A command answers its own --help (runCommand), where its parser can tell the flag from a flag's value.
+  if (command) return command(rest, ctx);
   // Only --json is passed on, so a usage error is not hidden behind an unrelated flag error.
   const names = Object.keys(COMMANDS);
   return runCommand(ctx, name, argv.filter((a) => a === "--json"), {}, async () => {

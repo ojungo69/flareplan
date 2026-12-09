@@ -20,7 +20,7 @@ FlarePlan は自分では決めません。エージェントの提案を確か�
 - Worker の設定、コード、アカウントを、業務の決まりに照らしたレビュー。
 - 過去の判断を見直すべき時と、その理由を知ること。
 
-動かすルールと、それぞれが頼る事実は、`docs/rules.md`（英語）にあります。
+動かすルールと、それぞれが頼る事実は、[docs/rules.md](https://github.com/ojungo69/flareplan/blob/main/docs/rules.md)（英語）にあります。
 
 デプロイの道具でも、書き方の linter でも、文書を読む代わりでもありません。デプロイせず、アカウントを変えず、プロジェクトのコードや設定を実行しません。
 
@@ -106,9 +106,13 @@ flareplan proposal new REQ-… --key booking-write-path --json      # 雛形の 
 flareplan review .flareplan/inputs/proposals/booking-write-path.json --json   # 判断を記録し、ADR を書く
 flareplan review --packet DEC-… --json                            # エージェントの意味のレビュー（参照を確かめる）
 flareplan next --for REQ-… --json                                  # 証明の義務のテストの雛形
-# 雛形を埋め、提案の selected の案の "obligations" に書いて、もう一度 review する
+# 雛形を埋める。提案の selected の案の "obligations" に足し（key、level、statement、test.runner、test.file、
+# negative_control）、decision.existing と decision.expect_revision に review が出した判断の ID と revision を書いて、
+# もう一度 review する。これで attest が走らせる OBL-… が記録される
 flareplan attest OBL-… --json                                      # 登録したテストと陰性対照を走らせる
 ```
+
+`attest` が走らせるのは、人が `$FLAREPLAN_HOME` の `config.json` の `runners` に書いたテストの実行器（起動するコマンドを、引数の配列で）だけです。無ければ、`attest` は人に尋ねます。
 
 レベル 2 とレベル 3 の義務は、実在の資源に触れる試験です。`attest` は `--allow-remote OBL-…` を付けたときだけ走らせ、エージェントは利用者のはっきりした了承があるときだけ、それを付けます。
 
@@ -125,7 +129,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 `--json` を付けると、どのコマンドも 1 つの封筒を出します:
 `{flareplan, schema_version, command, ok, state, done, summary, results, actions, errors, untrusted}`。
-次は、予約の例（`fixtures/workers/booking-kv`）で、上の最初のブロックのコマンド（任意の `inspect` を除く）の後に `check --json` を実行した出力です。6 件の結果のうち 1 件と、4 件の Action のうち 1 件だけを残して短くしました。
+次は、予約の例（[fixtures/workers/booking-kv](https://github.com/ojungo69/flareplan/tree/main/fixtures/workers/booking-kv)）で、上の最初のブロックのコマンド（任意の `inspect` を除く）の後に `check --json` を実行した出力です。6 件の結果のうち 1 件と、4 件の Action のうち 1 件だけを残して短くしました。
 
 ```json
 {

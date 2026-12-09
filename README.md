@@ -22,7 +22,7 @@ what is unknown, and gives the next step for each as an Action.
 - Reviews of a Worker's configuration, code and account against its business rules.
 - Knowing when a past decision needs another look, and why.
 
-The rules it runs, and the facts behind each, are listed in `docs/rules.md`.
+The rules it runs, and the facts behind each, are listed in [docs/rules.md](https://github.com/ojungo69/flareplan/blob/main/docs/rules.md).
 
 It is not a deploy tool, a style linter or a replacement for the documentation. It never deploys, never changes an
 account, and never runs the project's code or configuration.
@@ -123,9 +123,14 @@ flareplan proposal new REQ-… --key booking-write-path --json      # then fill 
 flareplan review .flareplan/inputs/proposals/booking-write-path.json --json   # records the decision, writes an ADR
 flareplan review --packet DEC-… --json                            # the agent's semantic review, references checked
 flareplan next --for REQ-… --json                                  # test templates for the proof obligations
-# fill in a template, list it in the "obligations" of the selected candidate in the proposal, and review it again
+# Fill in a template. In the proposal, add it to the selected candidate's "obligations" (key, level, statement,
+# test.runner, test.file, negative_control), set decision.existing and decision.expect_revision to the decision ID
+# and revision that review printed, and review the proposal again: that records the OBL-… that attest runs.
 flareplan attest OBL-… --json                                      # runs the registered test and its negative control
 ```
+
+`attest` runs only a test runner that a person listed under `runners` in `config.json` in `$FLAREPLAN_HOME` (the
+command that starts it, as a list of arguments); without one, it asks the person.
 
 A level-2 or level-3 obligation is a test against real resources. `attest` runs it only with
 `--allow-remote OBL-…`, and an agent passes that only with the user's explicit OK.
@@ -143,7 +148,7 @@ flareplan report --format html > report.html             # one static file, no J
 
 With `--json`, every command prints one envelope:
 `{flareplan, schema_version, command, ok, state, done, summary, results, actions, errors, untrusted}`.
-Here is `check --json` on the booking example (`fixtures/workers/booking-kv`) after the first block of commands (without the optional `inspect`),
+Here is `check --json` on the booking example ([fixtures/workers/booking-kv](https://github.com/ojungo69/flareplan/tree/main/fixtures/workers/booking-kv)) after the first block of commands (without the optional `inspect`),
 shortened to one of its six results and one of its four Actions:
 
 ```json

@@ -7,14 +7,15 @@
 - A **deterministic** rule decides from what it observed (the Wrangler config, the code, an account listing) or from
   documented facts.
 - A **heuristic** rule finds a risky pattern in the code. The pattern alone never passes: the rule fails when the
-  evidence is enough, and otherwise is `unknown` with a proof obligation, a test that `flareplan attest` runs together
-  with its negative control. It passes only with provenance `tested`.
+  evidence is enough; otherwise it is `unknown`, and its Action says what resolves it: usually a proof obligation (a
+  test that `flareplan attest` runs together with its negative control), sometimes a question for the person. It
+  passes only with provenance `tested`.
 - A **draft** rule's `fail` does not count toward exit code 1 under `--strict`.
 - A rule's **version** changes whenever its results change, so a cached result of an older version is never reused.
 
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
-| `binding.declared-vs-used` | deterministic | reviewed | 37 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply; a binding missing from a named environment that is deployed fails, and one whose environment's deployment is not known is unknown. |
+| `binding.declared-vs-used` | deterministic | reviewed | 37 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
 | `binding.remote-to-prod` | deterministic | reviewed | 9 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
@@ -23,15 +24,15 @@
 | `kv.atomic-requirement` | heuristic | reviewed | 22 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
 | `queues.batch-redelivery` | heuristic | reviewed | 45 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
 | `queues.idempotency` | heuristic | reviewed | 37 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
-| `d1.check-then-act` | heuristic | reviewed | 52 | A D1 SELECT followed by a write to the same table uses a conditional write (RETURNING, a changes check) or a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
+| `d1.check-then-act` | heuristic | reviewed | 52 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
 | `kv.flag-propagation` | heuristic | reviewed | 47 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
-| `do.class-declaration` | heuristic | draft | 34 | A Durable Object class bound without `script_name` is declared once, in `exports` or in `migrations`, not in both. |
+| `do.class-declaration` | heuristic | draft | 34 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
 | `config.plaintext-secret` | heuristic | draft | 2 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
 | `queues.consumer-dlq` | heuristic | draft | 14 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
 
 ## `binding.declared-vs-used`
 
-Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply; a binding missing from a named environment that is deployed fails, and one whose environment's deployment is not known is unknown.
+Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.
 
 - deterministic, reviewed, version 37.
 - Products: workers.
@@ -211,7 +212,7 @@ Facts it rests on:
 
 ## `d1.check-then-act`
 
-A D1 SELECT followed by a write to the same table uses a conditional write (RETURNING, a changes check) or a UNIQUE constraint, so two concurrent requests cannot both pass the check.
+A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.
 
 - heuristic, reviewed, version 52.
 - Products: d1.
@@ -250,7 +251,7 @@ Facts it rests on:
 
 ## `do.class-declaration`
 
-A Durable Object class bound without `script_name` is declared once, in `exports` or in `migrations`, not in both.
+Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.
 
 - heuristic, draft, version 34.
 - Products: durable-objects.

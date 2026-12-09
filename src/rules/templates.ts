@@ -31,9 +31,11 @@ export function obligationFile(kind: ObligationKind, subject: string): string {
 // Placeholders are JSON literals, so no value from the repository can break out of a string.
 const HEADER = [
   "",
-  "// FlarePlan obligation template. Replace every TODO and keep this file at its path. Then list it in the proposal, in",
-  '// the "obligations" of the selected candidate (key {{obligationKey}}, test.file this path, a negative_control), and',
-  "// run flareplan review again: review records the obligation (OBL-…) that flareplan attest runs.",
+  "// FlarePlan obligation template. Replace every TODO and keep this file at its path. Then, in the proposal, add it to",
+  '// the "obligations" of the selected candidate: {"key": {{obligationKey}}, "level": 1, "statement": "<what it proves>",',
+  '// "test": {"runner": "<a runner in config.json>", "file": "<this path>"}, "negative_control": {"env": {}, "expect": "fail"}};',
+  "// set decision.existing and decision.expect_revision to the decision ID and revision that review printed; and run",
+  "// flareplan review again. That records the obligation (OBL-…) that flareplan attest runs.",
   "// Negative control: with FLAREPLAN_NEGATIVE_CONTROL=1 the setup must use a deliberately wrong implementation",
   "// so that this test FAILS. A test that also passes against the wrong implementation proves nothing.",
   'const NEGATIVE_CONTROL = process.env.FLAREPLAN_NEGATIVE_CONTROL === "1"; // use it in the TODO setup',
