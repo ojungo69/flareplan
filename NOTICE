@@ -1,0 +1,39 @@
+FlarePlan
+Copyright 2026 The FlarePlan authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes the third-party material below, which keeps its own license.
+
+1. Quotations in catalog/facts.seed.json (shipped in the npm package) and in
+   docs/research/2026-12-06-source-facts.json: short excerpts, each recorded with
+   the URL it was taken from.
+   - Excerpts of the Cloudflare developer documentation
+     (https://developers.cloudflare.com, source https://github.com/cloudflare/cloudflare-docs)
+     are © Cloudflare, Inc. and used under the Creative Commons Attribution 4.0
+     International license (https://creativecommons.org/licenses/by/4.0/). They are
+     excerpted, not modified otherwise.
+   - The other excerpts (other projects' documentation and source files) remain the
+     work of their authors, at the URLs recorded with them.
+
+The material below is in the source repository only, as test data and build input;
+it is not part of the npm package.
+
+2. fixtures/docs/: copies of Cloudflare developer documentation pages, fetched as
+   Markdown on 2026-12-06. © Cloudflare, Inc., used under the Creative Commons
+   Attribution 4.0 International license. Three of them were modified for tests,
+   and each says so in its first line. One page,
+   raw/official-skill-baseline--cloudflare-skill.md, is skills/cloudflare/SKILL.md of
+   https://github.com/cloudflare/skills, under the Apache License, Version 2.0.
+   Details: fixtures/docs/README.md.
+
+3. fixtures/clean-corpus/templates/: Cloudflare's official Workers templates from
+   https://github.com/cloudflare/templates, copyright Cloudflare, Inc., under the MIT
+   license in fixtures/clean-corpus/templates/LICENSE. Lock files, images and fonts
+   are left out, and generated runtime types are shortened; see
+   fixtures/clean-corpus/NOTICE.md.
+
+4. vendor/wrangler/config-schema.json: copied unmodified from the wrangler npm
+   package, version 4.171.0, licensed "MIT OR Apache-2.0" (here used under the
+   Apache License, Version 2.0). It is used only to generate
+   catalog/wrangler-keys.json; see vendor/wrangler/NOTICE.md.
