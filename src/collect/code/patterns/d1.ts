@@ -1376,9 +1376,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     };
     const alwaysExitsCache = new Map<N, boolean>();
     const mayExitCache = new Map<N, boolean>();
+    const blockExitCache = new Map<N, { indexOf: Map<N, number>; firstAlwaysExit: number; firstMayExit: number }>();
     const alwaysExitsStmt = (stmt: N | null | undefined, paramTruth?: Map<string, boolean>, depth = 0): boolean => {
       if (!stmt || depth > 16) return false;
-      const useCache = !paramTruth && depth === 0;
+      const useCache = (!paramTruth || paramTruth.size === 0) && depth === 0;
       if (useCache && alwaysExitsCache.has(stmt)) return alwaysExitsCache.get(stmt)!;
       let res = false;
       if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") res = true;
@@ -1399,7 +1400,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     };
     const mayExitStmt = (stmt: N | null | undefined, paramTruth?: Map<string, boolean>, depth = 0): boolean => {
       if (!stmt || depth > 16) return false;
-      const useCache = !paramTruth && depth === 0;
+      const useCache = (!paramTruth || paramTruth.size === 0) && depth === 0;
       if (useCache && mayExitCache.has(stmt)) return mayExitCache.get(stmt)!;
       let res = false;
       if (["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(stmt.type)) res = true;
@@ -1452,12 +1453,34 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           if (!enclosesWrite) mergeExec("maybe");
         } else if (p.type === "BlockStatement" || p.type === "SwitchCase") {
           const blockStmts = (p.type === "BlockStatement" ? p.body : p.consequent) as N[];
-          const idx = blockStmts.indexOf(cur);
-          if (idx > 0) {
-            for (let i = 0; i < idx; i++) {
-              const b = blockStmts[i]!;
-              if (alwaysExitsStmt(b, paramTruth)) return "never";
-              if (!enclosesWrite && mayExitStmt(b, paramTruth)) mergeExec("maybe");
+          if (!paramTruth || paramTruth.size === 0) {
+            let info = blockExitCache.get(p);
+            if (!info) {
+              const indexOf = new Map<N, number>();
+              let firstAlwaysExit = blockStmts.length;
+              let firstMayExit = blockStmts.length;
+              for (let i = 0; i < blockStmts.length; i++) {
+                const b = blockStmts[i]!;
+                indexOf.set(b, i);
+                if (firstAlwaysExit === blockStmts.length && alwaysExitsStmt(b)) firstAlwaysExit = i;
+                if (firstMayExit === blockStmts.length && mayExitStmt(b)) firstMayExit = i;
+              }
+              info = { indexOf, firstAlwaysExit, firstMayExit };
+              blockExitCache.set(p, info);
+            }
+            const idx = info.indexOf.get(cur) ?? -1;
+            if (idx > 0) {
+              if (info.firstAlwaysExit < idx) return "never";
+              if (!enclosesWrite && info.firstMayExit < idx) mergeExec("maybe");
+            }
+          } else {
+            const idx = blockStmts.indexOf(cur);
+            if (idx > 0) {
+              for (let i = 0; i < idx; i++) {
+                const b = blockStmts[i]!;
+                if (alwaysExitsStmt(b, paramTruth)) return "never";
+                if (!enclosesWrite && mayExitStmt(b, paramTruth)) mergeExec("maybe");
+              }
             }
           }
         }
@@ -1739,20 +1762,28 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           }
           return { ...emptyClear(), verdict: "unknown", updateTrigger: true };
         };
+        const plainInsertAlreadyTracked = (t: D1Stmt, cur: ClearState): boolean =>
+          t.shape.op === "insert" &&
+          !t.shape.replaces &&
+          !t.shape.upserts &&
+          (sameTable(t) ? cur.insertTrigger : t.shape.table !== null && cur.otherInserts.has(sqlLower(t.shape.table)));
         let state: ClearState = emptyClear();
         for (const { t, x } of directClearsByUnit.get(execUnit) ?? []) {
-          if (t === s) continue;
+          if (t === s || plainInsertAlreadyTracked(t, state)) continue;
+          const inWindow = x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit;
+          const otherIntervene =
+            !inWindow &&
+            (sharesLoop(execUnit, x.node, readNode, writeNode) || (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node))));
+          if (!inWindow && !otherIntervene) continue;
           const exec = execState(x.node, execUnit, undefined, writeNode);
           if (exec === "never") continue;
           const st = sameTable(t) ? stateOfKind(t, classifyClearRun(t, x), exec) : stateOfOther(t);
-          if (x.at > after && x.at < last && ctx.fnOf.get(x.node) === execUnit) state = mergeClear(state, st);
-          else if (sharesLoop(execUnit, x.node, readNode, writeNode) || (x.at < last && (ctx.fnOf.get(x.node) !== execUnit || !isAwaited(x.node)))) {
-            state = mergeClear(state, st, st.verdict === "overlaps" ? "unknown" : st.verdict, true);
-          }
+          if (inWindow) state = mergeClear(state, st);
+          else state = mergeClear(state, st, st.verdict === "overlaps" ? "unknown" : st.verdict, true);
         }
         for (const { t, r } of unseenClearsByUnit.get(execUnit) ?? []) {
-          if (t === s) continue;
-          if (execState(r.node, execUnit, undefined, writeNode) !== "never" && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
+          if (t === s || plainInsertAlreadyTracked(t, state)) continue;
+          if ((r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode)) && execState(r.node, execUnit, undefined, writeNode) !== "never") {
             state = mergeClear(state, unseenOutcome(t));
           }
         }

@@ -2343,7 +2343,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       nodes, parts, targetOf, leavesOf, callbackOf, messageIterator, allowed, effect,
       unseenValue, isAck, isRetry, ackOrigin, knownIteration, branchReachable, resolve, roleOf,
       stmtAlwaysThrows, exprAlwaysThrows, staticTruthiness, isStaticNullish, isStaticNonNullish,
-      stmtMayThrow, switchReachability, assignmentDefaultRuns, isEmptyIterable, isNonEmptyIterable, unwrap, unwrapKeepingChain, unwrapTsOnly,
+      stmtMayThrow, exprMayThrow, switchReachability, assignmentDefaultRuns, isEmptyIterable, isNonEmptyIterable, unwrap, unwrapKeepingChain, unwrapTsOnly,
     };
   };
   /**
@@ -2515,13 +2515,14 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   type StmtAck = {
     fall: AckState | null;
     ret: AckState | null;
+    thr: AckState | null;
     brk: AckState | null;
     cont: AckState | null;
     brkLabels: ReadonlyMap<string, AckState>;
     contLabels: ReadonlyMap<string, AckState>;
   };
-  const DEAD_ACK: StmtAck = { fall: null, ret: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
-  const NO_ACK: StmtAck = { fall: EMPTY_ACK, ret: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+  const DEAD_ACK: StmtAck = { fall: null, ret: null, thr: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+  const NO_ACK: StmtAck = { ...DEAD_ACK, fall: EMPTY_ACK };
   const originKey = (o: AckOrigin): string => (o.kind === "param" ? `p:${o.index}` : `d:${o.decl.site.start}`);
   const declKey = (decl: Decl): string => `d:${decl.site.start}`;
   const unionKeySet = (a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> => {
@@ -2698,6 +2699,31 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       target.set(lbl, prev ? intersectState(prev, next) : next);
     }
   };
+  const prefixAck = (prefix: AckState, exits: StmtAck): StmtAck => {
+    if (prefix === EMPTY_ACK) return exits;
+    const brkLabels = new Map<string, AckState>();
+    const contLabels = new Map<string, AckState>();
+    addPrefixMap(brkLabels, exits.brkLabels, prefix);
+    addPrefixMap(contLabels, exits.contLabels, prefix);
+    return {
+      fall: seqOptState(prefix, exits.fall),
+      ret: seqOptState(prefix, exits.ret),
+      thr: seqOptState(prefix, exits.thr),
+      brk: seqOptState(prefix, exits.brk),
+      cont: seqOptState(prefix, exits.cont),
+      brkLabels,
+      contLabels,
+    };
+  };
+  const joinAck = (a: StmtAck, b: StmtAck): StmtAck => ({
+    fall: joinOptState(a.fall, b.fall),
+    ret: joinOptState(a.ret, b.ret),
+    thr: joinOptState(a.thr, b.thr),
+    brk: joinOptState(a.brk, b.brk),
+    cont: joinOptState(a.cont, b.cont),
+    brkLabels: joinLabelMaps(a.brkLabels, b.brkLabels),
+    contLabels: joinLabelMaps(a.contLabels, b.contLabels),
+  });
   const createAckEvaluator = () => {
     const stmtMemos = new Map<VisitedFn, Map<N, StmtAck>[]>();
     const getMemo = (vfn: VisitedFn, allowReturnAsync: boolean): Map<N, StmtAck> => {
@@ -3000,13 +3026,25 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       return { state: EMPTY_ACK, throws: false };
     };
+    const expressionThrow = (vfn: VisitedFn, expr: N | null | undefined, evaluated: { state: AckState; throws: boolean }): AckState | null => {
+      if (evaluated.throws) return evaluated.state;
+      if (!expr) return null;
+      const s = vfn.scope;
+      const node = s.unwrapKeepingChain(expr);
+      // A direct settlement of the tracked message takes effect once its arguments have evaluated.
+      if (node.type === "CallExpression" && !node.optional && (s.isAck(node) || s.isRetry(node)) &&
+          s.ackOrigin(s.unwrap(node.callee).object) &&
+          (node.arguments as N[]).every((arg) => arg.type !== "SpreadElement" && !s.exprMayThrow(arg))) return null;
+      return s.exprMayThrow(expr) ? EMPTY_ACK : null;
+    };
     const stmtMustAck = (
       vfn: VisitedFn,
       stmt: N | null | undefined,
       allowReturnAsync: boolean,
       depth = 0,
     ): StmtAck => {
-      if (!stmt || depth > 1000) return NO_ACK;
+      if (!stmt) return NO_ACK;
+      if (depth > 1000) return { ...NO_ACK, thr: EMPTY_ACK };
       const memo = getMemo(vfn, allowReturnAsync);
       const cached = memo.get(stmt);
       if (cached) return cached;
@@ -3014,6 +3052,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const runSeq = (stmts: readonly N[], initFall: AckState): StmtAck => {
         let curFall: AckState | null = initFall;
         let ret: AckState | null = null;
+        let thr: AckState | null = null;
         let brk: AckState | null = null;
         let cont: AckState | null = null;
         const brkLabels = new Map<string, AckState>();
@@ -3021,6 +3060,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         for (const st of stmts) {
           const sr = stmtMustAck(vfn, st, allowReturnAsync, depth + 1);
           if (sr.ret) ret = joinOptState(ret, seqState(curFall, sr.ret));
+          thr = joinOptState(thr, seqOptState(curFall, sr.thr));
           if (sr.brk) brk = joinOptState(brk, seqState(curFall, sr.brk));
           if (sr.cont) cont = joinOptState(cont, seqState(curFall, sr.cont));
           if (sr.brkLabels.size > 0) addPrefixMap(brkLabels, sr.brkLabels, curFall);
@@ -3031,44 +3071,49 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           }
           curFall = seqState(curFall, sr.fall);
         }
-        return { fall: curFall, ret, brk, cont, brkLabels, contLabels };
+        return { fall: curFall, ret, thr, brk, cont, brkLabels, contLabels };
       };
       const compute = (): StmtAck => {
         if (stmt.type === "FunctionDeclaration" || stmt.type === "FunctionExpression" || stmt.type === "ArrowFunctionExpression") return NO_ACK;
-        if (stmt.type === "ThrowStatement") return DEAD_ACK;
+        if (stmt.type === "ThrowStatement") {
+          const arg = exprMustAck(vfn, stmt.argument, false, 0);
+          return { ...DEAD_ACK, thr: joinOptState(arg.state, expressionThrow(vfn, stmt.argument, arg)) };
+        }
         if (stmt.type === "ReturnStatement") {
           const retAsync = allowReturnAsync && !finallyMayOverrideReturn(stmt, ctx.fnOf.get(stmt)?.node ?? vfn.fn, ctx);
           const arg = stmt.argument ? exprMustAck(vfn, stmt.argument, retAsync, 0) : { state: EMPTY_ACK, throws: false };
-          if (arg.throws) return DEAD_ACK;
-          return { fall: null, ret: arg.state, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+          return { ...DEAD_ACK, ret: arg.throws ? null : arg.state, thr: expressionThrow(vfn, stmt.argument, arg) };
         }
         if (stmt.type === "BreakStatement") {
           return stmt.label
-            ? { fall: null, ret: null, brk: null, cont: null, brkLabels: new Map([[stmt.label.name, EMPTY_ACK]]), contLabels: EMPTY_ACK_MAP }
-            : { fall: null, ret: null, brk: EMPTY_ACK, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+            ? { ...DEAD_ACK, brkLabels: new Map([[stmt.label.name, EMPTY_ACK]]) }
+            : { ...DEAD_ACK, brk: EMPTY_ACK };
         }
         if (stmt.type === "ContinueStatement") {
           return stmt.label
-            ? { fall: null, ret: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: new Map([[stmt.label.name, EMPTY_ACK]]) }
-            : { fall: null, ret: null, brk: null, cont: EMPTY_ACK, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+            ? { ...DEAD_ACK, contLabels: new Map([[stmt.label.name, EMPTY_ACK]]) }
+            : { ...DEAD_ACK, cont: EMPTY_ACK };
         }
         if (stmt.type === "ExpressionStatement") {
           const r = exprMustAck(vfn, stmt.expression, false, 0);
-          return r.throws ? DEAD_ACK : { ...NO_ACK, fall: r.state };
+          return { ...NO_ACK, fall: r.throws ? null : r.state, thr: expressionThrow(vfn, stmt.expression, r) };
         }
         if (stmt.type === "VariableDeclaration") {
           let acc = EMPTY_ACK;
+          let thr: AckState | null = null;
           for (const d of stmt.declarations as N[]) {
             if (d.init) {
               const r = exprMustAck(vfn, d.init, false, 0);
+              thr = joinOptState(thr, seqOptState(acc, expressionThrow(vfn, d.init, r)));
               acc = seqState(acc, r.state);
-              if (r.throws) return DEAD_ACK;
+              if (r.throws) return { ...DEAD_ACK, thr };
             }
             const p = patternMustAck(vfn, d.id, 0);
+            if (d.id.type !== "Identifier") thr = joinOptState(thr, acc);
             acc = seqState(acc, p.state);
-            if (p.throws) return DEAD_ACK;
+            if (p.throws) return { ...DEAD_ACK, thr: joinOptState(thr, acc) };
           }
-          return { ...NO_ACK, fall: acc };
+          return { ...NO_ACK, fall: acc, thr };
         }
         if (stmt.type === "BlockStatement") return runSeq(stmt.body as N[], EMPTY_ACK);
         if (stmt.type === "LabeledStatement") {
@@ -3079,83 +3124,62 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           const contState = inner.contLabels.get(name);
           if (breakState === undefined && contState === undefined) return inner;
           return {
+            ...inner,
             fall: breakState !== undefined ? joinOptState(inner.fall, breakState) : inner.fall,
-            ret: inner.ret,
-            brk: inner.brk,
-            cont: inner.cont,
             brkLabels: dropMapLabel(inner.brkLabels, name),
             contLabels: dropMapLabel(inner.contLabels, name),
           };
         }
         if (stmt.type === "IfStatement") {
           const test = exprMustAck(vfn, stmt.test, false, 0);
-          if (test.throws) return DEAD_ACK;
+          const testThrow = expressionThrow(vfn, stmt.test, test);
+          if (test.throws) return { ...DEAD_ACK, thr: testThrow };
           const tv = s.staticTruthiness(stmt.test);
-          const wrapPrefix = (r: StmtAck): StmtAck => {
-            if (test.state === EMPTY_ACK) return r;
-            const brkLabels = new Map<string, AckState>();
-            const contLabels = new Map<string, AckState>();
-            addPrefixMap(brkLabels, r.brkLabels, test.state);
-            addPrefixMap(contLabels, r.contLabels, test.state);
-            return {
-              fall: seqOptState(test.state, r.fall),
-              ret: seqOptState(test.state, r.ret),
-              brk: seqOptState(test.state, r.brk),
-              cont: seqOptState(test.state, r.cont),
-              brkLabels,
-              contLabels,
-            };
-          };
-          if (tv === true) return wrapPrefix(stmtMustAck(vfn, stmt.consequent, allowReturnAsync, depth + 1));
-          if (tv === false) return wrapPrefix(stmt.alternate ? stmtMustAck(vfn, stmt.alternate, allowReturnAsync, depth + 1) : NO_ACK);
-          const a = stmtMustAck(vfn, stmt.consequent, allowReturnAsync, depth + 1);
-          const b = stmtMustAck(vfn, stmt.alternate, allowReturnAsync, depth + 1);
-          return wrapPrefix({
-            fall: joinOptState(a.fall, stmt.alternate ? b.fall : NO_ACK.fall),
-            ret: joinOptState(a.ret, stmt.alternate ? b.ret : NO_ACK.ret),
-            brk: joinOptState(a.brk, stmt.alternate ? b.brk : NO_ACK.brk),
-            cont: joinOptState(a.cont, stmt.alternate ? b.cont : NO_ACK.cont),
-            brkLabels: joinLabelMaps(a.brkLabels, stmt.alternate ? b.brkLabels : NO_ACK.brkLabels),
-            contLabels: joinLabelMaps(a.contLabels, stmt.alternate ? b.contLabels : NO_ACK.contLabels),
-          });
+          const a = tv === false ? DEAD_ACK : stmtMustAck(vfn, stmt.consequent, allowReturnAsync, depth + 1);
+          const b = tv === true ? DEAD_ACK : stmtMustAck(vfn, stmt.alternate, allowReturnAsync, depth + 1);
+          const exits = prefixAck(test.state, joinAck(a, b));
+          return { ...exits, thr: joinOptState(exits.thr, testThrow) };
         }
         if (stmt.type === "TryStatement") {
           const blk = stmtMustAck(vfn, stmt.block, allowReturnAsync, depth + 1);
           let tc = blk;
-          if (stmt.handler && s.stmtMayThrow(stmt.block)) {
-            const hnd = stmtMustAck(vfn, stmt.handler.body, allowReturnAsync, depth + 1);
-            tc = {
-              fall: joinOptState(blk.fall, hnd.fall),
-              ret: joinOptState(blk.ret, hnd.ret),
-              brk: joinOptState(blk.brk, hnd.brk),
-              cont: joinOptState(blk.cont, hnd.cont),
-              brkLabels: joinLabelMaps(blk.brkLabels, hnd.brkLabels),
-              contLabels: joinLabelMaps(blk.contLabels, hnd.contLabels),
-            };
+          if (stmt.handler && blk.thr !== null) {
+            const param = stmt.handler.param;
+            const pattern = patternMustAck(vfn, param, 0);
+            const hnd = pattern.throws ? DEAD_ACK : prefixAck(pattern.state, stmtMustAck(vfn, stmt.handler.body, allowReturnAsync, depth + 1));
+            const paramThrow = pattern.throws ? pattern.state : param && param.type !== "Identifier" ? EMPTY_ACK : null;
+            tc = joinAck({ ...blk, thr: null }, prefixAck(blk.thr, { ...hnd, thr: joinOptState(hnd.thr, paramThrow) }));
           }
           if (!stmt.finalizer) return tc;
           const fin = stmtMustAck(vfn, stmt.finalizer, allowReturnAsync, depth + 1);
           const applyFin = (ex: AckState | null): AckState | null => (fin.fall === null || ex === null ? null : seqState(ex, fin.fall));
           const tcBrkLabels = new Map<string, AckState>();
           const tcContLabels = new Map<string, AckState>();
+          let toFin: AckState | null = null;
+          for (const exit of [tc.fall, tc.ret, tc.thr, tc.brk, tc.cont, ...tc.brkLabels.values(), ...tc.contLabels.values()]) {
+            toFin = joinOptState(toFin, exit);
+          }
+          const override = toFin === null ? DEAD_ACK : prefixAck(toFin, fin);
           if (fin.fall !== null) {
             addSuffixMap(tcBrkLabels, tc.brkLabels, fin.fall);
             addSuffixMap(tcContLabels, tc.contLabels, fin.fall);
           }
           return {
             fall: applyFin(tc.fall),
-            ret: joinOptState(applyFin(tc.ret), fin.ret),
-            brk: joinOptState(applyFin(tc.brk), fin.brk),
-            cont: joinOptState(applyFin(tc.cont), fin.cont),
-            brkLabels: joinLabelMaps(tcBrkLabels, fin.brkLabels),
-            contLabels: joinLabelMaps(tcContLabels, fin.contLabels),
+            ret: joinOptState(applyFin(tc.ret), override.ret),
+            thr: joinOptState(applyFin(tc.thr), override.thr),
+            brk: joinOptState(applyFin(tc.brk), override.brk),
+            cont: joinOptState(applyFin(tc.cont), override.cont),
+            brkLabels: joinLabelMaps(tcBrkLabels, override.brkLabels),
+            contLabels: joinLabelMaps(tcContLabels, override.contLabels),
           };
         }
         if (stmt.type === "WhileStatement") {
           const test = exprMustAck(vfn, stmt.test, false, 0);
-          if (test.throws) return DEAD_ACK;
+          const testThrow = expressionThrow(vfn, stmt.test, test);
+          if (test.throws) return { ...DEAD_ACK, thr: testThrow };
           const tv = s.staticTruthiness(stmt.test);
-          if (tv === false) return { ...NO_ACK, fall: test.state };
+          if (tv === false) return { ...NO_ACK, fall: test.state, thr: testThrow };
           const body = stmtMustAck(vfn, stmt.body, allowReturnAsync, depth + 1);
           const ownLabels = new Set<string>();
           for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
@@ -3170,6 +3194,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           return {
             fall,
             ret: seqOptState(test.state, body.ret),
+            thr: joinOptState(testThrow, seqOptState(test.state, body.thr)),
             brk: null,
             cont: null,
             brkLabels,
@@ -3189,6 +3214,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           return {
             fall: joinOptState(body.brk, normalEnd),
             ret: body.ret,
+            thr: joinOptState(body.thr, toTest === null ? null : seqOptState(toTest, expressionThrow(vfn, stmt.test, test))),
             brk: null,
             cont: null,
             brkLabels: body.brkLabels,
@@ -3197,22 +3223,26 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         if (stmt.type === "ForStatement") {
           let pre = EMPTY_ACK;
+          let thr: AckState | null = null;
           if (stmt.init) {
             if (stmt.init.type === "VariableDeclaration") {
               const initStmt = stmtMustAck(vfn, stmt.init, allowReturnAsync, depth + 1);
               if (initStmt.fall === null) return initStmt;
               pre = seqState(pre, initStmt.fall);
+              thr = initStmt.thr;
             } else {
               const initExpr = exprMustAck(vfn, stmt.init, false, 0);
-              pre = seqState(pre, initExpr.state);
-              if (initExpr.throws) return DEAD_ACK;
+              thr = expressionThrow(vfn, stmt.init, initExpr);
+              if (initExpr.throws) return { ...DEAD_ACK, thr };
+              pre = initExpr.state;
             }
           }
           if (stmt.test) {
             const test = exprMustAck(vfn, stmt.test, false, 0);
+            thr = joinOptState(thr, seqOptState(pre, expressionThrow(vfn, stmt.test, test)));
+            if (test.throws) return { ...DEAD_ACK, thr };
             pre = seqState(pre, test.state);
-            if (test.throws) return DEAD_ACK;
-            if (s.staticTruthiness(stmt.test) === false) return { ...NO_ACK, fall: pre };
+            if (s.staticTruthiness(stmt.test) === false) return { ...NO_ACK, fall: pre, thr };
           }
           const tv = stmt.test ? s.staticTruthiness(stmt.test) : true;
           const infinite = !stmt.test || tv === true;
@@ -3220,6 +3250,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           const ownLabels = new Set<string>();
           for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
             if (p.label?.name) ownLabels.add(p.label.name);
+          }
+          if (stmt.update && s.exprMayThrow(stmt.update)) {
+            let toUpdate = joinOptState(body.fall, body.cont);
+            for (const lbl of ownLabels) toUpdate = joinOptState(toUpdate, body.contLabels.get(lbl) ?? null);
+            thr = joinOptState(thr, seqOptState(pre, toUpdate));
           }
           const brkExit = seqOptState(pre, body.brk);
           const brkLabels = new Map<string, AckState>();
@@ -3229,6 +3264,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           return {
             fall: infinite ? brkExit : joinOptState(pre, brkExit),
             ret: seqOptState(pre, body.ret),
+            thr: joinOptState(thr, seqOptState(pre, body.thr)),
             brk: null,
             cont: null,
             brkLabels,
@@ -3237,9 +3273,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         if (stmt.type === "ForOfStatement" || stmt.type === "ForInStatement") {
           const rhs = exprMustAck(vfn, stmt.right, false, 0);
-          if (rhs.throws) return DEAD_ACK;
-          if (stmt.type === "ForOfStatement" && s.isEmptyIterable(stmt.right)) return { ...NO_ACK, fall: rhs.state };
+          const rhsThrow = expressionThrow(vfn, stmt.right, rhs);
+          if (rhs.throws) return { ...DEAD_ACK, thr: rhsThrow };
+          if (stmt.type === "ForOfStatement" && s.isEmptyIterable(stmt.right)) return { ...NO_ACK, fall: rhs.state, thr: rhsThrow };
           const body = stmtMustAck(vfn, stmt.body, allowReturnAsync, depth + 1);
+          const thr = joinOptState(joinOptState(rhsThrow, rhs.state), seqOptState(rhs.state, body.thr));
           const ownLabels = new Set<string>();
           for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
             if (p.label?.name) ownLabels.add(p.label.name);
@@ -3254,6 +3292,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
             return {
               fall: seqOptState(rhs.state, loopFall),
               ret: seqOptState(rhs.state, body.ret),
+              thr,
               brk: null,
               cont: null,
               brkLabels,
@@ -3263,6 +3302,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           return {
             fall: rhs.state,
             ret: seqOptState(rhs.state, body.ret),
+            thr,
             brk: null,
             cont: null,
             brkLabels,
@@ -3271,10 +3311,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         if (stmt.type === "SwitchStatement") {
           const disc = exprMustAck(vfn, stmt.discriminant, false, 0);
-          if (disc.throws) return DEAD_ACK;
+          let thr = expressionThrow(vfn, stmt.discriminant, disc);
+          if (disc.throws) return { ...DEAD_ACK, thr };
           const sr = s.switchReachability(stmt);
-          if (sr.alwaysThrows) return DEAD_ACK;
           const cases = stmt.cases as N[];
+          if (sr.alwaysThrows || cases.some(({ test }) => s.exprMayThrow(test))) thr = joinOptState(thr, disc.state);
+          if (sr.alwaysThrows) return { ...DEAD_ACK, thr };
           let curFall: AckState | null = null;
           let fall: AckState | null = sr.canSkipAll ? disc.state : null;
           let ret: AckState | null = null;
@@ -3286,6 +3328,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
             if (curFall === null) continue;
             const cRes = runSeq(cases[i]!.consequent as N[], curFall);
             if (cRes.ret) ret = joinOptState(ret, cRes.ret);
+            thr = joinOptState(thr, cRes.thr);
             if (cRes.cont) cont = joinOptState(cont, cRes.cont);
             if (cRes.brk) fall = joinOptState(fall, cRes.brk);
             if (cRes.brkLabels.size > 0) addPrefixMap(brkLabels, cRes.brkLabels, EMPTY_ACK);
@@ -3293,9 +3336,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
             curFall = cRes.fall;
           }
           if (curFall !== null) fall = joinOptState(fall, curFall);
-          return { fall, ret, brk: null, cont, brkLabels, contLabels };
+          return { fall, ret, thr, brk: null, cont, brkLabels, contLabels };
         }
-        return NO_ACK;
+        return s.stmtMayThrow(stmt) ? { ...NO_ACK, thr: EMPTY_ACK } : NO_ACK;
       };
       const outAck = compute();
       memo.set(stmt, outAck);

@@ -1,5 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { cfTransport } from "../collect/account/cf.ts";
 import {
   confirmableLabels,
@@ -15,11 +15,11 @@ import { takeAccountSnapshot } from "../collect/account/inventory.ts";
 import { listingAction } from "../collect/account/listing.ts";
 import { clearAccountSnapshot, saveAccountSnapshot } from "../collect/account/store.ts";
 import type { Transport } from "../collect/account/transport.ts";
-import { codeSnapshotReexportUntrusted, codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
+import { codeSnapshotReexportUntrusted, codeSnapshotUntrusted, resolveConfigPath } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
-import type { StateRoot } from "../core/paths.ts";
+import { containsHomePath, type StateRoot } from "../core/paths.ts";
 import { loadRegistry, updateRegistry } from "../core/registry.ts";
 import { type AccountSnapshot, OpName } from "../core/schema/account.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
@@ -106,6 +106,37 @@ function checkConfirmable(m: Model, label: string): void {
 
 const codeSummary = (c: CodeSnapshot) => `code snapshot ${c.id}: ${c.files.length} files, ${c.facts.length} facts, ${c.scope.not_examined.length} not examined`;
 
+/** Projects entrypoints for stdout while retaining the original snapshot for rule and account evaluation. */
+function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untrusted[] } {
+  const untrusted = [...codeSnapshotUntrusted(code), ...codeSnapshotReexportUntrusted(code)];
+  const config = code.config;
+  if (!config) return { result: code, untrusted };
+  const examined = new Set(code.scope.examined);
+  const seen = new Set(untrusted.map(({ source, text }) => `${source}\0${text}`));
+  const configDir = posix.dirname(config.file);
+  const visibleMain = (main: string | null, key: string): string | null => {
+    const resolved = resolveConfigPath(configDir, main);
+    if (main === null || (resolved !== null && examined.has(resolved))) return main;
+    if (!containsHomePath(main) && (resolved === null || !containsHomePath(resolved))) {
+      const source = `${config.file}#${key}`.slice(0, 200);
+      const text = main.slice(0, 300);
+      const id = `${source}\0${text}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        untrusted.push({ source, text, provenance: "observed" });
+      }
+    }
+    return null;
+  };
+  const main = visibleMain(config.main, "main");
+  const environments = config.environments.map((env, i) => {
+    if (typeof env.main !== "string") return env;
+    const key = i === 0 || env.main_inherited ? "main" : `environments[${i}].main`;
+    return { ...env, main: visibleMain(env.main, key) };
+  });
+  return { result: { ...code, config: { ...config, main, environments } }, untrusted };
+}
+
 const RETRY = ["inspect", "--account"];
 // Names reach stdout capped per resource type, so a large account cannot flood the caller; the snapshot keeps all.
 const MAX_NAMES_PER_TYPE = 50;
@@ -176,16 +207,16 @@ export const inspect: Command = (argv, ctx) =>
     const root = await stateRootFor(flags, ctx);
     const m = await loadModel(root, { now: ctx.now, account: null });
     const code = codeSummary(m.code);
-    const tsUntrusted = [...codeSnapshotUntrusted(m.code), ...codeSnapshotReexportUntrusted(m.code)];
-    if (flags.account !== true) return { parts: { results: [m.code], actions: [], errors: [], untrusted: tsUntrusted, summary: code } };
+    const { result: codeResult, untrusted } = codeParts(m.code);
+    if (flags.account !== true) return { parts: { results: [codeResult], actions: [], errors: [], untrusted, summary: code } };
     if (confirmLabel !== null) checkConfirmable(m, confirmLabel);
     const run = await inspectAccount(root, m, ctx, known, confirmLabel);
     const confirmed = run.confirmed === null ? "" : `; account label ${confirmLabel} confirmed in registry.json${run.confirmed === "replaced" ? ", replacing the account it mapped before" : ""}`;
     if ("action" in run) {
-      return { parts: { results: [m.code], actions: [run.action], errors: [], untrusted: tsUntrusted, summary: `${code}${confirmed}; account snapshot not taken` } };
+      return { parts: { results: [codeResult], actions: [run.action], errors: [], untrusted, summary: `${code}${confirmed}; account snapshot not taken` } };
     }
     // An unconfirmed snapshot stands for no environment yet, so only a saved one names the others.
     const elsewhere = run.unconfirmed === null ? envsElsewhere(m.settings, m.config, run.snapshot.account) : [];
     const a = accountParts(run.snapshot, run.unconfirmed, elsewhere);
-    return { parts: { results: [m.code, a.result], actions: a.actions, errors: [], untrusted: [...tsUntrusted, ...a.untrusted], summary: `${code}${confirmed}; ${a.summary}` } };
+    return { parts: { results: [codeResult, a.result], actions: a.actions, errors: [], untrusted: [...untrusted, ...a.untrusted], summary: `${code}${confirmed}; ${a.summary}` } };
   });

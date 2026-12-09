@@ -517,14 +517,15 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         path.unshift(name);
         base = { node: node.object, frame: base.frame };
       } else if (node.type === "Identifier") {
+        const owner = declarationOf(node, ctx);
         const arg = argument({ ...base, node }, allowPropWrites);
-        const init = valueOf(node);
+        // A property write does not rebind an alias to the cache object.
+        const init = allowPropWrites && owner && !varWrites.has(owner) && owner.site.end <= node.start
+          ? initial(owner, node)
+          : valueOf(node);
         if (arg) base = arg;
         else if (init && ["Identifier", "MemberExpression", "ThisExpression"].includes(unwrap(init).type)) base = { node: init, frame: base.frame };
-        else {
-          const owner = declarationOf(node, ctx);
-          return owner ? { owner, path } : null;
-        }
+        else return owner ? { owner, path } : null;
       } else if (node.type === "ThisExpression") {
         if (base.frame?.receiver) base = base.frame.receiver;
         else return null;
@@ -532,18 +533,36 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return null;
   };
-  // A captured cache can be populated after a read, for the next invocation. Follow only the expiry property,
-  // never later writes to a local TTL or to the current read's options.
-  const cacheExpiry = (field: CacheAccess, scope: N): Value | null => {
-    if (field.owner.scope !== ctx.nodes[0] || field.path.length === 0) return null;
-    const values = writes.get(field.owner);
-    if (values?.length !== 1 || !values[0]!.value || ctx.fnOf.get(values[0]!.node)?.node !== scope) return null;
-    let node: N | null | undefined = values[0]!.value;
-    for (const key of field.path) {
-      if (!node) return null;
-      node = propertyValue(unwrap(node), key);
+  const cachePropertyWrites = new Map<Declaration, { path: string[]; node: N }[]>();
+  for (const mutations of directPropMutations.values()) {
+    for (const node of mutations) {
+      if (node.type !== "AssignmentExpression" || node.operator !== "=" || unwrap(node.left).type !== "MemberExpression") continue;
+      const target = cacheAccess({ node: node.left, frame: null }, true);
+      if (!target || target.owner.scope !== ctx.nodes[0]) continue;
+      (cachePropertyWrites.get(target.owner) ?? cachePropertyWrites.set(target.owner, []).get(target.owner)!).push({ path: target.path, node });
     }
-    return node ? { node, frame: null } : null;
+  }
+  // A captured cache can be populated after a read, for the next invocation. A whole replacement or a write
+  // to the field or its containing object can set the clock. Sibling writes do not affect it.
+  const cacheExpiryValues = (field: CacheAccess, scope: N): (Value | null)[] => {
+    if (field.owner.scope !== ctx.nodes[0] || field.path.length === 0) return [];
+    const readField = (value: N | null, path: string[]): Value | null => {
+      let node = value;
+      for (const key of path) {
+        if (!node) return null;
+        node = propertyValue(unwrap(node), key) ?? null;
+      }
+      return node ? { node, frame: null } : null;
+    };
+    const replacements = new Set(wholeVarWriteNodes.get(field.owner));
+    const values = (writes.get(field.owner) ?? [])
+      .filter(({ node }) => replacements.has(node))
+      .map(({ node, value }) => ctx.fnOf.get(node)?.node === scope ? readField(value, field.path) : null);
+    for (const { path, node } of cachePropertyWrites.get(field.owner) ?? []) {
+      if (path.length > field.path.length || !path.every((key, i) => key === field.path[i])) continue;
+      values.push(readField(node.right, field.path.slice(path.length)));
+    }
+    return values;
   };
   const dependencies = (root: Value, followMembers = true, unconditional = false): Value[] | null => {
     const seen = new Map<Frame | null, Set<N>>();
@@ -1261,7 +1280,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     option,
     binding,
     cacheAccess,
-    cacheExpiry,
+    cacheExpiryValues,
     resolve,
     evalStaticNumber,
     isMathMin: (node: N) => isMathCall(node, "min"),
@@ -1574,9 +1593,11 @@ function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnTyp
       const field = flow.cacheAccess({ ...age, node: age.node.right });
       if (field?.path.length) {
         const compareClock = clockBase(clockNode, ctx, flow, false);
-        const storedAt = flow.cacheExpiry(field, scope);
-        const storedClock = storedAt ? clockBase(storedAt, ctx, flow, false) : null;
-        if (compareClock && storedClock && storedClock !== compareClock) return { field, duration: null };
+        const mismatched = compareClock !== null && flow.cacheExpiryValues(field, scope).some((storedAt) => {
+          const storedClock = storedAt && clockBase(storedAt, ctx, flow, false);
+          return storedClock !== null && storedClock !== compareClock;
+        });
+        if (mismatched) return { field, duration: null };
         return { field, duration: high };
       }
     }
@@ -1586,8 +1607,9 @@ function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnTyp
   if (!compareClock) return null;
   const field = flow.cacheAccess(high);
   if (!field?.path.length) return null;
-  const rawExpiry = flow.cacheExpiry(field, scope);
-  if (!rawExpiry) return { field, duration: null };
+  const expiries = flow.cacheExpiryValues(field, scope);
+  const [rawExpiry] = expiries;
+  if (expiries.length !== 1 || !rawExpiry) return { field, duration: null };
   let expiry = flow.resolve(rawExpiry, "condition");
   if (compareClock === "date" && expiry.node.type === "NewExpression") {
     const callee = unwrap(expiry.node.callee);
@@ -1635,17 +1657,18 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     unbounded: boolean;
   };
   const blocks = new Map<N, GuardEntry[]>();
-  const minTerms = (root: Value, depth = 0, out: Value[] = []): Value[] => {
-    const resolved = flow.resolve(root, "duration");
-    if (depth >= 16 || out.length >= 64 || !flow.isMathMin(resolved.node)) {
-      out.push(resolved);
-      return out;
-    }
-    for (const arg of resolved.node.arguments as N[]) {
-      minTerms({ node: arg, frame: resolved.frame }, depth + 1, out);
-      if (out.length >= 64) break;
-    }
-    return out;
+  const minTerms = (root: Value): Value[] | null => {
+    const terms: Value[] = [];
+    const collect = (value: Value, depth: number): boolean => {
+      if (terms.length >= 64) return false;
+      const resolved = flow.resolve(value, "duration");
+      if (flow.isMathMin(resolved.node)) {
+        return depth < 16 && (resolved.node.arguments as N[]).every((node) => collect({ node, frame: resolved.frame }, depth + 1));
+      }
+      terms.push(resolved);
+      return true;
+    };
+    return collect(root, 0) ? terms : null;
   };
   const isPersistentOwner = (owner: Declaration): boolean =>
     ctx.fnOf.get(owner.site)?.node === null && !within(owner.site, scope);
@@ -1721,11 +1744,12 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
       if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
       const g = groupFor(bound.field);
       if (g.unbounded) continue;
-      if (!bound.duration) {
+      const terms = bound.duration && minTerms(bound.duration);
+      if (!terms) {
         g.unbounded = true;
         continue;
       }
-      for (const term of minTerms(bound.duration)) {
+      for (const term of terms) {
         const literalMs = flow.evalStaticNumber(term);
         if (literalMs !== null) {
           const clamped = Math.max(0, literalMs);
