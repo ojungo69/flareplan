@@ -375,7 +375,9 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       expect(snapMalformed.files.some((f) => f.path === "tsconfig.json")).toBe(true);
       expect(snapMalformed.scope.examined).not.toContain("tsconfig.json");
       expect(snapMalformed.scope.not_examined).toContainEqual({ item: "tsconfig.json", reason: "unsupported_syntax" });
-      expect(snapMalformed.scope.not_examined).toContainEqual({ item: "src/index.ts: ./register", reason: "other" });
+      expect(snapMalformed.scope.not_examined).toContainEqual({ item: "src/index.ts: inline type import erasure unknown", reason: "other" });
+      expect(JSON.stringify(snapMalformed.scope.not_examined)).not.toContain("./register");
+      expect(codeSnapshotUntrusted(snapMalformed)).toContainEqual({ source: "code src/index.ts#inline_type_import", provenance: "observed", text: "./register" });
 
       const subDeep = join(dir, "r31-deep-tsconfig");
       await writeFiles(subDeep, {
@@ -396,7 +398,9 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       expect(snapDeep.files.some((f) => f.path === "tsconfig.json")).toBe(true);
       expect(snapDeep.scope.examined).not.toContain("tsconfig.json");
       expect(snapDeep.scope.not_examined).toContainEqual({ item: "tsconfig.json", reason: "too_deep" });
-      expect(snapDeep.scope.not_examined).toContainEqual({ item: "src/index.ts: ./register", reason: "other" });
+      expect(snapDeep.scope.not_examined).toContainEqual({ item: "src/index.ts: inline type import erasure unknown", reason: "other" });
+      expect(JSON.stringify(snapDeep.scope.not_examined)).not.toContain("./register");
+      expect(codeSnapshotUntrusted(snapDeep)).toContainEqual({ source: "code src/index.ts#inline_type_import", provenance: "observed", text: "./register" });
 
       // Positive control: valid erasing tsconfig.json is in scope.examined and leaves not_examined empty.
       const subValid = join(dir, "r31-valid-tsconfig");

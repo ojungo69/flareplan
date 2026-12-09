@@ -395,7 +395,7 @@ type ValueOnDuplicate = number | string | null | undefined | boolean;
 function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen: Set<N>): {
   scope: Placed[];
   unseen: Placed[];
-  rootAcks: { at: number; decl: Decl }[];
+  isLoopAcked(body: N, decl: Decl, settlesReturn: boolean, isForOf: boolean): boolean;
   decisions(start: N, paths: ResultPath[], method: string | null): Decision[];
   roleOf(ref: N, visit: string | null): Role | undefined;
 } {
@@ -1484,6 +1484,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       const callee = unwrap(n.callee);
       return memberName(callee) === "ack" && roleOf(callee.object) === "message";
     };
+    const isRetry = (n: N) => {
+      const callee = unwrap(n.callee);
+      return memberName(callee) === "retry" && roleOf(callee.object) === "message";
+    };
     const ackOrigin = (expr: N): AckOrigin | null => {
       let e = unwrap(expr);
       const seen = new Set<N>();
@@ -2084,7 +2088,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     };
     const stmtAlwaysThrows = (stmt: N | null | undefined) => stmtFlow(stmt).alwaysThrows;
     const alwaysExits = (stmt: N | null | undefined): boolean => !stmtFlow(stmt).canFallThrough;
-    const switchReachability = (sw: N): { alwaysThrows: true } | { alwaysThrows: false; canEnter: boolean[] } => {
+    const switchReachability = (sw: N): { alwaysThrows: true } | { alwaysThrows: false; canEnter: boolean[]; canSkipAll: boolean } => {
       if (exprAlwaysThrows(sw.discriminant)) return { alwaysThrows: true };
       const cases = sw.cases as N[];
       const disc = staticValueOf(sw.discriminant);
@@ -2123,7 +2127,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
       }
       if (!matched && !matchAborted && defIdx >= 0) canEnter[defIdx] = true;
-      return { alwaysThrows: false, canEnter };
+      return { alwaysThrows: false, canEnter, canSkipAll: !matched && !matchAborted && defIdx < 0 };
     };
     const switchCaseReachable = (sw: N, targetCase: N): boolean => {
       const reach = switchReachability(sw);
@@ -2179,6 +2183,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           return parent?.type === "ForOfStatement" && parent.right === cur;
         });
       }
+      return false;
+    };
+    const isNonEmptyIterable = (expr: N | null | undefined): boolean => {
+      if (!expr) return false;
+      const u = unwrap(expr);
+      if (!u) return false;
+      if (u.type === "ArrayExpression") {
+        return (u.elements as (N | null)[]).some((el) => el === null || el.type !== "SpreadElement");
+      }
+      if (u.type === "StringLiteral") return typeof u.value === "string" && u.value.length > 0;
       return false;
     };
     const destructuringObjectVal = (objPat: N, depth: number): StaticVal | null => {
@@ -2326,8 +2340,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     };
     return {
       nodes, parts, targetOf, leavesOf, callbackOf, messageIterator, allowed, effect,
-      unseenValue, isAck, ackOrigin, knownIteration, branchReachable, resolve, roleOf,
-      stmtAlwaysThrows, exprAlwaysThrows,
+      unseenValue, isAck, isRetry, ackOrigin, knownIteration, branchReachable, resolve, roleOf,
+      stmtAlwaysThrows, exprAlwaysThrows, staticTruthiness, isStaticNullish, isStaticNonNullish,
+      stmtMayThrow, switchReachability, assignmentDefaultRuns, isEmptyIterable, isNonEmptyIterable, unwrap, unwrapKeepingChain, unwrapTsOnly,
     };
   };
   /**
@@ -2335,23 +2350,22 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
    * keeps its own nodes and whether it runs code not seen; `callers` keeps where it is called from, a position in the
    * consumer or the key of a function that calls it. A call that gives other names known values is followed again.
    */
-  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[]; ackOrigins: AckOrigin[]; asyncAckOrigins: AckOrigin[] };
-  type CallEdge = { fromKey: string | null; at: number | null; toKey: string; argOrigins: (AckOrigin | null)[]; awaited: boolean; returned: boolean; edgeAsync: boolean };
+  type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[] };
+  type ConfirmedCall = { toKey: string; argOrigins: (AckOrigin | null)[] };
+  type VisitedFn = { key: string | null; fn: N; scope: ReturnType<typeof scopeOf>; isAsync: boolean; confirmedCalls: Map<N, ConfirmedCall> };
   type Lexical = { key: string | null; scope: ReturnType<typeof scopeOf>; parts: Set<N>; parent?: Lexical };
   const followed = new Map<string, Visit>();
+  const visitedFns = new Map<string | null, VisitedFn>();
   const fnVisits = new Map<N, number>();
-  const fnAsync = new Map<string, boolean>();
   const callers = new Map<string, (number | string)[]>();
-  const callEdges: CallEdge[] = [];
   const callsTo = new Map<N, Set<N>>();
-  const rootAcks: { at: number; decl: Decl }[] = [];
   const roleAt = new Map<string | null, (n: N) => Role | undefined>();
   const lexicalParts = new Set<N>();
   const deferred: { fn: N; owner: Lexical }[] = [];
   const called = new Set<string>();
   const placement = (fn: N, owner: Lexical) => `${owner.key ?? "~"}>${ctx.index.get(fn)}`;
-  const follow = (t: Target, from: number | string, lexical?: Lexical, argOrigins?: (AckOrigin | null)[], awaited = false, returned = false, edgeAsync = false) => {
-    if (t.fn === root) return;
+  const follow = (t: Target, from: number | string, lexical?: Lexical, argOrigins?: (AckOrigin | null)[]): ConfirmedCall | null => {
+    if (t.fn === root) return null;
     let owner = lexical;
     while (owner && !owner.parts.has(t.fn)) owner = owner.parent;
     const part = owner && placement(t.fn, owner);
@@ -2365,17 +2379,19 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       key = part ? `${part}:${keyOf(effective)}` : keyOf(effective);
     }
     (callers.get(key) ?? callers.set(key, []).get(key)!).push(from);
-    if (effectiveOrigins !== undefined) callEdges.push({ fromKey: typeof from === "string" ? from : null, at: typeof from === "number" ? from : null, toKey: key, argOrigins: effectiveOrigins, awaited, returned, edgeAsync });
-    if (followed.has(key)) return;
-    fnVisits.set(effective.fn, (fnVisits.get(effective.fn) ?? 0) + 1);
-    const own: Visit = { nodes: [], unseen: [], ackOrigins: [], asyncAckOrigins: [] };
-    followed.set(key, own);
-    fnAsync.set(key, Boolean(effective.fn.async));
-    visit(effective.fn, key, own, effective.given, effective.givenValues, effective.paramValues, owner);
+    if (!followed.has(key)) {
+      fnVisits.set(effective.fn, (fnVisits.get(effective.fn) ?? 0) + 1);
+      const own: Visit = { nodes: [], unseen: [] };
+      followed.set(key, own);
+      visit(effective.fn, key, own, effective.given, effective.givenValues, effective.paramValues, owner);
+    }
+    return effectiveOrigins === undefined ? null : { toKey: key, argOrigins: effectiveOrigins };
   };
   const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, givenValues: Map<string, StaticVal>, paramValues: ReadonlyMap<number, StaticVal>, parent?: Lexical) => {
     const s = scopeOf(f, names, givenValues, paramValues, parent?.scope.resolve);
     roleAt.set(key, s.roleOf);
+    const vfn: VisitedFn = { key, fn: f, scope: s, isAsync: Boolean(f.async), confirmedCalls: new Map() };
+    visitedFns.set(key, vfn);
     const lexical: Lexical = { key, scope: s, parts: new Set(), parent };
     // A nested helper is evaluated where it is called, with the roles of its captured scope and arguments.
     let skip: N | null = null;
@@ -2404,48 +2420,6 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         return origins;
       };
-      const run = (t: Target, awaited: boolean, returned: boolean, edgeAsync = false) =>
-        follow(t, key ?? n.start, lexical, argsOf(t), awaited, returned, edgeAsync);
-      const inlineExecutionConfirmed = (node: N): "sync" | "async" | null => {
-        let becameAsync = false;
-        for (let fn = ctx.fnOf.get(node); fn?.node && fn.node !== f; fn = fn.parent ?? undefined) {
-          const g = fn.node;
-          if (g.generator) return null;
-          let cg = g;
-          let pg = ctx.parent.get(cg);
-          while (pg && unwrap(pg) !== pg) [cg, pg] = [pg, ctx.parent.get(pg)];
-          if (pg?.type === "CallExpression" && unwrap(pg.callee) === g) {
-            if (g.async) {
-              if (isAwaited(pg, ctx)) continue;
-              if (fn.parent?.node === f && key !== null && isReturnedFrom(pg, ctx, f)) {
-                becameAsync = true;
-                continue;
-              }
-              return null;
-            }
-            continue;
-          }
-          const call = argumentOf(ctx, g);
-          if (call?.type === "CallExpression" && unwrap(call.arguments[0]) === g && s.messageIterator(call)) {
-            const method = memberName(unwrap(call.callee));
-            if (g.async) {
-              if (method === "forEach") return null;
-              const owner = fn.parent?.node;
-              const state = owner ? settledPromiseArrayState(call, ctx, owner) : null;
-              if (state === "awaited") continue;
-              if (state === "returned" && owner === f) {
-                if (key === null) continue;
-                becameAsync = true;
-                continue;
-              }
-              return null;
-            }
-            continue;
-          }
-          return null;
-        }
-        return becameAsync ? "async" : "sync";
-      };
       const effect = s.effect(n);
       if (effect || !effectOf.has(n)) {
         if (own) {
@@ -2462,9 +2436,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (!s.allowed(n, target)) notSeen();
       if (target) {
         (callsTo.get(target.fn) ?? callsTo.set(target.fn, new Set()).get(target.fn)!).add(n);
-        const exec = inlineExecutionConfirmed(n);
-        if (exec !== null && !target.fn.generator && !target.unconfirmed && s.branchReachable(n)) {
-          run(target, isAwaited(n, ctx), key !== null && isReturnedFrom(n, ctx, f), exec === "async");
+        if (!target.fn.generator && !target.unconfirmed && s.branchReachable(n)) {
+          const edge = follow(target, key ?? n.start, lexical, argsOf(target));
+          if (edge) vfn.confirmedCalls.set(n, edge);
         } else {
           // Side effects inside unconfirmed or statically dead call sites still count, without propagating per-message ack.
           follow(target, key ?? n.start, lexical);
@@ -2472,14 +2446,6 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       // Still collect effects from callbacks we can name when the caller itself is outside the allowlist.
       if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
-      if (n.type === "CallExpression" && s.isAck(n) && s.branchReachable(n)) {
-        const exec = inlineExecutionConfirmed(n);
-        const origin = exec !== null ? s.ackOrigin(unwrap(n.callee).object) : null;
-        if (origin) {
-          if (own) (exec === "async" ? own.asyncAckOrigins : own.ackOrigins).push(origin);
-          else if (origin.kind === "decl") rootAcks.push({ at: n.start, decl: origin.decl });
-        }
-      }
       const messages = s.messageIterator(n);
       const takesData = s.allowed(n, null) && !messages;
       for (const [i, arg] of n.arguments.entries()) {
@@ -2524,73 +2490,854 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       for (const node of own.unseen) unseen.push({ node, at, visit: key });
     }
   }
-  const syncAckedParams = new Map<string, Set<number>>();
-  const syncAckedDecls = new Map<string, Set<Decl>>();
-  const asyncAckedParams = new Map<string, Set<number>>();
-  const asyncAckedDecls = new Map<string, Set<Decl>>();
-  for (const [key, own] of followed) {
-    const syncP = new Set<number>();
-    const syncD = new Set<Decl>();
-    const asyncP = new Set<number>();
-    const asyncD = new Set<Decl>();
-    const isAsync = fnAsync.get(key) === true;
-    for (const origin of own.ackOrigins) {
-      if (origin.kind === "param") (isAsync ? asyncP : syncP).add(origin.index);
-      else (isAsync ? asyncD : syncD).add(origin.decl);
-    }
-    for (const origin of own.asyncAckOrigins) {
-      if (origin.kind === "param") asyncP.add(origin.index);
-      else asyncD.add(origin.decl);
-    }
-    syncAckedParams.set(key, syncP);
-    syncAckedDecls.set(key, syncD);
-    asyncAckedParams.set(key, asyncP);
-    asyncAckedDecls.set(key, asyncD);
-  }
-  const rootAckSeen = new Set<string>(rootAcks.map((a) => `${a.at}\0${a.decl.site.start}`));
-  const addRootAck = (at: number, decl: Decl): boolean => {
-    const id = `${at}\0${decl.site.start}`;
-    if (rootAckSeen.has(id)) return false;
-    rootAckSeen.add(id);
-    rootAcks.push({ at, decl });
+
+  // Must-ack dataflow analysis (spec §9.3): a loop counts as per_message_ack only when every normal path of that
+  // loop establishes an ack (or caught message.retry() when at least one path still acks) for the loop's message.
+  type AckState = {
+    sync: ReadonlySet<string>;
+    async: ReadonlySet<string>;
+    handledSync: ReadonlySet<string>;
+    handledAsync: ReadonlySet<string>;
+    someSync: ReadonlySet<string>;
+    someAsync: ReadonlySet<string>;
+  };
+  const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
+  const EMPTY_ACK: AckState = {
+    sync: EMPTY_KEY_SET,
+    async: EMPTY_KEY_SET,
+    handledSync: EMPTY_KEY_SET,
+    handledAsync: EMPTY_KEY_SET,
+    someSync: EMPTY_KEY_SET,
+    someAsync: EMPTY_KEY_SET,
+  };
+  const EMPTY_ACK_MAP: ReadonlyMap<string, AckState> = new Map();
+  type StmtAck = {
+    fall: AckState | null;
+    ret: AckState | null;
+    brk: AckState | null;
+    cont: AckState | null;
+    brkLabels: ReadonlyMap<string, AckState>;
+    contLabels: ReadonlyMap<string, AckState>;
+  };
+  const DEAD_ACK: StmtAck = { fall: null, ret: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+  const NO_ACK: StmtAck = { fall: EMPTY_ACK, ret: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+  const originKey = (o: AckOrigin): string => (o.kind === "param" ? `p:${o.index}` : `d:${o.decl.site.start}`);
+  const declKey = (decl: Decl): string => `d:${decl.site.start}`;
+  const unionKeySet = (a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> => {
+    if (a.size === 0) return b;
+    if (b.size === 0) return a;
+    if (a === b) return a;
+    const next = new Set(a);
+    for (const k of b) next.add(k);
+    return next;
+  };
+  const intersectKeySet = (a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> => {
+    if (a.size === 0 || b.size === 0) return EMPTY_KEY_SET;
+    if (a === b) return a;
+    const next = new Set<string>();
+    for (const k of a) if (b.has(k)) next.add(k);
+    return next;
+  };
+  const equalKeySet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
+    if (a === b) return true;
+    if (a.size !== b.size) return false;
+    for (const k of a) if (!b.has(k)) return false;
     return true;
   };
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (const { fromKey, at, toKey, argOrigins, awaited, returned, edgeAsync } of callEdges) {
-      const fromAsync = fromKey !== null && fnAsync.get(fromKey) === true;
-      const forward = (idxSet: Set<number>, declSet: Set<Decl>, asyncOrigin: boolean) => {
-        // An async helper's ack cannot complete reliably unless its caller awaits it or returns its promise to a caller that does.
-        if (asyncOrigin && !(awaited || (fromKey !== null && returned))) return;
-        const propagatedAsync = fromAsync || asyncOrigin || edgeAsync;
-        for (const idx of idxSet) {
-          const arg = argOrigins[idx];
-          if (!arg) continue;
-          if (fromKey === null) {
-            if (!edgeAsync && arg.kind === "decl" && at !== null && addRootAck(at, arg.decl)) changed = true;
-          } else {
-            if (arg.kind === "param") {
-              const set = (propagatedAsync ? asyncAckedParams : syncAckedParams).get(fromKey)!;
-              if (!set.has(arg.index)) { set.add(arg.index); changed = true; }
+  const unionState = (a: AckState, b: AckState): AckState => {
+    if (a === EMPTY_ACK) return b;
+    if (b === EMPTY_ACK) return a;
+    return {
+      sync: unionKeySet(a.sync, b.sync),
+      async: unionKeySet(a.async, b.async),
+      handledSync: unionKeySet(a.handledSync, b.handledSync),
+      handledAsync: unionKeySet(a.handledAsync, b.handledAsync),
+      someSync: unionKeySet(a.someSync, b.someSync),
+      someAsync: unionKeySet(a.someAsync, b.someAsync),
+    };
+  };
+  const intersectState = (a: AckState, b: AckState): AckState => {
+    if (a === b) return a;
+    return {
+      sync: intersectKeySet(a.sync, b.sync),
+      async: intersectKeySet(a.async, b.async),
+      handledSync: intersectKeySet(a.handledSync, b.handledSync),
+      handledAsync: intersectKeySet(a.handledAsync, b.handledAsync),
+      someSync: unionKeySet(a.someSync, b.someSync),
+      someAsync: unionKeySet(a.someAsync, b.someAsync),
+    };
+  };
+  const equalState = (a: AckState, b: AckState): boolean =>
+    equalKeySet(a.sync, b.sync) &&
+    equalKeySet(a.async, b.async) &&
+    equalKeySet(a.handledSync, b.handledSync) &&
+    equalKeySet(a.handledAsync, b.handledAsync) &&
+    equalKeySet(a.someSync, b.someSync) &&
+    equalKeySet(a.someAsync, b.someAsync);
+  const joinOptState = (a: AckState | null, b: AckState | null): AckState | null =>
+    a === null ? b : b === null ? a : intersectState(a, b);
+  const unionOptState = (prefix: AckState, target: AckState | null): AckState | null =>
+    target === null ? null : unionState(prefix, target);
+  const ackSingleton = (k: string): AckState => {
+    const s = new Set([k]);
+    return { sync: s, async: s, handledSync: s, handledAsync: s, someSync: s, someAsync: s };
+  };
+  const retrySingleton = (k: string): AckState => {
+    const s = new Set([k]);
+    return { sync: EMPTY_KEY_SET, async: EMPTY_KEY_SET, handledSync: s, handledAsync: s, someSync: EMPTY_KEY_SET, someAsync: EMPTY_KEY_SET };
+  };
+  const asyncOnlyState = (s: AckState): AckState => ({
+    sync: EMPTY_KEY_SET,
+    async: s.async,
+    handledSync: EMPTY_KEY_SET,
+    handledAsync: s.handledAsync,
+    someSync: EMPTY_KEY_SET,
+    someAsync: s.someAsync,
+  });
+  const syncPromotedState = (s: AckState, includeAsync: boolean): AckState => {
+    const base: AckState = {
+      sync: s.sync,
+      async: s.sync,
+      handledSync: s.handledSync,
+      handledAsync: s.handledSync,
+      someSync: s.someSync,
+      someAsync: s.someSync,
+    };
+    return includeAsync ? unionState(base, asyncOnlyState(s)) : base;
+  };
+  const joinLabelMaps = (
+    a: ReadonlyMap<string, AckState>,
+    b: ReadonlyMap<string, AckState>,
+  ): ReadonlyMap<string, AckState> => {
+    if (a.size === 0) return b;
+    if (b.size === 0) return a;
+    const out = new Map(a);
+    for (const [lbl, s] of b) {
+      const prev = out.get(lbl);
+      out.set(lbl, prev ? intersectState(prev, s) : s);
+    }
+    return out;
+  };
+  const mapKeySet = (set: ReadonlySet<string>, argOrigins: (AckOrigin | null)[]): ReadonlySet<string> => {
+    if (set.size === 0) return EMPTY_KEY_SET;
+    const out = new Set<string>();
+    for (const k of set) {
+      if (k.startsWith("p:")) {
+        const arg = argOrigins[Number(k.slice(2))];
+        if (arg) out.add(originKey(arg));
+      } else {
+        out.add(k);
+      }
+    }
+    return out;
+  };
+  const fnState = new Map<string, AckState>();
+  const mapCalleeState = (toState: AckState, argOrigins: (AckOrigin | null)[], asReturned: boolean): AckState => {
+    const mSync = mapKeySet(toState.sync, argOrigins);
+    const mHandledSync = mapKeySet(toState.handledSync, argOrigins);
+    const mSomeSync = mapKeySet(toState.someSync, argOrigins);
+    const base: AckState = {
+      sync: mSync,
+      async: mSync,
+      handledSync: mHandledSync,
+      handledAsync: mHandledSync,
+      someSync: mSomeSync,
+      someAsync: mSomeSync,
+    };
+    if (!asReturned) return base;
+    return unionState(base, {
+      sync: EMPTY_KEY_SET,
+      async: mapKeySet(toState.async, argOrigins),
+      handledSync: EMPTY_KEY_SET,
+      handledAsync: mapKeySet(toState.handledAsync, argOrigins),
+      someSync: EMPTY_KEY_SET,
+      someAsync: mapKeySet(toState.someAsync, argOrigins),
+    });
+  };
+  const dropMapLabel = (m: ReadonlyMap<string, AckState>, name: string): ReadonlyMap<string, AckState> => {
+    if (!m.has(name)) return m;
+    const out = new Map(m);
+    out.delete(name);
+    return out;
+  };
+  const dropMapLabels = (m: ReadonlyMap<string, AckState>, names: ReadonlySet<string>): ReadonlyMap<string, AckState> => {
+    if (m.size === 0 || names.size === 0) return m;
+    const out = new Map<string, AckState>();
+    for (const [k, v] of m) if (!names.has(k)) out.set(k, v);
+    return out;
+  };
+  const addPrefixMap = (target: Map<string, AckState>, src: ReadonlyMap<string, AckState>, prefix: AckState) => {
+    for (const [lbl, st] of src) {
+      const next = unionState(prefix, st);
+      const prev = target.get(lbl);
+      target.set(lbl, prev ? intersectState(prev, next) : next);
+    }
+  };
+  const createAckEvaluator = () => {
+    const stmtMemos = new Map<VisitedFn, Map<N, StmtAck>[]>();
+    const getMemo = (vfn: VisitedFn, inCatch: boolean, allowReturnAsync: boolean): Map<N, StmtAck> => {
+      let arr = stmtMemos.get(vfn);
+      if (!arr) {
+        arr = [new Map(), new Map(), new Map(), new Map()];
+        stmtMemos.set(vfn, arr);
+      }
+      return arr[(inCatch ? 2 : 0) + (allowReturnAsync ? 1 : 0)]!;
+    };
+    const evalCallAfterCallee = (
+      vfn: VisitedFn,
+      e: N,
+      initialState: AckState,
+      inCatch: boolean,
+      asReturned: boolean,
+      depth: number,
+    ): { state: AckState; throws: boolean } => {
+      const s = vfn.scope;
+      let acc = initialState;
+      for (const a of e.arguments as N[]) {
+        const argExpr = a.type === "SpreadElement" ? a.argument : a;
+        const ar = exprMustAck(vfn, argExpr, inCatch, false, depth + 1);
+        acc = unionState(acc, ar.state);
+        if (ar.throws) return { state: acc, throws: true };
+      }
+      const callee = s.unwrap(e.callee);
+      if (s.isAck(e)) {
+        const o = s.ackOrigin(callee.object);
+        if (o) acc = unionState(acc, ackSingleton(originKey(o)));
+      }
+      if (inCatch && s.isRetry(e)) {
+        const o = s.ackOrigin(callee.object);
+        if (o) acc = unionState(acc, retrySingleton(originKey(o)));
+      }
+      const edge = vfn.confirmedCalls.get(e);
+      if (edge) {
+        const calleeAck = fnState.get(edge.toKey) ?? EMPTY_ACK;
+        acc = unionState(acc, mapCalleeState(calleeAck, edge.argOrigins, asReturned));
+      } else if (isFunction(callee) && !callee.generator) {
+        const inlineRes = evalInlineFn(vfn, callee, callee.async ? false : inCatch, asReturned, depth + 1);
+        acc = unionState(acc, inlineRes.state);
+        if (inlineRes.throws) return { state: acc, throws: true };
+      }
+      if (s.exprAlwaysThrows(e)) return { state: acc, throws: true };
+      return { state: acc, throws: false };
+    };
+    const evalChainAck = (
+      vfn: VisitedFn,
+      node: N,
+      inCatch: boolean,
+      asReturned: boolean,
+      depth: number,
+    ): { state: AckState; throws: boolean; mayShortCircuit: boolean } => {
+      if (depth > MAX_STATIC_DEPTH) return { state: EMPTY_ACK, throws: false, mayShortCircuit: true };
+      const s = vfn.scope;
+      const e = s.unwrapTsOnly(node);
+      if (e.type === "MemberExpression") {
+        const base = evalChainAck(vfn, e.object, inCatch, false, depth + 1);
+        if (base.throws || base.mayShortCircuit) return base;
+        if (e.optional && !s.isStaticNonNullish(e.object)) return { state: base.state, throws: false, mayShortCircuit: true };
+        if (e.computed) {
+          const prop = exprMustAck(vfn, e.property, inCatch, false, depth + 1);
+          return { state: unionState(base.state, prop.state), throws: prop.throws, mayShortCircuit: false };
+        }
+        return { state: base.state, throws: false, mayShortCircuit: false };
+      }
+      if (e.type === "CallExpression") {
+        const base = evalChainAck(vfn, e.callee, inCatch, false, depth + 1);
+        if (base.throws || base.mayShortCircuit) return base;
+        if (e.optional && !s.isStaticNonNullish(e.callee)) return { state: base.state, throws: false, mayShortCircuit: true };
+        const res = evalCallAfterCallee(vfn, e, base.state, inCatch, asReturned, depth + 1);
+        return { ...res, mayShortCircuit: false };
+      }
+      const r = exprMustAck(vfn, e, inCatch, false, depth + 1);
+      return { state: r.state, throws: r.throws, mayShortCircuit: false };
+    };
+    const patternMustAck = (
+      vfn: VisitedFn,
+      pat: N | null | undefined,
+      inCatch: boolean,
+      depth: number,
+    ): { state: AckState; throws: boolean } => {
+      if (!pat || depth > MAX_STATIC_DEPTH) return { state: EMPTY_ACK, throws: false };
+      if (pat.type === "AssignmentPattern") {
+        let acc = EMPTY_ACK;
+        if (vfn.scope.assignmentDefaultRuns(pat)) {
+          const rhs = exprMustAck(vfn, pat.right, inCatch, false, depth + 1);
+          acc = unionState(acc, rhs.state);
+          if (rhs.throws) return { state: acc, throws: true };
+        }
+        const lhs = patternMustAck(vfn, pat.left, inCatch, depth + 1);
+        return { state: unionState(acc, lhs.state), throws: lhs.throws };
+      }
+      if (pat.type === "ObjectPattern") {
+        let acc = EMPTY_ACK;
+        for (const p of pat.properties as N[]) {
+          const inner = p.type === "Property" ? p.value : p.type === "RestElement" ? p.argument : null;
+          const r = patternMustAck(vfn, inner, inCatch, depth + 1);
+          acc = unionState(acc, r.state);
+          if (r.throws) return { state: acc, throws: true };
+        }
+        return { state: acc, throws: false };
+      }
+      if (pat.type === "ArrayPattern") {
+        let acc = EMPTY_ACK;
+        for (const el of pat.elements as (N | null)[]) {
+          if (!el) continue;
+          const inner = el.type === "RestElement" ? el.argument : el;
+          const r = patternMustAck(vfn, inner, inCatch, depth + 1);
+          acc = unionState(acc, r.state);
+          if (r.throws) return { state: acc, throws: true };
+        }
+        return { state: acc, throws: false };
+      }
+      if (pat.type === "RestElement") return patternMustAck(vfn, pat.argument, inCatch, depth + 1);
+      if (pat.type === "MemberExpression") return exprMustAck(vfn, pat, inCatch, false, depth + 1);
+      return { state: EMPTY_ACK, throws: false };
+    };
+    const evalInlineFn = (
+      vfn: VisitedFn,
+      fn: N,
+      inCatch: boolean,
+      outerAsReturned: boolean,
+      depth: number,
+    ): { state: AckState; throws: boolean } => {
+      if (depth > MAX_STATIC_DEPTH) return { state: EMPTY_ACK, throws: false };
+      let paramState = EMPTY_ACK;
+      for (const param of fn.params as N[]) {
+        const pr = patternMustAck(vfn, param, inCatch, depth + 1);
+        paramState = unionState(paramState, pr.state);
+        if (pr.throws) return { state: paramState, throws: true };
+      }
+      let joined: AckState;
+      if (fn.body.type === "BlockStatement") {
+        const bodyRes = stmtMustAck(vfn, fn.body, inCatch, true);
+        const exit = joinOptState(bodyRes.fall, bodyRes.ret);
+        if (exit === null) return { state: paramState, throws: true };
+        joined = unionState(paramState, exit);
+      } else {
+        const exprRes = exprMustAck(vfn, fn.body, inCatch, true, depth + 1);
+        if (exprRes.throws) return { state: unionState(paramState, exprRes.state), throws: true };
+        joined = unionState(paramState, exprRes.state);
+      }
+      if (fn.async) return { state: outerAsReturned ? asyncOnlyState(joined) : EMPTY_ACK, throws: false };
+      return { state: syncPromotedState(joined, outerAsReturned), throws: false };
+    };
+    const exprMustAck = (
+      vfn: VisitedFn,
+      expr: N | null | undefined,
+      inCatch: boolean,
+      asReturned: boolean,
+      depth = 0,
+    ): { state: AckState; throws: boolean } => {
+      if (!expr || depth > MAX_STATIC_DEPTH) return { state: EMPTY_ACK, throws: false };
+      const s = vfn.scope;
+      const raw = s.unwrapKeepingChain(expr);
+      if (raw.type === "ChainExpression") {
+        const c = evalChainAck(vfn, raw.expression, inCatch, asReturned, depth + 1);
+        return { state: c.state, throws: c.throws };
+      }
+      const e = s.unwrap(raw);
+      if (e.type === "AwaitExpression") {
+        const arg = exprMustAck(vfn, e.argument, inCatch, true, depth + 1);
+        if (arg.throws) return arg;
+        return { state: arg.state, throws: s.exprAlwaysThrows(e) };
+      }
+      if (e.type === "CallExpression") {
+        const callee = exprMustAck(vfn, e.callee, inCatch, false, depth + 1);
+        if (callee.throws) return callee;
+        if (e.optional && !s.isStaticNonNullish(e.callee)) return { state: callee.state, throws: false };
+        return evalCallAfterCallee(vfn, e, callee.state, inCatch, asReturned, depth + 1);
+      }
+      if (e.type === "NewExpression") {
+        const callee = exprMustAck(vfn, e.callee, inCatch, false, depth + 1);
+        if (callee.throws) return callee;
+        let acc = callee.state;
+        for (const a of e.arguments as N[]) {
+          const argExpr = a.type === "SpreadElement" ? a.argument : a;
+          const ar = exprMustAck(vfn, argExpr, inCatch, false, depth + 1);
+          acc = unionState(acc, ar.state);
+          if (ar.throws) return { state: acc, throws: true };
+        }
+        return { state: acc, throws: s.exprAlwaysThrows(e) };
+      }
+      if (e.type === "MemberExpression") {
+        const obj = exprMustAck(vfn, e.object, inCatch, false, depth + 1);
+        if (obj.throws) return obj;
+        if (e.optional && !s.isStaticNonNullish(e.object)) return { state: obj.state, throws: false };
+        if (e.computed) {
+          const prop = exprMustAck(vfn, e.property, inCatch, false, depth + 1);
+          return { state: unionState(obj.state, prop.state), throws: prop.throws };
+        }
+        return { state: obj.state, throws: false };
+      }
+      if (e.type === "ConditionalExpression") {
+        const test = exprMustAck(vfn, e.test, inCatch, false, depth + 1);
+        if (test.throws) return test;
+        const tv = s.staticTruthiness(e.test);
+        if (tv === true) {
+          const c = exprMustAck(vfn, e.consequent, inCatch, asReturned, depth + 1);
+          return { state: unionState(test.state, c.state), throws: c.throws };
+        }
+        if (tv === false) {
+          const a = exprMustAck(vfn, e.alternate, inCatch, asReturned, depth + 1);
+          return { state: unionState(test.state, a.state), throws: a.throws };
+        }
+        const c = exprMustAck(vfn, e.consequent, inCatch, asReturned, depth + 1);
+        const a = exprMustAck(vfn, e.alternate, inCatch, asReturned, depth + 1);
+        const cExit = c.throws ? null : unionState(test.state, c.state);
+        const aExit = a.throws ? null : unionState(test.state, a.state);
+        const joined = joinOptState(cExit, aExit);
+        if (joined === null) return { state: test.state, throws: true };
+        return { state: joined, throws: false };
+      }
+      if (e.type === "LogicalExpression") {
+        const left = exprMustAck(vfn, e.left, inCatch, false, depth + 1);
+        if (left.throws) return left;
+        const rightAlways =
+          (e.operator === "&&" && s.staticTruthiness(e.left) === true) ||
+          (e.operator === "||" && s.staticTruthiness(e.left) === false) ||
+          (e.operator === "??" && s.isStaticNullish(e.left));
+        if (!rightAlways) return { state: left.state, throws: false };
+        const right = exprMustAck(vfn, e.right, inCatch, asReturned, depth + 1);
+        return { state: unionState(left.state, right.state), throws: right.throws };
+      }
+      if (e.type === "SequenceExpression") {
+        let acc = EMPTY_ACK;
+        const exprs = e.expressions as N[];
+        for (let i = 0; i < exprs.length; i++) {
+          const r = exprMustAck(vfn, exprs[i]!, inCatch, i === exprs.length - 1 ? asReturned : false, depth + 1);
+          acc = unionState(acc, r.state);
+          if (r.throws) return { state: acc, throws: true };
+        }
+        return { state: acc, throws: false };
+      }
+      if (e.type === "BinaryExpression") {
+        const l = exprMustAck(vfn, e.left, inCatch, false, depth + 1);
+        if (l.throws) return l;
+        const r = exprMustAck(vfn, e.right, inCatch, false, depth + 1);
+        return { state: unionState(l.state, r.state), throws: r.throws };
+      }
+      if (e.type === "AssignmentExpression") {
+        if (e.left.type === "ObjectPattern" || e.left.type === "ArrayPattern") {
+          const r = exprMustAck(vfn, e.right, inCatch, false, depth + 1);
+          if (r.throws) return r;
+          const lp = patternMustAck(vfn, e.left, inCatch, depth + 1);
+          return { state: unionState(r.state, lp.state), throws: lp.throws };
+        }
+        const l = exprMustAck(vfn, e.left, inCatch, false, depth + 1);
+        if (l.throws) return l;
+        if (["&&=", "||=", "??="].includes(e.operator)) return { state: l.state, throws: false };
+        const r = exprMustAck(vfn, e.right, inCatch, false, depth + 1);
+        return { state: unionState(l.state, r.state), throws: r.throws };
+      }
+      if (e.type === "UnaryExpression" || e.type === "UpdateExpression" || e.type === "YieldExpression") {
+        return e.argument ? exprMustAck(vfn, e.argument, inCatch, false, depth + 1) : { state: EMPTY_ACK, throws: false };
+      }
+      if (e.type === "ArrayExpression") {
+        let acc = EMPTY_ACK;
+        for (const el of e.elements as (N | null)[]) {
+          if (!el) continue;
+          const r = exprMustAck(vfn, el.type === "SpreadElement" ? el.argument : el, inCatch, false, depth + 1);
+          acc = unionState(acc, r.state);
+          if (r.throws) return { state: acc, throws: true };
+        }
+        return { state: acc, throws: false };
+      }
+      if (e.type === "ObjectExpression") {
+        let acc = EMPTY_ACK;
+        for (const p of e.properties as N[]) {
+          if (p.type === "SpreadElement") {
+            const sr = exprMustAck(vfn, p.argument, inCatch, false, depth + 1);
+            acc = unionState(acc, sr.state);
+            if (sr.throws) return { state: acc, throws: true };
+            continue;
+          }
+          if (p.computed) {
+            const kr = exprMustAck(vfn, p.key, inCatch, false, depth + 1);
+            acc = unionState(acc, kr.state);
+            if (kr.throws) return { state: acc, throws: true };
+          }
+          if (p.kind === "init") {
+            const vr = exprMustAck(vfn, p.value, inCatch, false, depth + 1);
+            acc = unionState(acc, vr.state);
+            if (vr.throws) return { state: acc, throws: true };
+          }
+        }
+        return { state: acc, throws: false };
+      }
+      if (e.type === "TemplateLiteral") {
+        let acc = EMPTY_ACK;
+        for (const ex of e.expressions as N[]) {
+          const er = exprMustAck(vfn, ex, inCatch, false, depth + 1);
+          acc = unionState(acc, er.state);
+          if (er.throws) return { state: acc, throws: true };
+        }
+        return { state: acc, throws: false };
+      }
+      if (e.type === "TaggedTemplateExpression") {
+        const t = exprMustAck(vfn, e.tag, inCatch, false, depth + 1);
+        if (t.throws) return t;
+        const q = exprMustAck(vfn, e.quasi, inCatch, false, depth + 1);
+        return { state: unionState(t.state, q.state), throws: q.throws || s.exprAlwaysThrows(e) };
+      }
+      return { state: EMPTY_ACK, throws: false };
+    };
+    const stmtMustAck = (
+      vfn: VisitedFn,
+      stmt: N | null | undefined,
+      inCatch: boolean,
+      allowReturnAsync: boolean,
+      depth = 0,
+    ): StmtAck => {
+      if (!stmt || depth > 1000) return NO_ACK;
+      const memo = getMemo(vfn, inCatch, allowReturnAsync);
+      const cached = memo.get(stmt);
+      if (cached) return cached;
+      const s = vfn.scope;
+      const runSeq = (stmts: readonly N[], initFall: AckState): StmtAck => {
+        let curFall: AckState | null = initFall;
+        let ret: AckState | null = null;
+        let brk: AckState | null = null;
+        let cont: AckState | null = null;
+        const brkLabels = new Map<string, AckState>();
+        const contLabels = new Map<string, AckState>();
+        for (const st of stmts) {
+          const sr = stmtMustAck(vfn, st, inCatch, allowReturnAsync, depth + 1);
+          if (sr.ret) ret = joinOptState(ret, unionState(curFall, sr.ret));
+          if (sr.brk) brk = joinOptState(brk, unionState(curFall, sr.brk));
+          if (sr.cont) cont = joinOptState(cont, unionState(curFall, sr.cont));
+          if (sr.brkLabels.size > 0) addPrefixMap(brkLabels, sr.brkLabels, curFall);
+          if (sr.contLabels.size > 0) addPrefixMap(contLabels, sr.contLabels, curFall);
+          if (sr.fall === null) {
+            curFall = null;
+            break;
+          }
+          curFall = unionState(curFall, sr.fall);
+        }
+        return { fall: curFall, ret, brk, cont, brkLabels, contLabels };
+      };
+      const compute = (): StmtAck => {
+        if (stmt.type === "FunctionDeclaration" || stmt.type === "FunctionExpression" || stmt.type === "ArrowFunctionExpression") return NO_ACK;
+        if (stmt.type === "ThrowStatement") return DEAD_ACK;
+        if (stmt.type === "ReturnStatement") {
+          const retAsync = allowReturnAsync && !finallyMayOverrideReturn(stmt, ctx.fnOf.get(stmt)?.node ?? vfn.fn, ctx);
+          const arg = stmt.argument ? exprMustAck(vfn, stmt.argument, inCatch, retAsync, 0) : { state: EMPTY_ACK, throws: false };
+          if (arg.throws) return DEAD_ACK;
+          return { fall: null, ret: arg.state, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+        }
+        if (stmt.type === "BreakStatement") {
+          return stmt.label
+            ? { fall: null, ret: null, brk: null, cont: null, brkLabels: new Map([[stmt.label.name, EMPTY_ACK]]), contLabels: EMPTY_ACK_MAP }
+            : { fall: null, ret: null, brk: EMPTY_ACK, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+        }
+        if (stmt.type === "ContinueStatement") {
+          return stmt.label
+            ? { fall: null, ret: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: new Map([[stmt.label.name, EMPTY_ACK]]) }
+            : { fall: null, ret: null, brk: null, cont: EMPTY_ACK, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+        }
+        if (stmt.type === "ExpressionStatement") {
+          const r = exprMustAck(vfn, stmt.expression, inCatch, false, 0);
+          return r.throws ? DEAD_ACK : { ...NO_ACK, fall: r.state };
+        }
+        if (stmt.type === "VariableDeclaration") {
+          let acc = EMPTY_ACK;
+          for (const d of stmt.declarations as N[]) {
+            if (d.init) {
+              const r = exprMustAck(vfn, d.init, inCatch, false, 0);
+              acc = unionState(acc, r.state);
+              if (r.throws) return DEAD_ACK;
+            }
+            const p = patternMustAck(vfn, d.id, inCatch, 0);
+            acc = unionState(acc, p.state);
+            if (p.throws) return DEAD_ACK;
+          }
+          return { ...NO_ACK, fall: acc };
+        }
+        if (stmt.type === "BlockStatement") return runSeq(stmt.body as N[], EMPTY_ACK);
+        if (stmt.type === "LabeledStatement") {
+          const inner = stmtMustAck(vfn, stmt.body, inCatch, allowReturnAsync, depth + 1);
+          const name = stmt.label?.name;
+          if (!name) return inner;
+          const breakState = inner.brkLabels.get(name);
+          const contState = inner.contLabels.get(name);
+          if (breakState === undefined && contState === undefined) return inner;
+          return {
+            fall: breakState !== undefined ? joinOptState(inner.fall, breakState) : inner.fall,
+            ret: inner.ret,
+            brk: inner.brk,
+            cont: inner.cont,
+            brkLabels: dropMapLabel(inner.brkLabels, name),
+            contLabels: dropMapLabel(inner.contLabels, name),
+          };
+        }
+        if (stmt.type === "IfStatement") {
+          const test = exprMustAck(vfn, stmt.test, inCatch, false, 0);
+          if (test.throws) return DEAD_ACK;
+          const tv = s.staticTruthiness(stmt.test);
+          const wrapPrefix = (r: StmtAck): StmtAck => {
+            if (test.state === EMPTY_ACK) return r;
+            const brkLabels = new Map<string, AckState>();
+            const contLabels = new Map<string, AckState>();
+            addPrefixMap(brkLabels, r.brkLabels, test.state);
+            addPrefixMap(contLabels, r.contLabels, test.state);
+            return {
+              fall: unionOptState(test.state, r.fall),
+              ret: unionOptState(test.state, r.ret),
+              brk: unionOptState(test.state, r.brk),
+              cont: unionOptState(test.state, r.cont),
+              brkLabels,
+              contLabels,
+            };
+          };
+          if (tv === true) return wrapPrefix(stmtMustAck(vfn, stmt.consequent, inCatch, allowReturnAsync, depth + 1));
+          if (tv === false) return wrapPrefix(stmt.alternate ? stmtMustAck(vfn, stmt.alternate, inCatch, allowReturnAsync, depth + 1) : NO_ACK);
+          const a = stmtMustAck(vfn, stmt.consequent, inCatch, allowReturnAsync, depth + 1);
+          const b = stmt.alternate ? stmtMustAck(vfn, stmt.alternate, inCatch, allowReturnAsync, depth + 1) : NO_ACK;
+          return wrapPrefix({
+            fall: joinOptState(a.fall, b.fall),
+            ret: joinOptState(a.ret, b.ret),
+            brk: joinOptState(a.brk, b.brk),
+            cont: joinOptState(a.cont, b.cont),
+            brkLabels: joinLabelMaps(a.brkLabels, b.brkLabels),
+            contLabels: joinLabelMaps(a.contLabels, b.contLabels),
+          });
+        }
+        if (stmt.type === "TryStatement") {
+          const blk = stmtMustAck(vfn, stmt.block, inCatch, allowReturnAsync, depth + 1);
+          let tc = blk;
+          if (stmt.handler && s.stmtMayThrow(stmt.block)) {
+            const hnd = stmtMustAck(vfn, stmt.handler.body, true, allowReturnAsync, depth + 1);
+            tc = {
+              fall: joinOptState(blk.fall, hnd.fall),
+              ret: joinOptState(blk.ret, hnd.ret),
+              brk: joinOptState(blk.brk, hnd.brk),
+              cont: joinOptState(blk.cont, hnd.cont),
+              brkLabels: joinLabelMaps(blk.brkLabels, hnd.brkLabels),
+              contLabels: joinLabelMaps(blk.contLabels, hnd.contLabels),
+            };
+          }
+          if (!stmt.finalizer) return tc;
+          const fin = stmtMustAck(vfn, stmt.finalizer, inCatch, allowReturnAsync, depth + 1);
+          const applyFin = (ex: AckState | null): AckState | null => (fin.fall === null || ex === null ? null : unionState(ex, fin.fall));
+          const tcBrkLabels = new Map<string, AckState>();
+          const tcContLabels = new Map<string, AckState>();
+          if (fin.fall !== null) {
+            addPrefixMap(tcBrkLabels, tc.brkLabels, fin.fall);
+            addPrefixMap(tcContLabels, tc.contLabels, fin.fall);
+          }
+          return {
+            fall: applyFin(tc.fall),
+            ret: joinOptState(applyFin(tc.ret), fin.ret),
+            brk: joinOptState(applyFin(tc.brk), fin.brk),
+            cont: joinOptState(applyFin(tc.cont), fin.cont),
+            brkLabels: joinLabelMaps(tcBrkLabels, fin.brkLabels),
+            contLabels: joinLabelMaps(tcContLabels, fin.contLabels),
+          };
+        }
+        if (stmt.type === "WhileStatement") {
+          const test = exprMustAck(vfn, stmt.test, inCatch, false, 0);
+          if (test.throws) return DEAD_ACK;
+          const tv = s.staticTruthiness(stmt.test);
+          if (tv === false) return { ...NO_ACK, fall: test.state };
+          const body = stmtMustAck(vfn, stmt.body, inCatch, allowReturnAsync, depth + 1);
+          const ownLabels = new Set<string>();
+          for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
+            if (p.label?.name) ownLabels.add(p.label.name);
+          }
+          const brkExit = unionOptState(test.state, body.brk);
+          const fall = tv === true ? brkExit : joinOptState(test.state, brkExit);
+          const brkLabels = new Map<string, AckState>();
+          const contLabels = new Map<string, AckState>();
+          addPrefixMap(brkLabels, body.brkLabels, test.state);
+          addPrefixMap(contLabels, dropMapLabels(body.contLabels, ownLabels), test.state);
+          return {
+            fall,
+            ret: unionOptState(test.state, body.ret),
+            brk: null,
+            cont: null,
+            brkLabels,
+            contLabels,
+          };
+        }
+        if (stmt.type === "DoWhileStatement") {
+          const body = stmtMustAck(vfn, stmt.body, inCatch, allowReturnAsync, depth + 1);
+          const test = exprMustAck(vfn, stmt.test, inCatch, false, 0);
+          const ownLabels = new Set<string>();
+          for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
+            if (p.label?.name) ownLabels.add(p.label.name);
+          }
+          let toTest = joinOptState(body.fall, body.cont);
+          for (const lbl of ownLabels) toTest = joinOptState(toTest, body.contLabels.get(lbl) ?? null);
+          const normalEnd = test.throws || s.staticTruthiness(stmt.test) === true ? null : unionOptState(test.state, toTest);
+          return {
+            fall: joinOptState(body.brk, normalEnd),
+            ret: body.ret,
+            brk: null,
+            cont: null,
+            brkLabels: body.brkLabels,
+            contLabels: dropMapLabels(body.contLabels, ownLabels),
+          };
+        }
+        if (stmt.type === "ForStatement") {
+          let pre = EMPTY_ACK;
+          if (stmt.init) {
+            if (stmt.init.type === "VariableDeclaration") {
+              const initStmt = stmtMustAck(vfn, stmt.init, inCatch, allowReturnAsync, depth + 1);
+              if (initStmt.fall === null) return initStmt;
+              pre = unionState(pre, initStmt.fall);
             } else {
-              const set = (propagatedAsync ? asyncAckedDecls : syncAckedDecls).get(fromKey)!;
-              if (!set.has(arg.decl)) { set.add(arg.decl); changed = true; }
+              const initExpr = exprMustAck(vfn, stmt.init, inCatch, false, 0);
+              pre = unionState(pre, initExpr.state);
+              if (initExpr.throws) return DEAD_ACK;
             }
           }
-        }
-        for (const decl of declSet) {
-          if (fromKey === null) {
-            if (!edgeAsync && at !== null && addRootAck(at, decl)) changed = true;
-          } else {
-            const set = (propagatedAsync ? asyncAckedDecls : syncAckedDecls).get(fromKey)!;
-            if (!set.has(decl)) { set.add(decl); changed = true; }
+          if (stmt.test) {
+            const test = exprMustAck(vfn, stmt.test, inCatch, false, 0);
+            pre = unionState(pre, test.state);
+            if (test.throws) return DEAD_ACK;
+            if (s.staticTruthiness(stmt.test) === false) return { ...NO_ACK, fall: pre };
           }
+          const tv = stmt.test ? s.staticTruthiness(stmt.test) : true;
+          const infinite = !stmt.test || tv === true;
+          const body = stmtMustAck(vfn, stmt.body, inCatch, allowReturnAsync, depth + 1);
+          const ownLabels = new Set<string>();
+          for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
+            if (p.label?.name) ownLabels.add(p.label.name);
+          }
+          const brkExit = unionOptState(pre, body.brk);
+          const brkLabels = new Map<string, AckState>();
+          const contLabels = new Map<string, AckState>();
+          addPrefixMap(brkLabels, body.brkLabels, pre);
+          addPrefixMap(contLabels, dropMapLabels(body.contLabels, ownLabels), pre);
+          return {
+            fall: infinite ? brkExit : joinOptState(pre, brkExit),
+            ret: unionOptState(pre, body.ret),
+            brk: null,
+            cont: null,
+            brkLabels,
+            contLabels,
+          };
         }
+        if (stmt.type === "ForOfStatement" || stmt.type === "ForInStatement") {
+          const rhs = exprMustAck(vfn, stmt.right, inCatch, false, 0);
+          if (rhs.throws) return DEAD_ACK;
+          if (stmt.type === "ForOfStatement" && s.isEmptyIterable(stmt.right)) return { ...NO_ACK, fall: rhs.state };
+          const body = stmtMustAck(vfn, stmt.body, inCatch, allowReturnAsync, depth + 1);
+          const ownLabels = new Set<string>();
+          for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
+            if (p.label?.name) ownLabels.add(p.label.name);
+          }
+          const brkLabels = new Map<string, AckState>();
+          const contLabels = new Map<string, AckState>();
+          addPrefixMap(brkLabels, body.brkLabels, rhs.state);
+          addPrefixMap(contLabels, dropMapLabels(body.contLabels, ownLabels), rhs.state);
+          if (stmt.type === "ForOfStatement" && !stmt.await && s.isNonEmptyIterable(stmt.right)) {
+            let loopFall = joinOptState(body.brk, joinOptState(body.fall, body.cont));
+            for (const lbl of ownLabels) loopFall = joinOptState(loopFall, body.contLabels.get(lbl) ?? null);
+            return {
+              fall: unionOptState(rhs.state, loopFall),
+              ret: unionOptState(rhs.state, body.ret),
+              brk: null,
+              cont: null,
+              brkLabels,
+              contLabels,
+            };
+          }
+          return {
+            fall: rhs.state,
+            ret: unionOptState(rhs.state, body.ret),
+            brk: null,
+            cont: null,
+            brkLabels,
+            contLabels,
+          };
+        }
+        if (stmt.type === "SwitchStatement") {
+          const disc = exprMustAck(vfn, stmt.discriminant, inCatch, false, 0);
+          if (disc.throws) return DEAD_ACK;
+          const sr = s.switchReachability(stmt);
+          if (sr.alwaysThrows) return DEAD_ACK;
+          const cases = stmt.cases as N[];
+          let curFall: AckState | null = null;
+          let fall: AckState | null = sr.canSkipAll ? disc.state : null;
+          let ret: AckState | null = null;
+          let cont: AckState | null = null;
+          const brkLabels = new Map<string, AckState>();
+          const contLabels = new Map<string, AckState>();
+          for (let i = 0; i < cases.length; i++) {
+            if (sr.canEnter[i]) curFall = joinOptState(curFall, disc.state);
+            if (curFall === null) continue;
+            const cRes = runSeq(cases[i]!.consequent as N[], curFall);
+            if (cRes.ret) ret = joinOptState(ret, cRes.ret);
+            if (cRes.cont) cont = joinOptState(cont, cRes.cont);
+            if (cRes.brk) fall = joinOptState(fall, cRes.brk);
+            if (cRes.brkLabels.size > 0) addPrefixMap(brkLabels, cRes.brkLabels, EMPTY_ACK);
+            if (cRes.contLabels.size > 0) addPrefixMap(contLabels, cRes.contLabels, EMPTY_ACK);
+            curFall = cRes.fall;
+          }
+          if (curFall !== null) fall = joinOptState(fall, curFall);
+          return { fall, ret, brk: null, cont, brkLabels, contLabels };
+        }
+        return NO_ACK;
       };
-      forward(syncAckedParams.get(toKey)!, syncAckedDecls.get(toKey)!, false);
-      forward(asyncAckedParams.get(toKey)!, asyncAckedDecls.get(toKey)!, true);
+      const outAck = compute();
+      memo.set(stmt, outAck);
+      return outAck;
+    };
+    return { exprMustAck, stmtMustAck, patternMustAck };
+  };
+  const helperFns = [...visitedFns.values()].filter((v) => v.key !== null);
+  for (const v of helperFns) fnState.set(v.key!, EMPTY_ACK);
+  const maxFixpointIters = Math.max(4, helperFns.length * 4 + 4);
+  for (let iter = 0, changed = true; changed && iter < maxFixpointIters; iter++) {
+    changed = false;
+    const { exprMustAck, stmtMustAck, patternMustAck } = createAckEvaluator();
+    for (const vfn of helperFns) {
+      let paramState = EMPTY_ACK;
+      let paramThrows = false;
+      for (const p of vfn.fn.params as N[]) {
+        const pr = patternMustAck(vfn, p, false, 0);
+        paramState = unionState(paramState, pr.state);
+        if (pr.throws) { paramThrows = true; break; }
+      }
+      let nextState = EMPTY_ACK;
+      if (!paramThrows) {
+        if (vfn.fn.body.type === "BlockStatement") {
+          const bodyRes = stmtMustAck(vfn, vfn.fn.body, false, true);
+          const exit = joinOptState(bodyRes.fall, bodyRes.ret);
+          if (exit !== null) nextState = unionState(paramState, exit);
+        } else {
+          const exprRes = exprMustAck(vfn, vfn.fn.body, false, true, 0);
+          if (!exprRes.throws) nextState = unionState(paramState, exprRes.state);
+        }
+      }
+      if (vfn.isAsync) nextState = asyncOnlyState(nextState);
+      const prevState = fnState.get(vfn.key!)!;
+      if (!equalState(prevState, nextState)) {
+        fnState.set(vfn.key!, nextState);
+        changed = true;
+      }
     }
   }
+  const finalEval = createAckEvaluator();
+  const isLoopAcked = (body: N, decl: Decl, settlesReturn: boolean, isForOf: boolean): boolean => {
+    const rootVfn = visitedFns.get(null);
+    if (!rootVfn) return false;
+    const target = declKey(decl);
+    const useAsync = isForOf || settlesReturn;
+    if (isForOf || body.type === "BlockStatement") {
+      const res = finalEval.stmtMustAck(rootVfn, body, false, settlesReturn);
+      const exits: AckState[] = [];
+      for (const e of [res.fall, res.cont, res.brk, res.ret, ...res.brkLabels.values(), ...res.contLabels.values()]) {
+        if (e !== null) exits.push(e);
+      }
+      return exits.length > 0 &&
+        exits.every((e) => (useAsync ? e.handledAsync : e.handledSync).has(target)) &&
+        exits.some((e) => (useAsync ? e.someAsync : e.someSync).has(target));
+    }
+    const exprRes = finalEval.exprMustAck(rootVfn, body, false, settlesReturn, 0);
+    return !exprRes.throws &&
+      (useAsync ? exprRes.state.handledAsync : exprRes.state.handledSync).has(target) &&
+      (useAsync ? exprRes.state.someAsync : exprRes.state.someSync).has(target);
+  };
   const returns = new Map<N, N | null>();
   for (const n of ctx.nodes) {
     if (n.type !== "ReturnStatement") continue;
@@ -2672,7 +3419,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return found;
   };
   return {
-    scope: out, unseen, rootAcks, decisions,
+    scope: out, unseen, isLoopAcked, decisions,
     roleOf: (ref, visit) => roleAt.get(visit)?.(ref),
   };
 }
@@ -2682,7 +3429,7 @@ function messageLoops(
   ctx: Ctx,
   consumer: N,
   roleOf: (ref: N, visit: string | null) => Role | undefined,
-): { variable: string | null; body: N; decl?: Decl; ackable: boolean }[] {
+): { variable: string | null; body: N; decl?: Decl; ackable: boolean; settlesReturn: boolean; isForOf: boolean }[] {
   const param = consumer.params[0]?.type === "AssignmentPattern" ? consumer.params[0].left : consumer.params[0];
   const batch = param?.type === "Identifier" ? param.name : null;
   const messagesProp = param?.type === "ObjectPattern" ? param.properties.find((p: N) => p.type === "Property" && keyName(p.key, p.computed) === "messages") : null;
@@ -2694,24 +3441,27 @@ function messageLoops(
     const base = x.type === "MemberExpression" ? unwrap(x.object) : null;
     return memberName(x) === "messages" && base?.type === "Identifier" && base.name === batch;
   };
-  const out: { variable: string | null; body: N; decl?: Decl; ackable: boolean }[] = [];
+  const out: { variable: string | null; body: N; decl?: Decl; ackable: boolean; settlesReturn: boolean; isForOf: boolean }[] = [];
   for (const n of nodesWithin(ctx, consumer)) {
     if (n.type === "ForOfStatement" && isMessages(n.right)) {
       const v = n.left.type === "VariableDeclaration" ? n.left.declarations[0]?.id : n.left;
-      if (v?.type === "Identifier") out.push({ variable: v.name, body: n.body, decl: declarationOf(v, ctx) ?? undefined, ackable: true });
-      else out.push({ variable: null, body: n.body, ackable: false });
+      if (v?.type === "Identifier") out.push({ variable: v.name, body: n.body, decl: declarationOf(v, ctx) ?? undefined, ackable: true, settlesReturn: false, isForOf: true });
+      else out.push({ variable: null, body: n.body, ackable: false, settlesReturn: false, isForOf: true });
     } else if (n.type === "CallExpression") {
       const callee = unwrap(n.callee);
       const cb = n.arguments[0] ? unwrap(n.arguments[0]) : null;
       const method = callee.type === "MemberExpression" ? memberName(callee) : null;
       if (!method || !LOOP_METHODS.has(method) || !isMessages(callee.object) || !cb || !isFunction(cb)) continue;
-      const ackable = !(cb.async && (method === "forEach" || !isSettledPromiseArray(n, ctx, consumer))) && cb.params[0]?.type === "Identifier";
+      const settled = method !== "forEach" && isSettledPromiseArray(n, ctx, consumer);
+      const ackable = !(cb.async && !settled) && cb.params[0]?.type === "Identifier";
       const firstParam = cb.params[0]?.type === "Identifier" ? cb.params[0] : null;
       out.push({
         variable: firstParam?.name ?? null,
         body: cb.body,
         ...(ackable && firstParam ? { decl: declarationOf(firstParam, ctx) ?? undefined } : {}),
         ackable,
+        settlesReturn: settled,
+        isForOf: false,
       });
     }
   }
@@ -2953,9 +3703,9 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   for (const s of stmts) {
     for (const r of s.runs) if (memberName(unwrap(r.node.callee)) !== "batch") runOf.set(r.node, { s, checked: r.checked });
   }
-  const { scope, unseen, rootAcks, decisions, roleOf } = consumer
+  const { scope, unseen, isLoopAcked, decisions, roleOf } = consumer
     ? reach(ctx, consumer, effectOf, new Set(stmts.filter((s) => s.executionUnseen).map((s) => s.call)))
-    : { scope: [] as Placed[], unseen: [] as Placed[], rootAcks: [] as { at: number; decl: Decl }[], decisions: () => [] as Decision[], roleOf: () => undefined };
+    : { scope: [] as Placed[], unseen: [] as Placed[], isLoopAcked: () => false, decisions: () => [] as Decision[], roleOf: () => undefined };
   if (handler.wrapper) unseen.push({ node: handler.wrapper, at: -1, visit: null });
   const partial = !consumer || unseen.length > 0;
   // An empty effect list from a partial scan does not establish that the consumer has no effects.
@@ -3013,8 +3763,8 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   // An ack counts only when every loop that reaches an effect (by where the effect runs, so helpers count) or a call
   // that was not followed (its effects are unknown but run in that loop) acks its message (spec §9.3).
   const inBody = (l: { body: N }, at: number) => at >= l.body.start && at < l.body.end;
-  const loopAck = (l: { body: N; decl?: Decl; ackable: boolean }) =>
-    l.ackable && l.decl !== undefined && rootAcks.some((a) => inBody(l, a.at) && a.decl === l.decl);
+  const loopAck = (l: { body: N; decl?: Decl; ackable: boolean; settlesReturn: boolean; isForOf: boolean }) =>
+    l.ackable && l.decl !== undefined && isLoopAcked(l.body, l.decl, l.settlesReturn, l.isForOf);
   const effectLoops = loops.filter((l) => effects.some((x) => inBody(l, x.at)) || unseen.some((u) => inBody(l, u.at)));
   const acks = effectLoops.length > 0 && effectLoops.every(loopAck);
   return [

@@ -422,19 +422,21 @@ describe("queues.batch-redelivery and queues.idempotency", () => {
       "a claim prepared before the loop, bound to the id and run after the fetch",
       'const claim = env.DB.prepare("INSERT INTO sent (id) VALUES (?) ON CONFLICT DO NOTHING");\nfor (const m of batch.messages) { await fetch(URL); const r = await claim.bind(m.id).run(); if (r.meta.changes === 0) continue; m.ack(); }',
       ["external_fetch", "d1_write"],
+      false,
     ],
-    ["the id logged before the fetch", "for (const m of batch.messages) { console.log(m.id); await fetch(URL); m.ack(); }", ["external_fetch"]],
-  ])("keeps queues.idempotency unknown when the only sign is a message id read: %s", (_, body, effects) => {
+    ["the id logged before the fetch", "for (const m of batch.messages) { console.log(m.id); await fetch(URL); m.ack(); }", ["external_fetch"], true],
+  ])("keeps queues.idempotency unknown when the only sign is a message id read: %s", (_, body, effects, acked) => {
     const text = `const URL = "https://hooks.example.invalid";\nexport default { async queue(batch, env) {\n${body}\n} };`;
     const fact = analyzeFile({ path: "src/index.ts", text, lang: "ts" }, { DB: "d1" }).facts.find((f) => f.kind === "queue.consumer");
-    expect(fact).toMatchObject({ key: Q, side_effects: effects, per_message_ack: true, dedup_signals: ["message_id_check"], complete: true });
+    expect(fact).toMatchObject({ key: Q, side_effects: effects, per_message_ack: acked, dedup_signals: ["message_id_check"], complete: true });
     const m = heuristicModel("notify-queue");
     const weak = { ...m, code: { ...m.code, facts: m.code.facts.map((f) => (f.kind === "queue.consumer" ? fact! : f)) } };
     const rs = only(queuesIdempotency, weak);
     expect(rs).toMatchObject([{ subject: Q, status: "unknown", severity: "medium", provenance: "inferred", actions: [{ kind: "run_obligation" }] }]);
     expect(rs[0]?.message).toContain("message ID");
     expect(rs[0]?.message).toContain("weak");
-    expect(only(queuesBatchRedelivery, weak)).toEqual([]);
+    if (acked) expect(only(queuesBatchRedelivery, weak)).toEqual([]);
+    else expect(only(queuesBatchRedelivery, weak)).toMatchObject([{ status: "unknown" }]);
   });
 });
 

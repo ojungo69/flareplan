@@ -206,7 +206,8 @@ describe("Codex round-12 findings", () => {
       expect(ofKind(constEmpty.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
       expect(evalBatch(constEmpty)).toMatchObject([{ status: "unknown" }]);
 
-      // Positive control 1: array initialized empty then pushed to before for...of is NOT statically empty.
+      // Under must-ack semantics, an array initialized empty then pushed to before for...of may have 0 iterations
+      // at runtime (conservative over-approximation), though isEmptyIterable still avoids treating it as statically empty.
       const pushedArray = await scanQueue(
         "pushed-array-for-of",
         [
@@ -225,8 +226,52 @@ describe("Codex round-12 findings", () => {
           "};",
         ].join("\n"),
       );
-      expect(ofKind(pushedArray.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
-      expect(evalBatch(pushedArray)).toEqual([]);
+      expect(ofKind(pushedArray.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
+      expect(evalBatch(pushedArray)).toMatchObject([{ status: "unknown" }]);
+
+      // Contrast: list.push(1) still prevents isEmptyIterable(list), so `return;` inside the loop stays reachable.
+      const pushedReturn = await scanQueue(
+        "pushed-array-return",
+        [
+          "function finish(m: Message<unknown>) {",
+          "  m.ack();",
+          "}",
+          "export default {",
+          "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
+          "    for (const msg of batch.messages) {",
+          '      await env.KV.put(msg.id, "1");',
+          "      const list: number[] = [];",
+          "      list.push(1);",
+          "      for (const _ of list) return;",
+          "      finish(msg);",
+          "    }",
+          "  },",
+          "};",
+        ].join("\n"),
+      );
+      expect(ofKind(pushedReturn.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
+      expect(evalBatch(pushedReturn)).toMatchObject([{ status: "unknown" }]);
+
+      const staticEmptyReturn = await scanQueue(
+        "static-empty-array-return",
+        [
+          "function finish(m: Message<unknown>) {",
+          "  m.ack();",
+          "}",
+          "export default {",
+          "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
+          "    for (const msg of batch.messages) {",
+          '      await env.KV.put(msg.id, "1");',
+          "      const empty: number[] = [];",
+          "      for (const _ of empty) return;",
+          "      finish(msg);",
+          "    }",
+          "  },",
+          "};",
+        ].join("\n"),
+      );
+      expect(ofKind(staticEmptyReturn.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
+      expect(evalBatch(staticEmptyReturn)).toEqual([]);
 
       // Positive control 2: non-empty inline array still counts.
       const nonEmptyArray = await scanQueue(

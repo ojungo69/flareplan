@@ -1,4 +1,5 @@
 import { actionsOf } from "../core/actions.ts";
+import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { fileCheckCache, loadModel, loadSettings, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { stringifyRedactedJson } from "../core/output.ts";
@@ -45,7 +46,7 @@ export const report: Command = (argv, ctx) =>
     // The HTML carries documentation text (quotes, headings): keep it only in untrusted[] for --json, and display it in standalone HTML.
     const htmlUntrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
     const checkActions = actionsOf(checkResults);
-    const untrusted: Untrusted[] = [...htmlUntrusted, ...configQueueUntrusted(model, checkActions), ...configMainUntrusted(model, checkActions), ...doClassUntrusted(model, checkActions), ...scanGapUntrusted(model, checkActions)];
+    const untrusted: Untrusted[] = [...htmlUntrusted, ...configQueueUntrusted(model, checkActions), ...configMainUntrusted(model, checkActions), ...doClassUntrusted(model, checkActions), ...scanGapUntrusted(model, checkActions), ...codeSnapshotUntrusted(model?.code)];
     const markdown = format === "md" ? renderReportMarkdown(doc, redact) : null;
     const html = format === "html" ? renderReportHtml(doc, redact) : null;
     const htmlJson = format === "html" ? renderReportHtml(doc, redact, { omitExternalText: true }) : null;

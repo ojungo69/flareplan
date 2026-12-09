@@ -168,6 +168,18 @@ describe("Codex round-26 optional-chain ack & queue unresolved split findings", 
           "};",
         ].join("\n"),
       ],
+      [
+        "runtime-nullable object optional computed property",
+        [
+          "declare const maybeObj: Record<string, unknown> | null;",
+          "function ack(m: Message) { m.ack(); return 'k'; }",
+          "export default {",
+          "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
+          '    for (const m of batch.messages) { await env.KV.put(m.id, "1"); maybeObj?.[ack(m)]; }',
+          "  },",
+          "};",
+        ].join("\n"),
+      ],
     ])("refuses per_message_ack for %s", async (label, code) => {
       const snap = await scanQueue(`r26-short-${label.replace(/\W+/g, "-")}`, code);
       expect(ofKind(snap.facts, "queue.consumer")[0]?.per_message_ack, label).toBe(false);
@@ -183,18 +195,6 @@ describe("Codex round-26 optional-chain ack & queue unresolved split findings", 
           "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
           "    const obj: Record<string, unknown> = {};",
           '    for (const m of batch.messages) { await env.KV.put(m.id, "1"); obj?.[ack(m)]; }',
-          "  },",
-          "};",
-        ].join("\n"),
-      ],
-      [
-        "runtime-nullable object optional computed property",
-        [
-          "declare const maybeObj: Record<string, unknown> | null;",
-          "function ack(m: Message) { m.ack(); return 'k'; }",
-          "export default {",
-          "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
-          '    for (const m of batch.messages) { await env.KV.put(m.id, "1"); maybeObj?.[ack(m)]; }',
           "  },",
           "};",
         ].join("\n"),

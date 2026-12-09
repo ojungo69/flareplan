@@ -302,8 +302,8 @@ describe("Codex round-10 findings: D1 omitted-column clears and queue dead-branc
           "};",
         ].join("\n"),
       );
-      expect(ofKind(mixedSnap.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
-      expect(evalBatch(mixedSnap)).toEqual([]);
+      expect(ofKind(mixedSnap.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
+      expect(evalBatch(mixedSnap)).toMatchObject([{ status: "unknown" }]);
 
       const dynamicSnap = await scanQueue(
         "dynamic-arg",
@@ -321,8 +321,8 @@ describe("Codex round-10 findings: D1 omitted-column clears and queue dead-branc
           "};",
         ].join("\n"),
       );
-      expect(ofKind(dynamicSnap.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
-      expect(evalBatch(dynamicSnap)).toEqual([]);
+      expect(ofKind(dynamicSnap.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
+      expect(evalBatch(dynamicSnap)).toMatchObject([{ status: "unknown" }]);
 
       const conservativeSideEffect = await scanQueue(
         "dead-ack-with-helper-effect",

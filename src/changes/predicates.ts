@@ -7,7 +7,7 @@ import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Decision, DecisionDeps, SourceFact } from "../core/schema/records.ts";
-import { allowedCodeGlob, codeWatchDigest, comparableCodeGlobBaseline, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
+import { allowedCodeGlob, codeWatchDigest, comparableCodeGlobBaseline, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob, normalizeCodePath } from "../protocol/code-watch.ts";
 
 // The signature is the contract that explain and check --full call (spec §7.1).
 export type PredicateStatus = "fired" | "not_fired" | "not_evaluated";
@@ -99,7 +99,7 @@ export function evaluatePredicate(
     // Older records can compare recorded files. A new matching path has no known baseline.
     if (entrypointLimitsWatch(m, p.code_changed) || inventoryLimitsWatch(m, p.code_changed)) return "not_evaluated";
     if (m.code.scope.not_examined.length > 0 || hasUnverified()) return "not_evaluated";
-    const known = new Set(keys.map(pathOfCodeDep));
+    const known = new Set(keys.map((k) => normalizeCodePath(pathOfCodeDep(k)) ?? pathOfCodeDep(k)));
     return keys.length === 0 || m.code.files.some((f) => !known.has(f.path) && matchesCodeGlob(f.path, p.code_changed)) ? "not_evaluated" : "not_fired";
   }
   if ("after" in p) return m.now.slice(0, 10) > p.after ? "fired" : "not_fired";
@@ -120,7 +120,7 @@ export async function confirmedAbsentPaths(root: StateRoot, m: Model, paths: Ite
   if (unique.size === 0) return absent;
   const scanned = new Set(m.code.files.map((f) => f.path));
   const skipped = (path: string) =>
-    scanned.has(path) || isFileNotExamined(m.code, path, { skipNotConfigured: true, skipWalkCap: true, skipUnresolvedEntrypoint: true });
+    scanned.has(normalizeCodePath(path) ?? path) || isFileNotExamined(m.code, path, { skipNotConfigured: true, skipWalkCap: true, skipUnresolvedEntrypoint: true });
   for (const path of unique) {
     if (skipped(path)) continue;
     try {
@@ -169,7 +169,7 @@ export async function currentDeps(root: StateRoot, prev: DecisionDeps, m: Model)
       continue;
     }
     // A registered test file is not part of the code scan; read it the way review did.
-    const known = files.get(path);
+    const known = files.get(path) ?? files.get(normalizeCodePath(path) ?? path);
     if (known) {
       code[key] = known;
       continue;

@@ -435,7 +435,7 @@ describe("queue consumer", () => {
       };`,
       { OUT: "queue_producer" },
     );
-    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: true, dedup_signals: ["message_id_check"], complete: false });
+    expect(ofKind(r.facts, "queue.consumer")[0]).toMatchObject({ side_effects: ["queue_send"], per_message_ack: false, dedup_signals: ["message_id_check"], complete: false });
     expect(r.notExamined).toContainEqual({ item: "src/index.ts#queue", reason: "other" });
   });
 

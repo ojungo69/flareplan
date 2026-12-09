@@ -103,7 +103,7 @@ describe("Codex round-11 findings", () => {
       expect(ofKind(unreachableLaterDynamic.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
       expect(evalBatch(unreachableLaterDynamic)).toMatchObject([{ status: "unknown" }]);
 
-      // Positive control: falling through from a matching case into default STILL acks.
+      // A case whose dynamic value could equal a subsequent matching case exits early without acking.
       const fallthrough = await scanQueue(
         "switch-match-fallthrough-default",
         [
@@ -124,8 +124,32 @@ describe("Codex round-11 findings", () => {
           "};",
         ].join("\n"),
       );
-      expect(ofKind(fallthrough.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
-      expect(evalBatch(fallthrough)).toEqual([]);
+      expect(ofKind(fallthrough.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
+      expect(evalBatch(fallthrough)).toMatchObject([{ status: "unknown" }]);
+
+      // Positive control: when earlier non-matching case is literal distinct from "done", fallthrough into default acks.
+      const literalFallthrough = await scanQueue(
+        "switch-literal-fallthrough-default",
+        [
+          'function finish(m: Message<unknown>, mode: string) {',
+          "  switch (mode) {",
+          '    case "other": return;',
+          '    case "done":',
+          "    default: m.ack();",
+          "  }",
+          "}",
+          "export default {",
+          "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
+          "    for (const msg of batch.messages) {",
+          '      await env.KV.put("k", String(msg.id));',
+          '      finish(msg, "done");',
+          "    }",
+          "  },",
+          "};",
+        ].join("\n"),
+      );
+      expect(ofKind(literalFallthrough.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
+      expect(evalBatch(literalFallthrough)).toEqual([]);
     });
 
     it("R11-5 does not treat inherited Object.prototype properties or __proto__ objects as undefined", async () => {
@@ -136,20 +160,20 @@ describe("Codex round-11 findings", () => {
           "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
           "    for (const msg of batch.messages) {",
           '      await env.KV.put("k", String(msg.id));',
-          "      if (({}).constructor) msg.ack();",
+          "      if (!({}).constructor) msg.ack();",
           "    }",
           "  },",
           "};",
         ].join("\n"),
       );
-      expect(ofKind(inheritedCtor.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
-      expect(evalBatch(inheritedCtor)).toEqual([]);
+      expect(ofKind(inheritedCtor.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
+      expect(evalBatch(inheritedCtor)).toMatchObject([{ status: "unknown" }]);
 
       const inheritedToString = await scanQueue(
         "inherited-toString-param",
         [
           "function finish(m: Message<unknown>, opts: Record<string, unknown>) {",
-          "  if (opts.toString) m.ack();",
+          "  if (!opts.toString) m.ack();",
           "}",
           "export default {",
           "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
@@ -161,14 +185,14 @@ describe("Codex round-11 findings", () => {
           "};",
         ].join("\n"),
       );
-      expect(ofKind(inheritedToString.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
-      expect(evalBatch(inheritedToString)).toEqual([]);
+      expect(ofKind(inheritedToString.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
+      expect(evalBatch(inheritedToString)).toMatchObject([{ status: "unknown" }]);
 
       const protoObj = await scanQueue(
         "custom-proto-literal",
         [
           "function finish(m: Message<unknown>, opts: { ack?: boolean }) {",
-          "  if (opts.ack) m.ack();",
+          "  if (!opts.ack) m.ack();",
           "}",
           "export default {",
           "  async queue(batch: MessageBatch<{ proto: object }>, env: { KV: KVNamespace }) {",
@@ -180,8 +204,8 @@ describe("Codex round-11 findings", () => {
           "};",
         ].join("\n"),
       );
-      expect(ofKind(protoObj.facts, "queue.consumer")[0]?.per_message_ack).toBe(true);
-      expect(evalBatch(protoObj)).toEqual([]);
+      expect(ofKind(protoObj.facts, "queue.consumer")[0]?.per_message_ack).toBe(false);
+      expect(evalBatch(protoObj)).toMatchObject([{ status: "unknown" }]);
     });
   });
 

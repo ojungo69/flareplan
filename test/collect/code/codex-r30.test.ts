@@ -343,15 +343,8 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
           "};",
         ].join("\n"),
       ],
-    ])("refuses per_message_ack and keeps queues.batch-redelivery unknown for %s", async (label, code) => {
-      const { consumer, results } = await evalQueue(`r30-catch-neg-${label.replace(/\W+/g, "-")}`, code);
-      expect(consumer.per_message_ack, label).toBe(false);
-      expect(results, label).toMatchObject([{ status: "unknown" }]);
-    });
-
-    it.each([
       [
-        "try around await env.KV.put catching to ackHelper",
+        "try around await env.KV.put catching to ackHelper leaves normal path unacked",
         [
           "function ackHelper(m: Message) { m.ack(); }",
           "export default {",
@@ -364,7 +357,7 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
         ].join("\n"),
       ],
       [
-        "try around external call catching to m.ack()",
+        "try around external call catching to m.ack() leaves normal path unacked",
         [
           "declare function mightThrow(): void;",
           "export default {",
@@ -377,6 +370,84 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
           "};",
         ].join("\n"),
       ],
+      [
+        "try with member access catching to m.ack() leaves normal path unacked",
+        [
+          "declare const obj: { prop: string } | null;",
+          "export default {",
+          "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
+          "    for (const m of batch.messages) {",
+          '      await env.KV.put(m.id, "1");',
+          "      try { const v = obj.prop; void v; } catch { m.ack(); }",
+          "    }",
+          "  },",
+          "};",
+        ].join("\n"),
+      ],
+      [
+        "try with TDZ ReferenceError catching to m.ack() leaves normal path unacked",
+        [
+          "export default {",
+          "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
+          "    for (const m of batch.messages) {",
+          '      await env.KV.put(m.id, "1");',
+          "      try { x; const x = 1; void x; } catch { m.ack(); }",
+          "    }",
+          "  },",
+          "};",
+        ].join("\n"),
+      ],
+      [
+        "try with member access catching to early return skips trailing m.ack()",
+        [
+          "declare const obj: { prop: string } | null;",
+          "export default {",
+          "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
+          "    for (const m of batch.messages) {",
+          '      await env.KV.put(m.id, "1");',
+          "      try { const v = obj.prop; void v; } catch { return; }",
+          "      m.ack();",
+          "    }",
+          "  },",
+          "};",
+        ].join("\n"),
+      ],
+      [
+        "try with TDZ ReferenceError catching to early return skips trailing m.ack()",
+        [
+          "export default {",
+          "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
+          "    for (const m of batch.messages) {",
+          '      await env.KV.put(m.id, "1");',
+          "      try { x; const x = 1; void x; } catch { return; }",
+          "      m.ack();",
+          "    }",
+          "  },",
+          "};",
+        ].join("\n"),
+      ],
+      [
+        "try with external call catching to early return skips trailing m.ack()",
+        [
+          "declare function mightThrow(): void;",
+          "export default {",
+          "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
+          "    for (const m of batch.messages) {",
+          '      await env.KV.put(m.id, "1");',
+          "      try { mightThrow(); } catch { return; }",
+          "      m.ack();",
+          "    }",
+          "  },",
+          "};",
+        ].join("\n"),
+      ],
+    ])("refuses per_message_ack and keeps queues.batch-redelivery unknown for %s", async (label, code) => {
+      const { consumer, results } = await evalQueue(`r30-catch-neg-${label.replace(/\W+/g, "-")}`, code);
+      expect(consumer.per_message_ack, label).toBe(false);
+      expect(results, label).toMatchObject([{ status: "unknown" }]);
+    });
+
+    it.each([
       [
         "try with throw catching to m.ack()",
         [
@@ -391,33 +462,20 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
         ].join("\n"),
       ],
       [
-        "try with member access catching to m.ack()",
-        [
-          "declare const obj: { prop: string } | null;",
-          "export default {",
-          "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
-          "    for (const m of batch.messages) {",
-          '      await env.KV.put(m.id, "1");',
-          "      try { const v = obj.prop; void v; } catch { m.ack(); }",
-          "    }",
-          "  },",
-          "};",
-        ].join("\n"),
-      ],
-      [
-        "try with TDZ ReferenceError catching to m.ack()",
+        "non-throwing try before catch { return; } still reaches trailing m.ack()",
         [
           "export default {",
           "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
           "    for (const m of batch.messages) {",
           '      await env.KV.put(m.id, "1");',
-          "      try { x; const x = 1; void x; } catch { m.ack(); }",
+          "      try { const v = 1; void v; } catch { return; }",
+          "      m.ack();",
           "    }",
           "  },",
           "};",
         ].join("\n"),
       ],
-    ])("positive controls: preserves per_message_ack: true when try may throw (%s)", async (label, code) => {
+    ])("positive controls: preserves per_message_ack: true (%s)", async (label, code) => {
       const { consumer, results } = await evalQueue(`r30-catch-pos-${label.replace(/\W+/g, "-")}`, code);
       expect(consumer.per_message_ack, label).toBe(true);
       expect(results, label).toEqual([]);

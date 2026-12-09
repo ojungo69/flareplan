@@ -251,6 +251,14 @@ describe("Codex round-29 destructured aliases, finally return overrides & type-o
           "};",
         ].join("\n"),
       ],
+      [
+        "try { return await ackLater(m); } finally { return; } swallows rejections from await",
+        [
+          "async function ackLater(m: Message) { await Promise.resolve(); m.ack(); }",
+          "async function finish(m: Message) { try { return await ackLater(m); } finally { return; } }",
+          "export default { async queue(batch: MessageBatch, env: { KV: KVNamespace }) { for (const m of batch.messages) { await env.KV.put(m.id, '1'); await finish(m); } } };",
+        ].join("\n"),
+      ],
     ])("refuses per_message_ack and keeps queues.batch-redelivery unknown for %s", async (label, code) => {
       const { consumer, results } = await evalQueue(`r29-fin-neg-${label.replace(/\W+/g, "-")}`, code);
       expect(consumer.per_message_ack, label).toBe(false);
@@ -283,10 +291,10 @@ describe("Codex round-29 destructured aliases, finally return overrides & type-o
         ].join("\n"),
       ],
       [
-        "try { return await ackLater(m); } finally { return; }",
+        "try { return await ackLater(m); } finally { console.log('done'); }",
         [
           "async function ackLater(m: Message) { await Promise.resolve(); m.ack(); }",
-          "async function finish(m: Message) { try { return await ackLater(m); } finally { return; } }",
+          "async function finish(m: Message) { try { return await ackLater(m); } finally { console.log('done'); } }",
           "export default { async queue(batch: MessageBatch, env: { KV: KVNamespace }) { for (const m of batch.messages) { await env.KV.put(m.id, '1'); await finish(m); } } };",
         ].join("\n"),
       ],

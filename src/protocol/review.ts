@@ -22,7 +22,7 @@ import { doClassUntrusted } from "../rules/do-class-declaration.ts";
 import { scanGapUntrusted } from "../rules/heuristic-support.ts";
 import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { isSecretsFile } from "./attest.ts";
-import { CODE_GLOBS_VERSION, codeWatchDigest, isLegacyIncompatibleCodeGlob, matchesCodeGlob } from "./code-watch.ts";
+import { CODE_GLOBS_VERSION, codeWatchDigest, isLegacyIncompatibleCodeGlob, matchesCodeGlob, normalizeCodePath } from "./code-watch.ts";
 import { assertProposalDigestLocked, codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBaseLocked } from "./proposal.ts";
 import { withEditLock } from "./requirements.ts";
 
@@ -173,7 +173,7 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps, keep?: Dec
   const unscanned =
     watched.length === 0
       ? []
-      : [...new Set(Object.keys(deps.code).map(depPath).filter((path) => !scanned.has(path) && watched.some((glob) => matchesCodeGlob(path, glob))))].sort();
+      : [...new Set(Object.keys(deps.code).map(depPath).filter((path) => !scanned.has(normalizeCodePath(path) ?? path) && watched.some((glob) => matchesCodeGlob(path, glob))))].sort();
   return {
     ...deps,
     code_globs: Object.fromEntries(globs),

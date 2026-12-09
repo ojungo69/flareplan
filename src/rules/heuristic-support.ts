@@ -42,8 +42,8 @@ type Proof =
   | { s: "none" }
   | { s: "open" | "weak"; d: Decision; o: Obligation }
   | { s: "scan_incomplete"; d: Decision; o: Obligation; gaps: string[] }
-  /** `failed`: how the run on the earlier code ended, so the note does not call a failure a pass. */
-  | { s: "stale"; d: Decision; o: Obligation; failed: boolean; /** the decision no longer records the code or test as they are: attest cannot clear it, a review can */ rereview: boolean }
+  /** `lastOutcome`: how the run on the earlier code ended, so the note never calls a failure or inconclusive run a pass. */
+  | { s: "stale"; d: Decision; o: Obligation; lastOutcome: "none" | "passed" | "failed" | "inconclusive"; /** the decision no longer records the code or test as they are: attest cannot clear it, a review can */ rereview: boolean }
   | { s: "passed" | "failed"; d: Decision; o: Obligation; run: NonNullable<Obligation["last_run"]> };
 
 const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
@@ -82,7 +82,7 @@ function fingerprint(code: CodeSnapshot) {
     // A limitation of static analysis within a file whose bytes were read need not block a test.
     // An unresolved dynamic import can hide more files, even if the importing file was read.
     const inFile = item.replace(/#.*$|:\d+$/, "");
-    if (reason !== "dynamic_import" && examined.has(inFile) && files.has(inFile)) return [];
+    if (reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
     // An in-file DO export diagnostic on an already-examined entrypoint does not mean any dependency file went unread;
     // unread re-export targets emit their own `unresolved re-export` note which remains a gap below.
     if (reason === "other") {
@@ -197,13 +197,18 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       const depDrift = staleCodeDeps(m, d);
       const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
       const recorded = recordedFileDigest(d, subject, codeFile);
-      const hasPassingRun = Boolean(run && run.exit_code === 0 && run.tests_counted >= 1);
+      const hasPassingRun = Boolean(run && (o.status === "passed" || o.status === "open") && run.exit_code === 0 && run.tests_counted >= 1);
+      const lastOutcome: "none" | "passed" | "failed" | "inconclusive" =
+        !run ? "none"
+        : failed ? "failed"
+        : hasPassingRun ? "passed"
+        : "inconclusive";
       const recordedDrift = hasPassingRun
         ? now === undefined || recorded !== now
         : recorded !== undefined && (now === undefined || recorded !== now);
       if (!run || !(failed || passed)) {
         if (recordedDrift || testChanged(m, o) || hasStaleDeps) {
-          found.push({ s: "stale", d, o, failed: false, rereview: true });
+          found.push({ s: "stale", d, o, lastOutcome, rereview: true });
         } else if (gaps.length > 0) {
           found.push({ s: "scan_incomplete", d, o, gaps });
         } else {
@@ -212,10 +217,10 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       }
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
       // every cited code dependency must match its recorded digest, and the registered test must be the one now in the repository.
-      else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, failed: !!failed, rereview: true });
-      else if (depDrift.missing.length || depDrift.changed.length) found.push({ s: "stale", d, o, failed: !!failed, rereview: true });
+      else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+      else if (depDrift.missing.length || depDrift.changed.length) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
       else if (gaps.length) found.push({ s: "scan_incomplete", d, o, gaps });
-      else if (run.code_digest === undefined || run.code_digest !== currentDigest) found.push({ s: "stale", d, o, failed: !!failed, rereview: false });
+      else if (run.code_digest === undefined || run.code_digest !== currentDigest) found.push({ s: "stale", d, o, lastOutcome, rereview: false });
       else if (failed) found.push({ s: "failed", d, o, run });
       else if (o.strength === "strong" && run.negative_control === "failed_as_expected") found.push({ s: "passed", d, o, run });
       else found.push({ s: "weak", d, o });
@@ -367,11 +372,15 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       )
     : proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
     : proof.s === "stale" ? (
-        proof.o.last_run === null
+        proof.lastOutcome === "none"
           ? " The decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
-          : !proof.failed && proof.o.status === "open" && proof.rereview
-            ? " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof."
-            : ` A test ${proof.failed ? "failed" : "passed"} on an earlier version of this code.`
+          : proof.lastOutcome === "inconclusive"
+            ? proof.rereview
+              ? " An earlier run did not establish a verdict, and the decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
+              : " An earlier run did not establish a verdict on an earlier version of this code."
+            : proof.lastOutcome === "passed" && proof.o.status === "open" && proof.rereview
+              ? " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof."
+              : ` A test ${proof.lastOutcome === "failed" ? "failed" : "passed"} on an earlier version of this code.`
       )
     : "";
   const actions = [...(f.actions ?? []), ...proofAction];

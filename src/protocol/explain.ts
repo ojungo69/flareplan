@@ -9,7 +9,7 @@ import type { Decision, DecisionDeps, DecisionJudgment, Obligation } from "../co
 import { obligationCurrent } from "../rules/heuristic-support.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { isSecretsFile, runLocation, testLabel } from "./attest.ts";
-import { normalizeCodeGlob } from "./code-watch.ts";
+import { normalizeCodeGlob, normalizeCodePath } from "./code-watch.ts";
 import { acceptance } from "./packet.ts";
 
 // flareplan explain DEC: why the decision was made, whether its reconsider-when conditions fired, and what is
@@ -33,7 +33,7 @@ export function currentDeps(d: Decision, m: Model, files: ReadonlyMap<string, Di
       return v === undefined ? [] : [[k, v] as const];
     }));
   const codeKeys = new Set(m.code.facts.map((f) => f.key));
-  const registeredTests = new Set(d.obligations.map((o) => o.test.file));
+  const registeredTests = new Set((d.obligations ?? []).map((o) => o.test.file));
   return {
     requirements: pick(Object.keys(d.deps.requirements), (id) => m.requirements.find((r) => r.id === id)?.digest),
     facts: pick(Object.keys(d.deps.facts), (id) => {
@@ -41,7 +41,11 @@ export function currentDeps(d: Decision, m: Model, files: ReadonlyMap<string, Di
       // As review records it: a fact changes when its quote or context changes (spec §7.1).
       return f && digest({ quote: f.quote_digest, context: f.context_digest });
     }),
-    code: pick(Object.keys(d.deps.code), (k) => (!registeredTests.has(k) && CodeKey.safeParse(k).success && !codeKeys.has(k) ? undefined : files.get(depFile(k, registeredTests)))),
+    code: pick(Object.keys(d.deps.code), (k) => {
+      if (!registeredTests.has(k) && CodeKey.safeParse(k).success && !codeKeys.has(k)) return undefined;
+      const f = depFile(k, registeredTests);
+      return files.get(f) ?? files.get(normalizeCodePath(f) ?? f);
+    }),
     snapshot: m.account?.id ?? null,
     rules: Object.fromEntries(ALL_RULES.map((r) => [r.id, r.version])),
   };
@@ -53,10 +57,11 @@ export function currentDeps(d: Decision, m: Model, files: ReadonlyMap<string, Di
  */
 export async function depFiles(root: StateRoot, d: Decision, m: Model): Promise<Map<string, Digest>> {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
+  const registeredTests = new Set((d.obligations ?? []).map((o) => o.test.file));
   for (const key of Object.keys(d.deps.code)) {
-    const path = depFile(key);
+    const path = depFile(key, registeredTests);
     // A record naming a secrets file never makes FlarePlan read it; left out, it reads as changed.
-    if (files.has(path) || isSecretsFile(path)) continue;
+    if (files.has(path) || files.has(normalizeCodePath(path) ?? path) || isSecretsFile(path)) continue;
     try {
       files.set(path, digestText(await readFileCapped(await safePath(root.repo, path), MAX_DEP_BYTES)));
     } catch (e) {

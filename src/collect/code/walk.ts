@@ -2,6 +2,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { FlareplanError } from "../../core/errors.ts";
 import { containsHomePath, readFileCapped, safePath } from "../../core/paths.ts";
+import type { Untrusted } from "../../core/schema/actions.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import { type BindingKinds, type ParsedFile, parseSources, type SourceFile } from "./scan.ts";
 import type { InlineTypeMode } from "./tsconfig.ts";
@@ -269,8 +270,10 @@ export async function walkSources(
   notExamined: NotExamined;
   resolvedImports: Map<string, Map<string, string>>;
   inlineTypeImports: Map<string, Map<string, string>>;
+  untrusted: Untrusted[];
 }> {
   const notExamined: NotExamined = [];
+  const untrusted: Untrusted[] = [];
   const files: SourceFile[] = [];
   const parsed: ParsedFile[] = [];
   const resolvedImports = new Map<string, Map<string, string>>();
@@ -292,6 +295,7 @@ export async function walkSources(
   const propagatedCohorts = new Map<string, Set<number>>();
   const inlineResolvedDone = new Set<string>();
   const unknownInlineNoted = new Set<string>();
+  const unknownInlineSpecs = new Set<string>();
   const seen = new Set<string>();
   let chars = 0;
   const addFileCohort = (file: string, cohortId: number) => {
@@ -387,12 +391,21 @@ export async function walkSources(
             if (inlineEdges.size > 0) inlineTypeImports.set(file, inlineEdges);
           }
           const inlineEdges = inlineTypeImports.get(file);
-          if (sawUnknown && inlineEdges) {
+          if (sawUnknown && inlineEdges && inlineEdges.size > 0) {
+            if (!unknownInlineNoted.has(file)) {
+              unknownInlineNoted.add(file);
+              notExamined.push({ item: `${file}: inline type import erasure unknown`.slice(0, 300), reason: "other" });
+            }
             for (const [spec] of inlineEdges) {
-              const noteKey = `${file}\0${spec}`;
-              if (!unknownInlineNoted.has(noteKey)) {
-                unknownInlineNoted.add(noteKey);
-                notExamined.push({ item: `${file}: ${spec}`.slice(0, 300), reason: "other" });
+              const specKey = `${file}\0${spec}`;
+              if (unknownInlineSpecs.has(specKey)) continue;
+              unknownInlineSpecs.add(specKey);
+              if (!containsHomePath(spec)) {
+                untrusted.push({
+                  source: `code ${file}#inline_type_import`.slice(0, 200),
+                  provenance: "observed",
+                  text: spec.slice(0, 300),
+                });
               }
             }
           }
@@ -403,5 +416,6 @@ export async function walkSources(
     }
     frontier = [...next];
   }
-  return { files, parsed, notExamined, resolvedImports, inlineTypeImports };
+  untrusted.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  return { files, parsed, notExamined, resolvedImports, inlineTypeImports, untrusted };
 }

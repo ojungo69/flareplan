@@ -892,7 +892,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   }
   notExamined.push(...tsconfigResolver.notExamined());
   notExamined.push(...walked.notExamined);
-  if (config !== null && allEntries.length > 0 && hasUnresolvedMain) {
+  if (config !== null && hasUnresolvedMain) {
     notExamined.push({ item: `${config.file}: unresolved main entrypoint`, reason: "other" });
   }
 
@@ -970,8 +970,17 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   };
   const d = digest(body);
   const snapshot = CodeSnapshot.parse({ kind: "CodeSnapshot", id: makeId("SNAP", "code", d), taken_at: now, git_head: null, ...body, digest: d });
-  const tsUntrusted = tsconfigResolver.untrusted();
-  if (tsUntrusted.length > 0) snapshotUntrusted.set(snapshot, tsUntrusted);
+  const mergedUntrusted = [...tsconfigResolver.untrusted(), ...walked.untrusted];
+  if (mergedUntrusted.length > 0) {
+    const seenU = new Set<string>();
+    const deduped = mergedUntrusted.filter((u) => {
+      const k = `${u.source}\0${u.provenance}\0${u.text}`;
+      if (seenU.has(k)) return false;
+      seenU.add(k);
+      return true;
+    });
+    snapshotUntrusted.set(snapshot, deduped);
+  }
   if (sortedReexports.length > 0) snapshotReexports.set(snapshot, sortedReexports);
   return snapshot;
 }

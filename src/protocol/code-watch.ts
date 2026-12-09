@@ -40,6 +40,21 @@ function isInventoriedSourceGlob(norm: string): boolean {
   return exts !== null && exts.every((ext) => SOURCE_GLOB.test(ext) && !DECL_GLOB.test(`${stem}${ext}`));
 }
 
+/** Normalizes a literal repo-relative file path (stripping leading `./`, redundant `/` and `.`, resolving in-repo `..`, rejecting root escapes). */
+export function normalizeCodePath(file: string): string | null {
+  if (!file || file.startsWith("/")) return null;
+  const stack: string[] = [];
+  for (const seg of file.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.pop() === undefined) return null;
+      continue;
+    }
+    stack.push(seg);
+  }
+  return stack.length === 0 ? null : stack.join("/");
+}
+
 /** Normalizes a repo-relative code watch glob, resolving in-repo `..` over literal non-excluded segments and rejecting escapes. */
 export function normalizeCodeGlob(glob: string): string | null {
   if (!glob || glob.startsWith("/")) return null;
@@ -62,8 +77,9 @@ export function allowedCodeGlob(glob: string): boolean {
 }
 
 export function matchesCodeGlob(file: string, glob: string): boolean {
-  const norm = normalizeCodeGlob(glob);
-  return norm !== null && allowedCodeGlob(norm) && matchesGlob(file, norm);
+  const normFile = normalizeCodePath(file);
+  const normGlob = normalizeCodeGlob(glob);
+  return normFile !== null && normGlob !== null && allowedCodeGlob(normGlob) && matchesGlob(normFile, normGlob);
 }
 
 /** Whether a glob segment can match a dot-prefixed entry skipped by `listFiles` (e.g. `.foo`, `\\.foo`, `[.]foo`). */

@@ -8,7 +8,7 @@ import { CodeKey, Status } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
-import { codeWatchDigest, comparableCodeGlobBaseline, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
+import { codeWatchDigest, comparableCodeGlobBaseline, matchesCodeGlob, normalizeCodeGlob, normalizeCodePath } from "../protocol/code-watch.ts";
 import { absentWatchedPaths, currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
@@ -41,7 +41,7 @@ function digestsOf(
   if ("requirement_changed" in p) return { before: prev.requirements[p.requirement_changed] ?? null, after: cur.requirements[p.requirement_changed] ?? null };
   if ("code_changed" in p) {
     const normGlob = normalizeCodeGlob(p.code_changed);
-    const matches = (path: string) => (exactPath ? normGlob !== null && path === normGlob : matchesCodeGlob(path, p.code_changed));
+    const matches = (path: string) => (exactPath ? normGlob !== null && normalizeCodePath(path) === normGlob : matchesCodeGlob(path, p.code_changed));
     const pick = (deps: Decision["deps"]) => Object.fromEntries(Object.entries(deps.code).filter(([key]) => matches(pathOfCodeDep(key))));
     const before = pick(prev);
     const after = pick(cur);
@@ -55,15 +55,16 @@ function digestsOf(
       const scannedFiles = new Map(m.code.files.map((f) => [f.path, f.digest]));
       for (const [key, old] of Object.entries(before)) {
         const path = pathOfCodeDep(key);
-        beforeByPath.set(path, before[path] ?? old);
-        if (absent?.has(path)) {
+        const normPath = normalizeCodePath(path) ?? path;
+        beforeByPath.set(normPath, before[path] ?? before[normPath] ?? old);
+        if (absent?.has(path) || absent?.has(normPath)) {
           edits.add(canonicalize([path, old, null]));
-          editedPaths.add(path);
+          editedPaths.add(normPath);
         } else if (!Object.hasOwn(after, key) && CodeKey.safeParse(key).success) {
-          const scanned = scannedFiles.get(path);
+          const scanned = scannedFiles.get(normPath);
           if (scanned !== undefined && scanned !== old) {
             edits.add(canonicalize([path, old, scanned]));
-            editedPaths.add(path);
+            editedPaths.add(normPath);
           }
         }
       }
@@ -72,13 +73,13 @@ function digestsOf(
         if (old === undefined || old === value) continue;
         const path = pathOfCodeDep(key);
         edits.add(canonicalize([path, old, value]));
-        editedPaths.add(path);
+        editedPaths.add(normalizeCodePath(path) ?? path);
       }
       if (baseline !== null && scan !== null) {
         // Restore the old content digests in the matching set. A remaining difference is independent evidence
         // of a membership change, and a missing dependency on an unchanged path is independent evidence too.
         const restored = Object.fromEntries(m.code.files.filter((f) => matches(f.path)).map((f) => [f.path, beforeByPath.get(f.path) ?? f.digest]));
-        const missing = [...(absent ?? [])].filter((path) => beforeByPath.has(path) && !Object.hasOwn(restored, path));
+        const missing = [...new Set([...(absent ?? [])].map((p) => normalizeCodePath(p) ?? p))].filter((path) => beforeByPath.has(path) && !Object.hasOwn(restored, path));
         const matchesBaseline = () => {
           if (digest(restored) === baseline) return true;
           if (missing.length === 0) return false;
@@ -87,7 +88,7 @@ function digestsOf(
             for (const path of missing) if (!excluded?.has(path)) candidate[path] = beforeByPath.get(path)!;
             return digest(candidate) === baseline;
           };
-          if (prev.unscanned_code !== undefined) return withMissing(new Set(prev.unscanned_code));
+          if (prev.unscanned_code !== undefined) return withMissing(new Set(prev.unscanned_code.map((p) => normalizeCodePath(p) ?? p)));
           if (withMissing()) return true;
           const extra = obligationTests ? missing.filter((path) => obligationTests.has(path)) : [];
           if (extra.length > 0) {
@@ -110,8 +111,9 @@ function digestsOf(
           return false;
         };
         const unverifiedMissing = Object.keys(before).some((key) => {
-          if (Object.hasOwn(after, key) || editedPaths.has(pathOfCodeDep(key))) return false;
-          return !(CodeKey.safeParse(key).success && scannedFiles.get(pathOfCodeDep(key)) === before[key]);
+          const normPath = normalizeCodePath(pathOfCodeDep(key)) ?? pathOfCodeDep(key);
+          if (Object.hasOwn(after, key) || editedPaths.has(normPath)) return false;
+          return !(CodeKey.safeParse(key).success && scannedFiles.get(normPath) === before[key]);
         });
         if (!matchesBaseline() || unverifiedMissing) return combined;
       }
