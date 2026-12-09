@@ -272,7 +272,7 @@ describe("verify", () => {
     if (process.getuid?.() === 0) return; // Root can still create the lock.
     await chmod(root.ledger, 0o555);
     try {
-      await expect(ledger.verify()).rejects.toMatchObject({ code: "E_LOCKED", info: { fix: { done_when: expect.stringContaining("acquire") } } });
+      await expect(ledger.verify()).rejects.toMatchObject({ code: "E_NOT_WRITABLE", info: { fix: { done_when: expect.stringContaining("can create the lock") } } });
       expect(await readdir(root.ledger)).not.toContain(".lock");
     } finally {
       await chmod(root.ledger, 0o755);

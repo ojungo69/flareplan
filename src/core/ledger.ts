@@ -272,24 +272,9 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       try {
         release = await lock();
       } catch (e) {
-        // Before the first write, there may be no ledger directory to lock.
-        const code = errno(e);
-        if (code === "ENOENT") return [];
-        if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
-          throw new FlareplanError("E_LOCKED", {
-            path: LOCK_REL,
-            expected: "exclusive access to verify the ledger",
-            got: "lock_unwritable",
-            fix: makeAction("ledger:verify-permissions", {
-              kind: "resolve_conflict",
-              actor: "user",
-              template: "ledger_lock_unwritable",
-              argv: [],
-              options: ["Use a writable state directory or have its owner restore permission to create the ledger lock, then retry the original command."],
-              doneWhen: "the original command can acquire the ledger lock",
-            }),
-          });
-        }
+        // Before the first write, there may be no ledger directory to lock. An unwritable one is E_NOT_WRITABLE
+        // (acquireLock): verifying without the lock could read a record and its event half-written.
+        if (errno(e) === "ENOENT") return [];
         throw e;
       }
       try {

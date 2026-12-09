@@ -16,6 +16,9 @@ function errno(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException | null)?.code;
 }
 
+/** A read-only file system or a missing permission: the directory cannot be written. */
+const unwritable = (e: unknown): boolean => ["EROFS", "EACCES", "EPERM"].includes(errno(e) ?? "");
+
 function parseJsonObject(text: string): Record<string, unknown> | null {
   try {
     const v: unknown = JSON.parse(text);
@@ -82,7 +85,8 @@ async function lockIsStale(path: string, info: Record<string, unknown> | null): 
   return Date.now() - since > LOCK_STALE_MS;
 }
 
-async function lockedError(lockPath: string, label: string, info: Record<string, unknown> | null): Promise<FlareplanError> {
+/** Where a lock lives, as an error names it: relative to FLAREPLAN_HOME or to the state root, never absolute. */
+async function lockPlace(lockPath: string, label: string): Promise<{ path: string; scope: "state root" | "FLAREPLAN_HOME"; place: string }> {
   // Home locks may live in a repository's private subdirectory. The ledger always uses its state-root label.
   const home = flareplanHome();
   const homeRel = (dir: string) => {
@@ -92,7 +96,35 @@ async function lockedError(lockPath: string, label: string, info: Record<string,
   const underHome = label === "ledger/.lock" ? null : homeRel(home) ?? homeRel(await realpath(home).catch(() => home));
   const path = underHome ?? label;
   const scope = underHome === null ? "state root" : "FLAREPLAN_HOME";
-  const place = `${path} relative to the ${scope}`;
+  return { path, scope, place: `${path} relative to the ${scope}` };
+}
+
+/** The lock cannot be created because its directory is not writable (read-only file system, or no permission). */
+async function notWritableError(lockPath: string, label: string): Promise<FlareplanError> {
+  const { path, scope, place } = await lockPlace(lockPath, label);
+  return new FlareplanError("E_NOT_WRITABLE", {
+    path,
+    expected: `a writable directory for the lock at ${place}`,
+    got: "not_writable",
+    fix: makeAction(`not-writable:${path}`, {
+      kind: "ask_user",
+      actor: "user",
+      blocking: [path], // A person decides where FlarePlan may write; an agent does not change permissions.
+      template: "state_not_writable",
+      params: { path, scope },
+      argv: [], // Manual: make the directory writable, or run FlarePlan with a state directory it can write.
+      options: [
+        scope === "state root"
+          ? "Run FlarePlan in a writable checkout (or point --state-dir at a writable state root), or have the directory's owner restore write permission, then retry."
+          : "Set FLAREPLAN_HOME to a writable directory, or have its owner restore write permission, then retry.",
+      ],
+      doneWhen: `the original command can create the lock at ${place}`,
+    }),
+  });
+}
+
+async function lockedError(lockPath: string, label: string, info: Record<string, unknown> | null): Promise<FlareplanError> {
+  const { path, scope, place } = await lockPlace(lockPath, label);
   const pid = validPid(info?.pid) ? info.pid : "unknown";
   const at = lockTime(info);
   const since = Number.isNaN(at) ? "unknown" : new Date(at).toISOString();
@@ -138,7 +170,12 @@ async function takeOver(lockPath: string, staleRaw: string): Promise<boolean> {
   const guard = `${lockPath}.takeover`;
   if (!(await createExclusive(guard, String(process.pid)))) {
     const st = await lstat(guard).catch(() => null);
-    if (st && Date.now() - st.mtimeMs > TAKEOVER_STALE_MS) await unlink(guard).catch(() => {});
+    if (st && Date.now() - st.mtimeMs > TAKEOVER_STALE_MS) {
+      await unlink(guard).catch((e: unknown) => {
+        // Gone already is fine; an unwritable directory is not, and acquireLock reports it as E_NOT_WRITABLE.
+        if (unwritable(e)) throw e;
+      });
+    }
     return false;
   }
   try {
@@ -159,7 +196,14 @@ export async function acquireLock(lockPath: string, waitMs: number, label: strin
   const mine = JSON.stringify({ pid: process.pid, host: hostname(), ...(pidns ? { pidns } : {}), at: new Date().toISOString(), nonce: randomUUID() });
   const deadline = Date.now() + waitMs;
   for (;;) {
-    if (await createExclusive(lockPath, mine)) {
+    let created: boolean;
+    try {
+      created = await createExclusive(lockPath, mine);
+    } catch (e) {
+      if (unwritable(e)) throw await notWritableError(lockPath, label);
+      throw e;
+    }
+    if (created) {
       return async () => {
         // Only remove our own lock.
         if ((await readLock(lockPath)) === mine) await unlink(lockPath).catch(() => {});
@@ -167,7 +211,15 @@ export async function acquireLock(lockPath: string, waitMs: number, label: strin
     }
     const held = await readLock(lockPath);
     const info = held === null ? null : parseJsonObject(held);
-    if (held !== null && (await lockIsStale(lockPath, info)) && (await takeOver(lockPath, held))) continue;
+    let took = false;
+    try {
+      took = held !== null && (await lockIsStale(lockPath, info)) && (await takeOver(lockPath, held));
+    } catch (e) {
+      // The takeover writes a guard file and removes the stale lock: in an unwritable directory both fail.
+      if (unwritable(e)) throw await notWritableError(lockPath, label);
+      throw e;
+    }
+    if (took) continue;
     if (Date.now() >= deadline) {
       throw await lockedError(lockPath, label, info);
     }

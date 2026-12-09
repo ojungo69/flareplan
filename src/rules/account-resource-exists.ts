@@ -6,8 +6,8 @@ import type { EvidenceRef } from "../core/schema/common.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
-import { accountProblem, configKeyOf, configUnreadableAction, envDeployed } from "./binding-declared-vs-used.ts";
-import { coverageAction } from "./snapshot-coverage.ts";
+import { accountProblem, configKeyOf, configQuestion, envDeployed } from "./binding-declared-vs-used.ts";
+import { coverageAction, noSnapshotAction } from "./snapshot-coverage.ts";
 import { result, type Rule } from "./types.ts";
 
 /** One thing the config refers to, and how to find it in a listing. */
@@ -94,7 +94,7 @@ function unresolvedHow(env: string, label: string): string {
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
-  version: 9,
+  version: 10,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
@@ -122,7 +122,7 @@ export const accountResourceExists: Rule = {
           scope: { examined: [`account snapshot ${account.id}`], not_examined: [{ item: "wrangler config", reason: "not_configured" }] },
           // Without the candidate files: they come from the code snapshot, which this rule does not read (reading it would
           // re-run the rule on every code edit). binding.declared-vs-used asks the same question, same ID, with them.
-          actions: [configUnreadableAction()],
+          actions: [configQuestion(m.settings)],
         }),
       ];
     }
@@ -130,7 +130,6 @@ export const accountResourceExists: Rule = {
     const staleIssue = snapshotStaleness(account, m.now);
     const aged = staleIssue !== null;
     const reasonText = staleIssue ? snapshotStaleReason(staleIssue) : "";
-    const age = staleIssue ? ` ${reasonText[0]!.toUpperCase()}${reasonText.slice(1)}.` : "";
     const out: CheckResult[] = [];
     for (const env of m.config.environments) {
       const deployed = envDeployed(m, env);
@@ -251,15 +250,32 @@ export const accountResourceExists: Rule = {
           continue;
         }
         const found = account.resources.find(w.matches);
+        if (aged) {
+          // Decision 2 (docs/superpowers/specs/2026-12-10-decisions.md): a listing older than 7 days (or dated
+          // inconsistently with now) says nothing about what the account holds now, so neither presence nor absence is
+          // claimed from it. The message keeps what it showed; the Action is snapshot.coverage's refresh (one per op).
+          out.push(
+            result(accountResourceExists, {
+              ...base,
+              status: "unknown",
+              freshness: "stale",
+              severity: "medium",
+              message: `${w.type} ${found ? "was" : "was not"} in the complete ${w.op} listing of account ${account.account.label}, but ${reasonText}.`,
+              evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
+              actions: [noSnapshotAction(w.op, "listing_stale")],
+            }),
+          );
+          continue;
+        }
         if (found) {
           const id = "id" in found ? found.id : "name" in found ? found.name : found.worker;
           out.push(
             result(accountResourceExists, {
               ...base,
               status: "pass",
-              freshness: aged ? "stale" : "current",
+              freshness: "current",
               severity: "info",
-              message: `${w.type} is in the complete ${w.op} listing of account ${account.account.label}.${age}`,
+              message: `${w.type} is in the complete ${w.op} listing of account ${account.account.label}.`,
               evidence: [config, { type: "observation", snapshot: account.id, resource: `${found.type}/${id}`.slice(0, 200) }],
               actions: [],
             }),
@@ -269,9 +285,9 @@ export const accountResourceExists: Rule = {
             result(accountResourceExists, {
               ...base,
               status: "fail",
-              freshness: aged ? "stale" : "current",
+              freshness: "current",
               severity: "high",
-              message: `${w.type} is not in the complete ${w.op} listing of account ${account.account.label}.${age}`,
+              message: `${w.type} is not in the complete ${w.op} listing of account ${account.account.label}.`,
               evidence: [config, { type: "observation", snapshot: account.id, resource: w.op }],
               actions: [],
             }),

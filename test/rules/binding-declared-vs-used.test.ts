@@ -194,6 +194,10 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     // No candidate was found, or flareplan.yaml names a file that could not be read: there is nothing to choose from.
     expect(ask(notExamined(["wrangler config"]))).not.toHaveProperty("options");
     expect(ask(notExamined(["wrangler.jsonc"]), settings)).not.toHaveProperty("options");
+    // Decision 5: without `config:` the question is which file to read, not a broken config.
+    expect(two?.why.template).toBe("config_not_chosen");
+    expect(ask(notExamined(["wrangler config"]))?.why.template).toBe("config_not_chosen");
+    expect(ask(notExamined(["wrangler.jsonc"]), settings)?.why.template).toBe("config_unreadable");
   });
 
 });

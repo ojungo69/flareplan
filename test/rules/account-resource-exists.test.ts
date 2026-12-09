@@ -220,9 +220,28 @@ export default {
 
   it("marks results stale when the snapshot is older than 7 days", () => {
     const results = run({ now: "2026-12-20T00:00:00.000Z" });
-    expect(results.filter((r) => r.status !== "unknown").every((r) => r.freshness === "stale")).toBe(true);
+    expect(results.length).toBeGreaterThan(0);
+    expect(results.every((r) => r.freshness === "stale" || r.freshness === "unavailable")).toBe(true);
     expect(results.find((r) => r.subject === "default.BOOKINGS")?.message).toContain("older than 7 days");
     expect(run({}).every((r) => r.freshness === "current")).toBe(true);
+  });
+
+  // Decision 2 (docs/superpowers/specs/2026-12-10-decisions.md): a listing older than 7 days is no evidence of what the
+  // account holds now, so neither presence nor absence is claimed from it; the message keeps what it showed.
+  it("is unknown, never pass or a counted fail, on a complete listing older than 7 days", () => {
+    const old = "2026-12-20T00:00:00.000Z";
+    const refresh = { kind: "refresh_snapshot", actor: "agent", why: { template: "listing_stale" } };
+    const present = run({ now: old }).find((r) => r.subject === "default.BOOKINGS");
+    expect(present).toMatchObject({ status: "unknown", freshness: "stale", actions: [refresh] });
+    expect(present?.message).toMatch(/was in the complete .* listing .*older than 7 days/);
+    const lacking = run({ now: old, account: withoutResources((x) => x.type === "do_namespace") });
+    const absent = lacking.find((r) => r.subject === "default.SLOTS");
+    expect(absent).toMatchObject({ status: "unknown", freshness: "stale", actions: [refresh] });
+    expect(absent?.message).toMatch(/was not in the complete .* listing .*older than 7 days/);
+    expect(lacking.filter((r) => r.freshness === "stale").map((r) => r.status)).not.toContain("fail");
+    expect(lacking.filter((r) => r.freshness === "stale").map((r) => r.status)).not.toContain("pass");
+    // The same listings, taken again, decide as before.
+    expect(run({ account: withoutResources((x) => x.type === "do_namespace") }).find((r) => r.subject === "default.SLOTS")).toMatchObject({ status: "fail", freshness: "current" });
   });
 
   // The engine reuses a result while its inputs digest is unchanged, so the 7-day line must be part of that digest.
@@ -236,7 +255,7 @@ export default {
     const cache = memoryCache();
     await runChecks(model({}), [accountResourceExists], cache);
     const later = await runChecks(model({ now: DAY_20 }), [accountResourceExists], cache);
-    expect(later.find((r) => r.subject === "default.BOOKINGS")).toMatchObject({ status: "pass", freshness: "stale", reused: false });
+    expect(later.find((r) => r.subject === "default.BOOKINGS")).toMatchObject({ status: "unknown", freshness: "stale", reused: false });
   });
 
   it("does not reuse a stale result for a new snapshot with the same listings", async () => {
@@ -249,6 +268,9 @@ export default {
 
   it("is unknown, with the config question, when no config could be read but a snapshot exists", () => {
     expect(run({ config: null })).toMatchObject([{ status: "unknown", actions: [{ why: { template: "config_unreadable" } }] }]);
+    // Decision 5: flareplan.yaml names no config, so the question is which one to read.
+    const { config: _named, ...rest } = settings;
+    expect(run({ config: null, settings: ProjectSettings.parse(rest) })).toMatchObject([{ status: "unknown", actions: [{ why: { template: "config_not_chosen" } }] }]);
   });
 });
 

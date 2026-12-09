@@ -20,7 +20,7 @@ import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import type { Binding } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import { type Decision, type Obligation, ObligationRun } from "../core/schema/records.ts";
-import { configKeyOf, configUnreadableAction } from "../rules/binding-declared-vs-used.ts";
+import { configKeyOf, configQuestion } from "../rules/binding-declared-vs-used.ts";
 import { codeScanGaps, depsDigest, staleCodeDeps } from "../rules/heuristic-support.ts";
 import { obligationFile, obligationKey } from "../rules/templates.ts";
 
@@ -407,7 +407,7 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   const config = m.config;
   const expected = "a Wrangler config FlarePlan can read, so the bindings a test can reach are known";
   if (!config) {
-    return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected, got: "config_unresolved", fix: configUnreadableAction() }], []);
+    return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected, got: "config_unresolved", fix: configQuestion(m.settings, m) }], []);
   }
   // A computed part empties the key it sits in (collect/config/normalize.ts), so only a key that can hold a binding
   // hides one: `*` (everything), `env` (every named environment) or a binding key other than `vars`. A binding key is

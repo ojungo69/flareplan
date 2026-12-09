@@ -39,6 +39,8 @@ These rules are the product; the dev cases and the mutation tests check them.
   observed, inferred, tested) and severity.
 - `unknown` is never a pass, and every unknown carries an Action that resolves it.
 - A listing that was denied (403) or stopped part-way never counts as proof that something is absent.
+- An account listing older than 7 days never counts as proof of what the account holds now: the results that rest on
+  it are `unknown` until `inspect --account` takes a new one.
 - A static pattern alone never passes. A heuristic rule passes only with provenance `tested`: a registered test
   passed and its negative control failed.
 - Text from documentation pages, account resource names and configuration strings goes only into `untrusted[]`.
@@ -116,6 +118,7 @@ Later:
 
 ```sh
 flareplan check --json                                   # re-checks only what changed
+flareplan check --full --json                            # also every decision, and the manual conditions a person judges
 flareplan sources sync --json && flareplan changes --json  # documentation changes that touch a decision
 flareplan report --format html > report.html             # one static file, no JavaScript
 ```
@@ -128,11 +131,17 @@ With `--json`, every command prints one envelope:
 - `state`: `complete`, `needs_input` (Actions remain), `blocked_on_human` (a person must act) or `failed`. `ok`
   only says the tool ran; it is not the verdict.
 - `actions[]`: when `actor` is `agent`, the agent runs `do.argv`; when it is `user`, the agent asks the person.
-- Exit codes: 0 complete, 1 a counted `fail`, 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`),
-  3 revision conflict (read again, then retry), 4 Actions remain (`--allow-needs` turns this into 0), 5 internal
-  error.
-- Only a person, in a terminal, may run `decision review`, `obligation waive`, `suppress add`, `suppress migrate`,
-  `trust`, `facts resolve`, `facts review` and `inspect --account --confirm-label`. They refuse to run without one.
+- Exit codes: 0 complete, 1 a counted `fail`, 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`;
+  `E_NOT_WRITABLE` when FlarePlan cannot write its state root or private home), 3 revision conflict or a lock another
+  FlarePlan process holds (read again or wait, then retry), 4 Actions remain (`--allow-needs` turns this into 0),
+  5 internal error.
+- Only a person, in a terminal, may run `decision review`, `decision judge`, `obligation waive`, `suppress add`,
+  `suppress migrate`, `trust`, `facts resolve`, `facts review` and `inspect --account --confirm-label`. They refuse to
+  run without one.
+- A reconsider-when condition written as text (`manual`) is judged by a person: `check --full` lists it as `unknown`
+  until `decision judge DEC-… --candidate <key> --condition <n> (--holds | --does-not-hold)` records a judgment, which
+  lasts until a date (at most 90 days) or until the condition's text changes. A condition judged to hold fails, and
+  `changes` records it as an impact to triage.
 
 ## Where FlarePlan keeps things
 
@@ -164,7 +173,7 @@ With `--json`, every command prints one envelope:
 | `cost` | A price-list estimate from `usage.yaml`, never an invoice. |
 | `report` | The records as Markdown, JSON or HTML. |
 | `doctor` | Checks the state root, the private home and the ledger for damage or hand edits. |
-| `decision review`, `obligation waive`, `suppress add`, `suppress migrate`, `trust` | Person-only steps. |
+| `decision review`, `decision judge`, `obligation waive`, `suppress add`, `suppress migrate`, `trust` | Person-only steps. |
 
 ## Evaluation
 
@@ -187,8 +196,8 @@ With `--json`, every command prints one envelope:
   `sources add`; `sources sync` re-fetches them.
 - There is no MCP server; the design leaves it optional.
 - Decisions live in the repository; the account map, the trusted repositories and test runs are per machine.
-- FlarePlan takes a lock on its state root even to verify it, so on a read-only checkout `check` and `doctor` stop
-  with `E_LOCKED`.
+- FlarePlan takes a lock on its state root even to verify it, so on a read-only checkout every command that reads the
+  ledger stops with `E_NOT_WRITABLE` (exit 2).
 
 ## Development
 

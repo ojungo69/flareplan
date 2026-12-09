@@ -1,7 +1,7 @@
 import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { evaluatePredicate } from "../../src/changes/predicates.ts";
+import { evaluateCondition } from "../../src/changes/predicates.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { localRuns } from "../../src/protocol/attest.ts";
 import { currentDeps, depFiles, explainDecision } from "../../src/protocol/explain.ts";
@@ -10,21 +10,21 @@ import { fakeRunner, KV_SUBJECT, run, type Sandbox, sandbox, seedDecision, write
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
 
-// The predicate evaluator belongs to the changes owner; explain must only pass each condition through it.
+// The condition evaluator belongs to the changes owner; explain must only pass each condition through it.
 vi.mock(import("../../src/changes/predicates.ts"), async (original) => ({
   ...await original(),
-  evaluatePredicate: vi.fn((p: Record<string, unknown>) => ("fact_changed" in p ? "fired" : "not_evaluated")),
+  evaluateCondition: vi.fn((_d: unknown, _candidate: string, p: Record<string, unknown>) => ("fact_changed" in p ? "fired" : "not_evaluated")),
 }));
 
 describe("explainDecision", () => {
   let s: Sandbox;
   beforeEach(async () => {
     s = await sandbox();
-    vi.mocked(evaluatePredicate).mockClear();
+    vi.mocked(evaluateCondition).mockClear();
   });
   afterEach(() => s.cleanup());
 
-  it("gives the reasons, each reconsider-when status from evaluatePredicate, and the open obligations", async () => {
+  it("gives the reasons, each reconsider-when status from evaluateCondition, and the open obligations", async () => {
     const { decision } = await seedDecision(s);
     const root = await s.root();
     const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });
@@ -39,7 +39,8 @@ describe("explainDecision", () => {
       { candidate: "status-quo", predicate: { after: "2027-06-01" }, status: "not_evaluated" },
     ]);
     // Called with the recorded deps and the current ones; the registered test is unchanged, so its digest matches.
-    const [p, prev, cur] = vi.mocked(evaluatePredicate).mock.calls[0]!;
+    const [judged, candidate, p, prev, cur] = vi.mocked(evaluateCondition).mock.calls[0]!;
+    expect([judged, candidate]).toEqual([d, "status-quo"]);
     expect(p).toEqual({ fact_changed: "SF-kv-no-atomic" });
     expect(prev).toEqual(d.deps);
     expect(cur.code).toEqual(d.deps.code);

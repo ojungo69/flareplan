@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ALLOWLIST } from "../../src/collect/account/allowlist.ts";
 import { actionsOf } from "../../src/core/actions.ts";
 import { AccountSnapshot, type OpCoverage, OpName } from "../../src/core/schema/account.ts";
+import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { snapshotCoverage } from "../../src/rules/snapshot-coverage.ts";
-import { account, model, withBindings, withOp } from "./deterministic-model.ts";
+import { account, model, settings, withBindings, withOp } from "./deterministic-model.ts";
 
 const run = (over: Parameters<typeof model>[0]) => snapshotCoverage.evaluate(model(over));
 /** The snapshot with one listing's coverage patched (status, reason, codes). */
@@ -96,6 +97,9 @@ describe("snapshot.coverage (spec §9.2)", () => {
 
   it("is unknown, with the config question, when no config could be read", () => {
     expect(run({ config: null })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user", why: { template: "config_unreadable" } }] }]);
+    // Decision 5: flareplan.yaml names no config, so the question is which one to read.
+    const { config: _named, ...rest } = settings;
+    expect(run({ config: null, settings: ProjectSettings.parse(rest) })).toMatchObject([{ status: "unknown", actions: [{ kind: "ask_user", why: { template: "config_not_chosen" } }] }]);
   });
 });
 

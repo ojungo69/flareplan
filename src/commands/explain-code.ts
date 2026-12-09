@@ -37,8 +37,12 @@ const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
     ja: { meaning: "パスが状態の保存場所やリポジトリの外を指しているか、.. を含んでいます。", fix: ".flareplan/inputs/proposals/<key>.json のように、リポジトリの中のパスを使ってください。" },
   },
   E_LOCKED: {
-    en: { meaning: "FlarePlan could not acquire a lock in time (exit code 3). A lock naming a live PID stays in place regardless of age, even if the OS has reused the PID.", fix: "Check the PID and file named by the error. If no FlarePlan process with that PID is running and the file still contains the same lock, delete that file and retry. Otherwise wait and retry." },
-    ja: { meaning: "FlarePlan が時間内にロックを取得できませんでした（終了コード 3）。記録された PID のプロセスが動作中なら、OS が PID を再利用した場合も、経過時間にかかわらずロックは残ります。", fix: "エラーに表示された PID とファイルを確認してください。その PID の FlarePlan が動いておらず、ファイルが同じロックのままなら、そのファイルを削除して再実行してください。それ以外は、解放を待って再実行してください。" },
+    en: { meaning: "Another FlarePlan process holds the lock, and it was not released in time (exit code 3). A lock naming a live PID stays in place regardless of age, even if the OS has reused the PID.", fix: "Check the PID and file named by the error. If no FlarePlan process with that PID is running and the file still contains the same lock, delete that file and retry. Otherwise wait and retry." },
+    ja: { meaning: "ほかの FlarePlan のプロセスがロックを持っていて、時間内に解放されませんでした（終了コード 3）。記録された PID のプロセスが動作中なら、OS が PID を再利用した場合も、経過時間にかかわらずロックは残ります。", fix: "エラーに表示された PID とファイルを確認してください。その PID の FlarePlan が動いておらず、ファイルが同じロックのままなら、そのファイルを削除して再実行してください。それ以外は、解放を待って再実行してください。" },
+  },
+  E_NOT_WRITABLE: {
+    en: { meaning: "FlarePlan cannot create its lock because the directory is not writable (a read-only checkout or file system, or no permission). It takes the lock even to verify, so reading commands stop too (exit code 2).", fix: "Run FlarePlan in a writable checkout, point --state-dir or FLAREPLAN_HOME at a writable directory, or have the directory's owner restore write permission, then retry." },
+    ja: { meaning: "ディレクトリに書き込めない（読み取り専用のチェックアウトやファイルシステム、または権限が無い）ため、FlarePlan がロックを作れません。確かめるだけでもロックを取るので、読むだけのコマンドも止まります（終了コード 2）。", fix: "書き込めるチェックアウトで実行するか、--state-dir や FLAREPLAN_HOME を書き込める場所に向けるか、ディレクトリの持ち主に書き込みの権限を戻してもらってから、再実行してください。" },
   },
   E_NOT_FOUND: {
     en: { meaning: "A file or record that the command needs does not exist.", fix: "Check the name. Run init first if the state root is missing." },

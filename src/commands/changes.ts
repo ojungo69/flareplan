@@ -70,6 +70,8 @@ export const changes: Command = (argv, ctx) =>
     }
     // Directory names are third-party text: they stay in the data and in untrusted[], never in an Action.
     const untrusted: Untrusted[] = fresh.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
+    // A manual condition's text is the agent's own words, shown in the impact's trigger: mark it as check --full does.
+    for (const i of open) if ("manual" in i.trigger) untrusted.push({ source: `${i.id}#trigger`, provenance: "inferred", text: i.trigger.manual.slice(0, 300) });
     return {
       parts: {
         results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug) }],
