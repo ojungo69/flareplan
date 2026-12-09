@@ -70,17 +70,21 @@ node -e '
 # repository it prints nothing; once trusted it gives Claude the open items, and the launcher finds it in the package.
 # trustRepo is the function behind the person-only `flareplan trust`, called here on the temporary FLAREPLAN_HOME.
 pkg="$T/app/node_modules/flareplan"
-payload=$(printf '{"hook_event_name":"SessionStart","cwd":"%s","session_id":"pack-smoke","source":"startup"}' "$T/project")
+payload=$(node -e 'console.log(JSON.stringify({ hook_event_name: "SessionStart", cwd: process.argv[1], session_id: "pack-smoke", source: "startup" }))' "$T/project")
 printf '%s' "$payload" | node "$pkg/dist/hooks/run.js" > "$T/hook.out" || die "the hook entry failed"
 [ ! -s "$T/hook.out" ] || die "the hook printed output in an untrusted repository"
 node --input-type=module -e '
+  const { pathToFileURL } = await import("node:url");
   const [pkg, repo] = process.argv.slice(1);
-  const { resolveStateRoot } = await import(`${pkg}/dist/core/paths.js`);
-  const { trustRepo } = await import(`${pkg}/dist/commands/trust.js`);
+  const { resolveStateRoot } = await import(pathToFileURL(`${pkg}/dist/core/paths.js`).href);
+  const { trustRepo } = await import(pathToFileURL(`${pkg}/dist/commands/trust.js`).href);
   await trustRepo(await resolveStateRoot({ repo }));
 ' "$pkg" "$T/project" || die "could not trust the project"
 printf '%s' "$payload" | node "$pkg/dist/hooks/run.js" > "$T/hook.out" || die "the hook entry failed in a trusted repository"
-grep -q '"hookEventName":"SessionStart"' "$T/hook.out" || die "the hook gave no SessionStart context in a trusted repository"
+node -e '
+  const o = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).hookSpecificOutput;
+  if (o?.hookEventName !== "SessionStart" || typeof o.additionalContext !== "string" || !o.additionalContext.startsWith("FlarePlan next:")) process.exit(1);
+' "$T/hook.out" || die "the hook gave no SessionStart context in a trusted repository"
 printf '%s' "$payload" | "$pkg/plugin/scripts/flareplan-hook" > "$T/hook-launcher.out"
 cmp -s "$T/hook.out" "$T/hook-launcher.out" || die "plugin/scripts/flareplan-hook did not run the packaged hook"
 
