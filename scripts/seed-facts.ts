@@ -88,7 +88,7 @@ export function serializeSeed(facts: SourceFact[]): string {
   return `${JSON.stringify(JSON.parse(canonicalize(facts)), null, 2)}\n`;
 }
 
-// import.meta.main is newer than the supported Node floor (22.12); comparing paths works everywhere and is false under vitest.
+// Comparing paths works on every supported Node release and is false under vitest.
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === import.meta.filename) {
   const at = process.argv.indexOf("--raw");
   const rawDir = at >= 0 && process.argv[at + 1] ? process.argv[at + 1]! : fileURLToPath(new URL("../fixtures/docs/raw/", import.meta.url));

@@ -1,0 +1,44 @@
+name: False positive or wrong finding
+description: A rule reported fail, unknown or pass where the evidence says otherwise.
+labels: [false positive]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you: wrong findings are the most useful reports we get. Please do not paste account IDs, tokens, email
+        addresses, resource names or private code; replace them with fake values.
+  - type: input
+    id: version
+    attributes:
+      label: FlarePlan version
+      description: The output of `flareplan --version`.
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: Rule and its version
+      description: The `rule` and `rule_version` fields of the result.
+      placeholder: kv.atomic-requirement, version 22
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: The result
+      description: The whole result object from `flareplan check --json`, with private values replaced.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is wrong
+      description: What the code, configuration or documentation actually shows. Link the Cloudflare documentation if it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: A minimal reproduction
+      description: The smallest Worker (files and their contents) that gives this result, with fake values.

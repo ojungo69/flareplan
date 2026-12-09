@@ -12,7 +12,7 @@ describe("mutation list (scripts/mutation.ts)", () => {
   });
 
   it("reports a duplicate id, a find that is missing or repeated, and a killer that does not exist", () => {
-    const m: Mutation = { id: "m", what: "x", file: "package.json", find: '"private": true', replace: "", killers: ["test/mutation.test.ts"] };
+    const m: Mutation = { id: "m", what: "x", file: "package.json", find: '"type": "module"', replace: "", killers: ["test/mutation.test.ts"] };
     const problems = checkMutations(ROOT, [
       m,
       { ...m, find: "no such text in package.json", killers: ["test/no-such.test.ts"] },

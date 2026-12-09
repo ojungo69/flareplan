@@ -1,21 +1,52 @@
 {
   "name": "flareplan",
   "version": "0.1.0",
-  "private": true,
   "description": "Evidence-carrying, re-verifiable design decisions for Cloudflare projects",
+  "keywords": [
+    "cloudflare",
+    "cloudflare-workers",
+    "wrangler",
+    "architecture",
+    "adr",
+    "design-decisions",
+    "static-analysis",
+    "claude-code",
+    "coding-agents",
+    "cli"
+  ],
+  "homepage": "https://github.com/ojungo69/flareplan#readme",
+  "bugs": {
+    "url": "https://github.com/ojungo69/flareplan/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ojungo69/flareplan.git"
+  },
+  "license": "Apache-2.0",
+  "author": "The FlarePlan authors",
   "type": "module",
   "engines": {
     "node": ">=22.18"
   },
+  "packageManager": "pnpm@12.28.0",
   "bin": {
     "flareplan": "dist/cli.js"
   },
+  "files": [
+    "dist/",
+    "catalog/",
+    "plugin/",
+    "NOTICE",
+    "README.ja.md"
+  ],
   "scripts": {
     "dev": "node src/cli.ts",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "eval:dev": "vitest run evals/dev",
+    "test:pack": "sh scripts/pack-smoke.sh",
     "seed:facts": "node scripts/seed-facts.ts",
     "gen:wrangler-keys": "node scripts/wrangler-keys.ts vendor/wrangler/config-schema.json",
     "mutation": "node scripts/mutation.ts",

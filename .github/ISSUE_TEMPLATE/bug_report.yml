@@ -1,0 +1,49 @@
+name: Bug report
+description: FlarePlan crashed, refused something it should accept, or did something its documentation says it does not.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not paste account IDs, tokens, email addresses, resource names or private code. Replace them with
+        fake values. A security problem (a leaked secret, a write outside the state root, a change to an account)
+        belongs in a private report: see SECURITY.md.
+        A finding you believe is wrong has its own form: "False positive".
+  - type: input
+    id: version
+    attributes:
+      label: FlarePlan version
+      description: The output of `flareplan --version`.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Node.js version and operating system
+      placeholder: Node 26.14.0, macOS 27
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: The command you ran
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What FlarePlan printed
+      description: The JSON envelope (`--json`), with private values replaced.
+      render: json
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and why
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How to reproduce it
+      description: A minimal project (files and their contents) that shows the problem, with fake values.
