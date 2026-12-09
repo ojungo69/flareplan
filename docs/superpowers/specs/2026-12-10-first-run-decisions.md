@@ -110,6 +110,9 @@
   ほかの例外は、これまでどおり内部の誤り。
 - `parseFlags` は `null` を受けたら `E_VALIDATION`（`expected` は「fewer or shorter arguments」）を投げる。
 - 読めない行では、旗と値の区別がつかないので、`--json` がどこかにあれば JSON で知らせる（`--` の後ろでも）。
+- 例外: コマンドの名前の位置にある `--help`、`-h`（と `--json --help`）は、解析器を使う前に読む。そのため
+  `flareplan --help <読めない引数>` は使い方を出して終了コード 0、`flareplan <command> --help <読めない引数>` は
+  `E_VALIDATION`、終了コード 2 になる。
 
 ### 試験（先に書いた）
 
