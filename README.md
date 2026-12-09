@@ -1,5 +1,8 @@
 # FlarePlan
 
+[![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 Design decisions for Cloudflare Workers projects, with the evidence behind them, re-checked when a premise changes.
 
 FlarePlan is a command-line tool and a Claude Code skill for coding agents. An agent uses it to:
@@ -46,11 +49,12 @@ These rules are the product; the dev cases and the mutation tests check them.
 
 ## Install
 
-You need Node.js 22.18 or later (the CLI runs its TypeScript source directly; after `pnpm build`, `dist/cli.js` also
-runs on Node 22.12 or later), pnpm, and, for account checks, the `cf` CLI signed in by you.
+You need Node.js 22.18 or later (the CLI runs its TypeScript source directly), pnpm, and, for account checks, the
+`cf` CLI signed in by you. CI tests Node 22, 24 and 26 on Linux; FlarePlan is developed on macOS, and Windows is not
+tested.
 
 ```sh
-git clone <this repository> flareplan
+git clone https://github.com/ojungo69/flareplan.git flareplan
 cd flareplan
 pnpm install --frozen-lockfile
 ```
@@ -193,6 +197,17 @@ pnpm typecheck && pnpm test && pnpm eval:dev
 pnpm mutation              # the mutation kill list
 ./scripts/clean-corpus.sh  # false positives on the official templates
 pnpm build                 # dist/
+pnpm test:pack             # pack the npm package, install it and run it
 ```
 
 Design: `docs/superpowers/specs/2026-12-06-flareplan-design.md`. Plan: `docs/superpowers/plans/2026-12-06-flareplan.md`.
+
+## Contributing and security
+
+Contributions are welcome: `CONTRIBUTING.md` explains the gates and the rules a change must keep. Report a
+vulnerability privately, as `SECURITY.md` describes, not in a public issue. Changes are listed in `CHANGELOG.md`.
+
+## License
+
+FlarePlan is licensed under the Apache License, Version 2.0 (`LICENSE`). It includes third-party material under its
+own licenses, among them excerpts of the Cloudflare documentation under CC BY 4.0; `NOTICE` lists them.

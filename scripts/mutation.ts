@@ -328,7 +328,7 @@ function markdown(results: readonly Result[]): string {
   ].join("\n");
 }
 
-// import.meta.main is newer than the supported Node floor (22.12); comparing paths works everywhere and is false under vitest.
+// Comparing paths works on every supported Node release and is false under vitest.
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === import.meta.filename) {
   const problems = checkMutations(ROOT);
   if (problems.length > 0) {

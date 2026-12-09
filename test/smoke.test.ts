@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { VERSION } from "../src/core/output.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -9,6 +10,6 @@ describe("cli smoke", () => {
     // process.execPath avoids version-manager shims resolving a different node.
     const r = spawnSync(process.execPath, ["src/cli.ts", "--version"], { cwd: repoRoot, encoding: "utf8" });
     expect(r.status).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual({ flareplan: "0.1.0" });
+    expect(JSON.parse(r.stdout)).toEqual({ flareplan: VERSION });
   });
 });
