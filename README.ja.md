@@ -28,6 +28,7 @@ FlarePlan は自分では決めません。エージェントの提案を確か�
 - どの結果にも 4 つの軸があり、1 つの判定にまとめません: 状態（pass、fail、unknown、not_applicable）、根拠の鮮度（current、stale、conflict、unavailable）、出所（documented、observed、inferred、tested）、重さ。
 - `unknown` は pass ではありません。どの unknown にも、それを解決する Action が付きます。
 - 拒否された（403）一覧や途中で止まった一覧を、「無い」ことの証拠にしません。
+- 7 日より古いアカウントの一覧を、いまのアカウントの中身の証拠にしません。それに頼る結果は、`inspect --account` で取り直すまで `unknown` です。
 - 静的な型だけでは pass にしません。推測の規則が pass になるのは、出所が `tested` のとき（登録したテストが通り、陰性対照が落ちたとき）だけです。
 - 文書のページ、アカウントの資源名、設定の文字列から来た文は `untrusted[]` にだけ入れ、そこにある指示には従いません。
 - アカウントは `cf` CLI 経由でだけ読みます: 許可リストにある読み取りの操作だけを、空の作業フォルダーと最小の環境変数で実行します。アカウントはハッシュで保存し、生の ID は非公開のファイル（モード 0600）にだけ置きます。
@@ -96,6 +97,7 @@ flareplan attest OBL-… --json                                      # 登録し
 
 ```sh
 flareplan check --json                                   # 変わった部分だけを確かめ直す
+flareplan check --full --json                            # すべての判断と、人が判定する手動の条件も
 flareplan sources sync --json && flareplan changes --json  # 判断に関わる文書の変更
 flareplan report --format html > report.html             # JavaScript の無い 1 ファイル
 ```
@@ -107,8 +109,9 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 - `state`: `complete`、`needs_input`（Action が残る）、`blocked_on_human`（人の判断が要る）、`failed`。`ok` は道具が動いたことだけを示し、判定ではありません。
 - `actions[]`: `actor` が `agent` ならエージェントが `do.argv` を実行し、`user` ならエージェントが人に尋ねます。
-- 終了コード: 0 完了、1 数えた `fail` がある、2 使い方か入力の誤り（`errors[]` に `did_you_mean` と `fix`）、3 版の衝突（読み直してからやり直す）、4 Action が残る（`--allow-needs` で 0 にする）、5 内部の誤り。
-- `decision review`、`obligation waive`、`suppress add`、`suppress migrate`、`trust`、`facts resolve`、`facts review`、`inspect --account --confirm-label` は、人が端末からだけ実行できます。端末が無いと拒みます。
+- 終了コード: 0 完了、1 数えた `fail` がある、2 使い方か入力の誤り（`errors[]` に `did_you_mean` と `fix`。状態の置き場所や私的な置き場所に書き込めないときの `E_NOT_WRITABLE` もここ）、3 版の衝突、またはほかの FlarePlan が持つロック（読み直すか待ってからやり直す）、4 Action が残る（`--allow-needs` で 0 にする）、5 内部の誤り。
+- `decision review`、`decision judge`、`obligation waive`、`suppress add`、`suppress migrate`、`trust`、`facts resolve`、`facts review`、`inspect --account --confirm-label` は、人が端末からだけ実行できます。端末が無いと拒みます。
+- 文で書いた見直しの条件（`manual`）は、人が判定します。`check --full` は、`decision judge DEC-… --candidate <key> --condition <n> (--holds | --does-not-hold)` で判定が記録されるまで、その条件を `unknown` にします。判定は、決めた日まで（最長 90 日）か、条件の文が変わるまで有効です。成り立つと判定した条件は `fail` になり、`changes` が、仕分ける影響として記録します。
 
 ## 置き場所
 
@@ -136,7 +139,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | `cost` | `usage.yaml` からの料金表の見積もり（請求書ではない）。 |
 | `report` | 記録を Markdown、JSON、HTML で出す。 |
 | `doctor` | 状態の置き場所、非公開のホーム、台帳の壊れや手での書き換えを確かめる。 |
-| `decision review`、`obligation waive`、`suppress add`、`suppress migrate`、`trust` | 人だけの操作。 |
+| `decision review`、`decision judge`、`obligation waive`、`suppress add`、`suppress migrate`、`trust` | 人だけの操作。 |
 
 ## 評価
 
@@ -156,7 +159,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 - 文書の事実は、確かめた種（2026-12-06 に引用を確かめた）と、`sources add` で足したページから始まります。`sources sync` で取り直します。
 - MCP サーバーはありません（設計で任意としたもの）。
 - 判断はリポジトリに入ります。アカウントの対応、信頼したリポジトリ、テストの実行記録はマシンごとです。
-- FlarePlan は確かめるだけでも状態の置き場所にロックを取るので、読み取り専用のチェックアウトでは `check` と `doctor` が `E_LOCKED` で止まります。
+- FlarePlan は確かめるだけでも状態の置き場所にロックを取るので、読み取り専用のチェックアウトでは、台帳を読むコマンドがすべて `E_NOT_WRITABLE`（終了コード 2）で止まります。
 
 ## 開発
 

@@ -294,7 +294,7 @@ shared_resources:               # 意図して環境の間で共有するもの
 | `product_status: {product, is}` | カタログの提供状態（根拠付き）が変わった |
 | `after: YYYY-MM-DD` | 日付を過ぎた |
 | `usage_over`、`plan_is` | 形式は受け付けるが、このセッションでは評価しない。結果は「未評価」と表示する（黙って通さない） |
-| `manual: "<文>"` | 定期の全体レビュー（`check --full`）で一覧にする |
+| `manual: "<文>"` | 定期の全体レビュー（`check --full`）で一覧にする。人が `decision judge` で「成り立つ」「成り立たない」を期限付き（最長 90 日）で記録し、その判定で判断する。判定が無い、期限切れ、文が変わったときは unknown（2026-12-10 の判断 1） |
 
 元設計 §7.4 の例（「beta は本番に使わない」「そのプランでは使えない」「移行費用に見合わない」）は、`product_status`、`plan_is`、`usage_over` で表せる。
 
@@ -355,6 +355,7 @@ shared_resources:               # 意図して環境の間で共有するもの
 - **cf のコマンドは初日に確かめる**: `cf cli search`（認証なしで動く。事実 `cf-cli-search-offline`）で 7 つのコマンドを特定し、読み取りで一度ずつ実行する。出力の形を、ID を偽物に置き換えた fixture として保存する。
 - **「完了」の定義を厳しくする**: 終了コード 0、stdout が期待する配列の形、stderr が期待する `result_info` だけ、ページ数が全ページ数（無ければ `ceil(total_count / per_page)`）か cursor の決まりに合う。どれかが違えば `partial`、`error`、`unsupported` のいずれかにし、理由のコードを付ける。同じ cursor がくり返されたら止めて `partial` にする。上限は 1 操作 100 ページ、1 回の呼び出し 30 秒。
 - 取得範囲は、操作ごとに `complete | partial | denied | error | unsupported | skipped` で記録する。403 や途中の失敗を「無い」に変換しない。
+- 7 日より古い一覧（日時がおかしいものも含む）は、complete でも、いまのアカウントの中身の証拠にしない。アカウントのいまの状態を言うルールは、unknown（鮮度 `stale`）と取り直しの Action を返す（2026-12-10 の判断 2）。
 - 取得しないもの: KV の値、R2 のオブジェクト、D1 の行、secret の値。バインディングのうち secret の種類は、名前と種類だけを残す。
 - アカウント ID は、共有する記録ではラベルだけにする。照合用のハッシュは `~/.flareplan/registry.json` に置く。生の ID は、リポジトリの外の私的な snapshot にだけ置く。
 - 必要な権限の名前は、事実（`api-*-perms`）から Action に出す。
@@ -524,7 +525,7 @@ interface Rule {
 | `explain DEC`、`explain-code E_…` | 判断の理由と見直す条件、エラーの説明 | エージェント |
 | `report [--format md\|json\|html] [--lang ja\|en]` | レポート | エージェント |
 | `doctor` | 状態の保存場所の検査（シンボリックリンク、権限、手で直したファイル） | 誰でも |
-| `decision review DEC`、`obligation waive OBL --reason`、`suppress add`、`trust` | 人の判断が要る操作 | 人だけ |
+| `decision review DEC`、`decision judge DEC --candidate --condition (--holds|--does-not-hold) [--until]`、`obligation waive OBL --reason`、`suppress add`、`trust` | 人の判断が要る操作 | 人だけ |
 | `mcp [--allow-account] [--allow-network]` | MCP サーバー（stdio） | クライアント |
 
 - **人だけの操作**: 端末（TTY）での確認を求める。TTY が無ければ、拒否して「ターミナルで実行してください」と返す（Claude Code の Bash からは、そのままでは実行できない。ただし疑似端末（`script` など）を使えば通れるので、これは抑止であって保証ではない。エージェントは疑似端末で包まない）。エージェントが `next` でこれらを求めることはあるが、その Action の `actor` は `user` になる。
@@ -549,7 +550,7 @@ interface Rule {
 ```
 
 - `ok` は「ツールが動いた」という意味だけ。結論は `state`（`complete | needs_input | blocked_on_human | failed`）と `done` で示す。
-- 終了コード: 0 = 完了、1 = fail あり（`--strict` では reviewed のルールだけ）、2 = 使い方・入力の誤り、3 = revision の衝突、4 = 判断に Action が残っている（`review` と `check` の既定。`--allow-needs` で 0 にできる）、5 = 内部の誤り。
+- 終了コード: 0 = 完了、1 = fail あり（`--strict` では reviewed のルールだけ）、2 = 使い方・入力の誤り（状態の置き場所に書き込めない `E_NOT_WRITABLE` を含む。2026-12-10 の判断 4）、3 = revision の衝突、またはほかの FlarePlan が持つロック（`E_LOCKED`）、4 = 判断に Action が残っている（`review` と `check` の既定。`--allow-needs` で 0 にできる）、5 = 内部の誤り。
 - **Action**（`next` と結果の両方で同じ形）:
 
 ```json
