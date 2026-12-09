@@ -81,6 +81,16 @@ describe("help", () => {
     expect(isJson(out), out.slice(0, 200)).toBe(json);
   });
 
+  // parseArgs expands a dash-led argument as a cluster of short flags, and a huge one overflows its stack: the line is
+  // read with the command's own flag types, and a line the parser cannot read still gets an envelope.
+  it("prints an envelope for a huge dash-led argument", async () => {
+    const huge = `-${"a".repeat(130_000)}`;
+    for (const argv of [["proposal", "new", "REQ-x", "--key", huge, "--json"], ["start", huge, "--json"], ["bogus", huge, "--json"]]) {
+      const { out } = await raw(argv);
+      expect(JSON.parse(out), argv[0]).toMatchObject({ command: argv[0], ok: expect.any(Boolean) });
+    }
+  });
+
   it("prints a usage error as JSON when --json fills a string flag's missing value", async () => {
     const { exit, out } = await raw(["start", "--repo", "--json"]);
     expect(exit).toBe(2);

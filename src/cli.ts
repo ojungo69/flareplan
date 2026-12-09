@@ -21,13 +21,13 @@ export async function main(argv: string[], ctx: CommandContext = realContext()):
     ctx.stdout(`${JSON.stringify({ flareplan: VERSION })}\n`);
     return 0;
   }
-  // Before a command is known, only the global flags are read: --json after -- is text, as for every command.
+  const command = name !== undefined && Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
+  // A command reads its own line, --help included (runCommand), with its flag types; nothing reads it here first.
+  if (command) return command(rest, ctx);
+  // Without a known command, only the global flags are read: --json after -- is text, as for every command.
   const json = readCommandLine(argv, {}).json ? ["--json"] : [];
   const asked = (a: string | undefined) => a === "--help" || a === "-h";
   if (name === undefined || asked(name) || (name === "--json" && asked(rest[0]))) return help(json, ctx);
-  const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
-  // A command answers its own --help (runCommand), where its parser can tell the flag from a flag's value.
-  if (command) return command(rest, ctx);
   // Only --json is passed on, so a usage error is not hidden behind an unrelated flag error.
   const names = Object.keys(COMMANDS);
   return runCommand(ctx, name, json, {}, async () => {

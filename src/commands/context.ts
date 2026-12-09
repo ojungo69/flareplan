@@ -64,7 +64,16 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
  */
 export function readCommandLine(argv: string[], own: Record<string, FlagType>): { help: boolean; json: boolean } {
   const options = Object.fromEntries(Object.entries({ ...GLOBAL_FLAGS, ...own }).map(([name, type]) => [name, { type }]));
-  const { tokens } = parseArgs({ args: argv, options: { ...options, help: { type: "boolean", short: "h" } }, strict: false, allowPositionals: true, tokens: true });
+  const parse = () => parseArgs({ args: argv, options: { ...options, help: { type: "boolean", short: "h" } }, strict: false, allowPositionals: true, tokens: true }).tokens;
+  let tokens: ReturnType<typeof parse>;
+  try {
+    tokens = parse();
+  } catch {
+    // A line the parser cannot read (a huge dash-led argument overflows its stack): no help, and JSON if --json is
+    // there before --; parseFlags then fails inside runCommand's error handling, so an envelope still prints.
+    const end = argv.indexOf("--");
+    return { help: false, json: (end < 0 ? argv : argv.slice(0, end)).includes("--json") };
+  }
   const end = tokens.findIndex((t) => t.kind === "option-terminator");
   const flags = (end < 0 ? tokens : tokens.slice(0, end)).filter((t) => t.kind === "option");
   return {
