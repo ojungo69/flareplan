@@ -18,7 +18,7 @@ it.each(["edit", "delete"])("invalidates a cached proof after an %s of a test ou
     const m = await loadModel(await s.root(), { now: NOW });
     expect(m.code.facts.some((f) => f.key === subject)).toBe(true);
     const source = m.code.files.find((f) => f.path === "src/booking.ts")!;
-    const { obligation } = await seedDecision(s, { subject, file, codeDeps: { [subject]: source.digest } });
+    const { decision, obligation } = await seedDecision(s, { subject, file, codeDeps: { [subject]: source.digest } });
     await writeUserConfig(s);
     expect((await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }))).exit).toBe(0);
     const check = async () => (await run(s, ["check"])).env.results.find((r) => (r as { rule: string }).rule === "d1.check-then-act");
@@ -26,10 +26,24 @@ it.each(["edit", "delete"])("invalidates a cached proof after an %s of a test ou
     expect((await loadModel(await s.root(), { now: NOW })).code.files.some((f) => f.path === file)).toBe(false);
     if (change === "edit") await writeFile(join(s.repo, file), "// changed after attest\n");
     else await unlink(join(s.repo, file));
-    expect(await check()).toMatchObject({
+    const checked = await run(s, ["check"]);
+    const d1 = checked.env.results.find((r) => (r as { rule: string }).rule === "d1.check-then-act") as { actions: unknown[] };
+    expect(d1).toMatchObject({
       status: "unknown",
       reused: false,
-      actions: expect.arrayContaining([expect.objectContaining({ kind: "resolve_conflict", done_when: expect.stringContaining(file) })]),
+      actions: expect.arrayContaining([
+        expect.objectContaining({
+          kind: "resolve_conflict",
+          why: expect.objectContaining({ template: "obligation_stale_decision" }),
+          done_when: expect.stringContaining("register the current test"),
+        }),
+      ]),
+    });
+    expect(JSON.stringify(d1.actions)).not.toContain(file);
+    expect(checked.env.untrusted).toContainEqual({
+      source: `${decision.id}#obligations[0].test`,
+      provenance: "observed",
+      text: file,
     });
   } finally {
     await s.cleanup();

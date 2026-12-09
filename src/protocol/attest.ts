@@ -500,7 +500,7 @@ async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Prom
         // An update of a recorded decision names it and the revision it is based on (spec §6.7).
         params: { existing: d.id, expect_revision: d.revision },
         argv: ["review", "<proposal.json>"],
-        doneWhen: `the proposal names decision.existing ${d.id} with expect_revision, and the decision records the current digest of ${o.test.file}`,
+        doneWhen: `the proposal names decision.existing ${d.id} with expect_revision, and the decision records the current digest of the registered test for ${o.id}`,
       }),
     });
   }
@@ -625,8 +625,11 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
     ];
   }
   if (stale_deps && (stale_deps.missing.length > 0 || stale_deps.changed.length > 0)) {
-    const repairMissing = stale_deps.missing.length ? ` (missing: ${stale_deps.missing.join(", ")})` : "";
-    const repairChanged = stale_deps.changed.length ? ` (changed: ${stale_deps.changed.join(", ")})` : "";
+    const missingCount = new Set(stale_deps.missing).size;
+    const changedCount = new Set(stale_deps.changed).size;
+    const detail: string[] = [];
+    if (missingCount > 0) detail.push(`${missingCount} missing`);
+    if (changedCount > 0) detail.push(`${changedCount} changed`);
     return [
       makeAction(`attest:${o.id}:stale-deps`, {
         kind: "resolve_conflict",
@@ -635,7 +638,7 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
         template: "obligation_stale_decision",
         params: { existing: d.id, expect_revision: d.revision },
         argv: ["review", "<proposal.json>"],
-        doneWhen: `Update decision.existing ${d.id} with expect_revision against the current code${repairMissing}${repairChanged}. Then attest ${o.id} again.`.slice(0, 300),
+        doneWhen: `Update decision.existing ${d.id} with expect_revision against the current code (${detail.join(", ")} cited dependency file(s)). Then attest ${o.id} again.`.slice(0, 300),
       }),
     ];
   }

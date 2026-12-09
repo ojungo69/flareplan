@@ -233,7 +233,7 @@ describe("D1 review regressions", () => {
 
 const flag = (body: string, top = "") =>
   facts(`let cached; ${top} export async function readSwitch(env: Env) { ${body} }`, "kv.flag-read")[0];
-const get = 'return env.FLAGS.get("flag");';
+const get = 'const value = await env.FLAGS.get("flag"); cached = { at: Date.now(), value }; return value;';
 
 describe("KV review regressions", () => {
   it("R3-5 recognizes a cache hit that returns the whole cached object", () => {
@@ -368,7 +368,8 @@ describe("KV review regressions", () => {
   });
 
   it("R3-8 traces the nested entry's clock and value without matching siblings", () => {
-    const cache = (entry: string) => flag(`if (cached && Date.now() - cached.entry.at < env.FLAG_CACHE_MS) return cached.${entry}.value; ${get}`)?.cache_ms_var;
+    const entryGet = 'const value = await env.FLAGS.get("flag"); cached = { entry: { at: Date.now(), value } }; return value;';
+    const cache = (entry: string) => flag(`if (cached && Date.now() - cached.entry.at < env.FLAG_CACHE_MS) return cached.${entry}.value; ${entryGet}`)?.cache_ms_var;
     expect(cache("entry")).toBe("FLAG_CACHE_MS");
     expect(cache("other")).toBeNull();
   });
@@ -432,7 +433,9 @@ describe("KV review regressions", () => {
 
   it("R2 SCAN-18 preserves both millisecond cache variables through the schema and propagation rule", () => {
     const f = CodeFact.parse(flag(`if (cached && Date.now() - cached.at < env.FLAG_CACHE_MS) return cached.value;
-      return env.FLAGS.get("flag", { cacheTtl: Number(env.OTHER_TTL) / 1000 });`));
+      const value = await env.FLAGS.get("flag", { cacheTtl: Number(env.OTHER_TTL) / 1000 });
+      cached = { at: Date.now(), value };
+      return value;`));
     expect(f).toMatchObject({ cache_ms_var: "FLAG_CACHE_MS", cache_ttl_ms_var: "OTHER_TTL" });
     const model = heuristicModel("flag-short");
     model.code.facts = [f];

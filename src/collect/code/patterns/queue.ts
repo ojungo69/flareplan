@@ -2633,6 +2633,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return out;
   };
   const fnState = new Map<string, AckState>();
+  const fnStateCatch = new Map<string, AckState>();
   const mapCalleeState = (toState: AckState, argOrigins: (AckOrigin | null)[], asReturned: boolean): AckState => {
     const mSync = mapKeySet(toState.sync, argOrigins);
     const mHandledSync = mapKeySet(toState.handledSync, argOrigins);
@@ -2711,10 +2712,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       const edge = vfn.confirmedCalls.get(e);
       if (edge) {
-        const calleeAck = fnState.get(edge.toKey) ?? EMPTY_ACK;
+        const calleeAck = (inCatch ? fnStateCatch : fnState).get(edge.toKey) ?? EMPTY_ACK;
         acc = unionState(acc, mapCalleeState(calleeAck, edge.argOrigins, asReturned));
       } else if (isFunction(callee) && !callee.generator) {
-        const inlineRes = evalInlineFn(vfn, callee, callee.async ? false : inCatch, asReturned, depth + 1);
+        const inlineRes = evalInlineFn(vfn, callee, inCatch, asReturned, depth + 1);
         acc = unionState(acc, inlineRes.state);
         if (inlineRes.throws) return { state: acc, throws: true };
       }
@@ -3286,35 +3287,43 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     return { exprMustAck, stmtMustAck, patternMustAck };
   };
   const helperFns = [...visitedFns.values()].filter((v) => v.key !== null);
-  for (const v of helperFns) fnState.set(v.key!, EMPTY_ACK);
-  const maxFixpointIters = Math.max(4, helperFns.length * 4 + 4);
+  for (const v of helperFns) {
+    fnState.set(v.key!, EMPTY_ACK);
+    fnStateCatch.set(v.key!, EMPTY_ACK);
+  }
+  const maxFixpointIters = Math.max(4, helperFns.length * 6 + 4);
   for (let iter = 0, changed = true; changed && iter < maxFixpointIters; iter++) {
     changed = false;
     const { exprMustAck, stmtMustAck, patternMustAck } = createAckEvaluator();
     for (const vfn of helperFns) {
-      let paramState = EMPTY_ACK;
-      let paramThrows = false;
-      for (const p of vfn.fn.params as N[]) {
-        const pr = patternMustAck(vfn, p, false, 0);
-        paramState = unionState(paramState, pr.state);
-        if (pr.throws) { paramThrows = true; break; }
-      }
-      let nextState = EMPTY_ACK;
-      if (!paramThrows) {
-        if (vfn.fn.body.type === "BlockStatement") {
-          const bodyRes = stmtMustAck(vfn, vfn.fn.body, false, true);
-          const exit = joinOptState(bodyRes.fall, bodyRes.ret);
-          if (exit !== null) nextState = unionState(paramState, exit);
-        } else {
-          const exprRes = exprMustAck(vfn, vfn.fn.body, false, true, 0);
-          if (!exprRes.throws) nextState = unionState(paramState, exprRes.state);
+      for (const [catchMode, stateMap] of [
+        [false, fnState],
+        [true, fnStateCatch],
+      ] as const) {
+        let paramState = EMPTY_ACK;
+        let paramThrows = false;
+        for (const p of vfn.fn.params as N[]) {
+          const pr = patternMustAck(vfn, p, catchMode, 0);
+          paramState = unionState(paramState, pr.state);
+          if (pr.throws) { paramThrows = true; break; }
         }
-      }
-      if (vfn.isAsync) nextState = asyncOnlyState(nextState);
-      const prevState = fnState.get(vfn.key!)!;
-      if (!equalState(prevState, nextState)) {
-        fnState.set(vfn.key!, nextState);
-        changed = true;
+        let nextState = EMPTY_ACK;
+        if (!paramThrows) {
+          if (vfn.fn.body.type === "BlockStatement") {
+            const bodyRes = stmtMustAck(vfn, vfn.fn.body, catchMode, true);
+            const exit = joinOptState(bodyRes.fall, bodyRes.ret);
+            if (exit !== null) nextState = unionState(paramState, exit);
+          } else {
+            const exprRes = exprMustAck(vfn, vfn.fn.body, catchMode, true, 0);
+            if (!exprRes.throws) nextState = unionState(paramState, exprRes.state);
+          }
+        }
+        if (vfn.isAsync) nextState = asyncOnlyState(nextState);
+        const prevState = stateMap.get(vfn.key!)!;
+        if (!equalState(prevState, nextState)) {
+          stateMap.set(vfn.key!, nextState);
+          changed = true;
+        }
       }
     }
   }

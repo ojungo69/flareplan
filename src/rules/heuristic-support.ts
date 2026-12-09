@@ -134,6 +134,38 @@ export function scanGapUntrusted(model: Model | null, actions: readonly Action[]
   );
 }
 
+/** Cited code dependency and registered test file names separated from `obligation_stale_decision` actions (spec §13.2). */
+export function staleDepsUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
+  if (!model?.code) return [];
+  const decisionIds = new Set<string>();
+  for (const a of actions) {
+    if (a.why.template !== "obligation_stale_decision") continue;
+    for (const id of a.blocking) decisionIds.add(id);
+    if (typeof a.why.params.existing === "string") decisionIds.add(a.why.params.existing);
+  }
+  if (decisionIds.size === 0) return [];
+  const out: Untrusted[] = [];
+  for (const d of model.decisions) {
+    if (DEAD.has(d.status) || !decisionIds.has(d.id)) continue;
+    const depDrift = staleCodeDeps(model, d);
+    const missing = [...new Set(depDrift.missing)];
+    const changed = [...new Set(depDrift.changed)];
+    for (const [i, p] of missing.entries()) {
+      if (!containsHomePath(p)) out.push({ source: `${d.id}#stale_deps.missing[${i}]`, provenance: "observed", text: p.slice(0, 300) });
+    }
+    for (const [i, p] of changed.entries()) {
+      if (!containsHomePath(p)) out.push({ source: `${d.id}#stale_deps.changed[${i}]`, provenance: "observed", text: p.slice(0, 300) });
+    }
+    const liveObls = d.obligations.filter((o) => o.candidate === d.selected && o.status !== "waived");
+    for (const [idx, o] of liveObls.entries()) {
+      if (testChanged(model, o) && !containsHomePath(o.test.file)) {
+        out.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file.slice(0, 300) });
+      }
+    }
+  }
+  return out;
+}
+
 export function depsDigest(m: Model, d: Decision): Digest | undefined {
   const { missing, changed } = staleCodeDeps(m, d);
   return missing.length || changed.length ? undefined : fingerprint(m.code).digest;
@@ -285,9 +317,14 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
   // ones; running the test again would only be stale again.
   const rereview = (p: Extract<Proof, { s: "stale" }>) => {
     const { missing, changed } = staleCodeDeps(m, p.d);
-    const test = testChanged(m, p.o) ? `. Register a readable current test for ${p.o.test.file}` : "";
-    const repairMissing = missing.length ? `. Replace or remove the citations of missing dependencies (${missing.join(", ")}), or restore those files` : "";
-    const repairChanged = changed.length ? `. Re-cite or rebase against the current version of changed dependencies (${changed.join(", ")})` : "";
+    const missingCount = new Set(missing).size;
+    const changedCount = new Set(changed).size;
+    const testStale = testChanged(m, p.o);
+    const detail: string[] = [];
+    if (missingCount > 0) detail.push(`${missingCount} missing`);
+    if (changedCount > 0) detail.push(`${changedCount} changed`);
+    const depsNote = detail.length > 0 ? ` (${detail.join(", ")} cited dependency file(s))` : "";
+    const testNote = testStale ? " and register the current test" : "";
     return makeAction(`${rule.id}:${f.subject}`, {
       kind: "resolve_conflict",
       actor: "agent",
@@ -295,7 +332,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       template: "obligation_stale_decision",
       params: { existing: p.d.id, expect_revision: p.d.revision },
       argv: ["review", "<proposal.json>"],
-      doneWhen: `Update decision.existing ${p.d.id} with expect_revision and cite the current key for ${fileOfKey(f.subject)}${test}${repairMissing}${repairChanged}. Then attest the registered test again.`,
+      doneWhen: `Update decision.existing ${p.d.id} with expect_revision against the current code${depsNote}${testNote}. Then attest ${p.o.id} again.`.slice(0, 300),
     });
   };
   // A declared threshold does not establish what a test actually measured or asserted.

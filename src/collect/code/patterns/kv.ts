@@ -11,6 +11,7 @@ import {
   type Draft,
   locAt,
   memberName,
+  namesOnly,
   type N,
   nodesWithin,
   outerOf,
@@ -65,7 +66,7 @@ function isClock(n: N, ctx: Ctx): boolean {
 }
 
 type Declaration = NonNullable<ReturnType<typeof declarationOf>>;
-type Frame = { call: N; fn: N; parent: Frame | null };
+type Frame = { call: N; fn: N; parent: Frame | null; receiver?: Value | null };
 type Value = { node: N; frame: Frame | null };
 type CacheAccess = { owner: Declaration; path: string[] };
 
@@ -96,6 +97,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
   const objectAliases = new Map<Declaration, Declaration[]>();
   const objectMutations = new Map<Declaration, N[]>();
   const varWrites = new Set<Declaration>();
+  const wholeVarWriteNodes = new Map<Declaration, N[]>();
   const directPropMutations = new Map<Declaration, N[]>();
   const recordMutation = (d: Declaration, node: N) => {
     (objectMutations.get(d) ?? objectMutations.set(d, []).get(d)!).push(node);
@@ -158,6 +160,9 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       const { cur, parent } = outerOf(n, ctx);
       const definite = allowDefinite && target === root && n.type === "AssignmentExpression" && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
       const writeNode = n.type === "ForOfStatement" || n.type === "ForInStatement" ? n.left : n;
+      if (target === root) {
+        (wholeVarWriteNodes.get(d) ?? wholeVarWriteNodes.set(d, []).get(d)!).push(writeNode);
+      }
       (writes.get(d) ?? writes.set(d, []).get(d)!).push({ node: writeNode, value: definite ? n.right : null, definite });
       if (ctx.fnOf.get(d.site) !== ctx.fnOf.get(n)) crossFunctionWrites.add(d);
       for (let p: N | undefined = LOOPS.has(n.type) ? n : ctx.parent.get(n); p && p !== ctx.fnOf.get(n)?.node; p = ctx.parent.get(p)) {
@@ -515,11 +520,14 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         const arg = argument({ ...base, node }, allowPropWrites);
         const init = valueOf(node);
         if (arg) base = arg;
-        else if (init && ["Identifier", "MemberExpression"].includes(unwrap(init).type)) base = { node: init, frame: base.frame };
+        else if (init && ["Identifier", "MemberExpression", "ThisExpression"].includes(unwrap(init).type)) base = { node: init, frame: base.frame };
         else {
           const owner = declarationOf(node, ctx);
           return owner ? { owner, path } : null;
         }
+      } else if (node.type === "ThisExpression") {
+        if (base.frame?.receiver) base = base.frame.receiver;
+        else return null;
       } else return null;
     }
     return null;
@@ -605,18 +613,300 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return out;
   };
-  const mutatedFieldsIn = (branch: N): CacheAccess[] => {
+  const isPureBuiltinCall = (call: N): boolean => {
+    if (isClock(call, ctx) || convertKind(call) !== null) return true;
+    const callee = unwrap(call.callee);
+    if (callee.type === "Identifier" && !declared(callee, ctx.fnOf.get(callee)!)) {
+      return (
+        callee.name === "String" ||
+        callee.name === "Boolean" ||
+        callee.name === "parseFloat" ||
+        callee.name === "isNaN" ||
+        callee.name === "isFinite"
+      );
+    }
+    if (callee.type === "MemberExpression") {
+      const obj = unwrap(callee.object);
+      const mName = memberName(callee);
+      if (obj.type === "Identifier" && !declared(obj, ctx.fnOf.get(obj)!)) {
+        if (obj.name === "Math" || obj.name === "console") return true;
+        if (obj.name === "Response" && (mName === "json" || mName === "redirect" || mName === "error")) return true;
+      }
+    }
+    return false;
+  };
+  const isObjectMutatingBuiltin = (call: N): { kind: "assign" | "other"; target: N } | null => {
+    const callee = unwrap(call.callee);
+    if (callee.type !== "MemberExpression") return null;
+    const obj = unwrap(callee.object);
+    const mName = memberName(callee);
+    if (obj.type !== "Identifier" || declared(obj, ctx.fnOf.get(obj)!)) return null;
+    if (obj.name === "Object" && (mName === "assign" || mName === "defineProperty" || mName === "defineProperties" || mName === "setPrototypeOf") && call.arguments.length >= 2) {
+      return { kind: mName === "assign" ? "assign" : "other", target: call.arguments[0]! };
+    }
+    if (obj.name === "Reflect" && (mName === "set" || mName === "deleteProperty" || mName === "defineProperty" || mName === "setPrototypeOf") && call.arguments.length >= 2) {
+      return { kind: "other", target: call.arguments[0]! };
+    }
+    return null;
+  };
+  const mutationPath = (lhs: N): (string | null)[] | null => {
+    const path: (string | null)[] = [];
+    let cur = unwrap(lhs);
+    while (cur.type === "MemberExpression") {
+      path.unshift(memberName(cur));
+      cur = unwrap(cur.object);
+    }
+    return path.length > 0 && cur.type === "Identifier" ? path : null;
+  };
+  const isPropOverwritten = (d: Declaration, prop: string | null): boolean => {
+    if (varWrites.has(d)) return true;
+    for (const m of directPropMutations.get(d) ?? []) {
+      const lhs =
+        m.type === "AssignmentExpression"
+          ? m.left
+          : m.type === "UpdateExpression" || (m.type === "UnaryExpression" && m.operator === "delete")
+            ? m.argument
+            : m.left;
+      const path = lhs ? mutationPath(lhs) : null;
+      if (!path) return true;
+      if (prop === null || path[0] === null || path[0] === prop) return true;
+    }
+    for (const m of objectMutations.get(d) ?? []) {
+      if (m.type !== "CallExpression") continue;
+      const mut = isObjectMutatingBuiltin(m);
+      if (!mut) continue;
+      const acc = cacheAccess({ node: mut.target, frame: null }, true);
+      if (acc && acc.owner === d && (acc.path.length === 0 || prop === null || acc.path[0] === prop)) return true;
+    }
+    return false;
+  };
+  const isFnNode = (n: N): boolean =>
+    n.type === "FunctionDeclaration" || n.type === "FunctionExpression" || n.type === "ArrowFunctionExpression";
+  const resolveFunctionValue = (val: Value, depth = 0): N | null => {
+    if (depth > 8) return null;
+    const node = unwrap(val.node);
+    if (isFnNode(node)) return node;
+    if (node.type === "Identifier") {
+      const arg = argument({ node, frame: val.frame }, true);
+      if (arg) return resolveFunctionValue(arg, depth + 1);
+      const d = declarationOf(node, ctx);
+      if (!d || varWrites.has(d)) return null;
+      if (isFnNode(d.site)) return d.site;
+      if (d.site.type === "VariableDeclarator" && d.site.init) return resolveFunctionValue({ node: d.site.init, frame: null }, depth + 1);
+      return null;
+    }
+    if (node.type === "MemberExpression") {
+      const prop = memberName(node);
+      if (prop === null || node.optional) return null;
+      const obj = resolveObjectValue({ node: node.object, frame: val.frame }, prop, depth + 1);
+      return obj ? resolveMethodProp(obj, prop, depth + 1) : null;
+    }
+    return null;
+  };
+  const resolveObjectValue = (val: Value, prop: string | null, depth = 0): N | null => {
+    if (depth > 8) return null;
+    const node = unwrap(val.node);
+    if (node.type === "ObjectExpression" || node.type === "NewExpression" || node.type === "ClassDeclaration" || node.type === "ClassExpression") {
+      return node;
+    }
+    if (node.type === "ThisExpression") {
+      return val.frame?.receiver ? resolveObjectValue(val.frame.receiver, prop, depth + 1) : null;
+    }
+    if (node.type === "Identifier") {
+      const arg = argument({ node, frame: val.frame }, true);
+      if (arg) return resolveObjectValue(arg, prop, depth + 1);
+      const d = declarationOf(node, ctx);
+      if (!d || isPropOverwritten(d, prop)) return null;
+      if (d.site.type === "ClassDeclaration") return d.site;
+      if (d.site.type === "VariableDeclarator" && d.site.init) return resolveObjectValue({ node: d.site.init, frame: null }, prop, depth + 1);
+      return null;
+    }
+    if (node.type === "MemberExpression") {
+      const key = memberName(node);
+      if (key === null || node.optional) return null;
+      const parentObj = resolveObjectValue({ node: node.object, frame: val.frame }, key, depth + 1);
+      if (!parentObj || parentObj.type !== "ObjectExpression") return null;
+      const propVal = propertyValue(parentObj, key);
+      return propVal ? resolveObjectValue({ node: propVal, frame: null }, prop, depth + 1) : null;
+    }
+    return null;
+  };
+  const resolveMethodProp = (objNode: N, prop: string, depth = 0): N | null => {
+    if (depth > 8) return null;
+    if (objNode.type === "ObjectExpression") {
+      const p = (objNode.properties as N[]).findLast((p) => {
+        const name = p.type === "Property" ? keyName(p.key, p.computed) : null;
+        return name === null || name === prop;
+      });
+      if (!p || p.type !== "Property" || p.kind !== "init" || keyName(p.key, p.computed) !== prop) return null;
+      return resolveFunctionValue({ node: p.value, frame: null }, depth + 1);
+    }
+    const wantStatic = objNode.type === "ClassDeclaration" || objNode.type === "ClassExpression";
+    const cls = wantStatic ? objNode : objNode.type === "NewExpression" ? resolveObjectValue({ node: objNode.callee, frame: null }, null, depth + 1) : null;
+    if (!cls || (cls.type !== "ClassDeclaration" && cls.type !== "ClassExpression")) return null;
+    const elems = (cls.body?.body ?? []) as N[];
+    const m = elems.findLast((el) => {
+      if (Boolean(el.static) !== wantStatic) return false;
+      if (el.type === "MethodDefinition" && el.kind === "method") {
+        const name = keyName(el.key, el.computed);
+        return name === null || name === prop;
+      }
+      if (el.type === "PropertyDefinition") {
+        const name = keyName(el.key, el.computed);
+        return name === null || name === prop;
+      }
+      return false;
+    });
+    if (!m || keyName(m.key, m.computed) !== prop) return null;
+    const fnNode = m.type === "MethodDefinition" || m.type === "PropertyDefinition" ? m.value : null;
+    return fnNode ? resolveFunctionValue({ node: fnNode, frame: null }, depth + 1) : null;
+  };
+  const resolveCallee = (call: N, frame: Frame | null): { fn: N; receiver: Value | null } | null => {
+    if ((call.arguments as N[]).some((a) => a.type === "SpreadElement")) return null;
+    const callee = unwrap(call.callee);
+    if (callee.type === "MemberExpression") {
+      const prop = memberName(callee);
+      if (prop === null || callee.optional) return null;
+      const objNode = resolveObjectValue({ node: callee.object, frame }, prop);
+      if (!objNode) return null;
+      const fn = resolveMethodProp(objNode, prop);
+      if (!fn || fn.async || fn.generator) return null;
+      const instanceFieldArrow = objNode.type === "NewExpression" && fn.type === "ArrowFunctionExpression";
+      const receiver =
+        fn.type !== "ArrowFunctionExpression" || instanceFieldArrow
+          ? { node: callee.object, frame }
+          : frame && within(fn, frame.fn)
+            ? (frame.receiver ?? null)
+            : null;
+      return { fn, receiver };
+    }
+    const fn = resolveFunctionValue({ node: callee, frame });
+    if (!fn || fn.async || fn.generator) return null;
+    return { fn, receiver: null };
+  };
+  const isExportedDecl = (d: Declaration): boolean => {
+    let cur: N | undefined = d.site;
+    for (let i = 0; i < 4 && cur; i++, cur = ctx.parent.get(cur)) {
+      if (cur.type === "ExportNamedDeclaration" || cur.type === "ExportDefaultDeclaration") return true;
+    }
+    return false;
+  };
+  const writtenOutsideScope = (owner: Declaration, scopeFn: N | null | undefined): boolean => {
+    if (isExportedDecl(owner)) return true;
+    for (const w of writes.get(owner) ?? []) {
+      if (ctx.fnOf.get(w.node)?.node !== scopeFn) return true;
+    }
+    for (const m of directPropMutations.get(owner) ?? []) {
+      if (ctx.fnOf.get(m)?.node !== scopeFn) return true;
+    }
+    return false;
+  };
+  const hasEarlyExitBefore = (stmt: N, block: N): boolean => {
+    const stmts = (block.type === "BlockStatement" ? block.body : block.consequent) as N[] | undefined;
+    if (!stmts) return false;
+    const ownerFn = ctx.fnOf.get(block)?.node;
+    for (const prev of stmts) {
+      if (prev.end > stmt.start) break;
+      if (prev === stmt) break;
+      for (const n of nodesWithin(ctx, prev)) {
+        if (ctx.fnOf.get(n)?.node !== ownerFn) continue;
+        if (n.type === "ReturnStatement" || n.type === "ThrowStatement") return true;
+      }
+    }
+    return false;
+  };
+  const isConditionalInside = (node: N, root: N): boolean => {
+    for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== root && p; cur = p, p = ctx.parent.get(p)) {
+      if ((p.type === "BlockStatement" || p.type === "SwitchCase") && hasEarlyExitBefore(cur, p)) return true;
+      if (
+        (p.type === "IfStatement" && (cur === p.consequent || cur === p.alternate)) ||
+        (p.type === "ConditionalExpression" && (cur === p.consequent || cur === p.alternate)) ||
+        (p.type === "LogicalExpression" && cur === p.right) ||
+        p.type === "SwitchCase" ||
+        p.type === "CatchClause" ||
+        (LOOPS.has(p.type) && cur === p.body)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const mutatedFieldsIn = (
+    branch: N,
+    candidateOwners: ReadonlySet<Declaration> = new Set(),
+    candidateFields: readonly CacheAccess[] = [],
+  ): { mutated: CacheAccess[]; opaqueOwners: Set<Declaration> } => {
     const out: CacheAccess[] = [];
+    const opaqueOwners = new Set<Declaration>();
     const expectedFn = ctx.fnOf.get(branch)?.node;
-    const visit = (root: N, frame: Frame | null, expected: N | null | undefined, seenFns: Set<N>, depth: number) => {
-      if (depth > 8 || out.length >= 256) return;
+    const mayTouchFieldOwner = (acc: CacheAccess | null): boolean =>
+      Boolean(
+        acc &&
+          candidateOwners.has(acc.owner) &&
+          candidateFields.some(
+            (f) => f.owner === acc.owner && acc.path.length < f.path.length && acc.path.every((k, i) => k === f.path[i]),
+          ),
+      );
+    const markExprOpaqueOwners = (expr: N, frame: Frame | null, seenExprs = new Set<N>()): void => {
+      const e = unwrap(expr);
+      if (seenExprs.has(e)) return;
+      seenExprs.add(e);
+      if (e.type === "Identifier" || e.type === "MemberExpression" || e.type === "ThisExpression") {
+        const acc = cacheAccess({ node: e, frame }, true);
+        if (acc && mayTouchFieldOwner(acc)) opaqueOwners.add(acc.owner);
+        return;
+      }
+      if (e.type === "ObjectExpression") {
+        for (const p of e.properties as N[]) {
+          if (p.type === "SpreadElement") markExprOpaqueOwners(p.argument, frame, seenExprs);
+          else if (p.type === "Property" && p.value) markExprOpaqueOwners(p.value, frame, seenExprs);
+        }
+      } else if (e.type === "ArrayExpression") {
+        for (const el of e.elements as (N | null)[]) {
+          if (el) markExprOpaqueOwners(el.type === "SpreadElement" ? el.argument : el, frame, seenExprs);
+        }
+      } else if (e.type === "ConditionalExpression") {
+        markExprOpaqueOwners(e.consequent, frame, seenExprs);
+        markExprOpaqueOwners(e.alternate, frame, seenExprs);
+      } else if (e.type === "LogicalExpression") {
+        markExprOpaqueOwners(e.left, frame, seenExprs);
+        markExprOpaqueOwners(e.right, frame, seenExprs);
+      }
+    };
+    const markTargetOpaque = (raw: N, frame: Frame | null) => {
+      const target = cacheAccess({ node: raw, frame }, true);
+      if (target && (mayTouchFieldOwner(target) || candidateFields.some((f) => sameCacheField(target, f)))) {
+        opaqueOwners.add(target.owner);
+        return true;
+      }
+      if (unwrap(raw).type === "MemberExpression" && memberName(unwrap(raw)) === null) {
+        const objAcc = cacheAccess({ node: unwrap(raw).object, frame }, true);
+        if (mayTouchFieldOwner(objAcc)) {
+          opaqueOwners.add(objAcc!.owner);
+          return true;
+        }
+      }
+      return false;
+    };
+    const visit = (root: N, frame: Frame | null, expected: N | null | undefined, seenFns: Set<N>, depth: number, conditional: boolean) => {
+      if (depth > 8 || out.length >= 256) {
+        for (const owner of candidateOwners) opaqueOwners.add(owner);
+        return;
+      }
       for (const n of nodesWithin(ctx, root)) {
         if (n.type === "FunctionDeclaration" || n.type === "FunctionExpression" || n.type === "ArrowFunctionExpression") continue;
         if (ctx.fnOf.get(n)?.node !== expected) continue;
+        const isCond = conditional || isConditionalInside(n, root);
         if (n.type === "AssignmentExpression") {
-          const target = cacheAccess({ node: n.left, frame }, true);
+          const lhs = unwrap(n.left);
+          if (lhs.type === "MemberExpression" && memberName(lhs) === null) {
+            markTargetOpaque(lhs, frame);
+            continue;
+          }
+          const target = cacheAccess({ node: lhs, frame }, true);
           if (target && target.path.length > 0) {
-            out.push(target);
+            if (isCond && candidateOwners.has(target.owner)) opaqueOwners.add(target.owner);
+            else out.push(target);
             continue;
           }
           if (target && target.path.length === 0) {
@@ -624,53 +914,347 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
             if (rhs.type === "ObjectExpression") {
               let seenSpread = false;
               for (const p of rhs.properties as N[]) {
-                if (p.type === "SpreadElement") seenSpread = true;
-                else if (seenSpread && p.type === "Property" && p.kind === "init") {
+                if (p.type === "SpreadElement") {
+                  seenSpread = true;
+                  if (isCond && candidateOwners.has(target.owner)) opaqueOwners.add(target.owner);
+                } else if (seenSpread && p.type === "Property" && p.kind === "init") {
                   const name = keyName(p.key, p.computed);
-                  if (name !== null) out.push({ owner: target.owner, path: [name] });
+                  if (name === null) {
+                    if (candidateOwners.has(target.owner)) opaqueOwners.add(target.owner);
+                  } else if (isCond && candidateOwners.has(target.owner)) {
+                    opaqueOwners.add(target.owner);
+                  } else {
+                    out.push({ owner: target.owner, path: [name] });
+                  }
+                }
+              }
+              if (!seenSpread && candidateOwners.has(target.owner)) {
+                for (const p of rhs.properties as N[]) {
+                  if (p.type !== "Property" || p.kind !== "init") {
+                    opaqueOwners.add(target.owner);
+                    continue;
+                  }
+                  const name = keyName(p.key, p.computed);
+                  if (name === null) {
+                    opaqueOwners.add(target.owner);
+                    continue;
+                  }
+                  const rhsAcc = cacheAccess({ node: p.value, frame }, true);
+                  if (!rhsAcc || !sameCacheField(rhsAcc, { owner: target.owner, path: [name] })) {
+                    if (isCond) opaqueOwners.add(target.owner);
+                    else out.push({ owner: target.owner, path: [name] });
+                  }
+                }
+                if (isCond && (rhs.properties as N[]).length === 0) opaqueOwners.add(target.owner);
+              }
+            } else if (candidateOwners.has(target.owner)) {
+              opaqueOwners.add(target.owner);
+            }
+          }
+        } else if (n.type === "UpdateExpression") {
+          const arg = unwrap(n.argument);
+          if (arg.type === "MemberExpression" && memberName(arg) === null) {
+            markTargetOpaque(arg, frame);
+            continue;
+          }
+          const target = cacheAccess({ node: arg, frame }, true);
+          if (target && target.path.length > 0) {
+            if (isCond && candidateOwners.has(target.owner)) opaqueOwners.add(target.owner);
+            else out.push(target);
+          }
+        } else if (n.type === "UnaryExpression" && n.operator === "delete") {
+          markTargetOpaque(n.argument, frame);
+        } else if (n.type === "CallExpression") {
+          const mut = isObjectMutatingBuiltin(n);
+          if (mut?.kind === "assign") {
+            const dst = cacheAccess({ node: mut.target, frame }, true);
+            if (dst) {
+              for (const src of (n.arguments as N[]).slice(1)) {
+                if (src.type === "SpreadElement") {
+                  if (mayTouchFieldOwner(dst) || candidateFields.some((f) => sameCacheField(dst, f))) opaqueOwners.add(dst.owner);
+                  continue;
+                }
+                const sObj = unwrap(src);
+                if (sObj.type !== "ObjectExpression") {
+                  if (mayTouchFieldOwner(dst) || candidateFields.some((f) => sameCacheField(dst, f))) opaqueOwners.add(dst.owner);
+                  continue;
+                }
+                for (const p of sObj.properties as N[]) {
+                  if (p.type === "SpreadElement") {
+                    if (mayTouchFieldOwner(dst) || candidateFields.some((f) => sameCacheField(dst, f))) opaqueOwners.add(dst.owner);
+                    continue;
+                  }
+                  if (p.type === "Property" && p.kind === "init") {
+                    const name = keyName(p.key, p.computed);
+                    if (name === null) {
+                      if (mayTouchFieldOwner(dst) || candidateFields.some((f) => sameCacheField(dst, f))) opaqueOwners.add(dst.owner);
+                    } else if (isCond && candidateOwners.has(dst.owner)) {
+                      opaqueOwners.add(dst.owner);
+                    } else {
+                      out.push({ owner: dst.owner, path: [...dst.path, name] });
+                    }
+                  }
+                }
+              }
+            }
+            continue;
+          }
+          if (mut?.kind === "other") {
+            markTargetOpaque(mut.target, frame);
+            continue;
+          }
+          const resolved = resolveCallee(n, frame);
+          if (resolved) {
+            if (!seenFns.has(resolved.fn)) {
+              seenFns.add(resolved.fn);
+              visit(resolved.fn.body, { call: n, fn: resolved.fn, parent: frame, receiver: resolved.receiver }, resolved.fn, seenFns, depth + 1, isCond);
+              seenFns.delete(resolved.fn);
+            }
+            continue;
+          }
+          if (!isPureBuiltinCall(n)) {
+            const callee = unwrap(n.callee);
+            if (callee.type === "MemberExpression") {
+              const recvAcc = cacheAccess({ node: callee.object, frame }, true);
+              if (mayTouchFieldOwner(recvAcc)) opaqueOwners.add(recvAcc!.owner);
+            }
+            for (const a of n.arguments as N[]) {
+              if (a.type === "SpreadElement") {
+                for (const owner of candidateOwners) opaqueOwners.add(owner);
+              } else {
+                markExprOpaqueOwners(a, frame);
+              }
+            }
+            for (const owner of candidateOwners) {
+              if (writtenOutsideScope(owner, expectedFn)) opaqueOwners.add(owner);
+            }
+          }
+        }
+      }
+    };
+    visit(branch, null, expectedFn, new Set(), 0, false);
+    return { mutated: out, opaqueOwners };
+  };
+  const refsByFnCache = new Map<N, Map<Declaration, N[]>>();
+  const refsByFn = (fn: N): Map<Declaration, N[]> => {
+    const cached = refsByFnCache.get(fn);
+    if (cached) return cached;
+    const map = new Map<Declaration, N[]>();
+    const expected = fn === ctx.nodes[0] ? null : fn;
+    for (const n of nodesWithin(ctx, fn)) {
+      if (n.type !== "Identifier") continue;
+      if (ctx.fnOf.get(n)?.node !== expected) continue;
+      if (namesOnly(ctx, n)) continue;
+      const p = ctx.parent.get(n);
+      if (p?.type === "VariableDeclarator" && p.id === n) continue;
+      if (p?.type === "AssignmentExpression" && unwrap(p.left) === n) continue;
+      const d = declarationOf(n, ctx);
+      if (!d) continue;
+      (map.get(d) ?? map.set(d, []).get(d)!).push(n);
+    }
+    refsByFnCache.set(fn, map);
+    return map;
+  };
+  const overwrittenBetween = (decl: Declaration, defNode: N, defEnd: number, refNode: N, fn: N, relPath: readonly string[]): boolean => {
+    const expected = fn === ctx.nodes[0] ? null : fn;
+    const sharesLoop = (w: N): boolean => {
+      for (let p = ctx.parent.get(refNode); p && p !== expected; p = ctx.parent.get(p)) {
+        if (LOOPS.has(p.type) && within(w, p) && !within(defNode, p)) return true;
+      }
+      return false;
+    };
+    for (const w of wholeVarWriteNodes.get(decl) ?? []) {
+      if (w === defNode) continue;
+      if (ctx.fnOf.get(w)?.node !== expected) return true;
+      if ((w.end > defEnd && w.start < refNode.start) || sharesLoop(w)) return true;
+    }
+    if (relPath.length > 0) {
+      for (const m of directPropMutations.get(decl) ?? []) {
+        if (m === defNode) continue;
+        if (ctx.fnOf.get(m)?.node !== expected) return true;
+        const lhs = m.type === "AssignmentExpression" ? m.left : m.type === "UpdateExpression" || (m.type === "UnaryExpression" && m.operator === "delete") ? m.argument : m.left;
+        const path = lhs ? mutationPath(lhs) : null;
+        if (!path || path[0] === null || path[0] === relPath[0]) {
+          if ((m.end > defEnd && m.start < refNode.start) || sharesLoop(m)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const storedCacheSlots = (read: N, scope: N): CacheAccess[] => {
+    const stored: CacheAccess[] = [];
+    const seen = new Set<string>();
+    type WorkItem =
+      | { kind: "expr"; node: N; relPath: string[]; frame: Frame | null; depth: number }
+      | { kind: "def"; decl: Declaration; defNode: N; relPath: string[]; defEnd: number; fn: N; frame: Frame | null; depth: number };
+    const queue: WorkItem[] = [{ kind: "expr", node: read, relPath: [], frame: null, depth: 0 }];
+    const pushItem = (item: WorkItem) => {
+      if (queue.length >= 512) return;
+      const frameKey = item.frame ? `${ctx.index.get(item.frame.call) ?? -1}:${ctx.index.get(item.frame.fn) ?? -1}` : "null";
+      const nodeKey = item.kind === "expr" ? `e:${ctx.index.get(item.node) ?? -1}` : `d:${ctx.index.get(item.decl.site) ?? -1}:${item.defEnd}`;
+      const k = `${nodeKey}|${item.relPath.join(".")}|${frameKey}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      queue.push(item);
+    };
+    const isTransparentParent = (p: N, cur: N): boolean =>
+      (p.type === "AwaitExpression" && p.argument === cur) ||
+      p.type === "ParenthesizedExpression" ||
+      p.type === "TSAsExpression" ||
+      p.type === "TSNonNullExpression" ||
+      p.type === "TSSatisfiesExpression" ||
+      p.type === "TSTypeAssertion" ||
+      (p.type === "LogicalExpression" && (p.left === cur || p.right === cur)) ||
+      (p.type === "ConditionalExpression" && (p.consequent === cur || p.alternate === cur));
+    for (let qi = 0; qi < queue.length; qi++) {
+      const item = queue[qi]!;
+      if (item.kind === "expr") {
+        let cur = item.node;
+        const { relPath, frame, depth } = item;
+        const p = ctx.parent.get(cur);
+        if (!p) continue;
+        if (isTransparentParent(p, cur)) {
+          pushItem({ kind: "expr", node: p, relPath, frame, depth });
+          continue;
+        }
+        if (
+          relPath.length === 0 &&
+          (p.type === "UnaryExpression" || p.type === "BinaryExpression" || p.type === "TemplateLiteral" || p.type === "ArrayExpression")
+        ) {
+          pushItem({ kind: "expr", node: p, relPath: [], frame, depth });
+          continue;
+        }
+        if (p.type === "Property" && p.kind === "init" && p.value === cur) {
+          const obj = ctx.parent.get(p);
+          const k = keyName(p.key, p.computed);
+          if (obj?.type === "ObjectExpression" && k !== null) {
+            const props = obj.properties as N[];
+            const idx = props.indexOf(p);
+            const overwrittenLater = props.slice(idx + 1).some((q) => {
+              if (q.type === "SpreadElement") return true;
+              const qName = q.type === "Property" ? keyName(q.key, q.computed) : null;
+              return qName === null || qName === k;
+            });
+            if (!overwrittenLater) pushItem({ kind: "expr", node: obj, relPath: [k, ...relPath], frame, depth });
+          }
+          continue;
+        }
+        if (p.type === "SpreadElement" && p.argument === cur) {
+          const obj = ctx.parent.get(p);
+          if (obj?.type === "ObjectExpression") {
+            const props = obj.properties as N[];
+            const idx = props.indexOf(p);
+            const overwrittenLater =
+              relPath.length > 0 &&
+              props.slice(idx + 1).some((q) => {
+                if (q.type === "SpreadElement") return true;
+                const qName = q.type === "Property" ? keyName(q.key, q.computed) : null;
+                return qName === null || qName === relPath[0];
+              });
+            if (!overwrittenLater) pushItem({ kind: "expr", node: obj, relPath, frame, depth });
+          }
+          continue;
+        }
+        if (p.type === "MemberExpression" && p.object === cur) {
+          if (relPath.length === 0) pushItem({ kind: "expr", node: p, relPath: [], frame, depth });
+          else if (memberName(p) === relPath[0]) pushItem({ kind: "expr", node: p, relPath: relPath.slice(1), frame, depth });
+          continue;
+        }
+        if (p.type === "VariableDeclarator" && p.init === cur) {
+          const currentFn = frame?.fn ?? ctx.fnOf.get(p)?.node ?? scope;
+          if (p.id.type === "Identifier") {
+            const decl = declarationOf(p.id, ctx);
+            if (decl) pushItem({ kind: "def", decl, defNode: p, relPath, defEnd: p.end, fn: currentFn, frame, depth });
+          } else if (p.id.type === "ObjectPattern") {
+            const seenKeys = new Set<string>();
+            for (const q of p.id.properties as N[]) {
+              if (q.type === "Property" && q.value?.type === "Identifier") {
+                const k = keyName(q.key, q.computed);
+                if (k !== null) seenKeys.add(k);
+                const decl = declarationOf(q.value, ctx);
+                if (!decl) continue;
+                if (relPath.length === 0) pushItem({ kind: "def", decl, defNode: p, relPath: [], defEnd: p.end, fn: currentFn, frame, depth });
+                else if (k === relPath[0]) pushItem({ kind: "def", decl, defNode: p, relPath: relPath.slice(1), defEnd: p.end, fn: currentFn, frame, depth });
+              } else if (q.type === "RestElement" && q.argument?.type === "Identifier") {
+                const decl = declarationOf(q.argument, ctx);
+                if (decl && (relPath.length === 0 || !seenKeys.has(relPath[0]!))) {
+                  pushItem({ kind: "def", decl, defNode: p, relPath, defEnd: p.end, fn: currentFn, frame, depth });
                 }
               }
             }
           }
-        } else if (n.type === "UpdateExpression") {
-          const target = cacheAccess({ node: n.argument, frame }, true);
-          if (target && target.path.length > 0) out.push(target);
-        } else if (n.type === "CallExpression") {
-          const callee = unwrap(n.callee);
-          if (callee.type === "MemberExpression" && memberName(callee) === "assign") {
-            const obj = unwrap(callee.object);
-            if (obj.type === "Identifier" && obj.name === "Object" && !declared(obj, ctx.fnOf.get(obj)!) && n.arguments.length >= 2) {
-              const target = cacheAccess({ node: n.arguments[0]!, frame }, true);
-              if (target) {
-                for (const src of (n.arguments as N[]).slice(1)) {
-                  const sObj = unwrap(src);
-                  if (sObj.type !== "ObjectExpression") continue;
-                  for (const p of sObj.properties as N[]) {
-                    if (p.type === "Property" && p.kind === "init") {
-                      const name = keyName(p.key, p.computed);
-                      if (name !== null) out.push({ owner: target.owner, path: [...target.path, name] });
-                    }
+          continue;
+        }
+        if (p.type === "AssignmentExpression" && p.right === cur) {
+          const currentFn = frame?.fn ?? ctx.fnOf.get(p)?.node ?? scope;
+          const target = cacheAccess({ node: p.left, frame }, true);
+          if (target) {
+            stored.push({ owner: target.owner, path: [...target.path, ...relPath] });
+            if (ctx.fnOf.get(target.owner.site)?.node === currentFn) {
+              pushItem({ kind: "def", decl: target.owner, defNode: p, relPath: [...target.path, ...relPath], defEnd: p.end, fn: currentFn, frame, depth });
+            }
+          }
+          continue;
+        }
+        if (p.type === "CallExpression") {
+          if (p.callee === cur && relPath.length === 0) {
+            pushItem({ kind: "expr", node: p, relPath: [], frame, depth });
+            continue;
+          }
+          const argIdx = (p.arguments as N[]).indexOf(cur);
+          if (argIdx >= 0 && cur.type !== "SpreadElement") {
+            const mut = isObjectMutatingBuiltin(p);
+            if (mut?.kind === "assign" && argIdx >= 1) {
+              const overwrittenLater =
+                relPath.length > 0 &&
+                (p.arguments as N[]).slice(argIdx + 1).some((later) => {
+                  const s = unwrap(later);
+                  if (s.type !== "ObjectExpression") return true;
+                  return (s.properties as N[]).some((q) => q.type !== "Property" || keyName(q.key, q.computed) === null || keyName(q.key, q.computed) === relPath[0]);
+                });
+              if (!overwrittenLater) {
+                const target = cacheAccess({ node: mut.target, frame }, true);
+                if (target) {
+                  const currentFn = frame?.fn ?? ctx.fnOf.get(p)?.node ?? scope;
+                  stored.push({ owner: target.owner, path: [...target.path, ...relPath] });
+                  if (ctx.fnOf.get(target.owner.site)?.node === currentFn) {
+                    pushItem({ kind: "def", decl: target.owner, defNode: p, relPath: [...target.path, ...relPath], defEnd: p.end, fn: currentFn, frame, depth });
                   }
                 }
               }
               continue;
             }
+            const resolved = resolveCallee(p, frame);
+            if (resolved && depth < 6 && resolved.fn.params[argIdx]?.type === "Identifier") {
+              const paramDecl = declarationOf(resolved.fn.params[argIdx]!, ctx);
+              if (paramDecl) {
+                const nextFrame: Frame = { call: p, fn: resolved.fn, parent: frame, receiver: resolved.receiver };
+                pushItem({ kind: "def", decl: paramDecl, defNode: resolved.fn, relPath, defEnd: resolved.fn.start, fn: resolved.fn, frame: nextFrame, depth: depth + 1 });
+              }
+            } else if (relPath.length === 0) {
+              pushItem({ kind: "expr", node: p, relPath: [], frame, depth });
+            }
           }
-          if (callee.type === "Identifier" && !(n.arguments as N[]).some((a) => a.type === "SpreadElement")) {
-            const d = declarationOf(callee, ctx);
-            if (!d || varWrites.has(d)) continue;
-            const site = d.site;
-            const fn = site.type === "VariableDeclarator" && site.init && site.end <= n.start ? unwrap(site.init) : site;
-            if (!isFunction(fn) || fn.async || fn.generator || seenFns.has(fn)) continue;
-            seenFns.add(fn);
-            visit(fn.body, { call: n, fn, parent: frame }, fn, seenFns, depth + 1);
-            seenFns.delete(fn);
-          }
+          continue;
+        }
+        if (p.type === "ReturnStatement" && p.argument === cur && frame) {
+          pushItem({ kind: "expr", node: frame.call, relPath, frame: frame.parent, depth });
+          continue;
+        }
+        if (frame && frame.fn.body === cur && frame.fn.type === "ArrowFunctionExpression") {
+          pushItem({ kind: "expr", node: frame.call, relPath, frame: frame.parent, depth });
+          continue;
+        }
+      } else {
+        const { decl, defNode, relPath, defEnd, fn, frame, depth } = item;
+        for (const ref of refsByFn(fn).get(decl) ?? []) {
+          if (ref.start < defEnd) continue;
+          if (overwrittenBetween(decl, defNode, defEnd, ref, fn, relPath)) continue;
+          pushItem({ kind: "expr", node: ref, relPath, frame, depth });
         }
       }
-    };
-    visit(branch, null, expectedFn, new Set(), 0);
-    return out;
+    }
+    return stored;
   };
   return {
     dependencies,
@@ -682,6 +1266,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     evalStaticNumber,
     isMathMin: (node: N) => isMathCall(node, "min"),
     mutatedFieldsIn,
+    storedCacheSlots,
   };
 }
 
@@ -753,7 +1338,16 @@ const sameCacheField = (a: CacheAccess, b: CacheAccess) =>
 
 function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
   type FieldGroup = { field: CacheAccess; vars: Set<string>; staticCapMs: number | null; unbounded: boolean };
-  type GuardEntry = { guard: N; refreshBranch: N | null; vars: Set<string>; staticCapMs: number | null; nonzeroVars: Set<string>; unbounded: boolean };
+  type GuardEntry = {
+    guard: N;
+    refreshBranch: N | null;
+    caches: CacheAccess[];
+    clockFields: CacheAccess[];
+    vars: Set<string>;
+    staticCapMs: number | null;
+    nonzeroVars: Set<string>;
+    unbounded: boolean;
+  };
   const blocks = new Map<N, GuardEntry[]>();
   const minTerms = (root: Value, depth = 0, out: Value[] = []): Value[] => {
     const resolved = flow.resolve(root, "duration");
@@ -821,8 +1415,13 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     }
     const refreshBranch = yes !== null ? guard.alternate : guard.consequent;
     if (groups.length > 0) {
+      const matchedCaches = caches.filter((c) => groups.some((g) => belongsToCache(c, g.field)));
+      const clockFields = groups.map((g) => g.field);
+      const candidateOwners = new Set(clockFields.map((f) => f.owner));
       const hitBranch = yes !== null ? guard.consequent : guard.alternate;
-      const hitMutated = hitBranch ? flow.mutatedFieldsIn(hitBranch) : [];
+      const { mutated: hitMutated, opaqueOwners } = hitBranch
+        ? flow.mutatedFieldsIn(hitBranch, candidateOwners, clockFields)
+        : { mutated: [], opaqueOwners: new Set<Declaration>() };
       const nonSliding = groups.filter((g) => !hitMutated.some((m) => sameCacheField(m, g.field)));
       const slidingGroups = groups.filter((g) => hitMutated.some((m) => sameCacheField(m, g.field)));
       const nonzeroVars = new Set<string>();
@@ -839,17 +1438,37 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
           }
         }
       }
-      const unbounded = activeGroups.some((g) => g.unbounded);
+      const hasUnconfirmedMultiFieldCap = nonSliding.length >= 2 && nonSliding.some((g) => opaqueOwners.has(g.field.owner));
+      const unbounded = hasUnconfirmedMultiFieldCap || activeGroups.some((g) => g.unbounded);
       const vars = new Set<string>();
       let staticCapMs: number | null = null;
       for (const g of activeGroups) {
         for (const v of g.vars) vars.add(v);
         if (g.staticCapMs !== null) staticCapMs = staticCapMs === null ? g.staticCapMs : Math.min(staticCapMs, g.staticCapMs);
       }
-      (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({ guard, refreshBranch, vars, staticCapMs, nonzeroVars, unbounded });
+      (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({
+        guard,
+        refreshBranch,
+        caches: matchedCaches,
+        clockFields,
+        vars,
+        staticCapMs,
+        nonzeroVars,
+        unbounded,
+      });
     }
   }
+  const slotMatchesCache = (slot: CacheAccess, cache: CacheAccess): boolean => {
+    if (slot.owner !== cache.owner) return false;
+    return cache.path.length <= slot.path.length
+      ? cache.path.every((k, i) => k === slot.path[i])
+      : slot.path.every((k, i) => k === cache.path[i]);
+  };
   return (read: N): { cache_ms_var: string | null; cache_ms_vars?: string[]; cache_ms_max_ms?: number; cache_ms_nonzero_vars?: string[] } => {
+    const stored = flow.storedCacheSlots(read, scope);
+    if (stored.length === 0) return { cache_ms_var: null };
+    const matchesStored = (entry: GuardEntry) =>
+      stored.some((s) => !entry.clockFields.some((cf) => sameCacheField(s, cf)) && entry.caches.some((c) => slotMatchesCache(s, c)));
     let nearest: GuardEntry | undefined;
     for (let p = ctx.parent.get(read); p && p !== scope; p = ctx.parent.get(p)) {
       const list = blocks.get(p);
@@ -861,10 +1480,14 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
         if (list[mid]!.guard.start < read.start) lo = mid + 1;
         else hi = mid;
       }
-      const matches = (entry: GuardEntry | undefined) =>
-        Boolean(entry && (afterStatement(entry.guard, read, ctx) || (entry.refreshBranch && within(read, entry.refreshBranch))));
-      const hit = list[lo - 1];
-      const candidate = matches(hit) ? hit : matches(list[lo - 2]) ? list[lo - 2] : undefined;
+      let candidate: GuardEntry | undefined;
+      for (let i = lo - 1; i >= 0; i--) {
+        const entry = list[i]!;
+        if ((afterStatement(entry.guard, read, ctx) || (entry.refreshBranch && within(read, entry.refreshBranch))) && matchesStored(entry)) {
+          candidate = entry;
+          break;
+        }
+      }
       if (candidate && (!nearest || candidate.guard.end > nearest.guard.end)) nearest = candidate;
     }
     if (!nearest || nearest.unbounded) return { cache_ms_var: null };

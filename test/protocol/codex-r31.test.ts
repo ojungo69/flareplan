@@ -101,8 +101,9 @@ describe("Codex round-31 R31-3 stale cited-code obligation state across attest, 
           negative_control: "failed_as_expected",
         },
       },
-      stale_deps: { missing: [], changed: ["src/booking.ts"] },
+      stale_dep_counts: { missing: 0, changed: 1 },
     });
+    expect(attested.env.results[0]).not.toHaveProperty("stale_deps");
     expect((attested.env.results[0] as { obligation: { last_run: Record<string, unknown> } }).obligation.last_run).not.toHaveProperty("code_digest");
     expect(attested.env.actions).toContainEqual(
       expect.objectContaining({
@@ -114,6 +115,12 @@ describe("Codex round-31 R31-3 stale cited-code obligation state across attest, 
         do: { argv: ["flareplan", "review", "<proposal.json>"] },
       }),
     );
+    expect(JSON.stringify(attested.env.actions)).not.toContain("src/booking.ts");
+    expect(attested.env.untrusted).toContainEqual({
+      source: `${decision.id}#stale_deps.changed[0]`,
+      provenance: "observed",
+      text: "src/booking.ts",
+    });
 
     const adrRel = (attested.env.results[0] as { adr: string }).adr;
     const adr = await readFile(join(root.root, adrRel), "utf8");

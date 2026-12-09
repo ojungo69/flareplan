@@ -12,7 +12,7 @@ import { countAttempts, nextActions, type ObligationTemplateOut, STUCK_AFTER, te
 import { ALL_RULES } from "../rules/index.ts";
 import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
 import { doClassUntrusted } from "../rules/do-class-declaration.ts";
-import { scanGapUntrusted } from "../rules/heuristic-support.ts";
+import { scanGapUntrusted, staleDepsUntrusted } from "../rules/heuristic-support.ts";
 import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
@@ -112,7 +112,7 @@ export const next: Command = (argv, ctx) =>
         results: [{ agent: agent.map((a) => a.id), waiting_on_user: user.map((a) => a.id), stuck, templates, waived }],
         actions,
         errors: [],
-        untrusted: [...configQueueUntrusted(m, actions), ...configMainUntrusted(m, actions), ...doClassUntrusted(m, actions), ...scanGapUntrusted(m, actions), ...codeSnapshotUntrusted(m.code)],
+        untrusted: [...configQueueUntrusted(m, actions), ...configMainUntrusted(m, actions), ...doClassUntrusted(m, actions), ...scanGapUntrusted(m, actions), ...staleDepsUntrusted(m, actions), ...codeSnapshotUntrusted(m.code)],
         summary: counts.join(", "),
       },
       ...(brief ? { render: () => briefText({ agent, user, counts, repoArg, repeatFlags }) } : {}),

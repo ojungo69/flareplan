@@ -9,7 +9,7 @@ import { configPlaintextSecret } from "../../src/rules/config-plaintext-secret.t
 import { d1CheckThenAct } from "../../src/rules/d1-check-then-act.ts";
 import { doClassDeclaration } from "../../src/rules/do-class-declaration.ts";
 import { HEURISTIC_RULES } from "../../src/rules/heuristic.ts";
-import { scanGapUntrusted } from "../../src/rules/heuristic-support.ts";
+import { scanGapUntrusted, staleDepsUntrusted } from "../../src/rules/heuristic-support.ts";
 import { kvAtomicRequirement } from "../../src/rules/kv-atomic-requirement.ts";
 import { kvFlagPropagation } from "../../src/rules/kv-flag-propagation.ts";
 import { queuesBatchRedelivery } from "../../src/rules/queues-batch-redelivery.ts";
@@ -836,12 +836,16 @@ describe("a heuristic rule passes only with a tested proof", () => {
     }
   });
 
-  it("names the test file in the review's done_when when the registered test changed", async () => {
+  it("keeps the changed test file out of done_when and isolates it into untrusted", async () => {
     const m1 = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
     const file = m1.decisions[0]!.obligations[0]!.test.file;
     const m = { ...m1, code: { ...m1.code, files: [...m1.code.files, { path: file, digest: `sha256:${"6".repeat(64)}` as const }] } };
     const [r] = await run(m, [queuesIdempotency]);
-    expect(r?.actions[0]?.done_when).toContain(file);
+    expect(r?.actions[0]?.done_when).toContain("register the current test");
+    expect(r?.actions[0]?.done_when).not.toContain(file);
+    expect(staleDepsUntrusted(m, r!.actions)).toEqual([
+      { source: `${m1.decisions[0]!.id}#obligations[0].test`, provenance: "observed", text: file },
+    ]);
   });
 
   it("does not count a run once the registered test file in the scan has changed", async () => {
@@ -957,12 +961,16 @@ describe("review regressions", () => {
     expect(scanGapUntrusted({ ...m, code }, r!.actions)).toEqual([{ source: `code snapshot ${code.id}#scan_gaps[0]`, provenance: "observed", text: "src/helper.ts" }]);
   });
 
-  it("names a missing cited helper in the review action", async () => {
+  it("isolates a missing cited helper out of the review action done_when into untrusted", async () => {
     const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
     const d = m.decisions[0]!;
     const decisions = [{ ...d, deps: { ...d.deps, code: { ...d.deps.code, "env.use:src/helper.ts#OTHER": d.revision } } }];
     const [r] = await run({ ...m, decisions }, [queuesIdempotency]);
-    expect(r?.actions[0]?.done_when).toContain("src/helper.ts");
+    expect(r?.actions[0]?.done_when).toContain("1 missing");
+    expect(r?.actions[0]?.done_when).not.toContain("src/helper.ts");
+    expect(staleDepsUntrusted({ ...m, decisions }, r!.actions)).toEqual([
+      { source: `${d.id}#stale_deps.missing[0]`, provenance: "observed", text: "src/helper.ts" },
+    ]);
   });
 
   it("asks to repair a KV link that may have moved to another file beside an unrelated live link", () => {

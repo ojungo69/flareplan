@@ -1590,7 +1590,7 @@ describe("kv.flag-read cache time only from a var that feeds the flag's cache", 
   // reaches again for every read after it takes seconds per hundred reads.
   it("finds each flag read's cache time without redoing work for every read", () => {
     const helper = `function cacheMs(env: Env) { let x = Number(env.KILL_SWITCH_CACHE_MS);\n${Array.from({ length: 400 }, (_, i) => `  x = x + ${i};`).join("\n")}\n  return x; }`;
-    const body = Array.from({ length: 400 }, (_, i) => `  if (cached && Date.now() - cached.at < cacheMs(env)) return cached.value;\n  const v${i} = await env.FLAGS.get("flag${i}");`).join("\n");
+    const body = Array.from({ length: 400 }, (_, i) => `  if (cached && Date.now() - cached.at < cacheMs(env)) return cached.value;\n  const v${i} = await env.FLAGS.get("flag${i}");\n  cached = { at: Date.now(), value: v${i} };`).join("\n");
     const flags = ofKind(scan(`let cached = null;\n${helper}\nexport async function readAll(env: Env) {\n${body}\n  return 1; }`, { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var" }).facts, "kv.flag-read");
     expect(flags).toHaveLength(400);
     expect(flags.every((f) => f.cache_ms_var === "KILL_SWITCH_CACHE_MS")).toBe(true);

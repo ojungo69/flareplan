@@ -12,7 +12,7 @@ import { bindingRemoteToProd } from "../../src/rules/binding-remote-to-prod.ts";
 import { doClassDeclaration } from "../../src/rules/do-class-declaration.ts";
 import { envResourceMapping } from "../../src/rules/env-resource-mapping.ts";
 import { evidenceIntegrity } from "../../src/rules/evidence-integrity.ts";
-import { depsDigest, notExaminedFile } from "../../src/rules/heuristic-support.ts";
+import { depsDigest, notExaminedFile, staleDepsUntrusted } from "../../src/rules/heuristic-support.ts";
 import { kvAtomicRequirement } from "../../src/rules/kv-atomic-requirement.ts";
 import { queuesConsumerDlq } from "../../src/rules/queues-consumer-dlq.ts";
 import { queuesIdempotency } from "../../src/rules/queues-idempotency.ts";
@@ -306,7 +306,13 @@ describe("wide-review Commit 3: rules", () => {
       freshness: "stale",
       actions: [{ kind: "resolve_conflict", do: { argv: ["flareplan", "review", "<proposal.json>"] } }],
     });
-    expect(r?.actions[0]?.done_when).toContain("src/helper.ts");
+    expect(r?.actions[0]?.done_when).toContain("1 changed");
+    expect(r?.actions[0]?.done_when).not.toContain("src/helper.ts");
+    expect(staleDepsUntrusted(stamped, r!.actions)).toContainEqual({
+      source: `${dWithHelper.id}#stale_deps.changed[0]`,
+      provenance: "observed",
+      text: "src/helper.ts",
+    });
   });
 
   it("CR-64 refuses cross-environment DLQ exemption across separate environments while keeping same-env exemption and cross-env producer checks", () => {

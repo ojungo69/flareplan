@@ -37,9 +37,19 @@ export const attest: Command = (argv, ctx) =>
           : "inconclusive (the file Vitest ran could not be identified)"
       : `failed (${out.reason})`;
     const uniqueGaps = out.scan_gaps ? [...new Set(out.scan_gaps)] : [];
-    const untrusted: Untrusted[] = uniqueGaps.flatMap((g, i) =>
-      containsHomePath(g) ? [] : [{ source: `${out.decision.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: g.slice(0, 300) }],
-    );
+    const missingDeps = out.stale_deps ? [...new Set(out.stale_deps.missing)] : [];
+    const changedDeps = out.stale_deps ? [...new Set(out.stale_deps.changed)] : [];
+    const untrusted: Untrusted[] = [
+      ...uniqueGaps.flatMap((g, i) =>
+        containsHomePath(g) ? [] : [{ source: `${out.decision.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: g.slice(0, 300) }],
+      ),
+      ...missingDeps.flatMap((p, i) =>
+        containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.missing[${i}]`, provenance: "observed" as const, text: p.slice(0, 300) }],
+      ),
+      ...changedDeps.flatMap((p, i) =>
+        containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.changed[${i}]`, provenance: "observed" as const, text: p.slice(0, 300) }],
+      ),
+    ];
     return {
       parts: {
         results: [{
@@ -47,7 +57,9 @@ export const attest: Command = (argv, ctx) =>
           decision: { id: out.decision.id, revision: out.decision.revision },
           reason: out.reason,
           control_reason: out.control_reason,
-          ...(out.stale_deps ? { stale_deps: out.stale_deps } : {}),
+          ...(missingDeps.length > 0 || changedDeps.length > 0
+            ? { stale_dep_counts: { missing: missingDeps.length, changed: changedDeps.length } }
+            : {}),
           ...(uniqueGaps.length > 0 ? { scan_gap_count: uniqueGaps.length } : {}),
           test_label: label,
           ran_here: true,
