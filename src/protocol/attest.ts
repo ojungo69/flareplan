@@ -61,7 +61,7 @@ export interface AttestOutcome {
   control_reason: RunReason | "passed" | "no_negative_control" | "main_run_failed" | "main_run_inconclusive" | null;
   propagation_bound_unverified?: true;
   /** Cited code dependencies changed or missing since the decision was reviewed; re-review is required before proof counts. */
-  stale_deps?: { missing: string[]; changed: string[] };
+  stale_deps?: { missing: string[]; changed: string[]; unexamined?: string[] };
   /** Code scan gaps that prevent binding the test run to a complete snapshot digest. */
   scan_gaps?: string[];
 }
@@ -624,7 +624,8 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
       }),
     ];
   }
-  if (stale_deps && (stale_deps.missing.length > 0 || stale_deps.changed.length > 0)) {
+  const unexamined = stale_deps?.unexamined;
+  if (!unexamined?.length && stale_deps && (stale_deps.missing.length > 0 || stale_deps.changed.length > 0)) {
     const missingCount = new Set(stale_deps.missing).size;
     const changedCount = new Set(stale_deps.changed).size;
     const detail: string[] = [];
@@ -642,8 +643,8 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
       }),
     ];
   }
-  if (scan_gaps && scan_gaps.length > 0) {
-    const uniqueGapCount = new Set(scan_gaps).size;
+  if (unexamined?.length || scan_gaps?.length) {
+    const uniqueGapCount = new Set(scan_gaps ?? unexamined).size;
     return [
       makeAction(`attest:${o.id}:scan-incomplete`, {
         kind: "ask_user",
@@ -820,8 +821,10 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   const depDrift = staleCodeDeps(m, d);
   const scanGaps = codeScanGaps(m.code);
   const codeDigest = depsDigest(m, d);
-  const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
-  const hasScanGaps = !hasStaleDeps && scanGaps.length > 0;
+  const hasUnexaminedDeps = depDrift.unexamined.length > 0;
+  const hasStaleDeps = !hasUnexaminedDeps && (depDrift.missing.length > 0 || depDrift.changed.length > 0);
+  const effectiveScanGaps = scanGaps.length > 0 ? scanGaps : depDrift.unexamined;
+  const hasScanGaps = hasUnexaminedDeps || (!hasStaleDeps && scanGaps.length > 0);
   const bound = reason === null ? await propagationBound(testText, main) : null;
   const counted = main.fileReason === null ? (main.summary?.counted ?? 0) : 0;
   const run: ObligationRun = {
@@ -871,6 +874,6 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     control_reason: control.reason,
     ...(needsBound ? { propagation_bound_unverified: true } : {}),
     ...(reason === null && hasStaleDeps ? { stale_deps: depDrift } : {}),
-    ...(reason === null && hasScanGaps ? { scan_gaps: scanGaps } : {}),
+    ...(reason === null && hasScanGaps ? { scan_gaps: effectiveScanGaps } : {}),
   };
 }

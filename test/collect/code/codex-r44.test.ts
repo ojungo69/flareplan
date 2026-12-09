@@ -148,7 +148,7 @@ describe("Round 44 inspect JSON", () => {
         config: { main: "src/index.ts", environments: expect.arrayContaining([
           expect.objectContaining({ name: "missing", main: null }),
           expect.objectContaining({ name: "broken", main: null }),
-          expect.objectContaining({ name: "checked", main: "./src/index.ts" }),
+          expect.objectContaining({ name: "checked", main: "src/index.ts" }),
           expect.objectContaining({ name: "inherited", main: "src/index.ts" }),
         ]) },
       });
@@ -156,6 +156,7 @@ describe("Round 44 inspect JSON", () => {
       expect(JSON.stringify(env.results)).not.toContain(unparsed);
       expect(env.untrusted).toContainEqual({ source: "wrangler.jsonc#environments[1].main", provenance: "observed", text: missing });
       expect(env.untrusted).toContainEqual({ source: "wrangler.jsonc#environments[2].main", provenance: "observed", text: unparsed });
+      expect(env.untrusted).toContainEqual({ source: "wrangler.jsonc#environments[3].main", provenance: "observed", text: "./src/index.ts" });
       const model = await loadModel(await s.root(), { now: NOW, account: null });
       expect(model.code.config?.environments.find((e) => e.name === "missing")?.main).toBe(missing);
     } finally {

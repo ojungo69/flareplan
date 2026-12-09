@@ -28,7 +28,7 @@ export function fetchDrafts(ctx: Ctx): Draft[] {
 /** Classes that extend DurableObject, and whether they call blockConcurrencyWhile. */
 export function doClassDrafts(ctx: Ctx): Draft[] {
   return ctx.nodes
-    .filter((n) => (n.type === "ClassDeclaration" || n.type === "ClassExpression") && isDurableObjectBase(n.superClass))
+    .filter((n) => (n.type === "ClassDeclaration" || n.type === "ClassExpression") && isDurableObjectBase(n.superClass, ctx))
     .map((n) => {
       const parent = ctx.parent.get(n);
       const name: string = n.id?.name ?? (parent?.type === "VariableDeclarator" && parent.id.type === "Identifier" ? parent.id.name : "default");

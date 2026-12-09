@@ -52,6 +52,8 @@ export interface Ctx {
   opaqueDefault: boolean;
   /** Top-level functions of this file by name, so calls into them can be followed. */
   functions: Map<string, N>;
+  doBaseImports: ReadonlySet<string>;
+  cfWorkersNamespaces: ReadonlySet<string>;
   /** Object patterns that destructure the env: `const { KV } = env`, `fetch(req, { KV })`. */
   envPatterns: Set<N>;
   lineStarts: number[];
@@ -648,17 +650,42 @@ function topFunctions(program: N): Map<string, N> {
   return out;
 }
 
-export const isDurableObjectBase = (s: N | null): boolean => {
-  if (!s) return false;
-  const x = unwrap(s);
-  return (x.type === "Identifier" && x.name === "DurableObject") || memberName(x) === "DurableObject";
-};
+export function classifySuperClass(superClass: N | null | undefined, ctx?: Ctx, seen = new Set<N>()): "do" | "non_do" | "unknown" {
+  let base = superClass;
+  while (base) {
+    const x = unwrap(base);
+    if (seen.has(x)) return "unknown";
+    seen.add(x);
+    if (x.type === "MemberExpression") {
+      if (memberName(x) !== "DurableObject") return "unknown";
+      const obj = unwrap(x.object);
+      if (obj.type !== "Identifier" || !ctx?.fnOf.has(obj)) return "do";
+      const d = declarationOf(obj, ctx);
+      return d === undefined || (d?.site.type === "ImportNamespaceSpecifier" && ctx.cfWorkersNamespaces.has(obj.name)) ? "do" : "unknown";
+    }
+    if (x.type !== "Identifier") return "unknown";
+    const d = ctx?.fnOf.has(x) ? declarationOf(x, ctx) : undefined;
+    if (d === undefined) return x.name === "DurableObject" || ctx?.doBaseImports.has(x.name) ? "do" : "unknown";
+    if (d === null || !ctx || d.scope !== ctx.nodes[0]) return "unknown";
+    const { site } = d;
+    if (site.type === "ImportSpecifier") return ctx.doBaseImports.has(x.name) ? "do" : "unknown";
+    if (site.id?.type !== "Identifier" || !isUnwrittenModuleLocal(site.id, ctx) || site.end > x.start) return "unknown";
+    if (site.type === "ClassDeclaration") base = site.superClass;
+    else if (site.type === "VariableDeclarator" && site.init) {
+      const init = unwrap(site.init);
+      base = init.type === "ClassExpression" ? init.superClass : init;
+    } else return "unknown";
+  }
+  return "non_do";
+}
+
+export const isDurableObjectBase = (s: N | null | undefined, ctx?: Ctx): boolean => classifySuperClass(s, ctx) === "do";
 
 /** `constructor(ctx, env)` of a Durable Object class: its second parameter is the env. */
 function isDoConstructor(node: N, ctx: Ctx): boolean {
   const m = ctx.parent.get(node);
   if (m?.type !== "MethodDefinition" || m.kind !== "constructor") return false;
-  return isDurableObjectBase(ctx.parent.get(ctx.parent.get(m)!)?.superClass ?? null);
+  return isDurableObjectBase(ctx.parent.get(ctx.parent.get(m)!)?.superClass, ctx);
 }
 
 /** Names a binding pattern declares: `x`, `{ a, b: c }`, `[d, ...e]`, `f = 1`. */
@@ -679,12 +706,16 @@ function declare(fn: Fn, name: string, scope: N, site: N, kind?: Name["kind"]): 
   return entry;
 }
 
+function declareEnvParam(param: N, fn: Fn) {
+  const pattern = param.type === "AssignmentPattern" ? param.left : param;
+  const names = new Map(boundNames(pattern).map((name) => [name, declare(fn, name, fn.node!, pattern, "param")]));
+  return { pattern, names };
+}
+
 /** A parameter that holds the env: its name, or the bindings the pattern takes from it. */
-function bindEnvParam(param: N, fn: Fn, ctx: Ctx): void {
-  const p = param.type === "AssignmentPattern" ? param.left : param;
-  const names = new Map(boundNames(p).map((name) => [name, declare(fn, name, fn.node!, p, "param")]));
-  if (p.type === "Identifier") names.get(p.name)!.env = true;
-  else if (p.type === "ObjectPattern") destructureEnv(p, names, ctx);
+function bindEnvParam({ pattern, names }: ReturnType<typeof declareEnvParam>, ctx: Ctx): void {
+  if (pattern.type === "Identifier") names.get(pattern.name)!.env = true;
+  else if (pattern.type === "ObjectPattern") destructureEnv(pattern, names, ctx);
 }
 
 const BINDING_TYPES = new Map<string, Binding["type"]>([
@@ -779,6 +810,16 @@ export function lineStartsOf(text: string): number[] {
 
 /** Walks the program once, iteratively, so a long `a + a + …` chain cannot overflow the stack. */
 export function indexProgram(program: N, file: { path: string; text: string }, kinds: ReadonlyMap<string, Binding["type"]>): Ctx {
+  const doBaseImports = new Set<string>();
+  const cfWorkersNamespaces = new Set<string>();
+  for (const s of program.body as N[]) {
+    if (s.type !== "ImportDeclaration" || s.importKind === "type" || s.source?.value !== "cloudflare:workers") continue;
+    for (const sp of s.specifiers as N[]) {
+      if (sp.importKind === "type") continue;
+      if (sp.type === "ImportSpecifier" && keyName(sp.imported, false) === "DurableObject") doBaseImports.add(sp.local.name);
+      else if (sp.type === "ImportNamespaceSpecifier") cfWorkersNamespaces.add(sp.local.name);
+    }
+  }
   const parentMap = new Map<N, N>();
   const module: Fn = { node: null, name: "<module>", parent: null, names: new Map(), parentOf: parentMap };
   const { handlers, opaqueDefault } = handlersOf(program);
@@ -794,6 +835,8 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     handlers,
     opaqueDefault,
     functions: topFunctions(program),
+    doBaseImports,
+    cfWorkersNamespaces,
     envPatterns: new Set(),
     lineStarts: lineStartsOf(file.text),
   };
@@ -802,6 +845,7 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
   const processRefs: N[] = [];
   const processEscapes = new Set<Name>();
   const assignments: { node: N; target: N }[] = [];
+  const constructorParams: { node: N; param: ReturnType<typeof declareEnvParam> }[] = [];
   const stack: [N, N | null, Fn][] = [[program, null, module]];
   while (stack.length > 0) {
     const [node, parent, outer] = stack.pop()!;
@@ -811,10 +855,11 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     let fn = outer;
     if (isFunction(node)) {
       fn = { node, name: functionName(node, ctx), parent: outer, names: new Map(), parentOf: parentMap };
-      const envAt = handlerFns.has(node) || isDoConstructor(node, ctx) ? 1 : -1;
       for (const [i, p] of node.params.entries()) {
-        if (i === envAt || envTyped(p, ctx)) bindEnvParam(p, fn, ctx);
-        else for (const name of boundNames(p)) declare(fn, name, node, p, "param");
+        if ((i === 1 && handlerFns.has(node)) || envTyped(p, ctx)) bindEnvParam(declareEnvParam(p, fn), ctx);
+        else if (i === 1 && parent?.type === "MethodDefinition" && parent.kind === "constructor") {
+          constructorParams.push({ node, param: declareEnvParam(p, fn) });
+        } else for (const name of boundNames(p)) declare(fn, name, node, p, "param");
       }
       // A function declaration's name is declared around it; a named function expression's only inside it,
       // in an outer lexical record shadowed by parameters and locals.
@@ -860,6 +905,10 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
         (entry.writes ??= []).push({ node, fn });
       }
     }
+  }
+  // A constructor can inherit through a hoisted import or an alias whose writes are known only after indexing.
+  for (const { node, param } of constructorParams) {
+    if (isDoConstructor(node, ctx)) bindEnvParam(param, ctx);
   }
   for (const ref of processRefs) {
     const d = declOf(ref, ctx.fnOf.get(ref)!);

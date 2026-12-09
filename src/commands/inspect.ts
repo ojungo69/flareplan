@@ -115,9 +115,12 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   const seen = new Set(untrusted.map(({ source, text }) => `${source}\0${text}`));
   const configDir = posix.dirname(config.file);
   const visibleMain = (main: string | null, key: string): string | null => {
+    if (main === null) return null;
     const resolved = resolveConfigPath(configDir, main);
-    if (main === null || (resolved !== null && examined.has(resolved))) return main;
-    if (!containsHomePath(main) && (resolved === null || !containsHomePath(resolved))) {
+    const pushUntrustedMain = () => {
+      // Check the raw path without leading dot segments before normalization can remove a home directory spelling.
+      const rootedMain = `/${main.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
+      if (containsHomePath(main) || containsHomePath(rootedMain) || (resolved !== null && containsHomePath(resolved))) return;
       const source = `${config.file}#${key}`.slice(0, 200);
       const text = main.slice(0, 300);
       const id = `${source}\0${text}`;
@@ -125,7 +128,12 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
         seen.add(id);
         untrusted.push({ source, text, provenance: "observed" });
       }
+    };
+    if (resolved !== null && examined.has(resolved)) {
+      if (main !== resolved) pushUntrustedMain();
+      return resolved;
     }
+    pushUntrustedMain();
     return null;
   };
   const main = visibleMain(config.main, "main");

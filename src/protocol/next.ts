@@ -55,9 +55,10 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
       if (obligationCurrent(m, d, o).current) continue;
       if (m.code) {
         const depDrift = staleCodeDeps(m, d);
+        const gaps = codeScanGaps(m.code);
+        const hasUnexaminedDeps = depDrift.unexamined.length > 0;
         const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
-        const testDrift = testChanged(m, o);
-        if (hasStaleDeps || testDrift) {
+        if (!hasUnexaminedDeps && (hasStaleDeps || testChanged(m, o))) {
           blockedAttest.add(o.id);
           if (!reviewedDecisions.has(d.id)) {
             reviewedDecisions.add(d.id);
@@ -75,12 +76,12 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
           }
           continue;
         }
-        const gaps = codeScanGaps(m.code);
-        if (gaps.length > 0) {
+        const effectiveGaps = gaps.length > 0 ? gaps : depDrift.unexamined;
+        if (effectiveGaps.length > 0) {
           blockedAttest.add(o.id);
           if (!scanBlockedDecisions.has(d.id)) {
             scanBlockedDecisions.add(d.id);
-            const uniqueGapCount = new Set(gaps).size;
+            const uniqueGapCount = new Set(effectiveGaps).size;
             out.push(
               makeAction(`next:${d.id}:scan-incomplete`, {
                 kind: "ask_user",

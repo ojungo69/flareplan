@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, boundNames, type Ctx, type Draft, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, type Draft, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -242,10 +242,13 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
     if (s.type === "FunctionDeclaration" && !s.declare && s.id?.type === "Identifier" && isUnwrittenModuleLocal(s.id, ctx)) knownNonDo.add(s.id.name);
   }
   for (const s of program.body as N[]) {
-    const decl = s.type === "ExportNamedDeclaration" && s.exportKind !== "type" ? s.declaration : s;
+    const decl = (s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration") && s.exportKind !== "type" ? s.declaration : s;
     if (!decl || decl.declare) continue;
     if ((decl.type === "FunctionDeclaration" || decl.type === "TSEnumDeclaration" || decl.type === "ClassDeclaration") && decl.id?.type === "Identifier") {
-      if (!classLocals.has(decl.id.name) && isUnwrittenModuleLocal(decl.id, ctx)) knownNonDo.add(decl.id.name);
+      if (!classLocals.has(decl.id.name) && isUnwrittenModuleLocal(decl.id, ctx) &&
+          (decl.type !== "ClassDeclaration" || classifySuperClass(decl.superClass, ctx) === "non_do")) {
+        knownNonDo.add(decl.id.name);
+      }
       continue;
     }
     if (decl.type !== "VariableDeclaration") continue;
@@ -262,7 +265,8 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
         const target = imports.get(init.name) ?? importAliases.get(init.name);
         if (target) importAliases.set(v.id.name, target);
         else if (knownNonDo.has(init.name)) knownNonDo.add(v.id.name);
-      } else if (NON_DO_INIT_TYPES.has(init.type)) {
+      } else if (NON_DO_INIT_TYPES.has(init.type) ||
+          (init.type === "ClassExpression" && !classLocals.has(v.id.name) && classifySuperClass(init.superClass, ctx) === "non_do")) {
         knownNonDo.add(v.id.name);
       }
     }
@@ -297,11 +301,12 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
     } else if (s.type === "ExportDefaultDeclaration" && s.exportKind !== "type") {
       const d = unwrap(s.declaration);
       if (d.type === "ClassDeclaration" || d.type === "ClassExpression") {
+        const knownBase = classifySuperClass(d.superClass, ctx) !== "unknown";
         if (d.type === "ClassDeclaration" && d.id?.type === "Identifier") {
           initialized.add(d.id.name);
-          named.push({ exported: "default", local: isUnwrittenModuleLocal(d.id, ctx) ? d.id.name : null, from: null });
+          named.push({ exported: "default", local: knownBase && isUnwrittenModuleLocal(d.id, ctx) ? d.id.name : null, from: null });
         } else {
-          named.push({ exported: "default", local: "default", from: null });
+          named.push({ exported: "default", local: knownBase ? "default" : null, from: null });
         }
       } else if (d.type === "Identifier") {
         named.push(initialized.has(d.name) ? { ...localExport("default", d.name), binding: "*default*" } : { exported: "default", local: null, from: null, binding: "*default*" });
@@ -316,7 +321,8 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
       if (s.declaration) {
         const d = s.declaration;
         if ((d.type === "ClassDeclaration" || d.type === "FunctionDeclaration") && d.id?.type === "Identifier") {
-          named.push({ exported: d.id.name, local: isUnwrittenModuleLocal(d.id, ctx) ? d.id.name : null, from: null });
+          const knownBase = d.type !== "ClassDeclaration" || classifySuperClass(d.superClass, ctx) !== "unknown";
+          named.push({ exported: d.id.name, local: knownBase && isUnwrittenModuleLocal(d.id, ctx) ? d.id.name : null, from: null });
         } else if (d.type === "TSEnumDeclaration" && d.id?.type === "Identifier") {
           named.push({ exported: d.id.name, local: null, from: null });
         } else if (d.type === "VariableDeclaration") {
@@ -359,7 +365,7 @@ function moduleDoClassBindings(program: N, ctx: Ctx): { line: number; column: nu
   for (const s of program.body as N[]) {
     if (s.type === "ExportDefaultDeclaration" && s.exportKind !== "type") {
       const d = unwrap(s.declaration);
-      if ((d.type === "ClassDeclaration" || d.type === "ClassExpression") && isDurableObjectBase(d.superClass)) {
+      if ((d.type === "ClassDeclaration" || d.type === "ClassExpression") && isDurableObjectBase(d.superClass, ctx)) {
         const loc = locAt(ctx, (d.id ?? d).start);
         if (d.type === "ClassDeclaration" && d.id?.type === "Identifier") {
           if (isUnwrittenModuleLocal(d.id, ctx)) {
@@ -374,7 +380,7 @@ function moduleDoClassBindings(program: N, ctx: Ctx): { line: number; column: nu
     }
     const decl = s.type === "ExportNamedDeclaration" && s.exportKind !== "type" ? s.declaration : s;
     if (!decl) continue;
-    if (decl.type === "ClassDeclaration" && decl.id?.type === "Identifier" && !decl.declare && isDurableObjectBase(decl.superClass)) {
+    if (decl.type === "ClassDeclaration" && decl.id?.type === "Identifier" && !decl.declare && isDurableObjectBase(decl.superClass, ctx)) {
       if (isUnwrittenModuleLocal(decl.id, ctx)) {
         const loc = locAt(ctx, decl.id.start);
         byLocal.set(decl.id.name, loc);
@@ -384,7 +390,7 @@ function moduleDoClassBindings(program: N, ctx: Ctx): { line: number; column: nu
       for (const v of decl.declarations as N[]) {
         if (v.id?.type !== "Identifier" || !v.init || !isUnwrittenModuleLocal(v.id, ctx)) continue;
         const init = unwrap(v.init);
-        if ((init.type === "ClassExpression" || init.type === "ClassDeclaration") && isDurableObjectBase(init.superClass)) {
+        if ((init.type === "ClassExpression" || init.type === "ClassDeclaration") && isDurableObjectBase(init.superClass, ctx)) {
           const loc = locAt(ctx, (init.id ?? init).start);
           byLocal.set(v.id.name, loc);
           push(v.id.name, loc);

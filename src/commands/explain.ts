@@ -156,7 +156,9 @@ export const explain: Command = (argv, ctx) =>
       const depDrift = staleCodeDeps(m, d);
       const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
       const gaps = codeScanGaps(m.code);
-      if (liveObls.length > 0 && hasStaleDeps) {
+      const hasUnexaminedDeps = depDrift.unexamined.length > 0;
+      const effectiveGaps = gaps.length > 0 ? gaps : depDrift.unexamined;
+      if (liveObls.length > 0 && !hasUnexaminedDeps && hasStaleDeps) {
         actions.push(
           makeAction(`${d.id}:obligations:stale-decision`, {
             kind: "resolve_conflict",
@@ -175,7 +177,7 @@ export const explain: Command = (argv, ctx) =>
         let gapsNoted = false;
         for (const [idx, o] of liveObls.entries()) {
           const hasPassingRun = o.last_run !== null && o.last_run.exit_code === 0 && o.last_run.tests_counted >= 1;
-          if (testChanged(m, o, files)) {
+          if (!hasUnexaminedDeps && testChanged(m, o, files)) {
             actions.push(
               makeAction(`${d.id}:${o.id}:stale-test`, {
                 kind: "resolve_conflict",
@@ -188,8 +190,8 @@ export const explain: Command = (argv, ctx) =>
               }),
             );
             untrusted.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file.slice(0, 300) });
-          } else if (gaps.length > 0) {
-            const uniqueGaps = [...new Set(gaps)];
+          } else if (effectiveGaps.length > 0) {
+            const uniqueGaps = [...new Set(effectiveGaps)];
             actions.push(
               makeAction(`${d.id}:${o.id}:scan-incomplete`, {
                 kind: "ask_user",

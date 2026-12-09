@@ -306,7 +306,7 @@ describe("Codex round-36 protocol and redaction findings", () => {
 
       const model = await loadModel(root, { now: NOW });
       const latestDec = model.decisions.find((d) => d.id === dec.id)!;
-      expect(staleCodeDeps(model, latestDec)).toEqual({ missing: [], changed: [] });
+      expect(staleCodeDeps(model, latestDec)).toEqual({ missing: [], changed: [], unexamined: [] });
       expect(latestDec.obligations[0]!.status).toBe("passed");
       expect(latestDec.obligations[0]!.strength).toBe("strong");
       expect(d1CheckThenAct.evaluate(model).find((r) => r.subject === SUBJECT)).toMatchObject({

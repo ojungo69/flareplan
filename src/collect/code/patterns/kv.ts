@@ -435,7 +435,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       }
       const conv = convertKind(node);
       if (conv) {
-        const inner = resolve({ ...root, node: conv.arg });
+        const inner = resolve({ ...root, node: conv.arg }, "condition");
         const innerNode = unwrap(inner.node);
         const raw =
           innerNode.type === "Literal" && (typeof innerNode.value === "number" || typeof innerNode.value === "string")
@@ -524,12 +524,11 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     let amount = resolve({ node: value, frame: null }, "duration");
     const { node } = amount;
     const ms = node.type === "BinaryExpression" && node.operator === "/" && unwrap(node.right).type === "Literal" && unwrap(node.right).value === 1000;
-    const rawTarget = ms ? { ...amount, node: node.left } : { node: value, frame: null };
-    if (ms) amount = resolve(rawTarget, "duration");
+    if (ms) amount = resolve({ ...amount, node: node.left }, "duration");
     const name = binding(amount);
     if (name) return ms ? { cache_ttl_ms_var: name } : { cache_ttl_var: name };
-    const raw = evalStaticNumber(rawTarget);
-    return { cache_ttl_seconds: raw !== null && Number.isFinite(raw) && raw >= 0 ? raw / (ms ? 1000 : 1) : null };
+    const raw = evalStaticNumber({ node: value, frame: null });
+    return { cache_ttl_seconds: raw !== null && Number.isFinite(raw) && raw >= 0 ? raw : null };
   };
   const cacheReference = (
     value: Value, allowPropWrites: boolean, allowUnknown: boolean,
@@ -708,9 +707,19 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         add(n.object);
         if (n.computed) add(n.property);
       } else if (n.type === "CallExpression") {
-        const conversion = convert(n);
-        if (conversion) add(conversion);
-        else if (unconditional) {
+        const conv = convertKind(n);
+        if (conv) {
+          if (unconditional && conv.kind === "parseInt10") {
+            // Parsing a computed number can truncate an exponent, so only a direct binding supplies a duration here.
+            let leaf = resolve({ node: conv.arg, frame }, "condition");
+            const { node } = leaf;
+            if (node.type === "LogicalExpression" && (node.operator === "??" || node.operator === "||") && unwrap(node.right).type === "Literal") {
+              leaf = resolve({ ...leaf, node: node.left }, "condition");
+            }
+            if (!binding(leaf)) return null;
+            pending.push(leaf);
+          } else add(conv.arg);
+        } else if (unconditional) {
           const single = singleReturn(n, frame);
           if (!single) return null;
           pending.push(single);
@@ -1681,6 +1690,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     cacheAccess,
     cacheExpiryValues,
     resolve,
+    convertKind,
     evalStaticNumber,
     isMathMin: (node: N) => isMathCall(node, "min"),
     isUnreachableIn,
@@ -2074,7 +2084,12 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     const terms: Value[] = [];
     const collect = (value: Value, depth: number): boolean => {
       if (terms.length >= 64) return false;
-      const resolved = flow.resolve(value, "duration");
+      const resolved = flow.resolve(value, "condition");
+      const conv = flow.convertKind(resolved.node);
+      if (conv?.kind === "Number") {
+        const inner = flow.resolve({ ...resolved, node: conv.arg }, "condition");
+        if (flow.isMathMin(inner.node)) return collect(inner, depth);
+      }
       if (flow.isMathMin(resolved.node)) {
         return depth < 16 && (resolved.node.arguments as N[]).every((node) => collect({ node, frame: resolved.frame }, depth + 1));
       }

@@ -106,21 +106,24 @@ function fingerprint(code: CodeSnapshot) {
   return fingerprint;
 }
 
-export function staleCodeDeps(m: Model, d: Decision): { missing: string[]; changed: string[] } {
-  if (!m.code) return { missing: [], changed: [] };
+export function staleCodeDeps(m: Model, d: Decision): { missing: string[]; changed: string[]; unexamined: string[] } {
+  if (!m.code) return { missing: [], changed: [], unexamined: [] };
   const { files } = fingerprint(m.code);
   const missing = new Set<string>();
   const changed = new Set<string>();
+  const unexamined = new Set<string>();
   const registeredTests = new Set(d.obligations.map((o) => o.test.file));
   // Plain watched paths and registered tests have their own meaning. A claim's code key cites a source file.
   for (const [k, recorded] of Object.entries(d.deps.code)) {
     if (!citedCodeKey(k, registeredTests)) continue;
     const file = fileOfKey(k);
     const now = files.get(file);
-    if (now === undefined) missing.add(file);
-    else if (now !== recorded) changed.add(file);
+    if (now === undefined) {
+      const skipped = isFileNotExamined(m.code, file, { skipNotConfigured: true });
+      (skipped ? unexamined : missing).add(file);
+    } else if (now !== recorded) changed.add(file);
   }
-  return { missing: [...missing], changed: [...changed] };
+  return { missing: [...missing], changed: [...changed], unexamined: [...unexamined] };
 }
 
 export function codeScanGaps(code: CodeSnapshot): string[] {
@@ -171,8 +174,8 @@ export function staleDepsUntrusted(model: Model | null, actions: readonly Action
 }
 
 export function depsDigest(m: Model, d: Decision): Digest | undefined {
-  const { missing, changed } = staleCodeDeps(m, d);
-  return missing.length || changed.length ? undefined : fingerprint(m.code).digest;
+  const { missing, changed, unexamined } = staleCodeDeps(m, d);
+  return missing.length || changed.length || unexamined.length ? undefined : fingerprint(m.code).digest;
 }
 
 /** A proof requires the test as registered, even when the Worker source scan does not include it. */
@@ -197,11 +200,14 @@ export function obligationCurrent(m: Model, d: Decision, o: Obligation, files?: 
   if (!m.code) return { current: true };
   if (!o.last_run) return { current: false, reason: "not_passed" };
   const depDrift = staleCodeDeps(m, d);
+  const gaps = codeScanGaps(m.code);
+  if (depDrift.unexamined.length > 0) {
+    return { current: false, reason: "scan_incomplete", gaps: gaps.length > 0 ? gaps : depDrift.unexamined };
+  }
   if (depDrift.missing.length > 0 || depDrift.changed.length > 0) {
     return { current: false, reason: "stale_deps", missing: depDrift.missing, changed: depDrift.changed };
   }
   if (testChanged(m, o, files)) return { current: false, reason: "test_changed" };
-  const gaps = codeScanGaps(m.code);
   if (gaps.length > 0) return { current: false, reason: "scan_incomplete", gaps };
   const currentDigest = fingerprint(m.code).digest;
   if (o.last_run.code_digest === undefined || o.last_run.code_digest !== currentDigest) {
@@ -222,6 +228,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
   const codeFile = fileOfKey(subject);
   const { files, gaps, digest: currentDigest } = fingerprint(m.code);
   const now = files.get(codeFile);
+  const subjectUnexamined = now === undefined && isFileNotExamined(m.code, codeFile, { skipNotConfigured: true });
   const found: Proof[] = [];
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
@@ -231,7 +238,9 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
       const depDrift = staleCodeDeps(m, d);
+      const hasUnexaminedDeps = depDrift.unexamined.length > 0 || subjectUnexamined;
       const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
+      const effectiveGaps = gaps.length > 0 ? gaps : (depDrift.unexamined.length > 0 ? depDrift.unexamined : [codeFile]);
       const recorded = recordedFileDigest(d, subject, codeFile);
       const hasPassingRun = Boolean(run && (o.status === "passed" || o.status === "open") && run.exit_code === 0 && run.tests_counted >= 1);
       const lastOutcome: "none" | "passed" | "failed" | "inconclusive" =
@@ -242,7 +251,9 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       const recordedDrift = hasPassingRun
         ? now === undefined || recorded !== now
         : recorded !== undefined && (now === undefined || recorded !== now);
-      if (!run || !(failed || passed)) {
+      if (hasUnexaminedDeps) {
+        found.push({ s: "scan_incomplete", d, o, gaps: effectiveGaps });
+      } else if (!run || !(failed || passed)) {
         if (recordedDrift || testChanged(m, o) || hasStaleDeps) {
           found.push({ s: "stale", d, o, lastOutcome, rereview: true });
         } else if (gaps.length > 0) {
@@ -254,7 +265,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
       // every cited code dependency must match its recorded digest, and the registered test must be the one now in the repository.
       else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
-      else if (depDrift.missing.length || depDrift.changed.length) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+      else if (hasStaleDeps) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
       else if (gaps.length) found.push({ s: "scan_incomplete", d, o, gaps });
       else if (run.code_digest === undefined || run.code_digest !== currentDigest) found.push({ s: "stale", d, o, lastOutcome, rereview: false });
       else if (failed) found.push({ s: "failed", d, o, run });

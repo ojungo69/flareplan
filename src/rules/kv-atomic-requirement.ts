@@ -7,7 +7,7 @@ import { result, type Rule } from "./types.ts";
 
 export const kvAtomicRequirement: Rule = {
   id: "kv.atomic-requirement",
-  version: 19,
+  version: 20,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
