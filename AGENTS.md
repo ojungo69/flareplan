@@ -31,7 +31,10 @@ local only), read it first: it says who leads the work and what comes next.
 - Test first: a fix or a feature comes with a test that fails without it.
 - Never weaken a test that asserts unknown, incomplete or refused behaviour to make it pass.
 - A rule whose results change bumps its `version`, so cached results of the old version are not reused.
-- `pnpm build` must keep working; `plugin/scripts/flareplan` prefers `src/cli.ts`.
+- `pnpm build` must keep working; `plugin/scripts/flareplan` prefers `src/cli.ts`. After changes to what ships
+  (`package.json`, `plugin/`, `catalog/` or the build), also run `pnpm test:pack`.
+- CI (`.github/workflows/ci.yml`) runs on every pull request: typecheck, the tests, the dev cases, the build and
+  `pnpm test:pack` on Node 22, 24 and 26; `./scripts/clean-corpus.sh` and `pnpm mutation` on Node 26.
 - Run every command to completion and read its result before you go on; never end a turn while a command still runs.
 
 ## Boundaries
@@ -48,9 +51,14 @@ local only), read it first: it says who leads the work and what comes next.
 
 ## Design decisions
 
-- Anything that changes the product's contract (envelope fields, error codes, exit codes, Action kinds, rule
-  semantics), the honesty rules, or a decision the owner has kept for themselves: write the options with their
-  trade-offs and a recommendation in Japanese, then ask the owner. Do not decide it alone.
+- The owner has delegated product decisions to the lead agent named in `HANDOFF.md` (agy from 2026-12-07, Claude Code
+  from 2026-12-10). Before implementing anything that changes the product's contract (envelope fields, error codes,
+  exit codes, Action kinds, rule semantics), write the options with their trade-offs, the decision and its reasons in
+  Japanese under `docs/superpowers/specs/`, then implement it.
+- The honesty rules and the boundaries above are not delegated: propose a change to them to the owner, in Japanese,
+  and wait for the answer.
+- Releases: the lead agent may publish a release to npm when its commit meets the merge criteria below (the owner
+  signs in to npm). Changing the repository's visibility needs the owner's explicit OK each time.
 - The design (`docs/superpowers/specs/2026-12-06-flareplan-design.md`) and plan
   (`docs/superpowers/plans/2026-12-06-flareplan.md`) are in Japanese; keep their language when you update them.
   Everything else (code comments, docs, commit messages, PR text) is plain English prose. Questions and reports to the
@@ -67,16 +75,19 @@ local only), read it first: it says who leads the work and what comes next.
 
 ## Merging
 
-The owner has delegated the merge decision for PR #1 only. Merge PR #1 into `main` only when all of these hold at its
-pushed head:
+The owner has delegated merging to the lead agent ("全部任せる", 2026-12-07; confirmed to Claude Code on 2026-12-10).
+The lead agent merges its own pull request into `main` only when all of these hold at its pushed head:
 
-- every gate passes there, including `./scripts/clean-corpus.sh`, `pnpm mutation` and `pnpm build`;
-- every confirmed review finding is fixed, and none is left open;
-- `gh pr view 1 --json mergeable,mergeStateStatus` shows `MERGEABLE` and `CLEAN`;
+- every gate passes there, including `./scripts/clean-corpus.sh`, `pnpm mutation`, `pnpm build` and
+  `pnpm test:pack`, and CI is green;
+- an independent review of the whole diff (not by the author alone) is done, every confirmed finding is fixed, and
+  none is left open;
+- `gh pr view <n> --json mergeable,mergeStateStatus` shows `MERGEABLE` and `CLEAN`;
 - the head is the commit you verified.
 
-Merge with `gh pr merge 1 --squash --match-head-commit <sha> --delete-branch`, never with `--admin`. Prepare every
-later pull request to the same criteria, then leave it for the owner to merge or close.
+Merge with `gh pr merge <n> --squash --match-head-commit <sha> --delete-branch`, never with `--admin`. Pull requests
+from anyone else, Dependabot included, get the same checks, and the owner merges them unless the owner asks the lead
+agent to.
 
 ## Map
 
@@ -86,5 +97,8 @@ later pull request to the same criteria, then leave it for the owner to merge or
   revisions, digests, safe paths, redaction, locks).
 - `evals/dev` (the dev cases), `evals/bc` (the B/C comparison driver), `fixtures/` (workers, clean-corpus templates,
   recorded `cf` runs), `docs/eval/` (evaluation reports).
+- `LICENSE` (Apache-2.0) and `NOTICE` (third-party material and its licenses), `CONTRIBUTING.md`, `SECURITY.md`,
+  `CHANGELOG.md`, `.github/` (CI, Dependabot, issue and pull request templates), `scripts/pack-smoke.sh` (packs,
+  installs and runs the npm package).
 - Run from source: `node src/cli.ts <command> --json`. Copy a fixture to a temporary directory before running the CLI
   on it.

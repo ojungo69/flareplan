@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to FlarePlan are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+The first release, 0.1.0, is being prepared.
+
+### Added
+
+- The `flareplan` CLI: `init`, `start`, `req`, `discover`, `proposal`, `review`, `attest`, `check`, `inspect`, `next`,
+  `explain`, `explain-code`, `facts`, `sources`, `changes`, `change triage`, `cost`, `report`, `doctor`, and the
+  person-only `decision review`, `obligation waive`, `suppress add`, `suppress migrate` and `trust`.
+- One JSON envelope for every command, with four separate axes per finding (status, freshness, provenance, severity),
+  Actions for every `unknown`, and fixed exit codes.
+- 14 rules: 6 deterministic (configuration, account and evidence checks) and 8 heuristic ones that pass only with a
+  tested proof (KV, D1, Queues, Durable Objects, plaintext secrets).
+- Read-only account listings through the `cf` CLI's allowlist, stored as a hash with raw IDs kept private.
+- Documentation facts from a verified seed, `sources add` and `sources sync`, and the impact of their changes on
+  recorded decisions.
+- Reports as Markdown, JSON and a static HTML file; MADR 4 ADRs per decision.
+- A Claude Code plugin with the `flareplan` skill and two optional hooks that act only in trusted repositories.
+- The Apache-2.0 license, `NOTICE` for third-party material, an installable npm package, CI on Node 22, 24 and 26, and
+  contributor and security documents.

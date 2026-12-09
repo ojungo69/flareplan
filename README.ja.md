@@ -1,5 +1,8 @@
 # FlarePlan
 
+[![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 Cloudflare Workers のプロジェクトの設計判断を、根拠と一緒に記録し、前提が変わったら確かめ直すための道具。
 
 FlarePlan は、コーディングエージェントのためのコマンドラインツールと Claude Code の Skill です。エージェントは、これを使って次のことをします。
@@ -36,10 +39,10 @@ FlarePlan は自分では決めません。エージェントの提案を確か�
 
 ## インストール
 
-Node.js 22.18 以降（CLI は TypeScript のソースをそのまま動かします。`pnpm build` の後の `dist/cli.js` は Node 22.12 以降でも動きます）、pnpm、アカウントを確かめるときは、あなたがサインインした `cf` CLI が要ります。
+Node.js 22.18 以降（CLI は TypeScript のソースをそのまま動かします）、pnpm、アカウントを確かめるときは、あなたがサインインした `cf` CLI が要ります。CI は Linux の Node 22・24・26 で試験します。FlarePlan は macOS で開発しており、Windows は試していません。
 
 ```sh
-git clone <このリポジトリ> flareplan
+git clone https://github.com/ojungo69/flareplan.git flareplan
 cd flareplan
 pnpm install --frozen-lockfile
 ```
@@ -168,6 +171,15 @@ pnpm typecheck && pnpm test && pnpm eval:dev
 pnpm mutation              # ミューテーション試験
 ./scripts/clean-corpus.sh  # 公式テンプレートでの誤検知
 pnpm build                 # dist/
+pnpm test:pack             # npm のパッケージを作り、入れて動かす
 ```
 
 設計: `docs/superpowers/specs/2026-12-06-flareplan-design.md`。計画: `docs/superpowers/plans/2026-12-06-flareplan.md`。
+
+## 貢献とセキュリティ
+
+貢献を歓迎します。`CONTRIBUTING.md`（英語）に、通すべき試験と、変更が守る決まりがあります。脆弱性は、公開の Issue ではなく、`SECURITY.md` のとおり非公開で報告してください。変更の記録は `CHANGELOG.md` にあります。
+
+## ライセンス
+
+FlarePlan のライセンスは Apache License, Version 2.0 です（`LICENSE`）。第三者の素材を、それぞれのライセンスで含みます。Cloudflare の文書の抜粋（CC BY 4.0）もその一つです。一覧は `NOTICE` にあります。

@@ -62,7 +62,7 @@ export function wranglerVersionFromNotice(notice: string): string {
   return m[1];
 }
 
-// import.meta.main is newer than the supported Node floor (22.12); comparing paths works everywhere and is false under vitest.
+// Comparing paths works on every supported Node release and is false under vitest.
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === import.meta.filename) {
   const file = process.argv[2];
   if (!file) throw new Error("usage: node scripts/wrangler-keys.ts <path-to-config-schema.json>");
