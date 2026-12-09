@@ -1,0 +1,68 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type CommandHelp, HELP as HELP_TABLE } from "../../src/commands/help.ts";
+import { COMMANDS } from "../../src/commands/index.ts";
+import { sandbox, type Sandbox } from "../cli/helpers.ts";
+
+let sb: Sandbox;
+beforeEach(async () => {
+  sb = await sandbox(null);
+});
+afterEach(() => sb.cleanup());
+
+const HELP: Record<string, CommandHelp> = HELP_TABLE;
+const names = Object.keys(COMMANDS);
+type Listed = { name: string; summary: string; usage: string[]; person_only: boolean };
+const listed = (env: { results: unknown[] } | null) => (env?.results[0] as { commands: Listed[] }).commands;
+
+describe("help", () => {
+  it("has an entry for every command, and for nothing else", () => {
+    expect(Object.keys(HELP).sort()).toEqual([...names].sort());
+    expect(names).toContain("help");
+  });
+
+  it.each([[[]], [["help"]], [["--help"]], [["-h"]]])("lists every command for %j", async (argv) => {
+    const r = await sb.run(argv);
+    expect(r.exit).toBe(0);
+    for (const n of names) expect(r.out).toContain(n);
+    // A bare `--json` stays a usage error (test/cli/cli.test.ts), so the plain form is checked through `help`.
+    const j = await sb.run(argv.length === 0 ? ["help", "--json"] : [...argv, "--json"]);
+    expect(j.exit).toBe(0);
+    expect(j.env?.state).toBe("complete");
+    expect(listed(j.env).map((c) => c.name).sort()).toEqual([...names].sort());
+  });
+
+  it.each(names)("shows the usage of %s", async (name) => {
+    for (const argv of [[name, "--help"], [name, "-h"], ["help", name]]) {
+      const r = await sb.run(argv);
+      expect(r.exit).toBe(0);
+      for (const line of HELP[name]!.usage) expect(r.out).toContain(line);
+    }
+    const j = await sb.run([name, "--help", "--json"]);
+    expect(j.exit).toBe(0);
+    expect(listed(j.env).map((c) => c.name)).toEqual([name]);
+  });
+
+  it("refuses an unknown command with a suggestion", async () => {
+    const r = await sb.run(["help", "chek", "--json"]);
+    expect(r.exit).toBe(2);
+    const e = r.env?.errors[0];
+    expect(e?.code).toBe("E_VALIDATION");
+    expect(e?.path).toBe("argv");
+    expect(e?.did_you_mean).toContain("check");
+  });
+
+  // The usage lines are written by hand: every flag they name must still be a flag the command accepts.
+  it("names only flags the commands know", async () => {
+    for (const [name, entry] of Object.entries(HELP)) {
+      for (const line of entry.usage) {
+        const tokens = line.split(/\s+/).slice(2); // after "flareplan <name>"
+        const end = tokens.findIndex((t) => !/^[a-z]+$/.test(t));
+        const sub = end < 0 ? tokens : tokens.slice(0, end); // subcommand words before the first argument or flag
+        for (const flag of line.match(/--[a-z][a-z-]*/g) ?? []) {
+          const r = await sb.run([name, ...sub, `${flag}=x`, "--json"]);
+          expect(r.env?.errors.some((e) => e.expected === "a known flag"), `${name}: ${flag}`).toBe(false);
+        }
+      }
+    }
+  });
+});
