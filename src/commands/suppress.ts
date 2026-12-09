@@ -1,6 +1,6 @@
 import { addSuppression, migrateSuppressions } from "../changes/suppress.ts";
 import { makeAction } from "../core/actions.ts";
-import { loadModel } from "../core/engine.ts";
+import { knownAccountHashes, loadModel } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { redactOutput } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
@@ -47,6 +47,7 @@ export const suppress: Command = (argv, ctx) =>
       { decision: str(flags.decision), fact: str(flags.fact), reason: str(flags.reason), until: str(flags.until), untilFactChanges: flags["until-fact-changes"] === true },
       model,
       ctx.now,
+      { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root, model.config) },
     );
     return { parts: { results: [s], actions: [], errors: [], summary: `suppressed until ${s.expires_at}` } };
   });

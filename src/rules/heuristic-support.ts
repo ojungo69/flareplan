@@ -1,9 +1,10 @@
 import { isFileNotExamined } from "../collect/code/walk.ts";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest } from "../core/canonical.ts";
-import type { Action } from "../core/schema/actions.ts";
+import { containsHomePath } from "../core/paths.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
-import type { EvidenceRef, Scope } from "../core/schema/common.ts";
+import { CodeKey, type EvidenceRef, type Scope } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, Obligation } from "../core/schema/records.ts";
 import { type ObligationKind, obligationFile, obligationKey } from "./templates.ts";
@@ -49,13 +50,17 @@ const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated",
 // A current failure outranks any pass: two live obligations for one subject must not hide the failing one.
 const ORDER = ["failed", "passed", "weak", "stale", "scan_incomplete", "open"] as const;
 
+const citedCodeKey = (key: string, registeredTests: ReadonlySet<string>): boolean =>
+  !registeredTests.has(key) && CodeKey.safeParse(key).success;
+
 // review records each cited code key with the digest of the file that holds it (protocol/review.ts depsOf), and a
 // plain path may be recorded too. Any of them names the file content the decision was made on.
 function recordedFileDigest(d: Decision, subject: string, codeFile: string): string | undefined {
   const code = d.deps.code;
   if (code[subject] !== undefined) return code[subject];
   if (code[codeFile] !== undefined) return code[codeFile];
-  return Object.entries(code).find(([k]) => k.includes(":") && k.includes("#") && fileOfKey(k) === codeFile)?.[1];
+  const registeredTests = new Set(d.obligations.map((o) => o.test.file));
+  return Object.entries(code).find(([k]) => citedCodeKey(k, registeredTests) && fileOfKey(k) === codeFile)?.[1];
 }
 
 // Snapshots are immutable after collection. Every candidate on the same scan uses one file index and digest.
@@ -102,9 +107,10 @@ export function staleCodeDeps(m: Model, d: Decision): { missing: string[]; chang
   const { files } = fingerprint(m.code);
   const missing = new Set<string>();
   const changed = new Set<string>();
+  const registeredTests = new Set(d.obligations.map((o) => o.test.file));
   // Plain watched paths and registered tests have their own meaning. A claim's code key cites a source file.
   for (const [k, recorded] of Object.entries(d.deps.code)) {
-    if (!(k.includes(":") && k.includes("#"))) continue;
+    if (!citedCodeKey(k, registeredTests)) continue;
     const file = fileOfKey(k);
     const now = files.get(file);
     if (now === undefined) missing.add(file);
@@ -115,6 +121,17 @@ export function staleCodeDeps(m: Model, d: Decision): { missing: string[]; chang
 
 export function codeScanGaps(code: CodeSnapshot): string[] {
   return fingerprint(code).gaps;
+}
+
+/** Config/code-derived scan gap strings separated from `obligation_code_scan_incomplete` actions (spec §13.2). */
+export function scanGapUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
+  const code = model?.code;
+  if (!code || !actions.some((a) => a.why.template === "obligation_code_scan_incomplete")) return [];
+  return [...new Set(codeScanGaps(code))].flatMap((g, i) =>
+    containsHomePath(g)
+      ? []
+      : [{ source: `code snapshot ${code.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: g.slice(0, 300) }],
+  );
 }
 
 export function depsDigest(m: Model, d: Decision): Digest | undefined {
@@ -303,13 +320,15 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
   }
   let proofAction: Action[];
   if (proof.s === "scan_incomplete") {
+    const uniqueGapCount = new Set(proof.gaps).size;
     proofAction = [makeAction(`${rule.id}:${f.subject}:scan`, {
       kind: "ask_user",
       actor: "user",
       blocking: [proof.d.id],
       template: "obligation_code_scan_incomplete",
+      params: { gap_count: uniqueGapCount, reason: "code_scan_incomplete" },
       argv: ["check"],
-      doneWhen: `Restore readable, statically discoverable source for the skipped inputs (${proof.gaps.slice(0, 3).join(", ")}), then attest ${proof.o.id} again.`,
+      doneWhen: `Restore readable, statically discoverable source for the ${uniqueGapCount} skipped input(s), then attest ${proof.o.id} again.`,
     })];
   } else if (unreviewedMeasurement) {
     proofAction = [makeAction(`${rule.id}:${f.subject}:measurement-review`, {

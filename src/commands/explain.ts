@@ -5,6 +5,7 @@ import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
+import { containsHomePath } from "../core/paths.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import { localRuns } from "../protocol/attest.ts";
@@ -188,20 +189,22 @@ export const explain: Command = (argv, ctx) =>
             );
             untrusted.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file.slice(0, 300) });
           } else if (gaps.length > 0) {
+            const uniqueGaps = [...new Set(gaps)];
             actions.push(
               makeAction(`${d.id}:${o.id}:scan-incomplete`, {
                 kind: "ask_user",
                 actor: "user",
                 blocking: [d.id],
                 template: "obligation_code_scan_incomplete",
+                params: { gap_count: uniqueGaps.length, reason: "code_scan_incomplete" },
                 argv: ["check"],
-                doneWhen: `Restore readable, statically discoverable source for the skipped inputs, then attest ${o.id} again.`,
+                doneWhen: `Restore readable, statically discoverable source for the ${uniqueGaps.length} skipped input(s), then attest ${o.id} again.`,
               }),
             );
             if (!gapsNoted) {
               gapsNoted = true;
-              for (const [i, g] of [...new Set(gaps)].entries()) {
-                untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g.slice(0, 300) });
+              for (const [i, g] of uniqueGaps.entries()) {
+                if (!containsHomePath(g)) untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g.slice(0, 300) });
               }
             }
           } else if (hasPassingRun && o.status === "passed" && o.strength === "strong" && !obligationCurrent(m, d, o, files).current) {

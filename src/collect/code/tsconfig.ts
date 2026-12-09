@@ -22,15 +22,18 @@ const MAX_TSCONFIG_UNTRUSTED = 64;
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const isAbsoluteConfigPath = (p: string) => p.startsWith("/") || p.startsWith("\\") || /^[A-Za-z]:/.test(p);
 
+const pathSegments = (rel: string): string[] =>
+  process.platform === "win32" ? posix.normalize(rel.replaceAll("\\", "/")).split("/") : posix.normalize(rel).split(/[\\/]/);
+
 const hasSecretSegment = (rel: string): boolean =>
-  posix.normalize(rel.replaceAll("\\", "/")).split("/").some((seg) => seg !== "" && seg !== "." && isSecretsFile(seg));
+  pathSegments(rel).some((seg) => seg !== "" && seg !== "." && isSecretsFile(seg));
 
 const isRecordablePath = (rel: string): boolean => RelPath.safeParse(rel).success && rel.length <= 300;
 
 function resolveRelTarget(baseDir: string, raw: string): string | null {
   if (raw.includes("\0") || isAbsoluteConfigPath(raw)) return null;
-  const slash = raw.replaceAll("\\", "/");
-  const joined = posix.normalize(baseDir === "." ? slash : posix.join(baseDir, slash));
+  const target = process.platform === "win32" ? raw.replaceAll("\\", "/") : raw;
+  const joined = posix.normalize(baseDir === "." ? target : posix.join(baseDir, target));
   if (joined === ".." || joined.startsWith("../")) return null;
   return joined;
 }

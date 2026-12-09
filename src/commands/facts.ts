@@ -1,4 +1,5 @@
 import { listFacts, resolveConflict, retireFact, reviewFact } from "../collect/sources/facts.ts";
+import { knownAccountHashes } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
@@ -19,7 +20,7 @@ function summaryOf(facts: SourceFact[]): string {
 }
 
 export const facts: Command = (argv, ctx) =>
-  runCommand(ctx, "facts", argv, { reason: "string" }, async ({ flags, positionals: [sub, ...args] }) => {
+  runCommand(ctx, "facts", argv, { reason: "string" }, async ({ flags, positionals: [sub, ...args], known }) => {
     const reason = typeof flags.reason === "string" ? flags.reason : undefined;
     const usable =
       (sub === "list" && args.length === 0) ||
@@ -41,7 +42,14 @@ export const facts: Command = (argv, ctx) =>
       const id = assertId(args[0]!, "SF");
       // FlarePlan never picks a side of a conflict, and neither may the agent: a person runs this in a terminal.
       requireTty("facts resolve");
-      const { kept, setAside } = await resolveConflict(await openLedger(await stateRootFor(flags, ctx)), id, reason!, ctx.now);
+      const root = await stateRootFor(flags, ctx);
+      const { kept, setAside } = await resolveConflict(
+        await openLedger(root),
+        id,
+        reason!,
+        ctx.now,
+        { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) },
+      );
       return { parts: { results: [kept, ...setAside], actions: [], errors: [], summary: `${kept.id}: ${kept.freshness}; set aside ${setAside.map((f) => f.id).join(", ")}` } };
     }
     if (sub === "review") {
@@ -54,7 +62,14 @@ export const facts: Command = (argv, ctx) =>
     if (sub === "retire") {
       const id = assertId(args[0]!, "SF");
       requireTty("facts retire");
-      const retired = await retireFact(await openLedger(await stateRootFor(flags, ctx)), id, reason!, ctx.now);
+      const root = await stateRootFor(flags, ctx);
+      const retired = await retireFact(
+        await openLedger(root),
+        id,
+        reason!,
+        ctx.now,
+        { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) },
+      );
       const result = {
         id: retired.id,
         revision: retired.revision,

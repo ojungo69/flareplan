@@ -19,6 +19,7 @@ import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
 import { doClassUntrusted } from "../rules/do-class-declaration.ts";
+import { scanGapUntrusted } from "../rules/heuristic-support.ts";
 import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { isSecretsFile } from "./attest.ts";
 import { CODE_GLOBS_VERSION, codeWatchDigest, isLegacyIncompatibleCodeGlob, matchesCodeGlob } from "./code-watch.ts";
@@ -476,6 +477,7 @@ export async function checkAndWriteAdr(
       ...configQueueUntrusted(m, actions),
       ...configMainUntrusted(m, actions),
       ...doClassUntrusted(m, actions),
+      ...scanGapUntrusted(m, actions),
       ...codeSnapshotUntrusted(m.code),
     ],
     adr: await writeAdr(root, decision, m, lang, results, opts),

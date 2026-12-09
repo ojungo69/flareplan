@@ -7,7 +7,7 @@ import { ID_SUFFIX_LEN, LEGACY_ID_SUFFIX_LEN, legacyId, makeId } from "../../cor
 import type { Fetcher } from "../../core/io.ts";
 import type { Ledger, RecordContent } from "../../core/ledger.ts";
 import { containsHomePath } from "../../core/paths.ts";
-import { cleanStoredReason } from "../../core/redact.ts";
+import { cleanStoredReason, type StoredReasonRedactOpts } from "../../core/redact.ts";
 import { type Freshness, Key } from "../../core/schema/common.ts";
 import { parseInput } from "../../core/schema/parse.ts";
 import { type Decision, SourceFact } from "../../core/schema/records.ts";
@@ -284,9 +284,9 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
   return (await ledger.read("SourceFact", id))!;
 }
 
-/** Strips hidden characters, collapses whitespace, and redacts credentials, emails, and home paths before storing reasons. */
-function cleanReason(reason: string): string {
-  return cleanStoredReason(reason);
+/** Strips hidden characters, collapses whitespace, and redacts credentials, account IDs, emails, and home paths before storing reasons. */
+function cleanReason(reason: string, opts?: StoredReasonRedactOpts): string {
+  return cleanStoredReason(reason, opts);
 }
 
 /**
@@ -294,8 +294,8 @@ function cleanReason(reason: string): string {
  * `keepId` and sets aside every fact of its topic that disagrees with it, recording when, why and for which fact.
  * Set-aside facts are stale from then on and no longer count; a later fact that disagrees opens a new conflict.
  */
-export async function resolveConflict(ledger: Ledger, keepId: string, reason: string, now: string): Promise<{ kept: SourceFact; setAside: SourceFact[] }> {
-  const why = cleanReason(reason);
+export async function resolveConflict(ledger: Ledger, keepId: string, reason: string, now: string, redactOpts?: StoredReasonRedactOpts): Promise<{ kept: SourceFact; setAside: SourceFact[] }> {
+  const why = cleanReason(reason, redactOpts);
   if (why === "" || why.length > 300) {
     throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why the kept fact is right, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
   }
@@ -338,8 +338,8 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
  * `facts retire`, a person's retirement of a stale or unavailable fact (`facts retire`, terminal only).
  * Clears `needs_review` while keeping `freshness: "stale"` so it never counts as current again.
  */
-export async function retireFact(ledger: Ledger, id: string, reason: string, now: string): Promise<SourceFact> {
-  const why = cleanReason(reason);
+export async function retireFact(ledger: Ledger, id: string, reason: string, now: string, redactOpts?: StoredReasonRedactOpts): Promise<SourceFact> {
+  const why = cleanReason(reason, redactOpts);
   if (why === "" || why.length > 300) {
     throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why this stale or unavailable fact is being retired, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
   }

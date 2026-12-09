@@ -6,7 +6,7 @@ import { type Digest, digestText, sha256Hex } from "../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { acquireLock } from "../core/lock.ts";
 import { containsHomePath, readOrNull, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
-import { cleanStoredReason } from "../core/redact.ts";
+import { cleanStoredReason, type StoredReasonRedactOpts } from "../core/redact.ts";
 import { DecId, Digest as DigestSchema, IsoDateTime, SfId } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
@@ -145,9 +145,9 @@ export interface SuppressInput {
 }
 
 /** Validates and stores one suppression. The caller has already required a terminal (suppress add is human-only). */
-export async function addSuppression(root: StateRoot, input: SuppressInput, m: Model, now: string): Promise<Suppression> {
+export async function addSuppression(root: StateRoot, input: SuppressInput, m: Model, now: string, redactOpts?: StoredReasonRedactOpts): Promise<Suppression> {
   const bad = (path: string, expected: string, got = "missing") => new FlareplanError("E_VALIDATION", { path, expected, got });
-  const reason = cleanStoredReason(input.reason ?? "");
+  const reason = cleanStoredReason(input.reason ?? "", redactOpts);
   if (!reason) throw bad("--reason", "a reason");
   if (containsHomePath(reason)) throw bad("--reason", "a reason without home-directory paths", "contains_home_path");
   if (input.decision === undefined && input.fact === undefined) throw bad("argv", "--decision DEC-… or --fact SF-… to say what to silence");

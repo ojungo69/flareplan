@@ -1,4 +1,6 @@
 import { FlareplanError } from "../core/errors.ts";
+import { containsHomePath } from "../core/paths.ts";
+import type { Untrusted } from "../core/schema/actions.ts";
 import { type AttestOutcome, attest as attestObligation, followUp, RemoteBindingRefusal, testLabel } from "../protocol/attest.ts";
 import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -34,6 +36,10 @@ export const attest: Command = (argv, ctx) =>
           : out.scan_gaps ? "run passed, open (code scan incomplete)"
           : "inconclusive (the file Vitest ran could not be identified)"
       : `failed (${out.reason})`;
+    const uniqueGaps = out.scan_gaps ? [...new Set(out.scan_gaps)] : [];
+    const untrusted: Untrusted[] = uniqueGaps.flatMap((g, i) =>
+      containsHomePath(g) ? [] : [{ source: `${out.decision.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: g.slice(0, 300) }],
+    );
     return {
       parts: {
         results: [{
@@ -42,13 +48,14 @@ export const attest: Command = (argv, ctx) =>
           reason: out.reason,
           control_reason: out.control_reason,
           ...(out.stale_deps ? { stale_deps: out.stale_deps } : {}),
-          ...(out.scan_gaps ? { scan_gaps: out.scan_gaps } : {}),
+          ...(uniqueGaps.length > 0 ? { scan_gap_count: uniqueGaps.length } : {}),
           test_label: label,
           ran_here: true,
           adr,
         }],
         actions: followUp(out),
         errors: [],
+        ...(untrusted.length > 0 ? { untrusted } : {}),
         summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}${run.remote_allowed?.length ? `; ran with --allow-remote ${run.remote_allowed.join(",")}` : ""}`.slice(0, 300),
         failed: o.status === "failed",
       },

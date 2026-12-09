@@ -1621,7 +1621,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (e.optional && !isStaticNonNullish(e.callee)) return false;
           if ((e.arguments as N[]).some((a) => exprAlwaysThrows(a.type === "SpreadElement" ? a.argument : a, depth + 1))) return true;
           const t = targetOf(e);
-          return Boolean(t && !t.unconfirmed && !t.fn.generator && !t.fn.async && fnAlwaysThrows(t, throwDepth + 1));
+          if (t) return !t.unconfirmed && !t.fn.generator && !t.fn.async && fnAlwaysThrows(t, throwDepth + 1);
+          const callee = unwrap(e.callee);
+          return isFunction(callee) && !callee.generator && !callee.async && fnAlwaysThrows(withArgs(callee, e.arguments, false, true, false), throwDepth + 1);
         }
         if (e.type === "AwaitExpression") {
           const rawArg = unwrapKeepingChain(e.argument);
@@ -2057,7 +2059,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           };
         }
         if (stmt.type === "SwitchStatement") {
-          if (exprAlwaysThrows(stmt.discriminant)) return ALWAYS_THROWS_FLOW;
+          if (switchReachability(stmt).alwaysThrows) return ALWAYS_THROWS_FLOW;
           let canReturn = false;
           let canContinue = false;
           let breakLabels: ReadonlySet<string> = EMPTY_LABELS;
@@ -2082,39 +2084,56 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     };
     const stmtAlwaysThrows = (stmt: N | null | undefined) => stmtFlow(stmt).alwaysThrows;
     const alwaysExits = (stmt: N | null | undefined): boolean => !stmtFlow(stmt).canFallThrough;
-    const switchCaseReachable = (sw: N, targetCase: N): boolean => {
-      if (exprAlwaysThrows(sw.discriminant)) return false;
+    const switchReachability = (sw: N): { alwaysThrows: true } | { alwaysThrows: false; canEnter: boolean[] } => {
+      if (exprAlwaysThrows(sw.discriminant)) return { alwaysThrows: true };
       const cases = sw.cases as N[];
-      const targetIdx = cases.indexOf(targetCase);
-      if (targetIdx < 0) return true;
       const disc = staticValueOf(sw.discriminant);
       const canEnter = new Array<boolean>(cases.length).fill(false);
-      if (disc?.kind === "prim") {
-        let matched = false;
-        for (let i = 0; i < cases.length; i++) {
-          const c = cases[i]!;
-          if (c.test === null) continue;
+      let defIdx = -1;
+      let matched = false;
+      let matchAborted = false;
+      let canEnterEarlier = false;
+      for (let i = 0; i < cases.length; i++) {
+        const c = cases[i]!;
+        if (c.test === null) {
+          defIdx = i;
+          continue;
+        }
+        if (exprAlwaysThrows(c.test)) {
+          if (!canEnterEarlier) return { alwaysThrows: true };
+          matchAborted = true;
+          break;
+        }
+        if (disc?.kind === "prim") {
           const tv = staticValueOf(c.test);
           if (tv?.kind === "prim") {
             if (tv.value === disc.value) {
               canEnter[i] = true;
               matched = true;
+              canEnterEarlier = true;
               break;
             }
           } else {
             canEnter[i] = true;
+            canEnterEarlier = true;
           }
+        } else {
+          canEnter[i] = true;
+          canEnterEarlier = true;
         }
-        if (!matched) {
-          const defIdx = cases.findIndex((c) => c.test === null);
-          if (defIdx >= 0) canEnter[defIdx] = true;
-        }
-      } else {
-        canEnter.fill(true);
       }
+      if (!matched && !matchAborted && defIdx >= 0) canEnter[defIdx] = true;
+      return { alwaysThrows: false, canEnter };
+    };
+    const switchCaseReachable = (sw: N, targetCase: N): boolean => {
+      const reach = switchReachability(sw);
+      if (reach.alwaysThrows) return false;
+      const cases = sw.cases as N[];
+      const targetIdx = cases.indexOf(targetCase);
+      if (targetIdx < 0) return true;
       let flowing = false;
       for (let i = 0; i < cases.length; i++) {
-        if (canEnter[i]) flowing = true;
+        if (reach.canEnter[i]) flowing = true;
         if (i === targetIdx) return flowing;
         if (flowing && (cases[i]!.consequent as N[]).some((s) => alwaysExits(s))) flowing = false;
       }

@@ -11,6 +11,7 @@ import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
 import { doClassUntrusted } from "../rules/do-class-declaration.ts";
+import { scanGapUntrusted } from "../rules/heuristic-support.ts";
 import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
@@ -122,6 +123,7 @@ export const check: Command = (argv, ctx) =>
       ...configQueueUntrusted(model, actions),
       ...configMainUntrusted(model, actions),
       ...doClassUntrusted(model, actions),
+      ...scanGapUntrusted(model, actions),
       ...codeSnapshotUntrusted(model?.code),
     ];
     const overview = full ? [full.overview] : [];

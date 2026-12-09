@@ -233,7 +233,13 @@ describe("Codex round-31 R31-3 stale cited-code obligation state across attest, 
     const attested = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
     expect(attested.env.results[0]).toMatchObject({
       obligation: { id: obligation.id, status: "open", strength: "none" },
-      scan_gaps: ["src/helper.ts"],
+      scan_gap_count: 1,
+    });
+    expect(attested.env.results[0]).not.toHaveProperty("scan_gaps");
+    expect(attested.env.untrusted).toContainEqual({
+      source: `${decision.id}#scan_gaps[0]`,
+      provenance: "observed",
+      text: "src/helper.ts",
     });
     expect((attested.env.results[0] as { obligation: { last_run: Record<string, unknown> } }).obligation.last_run).not.toHaveProperty("code_digest");
     expect(attested.env.actions).toContainEqual(

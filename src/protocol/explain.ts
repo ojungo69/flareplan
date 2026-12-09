@@ -18,7 +18,8 @@ import { acceptance } from "./packet.ts";
 const MAX_DEP_BYTES = 1024 * 1024;
 
 /** A code dependency is a code fact key (`<kind>:<path>#<fn>`) or a file path such as a registered test. */
-const depFile = (key: string) => (CodeKey.safeParse(key).success ? key.slice(key.indexOf(":") + 1, key.lastIndexOf("#")) : key);
+const depFile = (key: string, registeredTests?: ReadonlySet<string>) =>
+  !registeredTests?.has(key) && CodeKey.safeParse(key).success ? key.slice(key.indexOf(":") + 1, key.lastIndexOf("#")) : key;
 
 /**
  * The current value of each dependency the decision recorded, computed the way review records it. A dependency
@@ -32,6 +33,7 @@ export function currentDeps(d: Decision, m: Model, files: ReadonlyMap<string, Di
       return v === undefined ? [] : [[k, v] as const];
     }));
   const codeKeys = new Set(m.code.facts.map((f) => f.key));
+  const registeredTests = new Set(d.obligations.map((o) => o.test.file));
   return {
     requirements: pick(Object.keys(d.deps.requirements), (id) => m.requirements.find((r) => r.id === id)?.digest),
     facts: pick(Object.keys(d.deps.facts), (id) => {
@@ -39,7 +41,7 @@ export function currentDeps(d: Decision, m: Model, files: ReadonlyMap<string, Di
       // As review records it: a fact changes when its quote or context changes (spec §7.1).
       return f && digest({ quote: f.quote_digest, context: f.context_digest });
     }),
-    code: pick(Object.keys(d.deps.code), (k) => (CodeKey.safeParse(k).success && !codeKeys.has(k) ? undefined : files.get(depFile(k)))),
+    code: pick(Object.keys(d.deps.code), (k) => (!registeredTests.has(k) && CodeKey.safeParse(k).success && !codeKeys.has(k) ? undefined : files.get(depFile(k, registeredTests)))),
     snapshot: m.account?.id ?? null,
     rules: Object.fromEntries(ALL_RULES.map((r) => [r.id, r.version])),
   };

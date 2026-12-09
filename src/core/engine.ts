@@ -6,6 +6,7 @@ import { snapshotStaleness } from "../collect/account/inventory.ts";
 import { loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../collect/config/inheritance.ts";
+import { loadProjectConfig } from "../collect/config/load.ts";
 import { loadCatalog } from "../discover/catalog.ts";
 import type { ModelPart, Rule } from "../rules/types.ts";
 import { NOT_INITIALIZED } from "./actions.ts";
@@ -14,8 +15,10 @@ import { didYouMean, FlareplanError } from "./errors.ts";
 import { makeId } from "./ids.ts";
 import { openLedger } from "./ledger.ts";
 import { cleanOrphanPublishLink, isSecretsFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
+import { loadRegistry } from "./registry.ts";
 import type { ErrorInfo } from "./schema/actions.ts";
 import type { AccountSnapshot } from "./schema/account.ts";
+import type { ProjectConfig } from "./schema/config.ts";
 import { ProjectSettings, RequirementInput } from "./schema/inputs.ts";
 import type { Catalog, Model } from "./schema/model.ts";
 import { parseInput, type PositionOf, readYaml } from "./schema/parse.ts";
@@ -195,6 +198,24 @@ export async function loadModel(root: StateRoot, opts: { now: string; account?: 
   const account = opts.account !== undefined ? opts.account : await loadLatestAccountSnapshot(root);
   const obligationTests = await readObligationTests(root, decisions);
   return { settings, config: code.config, code, account, requirements, decisions, obligationTests, facts, catalog, inheritance: loadInheritanceTable(), now: opts.now };
+}
+
+/** Collects hashed account IDs from the registry, latest snapshot, and project config for bare-ID reason redaction. */
+export async function knownAccountHashes(root: StateRoot, cfg?: ProjectConfig | null): Promise<Set<string>> {
+  const hashes = new Set<string>();
+  const reg = await loadRegistry().catch(() => null);
+  for (const a of reg?.accounts ?? []) hashes.add(a.hash);
+  const snap = await loadLatestAccountSnapshot(root).catch(() => null);
+  if (snap?.account.hash) hashes.add(snap.account.hash);
+  let config = cfg;
+  if (config === undefined) {
+    const settings = await loadSettings(root).catch(() => null);
+    if (settings) config = (await loadProjectConfig(root.repo, settings).catch(() => null))?.config ?? null;
+  }
+  for (const env of config?.environments ?? []) {
+    if (env.account_id_hash) hashes.add(env.account_id_hash);
+  }
+  return hashes;
 }
 
 const DEAD_DECISIONS: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);

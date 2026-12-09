@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { digestText } from "./canonical.ts";
 import { ID_RE } from "./ids.ts";
 import { UNSAFE_CHARS } from "./schema/common.ts";
 
@@ -46,15 +47,34 @@ const LOCAL_HOME_RE =
       )
     : null;
 
-function redactPiiAndSecrets(text: string): string {
-  const scrubbed = redactOutput(text, { accountIds: [] })
+const ACCOUNT_ID_CTX = /\b(account(?:[\s_-]*id)?(?:\s*[:=]\s*|\s+))[0-9a-f]{32}(?![0-9a-f])/gi;
+const ACCOUNT_URL_ID = /(dash\.cloudflare\.com\/|\/accounts\/)[0-9a-f]{32}(?![0-9a-f])/gi;
+const HEX32 = /\b[0-9a-f]{32}\b/gi;
+
+export interface StoredReasonRedactOpts {
+  accountIds?: readonly string[];
+  accountHashes?: ReadonlySet<string>;
+}
+
+function redactAccountIds(text: string, accountHashes?: ReadonlySet<string>): string {
+  const scrubbed = text
+    .replace(ACCOUNT_ID_CTX, "$1<account>")
+    .replace(ACCOUNT_URL_ID, "$1<account>");
+  if (!accountHashes || accountHashes.size === 0) return scrubbed;
+  return scrubbed.replace(HEX32, (m) =>
+    accountHashes.has(digestText(m)) || accountHashes.has(digestText(m.toLowerCase())) ? "<account>" : m,
+  );
+}
+
+function redactPiiAndSecrets(text: string, opts?: StoredReasonRedactOpts): string {
+  const scrubbed = redactAccountIds(redactOutput(text, { accountIds: [...(opts?.accountIds ?? [])] }), opts?.accountHashes)
     .replace(EMAIL_RE, "<redacted>")
     .replace(HOME_PATH_TOKEN, "$1<redacted>");
   return LOCAL_HOME_RE ? scrubbed.replace(LOCAL_HOME_RE, "$1<redacted>") : scrubbed;
 }
 
-/** Strips hidden characters, collapses whitespace, and redacts credentials, emails, and home paths before persisting reasons. */
-export function cleanStoredReason(reason: string): string {
-  const first = redactPiiAndSecrets(reason).replace(HIDDEN, "").replace(/\s+/g, " ").trim();
-  return redactPiiAndSecrets(first);
+/** Strips hidden characters, collapses whitespace, and redacts credentials, account IDs, emails, and home paths before persisting reasons. */
+export function cleanStoredReason(reason: string, opts?: StoredReasonRedactOpts): string {
+  const first = redactPiiAndSecrets(reason, opts).replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  return redactPiiAndSecrets(first, opts);
 }

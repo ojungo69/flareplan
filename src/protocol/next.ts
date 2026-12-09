@@ -80,14 +80,16 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
           blockedAttest.add(o.id);
           if (!scanBlockedDecisions.has(d.id)) {
             scanBlockedDecisions.add(d.id);
+            const uniqueGapCount = new Set(gaps).size;
             out.push(
               makeAction(`next:${d.id}:scan-incomplete`, {
                 kind: "ask_user",
                 actor: "user",
                 blocking: [d.id],
                 template: "obligation_code_scan_incomplete",
+                params: { gap_count: uniqueGapCount, reason: "code_scan_incomplete" },
                 argv: ["check"],
-                doneWhen: `Restore readable, statically discoverable source for the skipped inputs, then attest ${o.id} again.`,
+                doneWhen: `Restore readable, statically discoverable source for the ${uniqueGapCount} skipped input(s), then attest ${o.id} again.`,
               }),
             );
           }

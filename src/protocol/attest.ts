@@ -640,14 +640,16 @@ export function followUp({ decision: d, obligation: o, reason: mainReason, contr
     ];
   }
   if (scan_gaps && scan_gaps.length > 0) {
+    const uniqueGapCount = new Set(scan_gaps).size;
     return [
       makeAction(`attest:${o.id}:scan-incomplete`, {
         kind: "ask_user",
         actor: "user",
         blocking: [d.id],
         template: "obligation_code_scan_incomplete",
+        params: { gap_count: uniqueGapCount, reason: "code_scan_incomplete" },
         argv: ["check"],
-        doneWhen: `Restore readable, statically discoverable source for the skipped inputs (${scan_gaps.slice(0, 3).join(", ")}), then attest ${o.id} again.`.slice(0, 300),
+        doneWhen: `Restore readable, statically discoverable source for the ${uniqueGapCount} skipped input(s), then attest ${o.id} again.`.slice(0, 300),
       }),
     ];
   }

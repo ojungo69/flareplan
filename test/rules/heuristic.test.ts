@@ -9,6 +9,7 @@ import { configPlaintextSecret } from "../../src/rules/config-plaintext-secret.t
 import { d1CheckThenAct } from "../../src/rules/d1-check-then-act.ts";
 import { doClassDeclaration } from "../../src/rules/do-class-declaration.ts";
 import { HEURISTIC_RULES } from "../../src/rules/heuristic.ts";
+import { scanGapUntrusted } from "../../src/rules/heuristic-support.ts";
 import { kvAtomicRequirement } from "../../src/rules/kv-atomic-requirement.ts";
 import { kvFlagPropagation } from "../../src/rules/kv-flag-propagation.ts";
 import { queuesBatchRedelivery } from "../../src/rules/queues-batch-redelivery.ts";
@@ -949,7 +950,9 @@ describe("review regressions", () => {
     const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q });
     const code = { ...m.code, scope: { ...m.code.scope, not_examined: [{ item: "src/helper.ts", reason: "too_large" as const }] } };
     const [r] = await run({ ...m, code }, [queuesIdempotency]);
-    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", done_when: expect.stringContaining("src/helper.ts") }] });
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", why: { template: "obligation_code_scan_incomplete", params: { gap_count: 1, reason: "code_scan_incomplete" } } }] });
+    expect(r!.actions[0]!.done_when).not.toContain("src/helper.ts");
+    expect(scanGapUntrusted({ ...m, code }, r!.actions)).toEqual([{ source: `code snapshot ${code.id}#scan_gaps[0]`, provenance: "observed", text: "src/helper.ts" }]);
   });
 
   it("names a missing cited helper in the review action", async () => {
