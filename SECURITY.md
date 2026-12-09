@@ -7,7 +7,8 @@ A way to break one of those promises is a vulnerability.
 ## Reporting a vulnerability
 
 Report it privately through GitHub: on the repository's **Security** tab, choose **Report a vulnerability**
-(https://github.com/ojungo69/flareplan/security/advisories/new). Please do not open a public issue for it.
+(https://github.com/ojungo69/flareplan/security/advisories/new). Please do not open a public issue for it. If that
+button is not offered, open an issue that asks only for a private way to report, with no details of the problem.
 
 Include the version (`flareplan --version`), your Node.js version and operating system, the command you ran, and a
 minimal reproduction. Use fake values in it: no real account IDs, tokens or private code.

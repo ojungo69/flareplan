@@ -32,8 +32,8 @@ and, for PR B, `docs/superpowers/specs/2026-12-10-decisions.md` (Japanese).
 - Gates before every commit: `pnpm typecheck && pnpm test && pnpm eval:dev`; `./scripts/clean-corpus.sh` and
   `pnpm mutation` where `AGENTS.md` asks for them; from PR A on, `pnpm test:pack` after any change to what ships.
 - No new runtime dependency. No new development dependency without a reason written in the pull request.
-- Plain English for code, comments, docs, commits and pull requests; the design, its plan and the decisions document
-  stay Japanese.
+- Plain English for code, comments, docs, commits, pull requests and this plan; the 2026-12-06 design and its plan,
+  and the decisions document, are Japanese.
 - No secrets, account IDs, email addresses or home paths anywhere; fixtures use obviously fake values.
 - `engines.node` is `>=22.18`, and CI proves it on Node 22, 24 and 26.
 
@@ -193,4 +193,6 @@ the PR, and the merge.
 ### Task C4: release 0.1.0
 
 - [ ] `CHANGELOG.md` dated; `npm publish` after the owner signs in; tag `v0.1.0`; a GitHub release; then ask the
-  owner about making the repository public; once public: topics, description and private vulnerability reporting.
+  owner about making the repository public. In the same step as the visibility change, turn on private vulnerability
+  reporting (`gh api -X PUT repos/ojungo69/flareplan/private-vulnerability-reporting`, then read it back), which
+  `SECURITY.md` names as the private channel; then topics and the description.

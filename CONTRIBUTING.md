@@ -40,8 +40,9 @@ Also, depending on what you changed:
 | `src/rules/`, `src/core/`, `src/protocol/`, `src/collect/`, `src/changes/`, `src/discover/` or `src/cost/` | `pnpm mutation` | every mutant killed; it rewrites `docs/eval/mutation.md`, so commit that file too |
 | `package.json`, `plugin/`, `catalog/` or the build | `pnpm test:pack` | `pack-smoke: ok` (it packs, installs the tarball and runs it) |
 
-CI runs all of them on every pull request, on Node 22, 24 and 26. When a number in `docs/eval/` changes, update both
-READMEs where they quote it.
+CI runs them on every pull request: typecheck, the tests, the dev cases, the build and the package test on Node 22, 24
+and 26, and the corpus and the mutation list on Node 26. When a number in `docs/eval/` changes, update both READMEs
+where they quote it.
 
 ## Writing a change
 
@@ -82,7 +83,10 @@ the license says.
 
 ## Releasing (maintainers)
 
-1. On `main`, with CI green: set `version` in `package.json`, and in `CHANGELOG.md` turn `Unreleased` into that
-   version with today's date.
-2. `pnpm test:pack`, then `npm publish` (its `prepack` script builds `dist/`).
-3. Tag the commit `v<version>`, push the tag, and create a GitHub release from that section of `CHANGELOG.md`.
+1. On a branch, set the new version in all three places: `version` in `package.json`, `version` in
+   `plugin/.claude-plugin/plugin.json` and `VERSION` in `src/core/output.ts` (`test/version.test.ts` fails if they
+   differ). In `CHANGELOG.md`, turn `Unreleased` into that version with today's date. Open a pull request and merge it
+   once it meets the merge criteria.
+2. Check out the merged commit on `main` with a clean working tree (`git status` shows nothing) and CI green on it.
+   Run `pnpm test:pack`, then `npm publish` (its `prepack` script builds `dist/`).
+3. Tag that same commit `v<version>`, push the tag, and create a GitHub release from that section of `CHANGELOG.md`.

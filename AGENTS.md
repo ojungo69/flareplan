@@ -33,7 +33,8 @@ local only), read it first: it says who leads the work and what comes next.
 - A rule whose results change bumps its `version`, so cached results of the old version are not reused.
 - `pnpm build` must keep working; `plugin/scripts/flareplan` prefers `src/cli.ts`. After changes to what ships
   (`package.json`, `plugin/`, `catalog/` or the build), also run `pnpm test:pack`.
-- CI (`.github/workflows/ci.yml`) runs every gate on every pull request, on Node 22, 24 and 26.
+- CI (`.github/workflows/ci.yml`) runs on every pull request: typecheck, the tests, the dev cases, the build and
+  `pnpm test:pack` on Node 22, 24 and 26; `./scripts/clean-corpus.sh` and `pnpm mutation` on Node 26.
 - Run every command to completion and read its result before you go on; never end a turn while a command still runs.
 
 ## Boundaries

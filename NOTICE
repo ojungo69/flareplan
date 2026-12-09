@@ -6,15 +6,28 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 It includes the third-party material below, which keeps its own license.
 
 1. Quotations in catalog/facts.seed.json (shipped in the npm package) and in
-   docs/research/2026-12-06-source-facts.json: short excerpts, each recorded with
-   the URL it was taken from.
-   - Excerpts of the Cloudflare developer documentation
-     (https://developers.cloudflare.com, source https://github.com/cloudflare/cloudflare-docs)
-     are © Cloudflare, Inc. and used under the Creative Commons Attribution 4.0
-     International license (https://creativecommons.org/licenses/by/4.0/). They are
-     excerpted, not modified otherwise.
-   - The other excerpts (other projects' documentation and source files) remain the
-     work of their authors, at the URLs recorded with them.
+   docs/research/2026-12-06-source-facts.json: short excerpts, mostly one sentence
+   or one line, each recorded with the URL it was taken from and quoted as the
+   evidence for a fact. They remain the work of their authors:
+   - The Cloudflare developer documentation (https://developers.cloudflare.com,
+     source https://github.com/cloudflare/cloudflare-docs): © Cloudflare, Inc., under
+     the Creative Commons Attribution 4.0 International license
+     (https://creativecommons.org/licenses/by/4.0/). Excerpted, not otherwise modified.
+   - Apache-2.0: cloudflare/skills, cloudflare/mcp, infracost/infracost,
+     thomvaill/log4brains, turbot/steampipe-plugin-cloudflare, and the typescript npm
+     package.
+   - MIT: nodejs/node, microsoft/node-jsonc-parser, colinhacks/zod, oxc-project/oxc
+     (and the oxc-parser npm package), BichengWang/ai-decision-system,
+     nickhulls/edgepilot-cloudflare-ai-advisor, tosin2013/mcp-adr-analysis-server,
+     and tractorjuice/arc-kit (its MIT-licensed part).
+   - MIT and Apache-2.0 (a project moving from one to the other):
+     modelcontextprotocol/typescript-sdk.
+   - MIT OR CC0-1.0: adr/madr. ISC: eemeli/yaml. BSD-3-Clause: squirrelchat/smol-toml.
+   - GPL-3.0-or-later: npryce/adr-tools (one-line quotations of its README, license,
+     template and script).
+   - The Infracost documentation (https://www.infracost.io): © Infracost.
+   Each project's license text is in its repository, at the URLs recorded with the
+   quotations.
 
 The material below is in the source repository only, as test data and build input;
 it is not part of the npm package.

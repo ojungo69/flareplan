@@ -6,7 +6,8 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Weekly, so that a date in a rule or fixture, or a new release of a dependency, cannot break main unnoticed.
+    # Weekly, to catch a date in a rule or fixture, or a new release of a dependency, that breaks main. Best effort:
+    # GitHub pauses scheduled runs after 60 days without activity in the repository.
     - cron: "17 4 * * 1"
 
 permissions:
@@ -20,7 +21,8 @@ jobs:
   test:
     name: test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The suite takes about 15 minutes on Node 26 and half as long again on Node 22 on a hosted runner.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -39,9 +41,13 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm eval:dev
+      # The npm package runs dist/, so build and run it on every supported Node line, not only the newest.
+      - run: pnpm build
+      - name: npm package (pack, install, run)
+        run: pnpm test:pack
 
   gates:
-    name: build, package, corpus, mutation
+    name: corpus, mutation
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -54,9 +60,6 @@ jobs:
           node-version: "26"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - name: npm package (pack, install, run)
-        run: pnpm test:pack
       - name: false positives on the official templates
         run: |
           ./scripts/clean-corpus.sh > "$RUNNER_TEMP/corpus.jsonl"
