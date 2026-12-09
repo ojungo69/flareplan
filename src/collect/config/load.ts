@@ -1,13 +1,13 @@
 import { digestText, type Digest } from "../../core/canonical.ts";
 import { FlareplanError } from "../../core/errors.ts";
-import { readFileCapped, safePath } from "../../core/paths.ts";
+import { containsHomePath, readFileCapped, safePath } from "../../core/paths.ts";
 import type { Scope } from "../../core/schema/common.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { bracketDepth } from "../code/scan.ts";
 import { detectConfig } from "./detect.ts";
 import { loadInheritanceTable } from "./inheritance.ts";
-import { type EnvTsconfig, normalizeConfig } from "./normalize.ts";
+import { HOME_PATH_REASON, type EnvTsconfig, normalizeConfig } from "./normalize.ts";
 import { readConfigTs, readJsonc, readToml, type RawConfigRead } from "./read.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -89,8 +89,15 @@ export async function loadProjectConfig(repo: string, settings: ProjectSettings)
   // What the reader could not resolve is reported, not dropped (spec §6.6 scope).
   for (const d of config.dynamic) notExamined.push({ item: item(`${chosen.file}#${d.path}`), reason: "unsupported_syntax" });
   for (const k of config.unknown_keys) notExamined.push({ item: item(`${chosen.file}#${k.path}`), reason: "unknown_binding_kind" });
-  for (const env of config.environments) {
-    for (const u of env.unresolved) notExamined.push({ item: item(`${chosen.file}#${env.name === "default" ? "" : `env.${env.name}.`}${u.key}`), reason: "other" });
+  for (const [envIndex, env] of config.environments.entries()) {
+    const isTop = envIndex === 0 && env.name === "default";
+    const envPrefix = isTop ? "" : containsHomePath(env.name) ? `environments[${envIndex}].` : `env.${env.name}.`;
+    for (const u of env.unresolved) {
+      notExamined.push({
+        item: item(`${chosen.file}#${envPrefix}${u.key}`),
+        reason: u.reason === HOME_PATH_REASON ? "outside_root" : "other",
+      });
+    }
   }
   return { config, file, notExamined, tsconfigByEnv: meta.tsconfigs };
 }

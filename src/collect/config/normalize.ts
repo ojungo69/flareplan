@@ -1,4 +1,5 @@
 import { digestText, type Digest } from "../../core/canonical.ts";
+import { containsHomePath } from "../../core/paths.ts";
 import type { Binding, EnvConfig, InheritanceTable, ProjectConfig } from "../../core/schema/config.ts";
 import { parsePathKey, type RawConfigRead } from "./read.ts";
 
@@ -44,6 +45,9 @@ export const REMOTE_KEYS: ReadonlySet<string> = new Set([
 /** The reason a key cleared by a non-literal part is unresolved; exported so a rule can tell it from the others. */
 export const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
 
+/** The reason a config path pointing into a home directory is omitted from snapshots and diagnostics. */
+export const HOME_PATH_REASON = "points to a home-directory path outside the repository, so the raw path is omitted";
+
 function varBinding(name: string, value: unknown): Binding {
   const kept = !SECRET_NAME.test(name) && (typeof value === "string" || typeof value === "number") && /^\d+$/.test(String(value));
   const t = typeof value;
@@ -60,6 +64,9 @@ function varBinding(name: string, value: unknown): Binding {
 /** `cleared`: entries a spread or computed part emptied (see clearContainer), whose keys not written after it are unknown. */
 function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Binding[] {
   const out: Binding[] = [];
+  const pushUnresolved = (key: string, reason: string) => {
+    if (!unresolved.some((u) => u.key === key && u.reason === reason)) unresolved.push({ key, reason });
+  };
   const each = (key: string, list: Obj[], nameKey: string, make: (b: Obj, name: string) => Binding) => {
     for (const b of list) {
       const name = str(b[nameKey]);
@@ -88,15 +95,22 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     return cleared.has(b) ? "" : null;
   };
   each("kv_namespaces", list("kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
-  each("d1_databases", list("d1_databases", v.d1_databases), "binding", (b, name) => ({
-    type: "d1",
-    name,
-    database_id: optional(b, "database_id"),
-    database_name: str(b.database_name),
-    migrations_dir: str(b.migrations_dir),
-    ...(typeof b.migrations_pattern === "string" ? { migrations_pattern: b.migrations_pattern } : {}),
-    remote: remote(b, "d1_databases"),
-  }));
+  each("d1_databases", list("d1_databases", v.d1_databases), "binding", (b, name) => {
+    const rawDir = str(b.migrations_dir);
+    const homeDir = rawDir !== null && containsHomePath(rawDir);
+    const rawPattern = typeof b.migrations_pattern === "string" ? b.migrations_pattern : null;
+    const homePattern = rawPattern !== null && containsHomePath(rawPattern);
+    if (homeDir || homePattern) pushUnresolved("d1_databases", HOME_PATH_REASON);
+    return {
+      type: "d1",
+      name,
+      database_id: optional(b, "database_id"),
+      database_name: str(b.database_name),
+      migrations_dir: homeDir ? null : rawDir,
+      ...(rawPattern !== null && !homePattern ? { migrations_pattern: rawPattern } : {}),
+      remote: remote(b, "d1_databases"),
+    };
+  });
   // Left out, a bucket is in the default jurisdiction; in a cleared entry that is not known unless written after the spread.
   const jurisdiction = (b: Obj) => {
     if (Object.hasOwn(b, "jurisdiction")) return str(b.jurisdiction);
@@ -147,9 +161,13 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: 
   const topName = str(top.name);
   const own = name === "default" || typeof v.name === "string";
   const rawMain = Object.hasOwn(v, "main") ? v.main : undefined;
-  const main = typeof rawMain === "string" && rawMain.trim() !== "" ? rawMain : null;
+  const homeMain = typeof rawMain === "string" && containsHomePath(rawMain);
+  const main = typeof rawMain === "string" && rawMain.trim() !== "" && !homeMain ? rawMain : null;
   if (rawMain !== undefined && main === null && !unresolved.some((u) => u.key === "main")) {
-    unresolved.push({ key: "main", reason: "is not a non-empty string, so the entrypoint is not known" });
+    unresolved.push({
+      key: "main",
+      reason: homeMain ? HOME_PATH_REASON : "is not a non-empty string, so the entrypoint is not known",
+    });
   }
   return {
     name,

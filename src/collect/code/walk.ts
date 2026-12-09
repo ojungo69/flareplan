@@ -1,7 +1,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { FlareplanError } from "../../core/errors.ts";
-import { readFileCapped, safePath } from "../../core/paths.ts";
+import { containsHomePath, readFileCapped, safePath } from "../../core/paths.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import { type BindingKinds, type ParsedFile, parseSources, type SourceFile } from "./scan.ts";
 import type { InlineTypeMode } from "./tsconfig.ts";
@@ -49,6 +49,10 @@ const EXAMPLE_FILES = new Set([".dev.vars.example", ".env.example"]);
 
 /** A file under the repo, never through a symlink (spec §8.1); null and a scope entry when it cannot be read. */
 export async function readInside(repo: string, rel: string, maxBytes: number, notExamined: NotExamined): Promise<string | null> {
+  if (containsHomePath(rel)) {
+    notExamined.push({ item: "home-path target omitted", reason: "outside_root" });
+    return null;
+  }
   // The single read path, so a config `main` or an import cannot point it at a secrets file.
   const name = posix.basename(posix.normalize(rel.replaceAll("\\", "/")));
   if (SECRET_FILE.test(name.toLowerCase()) && !EXAMPLE_FILES.has(name)) {
@@ -214,7 +218,10 @@ async function resolveImport(repo: string, from: string, spec: string, notExamin
   if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
     // `#x`, `~/x`, `@/x` and `/x` are never npm packages: path aliases (tsconfig paths, package imports) not followed.
     // shortcut: a workspace package (`@acme/db`) looks like any npm package and is skipped without a note.
-    if (/^(?:#|~\/|@\/|\/)/.test(spec)) notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+    if (/^(?:#|~\/|@\/|\/)/.test(spec)) {
+      if (containsHomePath(spec)) notExamined.push({ item: `${from}: home-path import omitted`.slice(0, 300), reason: "outside_root" });
+      else notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+    }
     return null;
   }
   const base = posix.normalize(posix.join(posix.dirname(from), spec));

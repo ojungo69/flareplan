@@ -1,5 +1,6 @@
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
+import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -142,7 +143,7 @@ export function configQueueUntrusted(model: Model | null, actions: readonly Acti
   const seen = new Set<string>();
   const out: Untrusted[] = [];
   const push = (source: string, text: string | null) => {
-    if (!text) return;
+    if (!text || containsHomePath(text)) return;
     const key = `${source}\0${text}`;
     if (seen.has(key)) return;
     seen.add(key);

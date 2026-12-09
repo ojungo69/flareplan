@@ -1,7 +1,9 @@
 import { posix } from "node:path";
 import { codeSnapshotReexportUntrusted, resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
+import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
+import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -10,7 +12,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 27,
+  version: 28,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -172,12 +174,17 @@ export const doClassDeclaration: Rule = {
           let doneWhen = `${b.class_name} is declared in exports and found in the code, or the binding is confirmed to belong to another Worker`;
           if (inExports) {
             if (mainUnresolved) {
+              const homeMain = env.unresolved.some((u) => u.key === "main" && u.reason === HOME_PATH_REASON);
               resultSubject = bindingPath;
-              message = `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} could not be read literally, so whether it exports that class is not known.`;
+              message = homeMain
+                ? `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} points outside the repository, so whether it exports that class is not known.`
+                : `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} could not be read literally, so whether it exports that class is not known.`;
               template = "do_class_export_unconfirmed";
               actionParams = { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath };
               argv = ["check"];
-              doneWhen = `main at ${mainPath} in the config is written literally and exports the Durable Object class bound at ${bindingPath}`;
+              doneWhen = homeMain
+                ? `main at ${mainPath} in the config points to a file inside the repository and exports the Durable Object class bound at ${bindingPath}`
+                : `main at ${mainPath} in the config is written literally and exports the Durable Object class bound at ${bindingPath}`;
             } else if (rawMain === null) {
               message = `${b.class_name} is declared in exports, but the config has no readable entrypoint (main), so whether the Worker exports that class is not known.`;
             } else if (!entryExamined || m.code.scope.not_examined.length > 0) {
@@ -242,7 +249,7 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
   const seen = new Set<string>();
   const out: Untrusted[] = [];
   const push = (source: string, text: string | null | undefined) => {
-    if (!text) return;
+    if (!text || containsHomePath(text)) return;
     const key = `${source}\0${text}`;
     if (seen.has(key)) return;
     seen.add(key);

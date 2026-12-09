@@ -313,6 +313,15 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       return upd;
     };
     let conflictClearedUnknown = false;
+    const hasKnownSchema = tableInfo?.whole === true && !tableInfo.unknownSchema;
+    const rowidMentionCount = Array.isArray(supplied)
+      ? supplied.filter((col) => col === rowidPkCol || isUnshadowedRowid(col)).length
+      : 0;
+    const hasRowidCollision = hasKnownSchema
+      ? rowidMentionCount > 1
+      : Array.isArray(supplied) && supplied.length > 1 && supplied.some(maybeUnshadowedRowid);
+    const collidesWithRowid = (col: string): boolean =>
+      hasRowidCollision && (!hasKnownSchema || col === rowidPkCol || isUnshadowedRowid(col));
     if (shape.ignoresDuplicate && !shape.conditional && supplied !== null && (tableInfo?.whole || tableInfo?.unknownSchema || dirInfo?.unknownSchema)) {
       const effectiveSupplied =
         supplied === "all"
@@ -320,10 +329,6 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
           : rowidPkCol !== null
             ? supplied.map((col) => (isUnshadowedRowid(col) ? rowidPkCol : col))
             : supplied;
-      const rowidMentionCount = Array.isArray(supplied)
-        ? supplied.filter((col) => col === rowidPkCol || isUnshadowedRowid(col)).length
-        : 0;
-      const hasRowidCollision = rowidMentionCount > 1;
       const fixedNonNull = new Set(fixedNonNullCols ?? []);
       const knownNull = new Set(knownNullCols ?? []);
       const rowidSameNonNull = rowidSameNonNullCols ?? [];
@@ -420,6 +425,16 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       f.mitigations.includes("checks_changes") ||
       f.mitigations.includes("on_conflict") ||
       f.mitigations.includes("returning");
+    if (hasRowidCollision && (f.same_value_columns?.some(collidesWithRowid) || f.non_null_columns?.some(collidesWithRowid))) {
+      const nextSame = (f.same_value_columns ?? []).filter((col) => !collidesWithRowid(col));
+      const nextNonNull = (f.non_null_columns ?? []).filter((col) => !collidesWithRowid(col));
+      const { same_value_columns: _s, non_null_columns: _n, ...rest } = f;
+      f = {
+        ...rest,
+        ...(nextSame.length > 0 ? { same_value_columns: nextSame } : {}),
+        ...(nextNonNull.length > 0 ? { non_null_columns: nextNonNull } : {}),
+      };
+    }
     const same = f.same_value_columns ?? [];
     const nonNull = f.non_null_columns ?? [];
     const fails = (c: Constraint) => !c.ownConflict || ownsConflict(write.sql, c.columns);

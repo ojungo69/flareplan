@@ -386,8 +386,9 @@ export function singleRowInsertValues(sql: string): Map<string, string> {
 }
 
 /**
- * The value a one-row `INSERT … (columns) VALUES (…)` gives each column, as pinnedValues writes it; none for other
- * statements or multi-column INSERTs that name SQLite rowid aliases alongside another column.
+ * The schema-less column-to-value map of a one-row `INSERT … (columns) VALUES (…)` as `pinnedValues` writes it; none
+ * for multi-column INSERTs naming SQLite rowid aliases alongside another column, because without the table schema we
+ * cannot tell whether the other column is its INTEGER PRIMARY KEY alias. Schema-aware checks use `singleRowInsertValues`.
  * shortcut: without a column list the values follow the table's column order, which is not read here, so such an
  * INSERT gives none; read the order from the migrations if that hides real constraints.
  */

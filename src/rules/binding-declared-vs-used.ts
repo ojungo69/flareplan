@@ -2,8 +2,10 @@ import { posix } from "node:path";
 import { snapshotStale } from "../collect/account/inventory.ts";
 import { configEntrypoints, resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { CONFIG_NAMES } from "../collect/config/detect.ts";
+import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
+import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { AccountSnapshot } from "../core/schema/account.ts";
@@ -85,7 +87,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 24,
+  version: 25,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -133,7 +135,8 @@ export const bindingDeclaredVsUsed: Rule = {
         const isDefault = envIndex === 0 && env.name === "default";
         const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
         const configPath = isDefault ? "main" : `environments[${envIndex}].main`;
-        const unresolvedKeys = env.unresolved.filter((u) => u.key === "*" || u.key === "main").map((u) => u.key);
+        const unresolvedEntries = env.unresolved.filter((u) => u.key === "*" || u.key === "main");
+        const homeMain = unresolvedEntries.some((u) => u.key === "main" && u.reason === HOME_PATH_REASON);
         out.push(
           result(rule, {
             subject,
@@ -141,15 +144,22 @@ export const bindingDeclaredVsUsed: Rule = {
             provenance: "observed",
             status: "unknown",
             severity: "high",
-            message: isDefault
-              ? "The entrypoint (main) for the default environment could not be read literally, so binding usage for default could not be checked."
-              : `The entrypoint (main) for environments[${envIndex}] could not be read literally, so binding usage for that environment could not be checked.`,
+            message: homeMain
+              ? isDefault
+                ? "The entrypoint (main) for the default environment points outside the repository, so binding usage for default could not be checked."
+                : `The entrypoint (main) for environments[${envIndex}] points outside the repository, so binding usage for that environment could not be checked.`
+              : isDefault
+                ? "The entrypoint (main) for the default environment could not be read literally, so binding usage for default could not be checked."
+                : `The entrypoint (main) for environments[${envIndex}] could not be read literally, so binding usage for that environment could not be checked.`,
             evidence: [{ type: "config", file: config.file, path: configPath }],
             scope: {
               ...scope,
               not_examined: [
                 ...scope.not_examined,
-                ...unresolvedKeys.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: "unsupported_syntax" as const })),
+                ...unresolvedEntries.slice(0, 20).map((u) => ({
+                  item: u.key.slice(0, 300),
+                  reason: u.key === "main" && u.reason === HOME_PATH_REASON ? ("outside_root" as const) : ("unsupported_syntax" as const),
+                })),
               ],
             },
             actions: [
@@ -159,9 +169,13 @@ export const bindingDeclaredVsUsed: Rule = {
                 template: "config_unresolved_main",
                 params: { binding: "main", env_index: envIndex, config_path: configPath },
                 argv: ["check"],
-                doneWhen: isDefault
-                  ? "main is written literally in the config for default"
-                  : `main is written literally in the config for environments[${envIndex}]`,
+                doneWhen: homeMain
+                  ? isDefault
+                    ? "main in the config for default points to a file inside the repository"
+                    : `main in the config for environments[${envIndex}] points to a file inside the repository`
+                  : isDefault
+                    ? "main is written literally in the config for default"
+                    : `main is written literally in the config for environments[${envIndex}]`,
               }),
             ],
           }),
@@ -361,21 +375,25 @@ export const bindingDeclaredVsUsed: Rule = {
             continue;
           }
         }
+        const isDefault = envIndex === 0 && env.name === "default";
+        const envRef = isDefault ? "default" : `environments[${envIndex}]`;
+        const configPath = isDefault ? "tsconfig" : `environments[${envIndex}].tsconfig`;
+        const actionSubject = `${envRef}.${name}`;
         out.push(
           result(rule, {
             ...base,
             status: "unknown",
             severity: "high",
-            message: `${name} may be pulled in through an inline type-only import/re-export whose runtime retention is unknown, and is not confirmed declared for the ${env.name} environment.`.slice(0, 500),
+            message: `${name} may be pulled in through an inline type-only import/re-export whose runtime retention is unknown, and is not confirmed declared for ${envRef}.`.slice(0, 500),
             evidence: [...codeRefs, ...(fromTop ? [{ type: "config" as const, file: config.file, path: configKeyOf(fromTop) }] : [])],
             actions: [
-              makeAction(`binding.declared-vs-used:${subject}`, {
+              makeAction(`binding.declared-vs-used:${actionSubject}`, {
                 kind: "ask_user",
                 actor: "user",
                 template: "inline_type_import_unknown",
-                params: { binding: name, env: env.name },
+                params: { binding: name, env_index: envIndex, config_path: configPath },
                 argv: ["check"],
-                doneWhen: `tsconfig.json sets verbatimModuleSyntax explicitly, the import uses import type / export type, or ${name} is declared in the ${env.name} environment`.slice(0, 300),
+                doneWhen: `tsconfig sets verbatimModuleSyntax explicitly, the import uses import type / export type, or ${name} is declared in ${envRef}`.slice(0, 300),
               }),
             ],
           }),
@@ -404,27 +422,34 @@ export const bindingDeclaredVsUsed: Rule = {
   },
 };
 
-/** External environment names and real Wrangler config paths for `config_unresolved_main` actions (spec §13.2). */
+/** External environment names and real Wrangler config paths for unresolved main and inline-type actions (spec §13.2). */
 export function configMainUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
   const cfg = model?.config;
   if (!cfg) return [];
   const seen = new Set<string>();
   const out: Untrusted[] = [];
   const push = (source: string, text: string | null) => {
-    if (!text) return;
+    if (!text || containsHomePath(text)) return;
     const key = `${source}\0${text}`;
     if (seen.has(key)) return;
     seen.add(key);
     out.push({ source, provenance: "observed", text });
   };
   for (const a of actions) {
-    if (a.why.template !== "config_unresolved_main") continue;
+    if (a.why.template !== "config_unresolved_main" && a.why.template !== "inline_type_import_unknown") continue;
     const ei = a.why.params.env_index;
-    const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : "main";
     if (typeof ei !== "number") continue;
     const env = cfg.environments[ei];
     if (!env) continue;
     const isTopLevel = ei === 0 && env.name === "default";
+    if (a.why.template === "inline_type_import_unknown") {
+      if (isTopLevel) continue;
+      const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : `environments[${ei}].tsconfig`;
+      push(`config ${cfg.file}#${configPath}.wrangler_path`, pathKey(["env", env.name, "tsconfig"]));
+      push(`config ${cfg.file}#${configPath}.env`, env.name);
+      continue;
+    }
+    const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : "main";
     const wranglerPath = isTopLevel ? "main" : pathKey(["env", env.name, "main"]);
     push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
     if (!isTopLevel) push(`config ${cfg.file}#${configPath}.env`, env.name);

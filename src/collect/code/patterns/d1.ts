@@ -1900,7 +1900,7 @@ function sameValues(
   const argsOf = (s: D1Stmt, r: D1Run) => (r.args?.length === paramCount(s.sql ?? "") ? r.args : null);
   const tests = checkRuns.filter((r) => r.at < last).map((r) => argsOf(check, r));
   const writes = writeRuns.filter((r) => r.at > after).map((r) => argsOf(write, r));
-  const given = insertedValues(write.sql ?? "");
+  const given = singleRowInsertValues(write.sql ?? "");
   const rawSqlGiven = singleRowInsertRawValues(write.sql ?? "");
   const rawGiven = singleRowInsertValues(write.sql ?? "");
   const checkPins = pinnedValues(check.sql ?? "");
