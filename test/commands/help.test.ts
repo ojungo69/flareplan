@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/cli.ts";
-import { type CommandHelp, HELP as HELP_TABLE } from "../../src/commands/help.ts";
-import { COMMANDS } from "../../src/commands/index.ts";
+import type { CommandHelp } from "../../src/commands/help.ts";
+import { COMMAND_HELP, COMMANDS } from "../../src/commands/index.ts";
 import { sandbox, type Sandbox } from "../cli/helpers.ts";
 
 let sb: Sandbox;
@@ -10,7 +10,7 @@ beforeEach(async () => {
 });
 afterEach(() => sb.cleanup());
 
-const HELP: Record<string, CommandHelp> = HELP_TABLE;
+const HELP: Record<string, CommandHelp> = COMMAND_HELP;
 const names = Object.keys(COMMANDS);
 type Listed = { name: string; summary: string; usage: string[]; person_only: boolean };
 const listed = (env: { results: unknown[] } | null) => (env?.results[0] as { commands: Listed[] }).commands;

@@ -31,6 +31,5 @@ const TABLE = {
 } satisfies Record<string, Command>;
 export const COMMANDS: Readonly<Record<string, Command>> = TABLE;
 
-// A command without a help entry is a type error (help.ts cannot import this file, so the check lives here).
-const _helpForEveryCommand: Record<keyof typeof TABLE, CommandHelp> = HELP;
-void _helpForEveryCommand;
+/** The help entry of every command: one missing is a type error (help.ts cannot import this file, so it is typed here). */
+export const COMMAND_HELP: Readonly<Record<keyof typeof TABLE, CommandHelp>> = HELP;

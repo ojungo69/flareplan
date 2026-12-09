@@ -13,7 +13,7 @@ interface SeedFact {
 const facts = new Map(
   (JSON.parse(readFileSync(new URL("../catalog/facts.seed.json", import.meta.url), "utf8")) as SeedFact[]).map((f) => [f.id, f]),
 );
-const cell = (s: string) => s.replaceAll("|", "\\|").replaceAll("\n", " ");
+const cell = (s: string) => s.replaceAll("|", String.raw`\|`).replaceAll("\n", " ");
 
 export function renderRulesDoc(): string {
   const out = [
@@ -38,10 +38,16 @@ export function renderRulesDoc(): string {
     "",
   ];
   for (const r of ALL_RULES) {
-    out.push(`## \`${r.id}\``, "", r.summary, "");
-    out.push(`- ${r.kind}, ${r.maturity}, version ${r.version}.`);
-    out.push(`- Products: ${r.products.length > 0 ? r.products.join(", ") : "none (it checks FlarePlan's own records)"}.`);
-    out.push(`- Reads: ${r.reads.join(", ")}.`, "");
+    out.push(
+      `## \`${r.id}\``,
+      "",
+      r.summary,
+      "",
+      `- ${r.kind}, ${r.maturity}, version ${r.version}.`,
+      `- Products: ${r.products.length > 0 ? r.products.join(", ") : "none (it checks FlarePlan's own records)"}.`,
+      `- Reads: ${r.reads.join(", ")}.`,
+      "",
+    );
     if (r.limitations.length > 0) out.push("Limits:", "", ...r.limitations.map((l) => `- ${l}`), "");
     if (r.sources.length > 0) {
       out.push("Facts it rests on:", "");
