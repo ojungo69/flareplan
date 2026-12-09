@@ -1,4 +1,4 @@
-import { evaluatePredicate, type PredicateStatus } from "../changes/predicates.ts";
+import { evaluateCondition, type PredicateStatus } from "../changes/predicates.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
@@ -135,7 +135,7 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
   const cur = currentDeps(d, m, opts.files ?? new Map(m.code.files.map((f) => [f.path, f.digest])));
   const obligationTests = new Set(d.obligations.flatMap((o) => (o.test?.file ? [normalizeCodeGlob(o.test.file) ?? o.test.file] : [])));
   const reconsider = d.not_selected.flatMap((n) =>
-    n.reconsider_when.map((p) => ({ candidate: n.candidate, predicate: p, status: evaluatePredicate(p, d.deps, cur, m, opts.absent, obligationTests) })),
+    n.reconsider_when.map((p) => ({ candidate: n.candidate, predicate: p, status: evaluateCondition(d, n.candidate, p, d.deps, cur, m, opts.absent, obligationTests) })),
   );
   const mine = d.obligations.filter((o) => o.candidate === d.selected);
   const isDead = DEAD.has(d.status);

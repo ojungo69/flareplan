@@ -9,7 +9,7 @@ import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
 import { codeWatchDigest, comparableCodeGlobBaseline, matchesCodeGlob, normalizeCodeGlob, normalizeCodePath } from "../protocol/code-watch.ts";
-import { absentWatchedPaths, currentDeps, factDigest, evaluatePredicate, pathOfCodeDep } from "./predicates.ts";
+import { absentWatchedPaths, currentDeps, factDigest, evaluateCondition, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
 interface ImpactDigests {
@@ -271,7 +271,7 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
     const planned = new Map<string, Planned>();
     for (const ns of d.not_selected) {
       for (const p of ns.reconsider_when) {
-        if (evaluatePredicate(p, d.deps, cur, m, absent, obligationTests) !== "fired") continue;
+        if (evaluateCondition(d, ns.candidate, p, d.deps, cur, m, absent, obligationTests) !== "fired") continue;
         const key = canonicalize(p);
         const hit = planned.get(key);
         if (hit) hit.reasons.push(ns.reason);

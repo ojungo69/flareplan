@@ -137,6 +137,28 @@ export type DecisionCandidate = z.infer<typeof DecisionCandidate>;
 export const DecisionJudgment = Judgment.extend({ accepted: z.boolean(), reason: z.string().nullable() });
 export type DecisionJudgment = z.infer<typeof DecisionJudgment>;
 
+/** A judgment of a manual condition lasts at most this many days, like a suppression: nothing is permanent (spec §12). */
+export const MAX_CONDITION_REVIEW_DAYS = 90;
+
+/**
+ * A person's judgment of one manual reconsider-when condition of a not-selected candidate (`decision judge`; decision 1
+ * of docs/superpowers/specs/2026-12-10-decisions.md). It is keyed by the condition's text digest, so an edited
+ * condition is judged again, and it holds through `valid_until`.
+ */
+export const ConditionReview = z
+  .strictObject({
+    candidate: Key,
+    condition_digest: Digest,
+    verdict: z.enum(["holds", "does_not_hold"]),
+    judged_at: IsoDateTime,
+    valid_until: z.iso.date(),
+  })
+  .refine(
+    (r) => r.valid_until <= new Date(Date.parse(r.judged_at.slice(0, 10)) + MAX_CONDITION_REVIEW_DAYS * 86_400_000).toISOString().slice(0, 10),
+    { message: `a valid_until within ${MAX_CONDITION_REVIEW_DAYS} days of judged_at` },
+  );
+export type ConditionReview = z.infer<typeof ConditionReview>;
+
 export const Decision = RecordEnvelope.extend({
   kind: z.literal("Decision"),
   id: DecId,
@@ -154,6 +176,8 @@ export const Decision = RecordEnvelope.extend({
   deps: DecisionDeps,
   inputs_digest: Digest,
   judgments: z.array(DecisionJudgment),
+  /** Written only by `decision judge`; absent on every other decision, which reads as none. */
+  condition_reviews: z.array(ConditionReview).optional(),
 });
 export type Decision = z.infer<typeof Decision>;
 

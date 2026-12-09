@@ -6,7 +6,7 @@ import { FlareplanError } from "../core/errors.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
-import { evaluatePredicate } from "../changes/predicates.ts";
+import { evaluateCondition } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
@@ -20,30 +20,43 @@ const base = (): Pick<CheckResult, "rule_version" | "rule_kind" | "evidence" | "
 
 /**
  * check --full (spec §12): every decision, every manual reconsider-when condition and every fact that needs a
- * review. A manual condition is never passed silently: unless evaluatePredicate says it does not hold, it stays
- * unknown with an action for a person.
- * shortcut: nothing records a person's review of a manual condition yet, so this action recurs on every full review
- * and check --full stays blocked_on_human; upgrade once the coordinator defines where that review is stored. The condition's own text is agent-written, so it goes to untrusted[].
+ * review. A manual condition is never passed silently: only a person's judgment that is valid today (`decision judge`;
+ * decision 1 of docs/superpowers/specs/2026-12-10-decisions.md) passes or fails it; without one it stays unknown, with
+ * the command that records the judgment. The condition's own text is agent-written, so it goes to untrusted[].
  */
 function fullReview(m: Model): { overview: object; results: CheckResult[]; untrusted: Untrusted[] } {
   const results: CheckResult[] = [];
   const untrusted: Untrusted[] = [];
   for (const d of m.decisions) {
     for (const n of d.not_selected) {
+      let position = 0;
       for (const p of n.reconsider_when) {
         if (!("manual" in p)) continue;
-        const state = evaluatePredicate(p, d.deps, d.deps, m);
-        const subject = `${d.id}#${n.candidate}`;
+        position += 1;
+        const state = evaluateCondition(d, n.candidate, p, d.deps, d.deps, m);
+        // One subject per condition: its 1-based position among the candidate's manual conditions, as `decision judge` takes it.
+        const subject = `${d.id}#${n.candidate}#${position}`;
         const review = makeAction(`manual:${subject}`, {
           kind: "review_decision",
           actor: "user",
           blocking: [d.id],
           template: "manual_reconsider_condition",
-          argv: ["decision", "review", d.id],
-          doneWhen: `decision ${d.id} is reviewed again`,
+          argv: ["decision", "judge", d.id, "--candidate", n.candidate, "--condition", String(position), "<--holds or --does-not-hold>"],
+          options: ["--does-not-hold", "--holds"],
+          doneWhen: `a person has judged condition ${position} of ${n.candidate} in ${d.id}, and the judgment is valid today`,
+        });
+        // A condition a person judged to hold is a reason to reconsider: `changes` records it as an impact to triage.
+        const reconsider = makeAction(`manual-holds:${subject}`, {
+          kind: "triage_change",
+          actor: "agent",
+          blocking: [d.id],
+          template: "manual_condition_holds",
+          argv: ["changes"],
+          doneWhen: `the impact of condition ${position} of ${n.candidate} on ${d.id} is recorded and triaged`,
         });
         results.push({
           ...base(),
+          rule_version: 2,
           rule: "check.manual-condition",
           subject,
           status: state === "fired" ? "fail" : state === "not_fired" ? "pass" : "unknown",
@@ -52,12 +65,12 @@ function fullReview(m: Model): { overview: object; results: CheckResult[]; untru
           severity: "medium",
           message:
             state === "fired"
-              ? "A manual reconsider-when condition is marked as holding."
+              ? "A person judged this manual reconsider-when condition to hold."
               : state === "not_fired"
-                ? "A manual reconsider-when condition does not hold."
+                ? "A person judged this manual reconsider-when condition not to hold."
                 : "A manual reconsider-when condition needs a person to judge it.",
           scope: { examined: [d.id], not_examined: [] },
-          actions: state === "not_fired" ? [] : [review],
+          actions: state === "not_fired" ? [] : state === "fired" ? [reconsider] : [review],
         });
         untrusted.push({ source: subject, provenance: "inferred", text: p.manual });
       }

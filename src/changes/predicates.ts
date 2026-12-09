@@ -30,6 +30,35 @@ function codeMatches(glob: string, deps: DecisionDeps): string[] {
   }
 }
 
+/** The digest a person's judgment of a manual condition is keyed by: its text, so an edited condition is judged again. */
+export const conditionDigest = (text: string): Digest => digest({ manual: text });
+
+/**
+ * A manual reconsider-when condition, as a person judged it with `decision judge` (decision 1 of
+ * docs/superpowers/specs/2026-12-10-decisions.md): fired while a "holds" judgment of this candidate and this exact text
+ * is valid, not_fired while a "does_not_hold" one is, and not_evaluated otherwise.
+ */
+export function manualConditionStatus(d: Pick<Decision, "condition_reviews">, candidate: string, text: string, now: string): PredicateStatus {
+  const want = conditionDigest(text);
+  const r = (d.condition_reviews ?? []).find((c) => c.candidate === candidate && c.condition_digest === want);
+  if (!r || now.slice(0, 10) > r.valid_until) return "not_evaluated";
+  return r.verdict === "holds" ? "fired" : "not_fired";
+}
+
+/** evaluatePredicate for a reconsider-when condition of `candidate` in `d`, with manual conditions read from its judgments. */
+export function evaluateCondition(
+  d: Decision,
+  candidate: string,
+  p: Predicate,
+  prev: DecisionDeps,
+  cur: DecisionDeps,
+  m: Model,
+  absent?: ReadonlySet<string>,
+  obligationTests?: ReadonlySet<string>,
+): PredicateStatus {
+  return "manual" in p ? manualConditionStatus(d, candidate, p.manual, m.now) : evaluatePredicate(p, prev, cur, m, absent, obligationTests);
+}
+
 export function evaluatePredicate(
   p: Predicate,
   prev: DecisionDeps,
@@ -109,7 +138,7 @@ export function evaluatePredicate(
     if (!product || product.status.value === "unknown" || p.product_status.is === "deprecated") return "not_evaluated";
     return product.status.value === p.product_status.is ? "fired" : "not_fired";
   }
-  // usage_over, plan_is and manual are accepted but never judged here (spec §7.1).
+  // usage_over and plan_is are accepted but never judged (spec §7.1); manual is judged by a person (evaluateCondition).
   return "not_evaluated";
 }
 
