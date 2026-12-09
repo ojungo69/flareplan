@@ -9,7 +9,7 @@ import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
 import { codeWatchDigest, comparableCodeGlobBaseline, matchesCodeGlob, normalizeCodeGlob, normalizeCodePath } from "../protocol/code-watch.ts";
-import { absentWatchedPaths, currentDeps, factDigest, evaluateCondition, pathOfCodeDep } from "./predicates.ts";
+import { absentWatchedPaths, currentDeps, factDigest, evaluateCondition, manualHoldsDigest, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
 interface ImpactDigests {
@@ -275,6 +275,7 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
         const key = canonicalize(p);
         const hit = planned.get(key);
         if (hit) hit.reasons.push(ns.reason);
+        else if ("manual" in p) planned.set(key, { trigger: p, before: null, after: manualHoldsDigest(d, p.manual, m.now), reasons: [ns.reason], notify: true });
         else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m, false, absent, obligationTests), reasons: [ns.reason], notify: true });
       }
     }

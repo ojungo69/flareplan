@@ -39,7 +39,7 @@
   `flareplan decision judge <DEC> --candidate <key> --condition <n> (--holds | --does-not-hold) [--until <YYYY-MM-DD>]`
   - 人だけが実行できる（端末が無ければ `E_NEEDS_TTY`）。エージェントは実行しない。
   - `<n>` は、その案の手動の条件の中での順番（1 から）。`flareplan explain <DEC>` と ADR に出る順と同じ。
-  - `--until` は省くと 90 日後。90 日より先は受け付けない（`suppress` と同じ上限 `MAX_SUPPRESS_DAYS`）。今日より前も受け付けない。
+  - `--until` は省くと 90 日後。90 日より先は受け付けない（`suppress` と同じ 90 日）。今日より前も受け付けない（今日は受け付ける）。
 - 記録: Decision に欄 `condition_reviews` を足す（古い記録には無いので、無ければ空とみなす）。
   1 件は `{ candidate, condition_digest, verdict: "holds" | "does_not_hold", judged_at, valid_until }`。
   `condition_digest` は条件の文のダイジェスト。同じ案と同じ文には、最新の 1 件だけを残す。
@@ -53,8 +53,15 @@
     `done_when` は「a person has judged this condition, and the judgment is valid today」。
   - 結果の版 `rule_version` を 1 から 2 に上げる。
 - `changes`: `holds` の判定は `fired` になり、ほかの条件と同じく影響（ChangeImpact）として記録される。
-  その後は既存の `change triage` の流れに乗る。
-- 条件の文は、エージェントが書いたものなので、これまでどおり `untrusted[]` にだけ出す。
+  その後は既存の `change triage` の流れに乗る。影響の ID には、有効な `holds` の判定（案と判定の時刻）のダイジェストを含める。
+  そのため、仕分けた後にあらためて `holds` と判定すると、新しい影響として記録される。
+- `check --full` で `fail` になった条件の Action（`changes` で影響を記録して仕分ける）は、いまの判定の影響が仕分けられたら消える。
+  `fail` 自体は、判定の期限まで残る。
+- `review` で決定を記録し直しても、案と条件の文が変わらない判定は引き継ぐ（判定は提案ではなく、世の中の状態についてのものだから）。
+  文が変わった条件の判定と、期限が切れた判定は落とす。
+- superseded と deprecated の決定は、見直されない（`changes` も扱わない）。`decision judge` は受け付けず、`check --full` も条件を出さない。
+- 日付は UTC。`--until` は今日から 90 日後までの日付で、判定はその日の終わりまで有効。
+- 条件の文は、エージェントが書いたものなので、これまでどおり `untrusted[]` にだけ出す。`changes` が影響を出すときも同じ。
 
 ### 試験（先に書く）
 

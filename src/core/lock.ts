@@ -204,7 +204,16 @@ export async function acquireLock(lockPath: string, waitMs: number, label: strin
     }
     const held = await readLock(lockPath);
     const info = held === null ? null : parseJsonObject(held);
-    if (held !== null && (await lockIsStale(lockPath, info)) && (await takeOver(lockPath, held))) continue;
+    let took = false;
+    try {
+      took = held !== null && (await lockIsStale(lockPath, info)) && (await takeOver(lockPath, held));
+    } catch (e) {
+      // The takeover writes a guard file and removes the stale lock: in an unwritable directory both fail.
+      const code = errno(e);
+      if (code === "EROFS" || code === "EACCES" || code === "EPERM") throw await notWritableError(lockPath, label);
+      throw e;
+    }
+    if (took) continue;
     if (Date.now() >= deadline) {
       throw await lockedError(lockPath, label, info);
     }

@@ -1,6 +1,6 @@
 import { mkdir, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
-import { confirmedAbsentPaths } from "../changes/predicates.ts";
+import { confirmedAbsentPaths, keptConditionReviews } from "../changes/predicates.ts";
 import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
@@ -437,6 +437,10 @@ export async function reviewProposal(
       inputs_digest: inputsDigest,
       judgments: [],
     };
+    // A person's judgment of a manual condition is about the world, not the proposal: it holds for a condition whose
+    // candidate and text are unchanged, until its date (decision 1 of docs/superpowers/specs/2026-12-10-decisions.md).
+    const kept = current ? keptConditionReviews(current, p.not_selected, opts.now) : [];
+    if (kept.length > 0) content.condition_reviews = kept;
     return ledger.write("Decision", content, { expectRevision: existing ? expectRevision! : (own?.revision ?? null), actor: "agent", now: opts.now });
   };
   let decision!: Decision;

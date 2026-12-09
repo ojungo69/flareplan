@@ -3,10 +3,11 @@ import { actionsOf, makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { openLedger } from "../core/ledger.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import type { Model } from "../core/schema/model.ts";
-import type { CheckResult } from "../core/schema/records.ts";
-import { evaluateCondition } from "../changes/predicates.ts";
+import type { ChangeImpact, CheckResult } from "../core/schema/records.ts";
+import { evaluateCondition, manualHoldsDigest } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
@@ -24,10 +25,17 @@ const base = (): Pick<CheckResult, "rule_version" | "rule_kind" | "evidence" | "
  * decision 1 of docs/superpowers/specs/2026-12-10-decisions.md) passes or fails it; without one it stays unknown, with
  * the command that records the judgment. The condition's own text is agent-written, so it goes to untrusted[].
  */
-function fullReview(m: Model): { overview: object; results: CheckResult[]; untrusted: Untrusted[] } {
+function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: object; results: CheckResult[]; untrusted: Untrusted[] } {
   const results: CheckResult[] = [];
   const untrusted: Untrusted[] = [];
+  // The impact of the current holds judgment of a condition, once triaged, has done what the reconsider Action asks.
+  const triaged = (decision: string, text: string) => {
+    const held = manualHoldsDigest(m.decisions.find((x) => x.id === decision)!, text, m.now);
+    return impacts.some((i) => i.decision === decision && "manual" in i.trigger && i.trigger.manual === text && i.after === held && i.triage !== "open");
+  };
   for (const d of m.decisions) {
+    // A superseded or deprecated decision is not reconsidered (changes skips it too), so its conditions are not asked.
+    if (d.status === "superseded" || d.status === "deprecated") continue;
     for (const n of d.not_selected) {
       let position = 0;
       for (const p of n.reconsider_when) {
@@ -70,7 +78,7 @@ function fullReview(m: Model): { overview: object; results: CheckResult[]; untru
                 ? "A person judged this manual reconsider-when condition not to hold."
                 : "A manual reconsider-when condition needs a person to judge it.",
           scope: { examined: [d.id], not_examined: [] },
-          actions: state === "not_fired" ? [] : state === "fired" ? [reconsider] : [review],
+          actions: state === "not_fired" ? [] : state === "fired" ? (triaged(d.id, p.manual) ? [] : [reconsider]) : [review],
         });
         untrusted.push({ source: subject, provenance: "inferred", text: p.manual });
       }
@@ -127,7 +135,7 @@ export const check: Command = (argv, ctx) =>
     const found = problems.map((p) => problemResult(p.problem, p.path));
     const model = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable" || p.problem === "missing_event") ? null : await loadModel(root, { now: ctx.now });
     const checks = model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [];
-    const full = flags.full === true && model ? fullReview(model) : null;
+    const full = flags.full === true && model ? fullReview(model, await (await openLedger(root)).list("ChangeImpact")) : null;
     const all = [...found, ...checks, ...(full?.results ?? [])];
     const shown = flags.changed === true ? all.filter((r) => !r.reused) : all;
     const actions = actionsOf(all);

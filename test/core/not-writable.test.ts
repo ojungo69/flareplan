@@ -1,4 +1,5 @@
-import { chmod, readdir, stat } from "node:fs/promises";
+import { chmod, readdir, stat, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { exitCodeFor } from "../../src/core/errors.ts";
@@ -60,6 +61,15 @@ describe.skipIf(asRoot)("an unwritable state root", () => {
     await chmod(root.ledger, 0o555);
     await expect(ledger.verify()).rejects.toMatchObject({ code: "E_NOT_WRITABLE", info: { path: "ledger/.lock" } });
     await expect(acquireLock(join(root.ledger, ".lock"), 50, "ledger/.lock")).rejects.toMatchObject({ code: "E_NOT_WRITABLE" });
+  });
+
+  it("is E_NOT_WRITABLE, not an internal error, when a dead process's lock cannot be taken over", async () => {
+    const root = await resolveStateRoot({ repo: sb.repo });
+    const lock = join(root.ledger, ".lock");
+    // A lock left by a process that no longer runs: acquireLock tries to take it over, which needs a guard file.
+    await writeFile(lock, JSON.stringify({ pid: 2147483646, host: hostname(), at: "2026-01-01T00:00:00.000Z", nonce: "stale" }));
+    await chmod(root.ledger, 0o555);
+    await expect(acquireLock(lock, 200, "ledger/.lock")).rejects.toMatchObject({ code: "E_NOT_WRITABLE", info: { path: "ledger/.lock" } });
   });
 });
 
