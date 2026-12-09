@@ -65,6 +65,9 @@ const fingerprints = new WeakMap<CodeSnapshot, {
   digest: Digest | undefined;
 }>();
 
+const IN_FILE_EXPORT_DIAG =
+  /^(.+): (?:(?:environments\[\d+\]\.)?durable_objects\.bindings\[\d+\] \((?:opaque|ambiguous) export\)|export graph cap reached)$/;
+
 function fingerprint(code: CodeSnapshot) {
   const cached = fingerprints.get(code);
   if (cached) return cached;
@@ -75,6 +78,12 @@ function fingerprint(code: CodeSnapshot) {
     // An unresolved dynamic import can hide more files, even if the importing file was read.
     const inFile = item.replace(/#.*$|:\d+$/, "");
     if (reason !== "dynamic_import" && examined.has(inFile) && files.has(inFile)) return [];
+    // An in-file DO export diagnostic on an already-examined entrypoint does not mean any dependency file went unread;
+    // unread re-export targets emit their own `unresolved re-export` note which remains a gap below.
+    if (reason === "other") {
+      const exportDiag = IN_FILE_EXPORT_DIAG.exec(item);
+      if (exportDiag && examined.has(exportDiag[1]!) && files.has(exportDiag[1]!)) return [];
+    }
     // Unresolved import notes include the raw specifier after the importing file.
     return [item.split(": ", 1)[0]!];
   });

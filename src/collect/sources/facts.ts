@@ -6,12 +6,13 @@ import { didYouMean, FlareplanError } from "../../core/errors.ts";
 import { ID_SUFFIX_LEN, LEGACY_ID_SUFFIX_LEN, legacyId, makeId } from "../../core/ids.ts";
 import type { Fetcher } from "../../core/io.ts";
 import type { Ledger, RecordContent } from "../../core/ledger.ts";
-import { redactOutput } from "../../core/redact.ts";
+import { containsHomePath } from "../../core/paths.ts";
+import { cleanStoredReason } from "../../core/redact.ts";
 import { type Freshness, Key } from "../../core/schema/common.ts";
 import { parseInput } from "../../core/schema/parse.ts";
 import { type Decision, SourceFact } from "../../core/schema/records.ts";
 import { fetchPage } from "./fetcher.ts";
-import { HIDDEN, matchQuote, type Nearest, pageUnits, projectQuote, type Unit } from "./markdown.ts";
+import { matchQuote, type Nearest, pageUnits, projectQuote, type Unit } from "./markdown.ts";
 import { isSuspicious } from "./suspicious.ts";
 
 // Fact intake and freshness (spec §8.3). A fact enters only after FlarePlan fetched its page from an allowed host and
@@ -283,10 +284,9 @@ export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: 
   return (await ledger.read("SourceFact", id))!;
 }
 
-/** Strips hidden characters, collapses whitespace, and redacts credentials before storing user reasons (spec §14). */
+/** Strips hidden characters, collapses whitespace, and redacts credentials, emails, and home paths before storing reasons. */
 function cleanReason(reason: string): string {
-  const first = redactOutput(reason, { accountIds: [] }).replace(HIDDEN, "").replace(/\s+/g, " ").trim();
-  return redactOutput(first, { accountIds: [] });
+  return cleanStoredReason(reason);
 }
 
 /**
@@ -298,6 +298,9 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
   const why = cleanReason(reason);
   if (why === "" || why.length > 300) {
     throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why the kept fact is right, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
+  }
+  if (containsHomePath(why)) {
+    throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "a reason without home-directory paths", got: "contains_home_path" });
   }
   const before = await listFacts(ledger);
   const keep = before.find((f) => f.id === keepId);
@@ -339,6 +342,9 @@ export async function retireFact(ledger: Ledger, id: string, reason: string, now
   const why = cleanReason(reason);
   if (why === "" || why.length > 300) {
     throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "why this stale or unavailable fact is being retired, in 1 to 300 characters", got: why === "" ? "missing" : "too_long" });
+  }
+  if (containsHomePath(why)) {
+    throw new FlareplanError("E_VALIDATION", { path: "/reason", expected: "a reason without home-directory paths", got: "contains_home_path" });
   }
   const { facts, rev } = await factState(ledger);
   const f = facts.find((x) => x.id === id);

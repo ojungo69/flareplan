@@ -749,34 +749,44 @@ async function withEntryUses(
   inlineTypeImports: Map<string, Map<string, string>>,
   modeForEnv: (envIndex: number, fromFile: string) => Promise<InlineTypeMode>,
   includeEmpty = false,
+  tsGroupKey?: (envIndex: number) => string,
 ): Promise<CodeFact[]> {
   if (envEntries.length === 0 && !includeEmpty) return facts;
-  const definiteEntriesByFile = new Map<string, Set<string>>();
-  const definiteEnvsByFile = new Map<string, Set<number>>();
-  const possibleEntriesByFile = new Map<string, Set<string>>();
-  const possibleEnvsByFile = new Map<string, Set<number>>();
+  const groups: { entryPath: string; repEnvIndex: number; envIndexes: number[] }[] = [];
+  const groupByKey = new Map<string, number>();
+  for (const { envIndex, entryPath } of envEntries) {
+    const normEntry = posix.normalize(entryPath);
+    const key = inlineTypeImports.size === 0 ? normEntry : `${normEntry}\0${tsGroupKey ? tsGroupKey(envIndex) : envIndex}`;
+    const existing = groupByKey.get(key);
+    if (existing === undefined) {
+      groupByKey.set(key, groups.length);
+      groups.push({ entryPath: normEntry, repEnvIndex: envIndex, envIndexes: [envIndex] });
+    } else {
+      groups[existing]!.envIndexes.push(envIndex);
+    }
+  }
+  const definiteGroupsByFile = new Map<string, Set<number>>();
+  const possibleGroupsByFile = new Map<string, Set<number>>();
   const traverse = async (
-    envIndex: number,
-    rawEntry: string,
+    groupId: number,
+    repEnvIndex: number,
+    entryPath: string,
     includeUnknown: boolean,
-    outEntries: Map<string, Set<string>>,
-    outEnvs: Map<string, Set<number>>,
+    outGroups: Map<string, Set<number>>,
   ) => {
-    const normEntry = posix.normalize(rawEntry);
-    const queue = [normEntry];
+    const queue = [entryPath];
     const visited = new Set<string>();
     while (queue.length > 0) {
       const file = queue.pop()!;
       if (visited.has(file)) continue;
       visited.add(file);
-      (outEntries.get(file) ?? outEntries.set(file, new Set()).get(file)!).add(normEntry);
-      (outEnvs.get(file) ?? outEnvs.set(file, new Set()).get(file)!).add(envIndex);
+      (outGroups.get(file) ?? outGroups.set(file, new Set()).get(file)!).add(groupId);
       for (const next of resolvedImports.get(file)?.values() ?? []) {
         if (!visited.has(next)) queue.push(next);
       }
       const inlineTargets = inlineTypeImports.get(file);
       if (inlineTargets && inlineTargets.size > 0) {
-        const mode = await modeForEnv(envIndex, file);
+        const mode = await modeForEnv(repEnvIndex, file);
         if (mode === "preserve" || (includeUnknown && mode === "unknown")) {
           for (const next of inlineTargets.values()) {
             if (!visited.has(next)) queue.push(next);
@@ -785,19 +795,40 @@ async function withEntryUses(
       }
     }
   };
-  for (const { envIndex, entryPath } of envEntries) {
-    await traverse(envIndex, entryPath, false, definiteEntriesByFile, definiteEnvsByFile);
-    if (inlineTypeImports.size > 0) await traverse(envIndex, entryPath, true, possibleEntriesByFile, possibleEnvsByFile);
+  for (const [groupId, g] of groups.entries()) {
+    await traverse(groupId, g.repEnvIndex, g.entryPath, false, definiteGroupsByFile);
+    if (inlineTypeImports.size > 0) await traverse(groupId, g.repEnvIndex, g.entryPath, true, possibleGroupsByFile);
   }
+  const expandEntries = (groupIds: Set<number> | undefined, excludeEntries?: Set<string>): string[] => {
+    if (!groupIds || groupIds.size === 0) return [];
+    const s = new Set<string>();
+    for (const gid of groupIds) {
+      const e = groups[gid]!.entryPath;
+      if (!excludeEntries?.has(e)) s.add(e);
+    }
+    return [...s].sort(byText);
+  };
+  const expandEnvs = (groupIds: Set<number> | undefined, excludeEnvs?: Set<number>): number[] => {
+    if (!groupIds || groupIds.size === 0) return [];
+    if (groupIds.size === 1 && !excludeEnvs) return [...groups[[...groupIds][0]!]!.envIndexes];
+    const s = new Set<number>();
+    for (const gid of groupIds) {
+      for (const idx of groups[gid]!.envIndexes) {
+        if (!excludeEnvs?.has(idx)) s.add(idx);
+      }
+    }
+    return [...s].sort((a, b) => a - b);
+  };
   return facts.map((f) => {
     if (f.kind !== "env.use" && f.kind !== "kv.flag-read") return f;
-    const defEntries = definiteEntriesByFile.get(f.loc.file);
-    const defEnvs = definiteEnvsByFile.get(f.loc.file);
-    const usedBy = [...(defEntries ?? [])].sort(byText);
-    const usedByEnvs = [...(defEnvs ?? [])].sort((a, b) => a - b);
+    const defGroupIds = definiteGroupsByFile.get(f.loc.file);
+    const usedBy = expandEntries(defGroupIds);
+    const usedByEnvs = expandEnvs(defGroupIds);
     if (f.kind === "kv.flag-read") return { ...f, used_by: usedBy, used_by_envs: usedByEnvs };
-    const possible = [...(possibleEntriesByFile.get(f.loc.file) ?? [])].filter((e) => !defEntries?.has(e)).sort(byText);
-    const possibleEnvs = [...(possibleEnvsByFile.get(f.loc.file) ?? [])].filter((e) => !defEnvs?.has(e)).sort((a, b) => a - b);
+    const posGroupIds = possibleGroupsByFile.get(f.loc.file);
+    if (!posGroupIds || posGroupIds.size === 0) return { ...f, used_by: usedBy, used_by_envs: usedByEnvs };
+    const possible = expandEntries(posGroupIds, new Set(usedBy));
+    const possibleEnvs = expandEnvs(posGroupIds, new Set(usedByEnvs));
     return {
       ...f,
       used_by: usedBy,
@@ -822,13 +853,24 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const hasUnresolvedMain = config !== null && config.environments.some((env) => resolveEnvMain(config, env).mainUnresolved);
   const envEntries: { envIndex: number; entryPath: string }[] = [];
   const entryEnvs = new Map<string, number[]>();
+  const seenEntryGroups = new Set<string>();
+  const tsGroupKey = (envIndex: number): string => {
+    const ts = loaded.tsconfigByEnv?.[envIndex];
+    if (!ts || (!ts.unresolved && ts.path === null)) return "dir";
+    if (ts.unresolved) return `unresolved:${envIndex === 0 && ts.env === "default" ? "default" : envIndex}`;
+    return `path:${ts.path}`;
+  };
   for (const [envIndex, env] of (config?.environments ?? []).entries()) {
     const { rawMain, mainUnresolved } = resolveEnvMain(config!, env);
     if (mainUnresolved) continue;
     const entryPath = resolveEntry(rawMain);
     if (entryPath === null) continue;
     envEntries.push({ envIndex, entryPath });
-    (entryEnvs.get(entryPath) ?? entryEnvs.set(entryPath, []).get(entryPath)!).push(envIndex);
+    const gKey = `${entryPath}\0${tsGroupKey(envIndex)}`;
+    if (!seenEntryGroups.has(gKey)) {
+      seenEntryGroups.add(gKey);
+      (entryEnvs.get(entryPath) ?? entryEnvs.set(entryPath, []).get(entryPath)!).push(envIndex);
+    }
   }
   const tsconfigResolver = createInlineTypeResolver(repo, configDir, loaded.tsconfigByEnv, config?.file);
   const walked = await walkSources(
@@ -897,7 +939,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     }
   }
   const unresolvedReexports: UnresolvedReexport[] = [];
-  facts = await withEntryUses(facts, envEntries, walked.resolvedImports, walked.inlineTypeImports, tsconfigResolver.modeForEnv, hasUnresolvedMain);
+  facts = await withEntryUses(facts, envEntries, walked.resolvedImports, walked.inlineTypeImports, tsconfigResolver.modeForEnv, hasUnresolvedMain, tsGroupKey);
   facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry, unresolvedReexports);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 

@@ -215,6 +215,7 @@ async function unlinkAndClearJournal(tmpPath: string, journalPath: string | null
 export async function cleanOrphanPublishLink(path: string, journalDir?: string, ownTmp?: string): Promise<void> {
   if (!journalDir) return;
   const st = await lstat(path).catch(() => null);
+  const targetHash = sha256Hex(path);
   const prefix = publishJournalPrefix(path);
   const pattern = new RegExp(`^${prefix}(?:\\.[0-9a-f]{8})?\\.json$`);
   const entries = (await readdir(journalDir).catch(() => [] as string[])).filter((name) => pattern.test(name));
@@ -232,20 +233,27 @@ export async function cleanOrphanPublishLink(path: string, journalDir?: string, 
     } catch {
       continue;
     }
+    let tmpPath: string | null = null;
+    if (rec.path_hash === targetHash && typeof rec.tmp_name === "string") {
+      if (rec.tmp_name === basename(rec.tmp_name) && !rec.tmp_name.includes("/") && !rec.tmp_name.includes("\\")) {
+        tmpPath = join(dirname(path), rec.tmp_name);
+      }
+    } else if (rec.path === path && typeof rec.tmp === "string") {
+      tmpPath = rec.tmp;
+    }
     if (
-      rec.path !== path ||
-      typeof rec.tmp !== "string" ||
-      rec.tmp === path ||
-      rec.tmp === ownTmp ||
+      tmpPath === null ||
+      tmpPath === path ||
+      tmpPath === ownTmp ||
       rec.host !== hostname() ||
       (rec.pidns ?? null) !== ns ||
       typeof rec.pid !== "number" ||
       !pidIsDead(rec.pid) ||
-      !isPublishTempPath(path, rec.tmp, rec.pid)
+      !isPublishTempPath(path, tmpPath, rec.pid)
     ) {
       continue;
     }
-    const cst = await lstat(rec.tmp).catch(() => null);
+    const cst = await lstat(tmpPath).catch(() => null);
     if (!cst) {
       // Temp file was already removed before/after crash; prune the dead journal entry.
       await rm(journalPath, { force: true }).catch(() => {});
@@ -253,7 +261,7 @@ export async function cleanOrphanPublishLink(path: string, journalDir?: string, 
     }
     if (!st || !st.isFile() || st.nlink !== 2 || rec.dev !== st.dev || rec.ino !== st.ino) continue;
     if (!cst.isFile() || cst.dev !== st.dev || cst.ino !== st.ino) continue;
-    await unlinkAndClearJournal(rec.tmp, journalPath);
+    await unlinkAndClearJournal(tmpPath, journalPath);
     return;
   }
 }
@@ -271,7 +279,19 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
       const st = await lstat(tmp);
       const pidns = await currentPidNs();
       journalPath = join(journalDir, `${publishJournalPrefix(path)}.${randomUUID().slice(0, 8)}.json`);
-      await writeFileAtomic(journalPath, JSON.stringify({ path, tmp, pid: process.pid, host: hostname(), ...(pidns ? { pidns } : {}), dev: st.dev, ino: st.ino }), 0o600);
+      await writeFileAtomic(
+        journalPath,
+        JSON.stringify({
+          path_hash: sha256Hex(path),
+          tmp_name: basename(tmp),
+          pid: process.pid,
+          host: hostname(),
+          ...(pidns ? { pidns } : {}),
+          dev: st.dev,
+          ino: st.ino,
+        }),
+        0o600,
+      );
     }
     try {
       await link(tmp, path);

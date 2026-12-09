@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { ID_RE } from "./ids.ts";
 import { UNSAFE_CHARS } from "./schema/common.ts";
 
@@ -30,4 +31,30 @@ export function redactOutput(text: string, known: { accountIds: string[]; canari
     .replace(GLOBAL_KEY_CTX, "$1<redacted>")
     .replace(GLOBAL_KEY_HEX, "<redacted>")
     .replace(TOKEN40, (m) => (ID_RE.test(m) ? m : "<redacted>"));
+}
+
+const HIDDEN = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+const EMAIL_RE = /(?:mailto:)?[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
+const HOME_PATH_TOKEN =
+  /(^|[\s"'=,:;({[])((?:file:\/\/)?(?:[\\/]+(?:Users|home)[\\/]+[^/\\\s"'<>|;,)\]}]+(?:[\\/][^\s"'<>|;,)\]}]*)?|[\\/]+root(?:[\\/][^\s"'<>|;,)\]}]*)?|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"'<>|;,)\]}]+(?:[\\/][^\s"'<>|;,)\]}]*)?))/gi;
+const HOME_NORM = homedir().replaceAll("\\", "/").replace(/\/+$/, "");
+const LOCAL_HOME_RE =
+  HOME_NORM.length > 1 && !/^[A-Za-z]:$/.test(HOME_NORM)
+    ? new RegExp(
+        `(^|[\\s"'=,:;({\\[]|file:\\/\\/)(${HOME_NORM.split("/").map(escapeRe).join("[\\\\/]+")}(?:[\\\\/][^\\s"'<>|;,)\\]}]*)?)`,
+        "gi",
+      )
+    : null;
+
+function redactPiiAndSecrets(text: string): string {
+  const scrubbed = redactOutput(text, { accountIds: [] })
+    .replace(EMAIL_RE, "<redacted>")
+    .replace(HOME_PATH_TOKEN, "$1<redacted>");
+  return LOCAL_HOME_RE ? scrubbed.replace(LOCAL_HOME_RE, "$1<redacted>") : scrubbed;
+}
+
+/** Strips hidden characters, collapses whitespace, and redacts credentials, emails, and home paths before persisting reasons. */
+export function cleanStoredReason(reason: string): string {
+  const first = redactPiiAndSecrets(reason).replace(HIDDEN, "").replace(/\s+/g, " ").trim();
+  return redactPiiAndSecrets(first);
 }

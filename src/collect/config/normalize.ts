@@ -282,7 +282,7 @@ export function normalizeConfig(
   if (root.env !== undefined && !isObj(root.env)) topEnv.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
 
   const hasTopTs = Object.hasOwn(root, "tsconfig");
-  const topTsPath = hasTopTs && typeof root.tsconfig === "string" && root.tsconfig.trim() !== "" ? root.tsconfig.trim() : null;
+  const topTsPath = hasTopTs && typeof root.tsconfig === "string" && root.tsconfig.trim() !== "" ? root.tsconfig : null;
   const topTsInvalid = hasTopTs && topTsPath === null;
   const topTsUnresolved = topTsInvalid || (!hasTopTs && (lostTop.has("*") || lostTop.has("tsconfig")));
   const topTs: EnvTsconfig = { env: "default", path: topTsPath, unresolved: topTsUnresolved };
@@ -298,7 +298,7 @@ export function normalizeConfig(
     const open = !isObj(raw) || (lost.get(name)?.has("*") ?? false);
     const envLost = lost.get(name) ?? new Set<string>();
     const hasOwnTs = Object.hasOwn(own, "tsconfig");
-    const ownTsPath = hasOwnTs && typeof own.tsconfig === "string" && own.tsconfig.trim() !== "" ? own.tsconfig.trim() : null;
+    const ownTsPath = hasOwnTs && typeof own.tsconfig === "string" && own.tsconfig.trim() !== "" ? own.tsconfig : null;
     const ownTsInvalid = hasOwnTs && ownTsPath === null;
     const envTsBlocked = open || envLost.has("tsconfig");
     if (hasOwnTs) namedTs.push({ env: name, path: ownTsPath, unresolved: ownTsInvalid });

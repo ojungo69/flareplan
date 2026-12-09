@@ -276,21 +276,33 @@ export async function walkSources(
   const resolvedImports = new Map<string, Map<string, string>>();
   const inlineTypeImports = new Map<string, Map<string, string>>();
   const parsedByPath = new Map<string, ParsedFile>();
-  const fileEnvs = new Map<string, Set<number>>();
-  const propagatedEnvs = new Map<string, Set<number>>();
+  const cohortEnvs: (readonly number[])[] = [];
+  const cohortByKey = new Map<string, number>();
+  const internCohort = (rawEnvs: readonly number[]): number => {
+    const sorted = rawEnvs.length <= 1 ? [...rawEnvs] : [...new Set(rawEnvs)].sort((a, b) => a - b);
+    const key = sorted.join(",");
+    const existing = cohortByKey.get(key);
+    if (existing !== undefined) return existing;
+    const id = cohortEnvs.length;
+    cohortEnvs.push(sorted);
+    cohortByKey.set(key, id);
+    return id;
+  };
+  const fileCohorts = new Map<string, Set<number>>();
+  const propagatedCohorts = new Map<string, Set<number>>();
   const inlineResolvedDone = new Set<string>();
   const unknownInlineNoted = new Set<string>();
   const seen = new Set<string>();
   let chars = 0;
-  const addFileEnv = (file: string, envIdx: number) => {
-    (fileEnvs.get(file) ?? fileEnvs.set(file, new Set()).get(file)!).add(envIdx);
+  const addFileCohort = (file: string, cohortId: number) => {
+    (fileCohorts.get(file) ?? fileCohorts.set(file, new Set()).get(file)!).add(cohortId);
   };
   const isSource = (n: string) => SOURCE.test(n) && !DECLARATION.test(n);
   const entries = entry === null ? [] : typeof entry === "string" ? [posix.normalize(entry)] : [...new Set(entry.map((e) => posix.normalize(e)))];
   const hasEntries = entries.length > 0;
   if (hasEntries) {
     for (const e of entries) {
-      for (const envIdx of entryEnvs?.get(e) ?? [-1]) addFileEnv(e, envIdx);
+      addFileCohort(e, internCohort(entryEnvs?.get(e) ?? [-1]));
     }
   }
   let frontier = hasEntries ? entries : await listFiles(repo, ".", isSource, notExamined, limits.maxFiles);
@@ -331,31 +343,40 @@ export async function walkSources(
       frontier = [];
       break;
     }
-    const work: { file: string; envIdx: number }[] = [];
+    const work: { file: string; cohortId: number }[] = [];
     for (const r of results) {
-      for (const envIdx of fileEnvs.get(r.path) ?? []) work.push({ file: r.path, envIdx });
+      for (const cohortId of fileCohorts.get(r.path) ?? []) work.push({ file: r.path, cohortId });
     }
     const next = new Set<string>();
     while (work.length > 0) {
-      const { file, envIdx } = work.pop()!;
-      const doneEnvs = propagatedEnvs.get(file) ?? propagatedEnvs.set(file, new Set()).get(file)!;
-      if (doneEnvs.has(envIdx)) continue;
-      doneEnvs.add(envIdx);
+      const { file, cohortId } = work.pop()!;
+      const doneCohorts = propagatedCohorts.get(file) ?? propagatedCohorts.set(file, new Set()).get(file)!;
+      if (doneCohorts.has(cohortId)) continue;
+      doneCohorts.add(cohortId);
       const pf = parsedByPath.get(file);
       if (!pf) continue;
-      const reach = (target: string) => {
-        addFileEnv(target, envIdx);
+      const reach = (target: string, cid: number) => {
+        addFileCohort(target, cid);
         if (parsedByPath.has(target)) {
-          if (!propagatedEnvs.get(target)?.has(envIdx)) work.push({ file: target, envIdx });
+          if (!propagatedCohorts.get(target)?.has(cid)) work.push({ file: target, cohortId: cid });
         } else if (!seen.has(target)) {
           next.add(target);
         }
       };
-      for (const target of resolvedImports.get(file)?.values() ?? []) reach(target);
+      for (const target of resolvedImports.get(file)?.values() ?? []) reach(target, cohortId);
       const inlineSpecs = (pf.inlineTypeImports ?? []).filter(isNonBareSpec);
       if (inlineSpecs.length > 0) {
-        const mode = resolveInlineTypeMode ? await resolveInlineTypeMode(file, envIdx >= 0 ? envIdx : undefined) : "unknown";
-        if (mode !== "erase") {
+        const envs = cohortEnvs[cohortId]!;
+        const followEnvs: number[] = [];
+        let sawUnknown = false;
+        for (const envIdx of envs) {
+          const mode = resolveInlineTypeMode ? await resolveInlineTypeMode(file, envIdx >= 0 ? envIdx : undefined) : "unknown";
+          if (mode !== "erase") {
+            followEnvs.push(envIdx);
+            if (mode === "unknown") sawUnknown = true;
+          }
+        }
+        if (followEnvs.length > 0) {
           if (!inlineResolvedDone.has(file)) {
             inlineResolvedDone.add(file);
             const inlineEdges = new Map<string, string>();
@@ -366,7 +387,7 @@ export async function walkSources(
             if (inlineEdges.size > 0) inlineTypeImports.set(file, inlineEdges);
           }
           const inlineEdges = inlineTypeImports.get(file);
-          if (mode === "unknown" && inlineEdges) {
+          if (sawUnknown && inlineEdges) {
             for (const [spec] of inlineEdges) {
               const noteKey = `${file}\0${spec}`;
               if (!unknownInlineNoted.has(noteKey)) {
@@ -375,7 +396,8 @@ export async function walkSources(
               }
             }
           }
-          for (const target of inlineEdges?.values() ?? []) reach(target);
+          const nextCohortId = followEnvs.length === envs.length ? cohortId : internCohort(followEnvs);
+          for (const target of inlineEdges?.values() ?? []) reach(target, nextCohortId);
         }
       }
     }
