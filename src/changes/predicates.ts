@@ -53,7 +53,7 @@ export function manualConditionStatus(d: Pick<Decision, "condition_reviews">, ca
 export function manualHoldsDigest(d: Pick<Decision, "condition_reviews">, candidate: string, text: string, now: string): Digest | null {
   const want = conditionDigest(text);
   const r = (d.condition_reviews ?? []).find((c) => c.candidate === candidate && c.condition_digest === want);
-  return r && r.verdict === "holds" && now.slice(0, 10) <= r.valid_until ? digest({ candidate, judged_at: r.judged_at }) : null;
+  return r?.verdict === "holds" && now.slice(0, 10) <= r.valid_until ? digest({ candidate, judged_at: r.judged_at }) : null;
 }
 
 /**
