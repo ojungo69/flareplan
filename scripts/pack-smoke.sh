@@ -74,7 +74,7 @@ payload=$(node -e 'console.log(JSON.stringify({ hook_event_name: "SessionStart",
 printf '%s' "$payload" | node "$pkg/dist/hooks/run.js" > "$T/hook.out" || die "the hook entry failed"
 [ ! -s "$T/hook.out" ] || die "the hook printed output in an untrusted repository"
 node --input-type=module -e '
-  const { pathToFileURL } = await import("node:url");
+  import { pathToFileURL } from "node:url";
   const [pkg, repo] = process.argv.slice(1);
   const { resolveStateRoot } = await import(pathToFileURL(`${pkg}/dist/core/paths.js`).href);
   const { trustRepo } = await import(pathToFileURL(`${pkg}/dist/commands/trust.js`).href);

@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { computeImpacts } from "../../src/changes/impact.ts";
 import { conditionDigest, manualConditionStatus } from "../../src/changes/predicates.ts";
@@ -6,7 +7,7 @@ import { loadModel } from "../../src/core/engine.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot } from "../../src/core/paths.ts";
 import type { CheckResult, Decision } from "../../src/core/schema/records.ts";
-import { BOOKING_KV, sandbox, type Sandbox } from "../cli/helpers.ts";
+import { BOOKING_KV, PROPOSAL, sandbox, type Sandbox } from "../cli/helpers.ts";
 
 // Decision 1 (docs/superpowers/specs/2026-12-10-decisions.md): a person records, per manual reconsider-when condition,
 // whether it holds, until a date; check --full and changes read that judgment, and only that judgment.
@@ -132,15 +133,135 @@ describe("decision judge", () => {
   it("refuses a bad date, an unknown candidate or condition, and no or two verdicts", async () => {
     const codes = async (args: string[]) => (await atTerminal(() => judge(args))).env?.errors.map((e) => [e.code, e.path]);
     expect(await codes(["--condition", "1", "--does-not-hold", "--until", "2027-03-07"])).toEqual([["E_VALIDATION", "--until"]]);
-    expect(await codes(["--condition", "1", "--does-not-hold", "--until", "2026-12-06"])).toEqual([["E_VALIDATION", "--until"]]);
+    expect(await codes(["--condition", "1", "--does-not-hold", "--until", "2026-12-05"])).toEqual([["E_VALIDATION", "--until"]]);
     expect(await codes(["--condition", "1", "--does-not-hold", "--until", "someday"])).toEqual([["E_VALIDATION", "--until"]]);
     expect(await codes(["--condition", "3", "--does-not-hold"])).toEqual([["E_VALIDATION", "--condition"]]);
     expect(await codes(["--condition", "0", "--does-not-hold"])).toEqual([["E_VALIDATION", "--condition"]]);
+    for (const loose of ["1e0", "0x1", " 1", "1.0", "+1"]) expect(await codes(["--condition", loose, "--does-not-hold"])).toEqual([["E_VALIDATION", "--condition"]]);
     expect(await codes(["--condition", "1"])).toEqual([["E_VALIDATION", "argv"]]);
     expect(await codes(["--condition", "1", "--holds", "--does-not-hold"])).toEqual([["E_VALIDATION", "argv"]]);
     const other = await atTerminal(() => sb.run(["decision", "judge", d.id, "--candidate", "nope", "--condition", "1", "--holds", "--json"]));
     expect(other.env?.errors.map((e) => [e.code, e.path])).toEqual([["E_NOT_FOUND", "--candidate"]]);
     expect((await read()).revision).toBe(d.revision);
+  });
+});
+
+describe("decision judge, after the judgment", () => {
+  let sb: Sandbox;
+  let d: Decision;
+  const judge = (args: string[], now = NOW) => atTerminal(() => sb.run(["decision", "judge", d.id, "--candidate", "status-quo", ...args, "--json"], now));
+  const manualImpacts = async (now: string) => {
+    const root = await resolveStateRoot({ repo: sb.repo });
+    return (await computeImpacts(root, await loadModel(root, { now, account: null }), now)).filter((i) => i.decision === d.id && "manual" in i.trigger);
+  };
+
+  beforeEach(async () => {
+    sb = await sandbox(BOOKING_KV);
+    const ledger = await openLedger(await resolveStateRoot({ repo: sb.repo }));
+    const f = JSON.parse(await readFile(new URL("../../fixtures/schema/Decision.json", import.meta.url), "utf8"));
+    const { kind: _k, schema_version: _s, revision: _r, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = f;
+    content.not_selected = [{ candidate: "status-quo", state: "deferred", reason: "r", reconsider_when: [{ manual: FIRST }] }];
+    d = await ledger.write("Decision", content, { expectRevision: null, actor: "agent", now: NOW });
+  });
+  afterEach(() => sb.cleanup());
+
+  it("drops the held condition's Action once its impact is triaged, and records a new impact for a new judgment", async () => {
+    await judge(["--condition", "1", "--holds"]);
+    const [first, ...more] = await manualImpacts(at("2026-12-07"));
+    expect(more).toEqual([]);
+    expect(first).toMatchObject({ trigger: { manual: FIRST }, triage: "open", notify: true });
+    expect((await sb.run(["change", "triage", first!.id, "--verdict", "still-valid", "--json"], at("2026-12-07"))).exit).toBe(0);
+    const triaged = manual((await sb.run(["check", "--full", "--json"], at("2026-12-07"))).env?.results);
+    expect(triaged).toMatchObject([{ status: "fail", actions: [] }]);
+    // A person judges it again later: a new judgment is a new reason to reconsider, recorded as its own impact.
+    await judge(["--condition", "1", "--does-not-hold"], at("2026-12-08"));
+    await judge(["--condition", "1", "--holds"], at("2026-12-09"));
+    expect(manual((await sb.run(["check", "--full", "--json"], at("2026-12-09"))).env?.results)).toMatchObject([{ status: "fail", actions: [{ kind: "triage_change" }] }]);
+    const [second] = await manualImpacts(at("2026-12-09"));
+    expect(second?.id).toBeDefined();
+    expect(second?.id).not.toBe(first!.id);
+    // changes shows the condition's text only in untrusted[].
+    const changes = await sb.run(["changes", "--json"], at("2026-12-09"));
+    expect(changes.env?.untrusted).toContainEqual({ source: `${second!.id}#trigger`, provenance: "inferred", text: FIRST });
+  });
+
+  it("refuses to judge a superseded or deprecated decision, and check --full no longer lists its conditions", async () => {
+    const ledger = await openLedger(await resolveStateRoot({ repo: sb.repo }));
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
+    d = await ledger.write("Decision", { ...content, status: "superseded" }, { expectRevision: revision, actor: "agent", now: NOW });
+    const r = await judge(["--condition", "1", "--does-not-hold"]);
+    expect(r.env?.errors.map((e) => [e.code, e.path])).toEqual([["E_VALIDATION", "argv"]]);
+    expect(manual((await sb.run(["check", "--full", "--json"], at("2026-12-07"))).env?.results)).toEqual([]);
+  });
+
+  it("keeps one candidate's triaged impact when another candidate's judgment of the same text ends", async () => {
+    const ledger = await openLedger(await resolveStateRoot({ repo: sb.repo }));
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
+    const other = { candidate: "other", state: "deferred" as const, reason: "r2", reconsider_when: [{ manual: FIRST }] };
+    d = await ledger.write("Decision", { ...content, not_selected: [...content.not_selected, other] }, { expectRevision: revision, actor: "agent", now: NOW });
+    await judge(["--condition", "1", "--holds"]); // status-quo, until 2027-03-06
+    await atTerminal(() => sb.run(["decision", "judge", d.id, "--candidate", "other", "--condition", "1", "--holds", "--until", "2026-12-08", "--json"], NOW));
+    const impacts = await manualImpacts(at("2026-12-07"));
+    expect(impacts).toHaveLength(2);
+    for (const i of impacts) expect((await sb.run(["change", "triage", i.id, "--verdict", "still-valid", "--json"], at("2026-12-07"))).exit).toBe(0);
+    // The other candidate's judgment ends on 2026-12-08: status-quo's impact stays triaged, nothing new to triage.
+    expect(await manualImpacts(at("2026-12-09"))).toEqual([]);
+    const held = manual((await sb.run(["check", "--full", "--json"], at("2026-12-09"))).env?.results);
+    expect(held.map((c) => [c.subject, c.status, c.actions.length])).toEqual([
+      [`${d.id}#status-quo#1`, "fail", 0],
+      [`${d.id}#other#1`, "unknown", 1],
+    ]);
+  });
+
+  it("names every position of a condition whose text appears twice", async () => {
+    const ledger = await openLedger(await resolveStateRoot({ repo: sb.repo }));
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
+    d = await ledger.write("Decision", { ...content, not_selected: [{ ...content.not_selected[0]!, reconsider_when: [{ manual: FIRST }, { manual: FIRST }] }] }, { expectRevision: revision, actor: "agent", now: NOW });
+    const r = await judge(["--condition", "2", "--does-not-hold"]);
+    expect(r.env?.results[0]).toMatchObject({ conditions: [`${d.id}#status-quo#1`, `${d.id}#status-quo#2`] });
+    expect(r.env?.summary).toContain(`${d.id}#status-quo#1, ${d.id}#status-quo#2`);
+  });
+
+  it("accepts a judgment that ends today", async () => {
+    const r = await judge(["--condition", "1", "--does-not-hold", "--until", "2026-12-06"]);
+    expect(r.exit).toBe(0);
+    expect(r.env?.summary).toContain("2026-12-06 (UTC)");
+    expect(manual((await sb.run(["check", "--full", "--json"], at("2026-12-06"))).env?.results)).toMatchObject([{ status: "pass" }]);
+  });
+});
+
+describe("decision judge and review", () => {
+  let sb: Sandbox;
+  beforeEach(async () => {
+    sb = await sandbox(BOOKING_KV);
+  });
+  afterEach(() => sb.cleanup());
+
+  it("keeps a judgment when review records the decision again with the same condition, and drops it when the text changes", async () => {
+    const path = join(sb.repo, PROPOSAL);
+    const proposal = JSON.parse(await readFile(path, "utf8"));
+    proposal.not_selected[0].reconsider_when.push({ manual: FIRST });
+    await writeFile(path, JSON.stringify(proposal, null, 2));
+    await sb.run(["review", PROPOSAL, "--json"]);
+    const ledger = async () => openLedger(await resolveStateRoot({ repo: sb.repo }));
+    const [recorded] = await (await ledger()).list("Decision");
+    expect(recorded).toBeDefined();
+    const judged = await atTerminal(() => sb.run(["decision", "judge", recorded!.id, "--candidate", "status-quo", "--condition", "1", "--does-not-hold", "--json"]));
+    expect(judged.exit).toBe(0);
+    const update = async (change: (p: typeof proposal) => void) => {
+      const cur = (await (await ledger()).read("Decision", recorded!.id))!;
+      const next = JSON.parse(JSON.stringify(proposal));
+      next.decision = { key: proposal.decision.key, existing: cur.id, expect_revision: cur.revision };
+      change(next);
+      await writeFile(path, JSON.stringify(next, null, 2));
+      await sb.run(["review", PROPOSAL, "--json"]);
+      return (await (await ledger()).read("Decision", recorded!.id))!;
+    };
+    const retitled = await update((p) => (p.title = `${p.title} (2)`));
+    expect(retitled.revision).not.toBe(recorded!.revision);
+    expect(retitled.condition_reviews?.map((c) => c.condition_digest)).toEqual([conditionDigest(FIRST)]);
+    const reworded = await update((p) => (p.not_selected[0].reconsider_when[1] = { manual: `${FIRST}, twice` }));
+    expect(reworded.condition_reviews ?? []).toEqual([]);
   });
 });
 

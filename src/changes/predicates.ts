@@ -45,6 +45,27 @@ export function manualConditionStatus(d: Pick<Decision, "condition_reviews">, ca
   return r.verdict === "holds" ? "fired" : "not_fired";
 }
 
+/**
+ * The valid "holds" judgment of one candidate's manual condition, as a digest for change impacts, or null when there is
+ * none. Each candidate's judgment is its own impact, and a new holds judgment gives a new digest, so it is recorded as a
+ * new impact even after an earlier one was triaged.
+ */
+export function manualHoldsDigest(d: Pick<Decision, "condition_reviews">, candidate: string, text: string, now: string): Digest | null {
+  const want = conditionDigest(text);
+  const r = (d.condition_reviews ?? []).find((c) => c.candidate === candidate && c.condition_digest === want);
+  return r && r.verdict === "holds" && now.slice(0, 10) <= r.valid_until ? digest({ candidate, judged_at: r.judged_at }) : null;
+}
+
+/**
+ * The judgments still worth keeping when a decision is written again: one per condition the decision still has (same
+ * candidate, same text), and only those valid today. `decision judge` and `review` both keep exactly these.
+ */
+export function keptConditionReviews(d: Pick<Decision, "condition_reviews">, notSelected: Decision["not_selected"], now: string): NonNullable<Decision["condition_reviews"]> {
+  const today = now.slice(0, 10);
+  const current = new Set(notSelected.flatMap((n) => n.reconsider_when.flatMap((p) => ("manual" in p ? [`${n.candidate}\0${conditionDigest(p.manual)}`] : []))));
+  return (d.condition_reviews ?? []).filter((r) => current.has(`${r.candidate}\0${r.condition_digest}`) && today <= r.valid_until);
+}
+
 /** evaluatePredicate for a reconsider-when condition of `candidate` in `d`, with manual conditions read from its judgments. */
 export function evaluateCondition(
   d: Decision,

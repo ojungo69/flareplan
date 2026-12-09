@@ -140,6 +140,10 @@ export type DecisionJudgment = z.infer<typeof DecisionJudgment>;
 /** A judgment of a manual condition lasts at most this many days, like a suppression: nothing is permanent (spec §12). */
 export const MAX_CONDITION_REVIEW_DAYS = 90;
 
+/** The last day (UTC, YYYY-MM-DD) a judgment made on `day` may hold. */
+export const conditionReviewCap = (day: string): string =>
+  new Date(Date.parse(day.slice(0, 10)) + MAX_CONDITION_REVIEW_DAYS * 86_400_000).toISOString().slice(0, 10);
+
 /**
  * A person's judgment of one manual reconsider-when condition of a not-selected candidate (`decision judge`; decision 1
  * of docs/superpowers/specs/2026-12-10-decisions.md). It is keyed by the condition's text digest, so an edited
@@ -153,10 +157,7 @@ export const ConditionReview = z
     judged_at: IsoDateTime,
     valid_until: z.iso.date(),
   })
-  .refine(
-    (r) => r.valid_until <= new Date(Date.parse(r.judged_at.slice(0, 10)) + MAX_CONDITION_REVIEW_DAYS * 86_400_000).toISOString().slice(0, 10),
-    { message: `a valid_until within ${MAX_CONDITION_REVIEW_DAYS} days of judged_at` },
-  );
+  .refine((r) => r.valid_until <= conditionReviewCap(r.judged_at), { message: `a valid_until within ${MAX_CONDITION_REVIEW_DAYS} days of judged_at` });
 export type ConditionReview = z.infer<typeof ConditionReview>;
 
 export const Decision = RecordEnvelope.extend({

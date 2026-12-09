@@ -177,6 +177,19 @@ describe("readSummary (recorded vitest 5 and node 26 outputs)", () => {
   });
 });
 
+describe("remoteRefusal without a config", () => {
+  it("asks which config to read, listing the candidate files, when flareplan.yaml names none", () => {
+    const candidates = ["apps/a/wrangler.jsonc", "dist/wrangler.json"];
+    const m = {
+      config: null,
+      settings: { project: "example" },
+      code: { scope: { examined: [], not_examined: candidates.map((item) => ({ item, reason: "not_configured" })) } },
+    } as unknown as Model;
+    const refusal = remoteRefusal(m, [], new Set(), "OBL-single-winner-0001");
+    expect(refusal?.infos[0]?.fix).toMatchObject({ kind: "ask_user", why: { template: "config_not_chosen" }, options: candidates });
+  });
+});
+
 describe("remoteRefusal with a computed part in the config", () => {
   const OBL = "OBL-single-winner-0001";
   const env = (name: string, unresolved: string[]): EnvConfig => ({ name, bindings: [], unresolved: unresolved.map((key) => ({ key, reason: "r" })) }) as unknown as EnvConfig;
