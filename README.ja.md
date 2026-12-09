@@ -78,6 +78,8 @@ flareplan check --json
 flareplan inspect --account --json        # 任意: cf でアカウントを読み取りだけで一覧にする
 ```
 
+`flareplan help` でコマンドの一覧、`flareplan <command> --help` で 1 つのコマンドの使い方を表示します。
+
 ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。
 
 判断して記録する:

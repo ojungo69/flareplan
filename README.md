@@ -93,6 +93,8 @@ flareplan check --json
 flareplan inspect --account --json        # optional: a read-only listing of the account through cf
 ```
 
+Run `flareplan help` to list the commands, and `flareplan <command> --help` for one command's usage.
+
 If the build writes a Wrangler config under `dist/`, or the repository has more than one, `check` asks which one
 to read: name it in `.flareplan/flareplan.yaml`, for example `config: wrangler.jsonc`.
 
