@@ -7,7 +7,7 @@ import type { Action } from "../core/schema/actions.ts";
 import type { Binding } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
-import { configUnreadableAction } from "./binding-declared-vs-used.ts";
+import { configQuestion } from "./binding-declared-vs-used.ts";
 import { result, type Rule } from "./types.ts";
 
 const OP_OF: Partial<Record<Binding["type"], OpName>> = {
@@ -40,14 +40,14 @@ export function coverageAction(op: OpName, coverage: OpCoverage | undefined, cfV
 
 export const snapshotCoverage: Rule = {
   id: "snapshot.coverage",
-  version: 8,
+  version: 9,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
   // The permission facts the Actions cite, from the same table inspect uses.
   sources: [...new Set(OpName.options.flatMap((op) => ALLOWLIST[op].fact ?? []))],
   limitations: ["Which listings are needed is read from the bindings of every environment in the config; service bindings and queue consumers of other workers are not followed."],
-  reads: ["config", "account"],
+  reads: ["config", "account", "settings"],
   evaluate(m: Model): CheckResult[] {
     if (!m.config) {
       return [
@@ -62,7 +62,7 @@ export const snapshotCoverage: Rule = {
           scope: { examined: [], not_examined: [{ item: "wrangler config", reason: "not_configured" }] },
           // Without the candidate files: they come from the code snapshot, which this rule does not read (reading it would
           // re-run the rule on every code edit). binding.declared-vs-used asks the same question, same ID, with them.
-          actions: [configUnreadableAction()],
+          actions: [configQuestion(m.settings)],
         }),
       ];
     }

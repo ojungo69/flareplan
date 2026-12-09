@@ -10,6 +10,7 @@ import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { AccountSnapshot } from "../core/schema/account.ts";
 import type { Binding, EnvConfig } from "../core/schema/config.ts";
+import type { ProjectSettings } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { result, type Rule } from "./types.ts";
@@ -64,15 +65,18 @@ function configCandidates(m: Model): string[] {
 }
 
 /**
- * Shared by every rule that needs the config: one salt, so actionsOf shows the question once. Given the model, it
- * offers the candidate files as options (Review Focus 1); a caller without it gives the same question without them.
+ * Shared by every rule that needs the config: one salt, so actionsOf shows the question once. Its template comes from
+ * flareplan.yaml alone, which every caller reads, so they agree: with `config:`, that file could not be read
+ * (config_unreadable); without it, FlarePlan could not pick one config, because none was found, several were, or the
+ * scan stopped early (config_not_chosen; decision 5 of docs/superpowers/specs/2026-12-10-decisions.md). Given the model,
+ * it offers the candidate files as options (Review Focus 1); a caller without it gives the same question without them.
  */
-export const configUnreadableAction = (m?: Model) => {
+export const configQuestion = (settings: ProjectSettings, m?: Model) => {
   const options = m ? configCandidates(m) : [];
   return makeAction("binding.declared-vs-used:config", {
     kind: "ask_user",
     actor: "user",
-    template: "config_unreadable",
+    template: settings.config === undefined ? "config_not_chosen" : "config_unreadable",
     argv: ["check"],
     doneWhen: "flareplan.yaml names one readable Wrangler config file",
     ...(options.length > 0 ? { options } : {}),
@@ -98,7 +102,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 36,
+  version: 37,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -126,7 +130,7 @@ export const bindingDeclaredVsUsed: Rule = {
           message: "The code uses bindings, but no Wrangler config could be read, so they cannot be compared with declarations.",
           evidence: uses.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key })),
           scope,
-          actions: [configUnreadableAction(m)],
+          actions: [configQuestion(m.settings, m)],
         }),
       ];
     }
