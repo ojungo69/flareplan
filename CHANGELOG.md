@@ -6,7 +6,9 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
-The first release, 0.1.0, is being prepared.
+## [0.1.0] - 2026-12-10
+
+The first release.
 
 ### Added
 
@@ -34,3 +36,6 @@ The first release, 0.1.0, is being prepared.
 - The person-only `decision judge`, the `E_NOT_WRITABLE` error (exit 2), the `config_not_chosen` question, and
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
+
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ojungo69/flareplan/releases/tag/v0.1.0
