@@ -19,12 +19,6 @@ import { ledgerProblems, problemResult } from "./doctor.ts";
 
 const base = (): Pick<CheckResult, "rule_version" | "rule_kind" | "evidence" | "inputs_digest" | "reused"> => ({ rule_version: 1, rule_kind: "deterministic", evidence: [], inputs_digest: digest(null), reused: false });
 
-/**
- * check --full (spec §12): every decision, every manual reconsider-when condition and every fact that needs a
- * review. A manual condition is never passed silently: only a person's judgment that is valid today (`decision judge`;
- * decision 1 of docs/superpowers/specs/2026-12-10-decisions.md) passes or fails it; without one it stays unknown, with
- * the command that records the judgment. The condition's own text is agent-written, so it goes to untrusted[].
- */
 /** What the state of a manual reconsider-when condition means for its check result. */
 const MANUAL_OUTCOME = {
   fired: { status: "fail", message: "A person judged this manual reconsider-when condition to hold." },
@@ -32,6 +26,12 @@ const MANUAL_OUTCOME = {
   not_evaluated: { status: "unknown", message: "A manual reconsider-when condition needs a person to judge it." },
 } as const satisfies Record<PredicateStatus, { status: CheckResult["status"]; message: string }>;
 
+/**
+ * check --full (spec §12): every decision, every manual reconsider-when condition and every fact that needs a
+ * review. A manual condition is never passed silently: only a person's judgment that is valid today (`decision judge`;
+ * decision 1 of docs/superpowers/specs/2026-12-10-decisions.md) passes or fails it; without one it stays unknown, with
+ * the command that records the judgment. The condition's own text is agent-written, so it goes to untrusted[].
+ */
 function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: object; results: CheckResult[]; untrusted: Untrusted[] } {
   const results: CheckResult[] = [];
   const untrusted: Untrusted[] = [];
