@@ -24,3 +24,10 @@ The first release, 0.1.0, is being prepared.
 - A Claude Code plugin with the `flareplan` skill and two optional hooks that act only in trusted repositories.
 - The Apache-2.0 license, `NOTICE` for third-party material, an installable npm package, CI on Node 22, 24 and 26, and
   contributor and security documents.
+- `flareplan help`, `--help`, `-h` and `<command> --help`, from a table that must cover every command.
+- `docs/rules.md`, generated from the rule registry: what each rule checks, its limits and the facts it rests on.
+- The npm package carries the Claude Code plugin and a marketplace manifest, so
+  `claude plugin marketplace add "$(npm root -g)/flareplan"` installs the plugin next to its CLI.
+- The person-only `decision judge`, the `E_NOT_WRITABLE` error (exit 2), the `config_not_chosen` question, and
+  `unknown` for account listings older than 7 days in every rule
+  (`docs/superpowers/specs/2026-12-10-decisions.md`).

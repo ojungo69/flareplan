@@ -2,7 +2,18 @@
 
 FlarePlan records design decisions for Cloudflare Workers projects with the evidence behind them, and re-checks
 them when a premise changes. This plugin gives Claude Code the `flareplan` skill (`skills/flareplan/SKILL.md`) and
-runs the FlarePlan CLI of the checkout it lives in by path (`scripts/flareplan`), so it needs Node.
+runs the FlarePlan CLI of the checkout or npm package it lives in by path (`scripts/flareplan`), so it needs Node.
+
+Install it from the npm package, which carries both:
+
+```sh
+npm install -g flareplan
+claude plugin marketplace add "$(npm root -g)/flareplan"
+claude plugin install flareplan@flareplan
+```
+
+A marketplace added from the git repository copies only this folder, without the CLI, so the launcher stops and
+says how to install it as above.
 
 ## Hooks
 

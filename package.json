@@ -36,6 +36,7 @@
     "dist/",
     "catalog/",
     "plugin/",
+    ".claude-plugin/",
     "NOTICE",
     "README.ja.md"
   ],

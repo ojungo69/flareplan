@@ -2,6 +2,19 @@
   "name": "flareplan",
   "version": "0.1.0",
   "description": "Evidence-carrying, re-verifiable design decisions for Cloudflare Workers projects",
+  "author": {
+    "name": "The FlarePlan authors"
+  },
+  "homepage": "https://github.com/ojungo69/flareplan#readme",
+  "repository": "https://github.com/ojungo69/flareplan",
+  "license": "Apache-2.0",
+  "keywords": [
+    "cloudflare",
+    "workers",
+    "architecture",
+    "adr",
+    "design-decisions"
+  ],
   "network": {
     "hosts": [
       "developers.cloudflare.com",
