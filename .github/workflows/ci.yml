@@ -41,7 +41,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm eval:dev
-      # The npm package runs dist/, so build and run it on every supported Node line, not only the newest.
+      # The npm package runs dist/, so build and run it on every supported Node line, not only the newest. The pack
+      # step builds again (prepack); this step is here so a compile error fails on its own line.
       - run: pnpm build
       - name: npm package (pack, install, run)
         run: pnpm test:pack

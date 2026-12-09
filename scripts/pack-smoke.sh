@@ -30,11 +30,12 @@ if grep -E '^(src|test|fixtures|evals|scripts|docs|vendor|coverage|\.flareplan|\
 fi
 # `files` names whole directories, so npm would also pack a stray local file under them (a .flareplan/ made by running
 # the CLI inside plugin/, an editor backup): only what git tracks there may ship.
-git -C "$REPO" ls-files -- plugin catalog | LC_ALL=C sort > "$T/tracked.txt"
+git -C "$REPO" rev-parse --git-dir > /dev/null 2>&1 || die "run it from a git checkout: the tracked-files check needs git"
+git -C "$REPO" -c core.quotePath=false ls-files -- plugin catalog | LC_ALL=C sort > "$T/tracked.txt"
 grep -E '^(plugin|catalog)/' "$T/files.txt" | LC_ALL=C comm -23 - "$T/tracked.txt" > "$T/stray.txt"
 if [ -s "$T/stray.txt" ]; then
   cat "$T/stray.txt" >&2
-  die "the files above are not tracked by git and must not ship"
+  die "the files above are not tracked by git and must not ship (a new file must be added with git add first)"
 fi
 
 mkdir "$T/app"
@@ -65,10 +66,22 @@ node -e '
   if (e.state !== "needs_input" || !e.results.some((r) => r.rule === "kv.atomic-requirement")) process.exit(1);
 ' "$T/check.json" || die "check did not return needs_input with a kv.atomic-requirement result"
 
-# The hook entry loads from the package and exits 0 (in an untrusted repository it prints nothing). Run directly, not
-# through plugin/scripts/flareplan-hook, which hides every failure by design.
-printf '{"hook_event_name":"SessionStart","cwd":"%s","session_id":"pack-smoke","source":"startup"}' "$T/project" |
-  node "$T/app/node_modules/flareplan/dist/hooks/run.js" > "$T/hook.out" || die "the hook entry failed"
+# The hooks: run.js directly first (plugin/scripts/flareplan-hook hides every failure by design). In an untrusted
+# repository it prints nothing; once trusted it gives Claude the open items, and the launcher finds it in the package.
+# trustRepo is the function behind the person-only `flareplan trust`, called here on the temporary FLAREPLAN_HOME.
+pkg="$T/app/node_modules/flareplan"
+payload=$(printf '{"hook_event_name":"SessionStart","cwd":"%s","session_id":"pack-smoke","source":"startup"}' "$T/project")
+printf '%s' "$payload" | node "$pkg/dist/hooks/run.js" > "$T/hook.out" || die "the hook entry failed"
 [ ! -s "$T/hook.out" ] || die "the hook printed output in an untrusted repository"
+node --input-type=module -e '
+  const [pkg, repo] = process.argv.slice(1);
+  const { resolveStateRoot } = await import(`${pkg}/dist/core/paths.js`);
+  const { trustRepo } = await import(`${pkg}/dist/commands/trust.js`);
+  await trustRepo(await resolveStateRoot({ repo }));
+' "$pkg" "$T/project" || die "could not trust the project"
+printf '%s' "$payload" | node "$pkg/dist/hooks/run.js" > "$T/hook.out" || die "the hook entry failed in a trusted repository"
+grep -q '"hookEventName":"SessionStart"' "$T/hook.out" || die "the hook gave no SessionStart context in a trusted repository"
+printf '%s' "$payload" | "$pkg/plugin/scripts/flareplan-hook" > "$T/hook-launcher.out"
+cmp -s "$T/hook.out" "$T/hook-launcher.out" || die "plugin/scripts/flareplan-hook did not run the packaged hook"
 
 echo "pack-smoke: ok ($(wc -l < "$T/files.txt" | tr -d ' ') files in $(basename "$tgz"))"
