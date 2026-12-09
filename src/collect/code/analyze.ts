@@ -1,13 +1,13 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, type Draft, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, declarationOf, type Draft, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, namesOnly, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
 import { KV_METHODS, kvDrafts, kvOps } from "./patterns/kv.ts";
 import { consumerDrafts, produceDrafts } from "./patterns/queue.ts";
-import type { BindingKinds, ParsedFile, SourceFile } from "./scan.ts";
+import type { BindingKinds, ParsedFile, SourceFile, TypeImportKind } from "./scan.ts";
 
 // Methods whose meaning depends on the binding's kind; on an untyped binding they are not examined.
 const TYPED_METHODS = new Set([...KV_METHODS, "prepare", "batch", "exec", "send", "sendBatch"]);
@@ -37,22 +37,118 @@ function withKeys(path: string, drafts: Draft[], notes: NotExamined): CodeFact[]
   return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-/** Relative and package specifiers this file imports at run time vs inline-type-only specifiers; a computed dynamic import is reported. */
-function importsOf(ctx: Ctx, notes: NotExamined): { runtime: string[]; inlineType: string[] } {
+function erasedChild(parent: N, node: N): boolean {
+  if (parent.declare === true || parent.exportKind === "type") return true;
+  switch (parent.type) {
+    case "TSAsExpression":
+    case "TSInstantiationExpression":
+    case "TSNonNullExpression":
+    case "TSSatisfiesExpression":
+    case "TSTypeAssertion":
+    case "TSExportAssignment":
+      return parent.expression !== node;
+    case "TSParameterProperty":
+      return parent.parameter !== node;
+    case "TSModuleDeclaration":
+      return parent.body !== node;
+    case "TSEnumMember":
+      return parent.initializer !== node;
+    case "TSImportEqualsDeclaration":
+      return parent.importKind === "type" || parent.moduleReference !== node;
+    case "TSQualifiedName":
+      return parent.left !== node;
+    case "TSModuleBlock":
+    case "TSEnumDeclaration":
+    case "TSEnumBody":
+      return false;
+    default:
+      return parent.type.startsWith("TS");
+  }
+}
+
+function typedImportUses(ctx: Ctx, lang: SourceFile["lang"]) {
+  const typed = new Set<N>();
+  const runtime = new Set<N>();
+  const aliases = new Set<N>();
+  let implicit = false;
+  if (lang !== "ts" && lang !== "tsx") return { typed, runtime, aliases, implicit };
+  const locals = new Map<string, N>();
+  for (const declaration of ctx.nodes[0]?.body ?? []) {
+    if (declaration.type !== "ImportDeclaration" || declaration.importKind === "type") continue;
+    for (const spec of declaration.specifiers) {
+      if (spec.importKind !== "type") locals.set(spec.local.name, spec);
+    }
+  }
+  if (locals.size === 0) return { typed, runtime, aliases, implicit };
+
+  const erased = new Set<N>();
+  for (const node of ctx.nodes) {
+    const parent = ctx.parent.get(node);
+    if (!parent) continue;
+    if (erased.has(parent) || erasedChild(parent, node)) erased.add(node);
+    if (!erased.has(node)) {
+      // TSX may insert a configured factory reference. Direct eval can also read lexical bindings.
+      if (node.type === "JSXOpeningElement" || node.type === "JSXFragment") implicit = true;
+      if (node.type === "CallExpression" && !node.optional) {
+        const callee = unwrap(node.callee);
+        if (callee.type === "Identifier" && callee.name === "eval" && declarationOf(callee, ctx) === undefined) implicit = true;
+      }
+    }
+    if (node.type !== "Identifier" && node.type !== "JSXIdentifier") continue;
+    const local = locals.get(node.name);
+    if (!local) continue;
+    const declaration = declarationOf(node, ctx);
+    if (declaration !== null && declaration?.site !== local) continue;
+    if (erased.has(node)) {
+      typed.add(local);
+    } else if (node.type === "JSXIdentifier") {
+      if ((parent.type === "JSXMemberExpression" && parent.object === node) ||
+          (parent.type === "JSXOpeningElement" && parent.name === node && !/^[a-z]/.test(node.name))) runtime.add(local);
+    } else if (parent.type === "TSQualifiedName" || parent.type === "TSImportEqualsDeclaration") {
+      let root = node;
+      let alias: N | undefined = parent;
+      while (alias?.type === "TSQualifiedName" && alias.left === root) {
+        root = alias;
+        alias = ctx.parent.get(root);
+      }
+      if (alias?.type === "TSImportEqualsDeclaration" && alias.moduleReference === root) {
+        if (ctx.parent.get(alias)?.type === "ExportNamedDeclaration") runtime.add(local);
+        else aliases.add(local);
+      }
+    } else if (!namesOnly(ctx, node) &&
+        !(parent.type === "ExportSpecifier" && ctx.parent.get(parent)?.source)) {
+      runtime.add(local);
+    }
+  }
+  return { typed, runtime, aliases, implicit };
+}
+
+/** Find runtime dependencies and imports whose retention depends on TypeScript compilation. */
+function importsOf(ctx: Ctx, notes: NotExamined, lang: SourceFile["lang"]) {
   const runtime = new Set<string>();
-  const inlineType = new Set<string>();
+  const typeImports = new Map<string, TypeImportKind>();
+  const uses = typedImportUses(ctx, lang);
+  const addTypeImport = (spec: string, kind: TypeImportKind) => {
+    const previous = typeImports.get(spec);
+    if (!previous || previous === "inline" || kind === "implicit") typeImports.set(spec, kind);
+  };
   for (const n of ctx.nodes) {
     if (n.type === "ImportDeclaration") {
       if (n.importKind === "type") continue;
       const specs = (n.specifiers ?? []) as N[];
-      if (specs.length > 0 && specs.every((sp) => sp.importKind === "type")) inlineType.add(n.source.value);
-      else runtime.add(n.source.value);
+      if (specs.length > 0 && specs.every((sp) => sp.importKind === "type")) addTypeImport(n.source.value, "inline");
+      else if (specs.every((sp) => !uses.runtime.has(sp))) {
+        const alias = specs.some((sp) => uses.aliases.has(sp));
+        if (alias || specs.some((sp) => sp.importKind === "type" || uses.typed.has(sp))) {
+          addTypeImport(n.source.value, uses.implicit || alias ? "implicit" : "inferred");
+        } else runtime.add(n.source.value);
+      } else runtime.add(n.source.value);
     } else if (n.type === "ExportAllDeclaration") {
       if (n.exportKind !== "type") runtime.add(n.source.value);
     } else if (n.type === "ExportNamedDeclaration" && n.source) {
       if (n.exportKind === "type") continue;
       const specs = (n.specifiers ?? []) as N[];
-      if (specs.length > 0 && specs.every((sp) => sp.exportKind === "type")) inlineType.add(n.source.value);
+      if (specs.length > 0 && specs.every((sp) => sp.exportKind === "type")) addTypeImport(n.source.value, "inline");
       else runtime.add(n.source.value);
     } else if (n.type === "ImportExpression") {
       const s = literalString(n.source);
@@ -60,7 +156,7 @@ function importsOf(ctx: Ctx, notes: NotExamined): { runtime: string[]; inlineTyp
       else runtime.add(s);
     }
   }
-  return { runtime: [...runtime], inlineType: [...inlineType] };
+  return { runtime: [...runtime], typeImports };
 }
 
 const stringish = (t: N | null | undefined): boolean =>
@@ -448,16 +544,16 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
     ];
     const facts = withKeys(file.path, drafts, notes);
     const exportsOf = moduleExports(parsed.program as unknown as N, ctx);
-    const importRefs = importsOf(ctx, notes);
+    const importRefs = importsOf(ctx, notes, file.lang);
     const imports = [...new Set([...importRefs.runtime, ...exportsOf.named.flatMap((e) => (e.from ? [e.from] : [])), ...exportsOf.star])];
     const importSet = new Set(imports);
-    const inlineTypeImports = importRefs.inlineType.filter((s) => !importSet.has(s));
+    const typeImports = [...importRefs.typeImports].flatMap(([spec, kind]) => importSet.has(spec) ? [] : [{ spec, kind }]);
     const notExamined = [...new Map(notes.map((x) => [`${x.reason}\0${x.item}`, x])).values()];
     return {
       path: file.path,
       ok: true,
       imports,
-      ...(inlineTypeImports.length > 0 ? { inlineTypeImports } : {}),
+      ...(typeImports.length > 0 ? { typeImports } : {}),
       facts,
       envMembers: envMembers(ctx),
       exports: exportsOf,

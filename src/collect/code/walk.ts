@@ -5,10 +5,11 @@ import { containsHomePath, readFileCapped, safePath } from "../../core/paths.ts"
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
-import { type BindingKinds, type ParsedFile, parseSources, type SourceFile } from "./scan.ts";
-import type { InlineTypeMode } from "./tsconfig.ts";
+import { type BindingKinds, type ParsedFile, parseSources, type SourceFile, type TypeImportKind } from "./scan.ts";
+import type { TypeImportModes } from "./tsconfig.ts";
 
 type NotExamined = Scope["not_examined"];
+export type ResolvedTypeImports = Map<string, Map<TypeImportKind, Map<string, string>>>;
 
 export const WALK_LIMITS = { maxFiles: 5000, maxFileBytes: 1024 * 1024, maxDepth: 50 } as const;
 /** Source text held at once (characters): a repository of many files near the per-file cap must not exhaust the heap. */
@@ -278,7 +279,7 @@ export async function walkSources(
   entry: string | readonly string[] | null,
   limits: { maxFiles: number; maxFileBytes: number; maxDepth: number; maxTotalChars?: number },
   bindings: BindingKinds = {},
-  resolveInlineTypeMode?: (fromFile: string, envIndex?: number) => Promise<InlineTypeMode>,
+  resolveTypeImportModes?: (fromFile: string, envIndex?: number) => Promise<TypeImportModes>,
   entryEnvs?: ReadonlyMap<string, readonly number[]>,
   entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string }[]>,
 ): Promise<{
@@ -286,7 +287,7 @@ export async function walkSources(
   parsed: ParsedFile[];
   notExamined: NotExamined;
   resolvedImports: Map<string, Map<string, string>>;
-  inlineTypeImports: Map<string, Map<string, string>>;
+  typeImports: ResolvedTypeImports;
   untrusted: Untrusted[];
 }> {
   const notExamined: NotExamined = [];
@@ -294,7 +295,7 @@ export async function walkSources(
   const files: SourceFile[] = [];
   const parsed: ParsedFile[] = [];
   const resolvedImports = new Map<string, Map<string, string>>();
-  const inlineTypeImports = new Map<string, Map<string, string>>();
+  const typeImports: ResolvedTypeImports = new Map();
   const parsedByPath = new Map<string, ParsedFile>();
   const cohortEnvs: (readonly number[])[] = [];
   const cohortByKey = new Map<string, number>();
@@ -310,9 +311,8 @@ export async function walkSources(
   };
   const fileCohorts = new Map<string, Set<number>>();
   const propagatedCohorts = new Map<string, Set<number>>();
-  const inlineResolvedDone = new Set<string>();
-  const unknownInlineNoted = new Set<string>();
-  const unknownInlineSpecs = new Set<string>();
+  const unknownTypeNoted = new Set<string>();
+  const unknownTypeSpecs = new Set<string>();
   const seen = new Set<string>();
   let chars = 0;
   const addFileCohort = (file: string, cohortId: number) => {
@@ -398,54 +398,55 @@ export async function walkSources(
         }
       };
       for (const target of resolvedImports.get(file)?.values() ?? []) reach(target, cohortId);
-      const inlineSpecs = (pf.inlineTypeImports ?? []).filter(isNonBareSpec);
-      if (inlineSpecs.length > 0) {
+      const typeSpecs = pf.typeImports?.filter(({ spec }) => isNonBareSpec(spec)) ?? [];
+      for (const [kind, specs] of Map.groupBy(typeSpecs, ({ kind }) => kind)) {
         const envs = cohortEnvs[cohortId]!;
         const followEnvs: number[] = [];
         let sawUnknown = false;
         for (const envIdx of envs) {
-          const mode = resolveInlineTypeMode ? await resolveInlineTypeMode(file, envIdx >= 0 ? envIdx : undefined) : "unknown";
+          const modes = await resolveTypeImportModes?.(file, envIdx >= 0 ? envIdx : undefined);
+          const mode = modes?.[kind] ?? "unknown";
           if (mode !== "erase") {
             followEnvs.push(envIdx);
             if (mode === "unknown") sawUnknown = true;
           }
         }
-        if (followEnvs.length > 0) {
-          if (!inlineResolvedDone.has(file)) {
-            inlineResolvedDone.add(file);
-            const inlineEdges = new Map<string, string>();
-            for (const spec of inlineSpecs) {
-              const target = await resolveImport(repo, file, spec, notExamined);
-              if (target !== null) inlineEdges.set(spec, target);
-            }
-            if (inlineEdges.size > 0) inlineTypeImports.set(file, inlineEdges);
+        if (followEnvs.length === 0) continue;
+        const byKind = typeImports.get(file) ?? typeImports.set(file, new Map()).get(file)!;
+        let edges = byKind.get(kind);
+        if (!edges) {
+          edges = new Map();
+          for (const { spec } of specs) {
+            const target = await resolveImport(repo, file, spec, notExamined);
+            if (target !== null) edges.set(spec, target);
           }
-          const inlineEdges = inlineTypeImports.get(file);
-          if (sawUnknown && inlineEdges && inlineEdges.size > 0) {
-            if (!unknownInlineNoted.has(file)) {
-              unknownInlineNoted.add(file);
-              notExamined.push({ item: `${file}: inline type import erasure unknown`.slice(0, 300), reason: "other" });
-            }
-            for (const [spec] of inlineEdges) {
-              const specKey = `${file}\0${spec}`;
-              if (unknownInlineSpecs.has(specKey)) continue;
-              unknownInlineSpecs.add(specKey);
-              if (!containsHomePath(spec)) {
-                untrusted.push({
-                  source: `code ${file}#inline_type_import`.slice(0, 200),
-                  provenance: "observed",
-                  text: spec.slice(0, 300),
-                });
-              }
-            }
-          }
-          const nextCohortId = followEnvs.length === envs.length ? cohortId : internCohort(followEnvs);
-          for (const target of inlineEdges?.values() ?? []) reach(target, nextCohortId);
+          byKind.set(kind, edges);
         }
+        if (sawUnknown && edges.size > 0) {
+          const label = kind === "inline" ? "inline type import" : "type import";
+          const noteKey = `${file}\0${label}`;
+          if (!unknownTypeNoted.has(noteKey)) {
+            unknownTypeNoted.add(noteKey);
+            notExamined.push({ item: `${file}: ${label} erasure unknown`.slice(0, 300), reason: "other" });
+          }
+          for (const spec of edges.keys()) {
+            const specKey = `${file}\0${spec}`;
+            if (unknownTypeSpecs.has(specKey)) continue;
+            unknownTypeSpecs.add(specKey);
+            if (containsHomePath(spec)) continue;
+            untrusted.push({
+              source: `code ${file}#${label.replaceAll(" ", "_")}`.slice(0, 200),
+              provenance: "observed",
+              text: spec.slice(0, 300),
+            });
+          }
+        }
+        const nextCohortId = followEnvs.length === envs.length ? cohortId : internCohort(followEnvs);
+        for (const target of edges.values()) reach(target, nextCohortId);
       }
     }
     frontier = [...next];
   }
   untrusted.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
-  return { files, parsed, notExamined, resolvedImports, inlineTypeImports, untrusted };
+  return { files, parsed, notExamined, resolvedImports, typeImports, untrusted };
 }

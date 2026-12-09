@@ -10,14 +10,16 @@ import type { Binding } from "../../core/schema/config.ts";
 // cloudflare.config.ts. Both run oxc in a child process (parse-worker.ts) so a parser crash or hang on hostile
 // input never takes FlarePlan down, and the child sees only PATH (spec §8.1, §14).
 
+export type TypeImportKind = "inline" | "inferred" | "implicit";
+
 export interface ParsedFile {
   path: string;
   ok: boolean;
   /** Set when `ok` is false and the parser did not finish; `ok:false` without a reason is a syntax error. */
   reason?: "parser_crash" | "too_deep" | "timeout";
   imports: string[];
-  /** Specifiers from `import { type T } from "..."` or `export { type T } from "..."` (retained only under verbatimModuleSyntax / preserve modes). */
-  inlineTypeImports?: string[];
+  /** Inline type specifiers, ordinary imports only observed in types, and potential implicit value uses. */
+  typeImports?: { spec: string; kind: TypeImportKind }[];
   facts: CodeFact[];
   /** Members of `interface Env` that can hold a string (secret candidates). */
   envMembers?: string[];
@@ -119,7 +121,7 @@ const FileLine = z.object({
   ok: z.boolean(),
   reason: z.enum(["parser_crash", "too_deep", "timeout"]).optional(),
   imports: z.array(z.string()),
-  inlineTypeImports: z.array(z.string()).optional(),
+  typeImports: z.array(z.object({ spec: z.string(), kind: z.enum(["inline", "inferred", "implicit"]) })).optional(),
   facts: z.array(CodeFact),
   envMembers: z.array(z.string()).optional(),
   exports: z.object({

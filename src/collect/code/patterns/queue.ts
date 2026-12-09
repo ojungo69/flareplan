@@ -1842,7 +1842,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (stmt.type === "ReturnStatement") return Boolean(stmt.argument && exprMayThrow(stmt.argument));
       if (stmt.type === "ExpressionStatement") return exprMayThrow(stmt.expression);
       if (stmt.type === "VariableDeclaration") {
-        return (stmt.declarations as N[]).some((d) => d.id?.type !== "Identifier" || Boolean(d.init && exprMayThrow(d.init)));
+        const disposable = stmt.kind === "using" || stmt.kind === "await using";
+        return (stmt.declarations as N[]).some((d) =>
+          d.id?.type !== "Identifier" || Boolean(d.init && (exprMayThrow(d.init) || (disposable && !isStaticNullish(d.init)))),
+        );
       }
       if (stmt.type === "BlockStatement") {
         for (const s of stmt.body as N[]) {
@@ -3188,8 +3191,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         if (stmt.type === "VariableDeclaration") {
           let result = exprExit();
+          const disposable = stmt.kind === "using" || stmt.kind === "await using";
           for (const d of stmt.declarations as N[]) {
-            if (d.init) result = seqExpr(result, exprMustAck(vfn, d.init, false));
+            if (d.init) {
+              result = seqExpr(result, exprMustAck(vfn, d.init, false));
+              // Reading or registering the disposal method can throw before the next statement.
+              if (disposable && !s.isStaticNullish(d.init)) result = operationMayThrow(result);
+            }
             if (result.normal !== null) result = seqExpr(result, patternMustAck(vfn, d.id, 0));
             if (result.normal === null) break;
           }

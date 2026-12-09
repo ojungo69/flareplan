@@ -8,9 +8,11 @@ import type { Untrusted } from "../../core/schema/actions.ts";
 import { RelPath, type Scope } from "../../core/schema/common.ts";
 import type { EnvTsconfig } from "../config/normalize.ts";
 import { readJsonc } from "../config/read.ts";
-import { bracketDepth } from "./scan.ts";
+import { bracketDepth, type TypeImportKind } from "./scan.ts";
 
-export type InlineTypeMode = "preserve" | "erase" | "unknown";
+type TypeImportMode = "preserve" | "erase" | "unknown";
+export type TypeImportModes = Readonly<Record<TypeImportKind, TypeImportMode>>;
+const UNKNOWN_MODES: TypeImportModes = { inline: "unknown", inferred: "unknown", implicit: "unknown" };
 
 const MAX_TSCONFIG_BYTES = 256 * 1024;
 const MAX_BRACKET_DEPTH = 1000;
@@ -38,7 +40,7 @@ function resolveRelTarget(baseDir: string, raw: string): string | null {
   return joined;
 }
 
-function agreeModes(a: InlineTypeMode, b: InlineTypeMode): InlineTypeMode {
+function agreeMode(a: TypeImportMode, b: TypeImportMode): TypeImportMode {
   return a === b ? a : "unknown";
 }
 
@@ -46,17 +48,19 @@ type TriOpt = "unset" | "true" | "false" | "unknown";
 type OptionResolve = {
   verbatim: TriOpt;
   importsNotUsed: TriOpt;
+  preserveValues: TriOpt;
 };
 
-const UNKNOWN_OPTS: OptionResolve = { verbatim: "unknown", importsNotUsed: "unknown" };
-const UNSET_OPTS: OptionResolve = { verbatim: "unset", importsNotUsed: "unset" };
+const UNKNOWN_OPTS: OptionResolve = { verbatim: "unknown", importsNotUsed: "unknown", preserveValues: "unknown" };
+const UNSET_OPTS: OptionResolve = { verbatim: "unset", importsNotUsed: "unset", preserveValues: "unset" };
 const applyOpt = (prev: TriOpt, next: TriOpt): TriOpt => (next === "unset" ? prev : next);
 const applyOptions = (prev: OptionResolve, next: OptionResolve): OptionResolve => ({
   verbatim: applyOpt(prev.verbatim, next.verbatim),
   importsNotUsed: applyOpt(prev.importsNotUsed, next.importsNotUsed),
+  preserveValues: applyOpt(prev.preserveValues, next.preserveValues),
 });
 
-function modeOfOptions(opts: OptionResolve): InlineTypeMode {
+function inlineModeOfOptions(opts: OptionResolve): TypeImportMode {
   if (opts.verbatim === "true") return "preserve";
   if (opts.verbatim === "unknown") return "unknown";
   if (opts.verbatim === "false") {
@@ -67,13 +71,21 @@ function modeOfOptions(opts: OptionResolve): InlineTypeMode {
   return "erase";
 }
 
+function modesOfOptions(opts: OptionResolve): TypeImportModes {
+  const inline = inlineModeOfOptions(opts);
+  let inferred = inline;
+  if (opts.preserveValues === "true") inferred = "preserve";
+  else if (inline === "erase" && opts.preserveValues === "unknown") inferred = "unknown";
+  return { inline, inferred, implicit: inferred === "preserve" ? "preserve" : "unknown" };
+}
+
 type NotExaminedEntry = Scope["not_examined"][number];
 type ProbeResult = { status: "missing" } | { status: "file" } | { status: "unreadable"; reason: NotExaminedEntry["reason"] };
 
 /**
  * Safely reads `tsconfig.json` and its `extends` chain per environment (ignoring TypeScript project `references`,
  * which esbuild/Wrangler never inherit into runtime compilation) without running user code or following symlinks,
- * deciding whether inline type-only imports (`import { type T } from "..."`) are preserved at runtime, erased, or
+ * deciding whether imports used only as types are preserved at runtime, erased, or
  * unknown. Never opens secret files, never leaks raw external config strings into `not_examined`, omits home paths
  * from `untrusted[]`, and never exceeds bounded DAG traversal work.
  */
@@ -83,8 +95,8 @@ export function createInlineTypeResolver(
   envTsconfigs?: readonly EnvTsconfig[],
   configFile?: string,
 ): {
-  modeFor(fromFile: string): Promise<InlineTypeMode>;
-  modeForEnv(envIndex: number, fromFile: string): Promise<InlineTypeMode>;
+  modeFor(fromFile: string): Promise<TypeImportModes>;
+  modeForEnv(envIndex: number, fromFile: string): Promise<TypeImportModes>;
   readFiles(): { path: string; digest: Digest; parsed: boolean }[];
   notExamined(): NotExaminedEntry[];
   untrusted(): Untrusted[];
@@ -97,8 +109,8 @@ export function createInlineTypeResolver(
   const probeCache = new Map<string, Promise<ProbeResult>>();
   const parsedCache = new Map<string, Promise<Record<string, unknown> | null>>();
   const optionsCache = new Map<string, OptionResolve>();
-  const dirCache = new Map<string, Promise<InlineTypeMode>>();
-  const envCache = new Map<number, Promise<InlineTypeMode>>();
+  const dirCache = new Map<string, Promise<TypeImportModes>>();
+  const envCache = new Map<number, Promise<TypeImportModes>>();
   let steps = 0;
 
   const note = (item: string, reason: NotExaminedEntry["reason"]) => {
@@ -308,6 +320,13 @@ export function createInlineTypeResolver(
               note(`${file}#compilerOptions.importsNotUsedAsValues`, "unsupported_syntax");
             }
           }
+          if (Object.hasOwn(co, "preserveValueImports")) {
+            if (typeof co.preserveValueImports === "boolean") out.preserveValues = co.preserveValueImports ? "true" : "false";
+            else {
+              out.preserveValues = "unknown";
+              note(`${file}#compilerOptions.preserveValueImports`, "unsupported_syntax");
+            }
+          }
         }
       }
       if (cacheable) optionsCache.set(file, out);
@@ -317,42 +336,42 @@ export function createInlineTypeResolver(
     }
   };
 
-  const inspectConfig = async (file: string, diagLoc?: string): Promise<InlineTypeMode> => {
+  const inspectConfig = async (file: string, diagLoc?: string): Promise<TypeImportModes> => {
     const out = await resolveOptions(file, new Set(), 0, diagLoc);
-    return modeOfOptions(out.res);
+    return modesOfOptions(out.res);
   };
 
-  const resolveConfiguredEnv = (envIndex: number, envTs: EnvTsconfig): Promise<InlineTypeMode> => {
+  const resolveConfiguredEnv = (envIndex: number, envTs: EnvTsconfig): Promise<TypeImportModes> => {
     const cached = envCache.get(envIndex);
     if (cached) return cached;
-    const work = (async (): Promise<InlineTypeMode> => {
+    const work = (async (): Promise<TypeImportModes> => {
       const cfg = configFile ?? "wrangler config";
       const envLoc = envIndex === 0 && envTs.env === "default" ? `${cfg}#tsconfig` : `${cfg}#environments[${envIndex}].tsconfig`;
       if (envTs.unresolved) {
         note(envLoc, "other");
-        return "unknown";
+        return UNKNOWN_MODES;
       }
       const rawTs = envTs.path!;
       const target = resolveRelTarget(configDir, rawTs);
       if (!target) {
         note(envLoc, "outside_root");
         noteUntrusted(envLoc, rawTs);
-        return "unknown";
+        return UNKNOWN_MODES;
       }
       const probed = await probeFile(target);
       if (probed.status === "file") return inspectConfig(target, envLoc);
       note(envLoc, probed.status === "unreadable" ? probed.reason : "other");
       noteUntrusted(envLoc, rawTs);
-      return "unknown";
+      return UNKNOWN_MODES;
     })();
     envCache.set(envIndex, work);
     return work;
   };
 
-  const resolveForDir = (fromDir: string): Promise<InlineTypeMode> => {
+  const resolveForDir = (fromDir: string): Promise<TypeImportModes> => {
     const cached = dirCache.get(fromDir);
     if (cached) return cached;
-    const work = (async (): Promise<InlineTypeMode> => {
+    const work = (async (): Promise<TypeImportModes> => {
       let cur = fromDir;
       while (true) {
         const cand = cur === "." ? "tsconfig.json" : posix.join(cur, "tsconfig.json");
@@ -360,7 +379,7 @@ export function createInlineTypeResolver(
         if (probed.status === "file") return inspectConfig(cand);
         if (probed.status === "unreadable") {
           note(cand, probed.reason);
-          return "unknown";
+          return UNKNOWN_MODES;
         }
         if (cur === ".") break;
         const parent = posix.dirname(cur);
@@ -372,17 +391,17 @@ export function createInlineTypeResolver(
         if (probed.status === "file") return inspectConfig(atCfg);
         if (probed.status === "unreadable") {
           note(atCfg, probed.reason);
-          return "unknown";
+          return UNKNOWN_MODES;
         }
       }
       note(configDir === "." ? "tsconfig.json" : posix.join(configDir, "tsconfig.json"), "not_configured");
-      return "unknown";
+      return UNKNOWN_MODES;
     })();
     dirCache.set(fromDir, work);
     return work;
   };
 
-  const modeForEnv = (envIndex: number, fromFile: string): Promise<InlineTypeMode> => {
+  const modeForEnv = (envIndex: number, fromFile: string): Promise<TypeImportModes> => {
     const envTs = envTsconfigs?.[envIndex];
     if (envTs && (envTs.unresolved || envTs.path !== null)) {
       return resolveConfiguredEnv(envIndex, envTs);
@@ -390,17 +409,21 @@ export function createInlineTypeResolver(
     return resolveForDir(posix.dirname(posix.normalize(fromFile)));
   };
 
-  const modeFor = async (fromFile: string): Promise<InlineTypeMode> => {
+  const modeFor = async (fromFile: string): Promise<TypeImportModes> => {
     if (!envTsconfigs || envTsconfigs.length === 0) {
       return resolveForDir(posix.dirname(posix.normalize(fromFile)));
     }
-    let agreed: InlineTypeMode | null = null;
+    let agreed: TypeImportModes | undefined;
     for (let i = 0; i < envTsconfigs.length; i++) {
       const m = await modeForEnv(i, fromFile);
-      agreed = agreed === null ? m : agreeModes(agreed, m);
-      if (agreed === "unknown") return "unknown";
+      agreed = agreed === undefined ? m : {
+        inline: agreeMode(agreed.inline, m.inline),
+        inferred: agreeMode(agreed.inferred, m.inferred),
+        implicit: agreeMode(agreed.implicit, m.implicit),
+      };
+      if (agreed.inline === "unknown" && agreed.inferred === "unknown" && agreed.implicit === "unknown") return UNKNOWN_MODES;
     }
-    return agreed ?? "unknown";
+    return agreed ?? UNKNOWN_MODES;
   };
 
   return {

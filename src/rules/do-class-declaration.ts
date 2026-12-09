@@ -12,7 +12,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 33,
+  version: 34,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -37,6 +37,8 @@ export const doClassDeclaration: Rule = {
       const envPrefix = isTopLevel ? "" : `environments[${envIndex}].`;
       const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
       const { rawMain, mainUnresolved } = resolveEnvMain(m.config!, env);
+      const inheritsMain = env.main_inherited === true || (env.main === undefined && !mainUnresolved);
+      const mainPath = inheritsMain ? "main" : `${envPrefix}main`;
       const entryPath = resolveConfigPath(configDir, rawMain);
       const classes = new Set(
         entryPath === null
@@ -133,7 +135,6 @@ export const doClassDeclaration: Rule = {
         if (b.script_name !== null) continue;
         const rawIndex = b.raw_index ?? doNorm;
         const bindingPath = `${envPrefix}durable_objects.bindings[${rawIndex}]`;
-        const mainPath = `${envPrefix}main`;
         const subject = `${env.name}.${b.name}`;
         const inExports = env.do.exports.some((e) => e.class_name === b.class_name);
         const inMigrations = env.do.migrations.some((mg) => mg.classes.includes(b.class_name));
