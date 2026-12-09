@@ -31,7 +31,9 @@ export function obligationFile(kind: ObligationKind, subject: string): string {
 // Placeholders are JSON literals, so no value from the repository can break out of a string.
 const HEADER = [
   "",
-  "// FlarePlan obligation template. Replace every TODO, then register this file as the test of an obligation.",
+  "// FlarePlan obligation template. Replace every TODO and keep this file at its path. Then list it in the proposal, in",
+  '// the "obligations" of the selected candidate (key {{obligationKey}}, test.file this path, a negative_control), and',
+  "// run flareplan review again: review records the obligation (OBL-…) that flareplan attest runs.",
   "// Negative control: with FLAREPLAN_NEGATIVE_CONTROL=1 the setup must use a deliberately wrong implementation",
   "// so that this test FAILS. A test that also passes against the wrong implementation proves nothing.",
   'const NEGATIVE_CONTROL = process.env.FLAREPLAN_NEGATIVE_CONTROL === "1"; // use it in the TODO setup',
@@ -101,9 +103,10 @@ export function obligationTemplate(kind: ObligationKind, params: TemplateParams)
   const max = params.maxSeconds;
   if (max !== undefined && max !== null && !Number.isFinite(max)) throw new FlareplanError("E_VALIDATION", { expected: "a finite number of seconds or null", got: "invalid maxSeconds" });
   const imports = kind === "propagation-measure" ? 'import { describe, it } from "vitest";' : 'import { describe, expect, it } from "vitest";';
+  const values = { subject: params.subject, maxSeconds: max ?? null, obligationKey: obligationKey(kind, params.subject) };
   const content = [imports, ...HEADER, ...BODY[kind], ""]
     .join("\n")
     // One pass with a replacer function: a string replacement would read `$'` or `$&` in the subject as a pattern, and a second pass would rewrite a placeholder spelled inside the subject.
-    .replace(/\{\{(subject|maxSeconds)\}\}/g, (_, k: string) => (k === "subject" ? JSON.stringify(params.subject) : JSON.stringify(max ?? null)));
+    .replace(/\{\{(subject|maxSeconds|obligationKey)\}\}/g, (_, k: keyof typeof values) => JSON.stringify(values[k]));
   return { file: obligationFile(kind, params.subject), content };
 }

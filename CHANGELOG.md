@@ -26,6 +26,8 @@ The first release, 0.1.0, is being prepared.
   contributor and security documents.
 - `flareplan help`, `--help`, `-h` and `<command> --help`, from a table that must cover every command.
 - `docs/rules.md`, generated from the rule registry: what each rule checks, its limits and the facts it rests on.
+- A real `check --json` envelope in both READMEs, kept true by a test, and obligation test templates that say how
+  to register the test so that `attest` can run it.
 - The npm package carries the Claude Code plugin and a marketplace manifest, so
   `claude plugin marketplace add "$(npm root -g)/flareplan"` installs the plugin next to its CLI.
 - The person-only `decision judge`, the `E_NOT_WRITABLE` error (exit 2), the `config_not_chosen` question, and

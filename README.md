@@ -103,6 +103,8 @@ Review an existing project, from its repository root:
 ```sh
 flareplan init --json
 flareplan start "Two customers must never both get the same booking slot" --json
+flareplan req answer REQ-… Q-priority --value must --json    # start's Actions ask questions; a person answers this one
+flareplan req answer REQ-… Q-capabilities --value single-winner,atomic-conditional-write --json
 flareplan req link REQ-… --code kv.read-then-write:src/booking.ts#claimSlot --json   # the link_code Action lists the keys
 flareplan check --json
 flareplan inspect --account --json        # optional: a read-only listing of the account through cf
@@ -120,7 +122,8 @@ flareplan discover REQ-… --json
 flareplan proposal new REQ-… --key booking-write-path --json      # then fill in every TODO
 flareplan review .flareplan/inputs/proposals/booking-write-path.json --json   # records the decision, writes an ADR
 flareplan review --packet DEC-… --json                            # the agent's semantic review, references checked
-flareplan next --for REQ-… --json                                  # proof obligations to write tests for
+flareplan next --for REQ-… --json                                  # test templates for the proof obligations
+# fill in a template, list it in the "obligations" of the selected candidate in the proposal, and review it again
 flareplan attest OBL-… --json                                      # runs the registered test and its negative control
 ```
 
@@ -140,6 +143,73 @@ flareplan report --format html > report.html             # one static file, no J
 
 With `--json`, every command prints one envelope:
 `{flareplan, schema_version, command, ok, state, done, summary, results, actions, errors, untrusted}`.
+Here is `check --json` on the booking example (`fixtures/workers/booking-kv`) after the first block of commands (without the optional `inspect`),
+shortened to one of its six results and one of its four Actions:
+
+```json
+{
+  "flareplan": "0.1.0",
+  "schema_version": 1,
+  "command": "check",
+  "ok": true,
+  "state": "needs_input",
+  "done": false,
+  "summary": "fail 1, unknown 3, pass 2, not_applicable 0, reused 0 of 6, actions 4",
+  "results": [
+    {
+      "rule": "kv.atomic-requirement",
+      "rule_version": 22,
+      "rule_kind": "heuristic",
+      "subject": "kv.read-then-write:src/booking.ts#claimSlot",
+      "status": "fail",
+      "freshness": "current",
+      "provenance": "inferred",
+      "severity": "high",
+      "message": "A requirement that needs a single winner is linked to a KV read-then-write. KV documents no atomic operation and last-write-wins, so it is a poor fit for this requirement. Linked from: REQ-two-customers-never-both-get.",
+      "evidence": [
+        {"type": "code", "key": "kv.read-then-write:src/booking.ts#claimSlot"},
+        {"type": "fact", "id": "SF-kv-no-atomic"},
+        {"type": "fact", "id": "SF-kv-last-write-wins"}
+      ],
+      "scope": {"examined": ["code snapshot SNAP-code-0bbfaf57"], "not_examined": []},
+      "actions": [
+        {
+          "id": "ACT-run-obligation-a63189e2",
+          "kind": "run_obligation",
+          "actor": "agent",
+          "blocking": [],
+          "why": {
+            "template": "obligation_missing",
+            "params": {"kind": "concurrent-claims", "obligation_key": "concurrent-claims-705c917a"}
+          },
+          "do": {"argv": ["flareplan", "next", "--for", "REQ-two-customers-never-both-get"]},
+          "done_when": "an obligation of kind concurrent-claims for this code has a current passing run with a failing negative control",
+          "attempts": 0
+        }
+      ],
+      "inputs_digest": "sha256:89f4c06156c34111d356b24f7f2dc07137f6e5cf2bdcca93f96df1f8e78b1f29",
+      "reused": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "ACT-run-obligation-a63189e2",
+      "kind": "run_obligation",
+      "actor": "agent",
+      "blocking": [],
+      "why": {
+        "template": "obligation_missing",
+        "params": {"kind": "concurrent-claims", "obligation_key": "concurrent-claims-705c917a"}
+      },
+      "do": {"argv": ["flareplan", "next", "--for", "REQ-two-customers-never-both-get"]},
+      "done_when": "an obligation of kind concurrent-claims for this code has a current passing run with a failing negative control",
+      "attempts": 0
+    }
+  ],
+  "errors": [],
+  "untrusted": []
+}
+```
 
 - `state`: `complete`, `needs_input` (Actions remain), `blocked_on_human` (a person must act) or `failed`. `ok`
   only says the tool ran; it is not the verdict.

@@ -64,6 +64,8 @@ where they quote it.
 - Every `unknown` carries an Action whose `done_when` can actually become true. Check that it can.
 - A denied (403) or partial listing, or an incomplete code scan, never means absent.
 - If the rule protects an honesty rule, add a mutant for it to `scripts/mutation.ts`.
+- Both READMEs show a real `check --json` envelope. When a change alters it (a `kv.atomic-requirement` version bump,
+  for example), `test/readme-example.test.ts` fails with the difference: copy the new output into both READMEs.
 
 ### Fixtures
 
