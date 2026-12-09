@@ -48,6 +48,10 @@ export const CodeFact = z.discriminatedUnion("kind", [
     fn: z.string(),
     // Application cache duration in milliseconds.
     cache_ms_var: z.string().nullable(),
+    // Conjunctive application cache duration vars (when multiple vars bound the same cache guard).
+    cache_ms_vars: z.array(z.string()).optional(),
+    // Shortest static numeric application cache bound in milliseconds, if any comparison supplies one.
+    cache_ms_max_ms: z.number().nonnegative().optional(),
     // The KV cacheTtl variable, supplied in seconds or converted from milliseconds by the read.
     cache_ttl_var: z.string().optional(),
     cache_ttl_ms_var: z.string().optional(),
@@ -100,8 +104,10 @@ export const CodeFact = z.discriminatedUnion("kind", [
     intervening_clear_unknown: z.literal(true).optional(),
     intervening_update_trigger: z.literal(true).optional(),
     intervening_delete_trigger: z.literal(true).optional(),
+    intervening_insert_trigger: z.literal(true).optional(),
     intervening_other_deletes: z.array(z.string()).optional(),
     intervening_other_updates: z.array(z.string()).optional(),
+    intervening_other_inserts: z.array(z.string()).optional(),
     intervening_updated_overlap: z.array(z.string()).optional(),
     intervening_updated_unknown: z.array(z.string()).optional(),
     intervening_updated_all_unknown: z.literal(true).optional(),

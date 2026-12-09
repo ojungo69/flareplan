@@ -19,6 +19,20 @@ function varSeconds(env: EnvConfig, name: string | null | undefined, unitsPerSec
   return Number.isFinite(seconds) ? seconds : undefined;
 }
 
+function appCacheSeconds(env: EnvConfig, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number {
+  const vars = f.cache_ms_vars && f.cache_ms_vars.length > 0 ? f.cache_ms_vars : f.cache_ms_var !== null ? [f.cache_ms_var] : [];
+  const bounds: number[] = [];
+  for (const name of vars) {
+    const s = varSeconds(env, name, 1000);
+    if (s === undefined) return 0;
+    bounds.push(s);
+  }
+  if (typeof f.cache_ms_max_ms === "number" && Number.isFinite(f.cache_ms_max_ms)) {
+    bounds.push(Math.max(0, f.cache_ms_max_ms) / 1000);
+  }
+  return bounds.length > 0 ? Math.min(...bounds) : 0;
+}
+
 /** Compare the duration for which the two cache layers can retain a stale read in each environment. */
 function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number {
   const ttlVar = f.cache_ttl_var ?? f.cache_ttl_ms_var;
@@ -36,24 +50,29 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
     const entryPath = resolveConfigPath(posix.dirname(m.config.file), rawMain);
     return entryPath !== null && f.used_by.includes(entryPath);
   });
+  const hasVarAppBound = f.cache_ms_var !== null || (f.cache_ms_vars?.length ?? 0) > 0;
+  const staticOnlyFallback =
+    envs.length === 0 && !hasVarAppBound && typeof f.cache_ms_max_ms === "number" && Number.isFinite(f.cache_ms_max_ms)
+      ? fallback + Math.max(0, f.cache_ms_max_ms) / 1000
+      : fallback;
   return envs.reduce((longest, env) => {
     const ttl = varSeconds(env, ttlVar, ttlUnits);
     const kv = ttl !== undefined && Number.isSafeInteger(ttl) && ttl >= MIN_TTL_SECONDS ? ttl : fallback;
-    const app = varSeconds(env, f.cache_ms_var, 1000) ?? 0;
+    const app = appCacheSeconds(env, f);
     return Math.max(longest, kv + app);
-  }, fallback);
+  }, staticOnlyFallback);
 }
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 31,
+  version: 32,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
   sources: ["SF-kv-eventual-60s"],
   limitations: [
     "The documentation states no maximum propagation time, so this rule never states a worst case; only a measurement can show how long it took.",
-    "The rule reads literal KV cacheTtl values and digit-only vars used for application caching or for KV cacheTtl, including TTL vars converted from milliseconds.",
+    "The rule reads literal KV cacheTtl values, static numeric application cache bounds, and digit-only vars used for application caching or for KV cacheTtl, including TTL vars converted from milliseconds.",
     "A fail needs a linked requirement with a limit shorter than the KV cache duration plus any known application cache duration in the same environment.",
     "A test can show the duration of a measured change after a person reviews the measurement and its assertions.",
   ],

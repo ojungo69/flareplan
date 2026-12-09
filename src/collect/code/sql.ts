@@ -18,6 +18,10 @@ export interface SqlShape {
   onConflict: boolean;
   /** ON CONFLICT … DO NOTHING or INSERT OR IGNORE: a duplicate is skipped, so the statement can claim a key. */
   ignoresDuplicate: boolean;
+  /** INSERT OR REPLACE or REPLACE INTO: deletes conflicting rows before inserting. */
+  replaces: boolean;
+  /** INSERT … ON CONFLICT … DO UPDATE: updates conflicting rows in place. */
+  upserts: boolean;
 }
 
 /** A `d1.statement` fact keeps at most this much SQL (the schema's cap); longer text is cut. */
@@ -428,6 +432,8 @@ export function classifySql(sql: string): SqlShape {
     returning: /\bRETURNING\b/i.test(keywords),
     onConflict: /\bON\s+CONFLICT\b/i.test(keywords) || /^(?:INSERT\s+OR\s+(?:IGNORE|REPLACE)|REPLACE)\b/i.test(s),
     ignoresDuplicate: /\bON\s+CONFLICT\b.*\bDO\s+NOTHING\b/i.test(keywords) || /^INSERT\s+OR\s+IGNORE\b/i.test(s),
+    replaces: op === "insert" && /^(?:INSERT\s+OR\s+REPLACE|REPLACE)\b/i.test(keywords),
+    upserts: op === "insert" && /\bON\s+CONFLICT\b.*\bDO\s+UPDATE\b/i.test(keywords),
   };
 }
 

@@ -350,8 +350,16 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     const inner = { call, fn, parent: frame };
     return returns.get(fn)!.map((node) => ({ node, frame: inner }));
   };
-  const evalStaticNumber = (root: Value, depth = 0): number | null => {
-    if (depth > 32) return null;
+  const isMathCall = (node: N, method: "min" | "max"): boolean => {
+    if (node.type !== "CallExpression" || node.arguments.length === 0) return false;
+    if ((node.arguments as N[]).some((a) => a.type === "SpreadElement")) return false;
+    const callee = unwrap(node.callee);
+    if (callee.type !== "MemberExpression" || memberName(callee) !== method) return false;
+    const obj = unwrap(callee.object);
+    return obj.type === "Identifier" && obj.name === "Math" && !declared(obj, ctx.fnOf.get(obj)!);
+  };
+  const evalStaticNumber = (root: Value, depth = 0, budget = { steps: 0 }): number | null => {
+    if (depth > 32 || ++budget.steps > DEPENDENCY_LIMIT) return null;
     const node = unwrap(root.node);
     if (node.type === "Literal") {
       return typeof node.value === "number" && Number.isFinite(node.value) ? node.value : null;
@@ -359,11 +367,39 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     if (node.type === "Identifier") {
       if (usesAt.has(node)) return null;
       const other = valueOf(node);
-      if (other) return evalStaticNumber({ ...root, node: other }, depth + 1);
+      if (other) return evalStaticNumber({ ...root, node: other }, depth + 1, budget);
       const arg = argument(root);
-      return arg ? evalStaticNumber(arg, depth + 1) : null;
+      return arg ? evalStaticNumber(arg, depth + 1, budget) : null;
+    }
+    if (node.type === "UnaryExpression" && (node.operator === "+" || node.operator === "-")) {
+      const inner = evalStaticNumber({ ...root, node: node.argument }, depth + 1, budget);
+      if (inner === null) return null;
+      const v = node.operator === "-" ? -inner : inner;
+      return Number.isFinite(v) ? v : null;
+    }
+    if (node.type === "BinaryExpression" && ["+", "-", "*", "/"].includes(node.operator)) {
+      const lv = evalStaticNumber({ ...root, node: node.left }, depth + 1, budget);
+      if (lv === null) return null;
+      const rv = evalStaticNumber({ ...root, node: node.right }, depth + 1, budget);
+      if (rv === null || (node.operator === "/" && rv === 0)) return null;
+      const v =
+        node.operator === "+" ? lv + rv
+        : node.operator === "-" ? lv - rv
+        : node.operator === "*" ? lv * rv
+        : lv / rv;
+      return Number.isFinite(v) ? v : null;
     }
     if (node.type === "CallExpression") {
+      const mathKind = isMathCall(node, "min") ? "min" : isMathCall(node, "max") ? "max" : null;
+      if (mathKind) {
+        let acc: number | null = null;
+        for (const arg of node.arguments as N[]) {
+          const v = evalStaticNumber({ ...root, node: arg }, depth + 1, budget);
+          if (v === null) return null;
+          acc = acc === null ? v : mathKind === "min" ? Math.min(acc, v) : Math.max(acc, v);
+        }
+        return acc;
+      }
       const conv = convertKind(node);
       if (conv) {
         const inner = resolve({ ...root, node: conv.arg });
@@ -371,13 +407,13 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         const raw =
           innerNode.type === "Literal" && (typeof innerNode.value === "number" || typeof innerNode.value === "string")
             ? innerNode.value
-            : evalStaticNumber(inner, depth + 1);
+            : evalStaticNumber(inner, depth + 1, budget);
         if (raw === null) return null;
         const converted = conv.kind === "parseInt10" ? Number.parseInt(String(raw), 10) : Number(raw);
         return Number.isFinite(converted) ? converted : null;
       }
       const single = singleReturn(node, root.frame);
-      return single ? evalStaticNumber(single, depth + 1) : null;
+      return single ? evalStaticNumber(single, depth + 1, budget) : null;
     }
     return null;
   };
@@ -569,7 +605,16 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return out;
   };
-  return { dependencies, option, binding, cacheAccess, cacheExpiry, resolve };
+  return {
+    dependencies,
+    option,
+    binding,
+    cacheAccess,
+    cacheExpiry,
+    resolve,
+    evalStaticNumber,
+    isMathMin: (node: N) => isMathCall(node, "min"),
+  };
 }
 
 /** A cache hit must leave the function on this branch whenever the branch is taken. */
@@ -610,7 +655,7 @@ function requiredComparisons(test: N, truth: boolean, flow: ReturnType<typeof va
   return out;
 }
 
-function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value } | null {
+function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value | null } | null {
   const age = flow.resolve(low, "duration");
   if (age.node.type === "BinaryExpression" && age.node.operator === "-" && isClock(flow.resolve({ ...age, node: age.node.left }, "duration").node, ctx)) {
     const field = flow.cacheAccess({ ...age, node: age.node.right });
@@ -618,14 +663,15 @@ function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnTyp
   }
   if (!isClock(age.node, ctx)) return null;
   const field = flow.cacheAccess(high);
-  const rawExpiry = field && flow.cacheExpiry(field, scope);
-  if (!field || !rawExpiry) return null;
+  if (!field?.path.length) return null;
+  const rawExpiry = flow.cacheExpiry(field, scope);
+  if (!rawExpiry) return { field, duration: null };
   const expiry = flow.resolve(rawExpiry, "duration");
   const { node } = expiry;
-  if (node.type !== "BinaryExpression" || node.operator !== "+") return null;
+  if (node.type !== "BinaryExpression" || node.operator !== "+") return { field, duration: null };
   if (isClock(flow.resolve({ ...expiry, node: node.left }, "duration").node, ctx)) return { field, duration: { ...expiry, node: node.right } };
   if (isClock(flow.resolve({ ...expiry, node: node.right }, "duration").node, ctx)) return { field, duration: { ...expiry, node: node.left } };
-  return null;
+  return { field, duration: null };
 }
 
 const belongsToCache = (value: CacheAccess, clock: CacheAccess) => {
@@ -635,7 +681,20 @@ const belongsToCache = (value: CacheAccess, clock: CacheAccess) => {
 };
 
 function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
-  const blocks = new Map<N, { guard: N; refreshBranch: N | null; vars: Set<string> }[]>();
+  type GuardEntry = { guard: N; refreshBranch: N | null; vars: Set<string>; staticCapMs: number | null; unbounded: boolean };
+  const blocks = new Map<N, GuardEntry[]>();
+  const minTerms = (root: Value, depth = 0, out: Value[] = []): Value[] => {
+    const resolved = flow.resolve(root, "duration");
+    if (depth >= 16 || out.length >= 64 || !flow.isMathMin(resolved.node)) {
+      out.push(resolved);
+      return out;
+    }
+    for (const arg of resolved.node.arguments as N[]) {
+      minTerms({ node: arg, frame: resolved.frame }, depth + 1, out);
+      if (out.length >= 64) break;
+    }
+    return out;
+  };
   for (const guard of nodesWithin(ctx, scope)) {
     const block = ctx.parent.get(guard);
     if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope) continue;
@@ -646,25 +705,48 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     if (!returned) continue;
     const caches = returned.flatMap((value) => flow.cacheAccess(value) ?? []);
     if (caches.length === 0) continue;
+    let matchedBound = false;
+    let unbounded = false;
+    let staticCapMs: number | null = null;
     const vars = new Set<string>();
     for (const { low, high } of requiredComparisons(guard.test, yes !== null, flow)) {
       const bound = cacheBound(ctx, low, high, scope, flow);
       if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
-      const made = flow.dependencies(bound.duration, false, true);
-      if (!made) {
-        vars.clear();
+      matchedBound = true;
+      if (!bound.duration) {
+        unbounded = true;
         break;
       }
-      for (const v of made) {
-        const name = flow.binding(v);
-        if (name && CACHE_VAR.test(name)) vars.add(name);
+      for (const term of minTerms(bound.duration)) {
+        const literalMs = flow.evalStaticNumber(term);
+        if (literalMs !== null) {
+          const clamped = Math.max(0, literalMs);
+          staticCapMs = staticCapMs === null ? clamped : Math.min(staticCapMs, clamped);
+          continue;
+        }
+        const made = flow.dependencies(term, false, true);
+        if (!made) {
+          unbounded = true;
+          break;
+        }
+        const termVars = new Set<string>();
+        for (const v of made) {
+          const name = flow.binding(v);
+          if (name && CACHE_VAR.test(name)) termVars.add(name);
+        }
+        if (termVars.size !== 1) {
+          unbounded = true;
+          break;
+        }
+        vars.add([...termVars][0]!);
       }
+      if (unbounded) break;
     }
     const refreshBranch = yes !== null ? guard.alternate : guard.consequent;
-    if (vars.size > 0) (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({ guard, refreshBranch, vars });
+    if (matchedBound) (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({ guard, refreshBranch, vars, staticCapMs, unbounded });
   }
-  return (read: N): string | null => {
-    let nearest: { guard: N; vars: Set<string> } | undefined;
+  return (read: N): { cache_ms_var: string | null; cache_ms_vars?: string[]; cache_ms_max_ms?: number } => {
+    let nearest: GuardEntry | undefined;
     for (let p = ctx.parent.get(read); p && p !== scope; p = ctx.parent.get(p)) {
       const list = blocks.get(p);
       if (!list) continue;
@@ -675,13 +757,19 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
         if (list[mid]!.guard.start < read.start) lo = mid + 1;
         else hi = mid;
       }
-      const matches = (entry: { guard: N; refreshBranch: N | null; vars: Set<string> } | undefined) =>
+      const matches = (entry: GuardEntry | undefined) =>
         Boolean(entry && (afterStatement(entry.guard, read, ctx) || (entry.refreshBranch && within(read, entry.refreshBranch))));
       const hit = list[lo - 1];
       const candidate = matches(hit) ? hit : matches(list[lo - 2]) ? list[lo - 2] : undefined;
       if (candidate && (!nearest || candidate.guard.end > nearest.guard.end)) nearest = candidate;
     }
-    return nearest?.vars.size === 1 ? [...nearest.vars][0]! : null;
+    if (!nearest || nearest.unbounded) return { cache_ms_var: null };
+    const sortedVars = [...nearest.vars].sort();
+    return {
+      cache_ms_var: sortedVars.length === 1 ? sortedVars[0]! : null,
+      ...(sortedVars.length > 1 ? { cache_ms_vars: sortedVars } : {}),
+      ...(nearest.staticCapMs !== null ? { cache_ms_max_ms: nearest.staticCapMs } : {}),
+    };
   };
 }
 
@@ -723,13 +811,13 @@ export function kvDrafts(ctx: Ctx, ops: KvOp[], uses: EnvUse[]): Draft[] {
       const own = o.fn.node;
       if (own && !units.has(own)) units.set(own, cacheGuards(ctx, own, flow));
       const option = o.call.arguments.some((arg: N) => arg.type === "SpreadElement") ? { cache_ttl_seconds: null } : flow.option(o.call.arguments[1]);
-      const cache = own ? units.get(own)!(o.call) : null;
+      const cache = own ? units.get(own)!(o.call) : { cache_ms_var: null };
       drafts.push({
         symbol: fn,
         at: o.call.start,
         fact: {
           kind: "kv.flag-read", binding: o.binding, key_expr: o.keyText.slice(0, 200), fn, loc,
-          cache_ms_var: cache,
+          ...cache,
           ...option,
         },
       });

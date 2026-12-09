@@ -6,7 +6,10 @@ follow-up"), which made the code scanner stricter (52 results: 29 unknown, 20 pa
 2026-12-08 after fixing `binding.declared-vs-used` so environments whose entrypoint was not examined (zero `env.use`
 facts because `saas-admin-template`'s unbuilt `main: "./dist/index.js"` does not exist yet) no longer receive `pass`
 results: `fail` (0), `critical` (0), `unknown` (29) and `not_applicable` (3) stayed the same, while `pass` dropped
-from 20 to 17 (49 results total).
+from 20 to 17 (49 results total). Re-measured on 2026-12-09 after updating `binding.declared-vs-used` so an
+unexamined literal entrypoint (`saas-admin-template`'s unbuilt `main: "./dist/index.js"`, which was skipped before)
+is reported as `unknown` (`default.main`) instead of staying silent: `fail` (0), `critical` (0), `pass` (17) and
+`not_applicable` (3) stayed the same, while `unknown` rose from 29 to 30 (50 results total).
 
 ## Method
 
@@ -19,7 +22,7 @@ from 20 to 17 (49 results total).
 
 ## Result
 
-**fail: 0 of 49 results. critical (fail or unknown): 0 of 49.** No result needed adjudication.
+**fail: 0 of 50 results. critical (fail or unknown): 0 of 50.** No result needed adjudication.
 
 | Template | fail | critical | unknown | pass | not applicable |
 |---|---|---|---|---|---|
@@ -31,18 +34,18 @@ from 20 to 17 (49 results total).
 | hello-world-do-template | 0 | 0 | 2 | 1 | 1 |
 | openauth-template | 0 | 0 | 3 | 2 | 0 |
 | r2-explorer-template | 0 | 0 | 3 | 2 | 0 |
-| saas-admin-template | 0 | 0 | 2 | 0 | 0 |
+| saas-admin-template | 0 | 0 | 3 | 0 | 0 |
 | to-do-list-kv-template | 0 | 0 | 2 | 1 | 0 |
 | workers-builds-notifications-template | 0 | 0 | 6 | 0 | 0 |
 | workflows-starter-template | 0 | 0 | 2 | 2 | 1 |
-| **Total** | **0** | **0** | **29** | **17** | **3** |
+| **Total** | **0** | **0** | **30** | **17** | **3** |
 
-The 29 unknown results, by rule (each carries an Action):
+The 30 unknown results, by rule (each carries an Action):
 
 | Rule | Count | Why it is unknown |
 |---|---|---|
 | `snapshot.coverage` | 24 | No account snapshot was taken; the Action is `flareplan inspect --account`. |
-| `binding.declared-vs-used` | 3 | A name the code uses appears only in `.dev.vars.example`, so it may be a secret set outside the config (spec §9.2 ③); the Action asks the user. |
+| `binding.declared-vs-used` | 4 | Three names the code uses appear only in `.dev.vars.example`, so they may be secrets set outside the config (spec §9.2 ③), and one entrypoint (`default.main` in `saas-admin-template`) could not be examined; each Action asks the user. |
 | `queues.idempotency` | 1 | Queues deliver at least once and the consumer's effects sit in helpers the scanner did not follow. |
 | `queues.consumer-dlq` (draft) | 1 | The consumer has no dead letter queue, so messages past `max_retries` are deleted. |
 
@@ -58,7 +61,7 @@ The first runs on this corpus showed three wrong unknowns, now fixed (each with 
 
 ## Limits
 
-- n = 12 templates and 49 results. This shows the absence of false fails on these templates, not a precision rate.
+- n = 12 templates and 50 results. This shows the absence of false fails on these templates, not a precision rate.
 - The templates carry no requirements, so the requirement-linked paths of the heuristic rules (`kv.atomic-requirement`,
   the fail path of `d1.check-then-act`, `kv.flag-propagation` with a stated maximum) cannot fire here. The dev cases
   and unit tests cover those paths; this corpus says nothing about their false positives.

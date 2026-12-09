@@ -87,7 +87,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 28,
+  version: 29,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -176,6 +176,43 @@ export const bindingDeclaredVsUsed: Rule = {
                   : isDefault
                     ? "main is written literally in the config for default"
                     : `main is written literally in the config for environments[${envIndex}]`,
+              }),
+            ],
+          }),
+        );
+        continue;
+      }
+      if (!legacyUses && entryPath !== null && !m.code.scope.examined.includes(entryPath)) {
+        const isDefault = envIndex === 0 && env.name === "default";
+        const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
+        const configPath = isDefault ? "main" : `environments[${envIndex}].main`;
+        const evidencePath = isDefault || typeof env.main !== "string" ? "main" : `environments[${envIndex}].main`;
+        const extraGap =
+          !containsHomePath(entryPath) && !scope.not_examined.some((n) => n.item === entryPath)
+            ? [{ item: entryPath.slice(0, 300), reason: "other" as const }]
+            : [];
+        out.push(
+          result(rule, {
+            subject,
+            freshness: "current",
+            provenance: "observed",
+            status: "unknown",
+            severity: "high",
+            message: isDefault
+              ? "The entrypoint (main) for the default environment could not be examined, so binding usage for default could not be checked."
+              : `The entrypoint (main) for environments[${envIndex}] could not be examined, so binding usage for that environment could not be checked.`,
+            evidence: [{ type: "config", file: config.file, path: evidencePath }],
+            scope: extraGap.length > 0 ? { ...scope, not_examined: [...scope.not_examined, ...extraGap] } : scope,
+            actions: [
+              makeAction(`binding.declared-vs-used:${subject}`, {
+                kind: "ask_user",
+                actor: "user",
+                template: "config_unexamined_main",
+                params: { binding: "main", env_index: envIndex, config_path: configPath },
+                argv: ["check"],
+                doneWhen: isDefault
+                  ? "main in the config for default points to a readable, parseable file inside the repository"
+                  : `main in the config for environments[${envIndex}] points to a readable, parseable file inside the repository`,
               }),
             ],
           }),
@@ -430,13 +467,15 @@ export function configMainUntrusted(model: Model | null, actions: readonly Actio
   const out: Untrusted[] = [];
   const push = (source: string, text: string | null) => {
     if (!text || containsHomePath(text)) return;
-    const key = `${source}\0${text}`;
+    const clippedSource = source.slice(0, 200);
+    const clippedText = text.slice(0, 300);
+    const key = `${clippedSource}\0${clippedText}`;
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ source, provenance: "observed", text });
+    out.push({ source: clippedSource, provenance: "observed", text: clippedText });
   };
   for (const a of actions) {
-    if (a.why.template !== "config_unresolved_main" && a.why.template !== "inline_type_import_unknown") continue;
+    if (a.why.template !== "config_unresolved_main" && a.why.template !== "config_unexamined_main" && a.why.template !== "inline_type_import_unknown") continue;
     const ei = a.why.params.env_index;
     if (typeof ei !== "number") continue;
     const env = cfg.environments[ei];
@@ -447,6 +486,16 @@ export function configMainUntrusted(model: Model | null, actions: readonly Actio
       const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : `environments[${ei}].tsconfig`;
       push(`config ${cfg.file}#${configPath}.wrangler_path`, pathKey(["env", env.name, "tsconfig"]));
       push(`config ${cfg.file}#${configPath}.env`, env.name);
+      continue;
+    }
+    if (a.why.template === "config_unexamined_main") {
+      const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : isTopLevel ? "main" : `environments[${ei}].main`;
+      const { rawMain } = resolveEnvMain(cfg, env);
+      const isOwnMain = typeof env.main === "string";
+      const wranglerPath = isTopLevel || !isOwnMain ? "main" : pathKey(["env", env.name, "main"]);
+      push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
+      if (!isTopLevel) push(`config ${cfg.file}#${configPath}.env`, env.name);
+      push(`config ${cfg.file}#${configPath}.main`, rawMain);
       continue;
     }
     const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : "main";

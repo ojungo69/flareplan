@@ -163,8 +163,9 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   return { files, constraints: [...unique.values()], byBinding, tables };
 }
 
-/** Whether a DELETE or UPDATE on `sourceTable` can fire a trigger or cascade into `targetTable`. */
-function interveningWriteRisk(dirInfo: MigrationTables | undefined, targetTable: string, sourceTable: string, op: "delete" | "update"): boolean {
+/** Whether a DELETE, UPDATE, or INSERT on `sourceTable` can fire a trigger, conflict-replace deletion, or cascade into `targetTable`. */
+function interveningWriteRisk(dirInfo: MigrationTables | undefined, targetTable: string, sourceTable: string, op: "delete" | "update" | "insert"): boolean {
+  if (op === "insert" && (!dirInfo || (dirInfo.tables.size === 0 && !dirInfo.unknownSchema && !dirInfo.unknownTriggers))) return false;
   if (!dirInfo || dirInfo.unknownSchema || dirInfo.unknownTriggers) return true;
   const target = sqlLower(targetTable);
   const source = sqlLower(sourceTable);
@@ -187,13 +188,14 @@ function interveningWriteRisk(dirInfo: MigrationTables | undefined, targetTable:
     for (const parent of info.fkUpdateParents) addChild(updToUpd, parent, child);
   }
   const visited = new Set<string>([`${source}\0${op}`]);
-  const queue: { table: string; op: "delete" | "update" }[] = [{ table: source, op }];
+  const queue: { table: string; op: "delete" | "update" | "insert" }[] = [{ table: source, op }];
   for (const cur of queue) {
     const info = dirInfo.tables.get(cur.table);
     if (!info || !info.created || info.unknownSchema || info.mayHaveExternalTrigger) return true;
     if (cur.op === "delete" && info.hasDeleteTrigger) return true;
     if (cur.op === "update" && info.hasUpdateTrigger) return true;
-    if (cur.op === "update" && info.hasReplaceConflict) {
+    if (cur.op === "insert" && info.hasInsertTrigger) return true;
+    if ((cur.op === "update" || cur.op === "insert") && info.hasReplaceConflict) {
       if (cur.table === target) return true;
       const key = `${cur.table}\0delete`;
       if (!visited.has(key)) {
@@ -201,13 +203,15 @@ function interveningWriteRisk(dirInfo: MigrationTables | undefined, targetTable:
         queue.push({ table: cur.table, op: "delete" });
       }
     }
-    const nextEdges: { table: string; op: "delete" | "update" }[] =
+    const nextEdges: { table: string; op: "delete" | "update" | "insert" }[] =
       cur.op === "delete"
         ? [
             ...(delToDel.get(cur.table) ?? []).map((table) => ({ table, op: "delete" as const })),
             ...(delToUpd.get(cur.table) ?? []).map((table) => ({ table, op: "update" as const })),
           ]
-        : (updToUpd.get(cur.table) ?? []).map((table) => ({ table, op: "update" as const }));
+        : cur.op === "update"
+          ? (updToUpd.get(cur.table) ?? []).map((table) => ({ table, op: "update" as const }))
+          : [];
     for (const next of nextEdges) {
       if (next.table === target) return true;
       const key = `${next.table}\0${next.op}`;
@@ -240,8 +244,10 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     const {
       intervening_update_trigger: hasUpdateBetween,
       intervening_delete_trigger: hasDeleteBetween,
+      intervening_insert_trigger: hasInsertBetween,
       intervening_other_deletes: otherDeletes,
       intervening_other_updates: otherUpdates,
+      intervening_other_inserts: otherInserts,
       intervening_updated_overlap: updatedOverlap,
       intervening_updated_unknown: updatedUnknown,
       intervening_updated_all_unknown: updatedAllUnknown,
@@ -263,8 +269,10 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     const interveningTriggerRisk =
       (Boolean(hasUpdateBetween) && interveningWriteRisk(dirInfo, f.table, f.table, "update")) ||
       (Boolean(hasDeleteBetween) && interveningWriteRisk(dirInfo, f.table, f.table, "delete")) ||
+      (Boolean(hasInsertBetween) && interveningWriteRisk(dirInfo, f.table, f.table, "insert")) ||
       (otherDeletes ?? []).some((tbl) => interveningWriteRisk(dirInfo, f.table, tbl, "delete")) ||
-      (otherUpdates ?? []).some((tbl) => interveningWriteRisk(dirInfo, f.table, tbl, "update"));
+      (otherUpdates ?? []).some((tbl) => interveningWriteRisk(dirInfo, f.table, tbl, "update")) ||
+      (otherInserts ?? []).some((tbl) => interveningWriteRisk(dirInfo, f.table, tbl, "insert"));
     const check = statements.get(at(f.select_loc));
     const write = statements.get(at(f.write_loc));
     if (!check || !write || check.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) {

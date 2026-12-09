@@ -827,14 +827,26 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
     for (const r of runs) (m.get(r.unit) ?? m.set(r.unit, []).get(r.unit)!).push(r);
     return m;
   };
-  let hasInsert = false;
+  let insertCount = 0;
+  let totalInserts = 0;
   for (const r of stmts) {
     if (r.sql === null) continue;
-    if (r.shape.op === "insert" && r.shape.table !== null && r.runs.length > 0) hasInsert = true;
-    if (r.shape.op === "delete" || r.shape.op === "update") clearStmts.push(r);
+    if (r.shape.op === "insert" && r.shape.table !== null) {
+      totalInserts++;
+      if (r.runs.length > 0) insertCount++;
+    }
+    if (r.shape.op === "delete" || r.shape.op === "update" || r.shape.replaces || r.shape.upserts) clearStmts.push(r);
     if (r.shape.op !== "select" || !r.runs.length) continue;
     for (const [unit, unitRuns] of runsByUnit(r.runs)) {
       (reads.get(unit) ?? reads.set(unit, []).get(unit)!).push({ stmt: r, runs: unitRuns });
+    }
+  }
+  const hasInsert = insertCount > 0;
+  if (hasInsert && totalInserts > 1) {
+    for (const r of stmts) {
+      if (r.sql !== null && r.shape.op === "insert" && r.shape.table !== null && !r.shape.replaces && !r.shape.upserts) {
+        clearStmts.push(r);
+      }
     }
   }
   const helperGraph = (() => {
@@ -1520,14 +1532,16 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         verdict: ClearVerdict;
         updateTrigger: boolean;
         deleteTrigger: boolean;
+        insertTrigger: boolean;
         otherDeletes: Set<string>;
         otherUpdates: Set<string>;
+        otherInserts: Set<string>;
         updatedOverlapCols: Set<string>;
         updatedUnknownCols: Set<string>;
         updatedAllUnknown: boolean;
       };
       type ClearClassify = {
-        kind: "disjoint" | "noop_update" | "unknown" | "overlaps";
+        kind: "disjoint" | "noop_update" | "noop_insert" | "unknown" | "overlaps";
         updatedCols?: string[];
         allUnknown?: boolean;
         matchStrength?: "overlaps" | "unknown";
@@ -1537,8 +1551,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         verdict: "none",
         updateTrigger: false,
         deleteTrigger: false,
+        insertTrigger: false,
         otherDeletes: new Set(),
         otherUpdates: new Set(),
+        otherInserts: new Set(),
         updatedOverlapCols: new Set(),
         updatedUnknownCols: new Set(),
         updatedAllUnknown: false,
@@ -1547,8 +1563,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         st.verdict !== "none" ||
         st.updateTrigger ||
         st.deleteTrigger ||
+        st.insertTrigger ||
         st.otherDeletes.size > 0 ||
         st.otherUpdates.size > 0 ||
+        st.otherInserts.size > 0 ||
         st.updatedOverlapCols.size > 0 ||
         st.updatedUnknownCols.size > 0 ||
         st.updatedAllUnknown;
@@ -1556,8 +1574,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         verdict: CLEAR_RANK[acc.verdict] >= CLEAR_RANK[nextVerdict] ? acc.verdict : nextVerdict,
         updateTrigger: acc.updateTrigger || step.updateTrigger,
         deleteTrigger: acc.deleteTrigger || step.deleteTrigger,
+        insertTrigger: acc.insertTrigger || step.insertTrigger,
         otherDeletes: new Set([...acc.otherDeletes, ...step.otherDeletes]),
         otherUpdates: new Set([...acc.otherUpdates, ...step.otherUpdates]),
+        otherInserts: new Set([...acc.otherInserts, ...step.otherInserts]),
         updatedOverlapCols: downgrade
           ? new Set(acc.updatedOverlapCols)
           : new Set([...acc.updatedOverlapCols, ...step.updatedOverlapCols]),
@@ -1568,6 +1588,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       });
       const stateOfKind = (t: D1Stmt, res: ClearClassify, exec: "always" | "maybe"): ClearState => {
         if (res.kind === "disjoint") return { ...emptyClear(), updateTrigger: t.shape.op === "update", deleteTrigger: t.shape.op === "delete" };
+        if (res.kind === "noop_insert") return { ...emptyClear(), insertTrigger: true };
         if (res.kind === "noop_update") {
           const cols = res.updatedCols ?? [];
           const overlaps = exec === "always" && res.matchStrength === "overlaps";
@@ -1580,15 +1601,22 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           };
         }
         const effKind = exec === "maybe" && res.kind === "overlaps" ? "unknown" : res.kind;
-        return { ...emptyClear(), verdict: effKind, updateTrigger: t.shape.op === "update", deleteTrigger: t.shape.op === "delete" };
+        return {
+          ...emptyClear(),
+          verdict: effKind,
+          updateTrigger: t.shape.op === "update" || t.shape.upserts,
+          deleteTrigger: t.shape.op === "delete" || t.shape.replaces,
+          insertTrigger: t.shape.op === "insert",
+        };
       };
       const stateOfOther = (t: D1Stmt): ClearState => {
         const tbl = sqlLower(t.shape.table!);
         const orReplace = t.shape.op === "update" && updateAssignments(t.sql ?? "").orReplace;
         return {
           ...emptyClear(),
-          otherDeletes: t.shape.op === "delete" || orReplace ? new Set([tbl]) : new Set(),
-          otherUpdates: t.shape.op === "update" ? new Set([tbl]) : new Set(),
+          otherDeletes: t.shape.op === "delete" || orReplace || t.shape.replaces ? new Set([tbl]) : new Set(),
+          otherUpdates: t.shape.op === "update" || t.shape.upserts ? new Set([tbl]) : new Set(),
+          otherInserts: t.shape.op === "insert" ? new Set([tbl]) : new Set(),
         };
       };
       const clearState: ClearState = (() => {
@@ -1619,6 +1647,9 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           return paramMap?.get(v)?.value ?? v;
         };
         const classifyClearRun = (t: D1Stmt, x: D1Run, paramMap?: Map<string, BindArg>): ClearClassify => {
+          if (t.shape.op === "insert") {
+            return t.shape.replaces || t.shape.upserts ? { kind: "unknown" } : { kind: "noop_insert" };
+          }
           const runArgs = x.args?.length === paramCount(t.sql ?? "") ? x.args : null;
           const wc = whereConjuncts(t.sql ?? "");
           const ua = t.shape.op === "update" ? updateAssignments(t.sql ?? "") : null;
@@ -1689,6 +1720,11 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         };
         const unseenOutcome = (t: D1Stmt): ClearState => {
           if (!sameTable(t)) return stateOfOther(t);
+          if (t.shape.op === "insert") {
+            return t.shape.replaces || t.shape.upserts
+              ? { ...emptyClear(), verdict: "unknown", deleteTrigger: t.shape.replaces, updateTrigger: t.shape.upserts, insertTrigger: true }
+              : { ...emptyClear(), insertTrigger: true };
+          }
           if (t.shape.op !== "update") return { ...emptyClear(), verdict: "unknown", deleteTrigger: t.shape.op === "delete" };
           const ua = updateAssignments(t.sql ?? "");
           const touchesRowidAlias =
@@ -1705,6 +1741,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
         };
         let state: ClearState = emptyClear();
         for (const { t, x } of directClearsByUnit.get(execUnit) ?? []) {
+          if (t === s) continue;
           const exec = execState(x.node, execUnit, undefined, writeNode);
           if (exec === "never") continue;
           const st = sameTable(t) ? stateOfKind(t, classifyClearRun(t, x), exec) : stateOfOther(t);
@@ -1714,6 +1751,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           }
         }
         for (const { t, r } of unseenClearsByUnit.get(execUnit) ?? []) {
+          if (t === s) continue;
           if (execState(r.node, execUnit, undefined, writeNode) !== "never" && (r.node.start < last || sharesLoop(execUnit, r.node, readNode, writeNode))) {
             state = mergeClear(state, unseenOutcome(t));
           }
@@ -1732,6 +1770,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           let out: ClearState = emptyClear();
           let settled = true;
           for (const { t, x } of directClearsByUnit.get(unit) ?? []) {
+            if (t === s) continue;
             const exec = execState(x.node, unit, paramTruth);
             if (exec === "never") continue;
             const st = sameTable(t) ? stateOfKind(t, classifyClearRun(t, x, paramMap), exec) : stateOfOther(t);
@@ -1739,6 +1778,7 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
             if (ctx.fnOf.get(x.node) !== unit || !settledAtReturn(x.node) || exec !== "always") settled = false;
           }
           for (const { t, r } of unseenClearsByUnit.get(unit) ?? []) {
+            if (t === s) continue;
             if (execState(r.node, unit, paramTruth) !== "never") {
               out = mergeClear(out, unseenOutcome(t));
               settled = false;
@@ -1795,8 +1835,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
       const clearUnknown = !overwrites && clearState.verdict === "unknown" && (rawMitigations.length > 0 || rawSame.length > 0);
       const hasUpdateTrig = !overwrites && clearState.verdict === "none" && clearState.updateTrigger && (rawMitigations.length > 0 || rawSame.length > 0);
       const hasDeleteTrig = !overwrites && clearState.verdict === "none" && clearState.deleteTrigger && (rawMitigations.length > 0 || rawSame.length > 0);
+      const hasInsertTrig = !overwrites && clearState.verdict === "none" && clearState.insertTrigger && (rawMitigations.length > 0 || rawSame.length > 0);
       const otherDeletes = !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0) ? [...clearState.otherDeletes].sort() : [];
       const otherUpdates = !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0) ? [...clearState.otherUpdates].sort() : [];
+      const otherInserts = !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0) ? [...clearState.otherInserts].sort() : [];
       const updatedOverlap =
         !overwrites && clearState.verdict === "none" && (rawMitigations.length > 0 || rawSame.length > 0)
           ? [...clearState.updatedOverlapCols].sort()
@@ -1831,8 +1873,10 @@ export function d1Drafts(ctx: Ctx, stmts: D1Stmt[]): Draft[] {
           ...(clearUnknown ? { intervening_clear_unknown: true as const } : {}),
           ...(hasUpdateTrig ? { intervening_update_trigger: true as const } : {}),
           ...(hasDeleteTrig ? { intervening_delete_trigger: true as const } : {}),
+          ...(hasInsertTrig ? { intervening_insert_trigger: true as const } : {}),
           ...(otherDeletes.length > 0 ? { intervening_other_deletes: otherDeletes } : {}),
           ...(otherUpdates.length > 0 ? { intervening_other_updates: otherUpdates } : {}),
+          ...(otherInserts.length > 0 ? { intervening_other_inserts: otherInserts } : {}),
           ...(updatedOverlap.length > 0 ? { intervening_updated_overlap: updatedOverlap } : {}),
           ...(updatedUnknown.length > 0 ? { intervening_updated_unknown: updatedUnknown } : {}),
           ...(updatedAllUnknown ? { intervening_updated_all_unknown: true as const } : {}),
