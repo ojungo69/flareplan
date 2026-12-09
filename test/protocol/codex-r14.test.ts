@@ -186,7 +186,9 @@ describe("Codex round-14 findings: DO untrusted isolation & migration dotfile gl
     for (const glob of ["[.]hidden/*.ts", "src/[.]a.ts", "src/\\.a.ts", "src/node[_]modules/*.ts", "src/node_module?/*.ts"]) {
       expect(codeWatchDigest(noMain, glob)).toBeNull();
     }
-    expect(codeWatchDigest(noMain, "src/*.ts")).not.toBeNull();
-    expect(codeWatchDigest(noMain, "src/**/*.ts")).not.toBeNull();
+    expect(codeWatchDigest(noMain, "src/*.ts")).toBeNull();
+    expect(codeWatchDigest(noMain, "src/**/*.ts")).toBeNull();
+    expect(codeWatchDigest(noMain, "src/*.tsx")).not.toBeNull();
+    expect(codeWatchDigest(noMain, "src/**/*-handler.ts")).not.toBeNull();
   });
 });

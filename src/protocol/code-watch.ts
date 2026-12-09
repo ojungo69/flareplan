@@ -4,7 +4,7 @@ import { type Digest, digest } from "../core/canonical.ts";
 import type { Model } from "../core/schema/model.ts";
 
 const SOURCE_GLOB = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-const DECL_GLOB = /\.d\.[cm]?ts$/;
+const DECL_EXT = /^\.[cm]?ts$/;
 const DEFAULT_MIGRATIONS_DIR = "migrations";
 const hasEntrypoint = (m: Model): boolean => configEntrypoints(m.config).length > 0;
 
@@ -30,14 +30,78 @@ function expandCharClasses(pattern: string, limit = 64): string[] | null {
   return out;
 }
 
-/** Whether every possible path extension matches only walked non-`.d.ts` JS/TS sources. */
+function classEnd(pattern: string, open: number): number | null {
+  let i = open + 1;
+  if (pattern[i] === "!" || pattern[i] === "^") i++;
+  if (pattern[i] === "]") i++;
+  for (; i < pattern.length; i++) {
+    if (pattern[i] === "\\") i++;
+    else if (pattern[i] === "]") return i;
+    else if (pattern.startsWith("[:", i)) {
+      const posixClass = /^\[:[a-z]+:\]/.exec(pattern.slice(i));
+      if (posixClass) i += posixClass[0].length - 1;
+    }
+  }
+  return null;
+}
+
+type StemAtom = { kind: "star" } | { kind: "any" } | { kind: "char"; ch: string } | { kind: "class"; raw: string };
+
+function parseStem(stem: string): StemAtom[] | null {
+  const atoms: StemAtom[] = [];
+  for (let i = 0; i < stem.length; i++) {
+    const ch = stem[i]!;
+    if (ch === "*") atoms.push({ kind: "star" });
+    else if (ch === "?") atoms.push({ kind: "any" });
+    else if (ch === "\\") {
+      if (++i === stem.length) return null;
+      atoms.push({ kind: "char", ch: stem[i]! });
+    } else if (ch === "[") {
+      const close = classEnd(stem, i);
+      if (close === null) return null;
+      atoms.push({ kind: "class", raw: stem.slice(i, close + 1) });
+      i = close;
+    } else atoms.push({ kind: "char", ch });
+  }
+  return atoms;
+}
+
+/** Whether the stem can have the declaration suffix `.d`. Malformed patterns cannot establish inventory. */
+function stemMayMatchDecl(stem: string): boolean {
+  const atoms = parseStem(stem);
+  if (atoms === null) return true;
+
+  // Every atom can follow an arbitrary prefix (s0). The other states track suffixes "." (s1) and ".d" (s2).
+  const s0 = true;
+  let s1 = false;
+  let s2 = false;
+  for (const atom of atoms) {
+    if (atom.kind === "star") {
+      if (s0) {
+        s1 = true;
+        s2 = true;
+      }
+      continue;
+    }
+    // Match the class within a filename, where leading-dot glob restrictions do not apply.
+    const matchesDot = atom.kind === "any" || (atom.kind === "char" ? atom.ch === "." : matchesGlob("x.", `x${atom.raw}`));
+    const matchesD = atom.kind === "any" || (atom.kind === "char" ? atom.ch === "d" : matchesGlob("d", atom.raw));
+    const nextS2 = s1 && matchesD;
+    const nextS1 = s0 && matchesDot;
+    s1 = nextS1;
+    s2 = nextS2;
+  }
+  return s2;
+}
+
+/** Whether every possible extension and stem match only walked non-declaration JS/TS sources. */
 function isInventoriedSourceGlob(norm: string): boolean {
   const base = posix.basename(norm);
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return false;
   const stem = base.slice(0, dot);
   const exts = expandCharClasses(base.slice(dot));
-  return exts !== null && exts.every((ext) => SOURCE_GLOB.test(ext) && !DECL_GLOB.test(`${stem}${ext}`));
+  return exts !== null && exts.every((ext) => SOURCE_GLOB.test(ext) && !(DECL_EXT.test(ext) && stemMayMatchDecl(stem)));
 }
 
 /** Normalizes a literal repo-relative file path (stripping leading `./`, redundant `/` and `.`, resolving in-repo `..`, rejecting root escapes). */
@@ -87,21 +151,9 @@ function segmentMayMatchDot(s: string): boolean {
   if (s === ".") return false;
   if (s.startsWith(".") || s.startsWith("\\.")) return true;
   if (!s.startsWith("[")) return false;
-  let i = 1;
-  if (s[i] === "!" || s[i] === "^") return true;
-  if (s[i] === "]") i++;
-  let close = -1;
-  for (; i < s.length; i++) {
-    if (s[i] === "\\" && i + 1 < s.length) {
-      i++;
-      continue;
-    }
-    if (s[i] === "]") {
-      close = i;
-      break;
-    }
-  }
-  if (close < 0) return true;
+  if (s[1] === "!" || s[1] === "^") return true;
+  const close = classEnd(s, 0);
+  if (close === null) return true;
   const atom = s.slice(0, close + 1);
   return matchesGlob(".", atom) || atom.includes(".");
 }

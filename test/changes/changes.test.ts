@@ -61,7 +61,7 @@ const model = (over: Partial<Model> = {}, f = stale("new")): Model =>
 
 describe("evaluatePredicate", () => {
   const m = model();
-  const prev = deps({ facts: { [FACT]: d("a") }, requirements: { "REQ-x": d("r") }, code: { "src/a.ts": d("1"), "kv.read:src/b.ts#f": d("2") } });
+  const prev = deps({ facts: { [FACT]: d("a") }, requirements: { "REQ-x": d("r") }, code: { "src/a.tsx": d("1"), "kv.read:src/b.tsx#f": d("2") } });
   it("fact and requirement changes", () => {
     expect(evaluatePredicate({ fact_changed: FACT }, prev, deps({ facts: { [FACT]: d("a") } }), model({}, fact("old")))).toBe("not_fired");
     expect(evaluatePredicate({ fact_changed: FACT }, prev, deps({ facts: { [FACT]: d("b") } }), m)).toBe("fired");
@@ -73,13 +73,13 @@ describe("evaluatePredicate", () => {
   });
   it("code globs match recorded files only", () => {
     const same = deps({ code: { ...prev.code } });
-    expect(evaluatePredicate({ code_changed: "src/**/*.ts" }, prev, same, m)).toBe("not_fired");
-    expect(evaluatePredicate({ code_changed: "src/b.ts" }, prev, deps({ code: { "src/a.ts": d("1"), "kv.read:src/b.ts#f": d("9") } }), m)).toBe("fired");
+    expect(evaluatePredicate({ code_changed: "src/**/*.tsx" }, prev, same, m)).toBe("not_fired");
+    expect(evaluatePredicate({ code_changed: "src/b.tsx" }, prev, deps({ code: { "src/a.tsx": d("1"), "kv.read:src/b.tsx#f": d("9") } }), m)).toBe("fired");
     expect(evaluatePredicate({ code_changed: "lib/**" }, prev, same, m)).toBe("not_evaluated");
   });
   it("an incomplete scan cannot establish that a legacy code watch is unchanged", () => {
-    const partial = model({ code: { ...m.code, scope: { examined: ["src/a.ts"], not_examined: [{ item: "src/sub", reason: "other" }] } } });
-    expect(evaluatePredicate({ code_changed: "src/**/*.ts" }, prev, prev, partial)).toBe("not_evaluated");
+    const partial = model({ code: { ...m.code, scope: { examined: ["src/a.tsx"], not_examined: [{ item: "src/sub", reason: "other" }] } } });
+    expect(evaluatePredicate({ code_changed: "src/**/*.tsx" }, prev, prev, partial)).toBe("not_evaluated");
   });
   it("after, product_status", () => {
     expect(evaluatePredicate({ after: "2026-12-05" }, prev, prev, m)).toBe("fired");
@@ -245,19 +245,19 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
   });
 
   it.each([true, false])("reports a watched edit once across partial and complete scans (partial first: %s)", async (partialFirst) => {
-    const watch = { code_changed: "src/**/*.ts" };
-    const oldFiles = { "src/a.ts": d("old"), "src/b.ts": d("same") };
+    const watch = { code_changed: "src/**/*.tsx" };
+    const oldFiles = { "src/a.tsx": d("old"), "src/b.tsx": d("same") };
     const dec = decision({
       deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: digest(oldFiles) } }),
       not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
     });
-    const watchedFile = { path: "src/a.ts", digest: d("edited") };
+    const watchedFile = { path: "src/a.tsx", digest: d("edited") };
     const scan = (partial: boolean, added = false) => {
       const files = [watchedFile];
       const not_examined: Scope["not_examined"] = [];
-      if (partial) not_examined.push({ item: "src/b.ts", reason: "parser_crash" });
-      else files.push({ path: "src/b.ts", digest: d("same") });
-      if (added) files.push({ path: "src/new.ts", digest: d("new") });
+      if (partial) not_examined.push({ item: "src/b.tsx", reason: "parser_crash" });
+      else files.push({ path: "src/b.tsx", digest: d("same") });
+      if (added) files.push({ path: "src/new.tsx", digest: d("new") });
       return model({ decisions: [dec], code: { ...model().code, files, scope: { examined: files.map((f) => f.path), not_examined } } });
     };
     expect(await computeImpacts(root, scan(partialFirst), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
@@ -266,9 +266,9 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
   });
 
   it("keeps a pre-upgrade code impact written during a partial scan when only coverage recovers", async () => {
-    const watch = { code_changed: "src/**/*.ts" };
-    const oldFiles = { "src/a.ts": d("old") };
-    const newFiles = { "src/a.ts": d("edited") };
+    const watch = { code_changed: "src/**/*.tsx" };
+    const oldFiles = { "src/a.tsx": d("old") };
+    const newFiles = { "src/a.tsx": d("edited") };
     const baseline = digest(oldFiles);
     const dec = decision({
       deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: baseline } }),
@@ -281,14 +281,14 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
       id: makeId("IMP", sha256Hex(salt).slice(0, 12), salt), decision: dec.id, trigger: watch, before, after,
       previous_reason: "r", remaining_concerns: [], verify_with: [], triage: "dismissed", notify: true,
     }, { expectRevision: null, actor: "human", now: NOW });
-    const m = model({ decisions: [dec], code: { ...model().code, files: [{ path: "src/a.ts", digest: newFiles["src/a.ts"] }] } });
+    const m = model({ decisions: [dec], code: { ...model().code, files: [{ path: "src/a.tsx", digest: newFiles["src/a.tsx"] }] } });
     expect(await computeImpacts(root, m, NOW)).toEqual([]);
   });
 
   it("R3-1/R3-3 keeps a dismissed four-character notice for an older digest pair", async () => {
-    const watch = { code_changed: "src/**/*.ts" };
-    const oldFiles = { "src/a.ts": d("old") };
-    const newFiles = { "src/a.ts": d("edited") };
+    const watch = { code_changed: "src/**/*.tsx" };
+    const oldFiles = { "src/a.tsx": d("old") };
+    const newFiles = { "src/a.tsx": d("edited") };
     const baseline = digest(oldFiles);
     const dec = decision({
       deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: baseline } }),
@@ -301,34 +301,34 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
       id: legacyId(makeId("IMP", sha256Hex(salt).slice(0, 12), salt)), decision: dec.id, trigger: watch, before, after,
       previous_reason: "r", remaining_concerns: [], verify_with: [], triage: "dismissed", notify: true,
     }, { expectRevision: null, actor: "human", now: NOW });
-    const m = model({ decisions: [dec], code: { ...model().code, files: [{ path: "src/a.ts", digest: newFiles["src/a.ts"] }] } });
+    const m = model({ decisions: [dec], code: { ...model().code, files: [{ path: "src/a.tsx", digest: newFiles["src/a.tsx"] }] } });
     expect(await computeImpacts(root, m, NOW)).toEqual([]);
   });
 
   it("R3-2 keeps one notice for a code-key edit when scan coverage changes", async () => {
-    const watch = { code_changed: "src/**/*.ts" };
-    const path = "src/a.ts";
-    const key = "kv.flag-read:src/a.ts#read";
+    const watch = { code_changed: "src/**/*.tsx" };
+    const path = "src/a.tsx";
+    const key = "kv.flag-read:src/a.tsx#read";
     const dec = decision({
       deps: deps({ code: { [key]: d("old") }, code_globs: { [watch.code_changed]: digest({ [path]: d("old") }) } }),
       not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
     });
     const code = { files: [{ path, digest: d("edited") }], facts: [{ key }] as Model["code"]["facts"], scope: { examined: [path], not_examined: [] } };
     expect(await computeImpacts(root, model({ decisions: [dec], code: { ...model().code, ...code } }), NOW)).toHaveLength(1);
-    const scope: Scope = { examined: [path], not_examined: [{ item: "src/b.ts", reason: "parser_crash" }] };
+    const scope: Scope = { examined: [path], not_examined: [{ item: "src/b.tsx", reason: "parser_crash" }] };
     expect(await computeImpacts(root, model({ decisions: [dec], code: { ...model().code, ...code, scope } }), NOW)).toEqual([]);
   });
 
   it("keeps one notice for a watched deletion when scan coverage recovers, and still reports a membership change", async () => {
-    const watch = { code_changed: "src/**/*.ts" };
-    const oldFiles = { "src/deleted.ts": d("old"), "src/keep.ts": d("same") };
+    const watch = { code_changed: "src/**/*.tsx" };
+    const oldFiles = { "src/deleted.tsx": d("old"), "src/keep.tsx": d("same") };
     const dec = decision({
       deps: deps({ code: oldFiles, code_globs: { [watch.code_changed]: digest(oldFiles) } }),
       not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
     });
     const scan = (partial: boolean, added = false) => {
-      const files = [{ path: "src/keep.ts", digest: d("same") }, ...(added ? [{ path: "src/new.ts", digest: d("new") }] : [])];
-      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.ts", reason: "parser_crash" }] : [];
+      const files = [{ path: "src/keep.tsx", digest: d("same") }, ...(added ? [{ path: "src/new.tsx", digest: d("new") }] : [])];
+      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.tsx", reason: "parser_crash" }] : [];
       return model({ decisions: [dec], code: { ...model().code, files, scope: { examined: files.map((f) => f.path), not_examined } } });
     };
     expect(await computeImpacts(root, scan(true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
@@ -337,16 +337,16 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
   });
 
   it("keeps one notice when a scanned source and an unscanned test are both deleted before scan recovery", async () => {
-    const watch = { code_changed: "**/*.ts" };
-    const scannedBaseline = { "src/deleted.ts": d("old"), "src/keep.ts": d("same") };
-    const allDeps = { ...scannedBaseline, "test/removed.test.ts": d("test") };
+    const watch = { code_changed: "**/*.tsx" };
+    const scannedBaseline = { "src/deleted.tsx": d("old"), "src/keep.tsx": d("same") };
+    const allDeps = { ...scannedBaseline, "test/removed.test.tsx": d("test") };
     const dec = decision({
       deps: deps({ code: allDeps, code_globs: { [watch.code_changed]: digest(scannedBaseline) } }),
       not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
     });
     const scan = (partial: boolean, added = false) => {
-      const files = [{ path: "src/keep.ts", digest: d("same") }, ...(added ? [{ path: "src/new.ts", digest: d("new") }] : [])];
-      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.ts", reason: "parser_crash" }] : [];
+      const files = [{ path: "src/keep.tsx", digest: d("same") }, ...(added ? [{ path: "src/new.tsx", digest: d("new") }] : [])];
+      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.tsx", reason: "parser_crash" }] : [];
       return model({ decisions: [dec], code: { ...model().code, files, scope: { examined: files.map((f) => f.path), not_examined } } });
     };
     expect(await computeImpacts(root, scan(true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);
@@ -358,10 +358,10 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
     ["with recorded unscanned_code (10 scanned + 2 unscanned deleted)", true],
     ["for a legacy decision whose unscanned tests come from obligations (8 scanned + 2 unscanned deleted)", false],
   ])("C5 deduplicates deletion notices across scan recovery regardless of count %s", async (_, recorded) => {
-    const watch = { code_changed: "**/*.ts" };
-    const deletedSources = Object.fromEntries(Array.from({ length: recorded ? 10 : 8 }, (_, i) => [`src/deleted-${i}.ts`, d(`old-${i}`)]));
-    const scannedBaseline = { ...deletedSources, "src/keep.ts": d("same") };
-    const unscannedTests = { "test/a.test.ts": d("test-a"), "test/b.test.ts": d("test-b") };
+    const watch = { code_changed: "**/*.tsx" };
+    const deletedSources = Object.fromEntries(Array.from({ length: recorded ? 10 : 8 }, (_, i) => [`src/deleted-${i}.tsx`, d(`old-${i}`)]));
+    const scannedBaseline = { ...deletedSources, "src/keep.tsx": d("same") };
+    const unscannedTests = { "test/a.test.tsx": d("test-a"), "test/b.test.tsx": d("test-b") };
     const allDeps = { ...scannedBaseline, ...unscannedTests };
     const obligations = Object.entries(unscannedTests).map(([file, file_digest], i) => ({
       id: `OBL-one-winner-${i}000`,
@@ -385,8 +385,8 @@ describe("computeImpacts: attribution, baseline and IDs", () => {
       not_selected: [{ candidate: "x", state: "rejected", reason: "r", reconsider_when: [watch] }],
     });
     const scan = (partial: boolean, added = false) => {
-      const files = [{ path: "src/keep.ts", digest: d("same") }, ...(added ? [{ path: "src/new.ts", digest: d("new") }] : [])];
-      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.ts", reason: "parser_crash" }] : [];
+      const files = [{ path: "src/keep.tsx", digest: d("same") }, ...(added ? [{ path: "src/new.tsx", digest: d("new") }] : [])];
+      const not_examined: Scope["not_examined"] = partial ? [{ item: "src/other.tsx", reason: "parser_crash" }] : [];
       return model({ decisions: [dec], code: { ...model().code, files, scope: { examined: files.map((f) => f.path), not_examined } } });
     };
     expect(await computeImpacts(root, scan(true), NOW)).toMatchObject([{ trigger: watch, notify: true }]);

@@ -47,7 +47,7 @@ const LOCAL_HOME_RE =
       )
     : null;
 
-const ACCOUNT_ID_CTX = /\b(account(?:[\s_-]*id)?["'`\\]*(?:\s*[:=]\s*|\s+)["'`\\]*)[0-9a-f]{32}(?![0-9a-f])/gi;
+const ACCOUNT_ID_CTX = /((?:\b|(?<=_)|(?:cloudflare|cf))account(?:[\s_-]*id)?["'`\\]*(?:\s*[:=]\s*|\s+)["'`\\]*)[0-9a-f]{32}(?![0-9a-f])/gi;
 const ACCOUNT_URL_ID = /(dash\.cloudflare\.com\/|\/accounts\/)[0-9a-f]{32}(?![0-9a-f])/gi;
 const HEX32 = /\b[0-9a-f]{32}\b/gi;
 

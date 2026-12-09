@@ -436,14 +436,14 @@ describe("what a reconsider-when watches is a dependency too", () => {
   it("offers an action for a watch whose matching set is unverified on a partial scan", async () => {
     const config = join(t.repo, "wrangler.jsonc");
     await writeFile(config, (await readFile(config, "utf8")).replace(/^  "main": .*\n/m, ""));
-    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "src/*.ts" }));
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "src/*.tsx" }));
     const first = await t.run(["review", FILE]);
-    await symlink("missing.ts", join(t.repo, "src/broken.ts"));
+    await symlink("missing.tsx", join(t.repo, "src/broken.tsx"));
     const { env } = await t.run(["explain", decisionOf(first.env).id], T2);
-    expect(env.results[0]).toMatchObject({ reconsider_when: expect.arrayContaining([expect.objectContaining({ predicate: { code_changed: "src/*.ts" }, status: "not_evaluated" })]) });
+    expect(env.results[0]).toMatchObject({ reconsider_when: expect.arrayContaining([expect.objectContaining({ predicate: { code_changed: "src/*.tsx" }, status: "not_evaluated" })]) });
     expect(env.actions).toContainEqual(expect.objectContaining({ do: { argv: ["flareplan", "inspect"] } }));
   });
-  it.each(["src/*.ts", "src/new-*.ts"])("detects files added to %s and records their new baseline on rebase", async (glob) => {
+  it.each(["src/*.tsx", "src/new-*.tsx"])("detects files added to %s and records their new baseline on rebase", async (glob) => {
     // With no main, the scanner inventories all sources, including an added file without imports.
     const config = join(t.repo, "wrangler.jsonc");
     await writeFile(config, (await readFile(config, "utf8")).replace(/^  "main": .*\n/m, ""));
@@ -453,9 +453,9 @@ describe("what a reconsider-when watches is a dependency too", () => {
     const status = (m: Awaited<ReturnType<typeof loadModel>>) => explainDecision(m.decisions[0]!, m).reconsider_when.find((r) => "code_changed" in r.predicate)?.status;
     expect(status(await loadModel(t.root, { now: T1 }))).toBe("not_fired");
 
-    await writeFile(join(t.repo, "src/new-handler.ts"), "export const handler = 1;\n");
+    await writeFile(join(t.repo, "src/new-handler.tsx"), "export const handler = 1;\n");
     const later = await loadModel(t.root, { now: T2 });
-    expect(later.code.files.map((f) => f.path)).toContain("src/new-handler.ts");
+    expect(later.code.files.map((f) => f.path)).toContain("src/new-handler.tsx");
     expect(status(later)).toBe("fired");
     expect(await computeImpacts(t.root, later, T2)).toContainEqual(expect.objectContaining({ trigger: { code_changed: glob }, notify: true }));
     expect((await t.run(["review", FILE], T2)).env.errors).toContainEqual(expect.objectContaining({ code: "E_REVISION_CONFLICT" }));
@@ -468,32 +468,32 @@ describe("what a reconsider-when watches is a dependency too", () => {
   it("C5 records unscanned watched code deps so deleting 9+ files deduplicates after scan recovery", async () => {
     const config = join(t.repo, "wrangler.jsonc");
     await writeFile(config, (await readFile(config, "utf8")).replace(/^  "main": .*\n/m, ""));
-    for (let i = 0; i < 8; i++) await writeFile(join(t.repo, `src/extra-${i}.ts`), `export const n = ${i};\n`);
+    for (let i = 0; i < 8; i++) await writeFile(join(t.repo, `src/extra-${i}.tsx`), `export const n = ${i};\n`);
     await mkdir(join(t.repo, "node_modules"), { recursive: true });
-    await writeFile(join(t.repo, "node_modules/claim.ts"), "export {};\n");
-    await withObligation("node_modules/claim.ts");
-    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "**/*.ts" }));
+    await writeFile(join(t.repo, "node_modules/claim.tsx"), "export {};\n");
+    await withObligation("node_modules/claim.tsx");
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "**/*.tsx" }));
     const first = await t.run(["review", FILE]);
     expect([0, 1, 4]).toContain(first.exit);
     const recorded = (await loadModel(t.root, { now: T1 })).decisions[0]!;
-    expect(recorded.deps.unscanned_code).toEqual(["node_modules/claim.ts"]);
+    expect(recorded.deps.unscanned_code).toEqual(["node_modules/claim.tsx"]);
     // Re-reviewing with unchanged inputs is idempotent.
     const repeat = await t.run(["review", FILE], T2);
     expect(repeat.env.errors).toEqual([]);
     expect(decisionOf(repeat.env).revision).toBe(recorded.revision);
 
     // Delete 8 scanned files + 1 unscanned test while another file makes the scan partial, then recover scan coverage.
-    for (let i = 0; i < 8; i++) await rm(join(t.repo, `src/extra-${i}.ts`));
-    await rm(join(t.repo, "node_modules/claim.ts"));
-    await symlink("missing.ts", join(t.repo, "src/broken.ts"));
+    for (let i = 0; i < 8; i++) await rm(join(t.repo, `src/extra-${i}.tsx`));
+    await rm(join(t.repo, "node_modules/claim.tsx"));
+    await symlink("missing.tsx", join(t.repo, "src/broken.tsx"));
     expect(await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2)).toContainEqual(
-      expect.objectContaining({ trigger: { code_changed: "**/*.ts" }, notify: true }),
+      expect.objectContaining({ trigger: { code_changed: "**/*.tsx" }, notify: true }),
     );
-    await rm(join(t.repo, "src/broken.ts"));
+    await rm(join(t.repo, "src/broken.tsx"));
     expect(await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2)).toEqual([]);
-    await writeFile(join(t.repo, "src/added.ts"), "export const added = 1;\n");
+    await writeFile(join(t.repo, "src/added.tsx"), "export const added = 1;\n");
     expect(await computeImpacts(t.root, await loadModel(t.root, { now: T2 }), T2)).toContainEqual(
-      expect.objectContaining({ trigger: { code_changed: "**/*.ts" }, notify: true }),
+      expect.objectContaining({ trigger: { code_changed: "**/*.tsx" }, notify: true }),
     );
   });
 
@@ -501,9 +501,9 @@ describe("what a reconsider-when watches is a dependency too", () => {
     const config = join(t.repo, "wrangler.jsonc");
     await writeFile(config, (await readFile(config, "utf8")).replace(/^  "main": .*\n/m, ""));
     await mkdir(join(t.repo, "node_modules"), { recursive: true });
-    await writeFile(join(t.repo, "node_modules/claim.ts"), "export {};\n");
-    await withObligation("node_modules/claim.ts");
-    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "**/*.ts" }));
+    await writeFile(join(t.repo, "node_modules/claim.tsx"), "export {};\n");
+    await withObligation("node_modules/claim.tsx");
+    await editProposal((p) => p.not_selected[0].reconsider_when.push({ code_changed: "**/*.tsx" }));
     await t.run(["review", FILE]);
 
     // Simulate a legacy decision recorded before unscanned_code existed, already reviewed with a human judgment.

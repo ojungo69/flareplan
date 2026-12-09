@@ -291,7 +291,8 @@ describe("wide-review Commit 4: protocol", () => {
     expect(codeWatchDigest(m, "schema.sql")).toBeNull();
     expect(codeWatchDigest(m, "**/*")).toBeNull();
     expect(codeWatchDigest(m, "src/env.d.ts")).toBeNull();
-    expect(codeWatchDigest(m, "src/*.ts")).not.toBeNull();
+    expect(codeWatchDigest(m, "src/*.ts")).toBeNull();
+    expect(codeWatchDigest(m, "src/*.tsx")).not.toBeNull();
 
     const ex = await t.run(["explain", id], T2);
     expect(ex.env.results[0]).toMatchObject({

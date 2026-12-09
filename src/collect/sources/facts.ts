@@ -75,7 +75,7 @@ const numbersOf = (quote: string) => new Set((quote.match(/\d[\d,]*(?:\.\d+)?/g)
 const within = (a: Set<string>, b: Set<string>) => [...a].every((n) => b.has(n));
 const clashes = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 && !within(a, b) && !within(b, a);
 
-type Voice = Pick<SourceFact, "id" | "origin" | "quote" | "url" | "freshness" | "set_aside">;
+type Voice = Pick<SourceFact, "id" | "origin" | "quote" | "url" | "freshness" | "set_aside"> & { retired?: SourceFact["retired"] };
 
 /**
  * The text that was matched against the page: an added fact holds the projection it was verified as; a seed quote is
@@ -85,18 +85,19 @@ const verifiedText = (f: Pick<SourceFact, "origin" | "quote">) => (f.origin === 
 
 /**
  * The other facts of `fact`'s topic whose quotes disagree with its own. A stale or unavailable peer still disagrees:
- * its last verified quote stands, whatever its page states now. Two exceptions. A fact a person set aside (`facts
- * resolve`) is no longer a voice. A stale peer from `fact`'s own page was replaced by that page: an update, not a
- * disagreement. A peer from another page never is, so no new fact ends a conflict between two pages.
+ * its last verified quote stands, whatever its page states now. Facts a person set aside (`facts resolve`) or
+ * retired (`facts retire`) are no longer active voices. A stale peer from `fact`'s own page was replaced by that
+ * page and no longer disagrees with it. A new fact from one page cannot end a conflict between two pages.
  */
 export function disagreeing<T extends Voice>(facts: readonly T[], fact: Omit<Voice, "freshness">): T[] {
-  if (fact.set_aside) return [];
+  if (fact.set_aside || fact.retired) return [];
   const mine = numbersOf(verifiedText(fact));
   return facts.filter(
     (o) =>
       o.id !== fact.id &&
       topicOf(o) === topicOf(fact) &&
       !o.set_aside &&
+      !o.retired &&
       !(o.freshness === "stale" && o.url === fact.url) &&
       clashes(mine, numbersOf(verifiedText(o))),
   );
@@ -107,15 +108,16 @@ export function disagreeing<T extends Voice>(facts: readonly T[], fact: Omit<Voi
  * with their own fetched_at, and FlarePlan never picks one. A conflict is never resolved automatically: a stale or
  * unavailable fact keeps its own freshness, but its last verified quote still disagrees with the other pages, so
  * neither a quote leaving its page, nor a failed fetch, nor a new sentence of that page turns the other side current.
- * A person ends it with `facts resolve`, which sets the other side aside; a set-aside fact is stale whatever its page
- * says. Within one page, a quote the page replaced (stale) no longer disagrees with that page's other facts.
+ * A person can end it with `facts resolve` by setting the other side aside, or with `facts retire` by retiring
+ * the last disagreeing peer. Set-aside and retired facts stay stale. Within one page, a quote the page replaced
+ * (stale) no longer disagrees with that page's other facts.
  * Returns the freshness of every fact of the topic.
  */
 export function markConflicts(facts: readonly Voice[], topicKey: string): Map<string, Freshness> {
   const mine = facts.filter((f) => topicOf(f) === topicKey);
   return new Map(
     mine.map((f) => {
-      if (f.set_aside || (f as { retired?: unknown }).retired) return [f.id, "stale"];
+      if (f.set_aside || f.retired) return [f.id, "stale"];
       if (f.freshness === "stale" || f.freshness === "unavailable") return [f.id, f.freshness];
       return [f.id, disagreeing(mine, f).length > 0 ? "conflict" : "current"];
     }),
@@ -353,8 +355,10 @@ export async function retireFact(ledger: Ledger, id: string, reason: string, now
     const got = f.set_aside ? "set_aside" : f.freshness;
     throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a stale or unavailable fact, not set aside", got });
   }
-  if (f.freshness === "stale" && f.retired?.reason === why && !f.needs_review) return f;
-  await ledger.write("SourceFact", contentOf({ ...f, freshness: "stale", freshness_episode: freshnessEpisode(f, "stale"), needs_review: false, retired: { at: now, reason: why } }), { expectRevision: rev.get(id) ?? null, actor: "human", now });
+  if (f.freshness !== "stale" || f.retired?.reason !== why || f.needs_review) {
+    await ledger.write("SourceFact", contentOf({ ...f, freshness: "stale", freshness_episode: freshnessEpisode(f, "stale"), needs_review: false, retired: { at: now, reason: why } }), { expectRevision: rev.get(id) ?? null, actor: "human", now });
+  }
+  await remark(ledger, new Set([topicOf(f)]), now);
   return (await ledger.read("SourceFact", id))!;
 }
 

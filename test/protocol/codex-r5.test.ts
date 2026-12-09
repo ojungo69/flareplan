@@ -295,7 +295,9 @@ describe("Codex round-5 findings: code-watch character-class extensions", () => 
 
     const m0 = await loadModel(t.root, { now: T1 });
     expect(inventoryLimitsWatch(m0, "src/worker.[jt]s")).toBe(false);
-    expect(inventoryLimitsWatch(m0, "src/*.[cm][jt]s")).toBe(false);
+    expect(inventoryLimitsWatch(m0, "src/worker.[cm][jt]s")).toBe(false);
+    expect(inventoryLimitsWatch(m0, "src/*-worker.[cm][jt]s")).toBe(false);
+    expect(inventoryLimitsWatch(m0, "src/*.[cm][jt]s")).toBe(true);
     expect(codeWatchDigest(m0, "src/worker.[jt]s")).not.toBeNull();
 
     // Globs that can match non-walked extensions (.ds, .d.ts, arbitrary chars) must stay uninventoried.

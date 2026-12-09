@@ -121,27 +121,27 @@ describe("Codex round-1 findings: pagination, discover and changes", () => {
   it("CR1-5 does not fire code_changed when file digest is unchanged and only config dropped a binding fact", async () => {
     const m = heuristicModel("clean-d1-booking");
     const sameDigest = sha(7);
-    const codeKey = "kv.op:src/worker.ts#fetch";
+    const codeKey = "kv.op:src/worker.tsx#fetch";
     const modelPartial: Model = {
       ...m,
       config: { ...m.config!, main: null },
       code: {
         ...m.code,
-        files: [{ path: "src/worker.ts", digest: sameDigest }],
+        files: [{ path: "src/worker.tsx", digest: sameDigest }],
         facts: [],
-        scope: { examined: ["src/worker.ts"], not_examined: [{ item: "other/dir", reason: "other" }] },
+        scope: { examined: ["src/worker.tsx"], not_examined: [{ item: "other/dir", reason: "other" }] },
       },
     };
-    const prev = { requirements: {}, facts: {}, code: { [codeKey]: sameDigest }, code_globs: { "src/*.ts": digest({ "src/worker.ts": sameDigest }) }, snapshot: null, rules: {} };
+    const prev = { requirements: {}, facts: {}, code: { [codeKey]: sameDigest }, code_globs: { "src/*.tsx": digest({ "src/worker.tsx": sameDigest }) }, snapshot: null, rules: {} };
     const curPartial = await currentDeps(root, prev, modelPartial);
-    expect(evaluatePredicate({ code_changed: "src/*.ts" }, prev, curPartial, modelPartial, new Set())).toBe("not_evaluated");
+    expect(evaluatePredicate({ code_changed: "src/*.tsx" }, prev, curPartial, modelPartial, new Set())).toBe("not_evaluated");
 
     const modelComplete: Model = {
       ...modelPartial,
-      code: { ...modelPartial.code, scope: { examined: ["src/worker.ts"], not_examined: [] } },
+      code: { ...modelPartial.code, scope: { examined: ["src/worker.tsx"], not_examined: [] } },
     };
     const curComplete = await currentDeps(root, prev, modelComplete);
-    expect(evaluatePredicate({ code_changed: "src/*.ts" }, prev, curComplete, modelComplete, new Set())).toBe("not_fired");
+    expect(evaluatePredicate({ code_changed: "src/*.tsx" }, prev, curComplete, modelComplete, new Set())).toBe("not_fired");
 
     const ledger = await openLedger(root);
     const dec = await ledger.write(
@@ -157,7 +157,7 @@ describe("Codex round-1 findings: pagination, discover and changes", () => {
         drivers: ["d"],
         candidates: [{ key: "c1", kind: "status-quo", title: "c1", products: [], claims: [] }],
         selected: "c1",
-        not_selected: [{ candidate: "c2", state: "rejected", reason: "r", reconsider_when: [{ code_changed: "src/*.ts" }] }],
+        not_selected: [{ candidate: "c2", state: "rejected", reason: "r", reconsider_when: [{ code_changed: "src/*.tsx" }] }],
         obligations: [],
         deps: prev,
         inputs_digest: sha(9),

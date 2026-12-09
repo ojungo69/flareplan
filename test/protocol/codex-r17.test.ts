@@ -21,15 +21,15 @@ describe("Codex round-17 protocol & paths findings", () => {
     });
     afterEach(() => t.done());
 
-    it("3a: emits code_watch_dep_unreadable instead of code_watch_baseline_missing for symlinked **/*.ts test dep", async () => {
+    it("3a: emits code_watch_dep_unreadable instead of code_watch_baseline_missing for symlinked **/*.tsx test dep", async () => {
       const configPath = join(t.repo, "wrangler.jsonc");
       const rawCfg = await readFile(configPath, "utf8");
       await writeFile(configPath, rawCfg.replace(/^  "main": .*\n/m, ""));
 
       await mkdir(join(t.repo, "node_modules/booking"), { recursive: true });
       const testTs = "import assert from 'node:assert'; assert.ok(true);\n";
-      await writeFile(join(t.repo, "node_modules/booking/test.ts"), testTs);
-      await writeFile(join(t.repo, "node_modules/booking/other.ts"), testTs);
+      await writeFile(join(t.repo, "node_modules/booking/test.tsx"), testTs);
+      await writeFile(join(t.repo, "node_modules/booking/other.tsx"), testTs);
 
       await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
       const pPath = join(t.repo, ".flareplan/inputs/proposals/booking-write-path.json");
@@ -41,10 +41,10 @@ describe("Codex round-17 protocol & paths findings", () => {
           key: "single-winner",
           statement: "Only one request wins.",
           level: 1,
-          test: { runner: "node", file: "node_modules/booking/test.ts", args: [] },
+          test: { runner: "node", file: "node_modules/booking/test.tsx", args: [] },
         },
       ];
-      p.not_selected[0].reconsider_when.push({ code_changed: "**/*.ts" });
+      p.not_selected[0].reconsider_when.push({ code_changed: "**/*.tsx" });
       await writeFile(join(t.repo, FILE), JSON.stringify(p, null, 2));
 
       const rev = await t.run(["review", FILE], T1);
@@ -53,15 +53,15 @@ describe("Codex round-17 protocol & paths findings", () => {
       const decId = m0.decisions[0]!.id;
 
       // Replace the unscanned registered test with a symlink inside node_modules (complete source scan stays empty not_examined).
-      await rm(join(t.repo, "node_modules/booking/test.ts"));
-      await symlink(join(t.repo, "node_modules/booking/other.ts"), join(t.repo, "node_modules/booking/test.ts"));
+      await rm(join(t.repo, "node_modules/booking/test.tsx"));
+      await symlink(join(t.repo, "node_modules/booking/other.tsx"), join(t.repo, "node_modules/booking/test.tsx"));
 
       const mBroken = await loadModel(t.root, { now: T2 });
       expect(mBroken.code.scope.not_examined).toEqual([]);
 
       const exBroken = await t.run(["explain", decId], T2);
       const watchBroken = (exBroken.env.results[0] as Explanation).reconsider_when.find(
-        (w) => "code_changed" in w.predicate && w.predicate.code_changed === "**/*.ts",
+        (w) => "code_changed" in w.predicate && w.predicate.code_changed === "**/*.tsx",
       );
       expect(watchBroken?.status).toBe("not_evaluated");
 
@@ -79,25 +79,25 @@ describe("Codex round-17 protocol & paths findings", () => {
         },
         do: { argv: ["flareplan", "explain", decId] },
       });
-      expect(JSON.stringify(exBroken.env.actions)).not.toContain("**/*.ts");
-      expect(JSON.stringify(exBroken.env.actions)).not.toContain("node_modules/booking/test.ts");
+      expect(JSON.stringify(exBroken.env.actions)).not.toContain("**/*.tsx");
+      expect(JSON.stringify(exBroken.env.actions)).not.toContain("node_modules/booking/test.tsx");
       expect(exBroken.env.untrusted).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             source: expect.stringMatching(new RegExp(`^${decId}#reconsider_when\\[\\d+\\]\\.unreadable\\[0\\]$`)),
             provenance: "observed",
-            text: "node_modules/booking/test.ts",
+            text: "node_modules/booking/test.tsx",
           }),
         ]),
       );
 
       // Following done_when: restore the file as a regular readable file and re-run explain.
-      await rm(join(t.repo, "node_modules/booking/test.ts"));
-      await writeFile(join(t.repo, "node_modules/booking/test.ts"), testTs);
+      await rm(join(t.repo, "node_modules/booking/test.tsx"));
+      await writeFile(join(t.repo, "node_modules/booking/test.tsx"), testTs);
 
       const exFixed = await t.run(["explain", decId], T2);
       const watchFixed = (exFixed.env.results[0] as Explanation).reconsider_when.find(
-        (w) => "code_changed" in w.predicate && w.predicate.code_changed === "**/*.ts",
+        (w) => "code_changed" in w.predicate && w.predicate.code_changed === "**/*.tsx",
       );
       expect(watchFixed?.status).toBe("not_fired");
       expect(exFixed.env.actions.filter((a) => a.why.template === "code_watch_dep_unreadable")).toEqual([]);
