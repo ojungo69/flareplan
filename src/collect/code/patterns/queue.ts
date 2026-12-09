@@ -1772,11 +1772,14 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const declStmt = ctx.parent.get(decl.site);
         if (declStmt?.type !== "VariableDeclaration") return false;
         if (declStmt.kind === "var") return true;
+        const parent = ctx.parent.get(declStmt);
+        if ((parent?.type === "ForOfStatement" || parent?.type === "ForInStatement") &&
+            parent.left === declStmt && within(e, parent.body)) return true;
         if ((declStmt.kind === "const" || declStmt.kind === "let") && decl.site.end < e.start && !within(e, decl.site)) {
           return (
-            ctx.fnOf.get(e)?.node === ctx.fnOf.get(decl.site)?.node &&
-            ctx.parent.get(declStmt) === decl.scope &&
-            (decl.scope.type === "BlockStatement" || decl.scope.type === "Program") &&
+            parent === decl.scope &&
+            (decl.scope.type === "Program" ||
+              (decl.scope.type === "BlockStatement" && ctx.fnOf.get(e)?.node === ctx.fnOf.get(decl.site)?.node)) &&
             within(e, decl.scope)
           );
         }
@@ -2089,8 +2092,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     };
     const stmtAlwaysThrows = (stmt: N | null | undefined) => stmtFlow(stmt).alwaysThrows;
     const alwaysExits = (stmt: N | null | undefined): boolean => !stmtFlow(stmt).canFallThrough;
-    const switchReachability = (sw: N): { alwaysThrows: true } | { alwaysThrows: false; canEnter: boolean[]; canSkipAll: boolean } => {
-      if (exprAlwaysThrows(sw.discriminant)) return { alwaysThrows: true };
+    const switchReachability = (sw: N): { alwaysThrows: true; tested: number } | { alwaysThrows: false; tested: number; canEnter: boolean[]; canSkipAll: boolean } => {
+      if (exprAlwaysThrows(sw.discriminant)) return { alwaysThrows: true, tested: 0 };
       const cases = sw.cases as N[];
       const disc = staticValueOf(sw.discriminant);
       const canEnter = new Array<boolean>(cases.length).fill(false);
@@ -2098,14 +2101,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       let matched = false;
       let matchAborted = false;
       let canEnterEarlier = false;
+      let tested = 0;
       for (let i = 0; i < cases.length; i++) {
         const c = cases[i]!;
         if (c.test === null) {
           defIdx = i;
           continue;
         }
+        tested = i + 1;
         if (exprAlwaysThrows(c.test)) {
-          if (!canEnterEarlier) return { alwaysThrows: true };
+          if (!canEnterEarlier) return { alwaysThrows: true, tested };
           matchAborted = true;
           break;
         }
@@ -2128,7 +2133,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
       }
       if (!matched && !matchAborted && defIdx >= 0) canEnter[defIdx] = true;
-      return { alwaysThrows: false, canEnter, canSkipAll: !matched && !matchAborted && defIdx < 0 };
+      return { alwaysThrows: false, tested, canEnter, canSkipAll: !matched && !matchAborted && defIdx < 0 };
     };
     const switchCaseReachable = (sw: N, targetCase: N): boolean => {
       const reach = switchReachability(sw);
@@ -2353,7 +2358,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
    */
   type Visit = { nodes: Pick<Placed, "node" | "effect">[]; unseen: N[] };
   type ConfirmedCall = { toKey: string; argOrigins: (AckOrigin | null)[] };
-  type VisitedFn = { key: string | null; fn: N; scope: ReturnType<typeof scopeOf>; isAsync: boolean; confirmedCalls: Map<N, ConfirmedCall> };
+  type VisitedFn = { key: string | null; fn: N; scope: ReturnType<typeof scopeOf>; confirmedCalls: Map<N, ConfirmedCall> };
   type Lexical = { key: string | null; scope: ReturnType<typeof scopeOf>; parts: Set<N>; parent?: Lexical };
   const followed = new Map<string, Visit>();
   const visitedFns = new Map<string | null, VisitedFn>();
@@ -2391,7 +2396,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   const visit = (f: N, key: string | null, own: Visit | null, names: Map<string, Role>, givenValues: Map<string, StaticVal>, paramValues: ReadonlyMap<number, StaticVal>, parent?: Lexical) => {
     const s = scopeOf(f, names, givenValues, paramValues, parent?.scope.resolve);
     roleAt.set(key, s.roleOf);
-    const vfn: VisitedFn = { key, fn: f, scope: s, isAsync: Boolean(f.async), confirmedCalls: new Map() };
+    const vfn: VisitedFn = { key, fn: f, scope: s, confirmedCalls: new Map() };
     visitedFns.set(key, vfn);
     const lexical: Lexical = { key, scope: s, parts: new Set(), parent };
     // A nested helper is evaluated where it is called, with the roles of its captured scope and arguments.
@@ -2515,14 +2520,39 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   type StmtAck = {
     fall: AckState | null;
     ret: AckState | null;
+    retRej: AckState | null;
+    retAlwaysRej: boolean;
+    retExactRej: boolean;
     thr: AckState | null;
     brk: AckState | null;
     cont: AckState | null;
     brkLabels: ReadonlyMap<string, AckState>;
     contLabels: ReadonlyMap<string, AckState>;
   };
-  const DEAD_ACK: StmtAck = { fall: null, ret: null, thr: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP };
+  const DEAD_ACK: StmtAck = {
+    fall: null, ret: null, retRej: null, retAlwaysRej: false, retExactRej: true,
+    thr: null, brk: null, cont: null, brkLabels: EMPTY_ACK_MAP, contLabels: EMPTY_ACK_MAP,
+  };
   const NO_ACK: StmtAck = { ...DEAD_ACK, fall: EMPTY_ACK };
+  type ExprAck = {
+    normal: AckState | null;
+    // Rejection becomes a throw only when the Promise is awaited.
+    thr: AckState | null;
+    rej: AckState | null;
+    alwaysRejects: boolean;
+    exactRej: boolean;
+  };
+  type FnAckSummary = {
+    // A synchronous return or an async resolution.
+    normal: AckState | null;
+    syncThr: AckState | null;
+    asyncRej: AckState | null;
+    alwaysRejects: boolean;
+    exactRej: boolean;
+  };
+  const EMPTY_SUMMARY: FnAckSummary = {
+    normal: EMPTY_ACK, syncThr: null, asyncRej: null, alwaysRejects: false, exactRej: false,
+  };
   const originKey = (o: AckOrigin): string => (o.kind === "param" ? `p:${o.index}` : `d:${o.decl.site.start}`);
   const declKey = (decl: Decl): string => `d:${decl.site.start}`;
   const unionKeySet = (a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> => {
@@ -2587,6 +2617,14 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     equalKeySet(a.handledAsync, b.handledAsync) &&
     equalKeySet(a.someSync, b.someSync) &&
     equalKeySet(a.someAsync, b.someAsync);
+  const equalOptState = (a: AckState | null, b: AckState | null): boolean =>
+    a === b || (a !== null && b !== null && equalState(a, b));
+  const equalSummary = (a: FnAckSummary, b: FnAckSummary): boolean =>
+    equalOptState(a.normal, b.normal) &&
+    equalOptState(a.syncThr, b.syncThr) &&
+    equalOptState(a.asyncRej, b.asyncRej) &&
+    a.alwaysRejects === b.alwaysRejects &&
+    a.exactRej === b.exactRej;
   const joinOptState = (a: AckState | null, b: AckState | null): AckState | null =>
     a === null ? b : b === null ? a : intersectState(a, b);
   const seqOptState = (prefix: AckState, target: AckState | null): AckState | null =>
@@ -2646,7 +2684,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     }
     return out;
   };
-  const fnState = new Map<string, AckState>();
+  const fnState = new Map<string, FnAckSummary>();
   const mapCalleeState = (toState: AckState, argOrigins: (AckOrigin | null)[], asReturned: boolean): AckState => {
     const mSync = mapKeySet(toState.sync, argOrigins);
     const mHandledSync = mapKeySet(toState.handledSync, argOrigins);
@@ -2706,8 +2744,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     addPrefixMap(brkLabels, exits.brkLabels, prefix);
     addPrefixMap(contLabels, exits.contLabels, prefix);
     return {
+      ...exits,
       fall: seqOptState(prefix, exits.fall),
       ret: seqOptState(prefix, exits.ret),
+      retRej: seqOptState(prefix, exits.retRej),
       thr: seqOptState(prefix, exits.thr),
       brk: seqOptState(prefix, exits.brk),
       cont: seqOptState(prefix, exits.cont),
@@ -2718,6 +2758,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   const joinAck = (a: StmtAck, b: StmtAck): StmtAck => ({
     fall: joinOptState(a.fall, b.fall),
     ret: joinOptState(a.ret, b.ret),
+    retRej: joinOptState(a.retRej, b.retRej),
+    retAlwaysRej: a.ret === null ? b.retAlwaysRej : b.ret === null ? a.retAlwaysRej : a.retAlwaysRej && b.retAlwaysRej,
+    retExactRej: a.retExactRej && b.retExactRej,
     thr: joinOptState(a.thr, b.thr),
     brk: joinOptState(a.brk, b.brk),
     cont: joinOptState(a.cont, b.cont),
@@ -2734,308 +2777,328 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       return arr[allowReturnAsync ? 1 : 0]!;
     };
+    const exprExit = (normal: AckState | null = EMPTY_ACK, thr: AckState | null = null, exactRej = false): ExprAck => ({
+      normal, thr, rej: null, alwaysRejects: false, exactRej,
+    });
+    const seqExpr = (before: ExprAck, after: ExprAck): ExprAck => {
+      if (before.normal === null) return exprExit(null, before.thr, true);
+      return {
+        ...after,
+        normal: seqOptState(before.normal, after.normal),
+        thr: joinOptState(before.thr, seqOptState(before.normal, after.thr)),
+        rej: seqOptState(before.normal, after.rej),
+      };
+    };
+    const joinExpr = (a: ExprAck, b: ExprAck): ExprAck => ({
+      normal: joinOptState(a.normal, b.normal),
+      thr: joinOptState(a.thr, b.thr),
+      rej: joinOptState(a.rej, b.rej),
+      alwaysRejects: a.normal === null ? b.alwaysRejects : b.normal === null ? a.alwaysRejects : a.alwaysRejects && b.alwaysRejects,
+      exactRej: (a.normal === null || a.exactRej) && (b.normal === null || b.exactRej),
+    });
+    const operationMayThrow = (result: ExprAck): ExprAck => ({
+      ...result,
+      thr: joinOptState(result.thr, result.normal),
+    });
+    const cannotRejectPromise = (s: VisitedFn["scope"], expr: N): boolean => {
+      const e = s.unwrap(expr);
+      if (["Literal", "TemplateLiteral", "FunctionExpression", "ArrowFunctionExpression", "ArrayExpression"].includes(e.type)) return true;
+      return e.type === "ObjectExpression" && (e.properties as N[]).every((p) => {
+        if (p.type !== "Property") return false;
+        const key = keyName(p.key, p.computed);
+        return key !== null && key !== "then" && (key !== "__proto__" || p.computed || p.method || p.shorthand);
+      });
+    };
+    const returnedRejection = (vfn: VisitedFn, expr: N, result: ExprAck) => {
+      const exact = result.exactRej || cannotRejectPromise(vfn.scope, expr);
+      return {
+        retRej: exact ? result.rej : joinOptState(result.rej, result.normal),
+        retAlwaysRej: result.normal !== null && result.alwaysRejects,
+        retExactRej: exact,
+      };
+    };
+    const trackedSettlement = (s: VisitedFn["scope"], call: N): AckState | null => {
+      const ack = s.isAck(call);
+      if (!ack && !s.isRetry(call)) return null;
+      const origin = s.ackOrigin(s.unwrap(call.callee).object);
+      if (!origin) return null;
+      return ack ? ackSingleton(originKey(origin)) : retrySingleton(originKey(origin));
+    };
+    const evalArgs = (vfn: VisitedFn, args: N[], initial: ExprAck, depth: number): ExprAck => {
+      let result = initial;
+      for (const arg of args) {
+        if (result.normal === null) break;
+        const spread = arg.type === "SpreadElement";
+        result = seqExpr(result, exprMustAck(vfn, spread ? arg.argument : arg, false, depth + 1));
+        if (spread) result = operationMayThrow(result);
+      }
+      return result;
+    };
     const evalCallAfterCallee = (
       vfn: VisitedFn,
       e: N,
-      initialState: AckState,
+      initial: ExprAck,
       asReturned: boolean,
       depth: number,
-    ): { state: AckState; throws: boolean } => {
+      settlement: AckState | null,
+    ): ExprAck => {
+      const args = evalArgs(vfn, e.arguments as N[], initial, depth + 1);
+      const { normal: acc, thr } = args;
+      if (acc === null) return exprExit(null, thr, true);
+      if (settlement) {
+        const spread = (e.arguments as N[]).some((arg) => arg.type === "SpreadElement");
+        return exprExit(seqState(acc, settlement), spread ? joinOptState(thr, acc) : thr, true);
+      }
+
       const s = vfn.scope;
-      let acc = initialState;
-      for (const a of e.arguments as N[]) {
-        const argExpr = a.type === "SpreadElement" ? a.argument : a;
-        const ar = exprMustAck(vfn, argExpr, false, depth + 1);
-        acc = seqState(acc, ar.state);
-        if (ar.throws) return { state: acc, throws: true };
-      }
       const callee = s.unwrap(e.callee);
-      if (s.isAck(e)) {
-        const o = s.ackOrigin(callee.object);
-        if (o) acc = seqState(acc, ackSingleton(originKey(o)));
-      }
-      if (s.isRetry(e)) {
-        const o = s.ackOrigin(callee.object);
-        if (o) acc = seqState(acc, retrySingleton(originKey(o)));
-      }
       const edge = vfn.confirmedCalls.get(e);
-      if (edge) {
-        const calleeAck = fnState.get(edge.toKey) ?? EMPTY_ACK;
-        acc = seqState(acc, mapCalleeState(calleeAck, edge.argOrigins, asReturned));
-      } else if (isFunction(callee) && !callee.generator) {
-        const inlineRes = evalInlineFn(vfn, callee, asReturned, depth + 1);
-        acc = seqState(acc, inlineRes.state);
-        if (inlineRes.throws) return { state: acc, throws: true };
+      const summary = edge ? fnState.get(edge.toKey) ?? EMPTY_SUMMARY :
+        isFunction(callee) && !callee.generator ? summarizeFn(vfn, callee, depth + 1) : null;
+      const alwaysThrows = s.exprAlwaysThrows(e);
+      if (!summary) return exprExit(alwaysThrows ? null : acc, joinOptState(thr, acc));
+
+      const mapState = (state: AckState, includeAsync: boolean) =>
+        edge ? mapCalleeState(state, edge.argOrigins, includeAsync) : syncPromotedState(state, includeAsync);
+      const mappedSyncThr = summary.syncThr === null ? null : seqState(acc, mapState(summary.syncThr, false));
+      const mappedRej = summary.asyncRej === null ? null : seqState(acc, mapState(summary.asyncRej, true));
+      const callThr = joinOptState(thr, mappedSyncThr);
+      if (summary.normal === null) {
+        // Calling an async function still returns a Promise when its body can only reject.
+        if (!summary.alwaysRejects) return exprExit(null, joinOptState(thr, mappedSyncThr ?? acc));
+        return { normal: acc, thr: callThr, rej: mappedRej, alwaysRejects: true, exactRej: summary.exactRej };
       }
-      if (s.exprAlwaysThrows(e)) return { state: acc, throws: true };
-      return { state: acc, throws: false };
+      const normal = seqState(acc, mapState(summary.normal, asReturned));
+      return {
+        normal: alwaysThrows ? null : normal,
+        thr: alwaysThrows ? (callThr ?? normal) : callThr,
+        rej: mappedRej,
+        alwaysRejects: summary.alwaysRejects,
+        exactRej: summary.exactRej,
+      };
     };
     const evalChainAck = (
       vfn: VisitedFn,
       node: N,
       asReturned: boolean,
       depth: number,
-    ): { state: AckState; throws: boolean; mayShortCircuit: boolean } => {
-      if (depth > MAX_STATIC_DEPTH) return { state: EMPTY_ACK, throws: false, mayShortCircuit: true };
+      knownSettlement = false,
+    ): ExprAck & { shortCircuit: AckState | null } => {
+      if (depth > MAX_STATIC_DEPTH) return { ...exprExit(EMPTY_ACK, EMPTY_ACK), shortCircuit: EMPTY_ACK };
       const s = vfn.scope;
       const e = s.unwrapTsOnly(node);
-      if (e.type === "MemberExpression") {
-        const base = evalChainAck(vfn, e.object, false, depth + 1);
-        if (base.throws || base.mayShortCircuit) return base;
-        if (e.optional && !s.isStaticNonNullish(e.object)) return { state: base.state, throws: false, mayShortCircuit: true };
-        if (e.computed) {
-          const prop = exprMustAck(vfn, e.property, false, depth + 1);
-          return { state: seqState(base.state, prop.state), throws: prop.throws, mayShortCircuit: false };
-        }
-        return { state: base.state, throws: false, mayShortCircuit: false };
+      if (e.type !== "MemberExpression" && e.type !== "CallExpression") {
+        return { ...exprMustAck(vfn, e, asReturned, depth + 1, knownSettlement), shortCircuit: null };
       }
-      if (e.type === "CallExpression") {
-        const base = evalChainAck(vfn, e.callee, false, depth + 1);
-        if (base.throws || base.mayShortCircuit) return base;
-        if (e.optional && !s.isStaticNonNullish(e.callee)) return { state: base.state, throws: false, mayShortCircuit: true };
-        const res = evalCallAfterCallee(vfn, e, base.state, asReturned, depth + 1);
-        return { ...res, mayShortCircuit: false };
+      const member = e.type === "MemberExpression";
+      const receiver = member ? e.object : e.callee;
+      const settlement = member ? null : trackedSettlement(s, e);
+      const base = evalChainAck(vfn, receiver, false, depth + 1, settlement !== null);
+      if (base.normal === null) return base;
+      let shortCircuit = base.shortCircuit;
+      if (e.optional && !s.isStaticNonNullish(receiver)) {
+        shortCircuit = joinOptState(shortCircuit, base.normal);
+        if (s.isStaticNullish(receiver)) return { ...exprExit(null, base.thr, true), shortCircuit };
       }
-      const r = exprMustAck(vfn, e, false, depth + 1);
-      return { state: r.state, throws: r.throws, mayShortCircuit: false };
+      if (!member) return { ...evalCallAfterCallee(vfn, e, base, asReturned, depth + 1, settlement), shortCircuit };
+
+      const prop = e.computed ? seqExpr(base, exprMustAck(vfn, e.property, false, depth + 1)) : base;
+      const result = exprExit(prop.normal, prop.thr);
+      return { ...(!knownSettlement && s.exprMayThrow(e) ? operationMayThrow(result) : result), shortCircuit };
     };
-    const patternMustAck = (
-      vfn: VisitedFn,
-      pat: N | null | undefined,
-      depth: number,
-    ): { state: AckState; throws: boolean } => {
-      if (!pat || depth > MAX_STATIC_DEPTH) return { state: EMPTY_ACK, throws: false };
+    const patternMustAck = (vfn: VisitedFn, pat: N | null | undefined, depth: number): ExprAck => {
+      if (!pat) return exprExit();
+      if (depth > MAX_STATIC_DEPTH) return exprExit(EMPTY_ACK, EMPTY_ACK);
       if (pat.type === "AssignmentPattern") {
-        let acc = EMPTY_ACK;
-        if (vfn.scope.assignmentDefaultRuns(pat)) {
-          const rhs = exprMustAck(vfn, pat.right, false, depth + 1);
-          acc = seqState(acc, rhs.state);
-          if (rhs.throws) return { state: acc, throws: true };
-        }
-        const lhs = patternMustAck(vfn, pat.left, depth + 1);
-        return { state: seqState(acc, lhs.state), throws: lhs.throws };
+        const rhs = vfn.scope.assignmentDefaultRuns(pat) ? exprMustAck(vfn, pat.right, false, depth + 1) : exprExit();
+        return rhs.normal === null ? rhs : seqExpr(rhs, patternMustAck(vfn, pat.left, depth + 1));
       }
-      if (pat.type === "ObjectPattern") {
-        let acc = EMPTY_ACK;
-        for (const p of pat.properties as N[]) {
-          const inner = p.type === "Property" ? p.value : p.type === "RestElement" ? p.argument : null;
-          const r = patternMustAck(vfn, inner, depth + 1);
-          acc = seqState(acc, r.state);
-          if (r.throws) return { state: acc, throws: true };
+      if (pat.type === "ObjectPattern" || pat.type === "ArrayPattern") {
+        let result = exprExit(EMPTY_ACK, EMPTY_ACK);
+        const entries = (pat.type === "ObjectPattern" ? pat.properties : pat.elements) as (N | null)[];
+        for (const entry of entries) {
+          if (!entry) continue;
+          result = operationMayThrow(result);
+          if (entry.type === "Property" && entry.computed) {
+            result = operationMayThrow(seqExpr(result, exprMustAck(vfn, entry.key, false, depth + 1)));
+          }
+          if (result.normal === null) break;
+          const inner = entry.type === "Property" ? entry.value : entry;
+          result = seqExpr(result, patternMustAck(vfn, inner, depth + 1));
         }
-        return { state: acc, throws: false };
-      }
-      if (pat.type === "ArrayPattern") {
-        let acc = EMPTY_ACK;
-        for (const el of pat.elements as (N | null)[]) {
-          if (!el) continue;
-          const inner = el.type === "RestElement" ? el.argument : el;
-          const r = patternMustAck(vfn, inner, depth + 1);
-          acc = seqState(acc, r.state);
-          if (r.throws) return { state: acc, throws: true };
-        }
-        return { state: acc, throws: false };
+        return result;
       }
       if (pat.type === "RestElement") return patternMustAck(vfn, pat.argument, depth + 1);
       if (pat.type === "MemberExpression") return exprMustAck(vfn, pat, false, depth + 1);
-      return { state: EMPTY_ACK, throws: false };
+      return exprExit();
     };
-    const evalInlineFn = (
-      vfn: VisitedFn,
-      fn: N,
-      outerAsReturned: boolean,
-      depth: number,
-    ): { state: AckState; throws: boolean } => {
-      if (depth > MAX_STATIC_DEPTH) return { state: EMPTY_ACK, throws: false };
-      let paramState = EMPTY_ACK;
+    const summarizeFn = (vfn: VisitedFn, fn: N, depth: number): FnAckSummary => {
+      if (depth > MAX_STATIC_DEPTH) return EMPTY_SUMMARY;
+      let params = exprExit();
       for (const param of fn.params as N[]) {
-        const pr = patternMustAck(vfn, param, depth + 1);
-        paramState = seqState(paramState, pr.state);
-        if (pr.throws) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: paramState, throws: true };
+        params = seqExpr(params, patternMustAck(vfn, param, depth + 1));
+        if (params.normal === null) break;
       }
-      let joined: AckState;
+      const { normal: paramState, thr: paramThr } = params;
+      if (paramState === null) {
+        if (!fn.async) return { normal: null, syncThr: paramThr, asyncRej: null, alwaysRejects: false, exactRej: true };
+        return {
+          normal: null, syncThr: null, asyncRej: paramThr && asyncOnlyState(paramThr),
+          alwaysRejects: paramThr !== null, exactRej: true,
+        };
+      }
+
+      let body: StmtAck;
       if (fn.body.type === "BlockStatement") {
-        const bodyRes = stmtMustAck(vfn, fn.body, true);
-        const exit = joinOptState(bodyRes.fall, bodyRes.ret);
-        if (exit === null) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: paramState, throws: true };
-        joined = seqState(paramState, exit);
+        body = stmtMustAck(vfn, fn.body, true);
       } else {
-        const exprRes = exprMustAck(vfn, fn.body, true, depth + 1);
-        if (exprRes.throws) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: seqState(paramState, exprRes.state), throws: true };
-        joined = seqState(paramState, exprRes.state);
+        const result = exprMustAck(vfn, fn.body, true, depth + 1);
+        body = { ...DEAD_ACK, ret: result.normal, thr: result.thr, ...returnedRejection(vfn, fn.body, result) };
       }
-      if (fn.async) return { state: outerAsReturned ? asyncOnlyState(joined) : EMPTY_ACK, throws: false };
-      return { state: syncPromotedState(joined, outerAsReturned), throws: false };
+      const rawFall = seqOptState(paramState, body.fall);
+      const rawRet = seqOptState(paramState, body.ret);
+      const rawThr = joinOptState(paramThr, seqOptState(paramState, body.thr));
+      const rawRetRej = seqOptState(paramState, body.retRej);
+      if (!fn.async) {
+        return {
+          normal: joinOptState(rawFall, rawRet),
+          syncThr: rawThr,
+          asyncRej: rawRetRej && asyncOnlyState(rawRetRej),
+          alwaysRejects: rawFall === null && rawRet !== null && body.retAlwaysRej,
+          exactRej: (rawFall !== null && rawRet === null) || body.retExactRej,
+        };
+      }
+      const rejected = joinOptState(rawThr, rawRetRej);
+      const resolved = joinOptState(rawFall, body.retAlwaysRej ? null : rawRet);
+      return {
+        normal: resolved && asyncOnlyState(resolved),
+        syncThr: null,
+        asyncRej: rejected && asyncOnlyState(rejected),
+        alwaysRejects: resolved === null && rejected !== null,
+        exactRej: true,
+      };
     };
     const exprMustAck = (
       vfn: VisitedFn,
       expr: N | null | undefined,
       asReturned: boolean,
       depth = 0,
-    ): { state: AckState; throws: boolean } => {
-      if (!expr || depth > MAX_STATIC_DEPTH) return { state: EMPTY_ACK, throws: false };
+      knownSettlement = false,
+    ): ExprAck => {
+      if (!expr) return exprExit(EMPTY_ACK, null, true);
+      if (depth > MAX_STATIC_DEPTH) return exprExit(EMPTY_ACK, EMPTY_ACK);
       const s = vfn.scope;
       const raw = s.unwrapKeepingChain(expr);
-      if (raw.type === "ChainExpression") {
-        const c = evalChainAck(vfn, raw.expression, asReturned, depth + 1);
-        return { state: c.state, throws: c.throws };
+      const e = raw.type === "ChainExpression" ? raw.expression : s.unwrap(raw);
+      if (raw.type === "ChainExpression" || e.type === "CallExpression" || e.type === "MemberExpression") {
+        const { shortCircuit, ...result } = evalChainAck(vfn, e, asReturned, depth + 1, knownSettlement);
+        return shortCircuit === null ? result : joinExpr(result, exprExit(shortCircuit, null, true));
       }
-      const e = s.unwrap(raw);
+
+      const evalExpr = (node: N, returned = false): ExprAck => exprMustAck(vfn, node, returned, depth + 1);
       if (e.type === "AwaitExpression") {
-        const arg = exprMustAck(vfn, e.argument, true, depth + 1);
-        if (arg.throws) return arg;
-        return { state: arg.state, throws: s.exprAlwaysThrows(e) };
-      }
-      if (e.type === "CallExpression") {
-        const callee = exprMustAck(vfn, e.callee, false, depth + 1);
-        if (callee.throws) return callee;
-        if (e.optional && !s.isStaticNonNullish(e.callee)) return { state: callee.state, throws: false };
-        return evalCallAfterCallee(vfn, e, callee.state, asReturned, depth + 1);
+        const arg = evalExpr(e.argument, true);
+        if (arg.normal === null) return exprExit(null, arg.thr);
+        let thr = joinOptState(arg.thr, arg.rej);
+        if (!arg.exactRej && s.exprMayThrow(e)) thr = joinOptState(thr, arg.normal);
+        const alwaysThrows = arg.alwaysRejects || s.exprAlwaysThrows(e);
+        return exprExit(alwaysThrows ? null : arg.normal, alwaysThrows ? (thr ?? arg.normal) : thr);
       }
       if (e.type === "NewExpression") {
-        const callee = exprMustAck(vfn, e.callee, false, depth + 1);
-        if (callee.throws) return callee;
-        let acc = callee.state;
-        for (const a of e.arguments as N[]) {
-          const argExpr = a.type === "SpreadElement" ? a.argument : a;
-          const ar = exprMustAck(vfn, argExpr, false, depth + 1);
-          acc = seqState(acc, ar.state);
-          if (ar.throws) return { state: acc, throws: true };
-        }
-        return { state: acc, throws: s.exprAlwaysThrows(e) };
-      }
-      if (e.type === "MemberExpression") {
-        const obj = exprMustAck(vfn, e.object, false, depth + 1);
-        if (obj.throws) return obj;
-        if (e.optional && !s.isStaticNonNullish(e.object)) return { state: obj.state, throws: false };
-        if (e.computed) {
-          const prop = exprMustAck(vfn, e.property, false, depth + 1);
-          return { state: seqState(obj.state, prop.state), throws: prop.throws };
-        }
-        return { state: obj.state, throws: false };
+        const args = evalArgs(vfn, e.arguments as N[], evalExpr(e.callee), depth);
+        return operationMayThrow(exprExit(args.normal, args.thr));
       }
       if (e.type === "ConditionalExpression") {
-        const test = exprMustAck(vfn, e.test, false, depth + 1);
-        if (test.throws) return test;
-        const tv = s.staticTruthiness(e.test);
-        if (tv === true) {
-          const c = exprMustAck(vfn, e.consequent, asReturned, depth + 1);
-          return { state: seqState(test.state, c.state), throws: c.throws };
-        }
-        if (tv === false) {
-          const a = exprMustAck(vfn, e.alternate, asReturned, depth + 1);
-          return { state: seqState(test.state, a.state), throws: a.throws };
-        }
-        const c = exprMustAck(vfn, e.consequent, asReturned, depth + 1);
-        const a = exprMustAck(vfn, e.alternate, asReturned, depth + 1);
-        const cExit = c.throws ? null : seqState(test.state, c.state);
-        const aExit = a.throws ? null : seqState(test.state, a.state);
-        const joined = joinOptState(cExit, aExit);
-        if (joined === null) return { state: test.state, throws: true };
-        return { state: joined, throws: false };
+        const test = evalExpr(e.test);
+        if (test.normal === null) return exprExit(null, test.thr, true);
+        const truthy = s.staticTruthiness(e.test);
+        if (truthy === true) return seqExpr(test, evalExpr(e.consequent, asReturned));
+        if (truthy === false) return seqExpr(test, evalExpr(e.alternate, asReturned));
+        return seqExpr(test, joinExpr(evalExpr(e.consequent, asReturned), evalExpr(e.alternate, asReturned)));
       }
-      if (e.type === "LogicalExpression") {
-        const left = exprMustAck(vfn, e.left, false, depth + 1);
-        if (left.throws) return left;
-        const rightAlways =
-          (e.operator === "&&" && s.staticTruthiness(e.left) === true) ||
-          (e.operator === "||" && s.staticTruthiness(e.left) === false) ||
-          (e.operator === "??" && s.isStaticNullish(e.left));
-        if (!rightAlways) return { state: left.state, throws: false };
-        const right = exprMustAck(vfn, e.right, asReturned, depth + 1);
-        return { state: seqState(left.state, right.state), throws: right.throws };
+      const assignment = e.type === "AssignmentExpression";
+      const logical = e.type === "LogicalExpression" || (assignment && ["&&=", "||=", "??="].includes(e.operator));
+      if (logical) {
+        const operator = assignment ? e.operator.slice(0, -1) : e.operator;
+        const truthy = s.staticTruthiness(e.left);
+        const rightAlways = operator === "??" ? s.isStaticNullish(e.left) : truthy === (operator === "&&");
+        const rightNever = operator === "??" ? s.isStaticNonNullish(e.left) : truthy === (operator === "||");
+        const left = evalExpr(e.left, rightNever && asReturned);
+        if (left.normal === null || rightNever) return left;
+        const right = evalExpr(e.right, asReturned);
+        const continued = seqExpr(left, assignment && s.exprMayThrow(e) ? operationMayThrow(right) : right);
+        if (rightAlways) return continued;
+        return joinExpr(asReturned ? evalExpr(e.left, true) : left, continued);
       }
       if (e.type === "SequenceExpression") {
-        let acc = EMPTY_ACK;
-        const exprs = e.expressions as N[];
-        for (let i = 0; i < exprs.length; i++) {
-          const r = exprMustAck(vfn, exprs[i]!, i === exprs.length - 1 ? asReturned : false, depth + 1);
-          acc = seqState(acc, r.state);
-          if (r.throws) return { state: acc, throws: true };
+        let result = exprExit();
+        const expressions = e.expressions as N[];
+        for (const [i, node] of expressions.entries()) {
+          result = seqExpr(result, evalExpr(node, asReturned && i === expressions.length - 1));
+          if (result.normal === null) break;
         }
-        return { state: acc, throws: false };
+        return result;
       }
       if (e.type === "BinaryExpression") {
-        const l = exprMustAck(vfn, e.left, false, depth + 1);
-        if (l.throws) return l;
-        const r = exprMustAck(vfn, e.right, false, depth + 1);
-        return { state: seqState(l.state, r.state), throws: r.throws };
+        const left = evalExpr(e.left);
+        if (left.normal === null) return exprExit(null, left.thr, true);
+        const result = seqExpr(left, evalExpr(e.right));
+        const exit = exprExit(result.normal, result.thr, true);
+        return ["===", "!=="].includes(e.operator) || !s.exprMayThrow(e) ? exit : operationMayThrow(exit);
       }
-      if (e.type === "AssignmentExpression") {
+      if (assignment) {
         if (e.left.type === "ObjectPattern" || e.left.type === "ArrayPattern") {
-          const r = exprMustAck(vfn, e.right, false, depth + 1);
-          if (r.throws) return r;
-          const lp = patternMustAck(vfn, e.left, depth + 1);
-          return { state: seqState(r.state, lp.state), throws: lp.throws };
+          const right = evalExpr(e.right, asReturned);
+          if (right.normal === null) return right;
+          const result = seqExpr(right, patternMustAck(vfn, e.left, depth + 1));
+          return { ...right, normal: result.normal, thr: result.thr };
         }
-        const l = exprMustAck(vfn, e.left, false, depth + 1);
-        if (l.throws) return l;
-        if (["&&=", "||=", "??="].includes(e.operator)) return { state: l.state, throws: false };
-        const r = exprMustAck(vfn, e.right, false, depth + 1);
-        return { state: seqState(l.state, r.state), throws: r.throws };
+        const left = evalExpr(e.left);
+        if (left.normal === null) return exprExit(null, left.thr, true);
+        const result = seqExpr(left, evalExpr(e.right, asReturned && e.operator === "="));
+        const exit = e.operator === "=" ? result : exprExit(result.normal, result.thr, true);
+        return s.exprMayThrow(e) ? operationMayThrow(exit) : exit;
       }
       if (e.type === "UnaryExpression" || e.type === "UpdateExpression" || e.type === "YieldExpression") {
-        return e.argument ? exprMustAck(vfn, e.argument, false, depth + 1) : { state: EMPTY_ACK, throws: false };
+        const result = e.argument ? evalExpr(e.argument) : exprExit();
+        const exit = exprExit(result.normal, result.thr, e.type !== "YieldExpression");
+        const simple = e.type === "UnaryExpression" && ["!", "void", "typeof"].includes(e.operator);
+        return !simple && s.exprMayThrow(e) ? operationMayThrow(exit) : exit;
       }
       if (e.type === "ArrayExpression") {
-        let acc = EMPTY_ACK;
-        for (const el of e.elements as (N | null)[]) {
-          if (!el) continue;
-          const r = exprMustAck(vfn, el.type === "SpreadElement" ? el.argument : el, false, depth + 1);
-          acc = seqState(acc, r.state);
-          if (r.throws) return { state: acc, throws: true };
-        }
-        return { state: acc, throws: false };
+        const result = evalArgs(vfn, (e.elements as (N | null)[]).filter((el): el is N => el !== null), exprExit(), depth);
+        return exprExit(result.normal, result.thr, true);
       }
       if (e.type === "ObjectExpression") {
-        let acc = EMPTY_ACK;
+        let result = exprExit();
         for (const p of e.properties as N[]) {
           if (p.type === "SpreadElement") {
-            const sr = exprMustAck(vfn, p.argument, false, depth + 1);
-            acc = seqState(acc, sr.state);
-            if (sr.throws) return { state: acc, throws: true };
-            continue;
+            result = operationMayThrow(seqExpr(result, evalExpr(p.argument)));
+          } else {
+            if (p.computed) {
+              result = seqExpr(result, evalExpr(p.key));
+              if (keyName(p.key, true) === null) result = operationMayThrow(result);
+            }
+            if (result.normal !== null && p.kind === "init") result = seqExpr(result, evalExpr(p.value));
           }
-          if (p.computed) {
-            const kr = exprMustAck(vfn, p.key, false, depth + 1);
-            acc = seqState(acc, kr.state);
-            if (kr.throws) return { state: acc, throws: true };
-          }
-          if (p.kind === "init") {
-            const vr = exprMustAck(vfn, p.value, false, depth + 1);
-            acc = seqState(acc, vr.state);
-            if (vr.throws) return { state: acc, throws: true };
-          }
+          if (result.normal === null) break;
         }
-        return { state: acc, throws: false };
+        return exprExit(result.normal, result.thr, cannotRejectPromise(s, e));
       }
-      if (e.type === "TemplateLiteral") {
-        let acc = EMPTY_ACK;
-        for (const ex of e.expressions as N[]) {
-          const er = exprMustAck(vfn, ex, false, depth + 1);
-          acc = seqState(acc, er.state);
-          if (er.throws) return { state: acc, throws: true };
+      if (e.type === "TemplateLiteral" || e.type === "TaggedTemplateExpression") {
+        const tagged = e.type === "TaggedTemplateExpression";
+        let result = tagged ? evalExpr(e.tag) : exprExit();
+        const template = tagged ? e.quasi : e;
+        for (const node of template.expressions as N[]) {
+          if (result.normal === null) break;
+          result = seqExpr(result, evalExpr(node));
+          if (!tagged && s.exprMayThrow(e)) result = operationMayThrow(result);
         }
-        return { state: acc, throws: false };
+        const exit = exprExit(result.normal, result.thr, !tagged);
+        return tagged ? operationMayThrow(exit) : exit;
       }
-      if (e.type === "TaggedTemplateExpression") {
-        const t = exprMustAck(vfn, e.tag, false, depth + 1);
-        if (t.throws) return t;
-        const q = exprMustAck(vfn, e.quasi, false, depth + 1);
-        return { state: seqState(t.state, q.state), throws: q.throws || s.exprAlwaysThrows(e) };
-      }
-      return { state: EMPTY_ACK, throws: false };
-    };
-    const expressionThrow = (vfn: VisitedFn, expr: N | null | undefined, evaluated: { state: AckState; throws: boolean }): AckState | null => {
-      if (evaluated.throws) return evaluated.state;
-      if (!expr) return null;
-      const s = vfn.scope;
-      const node = s.unwrapKeepingChain(expr);
-      // A direct settlement of the tracked message takes effect once its arguments have evaluated.
-      if (node.type === "CallExpression" && !node.optional && (s.isAck(node) || s.isRetry(node)) &&
-          s.ackOrigin(s.unwrap(node.callee).object) &&
-          (node.arguments as N[]).every((arg) => arg.type !== "SpreadElement" && !s.exprMayThrow(arg))) return null;
-      return s.exprMayThrow(expr) ? EMPTY_ACK : null;
+      const mayThrow = s.exprMayThrow(e);
+      return exprExit(s.exprAlwaysThrows(e) ? null : EMPTY_ACK, mayThrow ? EMPTY_ACK : null, cannotRejectPromise(s, e));
     };
     const stmtMustAck = (
       vfn: VisitedFn,
@@ -3050,39 +3113,28 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       if (cached) return cached;
       const s = vfn.scope;
       const runSeq = (stmts: readonly N[], initFall: AckState): StmtAck => {
-        let curFall: AckState | null = initFall;
-        let ret: AckState | null = null;
-        let thr: AckState | null = null;
-        let brk: AckState | null = null;
-        let cont: AckState | null = null;
-        const brkLabels = new Map<string, AckState>();
-        const contLabels = new Map<string, AckState>();
+        let exits: StmtAck = { ...NO_ACK, fall: initFall };
         for (const st of stmts) {
-          const sr = stmtMustAck(vfn, st, allowReturnAsync, depth + 1);
-          if (sr.ret) ret = joinOptState(ret, seqState(curFall, sr.ret));
-          thr = joinOptState(thr, seqOptState(curFall, sr.thr));
-          if (sr.brk) brk = joinOptState(brk, seqState(curFall, sr.brk));
-          if (sr.cont) cont = joinOptState(cont, seqState(curFall, sr.cont));
-          if (sr.brkLabels.size > 0) addPrefixMap(brkLabels, sr.brkLabels, curFall);
-          if (sr.contLabels.size > 0) addPrefixMap(contLabels, sr.contLabels, curFall);
-          if (sr.fall === null) {
-            curFall = null;
-            break;
-          }
-          curFall = seqState(curFall, sr.fall);
+          if (exits.fall === null) break;
+          const next = prefixAck(exits.fall, stmtMustAck(vfn, st, allowReturnAsync, depth + 1));
+          exits = joinAck({ ...exits, fall: null }, next);
         }
-        return { fall: curFall, ret, thr, brk, cont, brkLabels, contLabels };
+        return exits;
       };
       const compute = (): StmtAck => {
         if (stmt.type === "FunctionDeclaration" || stmt.type === "FunctionExpression" || stmt.type === "ArrowFunctionExpression") return NO_ACK;
         if (stmt.type === "ThrowStatement") {
           const arg = exprMustAck(vfn, stmt.argument, false, 0);
-          return { ...DEAD_ACK, thr: joinOptState(arg.state, expressionThrow(vfn, stmt.argument, arg)) };
+          return { ...DEAD_ACK, thr: joinOptState(arg.normal, arg.thr) };
         }
         if (stmt.type === "ReturnStatement") {
-          const retAsync = allowReturnAsync && !finallyMayOverrideReturn(stmt, ctx.fnOf.get(stmt)?.node ?? vfn.fn, ctx);
-          const arg = stmt.argument ? exprMustAck(vfn, stmt.argument, retAsync, 0) : { state: EMPTY_ACK, throws: false };
-          return { ...DEAD_ACK, ret: arg.throws ? null : arg.state, thr: expressionThrow(vfn, stmt.argument, arg) };
+          if (!stmt.argument) return { ...DEAD_ACK, ret: EMPTY_ACK };
+          const arg = exprMustAck(vfn, stmt.argument, allowReturnAsync);
+          if (!allowReturnAsync) return { ...DEAD_ACK, ret: arg.normal, thr: arg.thr };
+          // An overriding finally can discard the returned Promise before the caller observes its settlement.
+          const mayOverride = finallyMayOverrideReturn(stmt, ctx.fnOf.get(stmt)?.node ?? vfn.fn, ctx);
+          const ret = mayOverride ? exprMustAck(vfn, stmt.argument, false).normal : arg.normal;
+          return { ...DEAD_ACK, ret, thr: arg.thr, ...returnedRejection(vfn, stmt.argument, arg) };
         }
         if (stmt.type === "BreakStatement") {
           return stmt.label
@@ -3096,24 +3148,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         if (stmt.type === "ExpressionStatement") {
           const r = exprMustAck(vfn, stmt.expression, false, 0);
-          return { ...NO_ACK, fall: r.throws ? null : r.state, thr: expressionThrow(vfn, stmt.expression, r) };
+          return { ...NO_ACK, fall: r.normal, thr: r.thr };
         }
         if (stmt.type === "VariableDeclaration") {
-          let acc = EMPTY_ACK;
-          let thr: AckState | null = null;
+          let result = exprExit();
           for (const d of stmt.declarations as N[]) {
-            if (d.init) {
-              const r = exprMustAck(vfn, d.init, false, 0);
-              thr = joinOptState(thr, seqOptState(acc, expressionThrow(vfn, d.init, r)));
-              acc = seqState(acc, r.state);
-              if (r.throws) return { ...DEAD_ACK, thr };
-            }
-            const p = patternMustAck(vfn, d.id, 0);
-            if (d.id.type !== "Identifier") thr = joinOptState(thr, acc);
-            acc = seqState(acc, p.state);
-            if (p.throws) return { ...DEAD_ACK, thr: joinOptState(thr, acc) };
+            if (d.init) result = seqExpr(result, exprMustAck(vfn, d.init, false));
+            if (result.normal !== null) result = seqExpr(result, patternMustAck(vfn, d.id, 0));
+            if (result.normal === null) break;
           }
-          return { ...NO_ACK, fall: acc, thr };
+          return { ...NO_ACK, fall: result.normal, thr: result.thr };
         }
         if (stmt.type === "BlockStatement") return runSeq(stmt.body as N[], EMPTY_ACK);
         if (stmt.type === "LabeledStatement") {
@@ -3132,13 +3176,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         if (stmt.type === "IfStatement") {
           const test = exprMustAck(vfn, stmt.test, false, 0);
-          const testThrow = expressionThrow(vfn, stmt.test, test);
-          if (test.throws) return { ...DEAD_ACK, thr: testThrow };
+          if (test.normal === null) return { ...DEAD_ACK, thr: test.thr };
           const tv = s.staticTruthiness(stmt.test);
           const a = tv === false ? DEAD_ACK : stmtMustAck(vfn, stmt.consequent, allowReturnAsync, depth + 1);
           const b = tv === true ? DEAD_ACK : stmtMustAck(vfn, stmt.alternate, allowReturnAsync, depth + 1);
-          const exits = prefixAck(test.state, joinAck(a, b));
-          return { ...exits, thr: joinOptState(exits.thr, testThrow) };
+          const exits = prefixAck(test.normal, joinAck(a, b));
+          return { ...exits, thr: joinOptState(exits.thr, test.thr) };
         }
         if (stmt.type === "TryStatement") {
           const blk = stmtMustAck(vfn, stmt.block, allowReturnAsync, depth + 1);
@@ -3146,9 +3189,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (stmt.handler && blk.thr !== null) {
             const param = stmt.handler.param;
             const pattern = patternMustAck(vfn, param, 0);
-            const hnd = pattern.throws ? DEAD_ACK : prefixAck(pattern.state, stmtMustAck(vfn, stmt.handler.body, allowReturnAsync, depth + 1));
-            const paramThrow = pattern.throws ? pattern.state : param && param.type !== "Identifier" ? EMPTY_ACK : null;
-            tc = joinAck({ ...blk, thr: null }, prefixAck(blk.thr, { ...hnd, thr: joinOptState(hnd.thr, paramThrow) }));
+            const hnd = pattern.normal === null ? DEAD_ACK : prefixAck(pattern.normal, stmtMustAck(vfn, stmt.handler.body, allowReturnAsync, depth + 1));
+            tc = joinAck({ ...blk, thr: null }, prefixAck(blk.thr, { ...hnd, thr: joinOptState(hnd.thr, pattern.thr) }));
           }
           if (!stmt.finalizer) return tc;
           const fin = stmtMustAck(vfn, stmt.finalizer, allowReturnAsync, depth + 1);
@@ -3156,7 +3198,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           const tcBrkLabels = new Map<string, AckState>();
           const tcContLabels = new Map<string, AckState>();
           let toFin: AckState | null = null;
-          for (const exit of [tc.fall, tc.ret, tc.thr, tc.brk, tc.cont, ...tc.brkLabels.values(), ...tc.contLabels.values()]) {
+          for (const exit of [tc.fall, tc.ret, tc.retRej, tc.thr, tc.brk, tc.cont, ...tc.brkLabels.values(), ...tc.contLabels.values()]) {
             toFin = joinOptState(toFin, exit);
           }
           const override = toFin === null ? DEAD_ACK : prefixAck(toFin, fin);
@@ -3167,6 +3209,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           return {
             fall: applyFin(tc.fall),
             ret: joinOptState(applyFin(tc.ret), override.ret),
+            retRej: joinOptState(applyFin(tc.retRej), override.retRej),
+            retAlwaysRej: fin.fall === null ? override.retAlwaysRej :
+              (tc.ret !== null || override.ret !== null) &&
+              (tc.ret === null || tc.retAlwaysRej) && (override.ret === null || override.retAlwaysRej),
+            retExactRej: override.retExactRej && (fin.fall === null || tc.retExactRej),
             thr: joinOptState(applyFin(tc.thr), override.thr),
             brk: joinOptState(applyFin(tc.brk), override.brk),
             cont: joinOptState(applyFin(tc.cont), override.cont),
@@ -3176,29 +3223,21 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         }
         if (stmt.type === "WhileStatement") {
           const test = exprMustAck(vfn, stmt.test, false, 0);
-          const testThrow = expressionThrow(vfn, stmt.test, test);
-          if (test.throws) return { ...DEAD_ACK, thr: testThrow };
+          if (test.normal === null) return { ...DEAD_ACK, thr: test.thr };
           const tv = s.staticTruthiness(stmt.test);
-          if (tv === false) return { ...NO_ACK, fall: test.state, thr: testThrow };
-          const body = stmtMustAck(vfn, stmt.body, allowReturnAsync, depth + 1);
+          if (tv === false) return { ...NO_ACK, fall: test.normal, thr: test.thr };
+          const body = prefixAck(test.normal, stmtMustAck(vfn, stmt.body, allowReturnAsync, depth + 1));
           const ownLabels = new Set<string>();
           for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
             if (p.label?.name) ownLabels.add(p.label.name);
           }
-          const brkExit = seqOptState(test.state, body.brk);
-          const fall = tv === true ? brkExit : joinOptState(test.state, brkExit);
-          const brkLabels = new Map<string, AckState>();
-          const contLabels = new Map<string, AckState>();
-          addPrefixMap(brkLabels, body.brkLabels, test.state);
-          addPrefixMap(contLabels, dropMapLabels(body.contLabels, ownLabels), test.state);
           return {
-            fall,
-            ret: seqOptState(test.state, body.ret),
-            thr: joinOptState(testThrow, seqOptState(test.state, body.thr)),
+            ...body,
+            fall: tv === true ? body.brk : joinOptState(test.normal, body.brk),
+            thr: joinOptState(test.thr, body.thr),
             brk: null,
             cont: null,
-            brkLabels,
-            contLabels,
+            contLabels: dropMapLabels(body.contLabels, ownLabels),
           };
         }
         if (stmt.type === "DoWhileStatement") {
@@ -3210,14 +3249,13 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           }
           let toTest = joinOptState(body.fall, body.cont);
           for (const lbl of ownLabels) toTest = joinOptState(toTest, body.contLabels.get(lbl) ?? null);
-          const normalEnd = test.throws || s.staticTruthiness(stmt.test) === true ? null : seqOptSuffix(toTest, test.state);
+          const normalEnd = test.normal === null || s.staticTruthiness(stmt.test) === true ? null : seqOptSuffix(toTest, test.normal);
           return {
+            ...body,
             fall: joinOptState(body.brk, normalEnd),
-            ret: body.ret,
-            thr: joinOptState(body.thr, toTest === null ? null : seqOptState(toTest, expressionThrow(vfn, stmt.test, test))),
+            thr: joinOptState(body.thr, toTest === null ? null : seqOptState(toTest, test.thr)),
             brk: null,
             cont: null,
-            brkLabels: body.brkLabels,
             contLabels: dropMapLabels(body.contLabels, ownLabels),
           };
         }
@@ -3232,111 +3270,88 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
               thr = initStmt.thr;
             } else {
               const initExpr = exprMustAck(vfn, stmt.init, false, 0);
-              thr = expressionThrow(vfn, stmt.init, initExpr);
-              if (initExpr.throws) return { ...DEAD_ACK, thr };
-              pre = initExpr.state;
+              thr = initExpr.thr;
+              if (initExpr.normal === null) return { ...DEAD_ACK, thr };
+              pre = initExpr.normal;
             }
           }
           if (stmt.test) {
             const test = exprMustAck(vfn, stmt.test, false, 0);
-            thr = joinOptState(thr, seqOptState(pre, expressionThrow(vfn, stmt.test, test)));
-            if (test.throws) return { ...DEAD_ACK, thr };
-            pre = seqState(pre, test.state);
+            thr = joinOptState(thr, seqOptState(pre, test.thr));
+            if (test.normal === null) return { ...DEAD_ACK, thr };
+            pre = seqState(pre, test.normal);
             if (s.staticTruthiness(stmt.test) === false) return { ...NO_ACK, fall: pre, thr };
           }
           const tv = stmt.test ? s.staticTruthiness(stmt.test) : true;
           const infinite = !stmt.test || tv === true;
-          const body = stmtMustAck(vfn, stmt.body, allowReturnAsync, depth + 1);
+          const body = prefixAck(pre, stmtMustAck(vfn, stmt.body, allowReturnAsync, depth + 1));
           const ownLabels = new Set<string>();
           for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
             if (p.label?.name) ownLabels.add(p.label.name);
           }
-          if (stmt.update && s.exprMayThrow(stmt.update)) {
+          if (stmt.update) {
             let toUpdate = joinOptState(body.fall, body.cont);
             for (const lbl of ownLabels) toUpdate = joinOptState(toUpdate, body.contLabels.get(lbl) ?? null);
-            thr = joinOptState(thr, seqOptState(pre, toUpdate));
+            if (toUpdate !== null) {
+              const update = exprMustAck(vfn, stmt.update, false);
+              thr = joinOptState(thr, seqOptState(toUpdate, update.thr));
+            }
           }
-          const brkExit = seqOptState(pre, body.brk);
-          const brkLabels = new Map<string, AckState>();
-          const contLabels = new Map<string, AckState>();
-          addPrefixMap(brkLabels, body.brkLabels, pre);
-          addPrefixMap(contLabels, dropMapLabels(body.contLabels, ownLabels), pre);
           return {
-            fall: infinite ? brkExit : joinOptState(pre, brkExit),
-            ret: seqOptState(pre, body.ret),
-            thr: joinOptState(thr, seqOptState(pre, body.thr)),
+            ...body,
+            fall: infinite ? body.brk : joinOptState(pre, body.brk),
+            thr: joinOptState(thr, body.thr),
             brk: null,
             cont: null,
-            brkLabels,
-            contLabels,
+            contLabels: dropMapLabels(body.contLabels, ownLabels),
           };
         }
         if (stmt.type === "ForOfStatement" || stmt.type === "ForInStatement") {
           const rhs = exprMustAck(vfn, stmt.right, false, 0);
-          const rhsThrow = expressionThrow(vfn, stmt.right, rhs);
-          if (rhs.throws) return { ...DEAD_ACK, thr: rhsThrow };
-          if (stmt.type === "ForOfStatement" && s.isEmptyIterable(stmt.right)) return { ...NO_ACK, fall: rhs.state, thr: rhsThrow };
-          const body = stmtMustAck(vfn, stmt.body, allowReturnAsync, depth + 1);
-          const thr = joinOptState(joinOptState(rhsThrow, rhs.state), seqOptState(rhs.state, body.thr));
+          if (rhs.normal === null) return { ...DEAD_ACK, thr: rhs.thr };
+          if (stmt.type === "ForOfStatement" && s.isEmptyIterable(stmt.right)) return { ...NO_ACK, fall: rhs.normal, thr: rhs.thr };
+          const body = prefixAck(rhs.normal, stmtMustAck(vfn, stmt.body, allowReturnAsync, depth + 1));
+          const thr = joinOptState(joinOptState(rhs.thr, rhs.normal), body.thr);
           const ownLabels = new Set<string>();
           for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
             if (p.label?.name) ownLabels.add(p.label.name);
           }
-          const brkLabels = new Map<string, AckState>();
-          const contLabels = new Map<string, AckState>();
-          addPrefixMap(brkLabels, body.brkLabels, rhs.state);
-          addPrefixMap(contLabels, dropMapLabels(body.contLabels, ownLabels), rhs.state);
+          let fall: AckState | null = rhs.normal;
           if (stmt.type === "ForOfStatement" && !stmt.await && s.isNonEmptyIterable(stmt.right)) {
-            let loopFall = joinOptState(body.brk, joinOptState(body.fall, body.cont));
-            for (const lbl of ownLabels) loopFall = joinOptState(loopFall, body.contLabels.get(lbl) ?? null);
-            return {
-              fall: seqOptState(rhs.state, loopFall),
-              ret: seqOptState(rhs.state, body.ret),
-              thr,
-              brk: null,
-              cont: null,
-              brkLabels,
-              contLabels,
-            };
+            fall = joinOptState(body.brk, joinOptState(body.fall, body.cont));
+            for (const lbl of ownLabels) fall = joinOptState(fall, body.contLabels.get(lbl) ?? null);
           }
           return {
-            fall: rhs.state,
-            ret: seqOptState(rhs.state, body.ret),
+            ...body,
+            fall,
             thr,
             brk: null,
             cont: null,
-            brkLabels,
-            contLabels,
+            contLabels: dropMapLabels(body.contLabels, ownLabels),
           };
         }
         if (stmt.type === "SwitchStatement") {
           const disc = exprMustAck(vfn, stmt.discriminant, false, 0);
-          let thr = expressionThrow(vfn, stmt.discriminant, disc);
-          if (disc.throws) return { ...DEAD_ACK, thr };
+          if (disc.normal === null) return { ...DEAD_ACK, thr: disc.thr };
           const sr = s.switchReachability(stmt);
           const cases = stmt.cases as N[];
-          if (sr.alwaysThrows || cases.some(({ test }) => s.exprMayThrow(test))) thr = joinOptState(thr, disc.state);
-          if (sr.alwaysThrows) return { ...DEAD_ACK, thr };
-          let curFall: AckState | null = null;
-          let fall: AckState | null = sr.canSkipAll ? disc.state : null;
-          let ret: AckState | null = null;
-          let cont: AckState | null = null;
-          const brkLabels = new Map<string, AckState>();
-          const contLabels = new Map<string, AckState>();
-          for (let i = 0; i < cases.length; i++) {
-            if (sr.canEnter[i]) curFall = joinOptState(curFall, disc.state);
-            if (curFall === null) continue;
-            const cRes = runSeq(cases[i]!.consequent as N[], curFall);
-            if (cRes.ret) ret = joinOptState(ret, cRes.ret);
-            thr = joinOptState(thr, cRes.thr);
-            if (cRes.cont) cont = joinOptState(cont, cRes.cont);
-            if (cRes.brk) fall = joinOptState(fall, cRes.brk);
-            if (cRes.brkLabels.size > 0) addPrefixMap(brkLabels, cRes.brkLabels, EMPTY_ACK);
-            if (cRes.contLabels.size > 0) addPrefixMap(contLabels, cRes.contLabels, EMPTY_ACK);
-            curFall = cRes.fall;
+          const entries: (AckState | null)[] = [];
+          let tests = disc;
+          for (const [i, c] of cases.entries()) {
+            if (i >= sr.tested || tests.normal === null) break;
+            if (!c.test) continue;
+            tests = seqExpr(tests, exprMustAck(vfn, c.test, false));
+            entries[i] = tests.normal;
           }
-          if (curFall !== null) fall = joinOptState(fall, curFall);
-          return { fall, ret, thr, brk: null, cont, brkLabels, contLabels };
+          if (sr.alwaysThrows) return { ...DEAD_ACK, thr: tests.thr ?? tests.normal };
+          let exits: StmtAck = { ...DEAD_ACK, thr: tests.thr };
+          for (const [i, c] of cases.entries()) {
+            const entry = sr.canEnter[i] ? (c.test ? entries[i] ?? null : tests.normal) : null;
+            const from = joinOptState(entry, exits.fall);
+            if (from !== null) exits = joinAck({ ...exits, fall: null }, runSeq(c.consequent as N[], from));
+          }
+          const fall = joinOptState(exits.fall, sr.canSkipAll ? tests.normal : null);
+          return { ...exits, fall: joinOptState(fall, exits.brk), brk: null };
         }
         return s.stmtMayThrow(stmt) ? { ...NO_ACK, thr: EMPTY_ACK } : NO_ACK;
       };
@@ -3344,36 +3359,18 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       memo.set(stmt, outAck);
       return outAck;
     };
-    return { exprMustAck, stmtMustAck, patternMustAck };
+    return { exprMustAck, stmtMustAck, summarizeFn };
   };
   const helperFns = [...visitedFns.values()].filter((v) => v.key !== null);
-  for (const v of helperFns) fnState.set(v.key!, EMPTY_ACK);
+  for (const v of helperFns) fnState.set(v.key!, EMPTY_SUMMARY);
   const maxFixpointIters = Math.max(4, helperFns.length * 4 + 4);
   for (let iter = 0, changed = true; changed && iter < maxFixpointIters; iter++) {
     changed = false;
-    const { exprMustAck, stmtMustAck, patternMustAck } = createAckEvaluator();
+    const { summarizeFn } = createAckEvaluator();
     for (const vfn of helperFns) {
-      let paramState = EMPTY_ACK;
-      let paramThrows = false;
-      for (const p of vfn.fn.params as N[]) {
-        const pr = patternMustAck(vfn, p, 0);
-        paramState = seqState(paramState, pr.state);
-        if (pr.throws) { paramThrows = true; break; }
-      }
-      let nextState = EMPTY_ACK;
-      if (!paramThrows) {
-        if (vfn.fn.body.type === "BlockStatement") {
-          const bodyRes = stmtMustAck(vfn, vfn.fn.body, true);
-          const exit = joinOptState(bodyRes.fall, bodyRes.ret);
-          if (exit !== null) nextState = seqState(paramState, exit);
-        } else {
-          const exprRes = exprMustAck(vfn, vfn.fn.body, true, 0);
-          if (!exprRes.throws) nextState = seqState(paramState, exprRes.state);
-        }
-      }
-      if (vfn.isAsync) nextState = asyncOnlyState(nextState);
+      const nextState = summarizeFn(vfn, vfn.fn, 0);
       const prevState = fnState.get(vfn.key!)!;
-      if (!equalState(prevState, nextState)) {
+      if (!equalSummary(prevState, nextState)) {
         fnState.set(vfn.key!, nextState);
         changed = true;
       }
@@ -3388,7 +3385,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     if (isForOf || body.type === "BlockStatement") {
       const res = finalEval.stmtMustAck(rootVfn, body, settlesReturn);
       const exits: AckState[] = [];
-      for (const e of [res.fall, res.cont, res.brk, res.ret, ...res.brkLabels.values(), ...res.contLabels.values()]) {
+      const ret = settlesReturn && res.retAlwaysRej ? null : res.ret;
+      for (const e of [res.fall, res.cont, res.brk, ret, ...res.brkLabels.values(), ...res.contLabels.values()]) {
         if (e !== null) exits.push(e);
       }
       return exits.length > 0 &&
@@ -3396,9 +3394,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         exits.some((e) => (useAsync ? e.someAsync : e.someSync).has(target));
     }
     const exprRes = finalEval.exprMustAck(rootVfn, body, settlesReturn, 0);
-    return !exprRes.throws &&
-      (useAsync ? exprRes.state.handledAsync : exprRes.state.handledSync).has(target) &&
-      (useAsync ? exprRes.state.someAsync : exprRes.state.someSync).has(target);
+    return exprRes.normal !== null && (!settlesReturn || !exprRes.alwaysRejects) &&
+      (useAsync ? exprRes.normal.handledAsync : exprRes.normal.handledSync).has(target) &&
+      (useAsync ? exprRes.normal.someAsync : exprRes.normal.someSync).has(target);
   };
   const returns = new Map<N, N | null>();
   for (const n of ctx.nodes) {
