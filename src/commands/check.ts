@@ -7,7 +7,7 @@ import { openLedger } from "../core/ledger.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
-import { evaluateCondition, manualHoldsDigest } from "../changes/predicates.ts";
+import { evaluateCondition, manualHoldsDigest, type PredicateStatus } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
@@ -25,6 +25,13 @@ const base = (): Pick<CheckResult, "rule_version" | "rule_kind" | "evidence" | "
  * decision 1 of docs/superpowers/specs/2026-12-10-decisions.md) passes or fails it; without one it stays unknown, with
  * the command that records the judgment. The condition's own text is agent-written, so it goes to untrusted[].
  */
+/** What the state of a manual reconsider-when condition means for its check result. */
+const MANUAL_OUTCOME = {
+  fired: { status: "fail", message: "A person judged this manual reconsider-when condition to hold." },
+  not_fired: { status: "pass", message: "A person judged this manual reconsider-when condition not to hold." },
+  not_evaluated: { status: "unknown", message: "A manual reconsider-when condition needs a person to judge it." },
+} as const satisfies Record<PredicateStatus, { status: CheckResult["status"]; message: string }>;
+
 function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: object; results: CheckResult[]; untrusted: Untrusted[] } {
   const results: CheckResult[] = [];
   const untrusted: Untrusted[] = [];
@@ -62,23 +69,22 @@ function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: obj
           argv: ["changes"],
           doneWhen: `the impact of condition ${position} of ${n.candidate} on ${d.id} is recorded and triaged`,
         });
+        // An unjudged condition asks a person to judge it; a held one asks for its impact to be triaged, until it is.
+        let actions: CheckResult["actions"] = [];
+        if (state === "not_evaluated") actions = [review];
+        else if (state === "fired" && !triaged(d, n.candidate, p.manual)) actions = [reconsider];
         results.push({
           ...base(),
           rule_version: 2,
           rule: "check.manual-condition",
           subject,
-          status: state === "fired" ? "fail" : state === "not_fired" ? "pass" : "unknown",
+          status: MANUAL_OUTCOME[state].status,
           freshness: "current",
           provenance: "observed",
           severity: "medium",
-          message:
-            state === "fired"
-              ? "A person judged this manual reconsider-when condition to hold."
-              : state === "not_fired"
-                ? "A person judged this manual reconsider-when condition not to hold."
-                : "A manual reconsider-when condition needs a person to judge it.",
+          message: MANUAL_OUTCOME[state].message,
           scope: { examined: [d.id], not_examined: [] },
-          actions: state === "not_fired" ? [] : state === "fired" ? (triaged(d, n.candidate, p.manual) ? [] : [reconsider]) : [review],
+          actions,
         });
         untrusted.push({ source: subject, provenance: "inferred", text: p.manual });
       }

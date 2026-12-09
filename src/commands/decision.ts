@@ -58,7 +58,7 @@ export const decision: Command = (argv, ctx) =>
       }
       const conditions = n.reconsider_when.flatMap((p) => ("manual" in p ? [p.manual] : []));
       const raw = str(flags.condition) ?? "";
-      const position = /^[1-9][0-9]{0,5}$/.test(raw) ? Number(raw) : 0;
+      const position = /^[1-9]\d{0,5}$/.test(raw) ? Number(raw) : 0;
       const text = position >= 1 ? conditions[position - 1] : undefined;
       if (text === undefined) {
         throw new FlareplanError("E_VALIDATION", { path: "--condition", expected: conditions.length > 0 ? `a number from 1 to ${conditions.length}` : "a candidate with a manual condition", got: (str(flags.condition) ?? "missing").slice(0, 40) });

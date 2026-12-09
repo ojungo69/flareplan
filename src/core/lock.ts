@@ -16,6 +16,9 @@ function errno(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException | null)?.code;
 }
 
+/** A read-only file system or a missing permission: the directory cannot be written. */
+const unwritable = (e: unknown): boolean => ["EROFS", "EACCES", "EPERM"].includes(errno(e) ?? "");
+
 function parseJsonObject(text: string): Record<string, unknown> | null {
   try {
     const v: unknown = JSON.parse(text);
@@ -170,8 +173,7 @@ async function takeOver(lockPath: string, staleRaw: string): Promise<boolean> {
     if (st && Date.now() - st.mtimeMs > TAKEOVER_STALE_MS) {
       await unlink(guard).catch((e: unknown) => {
         // Gone already is fine; an unwritable directory is not, and acquireLock reports it as E_NOT_WRITABLE.
-        const code = errno(e);
-        if (code === "EROFS" || code === "EACCES" || code === "EPERM") throw e;
+        if (unwritable(e)) throw e;
       });
     }
     return false;
@@ -198,8 +200,7 @@ export async function acquireLock(lockPath: string, waitMs: number, label: strin
     try {
       created = await createExclusive(lockPath, mine);
     } catch (e) {
-      const code = errno(e);
-      if (code === "EROFS" || code === "EACCES" || code === "EPERM") throw await notWritableError(lockPath, label);
+      if (unwritable(e)) throw await notWritableError(lockPath, label);
       throw e;
     }
     if (created) {
@@ -215,8 +216,7 @@ export async function acquireLock(lockPath: string, waitMs: number, label: strin
       took = held !== null && (await lockIsStale(lockPath, info)) && (await takeOver(lockPath, held));
     } catch (e) {
       // The takeover writes a guard file and removes the stale lock: in an unwritable directory both fail.
-      const code = errno(e);
-      if (code === "EROFS" || code === "EACCES" || code === "EPERM") throw await notWritableError(lockPath, label);
+      if (unwritable(e)) throw await notWritableError(lockPath, label);
       throw e;
     }
     if (took) continue;
