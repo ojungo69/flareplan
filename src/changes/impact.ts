@@ -19,6 +19,8 @@ interface ImpactDigests {
 
 interface Planned extends ImpactDigests {
   trigger: ChangeImpact["trigger"];
+  /** For a manual condition, the candidate whose judgment this impact is (each candidate's judgment is its own). */
+  candidate?: string;
   previous?: ImpactDigests[];
   reasons: string[];
   notify: boolean;
@@ -275,9 +277,13 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
         // A manual condition is judged per candidate, so each candidate's judgment is its own impact.
         const key = "manual" in p ? `${canonicalize(p)}\0${ns.candidate}` : canonicalize(p);
         const hit = planned.get(key);
-        if (hit) hit.reasons.push(ns.reason);
-        else if ("manual" in p) planned.set(key, { trigger: p, before: null, after: manualHoldsDigest(d, ns.candidate, p.manual, m.now), reasons: [ns.reason], notify: true });
-        else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m, false, absent, obligationTests), reasons: [ns.reason], notify: true });
+        if (hit) {
+          if (!hit.reasons.includes(ns.reason)) hit.reasons.push(ns.reason);
+        } else if ("manual" in p) {
+          planned.set(key, { trigger: p, candidate: ns.candidate, before: null, after: manualHoldsDigest(d, ns.candidate, p.manual, m.now), reasons: [ns.reason], notify: true });
+        } else {
+          planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m, false, absent, obligationTests), reasons: [ns.reason], notify: true });
+        }
       }
     }
     // Changed inputs that no fired predicate covers are still recorded, without notifying.
@@ -353,7 +359,11 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
           if (matchesStored(await ledger.read("ChangeImpact", legacyId(altId)), candidate)) continue impacts;
         }
       }
-      const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === canonicalize(pl.trigger))).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
+      // The other candidates are what is left to weigh: for a manual condition, every candidate but the judged one
+      // (another candidate with the same text has its own judgment and impact); otherwise those without this trigger.
+      const others = d.not_selected
+        .filter((ns) => (pl.candidate !== undefined ? ns.candidate !== pl.candidate : !ns.reconsider_when.some((p) => canonicalize(p) === canonicalize(pl.trigger))))
+        .map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
       const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);
       written.push(
         await ledger.write(
