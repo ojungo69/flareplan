@@ -156,6 +156,14 @@ export const CodeSnapshot = z.object({
   files: z.array(z.object({ path: RelPath, digest: Digest })),
   config: ProjectConfig.nullable(),
   facts: z.array(CodeFact),
+  entry_reachability: z.object({
+    groups: z.array(z.object({ entry: RelPath, envs: z.array(z.int().min(0)) })),
+    sets: z.array(z.array(z.int().min(0))),
+    files: z.record(RelPath, z.object({
+      groups: z.int().min(0),
+      possible_groups: z.int().min(0).optional(),
+    })),
+  }).optional(),
   secret_names: z.array(z.object({ name: z.string(), source: RelPath })),
   /**
    * UNIQUE constraints and unique indexes from the D1 migrations (spec §8.1), PRIMARY KEYs left out. A table listed

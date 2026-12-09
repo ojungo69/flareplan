@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts";
 import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
@@ -62,8 +62,8 @@ describe("Codex round-4 findings: code scanner and rules", () => {
     const codeA = await buildCodeSnapshot(subA, SETTINGS, NOW);
     const loadedA = await loadProjectConfig(subA, SETTINGS);
     const usesA = ofKind(codeA.facts, "env.use");
-    expect(usesA.find((u) => u.binding === "DB")?.used_by).toEqual(["src/staging.ts"]);
-    expect(usesA.find((u) => u.binding === "KV")?.used_by).toEqual(["src/prod.ts"]);
+    expect(factReachability(codeA, usesA.find((u) => u.binding === "DB")!).usedBy).toEqual(["src/staging.ts"]);
+    expect(factReachability(codeA, usesA.find((u) => u.binding === "KV")!).usedBy).toEqual(["src/prod.ts"]);
 
     const envSettings = ProjectSettings.parse({
       ...settings,
@@ -106,7 +106,7 @@ describe("Codex round-4 findings: code scanner and rules", () => {
     const codeB = await buildCodeSnapshot(subB, SETTINGS, NOW);
     const loadedB = await loadProjectConfig(subB, SETTINGS);
     const sharedUse = ofKind(codeB.facts, "env.use").find((u) => u.binding === "SHARED_KV");
-    expect(sharedUse?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+    expect(factReachability(codeB, sharedUse!).usedBy).toEqual(["src/prod.ts", "src/staging.ts"]);
     const resB = bindingDeclaredVsUsed.evaluate(
       model({ config: loadedB.config, code: codeB, settings: envSettings, inheritance: loadInheritanceTable() }),
     );

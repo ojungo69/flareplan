@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts";
 import type { CodeFact, CodeSnapshot } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
@@ -146,7 +146,7 @@ describe("Codex round-48 findings", () => {
         "tsconfig.json": "{ not valid json",
       });
       const fact = code.facts.find((f) => f.kind === "kv.flag-read")!;
-      expect(fact).toMatchObject({ used_by_envs: [] });
+      expect(factReachability(code, fact).usedByEnvs).toEqual([]);
       expect(fact.cache_ttl_seconds).toBe(ttl);
       expect(fact.cache_ms_max_ms).toBe(app);
       expect(flagResults(code, fact, limit)).toEqual(["unknown"]);
@@ -162,26 +162,26 @@ describe("Codex round-48 findings", () => {
         "tsconfig.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
       });
       const fact = code.facts.find((f) => f.kind === "kv.flag-read")!;
-      expect(fact.used_by_envs).toEqual([0]);
+      expect(factReachability(code, fact).usedByEnvs).toEqual([0]);
       expect(flagResults(code, fact, limit)).toEqual(["fail"]);
     });
 
     it("uses the static application cache for a legacy fact with no config", async () => {
       const code = await snapshot(FLAG_CONFIG, { "index.ts": cached });
       const fact = code.facts.find((f) => f.kind === "kv.flag-read")!;
-      const { used_by, used_by_envs, ...legacy } = fact;
-      expect(used_by).toEqual(["index.ts"]);
-      expect(used_by_envs).toEqual([0]);
-      expect(legacy.cache_ms_max_ms).toBe(120_000);
-      expect(flagResults({ ...code, config: null, facts: [legacy] }, legacy, 45)).toEqual(["fail"]);
+      expect(fact.used_by_envs).toBeUndefined();
+      expect(factReachability(code, fact)).toMatchObject({ usedBy: ["index.ts"], usedByEnvs: [0] });
+      expect(fact.cache_ms_max_ms).toBe(120_000);
+      expect(flagResults({ ...code, entry_reachability: undefined, config: null, facts: [fact] }, fact, 45)).toEqual(["fail"]);
     });
 
     it("keeps entry-based reachability unknown when it names no configured main", async () => {
       const code = await snapshot(FLAG_CONFIG, { "index.ts": cached });
-      const { used_by_envs, ...fact } = code.facts.find((f) => f.kind === "kv.flag-read")!;
-      expect(used_by_envs).toEqual([0]);
+      const fact = code.facts.find((f) => f.kind === "kv.flag-read")!;
+      expect(factReachability(code, fact).usedByEnvs).toEqual([0]);
       for (const used_by of [[], ["other.ts"]]) {
         const read = { ...fact, used_by };
+        expect(flagResults({ ...code, entry_reachability: undefined, facts: [read] }, read, 45)).toEqual(["unknown"]);
         expect(flagResults({ ...code, facts: [read] }, read, 45)).toEqual(["unknown"]);
       }
     });
@@ -263,9 +263,10 @@ describe("Codex round-48 findings", () => {
       });
       const use = code.facts.filter((f) => f.kind === "env.use").find((f) => f.binding === "KV");
       if (used === undefined) expect(use).toBeUndefined();
-      else expect(use).toBeDefined();
-      expect(use?.used_by_envs).toEqual(used);
-      expect(use?.possible_used_by_envs).toEqual(possible);
+      else {
+        expect(factReachability(code, use!).usedByEnvs).toEqual(used);
+        expect(factReachability(code, use!).possibleUsedByEnvs).toEqual(possible);
+      }
       expectEvidence(code, `${envName}.KV`, path);
     });
 

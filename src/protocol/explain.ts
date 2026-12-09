@@ -16,6 +16,7 @@ import { acceptance } from "./packet.ts";
 // still unproven. It reads only; nothing here is a new judgement.
 
 const MAX_DEP_BYTES = 1024 * 1024;
+const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
 
 /** A code dependency is a code fact key (`<kind>:<path>#<fn>`) or a file path such as a registered test. */
 const depFile = (key: string, registeredTests?: ReadonlySet<string>) =>
@@ -137,12 +138,15 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
     n.reconsider_when.map((p) => ({ candidate: n.candidate, predicate: p, status: evaluatePredicate(p, d.deps, cur, m, opts.absent, obligationTests) })),
   );
   const mine = d.obligations.filter((o) => o.candidate === d.selected);
+  const isDead = DEAD.has(d.status);
   const where = (run: Digest) => runLocation(opts.localRuns, run);
   return {
     decision: { id: d.id, title: d.title, status: d.status, review: d.review, selected: d.selected },
     why,
     reconsider_when: reconsider,
-    open_obligations: mine.filter((o) => o.status !== "waived" && !obligationCurrent(m, d, o, opts.files).current).map((o) => o.id),
+    open_obligations: mine.filter((o) =>
+      o.status !== "waived" && (isDead ? !(o.status === "passed" && o.strength === "strong") : !obligationCurrent(m, d, o, opts.files).current),
+    ).map((o) => o.id),
     obligations: mine.map((o) => ({
       id: o.id,
       statement: o.statement,

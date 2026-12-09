@@ -49,6 +49,7 @@ export const attest: Command = (argv, ctx) =>
       ...changedDeps.flatMap((p, i) =>
         containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.changed[${i}]`, provenance: "observed" as const, text: p.slice(0, 300) }],
       ),
+      ...(out.code_untrusted ?? []),
     ];
     return {
       parts: {
@@ -67,7 +68,7 @@ export const attest: Command = (argv, ctx) =>
         }],
         actions: followUp(out),
         errors: [],
-        ...(untrusted.length > 0 ? { untrusted } : {}),
+        ...(untrusted.length > 0 ? { untrusted: [...new Map(untrusted.map((u) => [`${u.source}\0${u.text}`, u])).values()] } : {}),
         summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}${run.remote_allowed?.length ? `; ran with --allow-remote ${run.remote_allowed.join(",")}` : ""}`.slice(0, 300),
         failed: o.status === "failed",
       },

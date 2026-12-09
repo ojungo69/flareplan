@@ -78,15 +78,18 @@ function fingerprint(code: CodeSnapshot) {
   if (cached) return cached;
   const files = new Map(code.files.map((f) => [f.path, f.digest]));
   const examined = new Set(code.scope.examined);
+  const configPrefix = code.config ? `${code.config.file}#` : null;
   const gaps = code.scope.not_examined.flatMap(({ item, reason }) => {
     // A limitation of static analysis within a file whose bytes were read need not block a test.
     // An unresolved dynamic import can hide more files, even if the importing file was read.
     const inFile = item.replace(/#.*$|:\d+$/, "");
-    const isConfigMainGap =
-      code.config !== null &&
-      item.startsWith(`${code.config.file}#`) &&
-      /#(?:environments\[\d+\]\.)?main$/.test(item);
-    if (!isConfigMainGap && reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
+    const configPosition = configPrefix !== null && item.startsWith(configPrefix) ? item.slice(configPrefix.length) : null;
+    // A clipped config label may omit the field that leaves files unread.
+    const clippedConfigGap = reason === "other" && item.length === 300 &&
+      (configPosition !== null || configPrefix?.startsWith(item));
+    const isConfigScanGap = clippedConfigGap || (configPosition !== null &&
+      /^(?:environments\[\d+\]\.)?(?:main|d1_databases\[\d+\]\.migrations_pattern)$/.test(configPosition));
+    if (!isConfigScanGap && reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
     // An in-file DO export diagnostic on an already-examined entrypoint does not mean any dependency file went unread;
     // unread re-export targets emit their own `unresolved re-export` note which remains a gap below.
     if (reason === "other") {

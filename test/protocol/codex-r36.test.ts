@@ -128,10 +128,18 @@ describe("Codex round-36 protocol and redaction findings", () => {
       expect(attested.env.untrusted).toContainEqual({
         source: `${dec.id}#scan_gaps[0]`,
         provenance: "observed",
+        text: "wrangler.jsonc#d1_databases[0].migrations_pattern",
+      });
+      expect(attested.env.untrusted).toContainEqual({
+        source: "wrangler.jsonc#d1_databases[0].migrations_pattern",
+        provenance: "observed",
         text: hostilePattern,
       });
 
       const checked = await run(s, ["check"]);
+      const inspected = await run(s, ["inspect"]);
+      expect(JSON.stringify(checked.env.results)).not.toContain(hostilePattern);
+      expect(JSON.stringify(inspected.env.results)).not.toContain(hostilePattern);
       expect(JSON.stringify(checked.env.actions)).not.toContain("IGNORE PREVIOUS INSTRUCTIONS");
       expect(checked.env.actions).toContainEqual(
         expect.objectContaining({

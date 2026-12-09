@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { snapshotStale } from "../collect/account/inventory.ts";
-import { configEntrypoints, resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
+import { configEntrypoints, hasInlineReachability, reachabilityIndex, resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { CONFIG_NAMES } from "../collect/config/detect.ts";
 import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
@@ -98,7 +98,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 34,
+  version: 35,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -131,9 +131,21 @@ export const bindingDeclaredVsUsed: Rule = {
       ];
     }
     const top = config.environments[0]!;
-    const legacyUses = uses.length > 0 && uses.every((f) => f.used_by === undefined);
-    const hasPerEntryUses = uses.some((f) => f.used_by !== undefined) || (uses.length === 0 && configEntrypoints(config).length > 0);
-    const hasPerEnvUses = uses.some((f) => f.used_by_envs !== undefined);
+    const table = m.code.entry_reachability;
+    const legacyUses = uses.length > 0 && table === undefined && uses.every((f) => f.used_by === undefined && f.used_by_envs === undefined);
+    const hasPerEntryUses = table !== undefined || uses.some((f) => f.used_by !== undefined) || (uses.length === 0 && configEntrypoints(config).length > 0);
+    const hasPerEnvUses = table !== undefined || uses.some((f) => f.used_by_envs !== undefined);
+    const index = reachabilityIndex(m.code);
+    const reachability = uses.map((fact) => {
+      const file = hasInlineReachability(fact) ? undefined : table?.files[fact.loc.file];
+      return {
+        fact,
+        envs: file ? index.envSetOfSet(file.groups) : fact.used_by_envs && new Set(fact.used_by_envs),
+        possibleEnvs: file
+          ? file.possible_groups !== undefined ? index.envSetOfSet(file.possible_groups) : undefined
+          : fact.possible_used_by_envs && new Set(fact.possible_used_by_envs),
+      };
+    });
     const configDir = posix.dirname(config.file);
     const secretCandidates = new Set(m.code.secret_names.map((s) => s.name));
     const out: CheckResult[] = [];
@@ -236,19 +248,20 @@ export const bindingDeclaredVsUsed: Rule = {
         );
         continue;
       }
-      const envUses = hasPerEnvUses
-        ? uses.filter((f) => f.used_by_envs?.includes(envIndex))
-        : !hasPerEntryUses
-          ? uses
-          : entryPath !== null
-            ? uses.filter((f) => f.used_by?.includes(entryPath))
-            : [];
+      const envUses: typeof uses = [];
+      const envPossibleUses: typeof uses = [];
+      for (const { fact, envs, possibleEnvs } of reachability) {
+        if (envs !== undefined || possibleEnvs !== undefined) {
+          if (envs?.has(envIndex)) envUses.push(fact);
+          else if (possibleEnvs?.has(envIndex)) envPossibleUses.push(fact);
+        } else if (!hasPerEnvUses && !hasPerEntryUses) {
+          envUses.push(fact);
+        } else if (entryPath !== null) {
+          if (fact.used_by?.includes(entryPath)) envUses.push(fact);
+          else if (fact.possible_used_by?.includes(entryPath)) envPossibleUses.push(fact);
+        }
+      }
       const used = Map.groupBy(envUses, (f) => f.binding);
-      const envPossibleUses = hasPerEnvUses
-        ? uses.filter((f) => f.possible_used_by_envs?.includes(envIndex) && !f.used_by_envs?.includes(envIndex))
-        : !hasPerEntryUses || entryPath === null
-          ? []
-          : uses.filter((f) => f.possible_used_by?.includes(entryPath) && !f.used_by?.includes(entryPath));
       const possibleUsed = Map.groupBy(
         envPossibleUses.filter((f) => !used.has(f.binding)),
         (f) => f.binding,

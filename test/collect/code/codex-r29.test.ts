@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -375,7 +375,7 @@ describe("Codex round-29 destructured aliases, finally return overrides & type-o
       const snap = await buildCodeSnapshot(sub, multiSettings, NOW);
       const envUses = ofKind(snap.facts, "env.use").filter((f) => f.binding === "KV");
       const results = bindingDeclaredVsUsed.evaluate(detModel({ config: snap.config!, code: snap, settings: multiSettings }));
-      return { envUses, results };
+      return { snap, envUses, results };
     }
 
     it.each([
@@ -392,8 +392,8 @@ describe("Codex round-29 destructured aliases, finally return overrides & type-o
         ['export { type Job } from "./helper";', "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       ],
     ])("does not attribute helper KV usage to staging for %s", async (label, stagingCode) => {
-      const { envUses, results } = await scanMultiEnv(`r29-type-only-${label.replace(/\W+/g, "-")}`, stagingCode);
-      expect(envUses[0]?.used_by, label).toEqual(["src/prod.ts"]);
+      const { snap, envUses, results } = await scanMultiEnv(`r29-type-only-${label.replace(/\W+/g, "-")}`, stagingCode);
+      expect(factReachability(snap, envUses[0]!).usedBy, label).toEqual(["src/prod.ts"]);
       expect(results.filter((r) => r.subject === "staging.KV"), label).toEqual([]);
     });
 
@@ -407,8 +407,8 @@ describe("Codex round-29 destructured aliases, finally return overrides & type-o
         ['import "./helper";', "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       ],
     ])("positive controls: still attributes helper KV usage to staging for %s", async (label, stagingCode) => {
-      const { envUses, results } = await scanMultiEnv(`r29-runtime-${label.replace(/\W+/g, "-")}`, stagingCode);
-      expect(envUses[0]?.used_by, label).toEqual(["src/prod.ts", "src/staging.ts"]);
+      const { snap, envUses, results } = await scanMultiEnv(`r29-runtime-${label.replace(/\W+/g, "-")}`, stagingCode);
+      expect(factReachability(snap, envUses[0]!).usedBy, label).toEqual(["src/prod.ts", "src/staging.ts"]);
       expect(results.find((r) => r.subject === "staging.KV"), label).toMatchObject({ status: "fail" });
     });
   });

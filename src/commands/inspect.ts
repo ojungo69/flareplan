@@ -106,7 +106,7 @@ function checkConfirmable(m: Model, label: string): void {
 
 const codeSummary = (c: CodeSnapshot) => `code snapshot ${c.id}: ${c.files.length} files, ${c.facts.length} facts, ${c.scope.not_examined.length} not examined`;
 
-/** Projects entrypoints for stdout while retaining the original snapshot for rule and account evaluation. */
+/** Projects configuration paths for stdout while retaining the original snapshot for evaluation. */
 function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untrusted[] } {
   const untrusted = [...codeSnapshotUntrusted(code), ...codeSnapshotReexportUntrusted(code)];
   const config = code.config;
@@ -114,34 +114,45 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   const examined = new Set(code.scope.examined);
   const seen = new Set(untrusted.map(({ source, text }) => `${source}\0${text}`));
   const configDir = posix.dirname(config.file);
+  const pushUntrustedText = (key: string, raw: string, resolved: string | null) => {
+    // Check the raw path without leading dot segments before normalization can remove a home directory spelling.
+    const rooted = `/${raw.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
+    if (containsHomePath(raw) || containsHomePath(rooted) || (resolved !== null && containsHomePath(resolved))) return;
+    const source = `${config.file}#${key}`.slice(0, 200);
+    const text = raw.slice(0, 300);
+    const id = `${source}\0${text}`;
+    if (!seen.has(id)) {
+      seen.add(id);
+      untrusted.push({ source, text, provenance: "observed" });
+    }
+  };
   const visibleMain = (main: string | null, key: string): string | null => {
     if (main === null) return null;
     const resolved = resolveConfigPath(configDir, main);
-    const pushUntrustedMain = () => {
-      // Check the raw path without leading dot segments before normalization can remove a home directory spelling.
-      const rootedMain = `/${main.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
-      if (containsHomePath(main) || containsHomePath(rootedMain) || (resolved !== null && containsHomePath(resolved))) return;
-      const source = `${config.file}#${key}`.slice(0, 200);
-      const text = main.slice(0, 300);
-      const id = `${source}\0${text}`;
-      if (!seen.has(id)) {
-        seen.add(id);
-        untrusted.push({ source, text, provenance: "observed" });
-      }
-    };
     if (resolved !== null && examined.has(resolved)) {
       const relativeMain = posix.relative(configDir, resolved);
-      if (main !== relativeMain) pushUntrustedMain();
+      if (main !== relativeMain) pushUntrustedText(key, main, resolved);
       return relativeMain;
     }
-    pushUntrustedMain();
+    pushUntrustedText(key, main, resolved);
     return null;
   };
   const main = visibleMain(config.main, "main");
   const environments = config.environments.map((env, i) => {
-    if (typeof env.main !== "string") return env;
+    const envPrefix = i === 0 && env.name === "default" ? "" : `environments[${i}].`;
+    let d1NormIndex = 0;
+    const bindings = env.bindings.map((b) => {
+      if (b.type !== "d1") return b;
+      const normalizedIndex = d1NormIndex++;
+      const { migrations_pattern, ...rest } = b;
+      if (migrations_pattern === undefined) return b;
+      const patternKey = `${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
+      pushUntrustedText(patternKey, migrations_pattern, resolveConfigPath(configDir, migrations_pattern));
+      return rest;
+    });
+    if (typeof env.main !== "string") return { ...env, bindings };
     const key = i === 0 || env.main_inherited ? "main" : `environments[${i}].main`;
-    return { ...env, main: visibleMain(env.main, key) };
+    return { ...env, bindings, main: visibleMain(env.main, key) };
   });
   return { result: { ...code, config: { ...config, main, environments } }, untrusted };
 }

@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
+import { reachabilityIndex, resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import type { CodeFact } from "../core/schema/code.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
@@ -39,7 +39,11 @@ function appCacheSeconds(env: EnvConfig, f: Extract<CodeFact, { kind: "kv.flag-r
 
 /** Compare the duration for which the two cache layers can retain a stale read in each environment. */
 function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number | null {
-  const hasReachability = f.used_by_envs !== undefined || f.used_by !== undefined;
+  const inline = f.used_by_envs !== undefined || f.used_by !== undefined;
+  const entry = inline ? undefined : m.code.entry_reachability?.files[f.loc.file];
+  const reachableEnvs = entry ? reachabilityIndex(m.code).envSetOfSet(entry.groups) : undefined;
+  const hasReachability = inline || reachableEnvs !== undefined;
+  if (reachableEnvs?.size === 0) return null;
   if (f.used_by_envs !== undefined && f.used_by_envs.length === 0) return null;
   if (f.used_by_envs === undefined && f.used_by !== undefined && f.used_by.length === 0) return null;
   const ttlVar = f.cache_ttl_var ?? f.cache_ttl_ms_var;
@@ -50,6 +54,7 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
   else if (ttlVar === undefined && f.cache_ttl_seconds === undefined) fallback = DEFAULT_TTL_SECONDS;
   const envs = (m.config?.environments ?? []).filter((env, envIndex) => {
     if (!m.config) return true;
+    if (reachableEnvs !== undefined) return reachableEnvs.has(envIndex);
     if (f.used_by_envs !== undefined) return f.used_by_envs.includes(envIndex);
     if (f.used_by === undefined) return true;
     const { rawMain, mainUnresolved } = resolveEnvMain(m.config, env);
@@ -75,7 +80,7 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 45,
+  version: 46,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],

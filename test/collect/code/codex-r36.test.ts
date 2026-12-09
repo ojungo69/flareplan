@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -188,7 +188,7 @@ describe("Codex round-36 code findings", () => {
       expect(snapDirect.files.map((f) => f.path)).not.toContain("configs/tsconfig.json");
       expect(snapDirect.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#tsconfig", reason: "other" });
       const kvDirect = ofKind(snapDirect.facts, "env.use").find((f) => f.binding === "KV");
-      expect(kvDirect?.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snapDirect, kvDirect!).possibleUsedByEnvs).toEqual([0]);
       expect(
         bindingDeclaredVsUsed
           .evaluate(detModel({ config: snapDirect.config!, code: snapDirect }))
@@ -222,7 +222,7 @@ describe("Codex round-36 code findings", () => {
       expect(snapExtends.files.map((f) => f.path)).not.toContain("configs/base.json");
       expect(snapExtends.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends", reason: "other" });
       const kvExtends = ofKind(snapExtends.facts, "env.use").find((f) => f.binding === "KV");
-      expect(kvExtends?.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snapExtends, kvExtends!).possibleUsedByEnvs).toEqual([0]);
     });
   });
 });

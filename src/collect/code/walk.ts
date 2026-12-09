@@ -4,6 +4,7 @@ import { FlareplanError } from "../../core/errors.ts";
 import { containsHomePath, readFileCapped, safePath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
+import type { ProjectConfig } from "../../core/schema/config.ts";
 import { type BindingKinds, type ParsedFile, parseSources, type SourceFile } from "./scan.ts";
 import type { InlineTypeMode } from "./tsconfig.ts";
 
@@ -72,6 +73,15 @@ const WALK_CAP = /^(.+?) and later files(?: under (.+?))?: (?:file|entry|omissio
 const UNRESOLVED_ENTRYPOINT = /: unresolved main entrypoint$/;
 const UNEXAMINED_CONFIG_MAIN = /#(?:environments\[\d+\]\.)?main$/;
 
+function configMainPath(config: ProjectConfig | null | undefined, item: string): string | null {
+  if (!config || !item.startsWith(`${config.file}#`)) return null;
+  const suffix = item.slice(config.file.length + 1);
+  const env = /^environments\[(\d+)\]\.main$/.exec(suffix);
+  const raw = suffix === "main" ? config.main : env ? config.environments[Number(env[1])]?.main : null;
+  if (!raw || raw.startsWith("/") || raw.startsWith("\\") || /^[A-Za-z]:/.test(raw)) return null;
+  return posix.normalize(posix.join(posix.dirname(config.file), raw));
+}
+
 function atOrAfter(file: string, firstSkipped: string): boolean {
   if (firstSkipped === ".") return true;
   const a = file.split("/");
@@ -88,7 +98,7 @@ function atOrAfter(file: string, firstSkipped: string): boolean {
  * walk file/entry/omission cap when the file is absent from `code.files`, or (when `includeInFile`) an in-file gap.
  */
 export function isFileNotExamined(
-  code: { files: readonly { path: string }[]; scope: { not_examined: readonly { item: string; reason: string }[] } },
+  code: { config?: ProjectConfig | null; files: readonly { path: string }[]; scope: { not_examined: readonly { item: string; reason: string }[] } },
   file: string,
   opts?: { includeInFile?: boolean; skipNotConfigured?: boolean; skipWalkCap?: boolean; skipUnresolvedEntrypoint?: boolean },
 ): boolean {
@@ -98,8 +108,13 @@ export function isFileNotExamined(
   const skipNotConfigured = opts?.skipNotConfigured ?? false;
   const skipWalkCap = opts?.skipWalkCap ?? false;
   const skipUnresolvedEntrypoint = opts?.skipUnresolvedEntrypoint ?? false;
+  const directlyMissing = skipNotConfigured && code.scope.not_examined.some(({ item, reason }) =>
+    reason === "not_configured" && (item === norm || (UNEXAMINED_CONFIG_MAIN.test(item) && configMainPath(code.config, item) === norm)),
+  );
   return code.scope.not_examined.some(({ item, reason }) => {
-    if (skipNotConfigured && reason === "not_configured") return false;
+    if (skipNotConfigured && reason === "not_configured") {
+      return !scanned && !skipUnresolvedEntrypoint && !directlyMissing && UNEXAMINED_CONFIG_MAIN.test(item);
+    }
     if (item === "." || norm === item || norm.startsWith(`${item}/`)) return true;
     if (includeInFile && (item.replace(/#.*$|:\d+$/, "") === norm || item.startsWith(`${norm}: `))) return true;
     if (!scanned && !skipUnresolvedEntrypoint && (UNRESOLVED_ENTRYPOINT.test(item) || UNEXAMINED_CONFIG_MAIN.test(item))) return true;

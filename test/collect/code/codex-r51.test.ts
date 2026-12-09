@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseSources } from "../../../src/collect/code/scan.ts";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { doClassDeclaration } from "../../../src/rules/do-class-declaration.ts";
 import { kvFlagPropagation } from "../../../src/rules/kv-flag-propagation.ts";
@@ -51,7 +51,8 @@ describe("Codex round-51 findings", () => {
         };
       `);
       const fact = code.facts.find((f) => f.kind === "kv.flag-read")!;
-      expect(fact).toMatchObject({ cache_ttl_seconds: 30, cache_ms_var: null, used_by_envs: [0] });
+      expect(fact).toMatchObject({ cache_ttl_seconds: 30, cache_ms_var: null });
+      expect(factReachability(code, fact).usedByEnvs).toEqual([0]);
       const base = heuristicModel("flag-short");
       const requirement = base.requirements[0]!;
       const results = kvFlagPropagation.evaluate({

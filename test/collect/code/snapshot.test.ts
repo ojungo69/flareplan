@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted } from "../../../src/collect/code/snapshot.ts";
 import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
@@ -343,7 +343,9 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     await claimWith("SELECT 1 FROM bookings WHERE slot = ?", "INSERT INTO bookings (slot, user) VALUES (?, ?)");
     const s = await buildCodeSnapshot(repo, settings, NOW);
     expect(ofKind(s.facts, "d1.check-then-act").map((f) => f.mitigations)).toEqual([[]]);
-    expect(s.scope.not_examined).toContainEqual({ item: "migrations/*/migration.sql", reason: "other" });
+    const source = "wrangler.jsonc#d1_databases[0].migrations_pattern";
+    expect(s.scope.not_examined).toContainEqual({ item: source, reason: "other" });
+    expect(codeSnapshotUntrusted(s)).toContainEqual({ source, provenance: "observed", text: "migrations/*/migration.sql" });
   });
 
   // The rebuild that drops the UNIQUE is too large to read: the replayed history is not the table's.

@@ -95,22 +95,33 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     return cleared.has(b) ? "" : null;
   };
   each("kv_namespaces", list("kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
-  each("d1_databases", list("d1_databases", v.d1_databases), "binding", (b, name) => {
+  const d1 = v.d1_databases;
+  if (d1 !== undefined && !(Array.isArray(d1) && d1.every(isObj))) wrong("d1_databases");
+  let d1NormIndex = 0;
+  for (const [rawIndex, b] of (Array.isArray(d1) ? d1 : []).entries()) {
+    if (!isObj(b)) continue;
+    const name = str(b.binding);
+    if (!name) {
+      unresolved.push({ key: "d1_databases", reason: "an entry has no literal binding name" });
+      continue;
+    }
     const rawDir = str(b.migrations_dir);
     const homeDir = rawDir !== null && containsHomePath(rawDir);
     const rawPattern = typeof b.migrations_pattern === "string" ? b.migrations_pattern : null;
     const homePattern = rawPattern !== null && containsHomePath(rawPattern);
     if (homeDir || homePattern) pushUnresolved("d1_databases", HOME_PATH_REASON);
-    return {
+    out.push({
       type: "d1",
       name,
       database_id: optional(b, "database_id"),
       database_name: str(b.database_name),
       migrations_dir: homeDir ? null : rawDir,
       ...(rawPattern !== null && !homePattern ? { migrations_pattern: rawPattern } : {}),
+      ...(rawIndex !== d1NormIndex ? { raw_index: rawIndex } : {}),
       remote: remote(b, "d1_databases"),
-    };
-  });
+    });
+    d1NormIndex++;
+  }
   // Left out, a bucket is in the default jurisdiction; in a cleared entry that is not known unless written after the spread.
   const jurisdiction = (b: Obj) => {
     if (Object.hasOwn(b, "jurisdiction")) return str(b.jurisdiction);

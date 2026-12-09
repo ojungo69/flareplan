@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { d1CheckThenAct } from "../../../src/rules/d1-check-then-act.ts";
 import { doClassDeclaration } from "../../../src/rules/do-class-declaration.ts";
@@ -382,7 +382,7 @@ describe("Codex round-8 findings: D1 helpers, DO export* binding identity, D1 nu
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       const stagingRead = ofKind(snap.facts, "kv.flag-read").find((f) => f.loc.file === "src/staging.ts");
-      expect(stagingRead?.used_by).toEqual(["src/staging.ts"]);
+      expect(factReachability(snap, stagingRead!).usedBy).toEqual(["src/staging.ts"]);
 
       const base = heuristicModel("flag-short");
       const req = {
@@ -425,7 +425,7 @@ describe("Codex round-8 findings: D1 helpers, DO export* binding identity, D1 nu
       });
       const snapProd = await buildCodeSnapshot(subProd, SETTINGS, NOW);
       const prodRead = ofKind(snapProd.facts, "kv.flag-read").find((f) => f.loc.file === "src/prod.ts");
-      expect(prodRead?.used_by).toEqual(["src/prod.ts"]);
+      expect(factReachability(snapProd, prodRead!).usedBy).toEqual(["src/prod.ts"]);
       const reqProd = {
         ...base.requirements[0]!,
         input: {

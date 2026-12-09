@@ -18,7 +18,7 @@ type UnresolvedReexport = { entry: string; file: string; line: number | null; sp
 const snapshotUntrusted = new WeakMap<CodeSnapshot, Untrusted[]>();
 const snapshotReexports = new WeakMap<CodeSnapshot, UnresolvedReexport[]>();
 
-/** Untrusted tsconfig diagnostic values separated from `scope.not_examined` for `Envelope.untrusted[]` (spec §13.2). */
+/** Untrusted configuration and scan diagnostic values for `Envelope.untrusted[]` (spec §13.2). */
 export function codeSnapshotUntrusted(code: CodeSnapshot | null | undefined): Untrusted[] {
   return code ? [...(snapshotUntrusted.get(code) ?? [])] : [];
 }
@@ -97,18 +97,30 @@ function notExaminedReason(r: ParsedFile): NotExamined[number]["reason"] {
 async function readMigrations(repo: string, config: ProjectConfig | null, configDir: string, notExamined: NotExamined) {
   const files: { path: string; digest: Digest }[] = [];
   const constraints: Constraint[] = [];
+  const untrusted: Untrusted[] = [];
   const explicitDirs = new Map<string, boolean>();
   // null: the binding's migration files are not known, so it gets no constraint.
   const dirsOf = new Map<string, Set<string | null>>();
-  for (const e of config?.environments ?? []) {
+  for (const [envIndex, e] of (config?.environments ?? []).entries()) {
+    const envPrefix = envIndex === 0 && e.name === "default" ? "" : `environments[${envIndex}].`;
+    let d1NormIndex = 0;
     // A spread or computed part in d1_databases may set migrations_dir or migrations_pattern. One around the whole config
     // ("*") cannot: a d1_databases written after it is kept whole, and one written before it is cleared.
     const hidden = e.unresolved.some((u) => u.key === "d1_databases");
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
-      // shortcut: a migrations_pattern glob is not matched, so its binding gets no constraint; match it if that hides real ones.
-      const pattern = resolveConfigPath(configDir, b.migrations_pattern);
-      if (pattern) notExamined.push({ item: pattern, reason: "other" });
+      const normalizedIndex = d1NormIndex++;
+      // A migrations_pattern glob is not matched, so its binding gets no constraint.
+      const rawPattern = b.migrations_pattern;
+      if (rawPattern) {
+        const label = `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
+        notExamined.push({ item: label.slice(0, 300), reason: "other" });
+        const rooted = `/${rawPattern.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
+        const resolved = resolveConfigPath(configDir, rawPattern);
+        if (!containsHomePath(rawPattern) && !containsHomePath(rooted) && (resolved === null || !containsHomePath(resolved))) {
+          untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
+        }
+      }
       const rawDir = hidden || b.migrations_pattern ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
       const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
@@ -160,7 +172,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   // By binding, the tables read from its one migrations dir, when that directory was read whole.
   const emptyDir: MigrationTables = { tables: new Map(), unknownTriggers: false, unknownSchema: false };
   const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir]));
-  return { files, constraints: [...unique.values()], byBinding, tables };
+  return { files, constraints: [...unique.values()], byBinding, tables, untrusted };
 }
 
 /** Whether a DELETE, UPDATE, or INSERT on `sourceTable` can fire a trigger, conflict-replace deletion, or cascade into `targetTable`. */
@@ -782,28 +794,30 @@ export function configEntrypoints(config: ProjectConfig | null): string[] {
   ];
 }
 
-/** Attach `used_by`, `used_by_envs`, `possible_used_by`, and `possible_used_by_envs` per environment. */
+/** Store entrypoint reachability once per file and share equal sets of entrypoint groups. */
 async function withEntryUses(
-  facts: CodeFact[],
+  facts: readonly CodeFact[],
   envEntries: readonly { envIndex: number; entryPath: string }[],
+  examinedPaths: ReadonlySet<string>,
   resolvedImports: Map<string, Map<string, string>>,
   inlineTypeImports: Map<string, Map<string, string>>,
   modeForEnv: (envIndex: number, fromFile: string) => Promise<InlineTypeMode>,
   includeEmpty = false,
   tsGroupKey?: (envIndex: number) => string,
-): Promise<CodeFact[]> {
-  if (envEntries.length === 0 && !includeEmpty) return facts;
-  const groups: { entryPath: string; repEnvIndex: number; envIndexes: number[] }[] = [];
+): Promise<CodeSnapshot["entry_reachability"]> {
+  if (envEntries.length === 0 && !includeEmpty) return undefined;
+  const groups: NonNullable<CodeSnapshot["entry_reachability"]>["groups"] = [];
   const groupByKey = new Map<string, number>();
   for (const { envIndex, entryPath } of envEntries) {
     const normEntry = posix.normalize(entryPath);
+    if (!examinedPaths.has(normEntry)) continue;
     const key = inlineTypeImports.size === 0 ? normEntry : `${normEntry}\0${tsGroupKey ? tsGroupKey(envIndex) : envIndex}`;
     const existing = groupByKey.get(key);
     if (existing === undefined) {
       groupByKey.set(key, groups.length);
-      groups.push({ entryPath: normEntry, repEnvIndex: envIndex, envIndexes: [envIndex] });
+      groups.push({ entry: normEntry, envs: [envIndex] });
     } else {
-      groups[existing]!.envIndexes.push(envIndex);
+      groups[existing]!.envs.push(envIndex);
     }
   }
   const definiteGroupsByFile = new Map<string, Set<number>>();
@@ -837,47 +851,111 @@ async function withEntryUses(
     }
   };
   for (const [groupId, g] of groups.entries()) {
-    await traverse(groupId, g.repEnvIndex, g.entryPath, false, definiteGroupsByFile);
-    if (inlineTypeImports.size > 0) await traverse(groupId, g.repEnvIndex, g.entryPath, true, possibleGroupsByFile);
+    await traverse(groupId, g.envs[0]!, g.entry, false, definiteGroupsByFile);
+    if (inlineTypeImports.size > 0) await traverse(groupId, g.envs[0]!, g.entry, true, possibleGroupsByFile);
   }
-  const expandEntries = (groupIds: Set<number> | undefined, excludeEntries?: Set<string>): string[] => {
-    if (!groupIds || groupIds.size === 0) return [];
-    const s = new Set<string>();
-    for (const gid of groupIds) {
-      const e = groups[gid]!.entryPath;
-      if (!excludeEntries?.has(e)) s.add(e);
-    }
-    return [...s].sort(byText);
+  const sets: number[][] = [];
+  const setIds = new Map<string, number>();
+  const internSet = (groupIds: Iterable<number>): number => {
+    const ids = [...groupIds].sort((a, b) => a - b);
+    const key = ids.join(",");
+    const existing = setIds.get(key);
+    if (existing !== undefined) return existing;
+    const id = sets.length;
+    sets.push(ids);
+    setIds.set(key, id);
+    return id;
   };
-  const expandEnvs = (groupIds: Set<number> | undefined, excludeEnvs?: Set<number>): number[] => {
-    if (!groupIds || groupIds.size === 0) return [];
-    if (groupIds.size === 1 && !excludeEnvs) return [...groups[[...groupIds][0]!]!.envIndexes];
-    const s = new Set<number>();
-    for (const gid of groupIds) {
-      for (const idx of groups[gid]!.envIndexes) {
-        if (!excludeEnvs?.has(idx)) s.add(idx);
-      }
+  if (groups.length === 0) internSet([]);
+  const factFiles = new Set<string>();
+  for (const f of facts) {
+    if (f.kind === "env.use" || f.kind === "kv.flag-read") factFiles.add(f.loc.file);
+  }
+  const files = Object.fromEntries([...factFiles].sort(byText).map((file) => {
+    const definite = definiteGroupsByFile.get(file);
+    const possibleOnly = [...(possibleGroupsByFile.get(file) ?? [])].filter((id) => !definite?.has(id));
+    return [file, {
+      groups: internSet(definite ?? []),
+      ...(possibleOnly.length > 0 ? { possible_groups: internSet(possibleOnly) } : {}),
+    }];
+  }));
+  return { groups, sets, files };
+}
+
+type ReachabilityIndex = {
+  entriesOfSet(setId: number): readonly string[];
+  envsOfSet(setId: number): readonly number[];
+  envSetOfSet(setId: number): ReadonlySet<number>;
+};
+const reachabilityIndexes = new WeakMap<CodeSnapshot, ReachabilityIndex>();
+
+/** Expand each interned set at most once per snapshot. */
+export function reachabilityIndex(code: CodeSnapshot): ReachabilityIndex {
+  const cached = reachabilityIndexes.get(code);
+  if (cached) return cached;
+  const table = code.entry_reachability;
+  const expanded = new Map<number, { entries: string[]; envs: number[]; envSet: ReadonlySet<number> }>();
+  const expand = (setId: number) => {
+    const cachedSet = expanded.get(setId);
+    if (cachedSet) return cachedSet;
+    const entries = new Set<string>();
+    const envSet = new Set<number>();
+    for (const groupId of table?.sets[setId] ?? []) {
+      const group = table?.groups[groupId];
+      if (!group) continue;
+      entries.add(group.entry);
+      for (const env of group.envs) envSet.add(env);
     }
-    return [...s].sort((a, b) => a - b);
+    const set = { entries: [...entries].sort(byText), envs: [...envSet].sort((a, b) => a - b), envSet };
+    expanded.set(setId, set);
+    return set;
   };
-  return facts.map((f) => {
-    if (f.kind !== "env.use" && f.kind !== "kv.flag-read") return f;
-    const defGroupIds = definiteGroupsByFile.get(f.loc.file);
-    const usedBy = expandEntries(defGroupIds);
-    const usedByEnvs = expandEnvs(defGroupIds);
-    if (f.kind === "kv.flag-read") return { ...f, used_by: usedBy, used_by_envs: usedByEnvs };
-    const posGroupIds = possibleGroupsByFile.get(f.loc.file);
-    if (!posGroupIds || posGroupIds.size === 0) return { ...f, used_by: usedBy, used_by_envs: usedByEnvs };
-    const possible = expandEntries(posGroupIds, new Set(usedBy));
-    const possibleEnvs = expandEnvs(posGroupIds, new Set(usedByEnvs));
+  const index: ReachabilityIndex = {
+    entriesOfSet: (setId) => expand(setId).entries,
+    envsOfSet: (setId) => expand(setId).envs,
+    envSetOfSet: (setId) => expand(setId).envSet,
+  };
+  reachabilityIndexes.set(code, index);
+  return index;
+}
+
+type ReachableFact = Extract<CodeFact, { kind: "env.use" | "kv.flag-read" }>;
+
+export function hasInlineReachability(fact: ReachableFact): boolean {
+  return fact.used_by !== undefined || fact.used_by_envs !== undefined ||
+    (fact.kind === "env.use" && (fact.possible_used_by !== undefined || fact.possible_used_by_envs !== undefined));
+}
+
+/** Read a fact's reachability from the snapshot, honoring inline data in older or synthetic facts. */
+export function factReachability(code: CodeSnapshot, fact: ReachableFact) {
+  const inline = hasInlineReachability(fact);
+  const file = inline ? undefined : code.entry_reachability?.files[fact.loc.file];
+  if (!file) {
     return {
-      ...f,
-      used_by: usedBy,
-      used_by_envs: usedByEnvs,
-      ...(possible.length > 0 ? { possible_used_by: possible } : {}),
-      ...(possibleEnvs.length > 0 ? { possible_used_by_envs: possibleEnvs } : {}),
+      hasReachability: inline,
+      hasEnvReachability: fact.used_by_envs !== undefined || (fact.kind === "env.use" && fact.possible_used_by_envs !== undefined),
+      usedBy: fact.used_by ?? [],
+      usedByEnvs: fact.used_by_envs ?? [],
+      possibleUsedBy: fact.kind === "env.use" ? fact.possible_used_by : undefined,
+      possibleUsedByEnvs: fact.kind === "env.use" ? fact.possible_used_by_envs : undefined,
     };
-  });
+  }
+  const index = reachabilityIndex(code);
+  const usedBy = index.entriesOfSet(file.groups);
+  const usedByEnvs = index.envsOfSet(file.groups);
+  // Separate environments can share an entry. An entry already known to reach this file is definite.
+  const possibleSet = fact.kind === "env.use" ? file.possible_groups : undefined;
+  const possibleUsedBy = possibleSet === undefined ? [] : index.entriesOfSet(possibleSet).filter((entry) => !usedBy.includes(entry));
+  const definiteEnvs = index.envSetOfSet(file.groups);
+  const possibleUsedByEnvs = possibleSet === undefined ? [] : index.envsOfSet(possibleSet).filter((env) => !definiteEnvs.has(env));
+  return {
+    hasReachability: true,
+    hasEnvReachability: true,
+    usedBy,
+    usedByEnvs,
+    possibleUsedBy: possibleUsedBy.length > 0 ? possibleUsedBy : undefined,
+    possibleUsedByEnvs: possibleUsedByEnvs.length > 0 ? possibleUsedByEnvs : undefined,
+  };
 }
 
 /** Facts from the Worker's code, read statically and never run (spec §8.1). The digest covers content only. */
@@ -992,7 +1070,8 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     }
   }
   const unresolvedReexports: UnresolvedReexport[] = [];
-  facts = await withEntryUses(facts, envEntries, walked.resolvedImports, walked.inlineTypeImports, tsconfigResolver.modeForEnv, hasUnresolvedMain, tsGroupKey);
+  const examinedPaths = new Set(walked.parsed.filter((p) => p.ok).map((p) => p.path));
+  const entryReachability = await withEntryUses(facts, envEntries, examinedPaths, walked.resolvedImports, walked.inlineTypeImports, tsconfigResolver.modeForEnv, hasUnresolvedMain, tsGroupKey);
   facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry, unresolvedReexports);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 
@@ -1014,6 +1093,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     files: read,
     config,
     facts: facts.sort((a, b) => byText(a.key, b.key)),
+    ...(entryReachability ? { entry_reachability: entryReachability } : {}),
     secret_names: [...secrets].map(([name, source]) => ({ name, source })).sort((a, b) => byText(a.name, b.name)),
     unique_constraints: migrations.constraints,
     ...(sortedReexports.length > 0
@@ -1023,7 +1103,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   };
   const d = digest(body);
   const snapshot = CodeSnapshot.parse({ kind: "CodeSnapshot", id: makeId("SNAP", "code", d), taken_at: now, git_head: null, ...body, digest: d });
-  const mergedUntrusted = [...tsconfigResolver.untrusted(), ...walked.untrusted];
+  const mergedUntrusted = [...tsconfigResolver.untrusted(), ...walked.untrusted, ...migrations.untrusted];
   if (mergedUntrusted.length > 0) {
     const seenU = new Set<string>();
     const deduped = mergedUntrusted.filter((u) => {

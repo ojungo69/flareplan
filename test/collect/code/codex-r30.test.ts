@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -528,14 +528,14 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
         "tsconfig.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
-      expect(imp.envUses[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+      expect(factReachability(imp.snap, imp.envUses[0]!).usedBy).toEqual(["src/prod.ts", "src/staging.ts"]);
       expect(imp.results.find((r) => r.subject === "staging.KV")).toMatchObject({ status: "fail" });
 
       const reexp = await setupMultiEnv("r30-vms-true-reexport", {
         "tsconfig.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
         "src/staging.ts": ['export { type T } from "./register";', "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
-      expect(reexp.envUses[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+      expect(factReachability(reexp.snap, reexp.envUses[0]!).usedBy).toEqual(["src/prod.ts", "src/staging.ts"]);
       expect(reexp.results.find((r) => r.subject === "staging.KV")).toMatchObject({ status: "fail" });
 
       // Declaration-level `import type`, `export type`, `export type *` are erased even under verbatimModuleSyntax: true.
@@ -572,14 +572,14 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
         "tsconfig.json": JSON.stringify({ extends: "./tsconfig.base.json" }),
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
-      expect(extended.envUses[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+      expect(factReachability(extended.snap, extended.envUses[0]!).usedBy).toEqual(["src/prod.ts", "src/staging.ts"]);
 
       const overriddenFalse = await setupMultiEnv("r30-vms-override-false", {
         "tsconfig.base.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
         "tsconfig.json": JSON.stringify({ extends: "./tsconfig.base.json", compilerOptions: { verbatimModuleSyntax: false } }),
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
-      expect(overriddenFalse.envUses[0]?.used_by).toEqual(["src/prod.ts"]);
+      expect(factReachability(overriddenFalse.snap, overriddenFalse.envUses[0]!).usedBy).toEqual(["src/prod.ts"]);
       expect(overriddenFalse.results.filter((r) => r.subject === "staging.KV")).toEqual([]);
 
       // Project references do not inherit compiler options into the referencing Worker compilation under esbuild/Wrangler.
@@ -588,20 +588,20 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
         "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./tsconfig.worker.json" }] }),
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
-      expect(referenced.envUses[0]?.used_by).toEqual(["src/prod.ts"]);
+      expect(factReachability(referenced.snap, referenced.envUses[0]!).usedBy).toEqual(["src/prod.ts"]);
       expect(referenced.results.filter((r) => r.subject === "staging.KV")).toEqual([]);
 
       const preservedLegacy = await setupMultiEnv("r30-vms-legacy-preserve", {
         "tsconfig.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "preserve" } }),
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
-      expect(preservedLegacy.envUses[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+      expect(factReachability(preservedLegacy.snap, preservedLegacy.envUses[0]!).usedBy).toEqual(["src/prod.ts", "src/staging.ts"]);
 
       const preservedLegacyError = await setupMultiEnv("r30-vms-legacy-error", {
         "tsconfig.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "error" } }),
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
-      expect(preservedLegacyError.envUses[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+      expect(factReachability(preservedLegacyError.snap, preservedLegacyError.envUses[0]!).usedBy).toEqual(["src/prod.ts", "src/staging.ts"]);
 
       // Custom wrangler tsconfig overrides root tsconfig.json.
       const subCustom = join(dir, "r30-wrangler-tsconfig");
@@ -620,7 +620,7 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
         "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
       });
       const snapCustom = await buildCodeSnapshot(subCustom, multiSettings, NOW);
-      expect(ofKind(snapCustom.facts, "env.use")[0]?.used_by).toEqual(["src/prod.ts", "src/staging.ts"]);
+      expect(factReachability(snapCustom, ofKind(snapCustom.facts, "env.use")[0]!).usedBy).toEqual(["src/prod.ts", "src/staging.ts"]);
 
       // Editing tsconfig.json changes CodeSnapshot.digest.
       await writeFile(join(extended.sub, "tsconfig.base.json"), JSON.stringify({ compilerOptions: { verbatimModuleSyntax: false } }));
@@ -639,8 +639,8 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
           "src/staging.ts": ['import { type T } from "./register";', "export const v: T = { ok: true };", "export default { fetch() { return new Response('ok'); } };"].join("\n"),
         });
         expect(snap.scope.examined, label).toContain("src/register.ts");
-        expect(envUses[0]?.used_by, label).toEqual(["src/prod.ts"]);
-        expect(envUses[0]?.possible_used_by, label).toEqual(["src/staging.ts"]);
+        expect(factReachability(snap, envUses[0]!).usedBy, label).toEqual(["src/prod.ts"]);
+        expect(factReachability(snap, envUses[0]!).possibleUsedBy, label).toEqual(["src/staging.ts"]);
         expect(results.find((r) => r.subject === "staging.KV"), label).toMatchObject({
           status: "unknown",
           actions: [expect.objectContaining({ why: expect.objectContaining({ template: "inline_type_import_unknown" }) })],
@@ -664,7 +664,7 @@ describe("Codex round-30 D1 conflict-key updates, Queue unreachable catch, tscon
       const snapSingle = await buildCodeSnapshot(subSingle, SETTINGS, NOW);
       expect(snapSingle.scope.examined).toContain("src/register.ts");
       const kvUse = ofKind(snapSingle.facts, "env.use")[0]!;
-      expect(kvUse.possible_used_by).toEqual(["src/index.ts"]);
+      expect(factReachability(snapSingle, kvUse).possibleUsedBy).toEqual(["src/index.ts"]);
       const singleRes = bindingDeclaredVsUsed.evaluate(detModel({ config: snapSingle.config!, code: snapSingle }));
       expect(singleRes.find((r) => r.subject === "default.KV")).toMatchObject({ status: "pass" });
 

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import { WALK_LIMITS, walkSources } from "../../../src/collect/code/walk.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
@@ -83,7 +83,7 @@ describe("Codex round-35 code findings", () => {
       const tPlain = performance.now();
       const snapPlain = await buildCodeSnapshot(subPlain, SETTINGS, NOW);
       expect(performance.now() - tPlain).toBeLessThan(5000);
-      expect(ofKind(snapPlain.facts, "env.use").find((f) => f.loc.file === "src/m9.ts")?.used_by_envs).toHaveLength(501);
+      expect(factReachability(snapPlain, ofKind(snapPlain.facts, "env.use").find((f) => f.loc.file === "src/m9.ts")!).usedByEnvs).toHaveLength(501);
 
       const subInline = join(dir, "snap-500-inline");
       await writeFiles(subInline, {
@@ -101,7 +101,7 @@ describe("Codex round-35 code findings", () => {
       const tInline = performance.now();
       const snapInline = await buildCodeSnapshot(subInline, SETTINGS, NOW);
       expect(performance.now() - tInline).toBeLessThan(5000);
-      expect(ofKind(snapInline.facts, "env.use").find((f) => f.loc.file === "src/m9.ts")?.used_by_envs).toHaveLength(501);
+      expect(factReachability(snapInline, ofKind(snapInline.facts, "env.use").find((f) => f.loc.file === "src/m9.ts")!).usedByEnvs).toHaveLength(501);
     });
 
     it("splits cohorts when environments on a shared entrypoint differ on inline type erasure", async () => {
@@ -131,9 +131,9 @@ describe("Codex round-35 code findings", () => {
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV");
-      expect(kvUse?.used_by).toEqual(["src/index.ts"]);
-      expect(kvUse?.used_by_envs).toEqual([1]);
-      expect(kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(snap, kvUse!).usedBy).toEqual(["src/index.ts"]);
+      expect(factReachability(snap, kvUse!).usedByEnvs).toEqual([1]);
+      expect(factReachability(snap, kvUse!).possibleUsedByEnvs).toBeUndefined();
     });
   });
 
@@ -175,8 +175,8 @@ describe("Codex round-35 code findings", () => {
       expect(snap.files.map((f) => f.path)).toContain(" runtime.json");
       expect(snap.files.map((f) => f.path)).not.toContain("runtime.json");
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV");
-      expect(kvUse?.used_by).toEqual(["src/index.ts", "src/staging.ts"]);
-      expect(kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(snap, kvUse!).usedBy).toEqual(["src/index.ts", "src/staging.ts"]);
+      expect(factReachability(snap, kvUse!).usedByEnvs).toEqual([0, 1]);
     });
 
     it("does not silently substitute runtime.json when only the untrimmed ' runtime.json' is configured and missing", async () => {
@@ -204,7 +204,7 @@ describe("Codex round-35 code findings", () => {
       expect(snap.files.map((f) => f.path)).not.toContain("runtime.json");
       expect(snap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#tsconfig", reason: "other" });
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV");
-      expect(kvUse?.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snap, kvUse!).possibleUsedByEnvs).toEqual([0]);
 
       const res = bindingDeclaredVsUsed.evaluate(detModel({ config: snap.config!, code: snap }));
       expect(res.find((r) => r.subject === "default.KV")).toMatchObject({

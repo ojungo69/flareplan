@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot, configEntrypoints } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, configEntrypoints, factReachability } from "../../../src/collect/code/snapshot.ts";
 import { CodeSnapshot } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { kvFlagPropagation } from "../../../src/rules/kv-flag-propagation.ts";
@@ -41,7 +41,8 @@ describe("R52-1 follows break and continue to their targets", () => {
     `);
     const code = await buildCodeSnapshot(dir, ProjectSettings.parse({ project: "codex-r52" }), NOW);
     const fact = code.facts.find((f) => f.kind === "kv.flag-read")!;
-    expect(fact).toMatchObject({ cache_ttl_seconds: 30, used_by_envs: [0] });
+    expect(fact).toMatchObject({ cache_ttl_seconds: 30 });
+    expect(factReachability(code, fact).usedByEnvs).toEqual([0]);
     const model = heuristicModel("flag-short");
     const requirement = model.requirements[0]!;
     const results = kvFlagPropagation.evaluate({

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import { type CodeFact, CodeSnapshot } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -84,9 +84,9 @@ describe("Codex round-33 tsconfig references exclusion, importsNotUsedAsValues e
           references: [{ path: "./tsconfig.tools.json" }],
         }),
       });
-      expect(solutionWithToolsRef.kvUse?.used_by).toEqual(["src/prod.ts"]);
-      expect(solutionWithToolsRef.kvUse?.used_by_envs).toEqual([0]);
-      expect(solutionWithToolsRef.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(solutionWithToolsRef.snap, solutionWithToolsRef.kvUse!).usedBy).toEqual(["src/prod.ts"]);
+      expect(factReachability(solutionWithToolsRef.snap, solutionWithToolsRef.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(solutionWithToolsRef.snap, solutionWithToolsRef.kvUse!).possibleUsedByEnvs).toBeUndefined();
       expect(solutionWithToolsRef.stagingRes).toBeUndefined();
 
       const workerFalseRefTrue = await evalMultiEnv("r33-worker-false-ref-true", {
@@ -96,8 +96,8 @@ describe("Codex round-33 tsconfig references exclusion, importsNotUsedAsValues e
           references: [{ path: "./tsconfig.other.json" }],
         }),
       });
-      expect(workerFalseRefTrue.kvUse?.used_by_envs).toEqual([0]);
-      expect(workerFalseRefTrue.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(workerFalseRefTrue.snap, workerFalseRefTrue.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(workerFalseRefTrue.snap, workerFalseRefTrue.kvUse!).possibleUsedByEnvs).toBeUndefined();
       expect(workerFalseRefTrue.stagingRes).toBeUndefined();
 
       const workerTrueRefFalse = await evalMultiEnv("r33-worker-true-ref-false", {
@@ -107,7 +107,7 @@ describe("Codex round-33 tsconfig references exclusion, importsNotUsedAsValues e
           references: [{ path: "./tsconfig.other.json" }],
         }),
       });
-      expect(workerTrueRefFalse.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(workerTrueRefFalse.snap, workerTrueRefFalse.kvUse!).usedByEnvs).toEqual([0, 1]);
       expect(workerTrueRefFalse.stagingRes?.status).toBe("fail");
 
       const explicitWranglerExtends = await evalMultiEnv(
@@ -119,7 +119,7 @@ describe("Codex round-33 tsconfig references exclusion, importsNotUsedAsValues e
         },
         { tsconfig: "tsconfig.worker.json" },
       );
-      expect(explicitWranglerExtends.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(explicitWranglerExtends.snap, explicitWranglerExtends.kvUse!).usedByEnvs).toEqual([0, 1]);
       expect(explicitWranglerExtends.stagingRes?.status).toBe("fail");
     });
 
@@ -127,7 +127,7 @@ describe("Codex round-33 tsconfig references exclusion, importsNotUsedAsValues e
       const standalone = await evalMultiEnv("r33-legacy-error", {
         "tsconfig.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "error" } }),
       });
-      expect(standalone.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(standalone.snap, standalone.kvUse!).usedByEnvs).toEqual([0, 1]);
       expect(standalone.stagingRes?.status).toBe("fail");
 
       const laterError = await evalMultiEnv("r33-legacy-remove-then-error", {
@@ -135,7 +135,7 @@ describe("Codex round-33 tsconfig references exclusion, importsNotUsedAsValues e
         "tsconfig.b.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "error" } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "./tsconfig.b.json"] }),
       });
-      expect(laterError.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(laterError.snap, laterError.kvUse!).usedByEnvs).toEqual([0, 1]);
       expect(laterError.stagingRes?.status).toBe("fail");
 
       const laterRemove = await evalMultiEnv("r33-legacy-error-then-remove", {
@@ -143,16 +143,16 @@ describe("Codex round-33 tsconfig references exclusion, importsNotUsedAsValues e
         "tsconfig.b.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "remove" } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "./tsconfig.b.json"] }),
       });
-      expect(laterRemove.kvUse?.used_by_envs).toEqual([0]);
-      expect(laterRemove.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(laterRemove.snap, laterRemove.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(laterRemove.snap, laterRemove.kvUse!).possibleUsedByEnvs).toBeUndefined();
       expect(laterRemove.stagingRes).toBeUndefined();
 
       const laterUnknown = await evalMultiEnv("r33-legacy-error-then-pkg", {
         "tsconfig.a.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "error" } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "@pkg/base"] }),
       });
-      expect(laterUnknown.kvUse?.used_by_envs).toEqual([0]);
-      expect(laterUnknown.kvUse?.possible_used_by_envs).toEqual([1]);
+      expect(factReachability(laterUnknown.snap, laterUnknown.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(laterUnknown.snap, laterUnknown.kvUse!).possibleUsedByEnvs).toEqual([1]);
       expect(laterUnknown.stagingRes?.status).toBe("unknown");
     });
   });

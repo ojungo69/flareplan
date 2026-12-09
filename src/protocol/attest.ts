@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import * as z from "zod";
 import { BINDING_KEYS } from "../collect/config/normalize.ts";
 import { parsePathKey } from "../collect/config/read.ts";
-import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel, loadSettings } from "../core/engine.ts";
@@ -64,6 +64,7 @@ export interface AttestOutcome {
   stale_deps?: { missing: string[]; changed: string[]; unexamined?: string[] };
   /** Code scan gaps that prevent binding the test run to a complete snapshot digest. */
   scan_gaps?: string[];
+  code_untrusted?: Untrusted[];
 }
 
 /** E_REMOTE_BINDING with the resources the run would reach; their names are untrusted text (spec §13.2). */
@@ -867,6 +868,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
       (!isTemplateObligation && key.startsWith("kv.flag-read:") && d.requirements.includes(id) && o.candidate === d.selected &&
         !d.obligations.some((other) => other.candidate === d.selected && other.id !== o.id && matchesPropagation(other, key)) &&
         claims.some((claim) => claim.about === id && claim.evidence.some((ev) => "code" in ev && ev.code === key)))));
+  const codeUntrusted = reason === null && hasScanGaps ? codeSnapshotUntrusted(m.code) : [];
   return {
     decision,
     obligation,
@@ -875,5 +877,6 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     ...(needsBound ? { propagation_bound_unverified: true } : {}),
     ...(reason === null && hasStaleDeps ? { stale_deps: depDrift } : {}),
     ...(reason === null && hasScanGaps ? { scan_gaps: effectiveScanGaps } : {}),
+    ...(codeUntrusted.length > 0 ? { code_untrusted: codeUntrusted } : {}),
   };
 }

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot, codeSnapshotUntrusted, configEntrypoints } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted, configEntrypoints, factReachability } from "../../../src/collect/code/snapshot.ts";
 import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -147,7 +147,7 @@ describe("Codex round-25 entrypoint path, queue labeled-break, and DO re-export 
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       const kvRead = ofKind(snap.facts, "kv.flag-read")[0]!;
-      expect(kvRead.used_by).toEqual(["apps/api/src/index.ts"]);
+      expect(factReachability(snap, kvRead).usedBy).toEqual(["apps/api/src/index.ts"]);
 
       const base = heuristicModel("flag-short");
       const req = {

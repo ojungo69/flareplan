@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot, codeSnapshotUntrusted } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted, factReachability } from "../../../src/collect/code/snapshot.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -73,8 +73,8 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       const snap = await buildCodeSnapshot(sub, sharedSettings, NOW);
       expect(snap.scope.examined).toContain("src/register.ts");
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvUse.used_by_envs).toEqual([0]);
-      expect(kvUse.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(snap, kvUse).usedByEnvs).toEqual([0]);
+      expect(factReachability(snap, kvUse).possibleUsedByEnvs).toBeUndefined();
 
       const results = bindingDeclaredVsUsed.evaluate(detModel({ config: snap.config!, code: snap, settings: sharedSettings }));
       expect(results.find((r) => r.subject === "default.KV")).toMatchObject({ status: "unknown" });
@@ -113,7 +113,7 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       });
       const snap = await buildCodeSnapshot(sub, sharedSettings, NOW);
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvUse.used_by_envs).toEqual([0]);
+      expect(factReachability(snap, kvUse).usedByEnvs).toEqual([0]);
 
       const results = bindingDeclaredVsUsed.evaluate(detModel({ config: snap.config!, code: snap, settings: sharedSettings }));
       expect(results.find((r) => r.subject === "default.KV")).toMatchObject({
@@ -149,8 +149,8 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       });
       const snap = await buildCodeSnapshot(sub, sharedSettings, NOW);
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvUse.used_by_envs).toEqual([]);
-      expect(kvUse.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snap, kvUse).usedByEnvs).toEqual([]);
+      expect(factReachability(snap, kvUse).possibleUsedByEnvs).toEqual([0]);
 
       const results = bindingDeclaredVsUsed.evaluate(detModel({ config: snap.config!, code: snap, settings: sharedSettings }));
       expect(results.find((r) => r.subject === "default.KV")).toMatchObject({
@@ -224,10 +224,10 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       const snap = await buildCodeSnapshot(sub, sharedSettings, NOW);
       expect(snap.scope.examined).toContain("src/deep.ts");
       const deepUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "DEEP_KV")!;
-      expect(deepUse.used_by_envs).toEqual([1]);
+      expect(factReachability(snap, deepUse).usedByEnvs).toEqual([1]);
     });
 
-    it("scopes kv.flag-propagation vars per environment via used_by_envs when main is shared", async () => {
+    it("scopes kv.flag-propagation vars per environment when main is shared", async () => {
       const sub = join(dir, "r31-flag-prop-shared-main");
       await writeFiles(sub, {
         "wrangler.jsonc": JSON.stringify({
@@ -262,7 +262,7 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       });
       const snap = await buildCodeSnapshot(sub, sharedSettings, NOW);
       const flagRead = ofKind(snap.facts, "kv.flag-read").find((f) => f.binding === "FLAGS")!;
-      expect(flagRead.used_by_envs).toEqual([1]);
+      expect(factReachability(snap, flagRead).usedByEnvs).toEqual([1]);
 
       const base = heuristicModel("clean-flag");
       const req = {
@@ -316,7 +316,7 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       expect(codeSnapshotUntrusted(snap)).toContainEqual({ source: "wrangler.jsonc#tsconfig", provenance: "observed", text: ".dev.vars" });
       expect(JSON.stringify(snap)).not.toContain(canary);
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvUse.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snap, kvUse).possibleUsedByEnvs).toEqual([0]);
 
       const subRefs = join(dir, "r31-secret-extends-refs");
       await writeFiles(subRefs, {
@@ -350,7 +350,7 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       expect(JSON.stringify(snapRefs.scope.not_examined)).not.toContain(".DEV.VARS");
       expect(JSON.stringify(snapRefs)).not.toContain(canary);
       const kvRefs = ofKind(snapRefs.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvRefs.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snapRefs, kvRefs).possibleUsedByEnvs).toEqual([0]);
     });
   });
 
@@ -452,7 +452,7 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvUse.used_by_envs).toEqual([0]);
+      expect(factReachability(snap, kvUse).usedByEnvs).toEqual([0]);
       expect(snap.scope.not_examined).toEqual([]);
     });
 
@@ -483,7 +483,7 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       const snapWide = await buildCodeSnapshot(subWide, SETTINGS, NOW);
       expect(snapWide.scope.not_examined.some((n) => n.reason === "too_large")).toBe(true);
       const kvWide = ofKind(snapWide.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvWide.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snapWide, kvWide).possibleUsedByEnvs).toEqual([0]);
 
       const subDup = join(dir, "r31-dup-exts");
       await writeFiles(subDup, {
@@ -504,7 +504,7 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       const snapDup = await buildCodeSnapshot(subDup, SETTINGS, NOW);
       expect(snapDup.scope.not_examined.some((n) => n.reason === "too_large")).toBe(true);
       const kvDup = ofKind(snapDup.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvDup.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snapDup, kvDup).possibleUsedByEnvs).toEqual([0]);
     });
   });
 
@@ -539,7 +539,7 @@ describe("Codex round-31 tsconfig per-env resolution, secret exclusion, unparsea
       expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends", reason: "other" });
       expect(JSON.stringify(snap.scope.not_examined)).not.toContain(seg);
       const kvUse = ofKind(snap.facts, "env.use").find((f) => f.binding === "KV")!;
-      expect(kvUse.possible_used_by_envs).toEqual([0]);
+      expect(factReachability(snap, kvUse).possibleUsedByEnvs).toEqual([0]);
     });
   });
 });

@@ -2506,6 +2506,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     handledAsync: ReadonlySet<string>;
     someSync: ReadonlySet<string>;
     someAsync: ReadonlySet<string>;
+    mayRetrySync: ReadonlySet<string>;
+    mayRetryAsync: ReadonlySet<string>;
   };
   const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
   const EMPTY_ACK: AckState = {
@@ -2515,6 +2517,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     handledAsync: EMPTY_KEY_SET,
     someSync: EMPTY_KEY_SET,
     someAsync: EMPTY_KEY_SET,
+    mayRetrySync: EMPTY_KEY_SET,
+    mayRetryAsync: EMPTY_KEY_SET,
   };
   const EMPTY_ACK_MAP: ReadonlyMap<string, AckState> = new Map();
   type StmtAck = {
@@ -2597,6 +2601,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       handledAsync: unionKeySet(a.handledAsync, b.handledAsync),
       someSync: unionKeySet(a.someSync, subtractKeySet(b.someSync, a.handledSync)),
       someAsync: unionKeySet(a.someAsync, subtractKeySet(b.someAsync, a.handledAsync)),
+      mayRetrySync: unionKeySet(a.mayRetrySync, subtractKeySet(b.mayRetrySync, a.sync)),
+      mayRetryAsync: unionKeySet(a.mayRetryAsync, subtractKeySet(b.mayRetryAsync, a.async)),
     };
   };
   const intersectState = (a: AckState, b: AckState): AckState => {
@@ -2608,6 +2614,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       handledAsync: intersectKeySet(a.handledAsync, b.handledAsync),
       someSync: unionKeySet(a.someSync, b.someSync),
       someAsync: unionKeySet(a.someAsync, b.someAsync),
+      mayRetrySync: unionKeySet(a.mayRetrySync, b.mayRetrySync),
+      mayRetryAsync: unionKeySet(a.mayRetryAsync, b.mayRetryAsync),
     };
   };
   const equalState = (a: AckState, b: AckState): boolean =>
@@ -2616,7 +2624,9 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     equalKeySet(a.handledSync, b.handledSync) &&
     equalKeySet(a.handledAsync, b.handledAsync) &&
     equalKeySet(a.someSync, b.someSync) &&
-    equalKeySet(a.someAsync, b.someAsync);
+    equalKeySet(a.someAsync, b.someAsync) &&
+    equalKeySet(a.mayRetrySync, b.mayRetrySync) &&
+    equalKeySet(a.mayRetryAsync, b.mayRetryAsync);
   const equalOptState = (a: AckState | null, b: AckState | null): boolean =>
     a === b || (a !== null && b !== null && equalState(a, b));
   const equalSummary = (a: FnAckSummary, b: FnAckSummary): boolean =>
@@ -2633,11 +2643,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     target === null ? null : seqState(target, suffix);
   const ackSingleton = (k: string): AckState => {
     const s = new Set([k]);
-    return { sync: s, async: s, handledSync: s, handledAsync: s, someSync: s, someAsync: s };
+    return { ...EMPTY_ACK, sync: s, async: s, handledSync: s, handledAsync: s, someSync: s, someAsync: s };
   };
   const retrySingleton = (k: string): AckState => {
     const s = new Set([k]);
-    return { sync: EMPTY_KEY_SET, async: EMPTY_KEY_SET, handledSync: s, handledAsync: s, someSync: EMPTY_KEY_SET, someAsync: EMPTY_KEY_SET };
+    return { ...EMPTY_ACK, handledSync: s, handledAsync: s, mayRetrySync: s, mayRetryAsync: s };
   };
   const asyncOnlyState = (s: AckState): AckState => ({
     sync: EMPTY_KEY_SET,
@@ -2646,6 +2656,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     handledAsync: s.handledAsync,
     someSync: EMPTY_KEY_SET,
     someAsync: s.someAsync,
+    mayRetrySync: EMPTY_KEY_SET,
+    mayRetryAsync: s.mayRetryAsync,
   });
   const syncPromotedState = (s: AckState, includeAsync: boolean): AckState => {
     const base: AckState = {
@@ -2655,6 +2667,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       handledAsync: s.handledSync,
       someSync: s.someSync,
       someAsync: s.someSync,
+      mayRetrySync: s.mayRetrySync,
+      mayRetryAsync: s.mayRetrySync,
     };
     return includeAsync ? seqState(base, asyncOnlyState(s)) : base;
   };
@@ -2686,12 +2700,31 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   };
   const fnState = new Map<string, FnAckSummary>();
   const mapCalleeState = (toState: AckState, argOrigins: (AckOrigin | null)[], asReturned: boolean): AckState => {
+    const seenTargets = new Set<string>();
+    const aliasedTargets = new Set<string>();
+    for (const arg of argOrigins) {
+      if (!arg) continue;
+      const target = originKey(arg);
+      if (seenTargets.has(target)) aliasedTargets.add(target);
+      else seenTargets.add(target);
+    }
+    for (const keys of [
+      toState.sync, toState.async, toState.handledSync, toState.handledAsync,
+      toState.someSync, toState.someAsync, toState.mayRetrySync, toState.mayRetryAsync,
+    ]) {
+      for (const k of keys) {
+        if (!k.startsWith("p:") && seenTargets.has(k)) aliasedTargets.add(k);
+      }
+    }
+    // The summary cannot establish the order of calls on distinct names that alias at this call site.
     const mSync = mapKeySet(toState.sync, argOrigins);
     const mHandledSync = mapKeySet(toState.handledSync, argOrigins);
     const mSomeSync = mapKeySet(toState.someSync, argOrigins);
     const mRetriedSync = mapKeySet(subtractKeySet(toState.handledSync, toState.someSync), argOrigins);
-    const syncSafe = subtractKeySet(mSync, mRetriedSync);
-    const someSyncSafe = subtractKeySet(mSomeSync, mRetriedSync);
+    const mMayRetrySync = mapKeySet(toState.mayRetrySync, argOrigins);
+    const blockedSync = unionKeySet(mRetriedSync, intersectKeySet(aliasedTargets, mMayRetrySync));
+    const syncSafe = subtractKeySet(mSync, blockedSync);
+    const someSyncSafe = subtractKeySet(mSomeSync, blockedSync);
     const base: AckState = {
       sync: syncSafe,
       async: syncSafe,
@@ -2699,16 +2732,19 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       handledAsync: mHandledSync,
       someSync: someSyncSafe,
       someAsync: someSyncSafe,
+      mayRetrySync: mMayRetrySync,
+      mayRetryAsync: mMayRetrySync,
     };
     if (!asReturned) return base;
     const mRetriedAsync = mapKeySet(subtractKeySet(toState.handledAsync, toState.someAsync), argOrigins);
+    const mMayRetryAsync = mapKeySet(toState.mayRetryAsync, argOrigins);
+    const blockedAsync = unionKeySet(mRetriedAsync, intersectKeySet(aliasedTargets, mMayRetryAsync));
     return seqState(base, {
-      sync: EMPTY_KEY_SET,
-      async: subtractKeySet(mapKeySet(toState.async, argOrigins), mRetriedAsync),
-      handledSync: EMPTY_KEY_SET,
+      ...EMPTY_ACK,
+      async: subtractKeySet(mapKeySet(toState.async, argOrigins), blockedAsync),
       handledAsync: mapKeySet(toState.handledAsync, argOrigins),
-      someSync: EMPTY_KEY_SET,
-      someAsync: subtractKeySet(mapKeySet(toState.someAsync, argOrigins), mRetriedAsync),
+      someAsync: subtractKeySet(mapKeySet(toState.someAsync, argOrigins), blockedAsync),
+      mayRetryAsync: mMayRetryAsync,
     });
   };
   const dropMapLabel = (m: ReadonlyMap<string, AckState>, name: string): ReadonlyMap<string, AckState> => {

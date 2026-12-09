@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { paginate } from "../../../src/collect/account/paginate.ts";
 import type { PageParams, PageResult, Transport } from "../../../src/collect/account/transport.ts";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, factReachability } from "../../../src/collect/code/snapshot.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -163,8 +163,8 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
           references: [{ path: "./tsconfig.other.json" }],
         }),
       });
-      expect(workerFalseWithTrueRef.kvUse?.used_by_envs).toEqual([0]);
-      expect(workerFalseWithTrueRef.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(workerFalseWithTrueRef.snap, workerFalseWithTrueRef.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(workerFalseWithTrueRef.snap, workerFalseWithTrueRef.kvUse!).possibleUsedByEnvs).toBeUndefined();
       expect(workerFalseWithTrueRef.stagingRes).toBeUndefined();
 
       const workerTrueWithFalseRef = await evalMultiEnv("r32-ref-worker-true", {
@@ -174,7 +174,7 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
           references: [{ path: "./tsconfig.other.json" }],
         }),
       });
-      expect(workerTrueWithFalseRef.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(workerTrueWithFalseRef.snap, workerTrueWithFalseRef.kvUse!).usedByEnvs).toEqual([0, 1]);
       expect(workerTrueWithFalseRef.stagingRes?.status).toBe("fail");
 
       const solutionDisagree = await evalMultiEnv("r32-ref-solution-disagree", {
@@ -185,8 +185,8 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
           references: [{ path: "./tsconfig.app.json" }, { path: "./tsconfig.worker.json" }],
         }),
       });
-      expect(solutionDisagree.kvUse?.used_by_envs).toEqual([0]);
-      expect(solutionDisagree.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(solutionDisagree.snap, solutionDisagree.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(solutionDisagree.snap, solutionDisagree.kvUse!).possibleUsedByEnvs).toBeUndefined();
       expect(solutionDisagree.stagingRes).toBeUndefined();
     });
 
@@ -198,8 +198,8 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
           references: [{ path: "./tsconfig.other.json" }],
         }),
       });
-      expect(ownFalseAllFalse.kvUse?.used_by_envs).toEqual([0]);
-      expect(ownFalseAllFalse.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(ownFalseAllFalse.snap, ownFalseAllFalse.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(ownFalseAllFalse.snap, ownFalseAllFalse.kvUse!).possibleUsedByEnvs).toBeUndefined();
       expect(ownFalseAllFalse.stagingRes).toBeUndefined();
     });
 
@@ -208,8 +208,8 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         "tsconfig.a.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "@pkg/base"] }),
       });
-      expect(laterPkg.kvUse?.used_by_envs).toEqual([0]);
-      expect(laterPkg.kvUse?.possible_used_by_envs).toEqual([1]);
+      expect(factReachability(laterPkg.snap, laterPkg.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(laterPkg.snap, laterPkg.kvUse!).possibleUsedByEnvs).toEqual([1]);
       expect(laterPkg.stagingRes?.status).toBe("unknown");
 
       const laterRemove = await evalMultiEnv("r32-ext-legacy-remove", {
@@ -217,8 +217,8 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         "tsconfig.b.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "remove" } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "./tsconfig.b.json"] }),
       });
-      expect(laterRemove.kvUse?.used_by_envs).toEqual([0]);
-      expect(laterRemove.kvUse?.possible_used_by_envs).toBeUndefined();
+      expect(factReachability(laterRemove.snap, laterRemove.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(laterRemove.snap, laterRemove.kvUse!).possibleUsedByEnvs).toBeUndefined();
       expect(laterRemove.stagingRes).toBeUndefined();
 
       const laterError = await evalMultiEnv("r32-ext-legacy-error", {
@@ -226,15 +226,15 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         "tsconfig.b.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "error" } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "./tsconfig.b.json"] }),
       });
-      expect(laterError.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(laterError.snap, laterError.kvUse!).usedByEnvs).toEqual([0, 1]);
       expect(laterError.stagingRes?.status).toBe("fail");
 
       const laterLegacyPkg = await evalMultiEnv("r32-ext-legacy-pkg", {
         "tsconfig.a.json": JSON.stringify({ compilerOptions: { importsNotUsedAsValues: "preserve" } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "@pkg/base"] }),
       });
-      expect(laterLegacyPkg.kvUse?.used_by_envs).toEqual([0]);
-      expect(laterLegacyPkg.kvUse?.possible_used_by_envs).toEqual([1]);
+      expect(factReachability(laterLegacyPkg.snap, laterLegacyPkg.kvUse!).usedByEnvs).toEqual([0]);
+      expect(factReachability(laterLegacyPkg.snap, laterLegacyPkg.kvUse!).possibleUsedByEnvs).toEqual([1]);
 
       const childWins = await evalMultiEnv("r32-ext-child-wins", {
         "tsconfig.a.json": JSON.stringify({ compilerOptions: { verbatimModuleSyntax: false } }),
@@ -243,7 +243,7 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
           compilerOptions: { verbatimModuleSyntax: true },
         }),
       });
-      expect(childWins.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(childWins.snap, childWins.kvUse!).usedByEnvs).toEqual([0, 1]);
       expect(childWins.stagingRes?.status).toBe("fail");
 
       const legacyKept = await evalMultiEnv("r32-ext-legacy-kept", {
@@ -251,7 +251,7 @@ describe("Codex round-32 paginate, tsconfig references/extends, and untrusted di
         "tsconfig.b.json": JSON.stringify({ compilerOptions: { strict: true } }),
         "tsconfig.json": JSON.stringify({ extends: ["./tsconfig.a.json", "./tsconfig.b.json"] }),
       });
-      expect(legacyKept.kvUse?.used_by_envs).toEqual([0, 1]);
+      expect(factReachability(legacyKept.snap, legacyKept.kvUse!).usedByEnvs).toEqual([0, 1]);
       expect(legacyKept.stagingRes?.status).toBe("fail");
     });
   });
