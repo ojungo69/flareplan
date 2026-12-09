@@ -670,6 +670,124 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     if (!location) continue;
     for (const write of builtinCacheWrites(node, mutation.method, location)) recordCacheWrite(location.owners, write);
   }
+  const evalFlow: StaticEvalFlow = { resolve, evalStaticNumber };
+  const truthCache = new Map<N, boolean | null>();
+  const abruptCache: [Map<N, boolean>, Map<N, boolean>] = [new Map(), new Map()];
+  type BlockAbruptInfo = { indexOf: Map<N, number>; firstAbrupt: number };
+  const blockAbruptCache = new Map<N, BlockAbruptInfo>();
+  const frameBlockAbruptCache = new WeakMap<Frame, Map<N, BlockAbruptInfo>>();
+
+  const truthOf = (expr: N, frame: Frame | null): boolean | null => {
+    if (frame !== null) return staticTruthiness(ctx, { node: expr, frame }, evalFlow);
+    const cached = truthCache.get(expr);
+    if (cached !== undefined) return cached;
+    const truth = staticTruthiness(ctx, { node: expr, frame }, evalFlow);
+    truthCache.set(expr, truth);
+    return truth;
+  };
+  const isStaticNonNullish = (expr: N, frame: Frame | null): boolean => {
+    const value = { node: expr, frame };
+    const primitive = staticPrimitive(ctx, value, evalFlow);
+    if (primitive !== null && primitive.value !== null && primitive.value !== undefined) return true;
+    const { type } = resolve(value, "condition").node;
+    return (
+      type === "ObjectExpression" || type === "ArrayExpression" || type === "FunctionExpression" ||
+      type === "ArrowFunctionExpression" || type === "ClassExpression" || type === "TemplateLiteral" ||
+      truthOf(expr, frame) === true
+    );
+  };
+  const isStaticNullish = (expr: N, frame: Frame | null): boolean => {
+    const p = staticPrimitive(ctx, { node: expr, frame }, evalFlow);
+    return p !== null && (p.value === null || p.value === undefined);
+  };
+  function stmtAlwaysAbrupt(stmt: N | null | undefined, inLoopOrSwitch: boolean, frame: Frame | null, depth = 0): boolean {
+    if (!stmt || depth > 32) return false;
+    const cache = frame === null && depth === 0 ? abruptCache[inLoopOrSwitch ? 1 : 0] : null;
+    const cached = cache?.get(stmt);
+    if (cached !== undefined) return cached;
+    const compute = (): boolean => {
+      if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
+      if (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") return !inLoopOrSwitch;
+      if (stmt.type === "BlockStatement") {
+        const list = stmt.body as N[];
+        return inLoopOrSwitch
+          ? list.some((s) => stmtAlwaysAbrupt(s, inLoopOrSwitch, frame, depth + 1))
+          : getBlockAbruptInfo(stmt, frame).firstAbrupt < list.length;
+      }
+      if (stmt.type === "LabeledStatement" || stmt.type === "DoWhileStatement") {
+        return stmtAlwaysAbrupt(stmt.body, true, frame, depth + 1);
+      }
+      if (stmt.type === "IfStatement") {
+        const truth = truthOf(stmt.test, frame);
+        if (truth === true) return stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, frame, depth + 1);
+        if (truth === false) return stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, frame, depth + 1);
+        return (
+          Boolean(stmt.alternate) &&
+          stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, frame, depth + 1) &&
+          stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, frame, depth + 1)
+        );
+      }
+      if (stmt.type === "TryStatement") {
+        if (stmtAlwaysAbrupt(stmt.finalizer, inLoopOrSwitch, frame, depth + 1)) return true;
+        return stmtAlwaysAbrupt(stmt.block, inLoopOrSwitch, frame, depth + 1) &&
+          (!stmt.handler || stmtAlwaysAbrupt(stmt.handler.body, inLoopOrSwitch, frame, depth + 1));
+      }
+      return false;
+    };
+    const abrupt = compute();
+    cache?.set(stmt, abrupt);
+    return abrupt;
+  }
+  function getBlockAbruptInfo(block: N, frame: Frame | null): BlockAbruptInfo {
+    let cache = blockAbruptCache;
+    if (frame !== null) {
+      const perFrame = frameBlockAbruptCache.get(frame);
+      cache = perFrame ?? new Map();
+      if (!perFrame) frameBlockAbruptCache.set(frame, cache);
+    }
+    const cached = cache.get(block);
+    if (cached) return cached;
+    const list = (block.type === "SwitchCase" ? block.consequent : block.body) as N[];
+    const indexOf = new Map<N, number>();
+    let firstAbrupt = list.length;
+    for (const [i, stmt] of list.entries()) {
+      indexOf.set(stmt, i);
+      if (firstAbrupt === list.length && stmtAlwaysAbrupt(stmt, false, frame)) firstAbrupt = i;
+    }
+    const info = { indexOf, firstAbrupt };
+    cache.set(block, info);
+    return info;
+  }
+  const isUnreachableIn = (node: N, stopAt: N | null, frame: Frame | null): boolean => {
+    for (let cur = node, p = ctx.parent.get(cur); p && p !== stopAt; cur = p, p = ctx.parent.get(p)) {
+      if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
+        const truth = truthOf(p.test, frame);
+        if ((truth === false && p.consequent === cur) || (truth === true && p.alternate === cur)) return true;
+      } else if (p.type === "LogicalExpression" && p.right === cur) {
+        if (
+          (p.operator === "&&" && truthOf(p.left, frame) === false) ||
+          (p.operator === "||" && truthOf(p.left, frame) === true) ||
+          (p.operator === "??" && isStaticNonNullish(p.left, frame))
+        ) return true;
+      } else if (p.type === "AssignmentExpression" && p.right === cur) {
+        if (
+          (p.operator === "&&=" && truthOf(p.left, frame) === false) ||
+          (p.operator === "||=" && truthOf(p.left, frame) === true) ||
+          (p.operator === "??=" && isStaticNonNullish(p.left, frame))
+        ) return true;
+      } else if (p.type === "WhileStatement" && p.body === cur) {
+        if (truthOf(p.test, frame) === false) return true;
+      } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur) && p.test) {
+        if (truthOf(p.test, frame) === false) return true;
+      } else if (p.type === "BlockStatement" || p.type === "SwitchCase" || p.type === "Program") {
+        const info = getBlockAbruptInfo(p, frame);
+        const idx = info.indexOf.get(cur);
+        if (idx !== undefined && info.firstAbrupt < idx) return true;
+      }
+    }
+    return false;
+  };
+
   const dependencies = (root: Value, followMembers = true, unconditional = false): Value[] | null => {
     const seen = new Map<Frame | null, Set<N>>();
     const out: Value[] = [];
@@ -723,7 +841,14 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
           const single = singleReturn(n, frame);
           if (!single) return null;
           pending.push(single);
-        } else pending.push(...returned(n, frame));
+        } else {
+          // Check reachability here because evaluating a condition can itself resolve calls through returned.
+          for (const value of returned(n, frame)) {
+            const ret = ctx.parent.get(value.node);
+            if (ret?.type === "ReturnStatement" && isUnreachableIn(ret, value.frame!.fn, value.frame)) continue;
+            pending.push(value);
+          }
+        }
       } else if (n.type === "NewExpression") {
         if (!unconditional) add(...(n.arguments as N[]).filter((a) => a.type !== "SpreadElement"));
         else return null;
@@ -731,8 +856,19 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         if (!unconditional || n.operator === "+") add(n.left, n.right);
         else return null;
       } else if (n.type === "LogicalExpression") {
-        if (!unconditional) add(n.left, n.right);
-        else if (n.operator === "??" || n.operator === "||") add(n.left);
+        if (!unconditional) {
+          if (n.operator === "??") {
+            if (isStaticNonNullish(n.left, frame)) add(n.left);
+            else if (isStaticNullish(n.left, frame)) add(n.right);
+            else add(n.left, n.right);
+          } else {
+            const truth = truthOf(n.left, frame);
+            const shortCircuitValue = n.operator === "||";
+            if (truth === null) add(n.left, n.right);
+            else if (truth === shortCircuitValue) add(n.left);
+            else add(n.right);
+          }
+        } else if (n.operator === "??" || n.operator === "||") add(n.left);
         else return null;
       } else if (n.type === "UnaryExpression") {
         if (!unconditional || n.operator === "+") add(n.argument);
@@ -740,8 +876,11 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       } else if (n.type === "AwaitExpression") {
         add(n.argument);
       } else if (n.type === "ConditionalExpression") {
-        if (!unconditional) add(n.consequent, n.alternate);
-        else return null;
+        if (unconditional) return null;
+        const truth = truthOf(n.test, frame);
+        if (truth === true) add(n.consequent);
+        else if (truth === false) add(n.alternate);
+        else add(n.consequent, n.alternate);
       } else if (unconditional) {
         if (n.type !== "Literal" || typeof n.value !== "number" || !Number.isFinite(n.value) || n.value < 0) return null;
       }
@@ -923,120 +1062,6 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       yield* exprCacheRefs(e.argument, frame);
     }
   }
-  const evalFlow: StaticEvalFlow = { resolve, evalStaticNumber };
-  const truthCache = new Map<N, boolean | null>();
-  const abruptCache: [Map<N, boolean>, Map<N, boolean>] = [new Map(), new Map()];
-  type BlockAbruptInfo = { indexOf: Map<N, number>; firstAbrupt: number };
-  const blockAbruptCache = new Map<N, BlockAbruptInfo>();
-  const frameBlockAbruptCache = new WeakMap<Frame, Map<N, BlockAbruptInfo>>();
-
-  const truthOf = (expr: N, frame: Frame | null): boolean | null => {
-    if (frame !== null) return staticTruthiness(ctx, { node: expr, frame }, evalFlow);
-    const cached = truthCache.get(expr);
-    if (cached !== undefined) return cached;
-    const truth = staticTruthiness(ctx, { node: expr, frame }, evalFlow);
-    truthCache.set(expr, truth);
-    return truth;
-  };
-  const isStaticNonNullish = (expr: N, frame: Frame | null): boolean => {
-    const value = { node: expr, frame };
-    const primitive = staticPrimitive(ctx, value, evalFlow);
-    if (primitive !== null && primitive.value !== null && primitive.value !== undefined) return true;
-    const { type } = resolve(value, "condition").node;
-    return (
-      type === "ObjectExpression" || type === "ArrayExpression" || type === "FunctionExpression" ||
-      type === "ArrowFunctionExpression" || type === "ClassExpression" || type === "TemplateLiteral" ||
-      truthOf(expr, frame) === true
-    );
-  };
-  function stmtAlwaysAbrupt(stmt: N | null | undefined, inLoopOrSwitch: boolean, frame: Frame | null, depth = 0): boolean {
-    if (!stmt || depth > 32) return false;
-    const cache = frame === null && depth === 0 ? abruptCache[inLoopOrSwitch ? 1 : 0] : null;
-    const cached = cache?.get(stmt);
-    if (cached !== undefined) return cached;
-    const compute = (): boolean => {
-      if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
-      if (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") return !inLoopOrSwitch;
-      if (stmt.type === "BlockStatement") {
-        const list = stmt.body as N[];
-        return inLoopOrSwitch
-          ? list.some((s) => stmtAlwaysAbrupt(s, inLoopOrSwitch, frame, depth + 1))
-          : getBlockAbruptInfo(stmt, frame).firstAbrupt < list.length;
-      }
-      if (stmt.type === "LabeledStatement" || stmt.type === "DoWhileStatement") {
-        return stmtAlwaysAbrupt(stmt.body, true, frame, depth + 1);
-      }
-      if (stmt.type === "IfStatement") {
-        const truth = truthOf(stmt.test, frame);
-        if (truth === true) return stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, frame, depth + 1);
-        if (truth === false) return stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, frame, depth + 1);
-        return (
-          Boolean(stmt.alternate) &&
-          stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, frame, depth + 1) &&
-          stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, frame, depth + 1)
-        );
-      }
-      if (stmt.type === "TryStatement") {
-        if (stmtAlwaysAbrupt(stmt.finalizer, inLoopOrSwitch, frame, depth + 1)) return true;
-        return stmtAlwaysAbrupt(stmt.block, inLoopOrSwitch, frame, depth + 1) &&
-          (!stmt.handler || stmtAlwaysAbrupt(stmt.handler.body, inLoopOrSwitch, frame, depth + 1));
-      }
-      return false;
-    };
-    const abrupt = compute();
-    cache?.set(stmt, abrupt);
-    return abrupt;
-  }
-  function getBlockAbruptInfo(block: N, frame: Frame | null): BlockAbruptInfo {
-    let cache = blockAbruptCache;
-    if (frame !== null) {
-      const perFrame = frameBlockAbruptCache.get(frame);
-      cache = perFrame ?? new Map();
-      if (!perFrame) frameBlockAbruptCache.set(frame, cache);
-    }
-    const cached = cache.get(block);
-    if (cached) return cached;
-    const list = (block.type === "SwitchCase" ? block.consequent : block.body) as N[];
-    const indexOf = new Map<N, number>();
-    let firstAbrupt = list.length;
-    for (const [i, stmt] of list.entries()) {
-      indexOf.set(stmt, i);
-      if (firstAbrupt === list.length && stmtAlwaysAbrupt(stmt, false, frame)) firstAbrupt = i;
-    }
-    const info = { indexOf, firstAbrupt };
-    cache.set(block, info);
-    return info;
-  }
-  const isUnreachableIn = (node: N, stopAt: N | null, frame: Frame | null): boolean => {
-    for (let cur = node, p = ctx.parent.get(cur); p && p !== stopAt; cur = p, p = ctx.parent.get(p)) {
-      if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
-        const truth = truthOf(p.test, frame);
-        if ((truth === false && p.consequent === cur) || (truth === true && p.alternate === cur)) return true;
-      } else if (p.type === "LogicalExpression" && p.right === cur) {
-        if (
-          (p.operator === "&&" && truthOf(p.left, frame) === false) ||
-          (p.operator === "||" && truthOf(p.left, frame) === true) ||
-          (p.operator === "??" && isStaticNonNullish(p.left, frame))
-        ) return true;
-      } else if (p.type === "AssignmentExpression" && p.right === cur) {
-        if (
-          (p.operator === "&&=" && truthOf(p.left, frame) === false) ||
-          (p.operator === "||=" && truthOf(p.left, frame) === true) ||
-          (p.operator === "??=" && isStaticNonNullish(p.left, frame))
-        ) return true;
-      } else if (p.type === "WhileStatement" && p.body === cur) {
-        if (truthOf(p.test, frame) === false) return true;
-      } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur) && p.test) {
-        if (truthOf(p.test, frame) === false) return true;
-      } else if (p.type === "BlockStatement" || p.type === "SwitchCase" || p.type === "Program") {
-        const info = getBlockAbruptInfo(p, frame);
-        const idx = info.indexOf.get(cur);
-        if (idx !== undefined && info.firstAbrupt < idx) return true;
-      }
-    }
-    return false;
-  };
-
   const scopedWrites = new Map<N, { writes: Map<Declaration, ScopedCacheWrite[]>; visitedNodes: Set<N> }>();
   const scopeCacheWrites = (scope: N) => {
     const cached = scopedWrites.get(scope);

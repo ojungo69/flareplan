@@ -98,7 +98,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 33,
+  version: 34,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],

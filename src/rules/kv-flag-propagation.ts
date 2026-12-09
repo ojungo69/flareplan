@@ -75,7 +75,7 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 43,
+  version: 44,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],

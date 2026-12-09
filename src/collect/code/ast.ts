@@ -9,6 +9,8 @@ export type N = { type: string; start: number; end: number; [field: string]: any
 
 export type NotExamined = Scope["not_examined"];
 
+export type SuperClassKind = "do" | "non_do" | "unknown";
+
 /**
  * A name declared in a function: the node it is visible in, and whether it holds the Worker env (a handler's second
  * parameter, `const e = env`) or a binding (`const kv = env.KV`, `const { KV } = env`).
@@ -54,6 +56,8 @@ export interface Ctx {
   functions: Map<string, N>;
   doBaseImports: ReadonlySet<string>;
   cfWorkersNamespaces: ReadonlySet<string>;
+  superClassCache?: Map<N, SuperClassKind>;
+  cfWorkersNsCache?: Map<N, boolean>;
   /** Object patterns that destructure the env: `const { KV } = env`, `fetch(req, { KV })`. */
   envPatterns: Set<N>;
   lineStarts: number[];
@@ -650,33 +654,113 @@ function topFunctions(program: N): Map<string, N> {
   return out;
 }
 
-export function classifySuperClass(superClass: N | null | undefined, ctx?: Ctx, seen = new Set<N>()): "do" | "non_do" | "unknown" {
+function isCfWorkersNamespace(expr: N, ctx: Ctx): boolean {
+  const cache = ctx.cfWorkersNsCache;
+  const seen = new Set<N>();
+  const path: N[] = [];
+  let cur = expr;
+  let result = false;
+  while (true) {
+    cur = unwrap(cur);
+    const cached = cache?.get(cur);
+    if (cached !== undefined) {
+      result = cached;
+      break;
+    }
+    if (cur.type !== "Identifier" || seen.has(cur)) break;
+    seen.add(cur);
+    path.push(cur);
+    const d = ctx.fnOf.has(cur) ? declarationOf(cur, ctx) : undefined;
+    if (!d || d.scope !== ctx.nodes[0]) break;
+    const { site } = d;
+    if (site.type === "ImportNamespaceSpecifier") {
+      result = ctx.cfWorkersNamespaces.has(cur.name);
+      break;
+    }
+    if (site.type !== "VariableDeclarator" || site.id?.type !== "Identifier" ||
+      !isUnwrittenModuleLocal(site.id, ctx) || !site.init || site.end > cur.start) break;
+    const cachedSite = cache?.get(site);
+    if (cachedSite !== undefined) {
+      result = cachedSite;
+      break;
+    }
+    if (seen.has(site)) break;
+    seen.add(site);
+    path.push(site);
+    cur = site.init;
+  }
+  if (cache) for (const node of path) cache.set(node, result);
+  return result;
+}
+
+export function classifySuperClass(superClass: N | null | undefined, ctx?: Ctx): SuperClassKind {
+  const cache = ctx?.superClassCache;
+  const seen = new Set<N>();
+  const path: N[] = [];
   let base = superClass;
+  let result: SuperClassKind = "non_do";
   while (base) {
     const x = unwrap(base);
-    if (seen.has(x)) return "unknown";
-    seen.add(x);
-    if (x.type === "MemberExpression") {
-      if (memberName(x) !== "DurableObject") return "unknown";
-      const obj = unwrap(x.object);
-      if (obj.type !== "Identifier" || !ctx?.fnOf.has(obj)) return "do";
-      const d = declarationOf(obj, ctx);
-      return d === undefined || (d?.site.type === "ImportNamespaceSpecifier" && ctx.cfWorkersNamespaces.has(obj.name)) ? "do" : "unknown";
+    const cached = cache?.get(x);
+    if (cached !== undefined) {
+      result = cached;
+      break;
     }
-    if (x.type !== "Identifier") return "unknown";
+    if (seen.has(x)) {
+      result = "unknown";
+      break;
+    }
+    seen.add(x);
+    path.push(x);
+    if (x.type === "MemberExpression") {
+      result = !x.optional && memberName(x) === "DurableObject" && ctx && isCfWorkersNamespace(x.object, ctx) ? "do" : "unknown";
+      break;
+    }
+    if (x.type !== "Identifier") {
+      result = "unknown";
+      break;
+    }
     const d = ctx?.fnOf.has(x) ? declarationOf(x, ctx) : undefined;
-    if (d === undefined) return x.name === "DurableObject" || ctx?.doBaseImports.has(x.name) ? "do" : "unknown";
-    if (d === null || !ctx || d.scope !== ctx.nodes[0]) return "unknown";
+    if (d === undefined) {
+      result = x.name === "DurableObject" || ctx?.doBaseImports.has(x.name) ? "do" : "unknown";
+      break;
+    }
+    if (d === null || !ctx || d.scope !== ctx.nodes[0]) {
+      result = "unknown";
+      break;
+    }
     const { site } = d;
-    if (site.type === "ImportSpecifier") return ctx.doBaseImports.has(x.name) ? "do" : "unknown";
-    if (site.id?.type !== "Identifier" || !isUnwrittenModuleLocal(site.id, ctx) || site.end > x.start) return "unknown";
+    if (site.type === "ImportSpecifier") {
+      result = ctx.doBaseImports.has(x.name) ? "do" : "unknown";
+      break;
+    }
+    // A reference can reuse a declaration's result only after that declaration has initialized.
+    if (site.id?.type !== "Identifier" || !isUnwrittenModuleLocal(site.id, ctx) || site.end > x.start) {
+      result = "unknown";
+      break;
+    }
+    const cachedSite = cache?.get(site);
+    if (cachedSite !== undefined) {
+      result = cachedSite;
+      break;
+    }
+    if (seen.has(site)) {
+      result = "unknown";
+      break;
+    }
+    seen.add(site);
+    path.push(site);
     if (site.type === "ClassDeclaration") base = site.superClass;
     else if (site.type === "VariableDeclarator" && site.init) {
       const init = unwrap(site.init);
       base = init.type === "ClassExpression" ? init.superClass : init;
-    } else return "unknown";
+    } else {
+      result = "unknown";
+      break;
+    }
   }
-  return "non_do";
+  if (cache) for (const node of path) cache.set(node, result);
+  return result;
 }
 
 export const isDurableObjectBase = (s: N | null | undefined, ctx?: Ctx): boolean => classifySuperClass(s, ctx) === "do";
@@ -906,6 +990,8 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
       }
     }
   }
+  ctx.superClassCache = new Map();
+  ctx.cfWorkersNsCache = new Map();
   // A constructor can inherit through a hoisted import or an alias whose writes are known only after indexing.
   for (const { node, param } of constructorParams) {
     if (isDoConstructor(node, ctx)) bindEnvParam(param, ctx);
