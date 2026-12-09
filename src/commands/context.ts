@@ -29,7 +29,7 @@ export type Lang = (typeof LANGS)[number];
 
 type ParseOptions = NonNullable<Parameters<typeof parseArgs>[0]>["options"];
 
-/** The parser's tokens, or null for a line it cannot read: it expands a dash-led argument as a cluster of short flags, and a huge one overflows its stack. */
+/** The parser's tokens, or null for a line it cannot read: a huge dash-led argument (read as a cluster of short flags) or a huge number of arguments overflows its stack. */
 function tokensOf(argv: string[], options: ParseOptions) {
   try {
     return parseArgs({ args: argv, options, strict: false, allowPositionals: true, tokens: true }).tokens;
@@ -44,7 +44,7 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
   const spec = { ...GLOBAL_FLAGS, ...own };
   const options = Object.fromEntries(Object.entries(spec).map(([name, type]) => [name, { type }]));
   const tokens = tokensOf(argv, options);
-  if (!tokens) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a command line FlarePlan can read (no huge argument that starts with -)", got: "an unreadable command line" });
+  if (!tokens) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a command line FlarePlan can read (fewer or shorter arguments)", got: "an unreadable command line" });
   const flags: Flags = {};
   const positionals: string[] = [];
   const errors: ErrorInfo[] = [];
