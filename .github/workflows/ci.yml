@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, so that a date in a rule or fixture, or a new release of a dependency, cannot break main unnoticed.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # engines.node is >=22.18; these are the newest releases of each supported line.
+        node: ["22", "24", "26"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm eval:dev
+
+  gates:
+    name: build, package, corpus, mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: npm package (pack, install, run)
+        run: pnpm test:pack
+      - name: false positives on the official templates
+        run: |
+          ./scripts/clean-corpus.sh > "$RUNNER_TEMP/corpus.jsonl"
+          summary='"\(length) templates, \(map(.fail + .unknown + .pass + .not_applicable) | add) results: fail \(map(.fail) | add), critical \(map(.critical) | add), unknown \(map(.unknown) | add), pass \(map(.pass) | add), not applicable \(map(.not_applicable) | add)"'
+          echo "Clean corpus: $(jq -rs "$summary" "$RUNNER_TEMP/corpus.jsonl")" >> "$GITHUB_STEP_SUMMARY"
+          if ! jq -se 'length == 12 and all(.fail == 0 and .critical == 0)' "$RUNNER_TEMP/corpus.jsonl" > /dev/null; then
+            echo "::error::Every template must have fail 0 and critical 0 (docs/eval/clean-corpus.md)."
+            cat "$RUNNER_TEMP/corpus.jsonl"
+            exit 1
+          fi
+      - name: mutation (every mutant killed)
+        run: pnpm mutation
+      - name: docs/eval/mutation.md is current
+        run: git diff --exit-code -- docs/eval/mutation.md
