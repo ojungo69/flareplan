@@ -81,14 +81,16 @@ export const decision: Command = (argv, ctx) =>
       const kept = keptConditionReviews(d, d.not_selected, ctx.now).filter((r) => !(r.candidate === review.candidate && r.condition_digest === review.condition_digest));
       const written = await ledger.write("Decision", { ...contentOf(d), condition_reviews: [...kept, review] }, { expectRevision: d.revision, actor: "human", now: ctx.now });
       const adr = await refreshAdr(root, written, ctx.now);
-      const subject = `${id}#${n.candidate}#${position}`;
+      // Identical text is one condition: the judgment covers every position where it appears.
+      const subjects = conditions.flatMap((t, i) => (t === text ? [`${id}#${n.candidate}#${i + 1}`] : []));
+      const subject = subjects.join(", ");
       return {
         parts: {
-          results: [{ decision: { id, revision: written.revision }, condition: subject, verdict: review.verdict, valid_until: review.valid_until, adr }],
+          results: [{ decision: { id, revision: written.revision }, conditions: subjects, verdict: review.verdict, valid_until: review.valid_until, adr }],
           actions: [],
           errors: [],
           // The condition's text is the agent's: shown so the person sees what they judged, but only in untrusted[].
-          untrusted: [{ source: subject, provenance: "inferred", text: text.slice(0, 300) }],
+          untrusted: [{ source: subjects[0]!, provenance: "inferred", text: text.slice(0, 300) }],
           summary: `${subject}: a person judged that the condition ${review.verdict === "holds" ? "holds" : "does not hold"}, through ${review.valid_until} (UTC)`,
         },
       };

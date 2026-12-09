@@ -6,7 +6,7 @@ import { FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import type { Model } from "../core/schema/model.ts";
-import type { ChangeImpact, CheckResult } from "../core/schema/records.ts";
+import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
 import { evaluateCondition, manualHoldsDigest } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
@@ -28,10 +28,10 @@ const base = (): Pick<CheckResult, "rule_version" | "rule_kind" | "evidence" | "
 function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: object; results: CheckResult[]; untrusted: Untrusted[] } {
   const results: CheckResult[] = [];
   const untrusted: Untrusted[] = [];
-  // The impact of the current holds judgment of a condition, once triaged, has done what the reconsider Action asks.
-  const triaged = (decision: string, text: string) => {
-    const held = manualHoldsDigest(m.decisions.find((x) => x.id === decision)!, text, m.now);
-    return impacts.some((i) => i.decision === decision && "manual" in i.trigger && i.trigger.manual === text && i.after === held && i.triage !== "open");
+  // The impact of a candidate's current holds judgment, once triaged, has done what the reconsider Action asks.
+  const triaged = (d: Decision, candidate: string, text: string) => {
+    const held = manualHoldsDigest(d, candidate, text, m.now);
+    return impacts.some((i) => i.decision === d.id && "manual" in i.trigger && i.trigger.manual === text && i.after === held && i.triage !== "open");
   };
   for (const d of m.decisions) {
     // A superseded or deprecated decision is not reconsidered (changes skips it too), so its conditions are not asked.
@@ -78,7 +78,7 @@ function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: obj
                 ? "A person judged this manual reconsider-when condition not to hold."
                 : "A manual reconsider-when condition needs a person to judge it.",
           scope: { examined: [d.id], not_examined: [] },
-          actions: state === "not_fired" ? [] : state === "fired" ? (triaged(d.id, p.manual) ? [] : [reconsider]) : [review],
+          actions: state === "not_fired" ? [] : state === "fired" ? (triaged(d, n.candidate, p.manual) ? [] : [reconsider]) : [review],
         });
         untrusted.push({ source: subject, provenance: "inferred", text: p.manual });
       }

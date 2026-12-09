@@ -167,7 +167,13 @@ async function takeOver(lockPath: string, staleRaw: string): Promise<boolean> {
   const guard = `${lockPath}.takeover`;
   if (!(await createExclusive(guard, String(process.pid)))) {
     const st = await lstat(guard).catch(() => null);
-    if (st && Date.now() - st.mtimeMs > TAKEOVER_STALE_MS) await unlink(guard).catch(() => {});
+    if (st && Date.now() - st.mtimeMs > TAKEOVER_STALE_MS) {
+      await unlink(guard).catch((e: unknown) => {
+        // Gone already is fine; an unwritable directory is not, and acquireLock reports it as E_NOT_WRITABLE.
+        const code = errno(e);
+        if (code === "EROFS" || code === "EACCES" || code === "EPERM") throw e;
+      });
+    }
     return false;
   }
   try {

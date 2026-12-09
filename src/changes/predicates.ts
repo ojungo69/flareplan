@@ -46,19 +46,14 @@ export function manualConditionStatus(d: Pick<Decision, "condition_reviews">, ca
 }
 
 /**
- * What a "holds" judgment of a manual condition is, for change impacts: the candidates and times of the valid holds
- * judgments of this text, null when there is none. A new holds judgment gives a new digest, so it is recorded as a new
- * impact even after an earlier one was triaged (two candidates with the same text share one impact, as they share
- * one trigger).
+ * The valid "holds" judgment of one candidate's manual condition, as a digest for change impacts, or null when there is
+ * none. Each candidate's judgment is its own impact, and a new holds judgment gives a new digest, so it is recorded as a
+ * new impact even after an earlier one was triaged.
  */
-export function manualHoldsDigest(d: Pick<Decision, "condition_reviews">, text: string, now: string): Digest | null {
+export function manualHoldsDigest(d: Pick<Decision, "condition_reviews">, candidate: string, text: string, now: string): Digest | null {
   const want = conditionDigest(text);
-  const today = now.slice(0, 10);
-  const held = (d.condition_reviews ?? [])
-    .filter((r) => r.condition_digest === want && r.verdict === "holds" && today <= r.valid_until)
-    .map((r) => [r.candidate, r.judged_at])
-    .sort();
-  return held.length > 0 ? digest(held) : null;
+  const r = (d.condition_reviews ?? []).find((c) => c.candidate === candidate && c.condition_digest === want);
+  return r && r.verdict === "holds" && now.slice(0, 10) <= r.valid_until ? digest({ candidate, judged_at: r.judged_at }) : null;
 }
 
 /**

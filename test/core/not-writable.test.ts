@@ -1,4 +1,4 @@
-import { chmod, readdir, stat, writeFile } from "node:fs/promises";
+import { chmod, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -70,6 +70,18 @@ describe.skipIf(asRoot)("an unwritable state root", () => {
     await writeFile(lock, JSON.stringify({ pid: 2147483646, host: hostname(), at: "2026-01-01T00:00:00.000Z", nonce: "stale" }));
     await chmod(root.ledger, 0o555);
     await expect(acquireLock(lock, 200, "ledger/.lock")).rejects.toMatchObject({ code: "E_NOT_WRITABLE", info: { path: "ledger/.lock" } });
+  });
+
+  it("is E_NOT_WRITABLE when the takeover's own stale guard cannot be removed", async () => {
+    const root = await resolveStateRoot({ repo: sb.repo });
+    const lock = join(root.ledger, ".lock");
+    await writeFile(lock, JSON.stringify({ pid: 2147483646, host: hostname(), at: "2026-01-01T00:00:00.000Z", nonce: "stale" }));
+    // A guard left by a takeover that crashed, older than the 10 s after which a waiter removes it.
+    await writeFile(`${lock}.takeover`, "2147483646");
+    const old = new Date(Date.now() - 3_600_000);
+    await utimes(`${lock}.takeover`, old, old);
+    await chmod(root.ledger, 0o555);
+    await expect(acquireLock(lock, 200, "ledger/.lock")).rejects.toMatchObject({ code: "E_NOT_WRITABLE" });
   });
 });
 

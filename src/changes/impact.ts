@@ -272,10 +272,11 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
     for (const ns of d.not_selected) {
       for (const p of ns.reconsider_when) {
         if (evaluateCondition(d, ns.candidate, p, d.deps, cur, m, absent, obligationTests) !== "fired") continue;
-        const key = canonicalize(p);
+        // A manual condition is judged per candidate, so each candidate's judgment is its own impact.
+        const key = "manual" in p ? `${canonicalize(p)}\0${ns.candidate}` : canonicalize(p);
         const hit = planned.get(key);
         if (hit) hit.reasons.push(ns.reason);
-        else if ("manual" in p) planned.set(key, { trigger: p, before: null, after: manualHoldsDigest(d, p.manual, m.now), reasons: [ns.reason], notify: true });
+        else if ("manual" in p) planned.set(key, { trigger: p, before: null, after: manualHoldsDigest(d, ns.candidate, p.manual, m.now), reasons: [ns.reason], notify: true });
         else planned.set(key, { trigger: p, ...digestsOf(p, d.deps, cur, m, false, absent, obligationTests), reasons: [ns.reason], notify: true });
       }
     }
@@ -352,7 +353,7 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
           if (matchesStored(await ledger.read("ChangeImpact", legacyId(altId)), candidate)) continue impacts;
         }
       }
-      const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === key)).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
+      const others = d.not_selected.filter((ns) => !ns.reconsider_when.some((p) => canonicalize(p) === canonicalize(pl.trigger))).map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
       const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);
       written.push(
         await ledger.write(

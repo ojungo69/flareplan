@@ -194,6 +194,34 @@ describe("decision judge, after the judgment", () => {
     expect(manual((await sb.run(["check", "--full", "--json"], at("2026-12-07"))).env?.results)).toEqual([]);
   });
 
+  it("keeps one candidate's triaged impact when another candidate's judgment of the same text ends", async () => {
+    const ledger = await openLedger(await resolveStateRoot({ repo: sb.repo }));
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
+    const other = { candidate: "other", state: "deferred" as const, reason: "r2", reconsider_when: [{ manual: FIRST }] };
+    d = await ledger.write("Decision", { ...content, not_selected: [...content.not_selected, other] }, { expectRevision: revision, actor: "agent", now: NOW });
+    await judge(["--condition", "1", "--holds"]); // status-quo, until 2027-03-06
+    await atTerminal(() => sb.run(["decision", "judge", d.id, "--candidate", "other", "--condition", "1", "--holds", "--until", "2026-12-08", "--json"], NOW));
+    const impacts = await manualImpacts(at("2026-12-07"));
+    expect(impacts).toHaveLength(2);
+    for (const i of impacts) expect((await sb.run(["change", "triage", i.id, "--verdict", "still-valid", "--json"], at("2026-12-07"))).exit).toBe(0);
+    // The other candidate's judgment ends on 2026-12-08: status-quo's impact stays triaged, nothing new to triage.
+    expect(await manualImpacts(at("2026-12-09"))).toEqual([]);
+    const held = manual((await sb.run(["check", "--full", "--json"], at("2026-12-09"))).env?.results);
+    expect(held.map((c) => [c.subject, c.status, c.actions.length])).toEqual([
+      [`${d.id}#status-quo#1`, "fail", 0],
+      [`${d.id}#other#1`, "unknown", 1],
+    ]);
+  });
+
+  it("names every position of a condition whose text appears twice", async () => {
+    const ledger = await openLedger(await resolveStateRoot({ repo: sb.repo }));
+    const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
+    d = await ledger.write("Decision", { ...content, not_selected: [{ ...content.not_selected[0]!, reconsider_when: [{ manual: FIRST }, { manual: FIRST }] }] }, { expectRevision: revision, actor: "agent", now: NOW });
+    const r = await judge(["--condition", "2", "--does-not-hold"]);
+    expect(r.env?.results[0]).toMatchObject({ conditions: [`${d.id}#status-quo#1`, `${d.id}#status-quo#2`] });
+    expect(r.env?.summary).toContain(`${d.id}#status-quo#1, ${d.id}#status-quo#2`);
+  });
+
   it("accepts a judgment that ends today", async () => {
     const r = await judge(["--condition", "1", "--does-not-hold", "--until", "2026-12-06"]);
     expect(r.exit).toBe(0);
