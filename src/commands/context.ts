@@ -27,11 +27,24 @@ const GLOBAL_FLAGS: Record<string, FlagType> = { json: "boolean", repo: "string"
 export const LANGS = ["en", "ja"] as const;
 export type Lang = (typeof LANGS)[number];
 
+type ParseOptions = NonNullable<Parameters<typeof parseArgs>[0]>["options"];
+
+/** The parser's tokens, or null for a line it cannot read: it expands a dash-led argument as a cluster of short flags, and a huge one overflows its stack. */
+function tokensOf(argv: string[], options: ParseOptions) {
+  try {
+    return parseArgs({ args: argv, options, strict: false, allowPositionals: true, tokens: true }).tokens;
+  } catch (e) {
+    if (e instanceof RangeError) return null;
+    throw e;
+  }
+}
+
 /** Unknown flags and missing values become E_VALIDATION with the offending flag, never Node's own error text. */
 export function parseFlags(argv: string[], own: Record<string, FlagType>): { flags: Flags; positionals: string[] } {
   const spec = { ...GLOBAL_FLAGS, ...own };
   const options = Object.fromEntries(Object.entries(spec).map(([name, type]) => [name, { type }]));
-  const { tokens } = parseArgs({ args: argv, options, strict: false, allowPositionals: true, tokens: true });
+  const tokens = tokensOf(argv, options);
+  if (!tokens) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a command line FlarePlan can read (no huge argument that starts with -)", got: "an unreadable command line" });
   const flags: Flags = {};
   const positionals: string[] = [];
   const errors: ErrorInfo[] = [];
@@ -64,16 +77,10 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
  */
 export function readCommandLine(argv: string[], own: Record<string, FlagType>): { help: boolean; json: boolean } {
   const options = Object.fromEntries(Object.entries({ ...GLOBAL_FLAGS, ...own }).map(([name, type]) => [name, { type }]));
-  const parse = () => parseArgs({ args: argv, options: { ...options, help: { type: "boolean", short: "h" } }, strict: false, allowPositionals: true, tokens: true }).tokens;
-  let tokens: ReturnType<typeof parse>;
-  try {
-    tokens = parse();
-  } catch {
-    // A line the parser cannot read (a huge dash-led argument overflows its stack): no help, and JSON if --json is
-    // there before --; parseFlags then fails inside runCommand's error handling, so an envelope still prints.
-    const end = argv.indexOf("--");
-    return { help: false, json: (end < 0 ? argv : argv.slice(0, end)).includes("--json") };
-  }
+  const tokens = tokensOf(argv, { ...options, help: { type: "boolean", short: "h" } });
+  // A line the parser cannot read is a usage error (parseFlags), and nothing in it tells a flag from a value: any
+  // --json counts.
+  if (!tokens) return { help: false, json: argv.includes("--json") };
   const end = tokens.findIndex((t) => t.kind === "option-terminator");
   const flags = (end < 0 ? tokens : tokens.slice(0, end)).filter((t) => t.kind === "option");
   return {

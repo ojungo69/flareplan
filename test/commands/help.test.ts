@@ -81,13 +81,18 @@ describe("help", () => {
     expect(isJson(out), out.slice(0, 200)).toBe(json);
   });
 
-  // parseArgs expands a dash-led argument as a cluster of short flags, and a huge one overflows its stack: the line is
-  // read with the command's own flag types, and a line the parser cannot read still gets an envelope.
-  it("prints an envelope for a huge dash-led argument", async () => {
+  // parseArgs expands a dash-led argument as a cluster of short flags, and a huge one overflows its stack. A known
+  // command reads its line with its own flag types, so a string flag's huge value is fine; a line the parser cannot
+  // read is a usage error, and there any --json counts, as nothing tells a flag from a value in it.
+  it("refuses a command line the parser cannot read as a usage error, with an envelope", async () => {
     const huge = `-${"a".repeat(130_000)}`;
-    for (const argv of [["proposal", "new", "REQ-x", "--key", huge, "--json"], ["start", huge, "--json"], ["bogus", huge, "--json"]]) {
-      const { out } = await raw(argv);
-      expect(JSON.parse(out), argv[0]).toMatchObject({ command: argv[0], ok: expect.any(Boolean) });
+    const fine = await raw(["proposal", "new", "REQ-x", "--key", huge, "--json"]);
+    expect(JSON.parse(fine.out)).toMatchObject({ command: "proposal" });
+    expect(JSON.parse(fine.out).errors[0]?.code).not.toBe("E_INTERNAL");
+    for (const argv of [["start", huge, "--json"], ["bogus", huge, "--json"], ["start", huge, "--", "--json"]]) {
+      const { exit, out } = await raw(argv);
+      expect(exit, argv[0]).toBe(2);
+      expect(JSON.parse(out), argv[0]).toMatchObject({ command: argv[0], errors: [{ code: "E_VALIDATION", path: "argv" }] });
     }
   });
 
