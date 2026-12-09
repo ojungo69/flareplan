@@ -256,10 +256,11 @@ describe("Codex round-34 findings", () => {
         {
           why: {
             template: "inline_type_import_unknown",
-            params: { binding: "KV", env_index: 1, config_path: "environments[1].tsconfig" },
+            params: { env_index: 1, config_path: "environments[1].tsconfig", fact_index: expect.any(Number) },
           },
         },
       ]);
+      expect(res!.actions[0]!.why.params).not.toHaveProperty("binding");
       expect(JSON.stringify(res!.actions)).not.toContain(hostileEnv);
 
       expect(configMainUntrusted(m, res!.actions)).toEqual([
@@ -272,6 +273,11 @@ describe("Codex round-34 findings", () => {
           source: "config wrangler.jsonc#environments[1].tsconfig.env",
           provenance: "observed",
           text: hostileEnv,
+        },
+        {
+          source: expect.stringMatching(/^code snapshot .+?#facts\[\d+\]\.binding$/),
+          provenance: "observed",
+          text: "KV",
         },
       ]);
     });

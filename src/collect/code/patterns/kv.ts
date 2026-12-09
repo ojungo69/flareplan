@@ -1280,19 +1280,212 @@ function branchReturn(branch: N | null): N | null {
   return last?.type === "ReturnStatement" ? last.argument : null;
 }
 
+type StaticPrimitive = boolean | number | string | bigint | null | undefined;
+
+function staticPrimitive(
+  ctx: Ctx,
+  root: Value,
+  flow: ReturnType<typeof valueFlow>,
+  depth = 0,
+  budget = { steps: 0 },
+): { value: StaticPrimitive } | null {
+  if (depth > 32 || ++budget.steps > DEPENDENCY_LIMIT) return null;
+  const value = flow.resolve(root, "condition");
+  const { node } = value;
+  if (
+    node.type === "Literal" &&
+    !node.regex &&
+    (node.value === null ||
+      typeof node.value === "boolean" ||
+      typeof node.value === "number" ||
+      typeof node.value === "string" ||
+      typeof node.value === "bigint")
+  ) {
+    return { value: node.value };
+  }
+  if (node.type === "Identifier") {
+    const fn = ctx.fnOf.get(node);
+    if (fn && !declared(node, fn)) {
+      if (node.name === "undefined") return { value: undefined };
+      if (node.name === "NaN") return { value: Number.NaN };
+      if (node.name === "Infinity") return { value: Number.POSITIVE_INFINITY };
+    }
+  }
+  if (node.type === "TemplateLiteral" && (node.expressions as N[]).length === 0) {
+    return { value: node.quasis[0]?.value?.cooked ?? node.quasis[0]?.value?.raw ?? "" };
+  }
+  if (node.type === "UnaryExpression") {
+    if (node.operator === "void") return { value: undefined };
+    if (node.operator === "!") {
+      const t = staticTruthiness(ctx, { ...value, node: node.argument }, flow, depth + 1, budget);
+      return t === null ? null : { value: !t };
+    }
+  }
+  const n = flow.evalStaticNumber(value);
+  return n !== null ? { value: n } : null;
+}
+
+function staticTruthiness(
+  ctx: Ctx,
+  root: Value,
+  flow: ReturnType<typeof valueFlow>,
+  depth = 0,
+  budget = { steps: 0 },
+): boolean | null {
+  if (depth > 32 || ++budget.steps > DEPENDENCY_LIMIT) return null;
+  const value = flow.resolve(root, "condition");
+  const { node } = value;
+  const at = (n: N): Value => ({ ...value, node: n });
+  if (node.type === "Literal") return node.regex ? true : Boolean(node.value);
+  if (
+    node.type === "ObjectExpression" ||
+    node.type === "ArrayExpression" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression" ||
+    node.type === "ClassExpression"
+  ) {
+    return true;
+  }
+  if (node.type === "TemplateLiteral") {
+    if ((node.quasis as N[]).some((q) => (q.value?.cooked ?? q.value?.raw ?? "").length > 0)) return true;
+    return (node.expressions as N[]).length === 0 ? false : null;
+  }
+  if (node.type === "Identifier") {
+    const fn = ctx.fnOf.get(node);
+    if (fn && !declared(node, fn)) {
+      if (node.name === "undefined" || node.name === "NaN") return false;
+      if (node.name === "Infinity") return true;
+    }
+    return null;
+  }
+  if (node.type === "UnaryExpression") {
+    if (node.operator === "!") {
+      const inner = staticTruthiness(ctx, at(node.argument), flow, depth + 1, budget);
+      return inner === null ? null : !inner;
+    }
+    if (node.operator === "void") return false;
+    if (node.operator === "typeof") return true;
+    if (node.operator === "+" || node.operator === "-") {
+      const n = flow.evalStaticNumber(value);
+      return n === null ? null : n !== 0 && !Number.isNaN(n);
+    }
+    return null;
+  }
+  if (node.type === "LogicalExpression") {
+    if (node.operator === "&&") {
+      const l = staticTruthiness(ctx, at(node.left), flow, depth + 1, budget);
+      if (l === false) return false;
+      const r = staticTruthiness(ctx, at(node.right), flow, depth + 1, budget);
+      if (r === false) return false;
+      return l === true && r === true ? true : null;
+    }
+    if (node.operator === "||") {
+      const l = staticTruthiness(ctx, at(node.left), flow, depth + 1, budget);
+      if (l === true) return true;
+      const r = staticTruthiness(ctx, at(node.right), flow, depth + 1, budget);
+      if (r === true) return true;
+      return l === false && r === false ? false : null;
+    }
+    if (node.operator === "??") {
+      const lp = staticPrimitive(ctx, at(node.left), flow, depth + 1, budget);
+      if (lp !== null) {
+        return lp.value === null || lp.value === undefined
+          ? staticTruthiness(ctx, at(node.right), flow, depth + 1, budget)
+          : Boolean(lp.value);
+      }
+      if (
+        node.left.type === "ObjectExpression" ||
+        node.left.type === "ArrayExpression" ||
+        node.left.type === "FunctionExpression" ||
+        node.left.type === "ArrowFunctionExpression" ||
+        node.left.type === "ClassExpression"
+      ) {
+        return true;
+      }
+      return null;
+    }
+    return null;
+  }
+  if (node.type === "ConditionalExpression") {
+    const t = staticTruthiness(ctx, at(node.test), flow, depth + 1, budget);
+    if (t === true) return staticTruthiness(ctx, at(node.consequent), flow, depth + 1, budget);
+    if (t === false) return staticTruthiness(ctx, at(node.alternate), flow, depth + 1, budget);
+    const c = staticTruthiness(ctx, at(node.consequent), flow, depth + 1, budget);
+    const a = staticTruthiness(ctx, at(node.alternate), flow, depth + 1, budget);
+    return c !== null && c === a ? c : null;
+  }
+  if (node.type === "SequenceExpression" && (node.expressions as N[]).length > 0) {
+    return staticTruthiness(ctx, at((node.expressions as N[]).at(-1)!), flow, depth + 1, budget);
+  }
+  if (node.type === "BinaryExpression") {
+    if (node.operator === "<" || node.operator === "<=" || node.operator === ">" || node.operator === ">=") {
+      const lv = flow.evalStaticNumber(at(node.left));
+      const rv = flow.evalStaticNumber(at(node.right));
+      if (lv !== null && rv !== null) {
+        return node.operator === "<" ? lv < rv : node.operator === "<=" ? lv <= rv : node.operator === ">" ? lv > rv : lv >= rv;
+      }
+    } else if (node.operator === "===" || node.operator === "!==" || node.operator === "==" || node.operator === "!=") {
+      const lp = staticPrimitive(ctx, at(node.left), flow, depth + 1, budget);
+      const rp = staticPrimitive(ctx, at(node.right), flow, depth + 1, budget);
+      if (lp !== null && rp !== null) {
+        return node.operator === "==="
+          ? lp.value === rp.value
+          : node.operator === "!=="
+            ? lp.value !== rp.value
+            : node.operator === "=="
+              ? lp.value == rp.value
+              : lp.value != rp.value;
+      }
+    }
+    const n = flow.evalStaticNumber(value);
+    return n !== null ? n !== 0 && !Number.isNaN(n) : null;
+  }
+  if (node.type === "CallExpression") {
+    const callee = unwrap(node.callee);
+    const cfn = ctx.fnOf.get(callee);
+    if (
+      callee.type === "Identifier" &&
+      callee.name === "Boolean" &&
+      cfn &&
+      !declared(callee, cfn) &&
+      !(node.arguments as N[]).some((a) => a.type === "SpreadElement")
+    ) {
+      if ((node.arguments as N[]).length === 0) return false;
+      if ((node.arguments as N[]).length === 1) return staticTruthiness(ctx, at((node.arguments as N[])[0]!), flow, depth + 1, budget);
+    }
+    const n = flow.evalStaticNumber(value);
+    return n !== null ? n !== 0 && !Number.isNaN(n) : null;
+  }
+  return null;
+}
+
 /** Only comparisons that must be true to reach the cache return can establish freshness. */
-function requiredComparisons(test: N, truth: boolean, flow: ReturnType<typeof valueFlow>): { low: Value; high: Value }[] {
+function requiredComparisons(ctx: Ctx, test: N, truth: boolean, flow: ReturnType<typeof valueFlow>): { low: Value; high: Value }[] {
   const pending = [{ value: { node: test, frame: null } as Value, truth }];
   const out: { low: Value; high: Value }[] = [];
   for (const path of pending) {
     if (pending.length > DEPENDENCY_LIMIT) return [];
     const value = flow.resolve(path.value, "condition");
+    const truthy = staticTruthiness(ctx, value, flow);
+    if (truthy === !path.truth) return [];
     const { node } = value;
     const at = (node: N) => ({ ...value, node });
     if (node.type === "UnaryExpression" && node.operator === "!") {
       pending.push({ value: at(node.argument), truth: !path.truth });
     } else if (node.type === "LogicalExpression" && node.operator === (path.truth ? "&&" : "||")) {
       pending.push({ value: at(node.left), truth: path.truth }, { value: at(node.right), truth: path.truth });
+    } else if (node.type === "LogicalExpression" && node.operator === "||" && path.truth) {
+      if (staticTruthiness(ctx, at(node.left), flow) === false) pending.push({ value: at(node.right), truth: true });
+      else if (staticTruthiness(ctx, at(node.right), flow) === false) pending.push({ value: at(node.left), truth: true });
+    } else if (node.type === "LogicalExpression" && node.operator === "&&" && !path.truth) {
+      if (staticTruthiness(ctx, at(node.left), flow) === true) pending.push({ value: at(node.right), truth: false });
+      else if (staticTruthiness(ctx, at(node.right), flow) === true) pending.push({ value: at(node.left), truth: false });
+    } else if (node.type === "ConditionalExpression") {
+      const t = staticTruthiness(ctx, at(node.test), flow);
+      if (t === true) pending.push({ value: at(node.consequent), truth: path.truth });
+      else if (t === false) pending.push({ value: at(node.alternate), truth: path.truth });
+    } else if (node.type === "SequenceExpression" && (node.expressions as N[]).length > 0) {
+      pending.push({ value: at((node.expressions as N[]).at(-1)!), truth: path.truth });
     } else if (node.type === "BinaryExpression") {
       const op = path.truth
         ? node.operator
@@ -1363,9 +1556,17 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
   };
   const isPersistentOwner = (owner: Declaration): boolean =>
     ctx.fnOf.get(owner.site)?.node === null && !within(owner.site, scope);
+  const isUnreachableInScope = (node: N): boolean => {
+    for (let cur = node, p = ctx.parent.get(cur); p && p !== scope; cur = p, p = ctx.parent.get(p)) {
+      if (p.type !== "IfStatement") continue;
+      const t = staticTruthiness(ctx, { node: p.test, frame: null }, flow);
+      if ((t === false && p.consequent === cur) || (t === true && p.alternate === cur)) return true;
+    }
+    return false;
+  };
   for (const guard of nodesWithin(ctx, scope)) {
     const block = ctx.parent.get(guard);
-    if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope) continue;
+    if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope || isUnreachableInScope(guard)) continue;
     const yes = branchReturn(guard.consequent);
     const no = branchReturn(guard.alternate);
     if (!!yes === !!no) continue;
@@ -1382,7 +1583,7 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
       }
       return g;
     };
-    for (const { low, high } of requiredComparisons(guard.test, yes !== null, flow)) {
+    for (const { low, high } of requiredComparisons(ctx, guard.test, yes !== null, flow)) {
       const bound = cacheBound(ctx, low, high, scope, flow);
       if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
       const g = groupFor(bound.field);

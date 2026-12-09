@@ -160,7 +160,7 @@ function withWatched(p: ProposalInput, m: Model, cited: DecisionDeps, keep?: Dec
         for (const [k, d] of Object.entries(keep.code)) {
           const path = CodeKey.safeParse(k).success ? codeFile(k) : k;
           if (!Object.hasOwn(deps.code, k) && !Object.hasOwn(deps.code, path) && matchesCodeGlob(path, w.code_changed) && !absent?.has(path) && notExamined(m, path)) {
-            deps.code[k] = d;
+            deps.code[path] = d;
           }
         }
       }

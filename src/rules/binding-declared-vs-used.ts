@@ -87,7 +87,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 30,
+  version: 31,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -421,21 +421,22 @@ export const bindingDeclaredVsUsed: Rule = {
         const envRef = isDefault ? "default" : `environments[${envIndex}]`;
         const configPath = isDefault ? "tsconfig" : `environments[${envIndex}].tsconfig`;
         const actionSubject = `${envRef}.${name}`;
+        const factIndex = m.code.facts.indexOf(facts[0]!);
         out.push(
           result(rule, {
             ...base,
             status: "unknown",
             severity: "high",
-            message: `${name} may be pulled in through an inline type-only import/re-export whose runtime retention is unknown, and is not confirmed declared for ${envRef}.`.slice(0, 500),
+            message: `A binding used in code may be pulled in through an inline type-only import/re-export whose runtime retention is unknown, and is not confirmed declared for ${envRef}.`.slice(0, 500),
             evidence: [...codeRefs, ...(fromTop ? [{ type: "config" as const, file: config.file, path: configKeyOf(fromTop) }] : [])],
             actions: [
               makeAction(`binding.declared-vs-used:${actionSubject}`, {
                 kind: "ask_user",
                 actor: "user",
                 template: "inline_type_import_unknown",
-                params: { binding: name, env_index: envIndex, config_path: configPath },
+                params: { env_index: envIndex, config_path: configPath, fact_index: factIndex },
                 argv: ["check"],
-                doneWhen: `tsconfig sets verbatimModuleSyntax explicitly, the import uses import type / export type, or ${name} is declared in ${envRef}`.slice(0, 300),
+                doneWhen: `tsconfig sets verbatimModuleSyntax explicitly, the import uses import type / export type, or the referenced binding is declared in ${envRef}`.slice(0, 300),
               }),
             ],
           }),
@@ -464,7 +465,7 @@ export const bindingDeclaredVsUsed: Rule = {
   },
 };
 
-/** External environment names and real Wrangler config paths for unresolved main and inline-type actions (spec §13.2). */
+/** External environment and binding names and real Wrangler config paths for unresolved main and inline-type actions (spec §13.2). */
 export function configMainUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
   const cfg = model?.config;
   if (!cfg) return [];
@@ -487,10 +488,18 @@ export function configMainUntrusted(model: Model | null, actions: readonly Actio
     if (!env) continue;
     const isTopLevel = ei === 0 && env.name === "default";
     if (a.why.template === "inline_type_import_unknown") {
-      if (isTopLevel) continue;
-      const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : `environments[${ei}].tsconfig`;
-      push(`config ${cfg.file}#${configPath}.wrangler_path`, pathKey(["env", env.name, "tsconfig"]));
-      push(`config ${cfg.file}#${configPath}.env`, env.name);
+      const configPath =
+        typeof a.why.params.config_path === "string" ? a.why.params.config_path : isTopLevel ? "tsconfig" : `environments[${ei}].tsconfig`;
+      if (!isTopLevel) {
+        push(`config ${cfg.file}#${configPath}.wrangler_path`, pathKey(["env", env.name, "tsconfig"]));
+        push(`config ${cfg.file}#${configPath}.env`, env.name);
+      }
+      const fi = a.why.params.fact_index;
+      const code = model?.code;
+      const fact = code && typeof fi === "number" ? code.facts[fi] : undefined;
+      if (fact?.kind === "env.use") {
+        push(`code snapshot ${code!.id}#facts[${fi}].binding`, fact.binding);
+      }
       continue;
     }
     if (a.why.template === "config_unexamined_main") {
