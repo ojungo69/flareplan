@@ -12,6 +12,8 @@ const MIN_LENGTH = 8;
 
 export const configPlaintextSecret: Rule = {
   id: "config.plaintext-secret",
+  summary:
+    "No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.",
   version: 2,
   kind: "heuristic",
   maturity: "draft",

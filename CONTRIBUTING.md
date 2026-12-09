@@ -57,12 +57,15 @@ where they quote it.
 
 ### Adding or changing a rule
 
-- A rule is one file in `src/rules/`, listed in `ALL_RULES` in `src/rules/index.ts`.
+- A rule is one file in `src/rules/`, listed in `ALL_RULES` in `src/rules/index.ts`. Its `summary` says what it checks;
+  `pnpm docs:rules` regenerates `docs/rules.md` from the registry (a test fails while that file is stale).
 - A deterministic rule passes only on documented or observed evidence. A heuristic rule passes only with provenance
   `tested`: a registered test passed and its negative control failed.
 - Every `unknown` carries an Action whose `done_when` can actually become true. Check that it can.
 - A denied (403) or partial listing, or an incomplete code scan, never means absent.
 - If the rule protects an honesty rule, add a mutant for it to `scripts/mutation.ts`.
+- Both READMEs show a real `check --json` envelope. When a change alters it (a `kv.atomic-requirement` version bump,
+  for example), `test/readme-example.test.ts` fails with the difference: copy the new output into both READMEs.
 
 ### Fixtures
 

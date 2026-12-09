@@ -1,0 +1,14 @@
+{
+  "name": "flareplan",
+  "owner": { "name": "The FlarePlan authors" },
+  "metadata": {
+    "description": "FlarePlan for Claude Code: evidence-carrying, re-verifiable design decisions for Cloudflare Workers projects."
+  },
+  "plugins": [
+    {
+      "name": "flareplan",
+      "source": "./plugin",
+      "description": "The flareplan skill and two optional hooks; they run the FlarePlan CLI installed next to this plugin."
+    }
+  ]
+}

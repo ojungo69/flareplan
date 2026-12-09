@@ -40,6 +40,8 @@ export function coverageAction(op: OpName, coverage: OpCoverage | undefined, cfV
 
 export const snapshotCoverage: Rule = {
   id: "snapshot.coverage",
+  summary:
+    "The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it.",
   version: 9,
   kind: "deterministic",
   maturity: "reviewed",

@@ -131,20 +131,22 @@ describe("adversarial pages", () => {
   // 0.7 s each. The 1.3 million one-line sections of the last run took 5.4 s there and about 3.3 s now (up to 4 s inside
   // the full suite), so its budget catches only a slowdown of about 2 times or more. Each run has its own budget, so one
   // run slowing down fails even when the others stay fast. It counts this process's CPU time, not the clock: other
-  // processes on a loaded machine stretch the clock many times over.
+  // processes on a loaded machine stretch the clock many times over. A GitHub-hosted runner spends about three times a
+  // developer machine's CPU time on the same page (9.2 s for the last run on Node 24), so on CI the budgets are three
+  // times larger: there they catch only a larger slowdown, and the local run before each commit keeps the tight one.
   it.each<[string, number]>([
     ["[", 2_000],
     ["![", 2_000],
     ["<!--", 2_000],
     ["\\[", 2_000],
     ["# a\n", 8_000],
-  ])("splits and checks a 5 MB page of %j in under %i ms of CPU", { timeout: 120_000 }, (unit, budget) => {
+  ])("splits and checks a 5 MB page of %j in under %i ms of CPU (three times that on CI)", { timeout: 120_000 }, (unit, budget) => {
     const page = unit.repeat(Math.floor((5 * 1024 * 1024) / unit.length));
     const before = process.cpuUsage();
     expect(findQuote(page, "not there").found).toBe(false);
     expect(isSuspicious(page)).toBe(false);
     const { user, system } = process.cpuUsage(before);
-    expect((user + system) / 1000).toBeLessThan(budget);
+    expect((user + system) / 1000).toBeLessThan(process.env.CI === "true" ? 3 * budget : budget);
   });
 
   it("drops a comment up to its first closing mark, whatever its length, and keeps text after an unclosed one", () => {

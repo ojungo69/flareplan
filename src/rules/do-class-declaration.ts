@@ -12,6 +12,8 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
+  summary:
+    "Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.",
   version: 34,
   kind: "heuristic",
   maturity: "draft",

@@ -27,11 +27,24 @@ const GLOBAL_FLAGS: Record<string, FlagType> = { json: "boolean", repo: "string"
 export const LANGS = ["en", "ja"] as const;
 export type Lang = (typeof LANGS)[number];
 
+type ParseOptions = NonNullable<Parameters<typeof parseArgs>[0]>["options"];
+
+/** The parser's tokens, or null for a line it cannot read: a huge dash-led argument (read as a cluster of short flags) or a huge number of arguments overflows its stack. */
+function tokensOf(argv: string[], options: ParseOptions) {
+  try {
+    return parseArgs({ args: argv, options, strict: false, allowPositionals: true, tokens: true }).tokens;
+  } catch (e) {
+    if (e instanceof RangeError) return null;
+    throw e;
+  }
+}
+
 /** Unknown flags and missing values become E_VALIDATION with the offending flag, never Node's own error text. */
 export function parseFlags(argv: string[], own: Record<string, FlagType>): { flags: Flags; positionals: string[] } {
   const spec = { ...GLOBAL_FLAGS, ...own };
   const options = Object.fromEntries(Object.entries(spec).map(([name, type]) => [name, { type }]));
-  const { tokens } = parseArgs({ args: argv, options, strict: false, allowPositionals: true, tokens: true });
+  const tokens = tokensOf(argv, options);
+  if (!tokens) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a command line FlarePlan can read (fewer or shorter arguments)", got: "an unreadable command line" });
   const flags: Flags = {};
   const positionals: string[] = [];
   const errors: ErrorInfo[] = [];
@@ -53,6 +66,27 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
   const [first, ...rest] = errors;
   if (first) throw new FlareplanError(first.code, first, rest);
   return { flags, positionals };
+}
+
+/**
+ * Reads a command line as the command's own parser does (`own` are its flags), before anything is validated:
+ * - `help`: `--help` or `-h` is a flag of its own, not a string flag's value (`--value -h`), not after `--`, and not
+ *   part of a cluster of short flags (`-xh`, or `-changed` mistyped for `--changed`);
+ * - `json`: `--json` is a flag, or the value a string flag took (`--repo --json`), so the usage error that follows
+ *   still prints in the format asked for; after `--` it is text.
+ */
+export function readCommandLine(argv: string[], own: Record<string, FlagType>): { help: boolean; json: boolean } {
+  const options = Object.fromEntries(Object.entries({ ...GLOBAL_FLAGS, ...own }).map(([name, type]) => [name, { type }]));
+  const tokens = tokensOf(argv, { ...options, help: { type: "boolean", short: "h" } });
+  // A line the parser cannot read is a usage error (parseFlags), and nothing in it tells a flag from a value: any
+  // --json counts.
+  if (!tokens) return { help: false, json: argv.includes("--json") };
+  const end = tokens.findIndex((t) => t.kind === "option-terminator");
+  const flags = (end < 0 ? tokens : tokens.slice(0, end)).filter((t) => t.kind === "option");
+  return {
+    help: flags.some((t) => t.name === "help" && (argv[t.index] === "--help" || argv[t.index] === "-h")),
+    json: flags.some((t) => (t.name === "json" && argv[t.index] === "--json") || (t.value === "--json" && !t.inlineValue)),
+  };
 }
 
 /** Display language of reports and explanations; parseFlags already refused any other value. */
@@ -92,7 +126,12 @@ export async function runCommand(
   body: (args: { flags: Flags; positionals: string[]; known: Known }) => Promise<CommandOutput>,
 ): Promise<number> {
   // Known before parsing, so a usage error still prints in the requested format.
-  const json = argv.includes("--json");
+  const { help: helpAsked, json } = readCommandLine(argv, own);
+  if (helpAsked) {
+    // help.ts imports this module, so it is loaded only when asked for.
+    const { help } = await import("./help.ts");
+    return help([command, ...(json ? ["--json"] : [])], ctx);
+  }
   // Filled by the body as soon as it holds a raw value (e.g. account IDs from `cf auth whoami`), so the error path
   // redacts them too (spec §14).
   const known: Known = { accountIds: [], canaries: [] };

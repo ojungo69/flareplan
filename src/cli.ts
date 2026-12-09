@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type CommandContext, runCommand } from "./commands/context.ts";
+import { type CommandContext, readCommandLine, runCommand } from "./commands/context.ts";
+import { help } from "./commands/help.ts";
 import { COMMANDS } from "./commands/index.ts";
 import { httpFetcher } from "./collect/sources/fetcher.ts";
 import { didYouMean, FlareplanError } from "./core/errors.ts";
@@ -21,11 +22,16 @@ export async function main(argv: string[], ctx: CommandContext = realContext()):
     return 0;
   }
   const command = name !== undefined && Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
+  // A command reads its own line, --help included (runCommand), with its flag types; nothing reads it here first.
   if (command) return command(rest, ctx);
+  // Without a known command, only the global flags are read: --json after -- is text, as for every command.
+  const json = readCommandLine(argv, {}).json ? ["--json"] : [];
+  const asked = (a: string | undefined) => a === "--help" || a === "-h";
+  if (name === undefined || asked(name) || (name === "--json" && asked(rest[0]))) return help(json, ctx);
   // Only --json is passed on, so a usage error is not hidden behind an unrelated flag error.
   const names = Object.keys(COMMANDS);
-  return runCommand(ctx, name ?? "flareplan", argv.filter((a) => a === "--json"), {}, async () => {
-    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a command", got: name ?? "missing", allowed: names, did_you_mean: name === undefined ? [] : didYouMean(name, names) });
+  return runCommand(ctx, name, json, {}, async () => {
+    throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a command", got: name, allowed: names, did_you_mean: didYouMean(name, names) });
   });
 }
 

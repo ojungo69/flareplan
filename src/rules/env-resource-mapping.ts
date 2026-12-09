@@ -90,6 +90,8 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
 
 export const envResourceMapping: Rule = {
   id: "env.resource-mapping",
+  summary:
+    "A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown.",
   version: 8,
   kind: "deterministic",
   maturity: "reviewed",

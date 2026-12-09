@@ -80,6 +80,8 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
+  summary:
+    "Every fact, code key and account observation a recorded decision cites still resolves; a missing one fails, and one that is not current or cannot be checked is unknown.",
   version: 10,
   kind: "deterministic",
   maturity: "reviewed",

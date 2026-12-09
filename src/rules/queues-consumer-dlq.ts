@@ -11,6 +11,8 @@ import { result, type Rule } from "./types.ts";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
+  summary:
+    "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
   version: 14,
   kind: "heuristic",
   maturity: "draft",
