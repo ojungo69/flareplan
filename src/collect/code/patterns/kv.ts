@@ -1525,8 +1525,10 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     for (let qi = 0; qi < queue.length; qi++) {
       const item = queue[qi]!;
       if (item.kind === "expr") {
-        let cur = item.node;
+        const cur = item.node;
         const { relPath, frame, depth } = item;
+        const curFn = frame?.fn ?? ctx.fnOf.get(cur)?.node ?? null;
+        if (isUnreachableIn(cur, curFn, frame)) continue;
         const p = ctx.parent.get(cur);
         if (!p) continue;
         if (isTransparentParent(p, cur)) {
@@ -1602,7 +1604,6 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
           continue;
         }
         if (p.type === "AssignmentExpression" && p.right === cur) {
-          if (isUnreachableIn(p, frame?.fn ?? ctx.fnOf.get(p)?.node ?? null, frame)) continue;
           const currentFn = frame?.fn ?? ctx.fnOf.get(p)?.node ?? scope;
           const target = cacheAccess({ node: p.left, frame }, true);
           if (target) {
@@ -1622,7 +1623,6 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
           if (argIdx >= 0 && cur.type !== "SpreadElement") {
             const mut = isObjectMutatingBuiltin(p);
             if (mut?.kind === "assign" && argIdx >= 1) {
-              if (isUnreachableIn(p, frame?.fn ?? ctx.fnOf.get(p)?.node ?? null, frame)) continue;
               const overwrittenLater =
                 relPath.length > 0 &&
                 (p.arguments as N[]).slice(argIdx + 1).some((later) => {

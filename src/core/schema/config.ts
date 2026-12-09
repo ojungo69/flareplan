@@ -78,6 +78,7 @@ export const EnvConfig = z.object({
   name: z.string(),
   main: z.string().nullable().optional(),
   main_inherited: z.boolean().optional(),
+  inherited_binding_keys: z.array(z.string()).optional(),
   worker_name: z.string().nullable(),
   worker_name_provenance: z.enum(["documented", "inferred"]),
   account_id_hash: Digest.nullable(),

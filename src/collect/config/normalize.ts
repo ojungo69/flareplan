@@ -154,8 +154,24 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
   return out;
 }
 
+function topKeyOfBinding(b: Binding): string {
+  switch (b.type) {
+    case "kv": return "kv_namespaces";
+    case "d1": return "d1_databases";
+    case "r2": return "r2_buckets";
+    case "queue_producer": return "queues";
+    case "durable_object": return "durable_objects";
+    case "service": return "services";
+    case "var": return "vars";
+    case "other": return b.config_key;
+  }
+}
+
 /** `open`: the environment's own keys are not all known (a spread, a non-literal value), so its name may be set unseen. */
-function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, open = false, mainInherited = false): EnvConfig {
+function envOf(
+  name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>,
+  open = false, mainInherited = false, inheritedKeys?: ReadonlySet<string>,
+): EnvConfig {
   const queues = isObj(v.queues) ? v.queues : {};
   const exportsMap = isObj(v.exports) ? v.exports : {};
   const topName = str(top.name);
@@ -169,15 +185,18 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: 
       reason: homeMain ? HOME_PATH_REASON : "is not a non-empty string, so the entrypoint is not known",
     });
   }
+  const bindings = bindingsOf(v, unresolved, cleared);
+  const inheritedBindingKeys = [...(inheritedKeys ?? [])].filter((k) => bindings.some((b) => topKeyOfBinding(b) === k)).sort();
   return {
     name,
     main,
     ...(mainInherited ? { main_inherited: true } : {}),
+    ...(inheritedBindingKeys.length > 0 ? { inherited_binding_keys: inheritedBindingKeys } : {}),
     worker_name: own ? str(v.name) : topName && !open ? `${topName}-${name}` : null,
     // The documented env-worker-name rule is a naming convention, not something the config states.
     worker_name_provenance: own ? "documented" : "inferred",
     account_id_hash: typeof v.account_id === "string" ? digestText(v.account_id) : null,
-    bindings: bindingsOf(v, unresolved, cleared),
+    bindings,
     queue_consumers: (Array.isArray(queues.consumers)
       ? queues.consumers.flatMap((entry, rawIndex) => (isObj(entry) ? [{ entry, rawIndex }] : []))
       : []
@@ -295,6 +314,7 @@ export function normalizeConfig(
     const unresolved: Unresolved = [];
     if (!isObj(raw)) unresolved.push({ key: "*", reason: "this environment is not an object, so none of its keys are known" });
     const effective: Obj = { ...own };
+    const inheritedKeys = new Set<string>();
     // An environment whose own keys are not all known (a spread over it) may override what it would inherit.
     const open = !isObj(raw) || (lost.get(name)?.has("*") ?? false);
     const envLost = lost.get(name) ?? new Set<string>();
@@ -319,7 +339,10 @@ export function normalizeConfig(
       // Top-level-only keys apply to the Worker as a whole and so to every environment (env-top-level-only); an
       // inherited key is the environment's for certain only when nothing unseen there may override it.
       const blocked = (lost.get(name)?.has(key) || lost.get(name)?.has(topKey)) ?? false;
-      if ((s === "top_level_only" || (s === "inherited" && !open && !blocked)) && Object.hasOwn(root, key)) effective[key] = root[key];
+      if ((s === "top_level_only" || (s === "inherited" && !open && !blocked)) && Object.hasOwn(root, key)) {
+        effective[key] = root[key];
+        if (BINDING_KEYS.includes(topKey)) inheritedKeys.add(topKey);
+      }
       if ((lostTop.has(key) || blocked) && (s === "inherited" || s === "unknown")) unresolved.push({ key, reason: DYNAMIC_REASON });
       else if (s === "unknown") unresolved.push({ key, reason: known(topKey) ? "inheritance of this key is unknown" : "key is not in the inheritance table" });
     }
@@ -329,7 +352,7 @@ export function normalizeConfig(
       !Object.hasOwn(own, "main") &&
       (Object.hasOwn(effective, "main") || ((lostTop.has("main") || lostTop.has("*")) && !open && !envLost.has("main")));
     // An environment whose own keys are not all known may set its own name: none is guessed for it.
-    return envOf(name, effective, root, unresolved, cleared, open, mainInherited);
+    return envOf(name, effective, root, unresolved, cleared, open, mainInherited, inheritedKeys);
   });
   if (meta) meta.tsconfigs = [topTs, ...namedTs];
 

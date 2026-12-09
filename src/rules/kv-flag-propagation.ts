@@ -38,7 +38,10 @@ function appCacheSeconds(env: EnvConfig, f: Extract<CodeFact, { kind: "kv.flag-r
 }
 
 /** Compare the duration for which the two cache layers can retain a stale read in each environment. */
-function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number {
+function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number | null {
+  const hasReachability = f.used_by_envs !== undefined || f.used_by !== undefined;
+  if (f.used_by_envs !== undefined && f.used_by_envs.length === 0) return null;
+  if (f.used_by_envs === undefined && f.used_by !== undefined && f.used_by.length === 0) return null;
   const ttlVar = f.cache_ttl_var ?? f.cache_ttl_ms_var;
   const ttlUnits = f.cache_ttl_var === undefined ? 1000 : 1;
   // A configured TTL replaces the default. If its value could not be read, only the minimum valid TTL is known.
@@ -54,23 +57,25 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
     const entryPath = resolveConfigPath(posix.dirname(m.config.file), rawMain);
     return entryPath !== null && f.used_by.includes(entryPath);
   });
+  if (m.config !== null && hasReachability && envs.length === 0) return null;
+  if (envs.length > 0) {
+    return envs.reduce((longest, env) => {
+      const ttl = varSeconds(env, ttlVar, ttlUnits);
+      const kv = ttl !== undefined && Number.isSafeInteger(ttl) && ttl >= MIN_TTL_SECONDS ? ttl : fallback;
+      const app = appCacheSeconds(env, f);
+      return Math.max(longest, kv + app);
+    }, 0);
+  }
   const hasVarAppBound =
     f.cache_ms_var !== null || (f.cache_ms_vars?.length ?? 0) > 0 || (f.cache_ms_nonzero_vars?.length ?? 0) > 0;
-  const staticOnlyFallback =
-    envs.length === 0 && !hasVarAppBound && typeof f.cache_ms_max_ms === "number" && Number.isFinite(f.cache_ms_max_ms)
-      ? fallback + Math.max(0, f.cache_ms_max_ms) / 1000
-      : fallback;
-  return envs.reduce((longest, env) => {
-    const ttl = varSeconds(env, ttlVar, ttlUnits);
-    const kv = ttl !== undefined && Number.isSafeInteger(ttl) && ttl >= MIN_TTL_SECONDS ? ttl : fallback;
-    const app = appCacheSeconds(env, f);
-    return Math.max(longest, kv + app);
-  }, staticOnlyFallback);
+  return !hasVarAppBound && typeof f.cache_ms_max_ms === "number" && Number.isFinite(f.cache_ms_max_ms)
+    ? fallback + Math.max(0, f.cache_ms_max_ms) / 1000
+    : fallback;
 }
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 41,
+  version: 42,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -93,7 +98,8 @@ export const kvFlagPropagation: Rule = {
       });
       const tightest = limits.sort((a, b) => a.max - b.max)[0];
       const evidence = [{ type: "code" as const, key: f.key }, ...factRefs("SF-kv-eventual-60s")];
-      if (tightest !== undefined && tightest.max < cacheDelay(m, f)) {
+      const delay = cacheDelay(m, f);
+      if (tightest !== undefined && delay !== null && tightest.max < delay) {
         out.push(result(kvFlagPropagation, {
           subject: f.key,
           status: "fail",

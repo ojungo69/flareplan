@@ -239,13 +239,13 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
   }
   const importAliases = new Map<string, { imported: string; from: string; line: number }>();
   for (const s of program.body as N[]) {
-    if (s.type === "FunctionDeclaration" && !s.declare && s.id?.type === "Identifier") knownNonDo.add(s.id.name);
+    if (s.type === "FunctionDeclaration" && !s.declare && s.id?.type === "Identifier" && isUnwrittenModuleLocal(s.id, ctx)) knownNonDo.add(s.id.name);
   }
   for (const s of program.body as N[]) {
     const decl = s.type === "ExportNamedDeclaration" && s.exportKind !== "type" ? s.declaration : s;
     if (!decl || decl.declare) continue;
     if ((decl.type === "FunctionDeclaration" || decl.type === "TSEnumDeclaration" || decl.type === "ClassDeclaration") && decl.id?.type === "Identifier") {
-      if (!classLocals.has(decl.id.name)) knownNonDo.add(decl.id.name);
+      if (!classLocals.has(decl.id.name) && isUnwrittenModuleLocal(decl.id, ctx)) knownNonDo.add(decl.id.name);
       continue;
     }
     if (decl.type !== "VariableDeclaration") continue;
@@ -297,8 +297,12 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
     } else if (s.type === "ExportDefaultDeclaration" && s.exportKind !== "type") {
       const d = unwrap(s.declaration);
       if (d.type === "ClassDeclaration" || d.type === "ClassExpression") {
-        if (d.type === "ClassDeclaration" && d.id?.type === "Identifier") initialized.add(d.id.name);
-        named.push({ exported: "default", local: d.type === "ClassDeclaration" && d.id?.type === "Identifier" ? d.id.name : "default", from: null });
+        if (d.type === "ClassDeclaration" && d.id?.type === "Identifier") {
+          initialized.add(d.id.name);
+          named.push({ exported: "default", local: isUnwrittenModuleLocal(d.id, ctx) ? d.id.name : null, from: null });
+        } else {
+          named.push({ exported: "default", local: "default", from: null });
+        }
       } else if (d.type === "Identifier") {
         named.push(initialized.has(d.name) ? { ...localExport("default", d.name), binding: "*default*" } : { exported: "default", local: null, from: null, binding: "*default*" });
       } else if (d.type === "MemberExpression" && !d.computed && d.object?.type === "Identifier" && nsImports.has(d.object.name)) {
@@ -312,7 +316,7 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
       if (s.declaration) {
         const d = s.declaration;
         if ((d.type === "ClassDeclaration" || d.type === "FunctionDeclaration") && d.id?.type === "Identifier") {
-          named.push({ exported: d.id.name, local: d.id.name, from: null });
+          named.push({ exported: d.id.name, local: isUnwrittenModuleLocal(d.id, ctx) ? d.id.name : null, from: null });
         } else if (d.type === "TSEnumDeclaration" && d.id?.type === "Identifier") {
           named.push({ exported: d.id.name, local: null, from: null });
         } else if (d.type === "VariableDeclaration") {

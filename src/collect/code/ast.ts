@@ -266,7 +266,10 @@ export const declared = (ref: N, fn: Fn): boolean => declOf(ref, fn) !== undefin
 
 /** Whether a top-level declaration binding `id` is single-declared and never written or iterated. */
 export function isUnwrittenModuleLocal(id: N, ctx: Ctx): boolean {
-  const fn = ctx.fnOf.get(id);
+  const containing = ctx.fnOf.get(id);
+  const parent = ctx.parent.get(id);
+  // A function declaration's identifier is visited inside the function, but its binding belongs to the outer scope.
+  const fn = parent?.type === "FunctionDeclaration" && parent.id === id ? containing?.parent : containing;
   if (!fn || fn.parent !== null) return false;
   const group = nameGroupAt(fn, id.name, id);
   return group?.length === 1 && !group[0]!.written && !group[0]!.iterates;

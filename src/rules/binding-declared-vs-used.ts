@@ -27,6 +27,17 @@ export const CONFIG_KEY: Record<Exclude<Binding["type"], "other">, string> = {
 
 export const configKeyOf = (b: Binding): string => (b.type === "other" ? b.config_key : CONFIG_KEY[b.type]);
 
+const bindingConfigPath = (env: EnvConfig, isTop: boolean, b: Binding, m: Model): string => {
+  const key = configKeyOf(b);
+  if (isTop) return key.slice(0, 200);
+  const topKey = key.split(".")[0]!;
+  const inherited = env.inherited_binding_keys !== undefined
+    ? env.inherited_binding_keys.includes(topKey)
+    : m.inheritance.keys[topKey]?.status === "top_level_only";
+  if (inherited) return key.slice(0, 200);
+  return pathKey(["env", env.name, ...key.split(".")]).slice(0, 200);
+};
+
 /** The inheritance table is keyed by the top-level Wrangler key, so "queues.producers" is looked up as "queues". */
 const inheritanceStatus = (m: Model, b: Binding) => m.inheritance.keys[configKeyOf(b).split(".")[0]!]?.status ?? "unknown";
 
@@ -87,7 +98,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 32,
+  version: 33,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -278,7 +289,7 @@ export const bindingDeclaredVsUsed: Rule = {
               status: "pass",
               severity: "info",
               message: `${name} is used in code and declared in the ${env.name} environment.`,
-              evidence: [...codeRefs, { type: "config", file: config.file, path: configKeyOf(own) }],
+              evidence: [...codeRefs, { type: "config", file: config.file, path: bindingConfigPath(env, isTop, own, m) }],
               actions: [],
             }),
           );
@@ -376,7 +387,7 @@ export const bindingDeclaredVsUsed: Rule = {
               status: "pass",
               severity: "info",
               message: `${name} is declared in the ${env.name} environment (an inline type-only import may pull in code that uses it).`,
-              evidence: [...codeRefs, { type: "config", file: config.file, path: configKeyOf(ownBinding) }],
+              evidence: [...codeRefs, { type: "config", file: config.file, path: bindingConfigPath(env, isTop, ownBinding, m) }],
               actions: [],
             }),
           );
@@ -454,7 +465,7 @@ export const bindingDeclaredVsUsed: Rule = {
               provenance: "observed",
               severity: "info",
               message: `${b.name} is declared in the ${env.name} environment but not used in the examined code.`,
-              evidence: [{ type: "config", file: config.file, path: configKeyOf(b) }],
+              evidence: [{ type: "config", file: config.file, path: bindingConfigPath(env, isTop, b, m) }],
               scope,
               actions: [],
             }),

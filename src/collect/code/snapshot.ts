@@ -505,6 +505,16 @@ function withEntryExports(
   if (entries.length === 0) return facts;
   type ResolvedExport = { file: string; local: string } | "opaque" | "ambiguous" | null;
   const byPath = new Map(parsed.filter((p) => p.ok).map((p) => [p.path, p]));
+  type NamedExportEntry = NonNullable<ParsedFile["exports"]>["named"][number];
+  const namedExportsByFile = new Map<string, Map<string, NamedExportEntry>>();
+  for (const [filePath, parsed] of byPath) {
+    if (!parsed.exports) continue;
+    const byName = new Map<string, NamedExportEntry>();
+    for (const entry of parsed.exports.named) {
+      if (!byName.has(entry.exported)) byName.set(entry.exported, entry);
+    }
+    namedExportsByFile.set(filePath, byName);
+  }
   const notedUnresolved = new Set<string>();
   const noteUnresolved = (filePath: string, spec: string) => {
     const item = `${filePath}: ${spec}`;
@@ -548,7 +558,7 @@ function withEntryExports(
         else if (leaf === null) leaf = r;
         else if (leaf === "opaque" || r === "opaque" || leaf.file !== r.file || leaf.binding !== r.binding) leaf = "ambiguous";
       };
-      const direct = p.exports.named.find((e) => e.exported === expName);
+      const direct = namedExportsByFile.get(filePath)?.get(expName);
       if (direct) {
         if (direct.from === null) {
           if (direct.local === null) addLeaf("opaque");
@@ -663,14 +673,16 @@ function withEntryExports(
       (byOrigin.get(key) ?? byOrigin.set(key, new Set()).get(key)!).add(expName);
     }
   }
-  for (const { normEntry, otherCandidates, byOrigin } of entryData) {
-    if (capReached) break;
-    for (const expName of otherCandidates) {
-      const origin = resolveExport(normEntry, expName, false);
+  if (facts.some((f) => f.kind === "do.class")) {
+    for (const { normEntry, otherCandidates, byOrigin } of entryData) {
       if (capReached) break;
-      if (!origin || origin === "opaque" || origin === "ambiguous") continue;
-      const key = `${origin.file}\0${origin.local}`;
-      (byOrigin.get(key) ?? byOrigin.set(key, new Set()).get(key)!).add(expName);
+      for (const expName of otherCandidates) {
+        const origin = resolveExport(normEntry, expName, false);
+        if (capReached) break;
+        if (!origin || origin === "opaque" || origin === "ambiguous") continue;
+        const key = `${origin.file}\0${origin.local}`;
+        (byOrigin.get(key) ?? byOrigin.set(key, new Set()).get(key)!).add(expName);
+      }
     }
   }
 
