@@ -118,8 +118,6 @@ function segmentMayMatchExcluded(s: string): boolean {
 function isInventoriedMigrationWatch(m: Model, glob: string): boolean {
   const norm = normalizeCodeGlob(glob);
   if (norm === null) return false;
-  const segs = norm.split("/");
-  if (segs.some(segmentMayMatchExcluded)) return false;
   return isConfiguredMigrationGlob(m, norm);
 }
 
@@ -155,6 +153,7 @@ function isConfiguredMigrationGlob(m: Model, norm: string): boolean {
   const dir = posix.dirname(norm);
   const base = posix.basename(norm);
   if (segmentMayMatchExcluded(base) || /[*?[\\]/.test(dir)) return false;
+  if (dir !== "." && dir.split("/").includes("..")) return false;
   return migrationDirs(m).has(dir);
 }
 
@@ -171,9 +170,9 @@ export function inventoryLimitsWatch(m: Model, glob: string): boolean {
   if (norm === null) return true;
   const hasWildcard = /[*?[\\]/.test(norm);
   if (!hasWildcard && m.code.files.some((f) => f.path === norm)) return false;
+  if (isConfiguredMigrationGlob(m, norm)) return false;
   const segs = norm.split("/");
   if (segs.some(segmentMayMatchExcluded)) return true;
-  if (isConfiguredMigrationGlob(m, norm)) return false;
   if (hasEntrypoint(m)) return true;
   if (isInventoriedSourceGlob(norm)) return false;
   return true;

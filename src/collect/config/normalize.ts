@@ -155,7 +155,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
 }
 
 /** `open`: the environment's own keys are not all known (a spread, a non-literal value), so its name may be set unseen. */
-function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, open = false): EnvConfig {
+function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, open = false, mainInherited = false): EnvConfig {
   const queues = isObj(v.queues) ? v.queues : {};
   const exportsMap = isObj(v.exports) ? v.exports : {};
   const topName = str(top.name);
@@ -172,6 +172,7 @@ function envOf(name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: 
   return {
     name,
     main,
+    ...(mainInherited ? { main_inherited: true } : {}),
     worker_name: own ? str(v.name) : topName && !open ? `${topName}-${name}` : null,
     // The documented env-worker-name rule is a naming convention, not something the config states.
     worker_name_provenance: own ? "documented" : "inferred",
@@ -324,8 +325,11 @@ export function normalizeConfig(
     }
     if (lostTop.has("*")) unresolved.push({ key: "*", reason: DYNAMIC_REASON });
     for (const k of lost.get(name) ?? []) unresolved.push({ key: k, reason: DYNAMIC_REASON });
+    const mainInherited =
+      !Object.hasOwn(own, "main") &&
+      (Object.hasOwn(effective, "main") || ((lostTop.has("main") || lostTop.has("*")) && !open && !envLost.has("main")));
     // An environment whose own keys are not all known may set its own name: none is guessed for it.
-    return envOf(name, effective, root, unresolved, cleared, open);
+    return envOf(name, effective, root, unresolved, cleared, open, mainInherited);
   });
   if (meta) meta.tsconfigs = [topTs, ...namedTs];
 

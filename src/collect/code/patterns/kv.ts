@@ -417,9 +417,9 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return null;
   };
-  const argument = ({ node, frame }: Value): Value | null => {
+  const argument = ({ node, frame }: Value, allowPropWrites = false): Value | null => {
     const d = declarationOf(node, ctx);
-    if (!d || writes.has(d)) return null;
+    if (!d || (allowPropWrites ? varWrites.has(d) : writes.has(d))) return null;
     for (let f = frame; f; f = f.parent) {
       if (f.fn !== d.scope) continue;
       const i = d.site.type === "Identifier" ? f.fn.params.indexOf(d.site) : -1;
@@ -498,7 +498,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     const raw = evalStaticNumber(rawTarget);
     return { cache_ttl_seconds: raw !== null && Number.isFinite(raw) && raw >= 0 ? raw / (ms ? 1000 : 1) : null };
   };
-  const cacheAccess = (value: Value): CacheAccess | null => {
+  const cacheAccess = (value: Value, allowPropWrites = false): CacheAccess | null => {
     const path: string[] = [];
     const seen = new Set<N>();
     let base = value;
@@ -512,7 +512,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         path.unshift(name);
         base = { node: node.object, frame: base.frame };
       } else if (node.type === "Identifier") {
-        const arg = argument({ ...base, node });
+        const arg = argument({ ...base, node }, allowPropWrites);
         const init = valueOf(node);
         if (arg) base = arg;
         else if (init && ["Identifier", "MemberExpression"].includes(unwrap(init).type)) base = { node: init, frame: base.frame };
@@ -605,6 +605,73 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return out;
   };
+  const mutatedFieldsIn = (branch: N): CacheAccess[] => {
+    const out: CacheAccess[] = [];
+    const expectedFn = ctx.fnOf.get(branch)?.node;
+    const visit = (root: N, frame: Frame | null, expected: N | null | undefined, seenFns: Set<N>, depth: number) => {
+      if (depth > 8 || out.length >= 256) return;
+      for (const n of nodesWithin(ctx, root)) {
+        if (n.type === "FunctionDeclaration" || n.type === "FunctionExpression" || n.type === "ArrowFunctionExpression") continue;
+        if (ctx.fnOf.get(n)?.node !== expected) continue;
+        if (n.type === "AssignmentExpression") {
+          const target = cacheAccess({ node: n.left, frame }, true);
+          if (target && target.path.length > 0) {
+            out.push(target);
+            continue;
+          }
+          if (target && target.path.length === 0) {
+            const rhs = unwrap(n.right);
+            if (rhs.type === "ObjectExpression") {
+              let seenSpread = false;
+              for (const p of rhs.properties as N[]) {
+                if (p.type === "SpreadElement") seenSpread = true;
+                else if (seenSpread && p.type === "Property" && p.kind === "init") {
+                  const name = keyName(p.key, p.computed);
+                  if (name !== null) out.push({ owner: target.owner, path: [name] });
+                }
+              }
+            }
+          }
+        } else if (n.type === "UpdateExpression") {
+          const target = cacheAccess({ node: n.argument, frame }, true);
+          if (target && target.path.length > 0) out.push(target);
+        } else if (n.type === "CallExpression") {
+          const callee = unwrap(n.callee);
+          if (callee.type === "MemberExpression" && memberName(callee) === "assign") {
+            const obj = unwrap(callee.object);
+            if (obj.type === "Identifier" && obj.name === "Object" && !declared(obj, ctx.fnOf.get(obj)!) && n.arguments.length >= 2) {
+              const target = cacheAccess({ node: n.arguments[0]!, frame }, true);
+              if (target) {
+                for (const src of (n.arguments as N[]).slice(1)) {
+                  const sObj = unwrap(src);
+                  if (sObj.type !== "ObjectExpression") continue;
+                  for (const p of sObj.properties as N[]) {
+                    if (p.type === "Property" && p.kind === "init") {
+                      const name = keyName(p.key, p.computed);
+                      if (name !== null) out.push({ owner: target.owner, path: [...target.path, name] });
+                    }
+                  }
+                }
+              }
+              continue;
+            }
+          }
+          if (callee.type === "Identifier" && !(n.arguments as N[]).some((a) => a.type === "SpreadElement")) {
+            const d = declarationOf(callee, ctx);
+            if (!d || varWrites.has(d)) continue;
+            const site = d.site;
+            const fn = site.type === "VariableDeclarator" && site.init && site.end <= n.start ? unwrap(site.init) : site;
+            if (!isFunction(fn) || fn.async || fn.generator || seenFns.has(fn)) continue;
+            seenFns.add(fn);
+            visit(fn.body, { call: n, fn, parent: frame }, fn, seenFns, depth + 1);
+            seenFns.delete(fn);
+          }
+        }
+      }
+    };
+    visit(branch, null, expectedFn, new Set(), 0);
+    return out;
+  };
   return {
     dependencies,
     option,
@@ -614,6 +681,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     resolve,
     evalStaticNumber,
     isMathMin: (node: N) => isMathCall(node, "min"),
+    mutatedFieldsIn,
   };
 }
 
@@ -680,8 +748,12 @@ const belongsToCache = (value: CacheAccess, clock: CacheAccess) => {
     (value.path.length === parent.length || (value.path.length === clock.path.length && value.path.at(-1) !== clock.path.at(-1)));
 };
 
+const sameCacheField = (a: CacheAccess, b: CacheAccess) =>
+  a.owner === b.owner && a.path.length === b.path.length && a.path.every((key, i) => key === b.path[i]);
+
 function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
-  type GuardEntry = { guard: N; refreshBranch: N | null; vars: Set<string>; staticCapMs: number | null; unbounded: boolean };
+  type FieldGroup = { field: CacheAccess; vars: Set<string>; staticCapMs: number | null; unbounded: boolean };
+  type GuardEntry = { guard: N; refreshBranch: N | null; vars: Set<string>; staticCapMs: number | null; nonzeroVars: Set<string>; unbounded: boolean };
   const blocks = new Map<N, GuardEntry[]>();
   const minTerms = (root: Value, depth = 0, out: Value[] = []): Value[] => {
     const resolved = flow.resolve(root, "duration");
@@ -705,28 +777,34 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     if (!returned) continue;
     const caches = returned.flatMap((value) => flow.cacheAccess(value) ?? []);
     if (caches.length === 0) continue;
-    let matchedBound = false;
-    let unbounded = false;
-    let staticCapMs: number | null = null;
-    const vars = new Set<string>();
+    const groups: FieldGroup[] = [];
+    const groupFor = (field: CacheAccess): FieldGroup => {
+      let g = groups.find((x) => sameCacheField(x.field, field));
+      if (!g) {
+        g = { field, vars: new Set(), staticCapMs: null, unbounded: false };
+        groups.push(g);
+      }
+      return g;
+    };
     for (const { low, high } of requiredComparisons(guard.test, yes !== null, flow)) {
       const bound = cacheBound(ctx, low, high, scope, flow);
       if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
-      matchedBound = true;
+      const g = groupFor(bound.field);
+      if (g.unbounded) continue;
       if (!bound.duration) {
-        unbounded = true;
-        break;
+        g.unbounded = true;
+        continue;
       }
       for (const term of minTerms(bound.duration)) {
         const literalMs = flow.evalStaticNumber(term);
         if (literalMs !== null) {
           const clamped = Math.max(0, literalMs);
-          staticCapMs = staticCapMs === null ? clamped : Math.min(staticCapMs, clamped);
+          g.staticCapMs = g.staticCapMs === null ? clamped : Math.min(g.staticCapMs, clamped);
           continue;
         }
         const made = flow.dependencies(term, false, true);
         if (!made) {
-          unbounded = true;
+          g.unbounded = true;
           break;
         }
         const termVars = new Set<string>();
@@ -735,17 +813,43 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
           if (name && CACHE_VAR.test(name)) termVars.add(name);
         }
         if (termVars.size !== 1) {
-          unbounded = true;
+          g.unbounded = true;
           break;
         }
-        vars.add([...termVars][0]!);
+        g.vars.add([...termVars][0]!);
       }
-      if (unbounded) break;
     }
     const refreshBranch = yes !== null ? guard.alternate : guard.consequent;
-    if (matchedBound) (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({ guard, refreshBranch, vars, staticCapMs, unbounded });
+    if (groups.length > 0) {
+      const hitBranch = yes !== null ? guard.consequent : guard.alternate;
+      const hitMutated = hitBranch ? flow.mutatedFieldsIn(hitBranch) : [];
+      const nonSliding = groups.filter((g) => !hitMutated.some((m) => sameCacheField(m, g.field)));
+      const slidingGroups = groups.filter((g) => hitMutated.some((m) => sameCacheField(m, g.field)));
+      const nonzeroVars = new Set<string>();
+      let activeGroups: FieldGroup[];
+      if (nonSliding.length === 0) {
+        activeGroups = groups;
+      } else {
+        activeGroups = [...nonSliding];
+        for (const sg of slidingGroups) {
+          if (!sg.unbounded && (sg.staticCapMs === null || sg.staticCapMs > 0)) {
+            for (const v of sg.vars) nonzeroVars.add(v);
+          } else {
+            activeGroups.push(sg);
+          }
+        }
+      }
+      const unbounded = activeGroups.some((g) => g.unbounded);
+      const vars = new Set<string>();
+      let staticCapMs: number | null = null;
+      for (const g of activeGroups) {
+        for (const v of g.vars) vars.add(v);
+        if (g.staticCapMs !== null) staticCapMs = staticCapMs === null ? g.staticCapMs : Math.min(staticCapMs, g.staticCapMs);
+      }
+      (blocks.get(block) ?? blocks.set(block, []).get(block)!).push({ guard, refreshBranch, vars, staticCapMs, nonzeroVars, unbounded });
+    }
   }
-  return (read: N): { cache_ms_var: string | null; cache_ms_vars?: string[]; cache_ms_max_ms?: number } => {
+  return (read: N): { cache_ms_var: string | null; cache_ms_vars?: string[]; cache_ms_max_ms?: number; cache_ms_nonzero_vars?: string[] } => {
     let nearest: GuardEntry | undefined;
     for (let p = ctx.parent.get(read); p && p !== scope; p = ctx.parent.get(p)) {
       const list = blocks.get(p);
@@ -765,10 +869,12 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     }
     if (!nearest || nearest.unbounded) return { cache_ms_var: null };
     const sortedVars = [...nearest.vars].sort();
+    const sortedNonzero = [...nearest.nonzeroVars].sort();
     return {
       cache_ms_var: sortedVars.length === 1 ? sortedVars[0]! : null,
       ...(sortedVars.length > 1 ? { cache_ms_vars: sortedVars } : {}),
       ...(nearest.staticCapMs !== null ? { cache_ms_max_ms: nearest.staticCapMs } : {}),
+      ...(sortedNonzero.length > 0 ? { cache_ms_nonzero_vars: sortedNonzero } : {}),
     };
   };
 }

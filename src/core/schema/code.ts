@@ -52,6 +52,8 @@ export const CodeFact = z.discriminatedUnion("kind", [
     cache_ms_vars: z.array(z.string()).optional(),
     // Shortest static numeric application cache bound in milliseconds, if any comparison supplies one.
     cache_ms_max_ms: z.number().nonnegative().optional(),
+    // Sliding-window vars that must be positive (> 0) for cache hits to sustain retention.
+    cache_ms_nonzero_vars: z.array(z.string()).optional(),
     // The KV cacheTtl variable, supplied in seconds or converted from milliseconds by the read.
     cache_ttl_var: z.string().optional(),
     cache_ttl_ms_var: z.string().optional(),

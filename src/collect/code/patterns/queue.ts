@@ -1589,6 +1589,34 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       }
       return false;
     };
+    const exprAlwaysRejects = (expr: N, depth = 0): boolean => {
+      if (depth > MAX_STATIC_DEPTH) return false;
+      const raw = unwrapKeepingChain(expr);
+      if (raw.type === "ChainExpression") {
+        const chainRes = evalChainThrows(raw.expression, depth + 1);
+        if (chainRes.throws) return true;
+        if (chainRes.mayShortCircuit) return false;
+        return exprAlwaysRejects(raw.expression, depth + 1);
+      }
+      const arg = unwrap(raw);
+      if (arg.type === "CallExpression") {
+        if (arg.optional && !isStaticNonNullish(arg.callee)) return false;
+        const t = targetOf(arg);
+        if (t && !t.unconfirmed && !t.fn.generator && t.fn.async && fnAlwaysThrows(t, throwDepth + 1)) return true;
+        const c = unwrap(arg.callee);
+        if (isFunction(c) && !c.generator && c.async && fnAlwaysThrows(withArgs(c, arg.arguments, false, true, false), throwDepth + 1)) return true;
+        if (c.type === "MemberExpression" && memberName(c) === "reject" && unwrap(c.object).type === "Identifier" && global(unwrap(c.object), "Promise")) {
+          return true;
+        }
+      }
+      if (arg.type === "Identifier" && !rewriteOf(arg) && !changed(arg)) {
+        const b = resolve(arg);
+        if (b?.fixed && b.simple && b.from && !b.loop && !(b.scope === f && b.from.start > arg.start)) {
+          return exprAlwaysRejects(b.from, depth + 1);
+        }
+      }
+      return false;
+    };
     const exprThrowsMemo = new Map<N, boolean>();
     const evalChainThrows = (node: N, depth: number): { throws: boolean; mayShortCircuit: boolean } => {
       if (depth > MAX_STATIC_DEPTH) return { throws: false, mayShortCircuit: false };
@@ -1630,34 +1658,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           return isFunction(callee) && !callee.generator && !callee.async && fnAlwaysThrows(withArgs(callee, e.arguments, false, true, false), throwDepth + 1);
         }
         if (e.type === "AwaitExpression") {
-          const rawArg = unwrapKeepingChain(e.argument);
-          if (rawArg.type === "ChainExpression") {
-            const chainRes = evalChainThrows(rawArg.expression, depth + 1);
-            if (chainRes.throws) return true;
-            if (chainRes.mayShortCircuit) return false;
-            const inner = unwrap(rawArg.expression);
-            if (inner.type === "CallExpression") {
-              const t = targetOf(inner);
-              if (t && !t.unconfirmed && !t.fn.generator && t.fn.async && fnAlwaysThrows(t, throwDepth + 1)) return true;
-              const c = unwrap(inner.callee);
-              if (c.type === "MemberExpression" && memberName(c) === "reject" && unwrap(c.object).type === "Identifier" && global(unwrap(c.object), "Promise")) {
-                return true;
-              }
-            }
-            return false;
-          }
-          const arg = unwrap(rawArg);
-          if (exprAlwaysThrows(arg, depth + 1)) return true;
-          if (arg.type === "CallExpression") {
-            if (arg.optional && !isStaticNonNullish(arg.callee)) return false;
-            const t = targetOf(arg);
-            if (t && !t.unconfirmed && !t.fn.generator && t.fn.async && fnAlwaysThrows(t, throwDepth + 1)) return true;
-            const c = unwrap(arg.callee);
-            if (c.type === "MemberExpression" && memberName(c) === "reject" && unwrap(c.object).type === "Identifier" && global(unwrap(c.object), "Promise")) {
-              return true;
-            }
-          }
-          return false;
+          return exprAlwaysThrows(e.argument, depth + 1) || exprAlwaysRejects(e.argument, depth + 1);
         }
         if (e.type === "NewExpression") {
           return exprAlwaysThrows(e.callee, depth + 1) || (e.arguments as N[]).some((a) => exprAlwaysThrows(a.type === "SpreadElement" ? a.argument : a, depth + 1));
@@ -2804,17 +2805,17 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       for (const param of fn.params as N[]) {
         const pr = patternMustAck(vfn, param, inCatch, depth + 1);
         paramState = unionState(paramState, pr.state);
-        if (pr.throws) return { state: paramState, throws: true };
+        if (pr.throws) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: paramState, throws: true };
       }
       let joined: AckState;
       if (fn.body.type === "BlockStatement") {
         const bodyRes = stmtMustAck(vfn, fn.body, inCatch, true);
         const exit = joinOptState(bodyRes.fall, bodyRes.ret);
-        if (exit === null) return { state: paramState, throws: true };
+        if (exit === null) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: paramState, throws: true };
         joined = unionState(paramState, exit);
       } else {
         const exprRes = exprMustAck(vfn, fn.body, inCatch, true, depth + 1);
-        if (exprRes.throws) return { state: unionState(paramState, exprRes.state), throws: true };
+        if (exprRes.throws) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: unionState(paramState, exprRes.state), throws: true };
         joined = unionState(paramState, exprRes.state);
       }
       if (fn.async) return { state: outerAsReturned ? asyncOnlyState(joined) : EMPTY_ACK, throws: false };

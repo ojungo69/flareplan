@@ -87,7 +87,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 29,
+  version: 30,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -133,8 +133,9 @@ export const bindingDeclaredVsUsed: Rule = {
       const explicitUnresolvedMain = env.unresolved.some((u) => u.key === "main");
       if ((!legacyUses || explicitUnresolvedMain) && mainUnresolved) {
         const isDefault = envIndex === 0 && env.name === "default";
+        const isOwnMain = !isDefault && env.main_inherited !== true;
         const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
-        const configPath = isDefault ? "main" : `environments[${envIndex}].main`;
+        const configPath = isOwnMain ? `environments[${envIndex}].main` : "main";
         const unresolvedEntries = env.unresolved.filter((u) => u.key === "*" || u.key === "main");
         const homeMain = unresolvedEntries.some((u) => u.key === "main" && u.reason === HOME_PATH_REASON);
         out.push(
@@ -184,9 +185,9 @@ export const bindingDeclaredVsUsed: Rule = {
       }
       if (!legacyUses && entryPath !== null && !m.code.scope.examined.includes(entryPath)) {
         const isDefault = envIndex === 0 && env.name === "default";
+        const isOwnMain = !isDefault && typeof env.main === "string" && env.main_inherited !== true;
         const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
-        const configPath = isDefault ? "main" : `environments[${envIndex}].main`;
-        const evidencePath = isDefault || typeof env.main !== "string" ? "main" : `environments[${envIndex}].main`;
+        const configPath = isOwnMain ? `environments[${envIndex}].main` : "main";
         const extraGap =
           !containsHomePath(entryPath) && !scope.not_examined.some((n) => n.item === entryPath)
             ? [{ item: entryPath.slice(0, 300), reason: "other" as const }]
@@ -200,8 +201,10 @@ export const bindingDeclaredVsUsed: Rule = {
             severity: "high",
             message: isDefault
               ? "The entrypoint (main) for the default environment could not be examined, so binding usage for default could not be checked."
-              : `The entrypoint (main) for environments[${envIndex}] could not be examined, so binding usage for that environment could not be checked.`,
-            evidence: [{ type: "config", file: config.file, path: evidencePath }],
+              : isOwnMain
+                ? `The entrypoint (main) for environments[${envIndex}] could not be examined, so binding usage for that environment could not be checked.`
+                : `The entrypoint (main) inherited by environments[${envIndex}] could not be examined, so binding usage for that environment could not be checked.`,
+            evidence: [{ type: "config", file: config.file, path: configPath }],
             scope: extraGap.length > 0 ? { ...scope, not_examined: [...scope.not_examined, ...extraGap] } : scope,
             actions: [
               makeAction(`binding.declared-vs-used:${subject}`, {
@@ -212,7 +215,9 @@ export const bindingDeclaredVsUsed: Rule = {
                 argv: ["check"],
                 doneWhen: isDefault
                   ? "main in the config for default points to a readable, parseable file inside the repository"
-                  : `main in the config for environments[${envIndex}] points to a readable, parseable file inside the repository`,
+                  : isOwnMain
+                    ? `main in the config for environments[${envIndex}] points to a readable, parseable file inside the repository`
+                    : `main in the config (or environments[${envIndex}].main) points to a readable, parseable file inside the repository`,
               }),
             ],
           }),
@@ -489,19 +494,20 @@ export function configMainUntrusted(model: Model | null, actions: readonly Actio
       continue;
     }
     if (a.why.template === "config_unexamined_main") {
-      const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : isTopLevel ? "main" : `environments[${ei}].main`;
+      const isOwnMain = !isTopLevel && typeof env.main === "string" && env.main_inherited !== true;
+      const sourcePath = isTopLevel ? "main" : `environments[${ei}].main`;
       const { rawMain } = resolveEnvMain(cfg, env);
-      const isOwnMain = typeof env.main === "string";
-      const wranglerPath = isTopLevel || !isOwnMain ? "main" : pathKey(["env", env.name, "main"]);
-      push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
-      if (!isTopLevel) push(`config ${cfg.file}#${configPath}.env`, env.name);
-      push(`config ${cfg.file}#${configPath}.main`, rawMain);
+      const wranglerPath = isOwnMain ? pathKey(["env", env.name, "main"]) : "main";
+      push(`config ${cfg.file}#${sourcePath}.wrangler_path`, wranglerPath);
+      if (!isTopLevel) push(`config ${cfg.file}#${sourcePath}.env`, env.name);
+      push(`config ${cfg.file}#${sourcePath}.main`, rawMain);
       continue;
     }
-    const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : "main";
-    const wranglerPath = isTopLevel ? "main" : pathKey(["env", env.name, "main"]);
-    push(`config ${cfg.file}#${configPath}.wrangler_path`, wranglerPath);
-    if (!isTopLevel) push(`config ${cfg.file}#${configPath}.env`, env.name);
+    const isOwnMain = !isTopLevel && env.main_inherited !== true;
+    const sourcePath = isTopLevel ? "main" : `environments[${ei}].main`;
+    const wranglerPath = isOwnMain ? pathKey(["env", env.name, "main"]) : "main";
+    push(`config ${cfg.file}#${sourcePath}.wrangler_path`, wranglerPath);
+    if (!isTopLevel) push(`config ${cfg.file}#${sourcePath}.env`, env.name);
   }
   return out;
 }

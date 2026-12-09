@@ -20,6 +20,10 @@ function varSeconds(env: EnvConfig, name: string | null | undefined, unitsPerSec
 }
 
 function appCacheSeconds(env: EnvConfig, f: Extract<CodeFact, { kind: "kv.flag-read" }>): number {
+  for (const name of f.cache_ms_nonzero_vars ?? []) {
+    const s = varSeconds(env, name, 1000);
+    if (s === undefined || s <= 0) return 0;
+  }
   const vars = f.cache_ms_vars && f.cache_ms_vars.length > 0 ? f.cache_ms_vars : f.cache_ms_var !== null ? [f.cache_ms_var] : [];
   const bounds: number[] = [];
   for (const name of vars) {
@@ -50,7 +54,8 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
     const entryPath = resolveConfigPath(posix.dirname(m.config.file), rawMain);
     return entryPath !== null && f.used_by.includes(entryPath);
   });
-  const hasVarAppBound = f.cache_ms_var !== null || (f.cache_ms_vars?.length ?? 0) > 0;
+  const hasVarAppBound =
+    f.cache_ms_var !== null || (f.cache_ms_vars?.length ?? 0) > 0 || (f.cache_ms_nonzero_vars?.length ?? 0) > 0;
   const staticOnlyFallback =
     envs.length === 0 && !hasVarAppBound && typeof f.cache_ms_max_ms === "number" && Number.isFinite(f.cache_ms_max_ms)
       ? fallback + Math.max(0, f.cache_ms_max_ms) / 1000
@@ -65,7 +70,7 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
-  version: 32,
+  version: 33,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
