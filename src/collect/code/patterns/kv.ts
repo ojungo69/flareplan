@@ -73,6 +73,10 @@ function isClock(n: N, ctx: Ctx): boolean {
 type Declaration = NonNullable<ReturnType<typeof declarationOf>>;
 type Frame = { call: N; fn: N; parent: Frame | null; receiver?: Value | null };
 type Value = { node: N; frame: Frame | null };
+type StaticEvalFlow = {
+  resolve: (root: Value, mode?: "duration" | "condition") => Value;
+  evalStaticNumber: (root: Value, depth?: number, budget?: { steps: number }) => number | null;
+};
 type CacheAccess = { owner: Declaration; path: string[] };
 type CacheLocation = { owners: Declaration[]; path: string[]; prefixUnknown: boolean };
 type ScopedCacheWrite = {
@@ -910,6 +914,120 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       yield* exprCacheRefs(e.argument, frame);
     }
   }
+  const evalFlow: StaticEvalFlow = { resolve, evalStaticNumber };
+  const truthCache = new Map<N, boolean | null>();
+  const abruptCache: [Map<N, boolean>, Map<N, boolean>] = [new Map(), new Map()];
+  type BlockAbruptInfo = { indexOf: Map<N, number>; firstAbrupt: number };
+  const blockAbruptCache = new Map<N, BlockAbruptInfo>();
+  const frameBlockAbruptCache = new WeakMap<Frame, Map<N, BlockAbruptInfo>>();
+
+  const truthOf = (expr: N, frame: Frame | null): boolean | null => {
+    if (frame !== null) return staticTruthiness(ctx, { node: expr, frame }, evalFlow);
+    const cached = truthCache.get(expr);
+    if (cached !== undefined) return cached;
+    const truth = staticTruthiness(ctx, { node: expr, frame }, evalFlow);
+    truthCache.set(expr, truth);
+    return truth;
+  };
+  const isStaticNonNullish = (expr: N, frame: Frame | null): boolean => {
+    const value = { node: expr, frame };
+    const primitive = staticPrimitive(ctx, value, evalFlow);
+    if (primitive !== null && primitive.value !== null && primitive.value !== undefined) return true;
+    const { type } = resolve(value, "condition").node;
+    return (
+      type === "ObjectExpression" || type === "ArrayExpression" || type === "FunctionExpression" ||
+      type === "ArrowFunctionExpression" || type === "ClassExpression" || type === "TemplateLiteral" ||
+      truthOf(expr, frame) === true
+    );
+  };
+  function stmtAlwaysAbrupt(stmt: N | null | undefined, inLoopOrSwitch: boolean, frame: Frame | null, depth = 0): boolean {
+    if (!stmt || depth > 32) return false;
+    const cache = frame === null && depth === 0 ? abruptCache[inLoopOrSwitch ? 1 : 0] : null;
+    const cached = cache?.get(stmt);
+    if (cached !== undefined) return cached;
+    const compute = (): boolean => {
+      if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
+      if (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") return !inLoopOrSwitch;
+      if (stmt.type === "BlockStatement") {
+        const list = stmt.body as N[];
+        return inLoopOrSwitch
+          ? list.some((s) => stmtAlwaysAbrupt(s, inLoopOrSwitch, frame, depth + 1))
+          : getBlockAbruptInfo(stmt, frame).firstAbrupt < list.length;
+      }
+      if (stmt.type === "LabeledStatement" || stmt.type === "DoWhileStatement") {
+        return stmtAlwaysAbrupt(stmt.body, true, frame, depth + 1);
+      }
+      if (stmt.type === "IfStatement") {
+        const truth = truthOf(stmt.test, frame);
+        if (truth === true) return stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, frame, depth + 1);
+        if (truth === false) return stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, frame, depth + 1);
+        return (
+          Boolean(stmt.alternate) &&
+          stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, frame, depth + 1) &&
+          stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, frame, depth + 1)
+        );
+      }
+      if (stmt.type === "TryStatement") {
+        if (stmtAlwaysAbrupt(stmt.finalizer, inLoopOrSwitch, frame, depth + 1)) return true;
+        return stmtAlwaysAbrupt(stmt.block, inLoopOrSwitch, frame, depth + 1) &&
+          (!stmt.handler || stmtAlwaysAbrupt(stmt.handler.body, inLoopOrSwitch, frame, depth + 1));
+      }
+      return false;
+    };
+    const abrupt = compute();
+    cache?.set(stmt, abrupt);
+    return abrupt;
+  }
+  function getBlockAbruptInfo(block: N, frame: Frame | null): BlockAbruptInfo {
+    let cache = blockAbruptCache;
+    if (frame !== null) {
+      const perFrame = frameBlockAbruptCache.get(frame);
+      cache = perFrame ?? new Map();
+      if (!perFrame) frameBlockAbruptCache.set(frame, cache);
+    }
+    const cached = cache.get(block);
+    if (cached) return cached;
+    const list = (block.type === "SwitchCase" ? block.consequent : block.body) as N[];
+    const indexOf = new Map<N, number>();
+    let firstAbrupt = list.length;
+    for (const [i, stmt] of list.entries()) {
+      indexOf.set(stmt, i);
+      if (firstAbrupt === list.length && stmtAlwaysAbrupt(stmt, false, frame)) firstAbrupt = i;
+    }
+    const info = { indexOf, firstAbrupt };
+    cache.set(block, info);
+    return info;
+  }
+  const isUnreachableIn = (node: N, stopAt: N | null, frame: Frame | null): boolean => {
+    for (let cur = node, p = ctx.parent.get(cur); p && p !== stopAt; cur = p, p = ctx.parent.get(p)) {
+      if (p.type === "IfStatement" || p.type === "ConditionalExpression") {
+        const truth = truthOf(p.test, frame);
+        if ((truth === false && p.consequent === cur) || (truth === true && p.alternate === cur)) return true;
+      } else if (p.type === "LogicalExpression" && p.right === cur) {
+        if (
+          (p.operator === "&&" && truthOf(p.left, frame) === false) ||
+          (p.operator === "||" && truthOf(p.left, frame) === true) ||
+          (p.operator === "??" && isStaticNonNullish(p.left, frame))
+        ) return true;
+      } else if (p.type === "AssignmentExpression" && p.right === cur) {
+        if (
+          (p.operator === "&&=" && truthOf(p.left, frame) === false) ||
+          (p.operator === "||=" && truthOf(p.left, frame) === true) ||
+          (p.operator === "??=" && isStaticNonNullish(p.left, frame))
+        ) return true;
+      } else if (p.type === "WhileStatement" && p.body === cur) {
+        if (truthOf(p.test, frame) === false) return true;
+      } else if (p.type === "ForStatement" && (p.body === cur || p.update === cur) && p.test) {
+        if (truthOf(p.test, frame) === false) return true;
+      } else if (p.type === "BlockStatement" || p.type === "SwitchCase" || p.type === "Program") {
+        const info = getBlockAbruptInfo(p, frame);
+        const idx = info.indexOf.get(cur);
+        if (idx !== undefined && info.firstAbrupt < idx) return true;
+      }
+    }
+    return false;
+  };
+
   const scopedWrites = new Map<N, { writes: Map<Declaration, ScopedCacheWrite[]>; visitedNodes: Set<N> }>();
   const scopeCacheWrites = (scope: N) => {
     const cached = scopedWrites.get(scope);
@@ -952,11 +1070,14 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         const target = mutationTarget(n);
         const siteInScope = topSite ?? n;
         if (target) {
+          let unreachable: boolean | undefined;
           for (const leaf of mutationLeaves(target)) {
             const location = cacheAccessPrefix(leaf, frame);
             if (!location) continue;
+            // The fallback scan must not re-add writes that were skipped in their call frame.
             visitedNodes.add(n);
             visitedNodes.add(wholeWriteNode(n));
+            if ((unreachable ??= isUnreachableIn(n, expectedFn, frame))) break;
             const { owners, path, prefixUnknown } = location;
             const plain = !prefixUnknown && n.type === "AssignmentExpression" && n.operator === "=" && target === leaf;
             if (plain) {
@@ -981,11 +1102,13 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
           const location = cacheAccessPrefix(mutation.target, frame);
           if (!location) continue;
           visitedNodes.add(n);
+          if (isUnreachableIn(n, expectedFn, frame)) continue;
           for (const write of builtinCacheWrites(n, mutation.method, location)) {
             record(location.owners, { ...write, value: write.value ? { node: write.value, frame } : null, siteInScope });
           }
           continue;
         }
+        if (isUnreachableIn(n, expectedFn, frame)) continue;
         const callee = unwrap(n.callee);
         const args = n.arguments as N[];
         const recordUnknown = (ref: CacheLocation, strictPrefixOnly: boolean, opaqueCall = false) => {
@@ -1062,11 +1185,13 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     const replacements = new Set(wholeVarWriteNodes.get(field.owner));
     for (const { node, value } of writes.get(field.owner) ?? []) {
       if (!replacements.has(node) || visitedNodes.has(node)) continue;
+      if (isUnreachableIn(node, ctx.fnOf.get(node)?.node ?? null, null)) continue;
       const unknown = node.type !== "AssignmentExpression" || node.operator !== "=" || unwrap(node.left).type !== "Identifier";
       values.push({ value: value ? readField({ node: value, frame: null }, field.path) : null, unknownMutation: unknown, outsideScope: true });
     }
     for (const { node, path, prefixUnknown, value, unknownMutation } of cachePropertyWrites.get(field.owner) ?? []) {
       if (visitedNodes.has(node) || !matches(path)) continue;
+      if (isUnreachableIn(node, ctx.fnOf.get(node)?.node ?? null, null)) continue;
       const unknown = prefixUnknown || unknownMutation;
       values.push({
         value: unknown || !value ? null : readField({ node: value, frame: null }, field.path.slice(path.length)),
@@ -1477,6 +1602,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
           continue;
         }
         if (p.type === "AssignmentExpression" && p.right === cur) {
+          if (isUnreachableIn(p, frame?.fn ?? ctx.fnOf.get(p)?.node ?? null, frame)) continue;
           const currentFn = frame?.fn ?? ctx.fnOf.get(p)?.node ?? scope;
           const target = cacheAccess({ node: p.left, frame }, true);
           if (target) {
@@ -1496,6 +1622,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
           if (argIdx >= 0 && cur.type !== "SpreadElement") {
             const mut = isObjectMutatingBuiltin(p);
             if (mut?.kind === "assign" && argIdx >= 1) {
+              if (isUnreachableIn(p, frame?.fn ?? ctx.fnOf.get(p)?.node ?? null, frame)) continue;
               const overwrittenLater =
                 relPath.length > 0 &&
                 (p.arguments as N[]).slice(argIdx + 1).some((later) => {
@@ -1556,6 +1683,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     resolve,
     evalStaticNumber,
     isMathMin: (node: N) => isMathCall(node, "min"),
+    isUnreachableIn,
     mutatedFieldsIn,
     storedCacheSlots,
   };
@@ -1576,7 +1704,7 @@ type StaticPrimitive = boolean | number | string | bigint | null | undefined;
 function staticPrimitive(
   ctx: Ctx,
   root: Value,
-  flow: ReturnType<typeof valueFlow>,
+  flow: StaticEvalFlow,
   depth = 0,
   budget = { steps: 0 },
 ): { value: StaticPrimitive } | null {
@@ -1619,7 +1747,7 @@ function staticPrimitive(
 function staticTruthiness(
   ctx: Ctx,
   root: Value,
-  flow: ReturnType<typeof valueFlow>,
+  flow: StaticEvalFlow,
   depth = 0,
   budget = { steps: 0 },
 ): boolean | null {
@@ -1876,9 +2004,10 @@ function cacheBound(
         const compareClock = clockBase(clockNode, ctx, flow, false);
         if (!compareClock) return { field, duration: null };
         const storedWrites = flow.cacheExpiryValues(field, scope, hitBranch);
-        const matchingClock = storedWrites.length > 0 && storedWrites.every(({ value, unknownMutation }) =>
-          !unknownMutation && value !== null && clockBase(value, ctx, flow, false) === compareClock && !isShiftedClock(value, ctx, flow),
-        );
+        const matchingClock = storedWrites.length > 0 && storedWrites.some((w) => !w.outsideScope) &&
+          storedWrites.every(({ value, unknownMutation }) =>
+            !unknownMutation && value !== null && clockBase(value, ctx, flow, false) === compareClock && !isShiftedClock(value, ctx, flow),
+          );
         return { field, duration: matchingClock ? high : null };
       }
     }
@@ -1956,57 +2085,9 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
   };
   const isPersistentOwner = (owner: Declaration): boolean =>
     ctx.fnOf.get(owner.site)?.node === null && !within(owner.site, scope);
-  const stmtAlwaysAbrupt = (stmt: N | null | undefined, inLoopOrSwitch: boolean, depth = 0): boolean => {
-    if (!stmt || depth > 32) return false;
-    if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
-    if (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") return !inLoopOrSwitch;
-    if (stmt.type === "BlockStatement") return (stmt.body as N[]).some((s) => stmtAlwaysAbrupt(s, inLoopOrSwitch, depth + 1));
-    if (stmt.type === "LabeledStatement") return stmtAlwaysAbrupt(stmt.body, true, depth + 1);
-    if (stmt.type === "IfStatement") {
-      const t = staticTruthiness(ctx, { node: stmt.test, frame: null }, flow);
-      if (t === true) return stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, depth + 1);
-      if (t === false) return stmt.alternate ? stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, depth + 1) : false;
-      return (
-        Boolean(stmt.alternate) &&
-        stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, depth + 1) &&
-        stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, depth + 1)
-      );
-    }
-    if (stmt.type === "TryStatement") {
-      if (stmt.finalizer && stmtAlwaysAbrupt(stmt.finalizer, inLoopOrSwitch, depth + 1)) return true;
-      if (stmt.handler) {
-        return (
-          stmtAlwaysAbrupt(stmt.block, inLoopOrSwitch, depth + 1) &&
-          stmtAlwaysAbrupt(stmt.handler.body, inLoopOrSwitch, depth + 1)
-        );
-      }
-      return stmtAlwaysAbrupt(stmt.block, inLoopOrSwitch, depth + 1);
-    }
-    if (stmt.type === "DoWhileStatement") return stmtAlwaysAbrupt(stmt.body, true, depth + 1);
-    return false;
-  };
-  const isUnreachableInScope = (node: N): boolean => {
-    for (let cur = node, p = ctx.parent.get(cur); p && p !== scope; cur = p, p = ctx.parent.get(p)) {
-      if (p.type === "IfStatement") {
-        const t = staticTruthiness(ctx, { node: p.test, frame: null }, flow);
-        if ((t === false && p.consequent === cur) || (t === true && p.alternate === cur)) return true;
-      } else if (p.type === "WhileStatement" && p.body === cur) {
-        if (staticTruthiness(ctx, { node: p.test, frame: null }, flow) === false) return true;
-      } else if (p.type === "ForStatement" && p.body === cur && p.test) {
-        if (staticTruthiness(ctx, { node: p.test, frame: null }, flow) === false) return true;
-      } else if (p.type === "BlockStatement" || p.type === "SwitchCase") {
-        const list = (p.type === "BlockStatement" ? p.body : p.consequent) as N[];
-        const idx = list.indexOf(cur);
-        for (let i = 0; i < idx; i++) {
-          if (stmtAlwaysAbrupt(list[i], false)) return true;
-        }
-      }
-    }
-    return false;
-  };
   for (const guard of nodesWithin(ctx, scope)) {
     const block = ctx.parent.get(guard);
-    if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope || isUnreachableInScope(guard)) continue;
+    if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope) continue;
     const yes = branchReturn(guard.consequent);
     const no = branchReturn(guard.alternate);
     if (!!yes === !!no) continue;
@@ -2014,6 +2095,7 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     if (!returned) continue;
     const caches = returned.flatMap((value) => flow.cacheAccess(value) ?? []).filter((c) => isPersistentOwner(c.owner));
     if (caches.length === 0) continue;
+    if (flow.isUnreachableIn(guard, scope, null)) continue;
     const groups: FieldGroup[] = [];
     const groupFor = (field: CacheAccess): FieldGroup => {
       let g = groups.find((x) => sameCacheField(x.field, field));

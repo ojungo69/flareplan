@@ -200,7 +200,7 @@ describe("Codex round-3 findings: code scanner and rules", () => {
     );
     expect(awaited.consumer?.per_message_ack).toBe(true);
 
-    // Unawaited batch.messages.map(async ...) and early-rejecting Promise.all -> false; awaited Promise.allSettled(...) -> true
+    // Awaited Promise.allSettled can count when each callback settles its message on failure as well.
     const unawaitedMap = await checkQueue(
       "unawaited-map",
       [
@@ -237,8 +237,10 @@ describe("Codex round-3 findings: code scanner and rules", () => {
         "export default {",
         "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
         "    await Promise.allSettled(batch.messages.map(async (msg: Message) => {",
-        '      await env.KV.put(msg.id, "1");',
-        "      msg.ack();",
+        "      try {",
+        '        await env.KV.put(msg.id, "1");',
+        "        msg.ack();",
+        "      } catch { msg.retry(); }",
         "    }));",
         "  },",
         "};",

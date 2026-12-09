@@ -395,7 +395,7 @@ type ValueOnDuplicate = number | string | null | undefined | boolean;
 function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen: Set<N>): {
   scope: Placed[];
   unseen: Placed[];
-  isLoopAcked(body: N, decl: Decl, settlesReturn: boolean, isForOf: boolean): boolean;
+  isLoopAcked(body: N, decl: Decl, settlesReturn: boolean, isForOf: boolean, fn?: N): boolean;
   decisions(start: N, paths: ResultPath[], method: string | null): Decision[];
   roleOf(ref: N, visit: string | null): Role | undefined;
 } {
@@ -3377,26 +3377,36 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     }
   }
   const finalEval = createAckEvaluator();
-  const isLoopAcked = (body: N, decl: Decl, settlesReturn: boolean, isForOf: boolean): boolean => {
+  const isLoopAcked = (body: N, decl: Decl, settlesReturn: boolean, isForOf: boolean, fn?: N): boolean => {
     const rootVfn = visitedFns.get(null);
     if (!rootVfn) return false;
     const target = declKey(decl);
-    const useAsync = isForOf || settlesReturn;
-    if (isForOf || body.type === "BlockStatement") {
-      const res = finalEval.stmtMustAck(rootVfn, body, settlesReturn);
+    if (settlesReturn) {
+      if (!fn) return false;
+      const summary = finalEval.summarizeFn(rootVfn, fn, 0);
+      // A synchronous throw can abort the map before allSettled waits for any returned promises.
+      if (
+        !fn.async && summary.syncThr !== null && summary.normal !== null &&
+        !summary.alwaysRejects && !summary.normal.handledSync.has(target)
+      ) return false;
       const exits: AckState[] = [];
-      const ret = settlesReturn && res.retAlwaysRej ? null : res.ret;
-      for (const e of [res.fall, res.cont, res.brk, ret, ...res.brkLabels.values(), ...res.contLabels.values()]) {
+      if (summary.normal !== null && !summary.alwaysRejects) exits.push(summary.normal);
+      if (summary.asyncRej !== null) exits.push(summary.asyncRej);
+      if (!summary.exactRej && summary.normal !== null && summary.asyncRej === null) exits.push(summary.normal);
+      return exits.length > 0 && exits.every((e) => e.handledAsync.has(target)) && exits.some((e) => e.someAsync.has(target));
+    }
+    if (isForOf || body.type === "BlockStatement") {
+      const res = finalEval.stmtMustAck(rootVfn, body, false);
+      const exits: AckState[] = [];
+      for (const e of [res.fall, res.cont, res.brk, res.ret, ...res.brkLabels.values(), ...res.contLabels.values()]) {
         if (e !== null) exits.push(e);
       }
       return exits.length > 0 &&
-        exits.every((e) => (useAsync ? e.handledAsync : e.handledSync).has(target)) &&
-        exits.some((e) => (useAsync ? e.someAsync : e.someSync).has(target));
+        exits.every((e) => (isForOf ? e.handledAsync : e.handledSync).has(target)) &&
+        exits.some((e) => (isForOf ? e.someAsync : e.someSync).has(target));
     }
-    const exprRes = finalEval.exprMustAck(rootVfn, body, settlesReturn, 0);
-    return exprRes.normal !== null && (!settlesReturn || !exprRes.alwaysRejects) &&
-      (useAsync ? exprRes.normal.handledAsync : exprRes.normal.handledSync).has(target) &&
-      (useAsync ? exprRes.normal.someAsync : exprRes.normal.someSync).has(target);
+    const exprRes = finalEval.exprMustAck(rootVfn, body, false, 0);
+    return exprRes.normal !== null && exprRes.normal.handledSync.has(target) && exprRes.normal.someSync.has(target);
   };
   const returns = new Map<N, N | null>();
   for (const n of ctx.nodes) {
@@ -3484,12 +3494,22 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   };
 }
 
+type MessageLoop = {
+  variable: string | null;
+  body: N;
+  decl?: Decl;
+  ackable: boolean;
+  settlesReturn: boolean;
+  isForOf: boolean;
+  fn?: N;
+};
+
 /** Loops over the batch's messages: `for (const m of batch.messages)`, `batch.messages.forEach((m) => …)`. */
 function messageLoops(
   ctx: Ctx,
   consumer: N,
   roleOf: (ref: N, visit: string | null) => Role | undefined,
-): { variable: string | null; body: N; decl?: Decl; ackable: boolean; settlesReturn: boolean; isForOf: boolean }[] {
+): MessageLoop[] {
   const param = consumer.params[0]?.type === "AssignmentPattern" ? consumer.params[0].left : consumer.params[0];
   const batch = param?.type === "Identifier" ? param.name : null;
   const messagesProp = param?.type === "ObjectPattern" ? param.properties.find((p: N) => p.type === "Property" && keyName(p.key, p.computed) === "messages") : null;
@@ -3501,7 +3521,7 @@ function messageLoops(
     const base = x.type === "MemberExpression" ? unwrap(x.object) : null;
     return memberName(x) === "messages" && base?.type === "Identifier" && base.name === batch;
   };
-  const out: { variable: string | null; body: N; decl?: Decl; ackable: boolean; settlesReturn: boolean; isForOf: boolean }[] = [];
+  const out: MessageLoop[] = [];
   for (const n of nodesWithin(ctx, consumer)) {
     if (n.type === "ForOfStatement" && isMessages(n.right)) {
       const v = n.left.type === "VariableDeclaration" ? n.left.declarations[0]?.id : n.left;
@@ -3522,6 +3542,7 @@ function messageLoops(
         ackable,
         settlesReturn: settled,
         isForOf: false,
+        fn: cb,
       });
     }
   }
@@ -3823,8 +3844,8 @@ export function consumerDrafts(ctx: Ctx, kv: KvOp[], stmts: D1Stmt[], notes: Not
   // An ack counts only when every loop that reaches an effect (by where the effect runs, so helpers count) or a call
   // that was not followed (its effects are unknown but run in that loop) acks its message (spec §9.3).
   const inBody = (l: { body: N }, at: number) => at >= l.body.start && at < l.body.end;
-  const loopAck = (l: { body: N; decl?: Decl; ackable: boolean; settlesReturn: boolean; isForOf: boolean }) =>
-    l.ackable && l.decl !== undefined && isLoopAcked(l.body, l.decl, l.settlesReturn, l.isForOf);
+  const loopAck = (l: MessageLoop) =>
+    l.ackable && l.decl !== undefined && isLoopAcked(l.body, l.decl, l.settlesReturn, l.isForOf, l.fn);
   const effectLoops = loops.filter((l) => effects.some((x) => inBody(l, x.at)) || unseen.some((u) => inBody(l, u.at)));
   const acks = effectLoops.length > 0 && effectLoops.every(loopAck);
   return [

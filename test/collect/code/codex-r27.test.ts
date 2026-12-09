@@ -103,7 +103,7 @@ describe("Codex round-27 queue Promise.all, columnless INSERT PK, POSIX backslas
         [
           "export default {",
           "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
-          '    await Promise.allSettled(batch.messages.map(async (m) => { await env.KV.put(m.id, "1"); await Promise.resolve(); m.ack(); }));',
+          '    await Promise.allSettled(batch.messages.map(async (m) => { try { await env.KV.put(m.id, "1"); await Promise.resolve(); m.ack(); } catch { m.retry(); } }));',
           "  },",
           "};",
         ].join("\n"),
@@ -114,7 +114,7 @@ describe("Codex round-27 queue Promise.all, columnless INSERT PK, POSIX backslas
           "function ackMsg(m: Message) { m.ack(); }",
           "export default {",
           "  async queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
-          '    await Promise.allSettled(batch.messages.map(async (m) => { await env.KV.put(m.id, "1"); ackMsg(m); }));',
+          '    await Promise.allSettled(batch.messages.map(async (m) => { try { await env.KV.put(m.id, "1"); ackMsg(m); } catch { m.retry(); } }));',
           "  },",
           "};",
         ].join("\n"),
@@ -124,7 +124,7 @@ describe("Codex round-27 queue Promise.all, columnless INSERT PK, POSIX backslas
         [
           "export default {",
           "  queue(batch: MessageBatch<unknown>, env: { KV: KVNamespace }) {",
-          '    return Promise.allSettled(batch.messages.map(async (m) => { await env.KV.put(m.id, "1"); m.ack(); }));',
+          '    return Promise.allSettled(batch.messages.map(async (m) => { try { await env.KV.put(m.id, "1"); m.ack(); } catch { m.retry(); } }));',
           "  },",
           "};",
         ].join("\n"),

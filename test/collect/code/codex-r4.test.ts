@@ -276,7 +276,7 @@ describe("Codex round-4 findings: code scanner and rules", () => {
         "function ackMsg(m: Message) { m.ack(); }",
         "export default {",
         "  async queue(batch: MessageBatch, env: { KV: KVNamespace }) {",
-        '    await Promise.allSettled(batch.messages.map(async (m) => { await env.KV.put(m.id, "1"); ackMsg(m); }));',
+        '    await Promise.allSettled(batch.messages.map(async (m) => { try { await env.KV.put(m.id, "1"); ackMsg(m); } catch { m.retry(); } }));',
         "  },",
         "};",
       ].join("\n"),
