@@ -146,7 +146,7 @@ describe("adversarial pages", () => {
     expect(findQuote(page, "not there").found).toBe(false);
     expect(isSuspicious(page)).toBe(false);
     const { user, system } = process.cpuUsage(before);
-    expect((user + system) / 1000).toBeLessThan(process.env.CI ? 3 * budget : budget);
+    expect((user + system) / 1000).toBeLessThan(process.env.CI === "true" ? 3 * budget : budget);
   });
 
   it("drops a comment up to its first closing mark, whatever its length, and keeps text after an unclosed one", () => {

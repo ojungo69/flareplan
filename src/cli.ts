@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type CommandContext, runCommand } from "./commands/context.ts";
+import { type CommandContext, readCommandLine, runCommand } from "./commands/context.ts";
 import { help } from "./commands/help.ts";
 import { COMMANDS } from "./commands/index.ts";
 import { httpFetcher } from "./collect/sources/fetcher.ts";
@@ -21,7 +21,8 @@ export async function main(argv: string[], ctx: CommandContext = realContext()):
     ctx.stdout(`${JSON.stringify({ flareplan: VERSION })}\n`);
     return 0;
   }
-  const json = argv.includes("--json") ? ["--json"] : [];
+  // Before a command is known, only the global flags are read: --json after -- is text, as for every command.
+  const json = readCommandLine(argv, {}).json ? ["--json"] : [];
   const asked = (a: string | undefined) => a === "--help" || a === "-h";
   if (name === undefined || asked(name) || (name === "--json" && asked(rest[0]))) return help(json, ctx);
   const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
@@ -29,7 +30,7 @@ export async function main(argv: string[], ctx: CommandContext = realContext()):
   if (command) return command(rest, ctx);
   // Only --json is passed on, so a usage error is not hidden behind an unrelated flag error.
   const names = Object.keys(COMMANDS);
-  return runCommand(ctx, name, argv.filter((a) => a === "--json"), {}, async () => {
+  return runCommand(ctx, name, json, {}, async () => {
     throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a command", got: name, allowed: names, did_you_mean: didYouMean(name, names) });
   });
 }

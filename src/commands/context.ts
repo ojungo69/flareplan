@@ -56,23 +56,21 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
 }
 
 /**
- * True when `--help` or `-h` is a flag of this command line as the command's own parser reads it: a string flag's
- * value (`--value -h`), anything after `--`, and a cluster of short flags (`-xh`, or `-changed` mistyped for
- * `--changed`) are not.
+ * Reads a command line as the command's own parser does (`own` are its flags), before anything is validated:
+ * - `help`: `--help` or `-h` is a flag of its own, not a string flag's value (`--value -h`), not after `--`, and not
+ *   part of a cluster of short flags (`-xh`, or `-changed` mistyped for `--changed`);
+ * - `json`: `--json` is a flag, or the value a string flag took (`--repo --json`), so the usage error that follows
+ *   still prints in the format asked for; after `--` it is text.
  */
-export function asksForHelp(argv: string[], own: Record<string, FlagType>): boolean {
+export function readCommandLine(argv: string[], own: Record<string, FlagType>): { help: boolean; json: boolean } {
   const options = Object.fromEntries(Object.entries({ ...GLOBAL_FLAGS, ...own }).map(([name, type]) => [name, { type }]));
   const { tokens } = parseArgs({ args: argv, options: { ...options, help: { type: "boolean", short: "h" } }, strict: false, allowPositionals: true, tokens: true });
-  return tokens.some((t) => t.kind === "option" && t.name === "help" && (argv[t.index] === "--help" || argv[t.index] === "-h"));
-}
-
-/**
- * Whether the output is JSON: `--json` before `--`, even where it fills a string flag's missing value
- * (`--repo --json`), so the usage error that follows still prints in the format asked for.
- */
-export function wantsJson(argv: string[]): boolean {
-  const end = argv.indexOf("--");
-  return (end < 0 ? argv : argv.slice(0, end)).includes("--json");
+  const end = tokens.findIndex((t) => t.kind === "option-terminator");
+  const flags = (end < 0 ? tokens : tokens.slice(0, end)).filter((t) => t.kind === "option");
+  return {
+    help: flags.some((t) => t.name === "help" && (argv[t.index] === "--help" || argv[t.index] === "-h")),
+    json: flags.some((t) => (t.name === "json" && argv[t.index] === "--json") || (t.value === "--json" && !t.inlineValue)),
+  };
 }
 
 /** Display language of reports and explanations; parseFlags already refused any other value. */
@@ -112,8 +110,8 @@ export async function runCommand(
   body: (args: { flags: Flags; positionals: string[]; known: Known }) => Promise<CommandOutput>,
 ): Promise<number> {
   // Known before parsing, so a usage error still prints in the requested format.
-  const json = wantsJson(argv);
-  if (asksForHelp(argv, own)) {
+  const { help: helpAsked, json } = readCommandLine(argv, own);
+  if (helpAsked) {
     // help.ts imports this module, so it is loaded only when asked for.
     const { help } = await import("./help.ts");
     return help([command, ...(json ? ["--json"] : [])], ctx);

@@ -50,27 +50,41 @@ describe("help", () => {
     }
   });
 
-  it("prints a command's own output as text when --json comes only after --", async () => {
+  // The output format follows the same reading of the command line as the command's parser.
+  const raw = async (argv: string[]) => {
     let out = "";
     const offline = async (): Promise<never> => {
       throw new Error("offline");
     };
-    const ctx = { cwd: sb.repo, now: "2026-12-06T10:00:00.000Z", exec: offline, fetcher: offline, stdout: (s: string) => void (out += s) };
-    await main(["start", "--", "--json"], ctx);
-    expect(() => JSON.parse(out)).toThrow();
-    expect(out.startsWith("start: ")).toBe(true);
+    const exit = await main(argv, { cwd: sb.repo, now: "2026-12-06T10:00:00.000Z", exec: offline, fetcher: offline, stdout: (s: string) => void (out += s) });
+    return { exit, out };
+  };
+  const isJson = (out: string) => {
+    try {
+      JSON.parse(out);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it.each([
+    [["start", "--", "--json"], false],
+    [["check", "--help", "--", "--json"], false],
+    [["--help", "--", "--json"], false],
+    [["bogus", "--", "--json"], false],
+    // A string flag that took `--` or `--json` as its value: --json was still asked for.
+    [["start", "--repo", "--", "--json"], true],
+    [["start", "--repo", "--json"], true],
+  ])("prints %j as JSON: %s", async (argv, json) => {
+    const { out } = await raw(argv);
+    expect(isJson(out), out.slice(0, 200)).toBe(json);
   });
 
-  it("prints help as text when --json comes only after --", async () => {
-    let out = "";
-    const offline = async (): Promise<never> => {
-      throw new Error("offline");
-    };
-    const ctx = { cwd: sb.repo, now: "2026-12-06T10:00:00.000Z", exec: offline, fetcher: offline, stdout: (s: string) => void (out += s) };
-    const exit = await main(["check", "--help", "--", "--json"], ctx);
-    expect(exit).toBe(0);
-    expect(() => JSON.parse(out)).toThrow();
-    expect(out).toContain("flareplan check");
+  it("prints a usage error as JSON when --json fills a string flag's missing value", async () => {
+    const { exit, out } = await raw(["start", "--repo", "--json"]);
+    expect(exit).toBe(2);
+    expect(JSON.parse(out)).toMatchObject({ command: "start", errors: [{ code: "E_VALIDATION" }] });
   });
 
   it.each(names)("shows the usage of %s", async (name) => {
