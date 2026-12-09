@@ -20,6 +20,14 @@ describe("obligationTemplate", () => {
     expect(content).toContain("FLAREPLAN_NEGATIVE_CONTROL");
   });
 
+  // The header's registration example carries the level attest checks: a test against the real service is level 2,
+  // so attest runs it only with --allow-remote, which needs the user's OK; the other kinds are local tests.
+  it.each(KINDS)("%s: registers at the level its test needs", (kind) => {
+    const { content } = obligationTemplate(kind, { subject: SUBJECT });
+    expect(content).toContain(kind === "propagation-measure" ? '"level": 2' : '"level": 1');
+    if (kind === "propagation-measure") expect(content).toContain("--allow-remote");
+  });
+
   it("puts the limit into the propagation template, null when there is none", () => {
     expect(obligationTemplate("propagation-measure", { subject: SUBJECT, maxSeconds: 30 }).content).toContain("MAX_SECONDS: number | null = 30;");
     expect(obligationTemplate("propagation-measure", { subject: SUBJECT }).content).toContain("MAX_SECONDS: number | null = null;");

@@ -104,11 +104,11 @@ flareplan inspect --account --json        # 任意: cf でアカウントを読�
 flareplan discover REQ-… --json
 flareplan proposal new REQ-… --key booking-write-path --json      # 雛形の TODO をすべて埋める
 flareplan review .flareplan/inputs/proposals/booking-write-path.json --json   # 判断を記録し、ADR を書く
-flareplan review --packet DEC-… --json                            # エージェントの意味のレビュー（参照を確かめる）
 flareplan next --for REQ-… --json                                  # 証明の義務のテストの雛形
 # 雛形を埋める。提案の selected の案の "obligations" に足し（key、level、statement、test.runner、test.file、
 # negative_control）、decision.existing と decision.expect_revision に review が出した判断の ID と revision を書いて、
 # もう一度 review する。これで attest が走らせる OBL-… が記録される
+flareplan review --packet DEC-… --json                            # エージェントの意味のレビュー（参照を確かめる）
 flareplan attest OBL-… --json                                      # 登録したテストと陰性対照を走らせる
 ```
 

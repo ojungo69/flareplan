@@ -121,11 +121,11 @@ Decide and record:
 flareplan discover REQ-… --json
 flareplan proposal new REQ-… --key booking-write-path --json      # then fill in every TODO
 flareplan review .flareplan/inputs/proposals/booking-write-path.json --json   # records the decision, writes an ADR
-flareplan review --packet DEC-… --json                            # the agent's semantic review, references checked
 flareplan next --for REQ-… --json                                  # test templates for the proof obligations
 # Fill in a template. In the proposal, add it to the selected candidate's "obligations" (key, level, statement,
 # test.runner, test.file, negative_control), set decision.existing and decision.expect_revision to the decision ID
 # and revision that review printed, and review the proposal again: that records the OBL-… that attest runs.
+flareplan review --packet DEC-… --json                            # the agent's semantic review, references checked
 flareplan attest OBL-… --json                                      # runs the registered test and its negative control
 ```
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { main } from "../../src/cli.ts";
 import { type CommandHelp, HELP as HELP_TABLE } from "../../src/commands/help.ts";
 import { COMMANDS } from "../../src/commands/index.ts";
 import { sandbox, type Sandbox } from "../cli/helpers.ts";
@@ -37,9 +38,28 @@ describe("help", () => {
       const r = await sb.run(argv);
       expect([r.exit, r.env?.command], argv.join(" ")).toEqual([0, "help"]);
     }
-    for (const argv of [["start", "--json", "--", "--help"], ["req", "answer", "REQ-x", "Q-priority", "--value", "-h", "--json"], ["proposal", "new", "REQ-x", "--key", "--help", "--json"]]) {
+    // A cluster of short flags (`-xh`, or `-changed` mistyped for `--changed`) is not a request for help.
+    for (const argv of [
+      ["start", "--json", "--", "--help"],
+      ["req", "answer", "REQ-x", "Q-priority", "--value", "-h", "--json"],
+      ["proposal", "new", "REQ-x", "--key", "--help", "--json"],
+      ["check", "-changed", "--json"],
+      ["check", "-xh", "--json"],
+    ]) {
       expect((await sb.run(argv)).env?.command, argv.join(" ")).toBe(argv[0]);
     }
+  });
+
+  it("prints help as text when --json comes only after --", async () => {
+    let out = "";
+    const offline = async (): Promise<never> => {
+      throw new Error("offline");
+    };
+    const ctx = { cwd: sb.repo, now: "2026-12-06T10:00:00.000Z", exec: offline, fetcher: offline, stdout: (s: string) => void (out += s) };
+    const exit = await main(["check", "--help", "--", "--json"], ctx);
+    expect(exit).toBe(0);
+    expect(() => JSON.parse(out)).toThrow();
+    expect(out).toContain("flareplan check");
   });
 
   it.each(names)("shows the usage of %s", async (name) => {

@@ -95,7 +95,8 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
 7. Prove the risky parts. `flareplan next --for REQ-<key> --json` returns test templates (proof obligations).
    Write the test and register it as the template's header says: add it to the selected candidate's `obligations`
    in the proposal, set `decision.existing` and `decision.expect_revision`, and run `review` again; that gives the
-   `OBL-<id>`. Then `flareplan attest OBL-<id> --json`. A pass counts only when the test also fails against
+   `OBL-<id>`. The new revision has no semantic review yet, so do step 6 again for it. Then
+   `flareplan attest OBL-<id> --json`. A pass counts only when the test also fails against
    the negative control. Vitest must write its built-in JSON report to the destination requested by `attest`.
    Run attest only with a runner and tests you trust. The test process can write to the report destination.
    For a numeric propagation requirement, register the `propagation-measure` template with a Vitest runner.

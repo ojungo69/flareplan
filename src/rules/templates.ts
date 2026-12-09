@@ -32,7 +32,7 @@ export function obligationFile(kind: ObligationKind, subject: string): string {
 const HEADER = [
   "",
   "// FlarePlan obligation template. Replace every TODO and keep this file at its path. Then, in the proposal, add it to",
-  '// the "obligations" of the selected candidate: {"key": {{obligationKey}}, "level": 1, "statement": "<what it proves>",',
+  '// the "obligations" of the selected candidate: {"key": {{obligationKey}}, "level": {{level}}, "statement": "<what it proves>",',
   '// "test": {"runner": "<a runner in config.json>", "file": "<this path>"}, "negative_control": {"env": {}, "expect": "fail"}};',
   "// set decision.existing and decision.expect_revision to the decision ID and revision that review printed; and run",
   "// flareplan review again. That records the obligation (OBL-…) that flareplan attest runs.",
@@ -92,6 +92,7 @@ const BODY: Record<ObligationKind, string[]> = {
     'describe("obligation: " + SUBJECT, () => {',
     '  it("measures how long a flag change takes to be seen from another location", async () => {',
     "    // TODO: write the flag, then poll from a second location until the new value shows. Run it against the real service, not a mock.",
+    "    // It reaches the real service, so it is level 2: attest runs it only with --allow-remote OBL-…, which needs the user's explicit OK.",
     "    const seconds: number = notFilledIn();",
     "    if (MAX_SECONDS !== null && !(typeof seconds === 'number' && seconds >= 0 && seconds <= MAX_SECONDS)) throw new Error('propagation exceeded the limit or the measurement was invalid');",
     "  });",
@@ -105,10 +106,12 @@ export function obligationTemplate(kind: ObligationKind, params: TemplateParams)
   const max = params.maxSeconds;
   if (max !== undefined && max !== null && !Number.isFinite(max)) throw new FlareplanError("E_VALIDATION", { expected: "a finite number of seconds or null", got: "invalid maxSeconds" });
   const imports = kind === "propagation-measure" ? 'import { describe, it } from "vitest";' : 'import { describe, expect, it } from "vitest";';
-  const values = { subject: params.subject, maxSeconds: max ?? null, obligationKey: obligationKey(kind, params.subject) };
+  // A test against the real service is level 2, so attest runs it only with the user's OK; the other kinds are local.
+  const level = kind === "propagation-measure" ? 2 : 1;
+  const values = { subject: params.subject, maxSeconds: max ?? null, obligationKey: obligationKey(kind, params.subject), level };
   const content = [imports, ...HEADER, ...BODY[kind], ""]
     .join("\n")
     // One pass with a replacer function: a string replacement would read `$'` or `$&` in the subject as a pattern, and a second pass would rewrite a placeholder spelled inside the subject.
-    .replace(/\{\{(subject|maxSeconds|obligationKey)\}\}/g, (_, k: keyof typeof values) => JSON.stringify(values[k]));
+    .replace(/\{\{(subject|maxSeconds|obligationKey|level)\}\}/g, (_, k: keyof typeof values) => JSON.stringify(values[k]));
   return { file: obligationFile(kind, params.subject), content };
 }
