@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot, configEntrypoints } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted, configEntrypoints } from "../../../src/collect/code/snapshot.ts";
 import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -313,7 +313,12 @@ describe("Codex round-27 queue Promise.all, columnless INSERT PK, POSIX backslas
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       expect(snap.scope.examined).not.toContain(forwardFile);
-      expect(snap.scope.not_examined).toContainEqual({ item: expectedEntry, reason: "not_configured" });
+      expect(snap.scope.not_examined).toContainEqual({ item: `${cfgPath}#main`, reason: "not_configured" });
+      expect(codeSnapshotUntrusted(snap)).toContainEqual({
+        source: `${cfgPath}#main`,
+        provenance: "observed",
+        text: mainRel,
+      });
 
       const bRes = bindingDeclaredVsUsed.evaluate(detModel({ config: snap.config!, code: snap }));
       expect(bRes.some((r) => r.subject === "default.KV" && r.status === "pass")).toBe(false);

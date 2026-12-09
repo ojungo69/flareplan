@@ -2539,22 +2539,33 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     for (const k of a) if (b.has(k)) next.add(k);
     return next;
   };
+  const subtractKeySet = (a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> => {
+    if (a.size === 0 || b.size === 0) return a;
+    let changed = false;
+    const next = new Set<string>();
+    for (const k of a) {
+      if (b.has(k)) changed = true;
+      else next.add(k);
+    }
+    return changed ? next : a;
+  };
   const equalKeySet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
     if (a === b) return true;
     if (a.size !== b.size) return false;
     for (const k of a) if (!b.has(k)) return false;
     return true;
   };
-  const unionState = (a: AckState, b: AckState): AckState => {
+  // Cloudflare Queues applies the first ack()/retry() per message, so later calls in sequence are ignored.
+  const seqState = (a: AckState, b: AckState): AckState => {
     if (a === EMPTY_ACK) return b;
     if (b === EMPTY_ACK) return a;
     return {
-      sync: unionKeySet(a.sync, b.sync),
-      async: unionKeySet(a.async, b.async),
+      sync: unionKeySet(a.sync, subtractKeySet(b.sync, a.handledSync)),
+      async: unionKeySet(a.async, subtractKeySet(b.async, a.handledAsync)),
       handledSync: unionKeySet(a.handledSync, b.handledSync),
       handledAsync: unionKeySet(a.handledAsync, b.handledAsync),
-      someSync: unionKeySet(a.someSync, b.someSync),
-      someAsync: unionKeySet(a.someAsync, b.someAsync),
+      someSync: unionKeySet(a.someSync, subtractKeySet(b.someSync, a.handledSync)),
+      someAsync: unionKeySet(a.someAsync, subtractKeySet(b.someAsync, a.handledAsync)),
     };
   };
   const intersectState = (a: AckState, b: AckState): AckState => {
@@ -2577,8 +2588,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     equalKeySet(a.someAsync, b.someAsync);
   const joinOptState = (a: AckState | null, b: AckState | null): AckState | null =>
     a === null ? b : b === null ? a : intersectState(a, b);
-  const unionOptState = (prefix: AckState, target: AckState | null): AckState | null =>
-    target === null ? null : unionState(prefix, target);
+  const seqOptState = (prefix: AckState, target: AckState | null): AckState | null =>
+    target === null ? null : seqState(prefix, target);
+  const seqOptSuffix = (target: AckState | null, suffix: AckState): AckState | null =>
+    target === null ? null : seqState(target, suffix);
   const ackSingleton = (k: string): AckState => {
     const s = new Set([k]);
     return { sync: s, async: s, handledSync: s, handledAsync: s, someSync: s, someAsync: s };
@@ -2604,7 +2617,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       someSync: s.someSync,
       someAsync: s.someSync,
     };
-    return includeAsync ? unionState(base, asyncOnlyState(s)) : base;
+    return includeAsync ? seqState(base, asyncOnlyState(s)) : base;
   };
   const joinLabelMaps = (
     a: ReadonlyMap<string, AckState>,
@@ -2637,22 +2650,26 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
     const mSync = mapKeySet(toState.sync, argOrigins);
     const mHandledSync = mapKeySet(toState.handledSync, argOrigins);
     const mSomeSync = mapKeySet(toState.someSync, argOrigins);
+    const mRetriedSync = mapKeySet(subtractKeySet(toState.handledSync, toState.someSync), argOrigins);
+    const syncSafe = subtractKeySet(mSync, mRetriedSync);
+    const someSyncSafe = subtractKeySet(mSomeSync, mRetriedSync);
     const base: AckState = {
-      sync: mSync,
-      async: mSync,
+      sync: syncSafe,
+      async: syncSafe,
       handledSync: mHandledSync,
       handledAsync: mHandledSync,
-      someSync: mSomeSync,
-      someAsync: mSomeSync,
+      someSync: someSyncSafe,
+      someAsync: someSyncSafe,
     };
     if (!asReturned) return base;
-    return unionState(base, {
+    const mRetriedAsync = mapKeySet(subtractKeySet(toState.handledAsync, toState.someAsync), argOrigins);
+    return seqState(base, {
       sync: EMPTY_KEY_SET,
-      async: mapKeySet(toState.async, argOrigins),
+      async: subtractKeySet(mapKeySet(toState.async, argOrigins), mRetriedAsync),
       handledSync: EMPTY_KEY_SET,
       handledAsync: mapKeySet(toState.handledAsync, argOrigins),
       someSync: EMPTY_KEY_SET,
-      someAsync: mapKeySet(toState.someAsync, argOrigins),
+      someAsync: subtractKeySet(mapKeySet(toState.someAsync, argOrigins), mRetriedAsync),
     });
   };
   const dropMapLabel = (m: ReadonlyMap<string, AckState>, name: string): ReadonlyMap<string, AckState> => {
@@ -2669,7 +2686,14 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
   };
   const addPrefixMap = (target: Map<string, AckState>, src: ReadonlyMap<string, AckState>, prefix: AckState) => {
     for (const [lbl, st] of src) {
-      const next = unionState(prefix, st);
+      const next = seqState(prefix, st);
+      const prev = target.get(lbl);
+      target.set(lbl, prev ? intersectState(prev, next) : next);
+    }
+  };
+  const addSuffixMap = (target: Map<string, AckState>, src: ReadonlyMap<string, AckState>, suffix: AckState) => {
+    for (const [lbl, st] of src) {
+      const next = seqState(st, suffix);
       const prev = target.get(lbl);
       target.set(lbl, prev ? intersectState(prev, next) : next);
     }
@@ -2696,25 +2720,25 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       for (const a of e.arguments as N[]) {
         const argExpr = a.type === "SpreadElement" ? a.argument : a;
         const ar = exprMustAck(vfn, argExpr, false, depth + 1);
-        acc = unionState(acc, ar.state);
+        acc = seqState(acc, ar.state);
         if (ar.throws) return { state: acc, throws: true };
       }
       const callee = s.unwrap(e.callee);
       if (s.isAck(e)) {
         const o = s.ackOrigin(callee.object);
-        if (o) acc = unionState(acc, ackSingleton(originKey(o)));
+        if (o) acc = seqState(acc, ackSingleton(originKey(o)));
       }
       if (s.isRetry(e)) {
         const o = s.ackOrigin(callee.object);
-        if (o) acc = unionState(acc, retrySingleton(originKey(o)));
+        if (o) acc = seqState(acc, retrySingleton(originKey(o)));
       }
       const edge = vfn.confirmedCalls.get(e);
       if (edge) {
         const calleeAck = fnState.get(edge.toKey) ?? EMPTY_ACK;
-        acc = unionState(acc, mapCalleeState(calleeAck, edge.argOrigins, asReturned));
+        acc = seqState(acc, mapCalleeState(calleeAck, edge.argOrigins, asReturned));
       } else if (isFunction(callee) && !callee.generator) {
         const inlineRes = evalInlineFn(vfn, callee, asReturned, depth + 1);
-        acc = unionState(acc, inlineRes.state);
+        acc = seqState(acc, inlineRes.state);
         if (inlineRes.throws) return { state: acc, throws: true };
       }
       if (s.exprAlwaysThrows(e)) return { state: acc, throws: true };
@@ -2735,7 +2759,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         if (e.optional && !s.isStaticNonNullish(e.object)) return { state: base.state, throws: false, mayShortCircuit: true };
         if (e.computed) {
           const prop = exprMustAck(vfn, e.property, false, depth + 1);
-          return { state: unionState(base.state, prop.state), throws: prop.throws, mayShortCircuit: false };
+          return { state: seqState(base.state, prop.state), throws: prop.throws, mayShortCircuit: false };
         }
         return { state: base.state, throws: false, mayShortCircuit: false };
       }
@@ -2759,18 +2783,18 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         let acc = EMPTY_ACK;
         if (vfn.scope.assignmentDefaultRuns(pat)) {
           const rhs = exprMustAck(vfn, pat.right, false, depth + 1);
-          acc = unionState(acc, rhs.state);
+          acc = seqState(acc, rhs.state);
           if (rhs.throws) return { state: acc, throws: true };
         }
         const lhs = patternMustAck(vfn, pat.left, depth + 1);
-        return { state: unionState(acc, lhs.state), throws: lhs.throws };
+        return { state: seqState(acc, lhs.state), throws: lhs.throws };
       }
       if (pat.type === "ObjectPattern") {
         let acc = EMPTY_ACK;
         for (const p of pat.properties as N[]) {
           const inner = p.type === "Property" ? p.value : p.type === "RestElement" ? p.argument : null;
           const r = patternMustAck(vfn, inner, depth + 1);
-          acc = unionState(acc, r.state);
+          acc = seqState(acc, r.state);
           if (r.throws) return { state: acc, throws: true };
         }
         return { state: acc, throws: false };
@@ -2781,7 +2805,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (!el) continue;
           const inner = el.type === "RestElement" ? el.argument : el;
           const r = patternMustAck(vfn, inner, depth + 1);
-          acc = unionState(acc, r.state);
+          acc = seqState(acc, r.state);
           if (r.throws) return { state: acc, throws: true };
         }
         return { state: acc, throws: false };
@@ -2800,7 +2824,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       let paramState = EMPTY_ACK;
       for (const param of fn.params as N[]) {
         const pr = patternMustAck(vfn, param, depth + 1);
-        paramState = unionState(paramState, pr.state);
+        paramState = seqState(paramState, pr.state);
         if (pr.throws) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: paramState, throws: true };
       }
       let joined: AckState;
@@ -2808,11 +2832,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const bodyRes = stmtMustAck(vfn, fn.body, true);
         const exit = joinOptState(bodyRes.fall, bodyRes.ret);
         if (exit === null) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: paramState, throws: true };
-        joined = unionState(paramState, exit);
+        joined = seqState(paramState, exit);
       } else {
         const exprRes = exprMustAck(vfn, fn.body, true, depth + 1);
-        if (exprRes.throws) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: unionState(paramState, exprRes.state), throws: true };
-        joined = unionState(paramState, exprRes.state);
+        if (exprRes.throws) return fn.async ? { state: EMPTY_ACK, throws: false } : { state: seqState(paramState, exprRes.state), throws: true };
+        joined = seqState(paramState, exprRes.state);
       }
       if (fn.async) return { state: outerAsReturned ? asyncOnlyState(joined) : EMPTY_ACK, throws: false };
       return { state: syncPromotedState(joined, outerAsReturned), throws: false };
@@ -2849,7 +2873,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         for (const a of e.arguments as N[]) {
           const argExpr = a.type === "SpreadElement" ? a.argument : a;
           const ar = exprMustAck(vfn, argExpr, false, depth + 1);
-          acc = unionState(acc, ar.state);
+          acc = seqState(acc, ar.state);
           if (ar.throws) return { state: acc, throws: true };
         }
         return { state: acc, throws: s.exprAlwaysThrows(e) };
@@ -2860,7 +2884,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         if (e.optional && !s.isStaticNonNullish(e.object)) return { state: obj.state, throws: false };
         if (e.computed) {
           const prop = exprMustAck(vfn, e.property, false, depth + 1);
-          return { state: unionState(obj.state, prop.state), throws: prop.throws };
+          return { state: seqState(obj.state, prop.state), throws: prop.throws };
         }
         return { state: obj.state, throws: false };
       }
@@ -2870,16 +2894,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const tv = s.staticTruthiness(e.test);
         if (tv === true) {
           const c = exprMustAck(vfn, e.consequent, asReturned, depth + 1);
-          return { state: unionState(test.state, c.state), throws: c.throws };
+          return { state: seqState(test.state, c.state), throws: c.throws };
         }
         if (tv === false) {
           const a = exprMustAck(vfn, e.alternate, asReturned, depth + 1);
-          return { state: unionState(test.state, a.state), throws: a.throws };
+          return { state: seqState(test.state, a.state), throws: a.throws };
         }
         const c = exprMustAck(vfn, e.consequent, asReturned, depth + 1);
         const a = exprMustAck(vfn, e.alternate, asReturned, depth + 1);
-        const cExit = c.throws ? null : unionState(test.state, c.state);
-        const aExit = a.throws ? null : unionState(test.state, a.state);
+        const cExit = c.throws ? null : seqState(test.state, c.state);
+        const aExit = a.throws ? null : seqState(test.state, a.state);
         const joined = joinOptState(cExit, aExit);
         if (joined === null) return { state: test.state, throws: true };
         return { state: joined, throws: false };
@@ -2893,14 +2917,14 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           (e.operator === "??" && s.isStaticNullish(e.left));
         if (!rightAlways) return { state: left.state, throws: false };
         const right = exprMustAck(vfn, e.right, asReturned, depth + 1);
-        return { state: unionState(left.state, right.state), throws: right.throws };
+        return { state: seqState(left.state, right.state), throws: right.throws };
       }
       if (e.type === "SequenceExpression") {
         let acc = EMPTY_ACK;
         const exprs = e.expressions as N[];
         for (let i = 0; i < exprs.length; i++) {
           const r = exprMustAck(vfn, exprs[i]!, i === exprs.length - 1 ? asReturned : false, depth + 1);
-          acc = unionState(acc, r.state);
+          acc = seqState(acc, r.state);
           if (r.throws) return { state: acc, throws: true };
         }
         return { state: acc, throws: false };
@@ -2909,20 +2933,20 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const l = exprMustAck(vfn, e.left, false, depth + 1);
         if (l.throws) return l;
         const r = exprMustAck(vfn, e.right, false, depth + 1);
-        return { state: unionState(l.state, r.state), throws: r.throws };
+        return { state: seqState(l.state, r.state), throws: r.throws };
       }
       if (e.type === "AssignmentExpression") {
         if (e.left.type === "ObjectPattern" || e.left.type === "ArrayPattern") {
           const r = exprMustAck(vfn, e.right, false, depth + 1);
           if (r.throws) return r;
           const lp = patternMustAck(vfn, e.left, depth + 1);
-          return { state: unionState(r.state, lp.state), throws: lp.throws };
+          return { state: seqState(r.state, lp.state), throws: lp.throws };
         }
         const l = exprMustAck(vfn, e.left, false, depth + 1);
         if (l.throws) return l;
         if (["&&=", "||=", "??="].includes(e.operator)) return { state: l.state, throws: false };
         const r = exprMustAck(vfn, e.right, false, depth + 1);
-        return { state: unionState(l.state, r.state), throws: r.throws };
+        return { state: seqState(l.state, r.state), throws: r.throws };
       }
       if (e.type === "UnaryExpression" || e.type === "UpdateExpression" || e.type === "YieldExpression") {
         return e.argument ? exprMustAck(vfn, e.argument, false, depth + 1) : { state: EMPTY_ACK, throws: false };
@@ -2932,7 +2956,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         for (const el of e.elements as (N | null)[]) {
           if (!el) continue;
           const r = exprMustAck(vfn, el.type === "SpreadElement" ? el.argument : el, false, depth + 1);
-          acc = unionState(acc, r.state);
+          acc = seqState(acc, r.state);
           if (r.throws) return { state: acc, throws: true };
         }
         return { state: acc, throws: false };
@@ -2942,18 +2966,18 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         for (const p of e.properties as N[]) {
           if (p.type === "SpreadElement") {
             const sr = exprMustAck(vfn, p.argument, false, depth + 1);
-            acc = unionState(acc, sr.state);
+            acc = seqState(acc, sr.state);
             if (sr.throws) return { state: acc, throws: true };
             continue;
           }
           if (p.computed) {
             const kr = exprMustAck(vfn, p.key, false, depth + 1);
-            acc = unionState(acc, kr.state);
+            acc = seqState(acc, kr.state);
             if (kr.throws) return { state: acc, throws: true };
           }
           if (p.kind === "init") {
             const vr = exprMustAck(vfn, p.value, false, depth + 1);
-            acc = unionState(acc, vr.state);
+            acc = seqState(acc, vr.state);
             if (vr.throws) return { state: acc, throws: true };
           }
         }
@@ -2963,7 +2987,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         let acc = EMPTY_ACK;
         for (const ex of e.expressions as N[]) {
           const er = exprMustAck(vfn, ex, false, depth + 1);
-          acc = unionState(acc, er.state);
+          acc = seqState(acc, er.state);
           if (er.throws) return { state: acc, throws: true };
         }
         return { state: acc, throws: false };
@@ -2972,7 +2996,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const t = exprMustAck(vfn, e.tag, false, depth + 1);
         if (t.throws) return t;
         const q = exprMustAck(vfn, e.quasi, false, depth + 1);
-        return { state: unionState(t.state, q.state), throws: q.throws || s.exprAlwaysThrows(e) };
+        return { state: seqState(t.state, q.state), throws: q.throws || s.exprAlwaysThrows(e) };
       }
       return { state: EMPTY_ACK, throws: false };
     };
@@ -2996,16 +3020,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const contLabels = new Map<string, AckState>();
         for (const st of stmts) {
           const sr = stmtMustAck(vfn, st, allowReturnAsync, depth + 1);
-          if (sr.ret) ret = joinOptState(ret, unionState(curFall, sr.ret));
-          if (sr.brk) brk = joinOptState(brk, unionState(curFall, sr.brk));
-          if (sr.cont) cont = joinOptState(cont, unionState(curFall, sr.cont));
+          if (sr.ret) ret = joinOptState(ret, seqState(curFall, sr.ret));
+          if (sr.brk) brk = joinOptState(brk, seqState(curFall, sr.brk));
+          if (sr.cont) cont = joinOptState(cont, seqState(curFall, sr.cont));
           if (sr.brkLabels.size > 0) addPrefixMap(brkLabels, sr.brkLabels, curFall);
           if (sr.contLabels.size > 0) addPrefixMap(contLabels, sr.contLabels, curFall);
           if (sr.fall === null) {
             curFall = null;
             break;
           }
-          curFall = unionState(curFall, sr.fall);
+          curFall = seqState(curFall, sr.fall);
         }
         return { fall: curFall, ret, brk, cont, brkLabels, contLabels };
       };
@@ -3037,11 +3061,11 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           for (const d of stmt.declarations as N[]) {
             if (d.init) {
               const r = exprMustAck(vfn, d.init, false, 0);
-              acc = unionState(acc, r.state);
+              acc = seqState(acc, r.state);
               if (r.throws) return DEAD_ACK;
             }
             const p = patternMustAck(vfn, d.id, 0);
-            acc = unionState(acc, p.state);
+            acc = seqState(acc, p.state);
             if (p.throws) return DEAD_ACK;
           }
           return { ...NO_ACK, fall: acc };
@@ -3074,10 +3098,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
             addPrefixMap(brkLabels, r.brkLabels, test.state);
             addPrefixMap(contLabels, r.contLabels, test.state);
             return {
-              fall: unionOptState(test.state, r.fall),
-              ret: unionOptState(test.state, r.ret),
-              brk: unionOptState(test.state, r.brk),
-              cont: unionOptState(test.state, r.cont),
+              fall: seqOptState(test.state, r.fall),
+              ret: seqOptState(test.state, r.ret),
+              brk: seqOptState(test.state, r.brk),
+              cont: seqOptState(test.state, r.cont),
               brkLabels,
               contLabels,
             };
@@ -3085,14 +3109,14 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           if (tv === true) return wrapPrefix(stmtMustAck(vfn, stmt.consequent, allowReturnAsync, depth + 1));
           if (tv === false) return wrapPrefix(stmt.alternate ? stmtMustAck(vfn, stmt.alternate, allowReturnAsync, depth + 1) : NO_ACK);
           const a = stmtMustAck(vfn, stmt.consequent, allowReturnAsync, depth + 1);
-          const b = stmt.alternate ? stmtMustAck(vfn, stmt.alternate, allowReturnAsync, depth + 1) : NO_ACK;
+          const b = stmtMustAck(vfn, stmt.alternate, allowReturnAsync, depth + 1);
           return wrapPrefix({
-            fall: joinOptState(a.fall, b.fall),
-            ret: joinOptState(a.ret, b.ret),
-            brk: joinOptState(a.brk, b.brk),
-            cont: joinOptState(a.cont, b.cont),
-            brkLabels: joinLabelMaps(a.brkLabels, b.brkLabels),
-            contLabels: joinLabelMaps(a.contLabels, b.contLabels),
+            fall: joinOptState(a.fall, stmt.alternate ? b.fall : NO_ACK.fall),
+            ret: joinOptState(a.ret, stmt.alternate ? b.ret : NO_ACK.ret),
+            brk: joinOptState(a.brk, stmt.alternate ? b.brk : NO_ACK.brk),
+            cont: joinOptState(a.cont, stmt.alternate ? b.cont : NO_ACK.cont),
+            brkLabels: joinLabelMaps(a.brkLabels, stmt.alternate ? b.brkLabels : NO_ACK.brkLabels),
+            contLabels: joinLabelMaps(a.contLabels, stmt.alternate ? b.contLabels : NO_ACK.contLabels),
           });
         }
         if (stmt.type === "TryStatement") {
@@ -3111,12 +3135,12 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           }
           if (!stmt.finalizer) return tc;
           const fin = stmtMustAck(vfn, stmt.finalizer, allowReturnAsync, depth + 1);
-          const applyFin = (ex: AckState | null): AckState | null => (fin.fall === null || ex === null ? null : unionState(ex, fin.fall));
+          const applyFin = (ex: AckState | null): AckState | null => (fin.fall === null || ex === null ? null : seqState(ex, fin.fall));
           const tcBrkLabels = new Map<string, AckState>();
           const tcContLabels = new Map<string, AckState>();
           if (fin.fall !== null) {
-            addPrefixMap(tcBrkLabels, tc.brkLabels, fin.fall);
-            addPrefixMap(tcContLabels, tc.contLabels, fin.fall);
+            addSuffixMap(tcBrkLabels, tc.brkLabels, fin.fall);
+            addSuffixMap(tcContLabels, tc.contLabels, fin.fall);
           }
           return {
             fall: applyFin(tc.fall),
@@ -3137,7 +3161,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
             if (p.label?.name) ownLabels.add(p.label.name);
           }
-          const brkExit = unionOptState(test.state, body.brk);
+          const brkExit = seqOptState(test.state, body.brk);
           const fall = tv === true ? brkExit : joinOptState(test.state, brkExit);
           const brkLabels = new Map<string, AckState>();
           const contLabels = new Map<string, AckState>();
@@ -3145,7 +3169,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           addPrefixMap(contLabels, dropMapLabels(body.contLabels, ownLabels), test.state);
           return {
             fall,
-            ret: unionOptState(test.state, body.ret),
+            ret: seqOptState(test.state, body.ret),
             brk: null,
             cont: null,
             brkLabels,
@@ -3161,7 +3185,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           }
           let toTest = joinOptState(body.fall, body.cont);
           for (const lbl of ownLabels) toTest = joinOptState(toTest, body.contLabels.get(lbl) ?? null);
-          const normalEnd = test.throws || s.staticTruthiness(stmt.test) === true ? null : unionOptState(test.state, toTest);
+          const normalEnd = test.throws || s.staticTruthiness(stmt.test) === true ? null : seqOptSuffix(toTest, test.state);
           return {
             fall: joinOptState(body.brk, normalEnd),
             ret: body.ret,
@@ -3177,16 +3201,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
             if (stmt.init.type === "VariableDeclaration") {
               const initStmt = stmtMustAck(vfn, stmt.init, allowReturnAsync, depth + 1);
               if (initStmt.fall === null) return initStmt;
-              pre = unionState(pre, initStmt.fall);
+              pre = seqState(pre, initStmt.fall);
             } else {
               const initExpr = exprMustAck(vfn, stmt.init, false, 0);
-              pre = unionState(pre, initExpr.state);
+              pre = seqState(pre, initExpr.state);
               if (initExpr.throws) return DEAD_ACK;
             }
           }
           if (stmt.test) {
             const test = exprMustAck(vfn, stmt.test, false, 0);
-            pre = unionState(pre, test.state);
+            pre = seqState(pre, test.state);
             if (test.throws) return DEAD_ACK;
             if (s.staticTruthiness(stmt.test) === false) return { ...NO_ACK, fall: pre };
           }
@@ -3197,14 +3221,14 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           for (let p = ctx.parent.get(stmt); p?.type === "LabeledStatement"; p = ctx.parent.get(p)) {
             if (p.label?.name) ownLabels.add(p.label.name);
           }
-          const brkExit = unionOptState(pre, body.brk);
+          const brkExit = seqOptState(pre, body.brk);
           const brkLabels = new Map<string, AckState>();
           const contLabels = new Map<string, AckState>();
           addPrefixMap(brkLabels, body.brkLabels, pre);
           addPrefixMap(contLabels, dropMapLabels(body.contLabels, ownLabels), pre);
           return {
             fall: infinite ? brkExit : joinOptState(pre, brkExit),
-            ret: unionOptState(pre, body.ret),
+            ret: seqOptState(pre, body.ret),
             brk: null,
             cont: null,
             brkLabels,
@@ -3228,8 +3252,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
             let loopFall = joinOptState(body.brk, joinOptState(body.fall, body.cont));
             for (const lbl of ownLabels) loopFall = joinOptState(loopFall, body.contLabels.get(lbl) ?? null);
             return {
-              fall: unionOptState(rhs.state, loopFall),
-              ret: unionOptState(rhs.state, body.ret),
+              fall: seqOptState(rhs.state, loopFall),
+              ret: seqOptState(rhs.state, body.ret),
               brk: null,
               cont: null,
               brkLabels,
@@ -3238,7 +3262,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
           }
           return {
             fall: rhs.state,
-            ret: unionOptState(rhs.state, body.ret),
+            ret: seqOptState(rhs.state, body.ret),
             brk: null,
             cont: null,
             brkLabels,
@@ -3290,7 +3314,7 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       let paramThrows = false;
       for (const p of vfn.fn.params as N[]) {
         const pr = patternMustAck(vfn, p, 0);
-        paramState = unionState(paramState, pr.state);
+        paramState = seqState(paramState, pr.state);
         if (pr.throws) { paramThrows = true; break; }
       }
       let nextState = EMPTY_ACK;
@@ -3298,10 +3322,10 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         if (vfn.fn.body.type === "BlockStatement") {
           const bodyRes = stmtMustAck(vfn, vfn.fn.body, true);
           const exit = joinOptState(bodyRes.fall, bodyRes.ret);
-          if (exit !== null) nextState = unionState(paramState, exit);
+          if (exit !== null) nextState = seqState(paramState, exit);
         } else {
           const exprRes = exprMustAck(vfn, vfn.fn.body, true, 0);
-          if (!exprRes.throws) nextState = unionState(paramState, exprRes.state);
+          if (!exprRes.throws) nextState = seqState(paramState, exprRes.state);
         }
       }
       if (vfn.isAsync) nextState = asyncOnlyState(nextState);

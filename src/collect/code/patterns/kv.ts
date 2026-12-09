@@ -1393,12 +1393,13 @@ function staticTruthiness(
           ? staticTruthiness(ctx, at(node.right), flow, depth + 1, budget)
           : Boolean(lp.value);
       }
+      const leftResolved = flow.resolve(at(node.left), "condition").node;
       if (
-        node.left.type === "ObjectExpression" ||
-        node.left.type === "ArrayExpression" ||
-        node.left.type === "FunctionExpression" ||
-        node.left.type === "ArrowFunctionExpression" ||
-        node.left.type === "ClassExpression"
+        leftResolved.type === "ObjectExpression" ||
+        leftResolved.type === "ArrayExpression" ||
+        leftResolved.type === "FunctionExpression" ||
+        leftResolved.type === "ArrowFunctionExpression" ||
+        leftResolved.type === "ClassExpression"
       ) {
         return true;
       }
@@ -1501,22 +1502,114 @@ function requiredComparisons(ctx: Ctx, test: N, truth: boolean, flow: ReturnType
   return out;
 }
 
+type ClockBase = "date" | "performance";
+
+function clockBase(
+  root: Value,
+  ctx: Ctx,
+  flow: ReturnType<typeof valueFlow>,
+  requireNumeric: boolean,
+  depth = 0,
+): ClockBase | null {
+  if (depth > 16) return null;
+  const value = flow.resolve(root, "condition");
+  const { node } = value;
+  const at = (n: N): Value => ({ ...value, node: n });
+  if (node.type === "UnaryExpression" && node.operator === "+") {
+    return clockBase(at(node.argument), ctx, flow, false, depth + 1);
+  }
+  if (node.type === "NewExpression") {
+    const callee = unwrap(node.callee);
+    const fn = ctx.fnOf.get(callee);
+    if (
+      !requireNumeric &&
+      callee.type === "Identifier" &&
+      callee.name === "Date" &&
+      fn &&
+      !declared(callee, fn) &&
+      (node.arguments as N[]).length === 0
+    ) {
+      return "date";
+    }
+    return null;
+  }
+  if (node.type !== "CallExpression") return null;
+  const callee = unwrap(node.callee);
+  const args = node.arguments as N[];
+  if (callee.type === "Identifier") {
+    const fn = ctx.fnOf.get(callee);
+    if (
+      callee.name === "Number" &&
+      fn &&
+      !declared(callee, fn) &&
+      args.length === 1 &&
+      args[0]!.type !== "SpreadElement"
+    ) {
+      return clockBase(at(args[0]!), ctx, flow, false, depth + 1);
+    }
+    return null;
+  }
+  if (callee.type === "MemberExpression" && args.length === 0) {
+    const mName = memberName(callee);
+    const obj = unwrap(callee.object);
+    if (obj.type === "Identifier") {
+      const fn = ctx.fnOf.get(obj);
+      if (fn && !declared(obj, fn)) {
+        if (mName === "now" && obj.name === "Date") return "date";
+        if (mName === "now" && obj.name === "performance") return "performance";
+      }
+    }
+    if (mName === "getTime" || mName === "valueOf") {
+      return clockBase(at(callee.object), ctx, flow, false, depth + 1) === "date" ? "date" : null;
+    }
+  }
+  return null;
+}
+
 function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value | null } | null {
   const age = flow.resolve(low, "duration");
-  if (age.node.type === "BinaryExpression" && age.node.operator === "-" && isClock(flow.resolve({ ...age, node: age.node.left }, "duration").node, ctx)) {
-    const field = flow.cacheAccess({ ...age, node: age.node.right });
-    if (field?.path.length) return { field, duration: high };
+  if (age.node.type === "BinaryExpression" && age.node.operator === "-") {
+    const clockNode = { ...age, node: age.node.left };
+    if (isClock(flow.resolve(clockNode, "duration").node, ctx)) {
+      const field = flow.cacheAccess({ ...age, node: age.node.right });
+      if (field?.path.length) {
+        const compareClock = clockBase(clockNode, ctx, flow, false);
+        const storedAt = flow.cacheExpiry(field, scope);
+        const storedClock = storedAt ? clockBase(storedAt, ctx, flow, false) : null;
+        if (compareClock && storedClock && storedClock !== compareClock) return { field, duration: null };
+        return { field, duration: high };
+      }
+    }
   }
   if (!isClock(age.node, ctx)) return null;
+  const compareClock = clockBase(age, ctx, flow, false);
+  if (!compareClock) return null;
   const field = flow.cacheAccess(high);
   if (!field?.path.length) return null;
   const rawExpiry = flow.cacheExpiry(field, scope);
   if (!rawExpiry) return { field, duration: null };
-  const expiry = flow.resolve(rawExpiry, "duration");
+  let expiry = flow.resolve(rawExpiry, "condition");
+  if (compareClock === "date" && expiry.node.type === "NewExpression") {
+    const callee = unwrap(expiry.node.callee);
+    const fn = ctx.fnOf.get(callee);
+    const args = expiry.node.arguments as N[];
+    if (
+      callee.type === "Identifier" &&
+      callee.name === "Date" &&
+      fn &&
+      !declared(callee, fn) &&
+      args.length === 1 &&
+      args[0]!.type !== "SpreadElement"
+    ) {
+      expiry = flow.resolve({ ...expiry, node: args[0]! }, "condition");
+    }
+  }
   const { node } = expiry;
   if (node.type !== "BinaryExpression" || node.operator !== "+") return { field, duration: null };
-  if (isClock(flow.resolve({ ...expiry, node: node.left }, "duration").node, ctx)) return { field, duration: { ...expiry, node: node.right } };
-  if (isClock(flow.resolve({ ...expiry, node: node.right }, "duration").node, ctx)) return { field, duration: { ...expiry, node: node.left } };
+  const leftClock = clockBase({ ...expiry, node: node.left }, ctx, flow, true);
+  if (leftClock !== null) return { field, duration: leftClock === compareClock ? { ...expiry, node: node.right } : null };
+  const rightClock = clockBase({ ...expiry, node: node.right }, ctx, flow, true);
+  if (rightClock !== null) return { field, duration: rightClock === compareClock ? { ...expiry, node: node.left } : null };
   return { field, duration: null };
 }
 
@@ -1556,11 +1649,51 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
   };
   const isPersistentOwner = (owner: Declaration): boolean =>
     ctx.fnOf.get(owner.site)?.node === null && !within(owner.site, scope);
+  const stmtAlwaysAbrupt = (stmt: N | null | undefined, inLoopOrSwitch: boolean, depth = 0): boolean => {
+    if (!stmt || depth > 32) return false;
+    if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
+    if (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") return !inLoopOrSwitch;
+    if (stmt.type === "BlockStatement") return (stmt.body as N[]).some((s) => stmtAlwaysAbrupt(s, inLoopOrSwitch, depth + 1));
+    if (stmt.type === "LabeledStatement") return stmtAlwaysAbrupt(stmt.body, true, depth + 1);
+    if (stmt.type === "IfStatement") {
+      const t = staticTruthiness(ctx, { node: stmt.test, frame: null }, flow);
+      if (t === true) return stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, depth + 1);
+      if (t === false) return stmt.alternate ? stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, depth + 1) : false;
+      return (
+        Boolean(stmt.alternate) &&
+        stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, depth + 1) &&
+        stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, depth + 1)
+      );
+    }
+    if (stmt.type === "TryStatement") {
+      if (stmt.finalizer && stmtAlwaysAbrupt(stmt.finalizer, inLoopOrSwitch, depth + 1)) return true;
+      if (stmt.handler) {
+        return (
+          stmtAlwaysAbrupt(stmt.block, inLoopOrSwitch, depth + 1) &&
+          stmtAlwaysAbrupt(stmt.handler.body, inLoopOrSwitch, depth + 1)
+        );
+      }
+      return stmtAlwaysAbrupt(stmt.block, inLoopOrSwitch, depth + 1);
+    }
+    if (stmt.type === "DoWhileStatement") return stmtAlwaysAbrupt(stmt.body, true, depth + 1);
+    return false;
+  };
   const isUnreachableInScope = (node: N): boolean => {
     for (let cur = node, p = ctx.parent.get(cur); p && p !== scope; cur = p, p = ctx.parent.get(p)) {
-      if (p.type !== "IfStatement") continue;
-      const t = staticTruthiness(ctx, { node: p.test, frame: null }, flow);
-      if ((t === false && p.consequent === cur) || (t === true && p.alternate === cur)) return true;
+      if (p.type === "IfStatement") {
+        const t = staticTruthiness(ctx, { node: p.test, frame: null }, flow);
+        if ((t === false && p.consequent === cur) || (t === true && p.alternate === cur)) return true;
+      } else if (p.type === "WhileStatement" && p.body === cur) {
+        if (staticTruthiness(ctx, { node: p.test, frame: null }, flow) === false) return true;
+      } else if (p.type === "ForStatement" && p.body === cur && p.test) {
+        if (staticTruthiness(ctx, { node: p.test, frame: null }, flow) === false) return true;
+      } else if (p.type === "BlockStatement" || p.type === "SwitchCase") {
+        const list = (p.type === "BlockStatement" ? p.body : p.consequent) as N[];
+        const idx = list.indexOf(cur);
+        for (let i = 0; i < idx; i++) {
+          if (stmtAlwaysAbrupt(list[i], false)) return true;
+        }
+      }
     }
     return false;
   };

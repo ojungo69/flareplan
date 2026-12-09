@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildCodeSnapshot, configEntrypoints } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted, configEntrypoints } from "../../../src/collect/code/snapshot.ts";
 import { loadProjectConfig } from "../../../src/collect/config/load.ts";
 import type { CodeFact } from "../../../src/core/schema/code.ts";
 import { bindingDeclaredVsUsed } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -97,7 +97,12 @@ describe("Codex round-25 entrypoint path, queue labeled-break, and DO re-export 
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       expect(snap.scope.examined).not.toContain("apps/api/deployment/prod.ts");
-      expect(snap.scope.not_examined).toContainEqual({ item: "/deployment/prod.ts", reason: "outside_root" });
+      expect(snap.scope.not_examined).toContainEqual({ item: "apps/api/wrangler.jsonc#environments[1].main", reason: "outside_root" });
+      expect(codeSnapshotUntrusted(snap)).toContainEqual({
+        source: "apps/api/wrangler.jsonc#environments[1].main",
+        provenance: "observed",
+        text: "/deployment/prod.ts",
+      });
 
       const mDet = detModel({ config: snap.config!, code: snap });
       const bRes = bindingDeclaredVsUsed.evaluate(mDet);
@@ -180,7 +185,12 @@ describe("Codex round-25 entrypoint path, queue labeled-break, and DO re-export 
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       expect(snap.scope.examined).not.toContain("apps/api/deployment/prod.ts");
-      expect(snap.scope.not_examined).toContainEqual({ item: expectedItem, reason: "outside_root" });
+      expect(snap.scope.not_examined).toContainEqual({ item: "apps/api/wrangler.jsonc#environments[1].main", reason: "outside_root" });
+      expect(codeSnapshotUntrusted(snap)).toContainEqual({
+        source: "apps/api/wrangler.jsonc#environments[1].main",
+        provenance: "observed",
+        text: rawMain,
+      });
     });
 
     it("preserves absolute migrations_dir as outside_root without reading apps/api subpath migrations", async () => {

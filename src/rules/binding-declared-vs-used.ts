@@ -87,7 +87,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 31,
+  version: 32,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -188,9 +188,10 @@ export const bindingDeclaredVsUsed: Rule = {
         const isOwnMain = !isDefault && typeof env.main === "string" && env.main_inherited !== true;
         const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
         const configPath = isOwnMain ? `environments[${envIndex}].main` : "main";
+        const gapItem = `${config.file}#${configPath}`;
         const extraGap =
-          !containsHomePath(entryPath) && !scope.not_examined.some((n) => n.item === entryPath)
-            ? [{ item: entryPath.slice(0, 300), reason: "other" as const }]
+          !scope.not_examined.some((n) => n.item === gapItem || n.item === entryPath)
+            ? [{ item: gapItem.slice(0, 300), reason: "other" as const }]
             : [];
         out.push(
           result(rule, {

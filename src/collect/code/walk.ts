@@ -70,6 +70,7 @@ export async function readInside(repo: string, rel: string, maxBytes: number, no
 
 const WALK_CAP = /^(.+?) and later files(?: under (.+?))?: (?:file|entry|omission) cap \d+ reached$/;
 const UNRESOLVED_ENTRYPOINT = /: unresolved main entrypoint$/;
+const UNEXAMINED_CONFIG_MAIN = /#(?:environments\[\d+\]\.)?main$/;
 
 function atOrAfter(file: string, firstSkipped: string): boolean {
   if (firstSkipped === ".") return true;
@@ -101,7 +102,7 @@ export function isFileNotExamined(
     if (skipNotConfigured && reason === "not_configured") return false;
     if (item === "." || norm === item || norm.startsWith(`${item}/`)) return true;
     if (includeInFile && (item.replace(/#.*$|:\d+$/, "") === norm || item.startsWith(`${norm}: `))) return true;
-    if (!scanned && !skipUnresolvedEntrypoint && UNRESOLVED_ENTRYPOINT.test(item)) return true;
+    if (!scanned && !skipUnresolvedEntrypoint && (UNRESOLVED_ENTRYPOINT.test(item) || UNEXAMINED_CONFIG_MAIN.test(item))) return true;
     if (!scanned && !skipWalkCap) {
       const cap = WALK_CAP.exec(item);
       if (cap) {
@@ -264,6 +265,7 @@ export async function walkSources(
   bindings: BindingKinds = {},
   resolveInlineTypeMode?: (fromFile: string, envIndex?: number) => Promise<InlineTypeMode>,
   entryEnvs?: ReadonlyMap<string, readonly number[]>,
+  entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string }[]>,
 ): Promise<{
   files: { path: string; text: string }[];
   parsed: ParsedFile[];
@@ -319,14 +321,27 @@ export async function walkSources(
     for (const path of frontier) {
       if (seen.has(path)) continue;
       seen.add(path);
-      if (files.length + batch.length >= limits.maxFiles) notExamined.push({ item: path, reason: "too_large" });
-      else if (!KEYABLE(path)) notExamined.push({ item: path.slice(0, 300), reason: "other" });
+      const labels = depth === 0 && hasEntries ? entryLabels?.get(path) : undefined;
+      const entryNotes: NotExamined = [];
+      const targetNotes = labels && labels.length > 0 ? entryNotes : notExamined;
+      if (files.length + batch.length >= limits.maxFiles) targetNotes.push({ item: path, reason: "too_large" });
+      else if (!KEYABLE(path)) targetNotes.push({ item: path.slice(0, 300), reason: "other" });
       else {
-        const text = await readInside(repo, path, limits.maxFileBytes, notExamined);
-        if (text !== null && chars + text.length > (limits.maxTotalChars ?? MAX_TOTAL_CHARS)) notExamined.push({ item: path, reason: "too_large" });
+        const text = await readInside(repo, path, limits.maxFileBytes, targetNotes);
+        if (text !== null && chars + text.length > (limits.maxTotalChars ?? MAX_TOTAL_CHARS)) targetNotes.push({ item: path, reason: "too_large" });
         else if (text !== null) {
           chars += text.length;
           batch.push({ path, text, lang: langOf(path) });
+        }
+      }
+      if (labels && entryNotes.length > 0) {
+        for (const { reason } of entryNotes) {
+          for (const { label, raw } of labels) {
+            notExamined.push({ item: label.slice(0, 300), reason });
+            if (!containsHomePath(raw) && !containsHomePath(path)) {
+              untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: raw.slice(0, 300) });
+            }
+          }
         }
       }
     }

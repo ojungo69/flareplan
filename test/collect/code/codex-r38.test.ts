@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted } from "../../../src/collect/code/snapshot.ts";
 import { CodeFact } from "../../../src/core/schema/code.ts";
 import { ProjectSettings } from "../../../src/core/schema/inputs.ts";
 import { bindingDeclaredVsUsed, configMainUntrusted } from "../../../src/rules/binding-declared-vs-used.ts";
@@ -332,12 +332,18 @@ describe("Codex round-38 findings", () => {
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
       const m = detModel({ config: snap.config!, code: snap });
+      expect(snap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#environments[1].main", reason: "other" });
+      expect(codeSnapshotUntrusted(snap)).toContainEqual({
+        source: "wrangler.jsonc#environments[1].main",
+        provenance: "observed",
+        text: hostileMain,
+      });
       const results = bindingDeclaredVsUsed.evaluate(m);
       const mainRes = results.find((r) => r.subject === "environments[1].main");
       expect(mainRes).toBeDefined();
       expect(mainRes!.status).toBe("unknown");
-      expect(JSON.stringify({ ...mainRes, scope: undefined })).not.toContain(hostileEnv);
-      expect(JSON.stringify({ ...mainRes, scope: undefined })).not.toContain(hostileMain);
+      expect(JSON.stringify(mainRes)).not.toContain(hostileEnv);
+      expect(JSON.stringify(mainRes)).not.toContain(hostileMain);
 
       expect(configMainUntrusted(m, mainRes!.actions)).toEqual([
         { source: "config wrangler.jsonc#environments[1].main.wrangler_path", provenance: "observed", text: `env[${JSON.stringify(hostileEnv)}].main` },

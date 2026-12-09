@@ -82,7 +82,11 @@ function fingerprint(code: CodeSnapshot) {
     // A limitation of static analysis within a file whose bytes were read need not block a test.
     // An unresolved dynamic import can hide more files, even if the importing file was read.
     const inFile = item.replace(/#.*$|:\d+$/, "");
-    if (reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
+    const isConfigMainGap =
+      code.config !== null &&
+      item.startsWith(`${code.config.file}#`) &&
+      /#(?:environments\[\d+\]\.)?main$/.test(item);
+    if (!isConfigMainGap && reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
     // An in-file DO export diagnostic on an already-examined entrypoint does not mean any dependency file went unread;
     // unread re-export targets emit their own `unresolved re-export` note which remains a gap below.
     if (reason === "other") {

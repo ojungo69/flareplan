@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectSecretNames } from "../../../src/collect/code/secrets.ts";
-import { buildCodeSnapshot } from "../../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted } from "../../../src/collect/code/snapshot.ts";
 import { digestText } from "../../../src/core/canonical.ts";
 
 // Every open and readFile in this file's module graph is recorded, so a read of .dev.vars or .env* cannot hide.
@@ -119,7 +119,12 @@ describe("collectSecretNames", () => {
     expect(secretFiles(opened())).toEqual([]);
     expect(s.files.map((f) => f.path)).not.toContain(main);
     expect(s.scope.examined).not.toContain(main);
-    expect(s.scope.not_examined).toContainEqual({ item: main, reason: "other" });
+    expect(s.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#main", reason: "other" });
+    expect(codeSnapshotUntrusted(s)).toContainEqual({
+      source: "wrangler.jsonc#main",
+      provenance: "observed",
+      text: main,
+    });
     expect(JSON.stringify(s)).not.toContain(CANARY);
   });
 });

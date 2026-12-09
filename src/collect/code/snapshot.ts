@@ -861,7 +861,9 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const hasUnresolvedMain = config !== null && config.environments.some((env) => resolveEnvMain(config, env).mainUnresolved);
   const envEntries: { envIndex: number; entryPath: string }[] = [];
   const entryEnvs = new Map<string, number[]>();
+  const entryLabels = new Map<string, { label: string; raw: string }[]>();
   const seenEntryGroups = new Set<string>();
+  const seenEntryLabels = new Set<string>();
   const tsGroupKey = (envIndex: number): string => {
     const ts = loaded.tsconfigByEnv?.[envIndex];
     if (!ts || (!ts.unresolved && ts.path === null)) return "dir";
@@ -873,6 +875,15 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     if (mainUnresolved) continue;
     const entryPath = resolveEntry(rawMain);
     if (entryPath === null) continue;
+    const normEntry = posix.normalize(entryPath);
+    const isTopLevel = envIndex === 0 && env.name === "default";
+    const isOwnMain = !isTopLevel && typeof env.main === "string" && env.main_inherited !== true;
+    const label = `${config!.file}#${isOwnMain ? `environments[${envIndex}].main` : "main"}`;
+    const lKey = `${normEntry}\0${label}\0${rawMain!}`;
+    if (!seenEntryLabels.has(lKey)) {
+      seenEntryLabels.add(lKey);
+      (entryLabels.get(normEntry) ?? entryLabels.set(normEntry, []).get(normEntry)!).push({ label, raw: rawMain! });
+    }
     envEntries.push({ envIndex, entryPath });
     const gKey = `${entryPath}\0${tsGroupKey(envIndex)}`;
     if (!seenEntryGroups.has(gKey)) {
@@ -888,6 +899,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     bindingKinds(config),
     (file, envIndex) => (envIndex !== undefined ? tsconfigResolver.modeForEnv(envIndex, file) : tsconfigResolver.modeFor(file)),
     entryEnvs.size > 0 ? entryEnvs : undefined,
+    entryLabels.size > 0 ? entryLabels : undefined,
   );
   const unparsed = new Set<string>();
   for (const f of tsconfigResolver.readFiles()) {

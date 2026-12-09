@@ -1,6 +1,7 @@
 import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { codeSnapshotUntrusted } from "../../src/collect/code/snapshot.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { newProposal } from "../../src/protocol/proposal.ts";
 import { T1, tempRepo } from "./proposal-path-fixture.ts";
@@ -28,11 +29,16 @@ describe("Codex round-23 protocol rebase findings", () => {
         const initialModel = await loadModel(t.root, { now: T1 });
         expect(initialModel.decisions[0]!.deps.code["src/index.ts"]).toMatch(/^sha256:/);
 
-        // Delete the configured entrypoint `src/index.ts`: scan records `{ item: "src/index.ts", reason: "not_configured" }`.
+        // Delete the configured entrypoint `src/index.ts`: scan records config gap `{ item: "wrangler.jsonc#main", reason: "not_configured" }` and separates the raw path into untrusted.
         await rm(join(t.repo, "src/index.ts"));
 
         const mAfterDelete = await loadModel(t.root, { now: T2 });
-        expect(mAfterDelete.code.scope.not_examined).toContainEqual({ item: "src/index.ts", reason: "not_configured" });
+        expect(mAfterDelete.code.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#main", reason: "not_configured" });
+        expect(codeSnapshotUntrusted(mAfterDelete.code)).toContainEqual({
+          source: "wrangler.jsonc#main",
+          provenance: "observed",
+          text: "src/index.ts",
+        });
 
         // Before rebase: both exact and glob watches fire on the deleted file.
         const explainBeforeRebase = await t.run(["explain", decId], T2);
