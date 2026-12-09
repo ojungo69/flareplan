@@ -12,7 +12,7 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
-  version: 29,
+  version: 30,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -187,28 +187,51 @@ export const doClassDeclaration: Rule = {
                 : `main at ${mainPath} in the config is written literally and exports the Durable Object class bound at ${bindingPath}`;
             } else if (rawMain === null) {
               message = `${b.class_name} is declared in exports, but the config has no readable entrypoint (main), so whether the Worker exports that class is not known.`;
-            } else if (!entryExamined || m.code.scope.not_examined.length > 0) {
-              const seenGaps = new Set<string>();
-              const gaps = [...scope.not_examined, ...m.code.scope.not_examined].filter((g) => {
-                const k = `${g.item}\0${g.reason}`;
-                if (seenGaps.has(k)) return false;
-                seenGaps.add(k);
-                return true;
-              });
-              resultScope = {
-                examined: [...scope.examined, `code snapshot ${m.code.id}`],
-                not_examined: gaps,
-              };
-              resultSubject = bindingPath;
-              message = entryExamined
-                ? `The Durable Object binding at ${bindingPath} is declared in exports, but parts of the code were not examined, so whether the Worker entrypoint exports that Durable Object class could not be confirmed.`
-                : `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} was not examined in this code snapshot, so whether it exports that class could not be confirmed.`;
-              template = "do_class_export_unconfirmed";
-              actionParams = { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath };
-              argv = ["inspect"];
-              doneWhen = `inspect examines the skipped files or imports and confirms whether the Worker entrypoint at ${mainPath} exports the Durable Object class bound at ${bindingPath}`;
             } else {
-              message = `${b.class_name} is declared in exports, but the Worker entrypoint does not export a Durable Object class with that name.`;
+              const opaqueNote = `${entryPath}: ${bindingPath} (opaque export)`;
+              const ambiguousNote = `${entryPath}: ${bindingPath} (ambiguous export)`;
+              const codeGaps = m.code.scope.not_examined;
+              const isOpaqueExport = codeGaps.some((g) => g.item === opaqueNote);
+              const isAmbiguousExport = codeGaps.some((g) => g.item === ambiguousNote);
+              const hasUnresolvedReexport = (m.code.unresolved_reexports ?? []).some((r) => r.entry === entryPath);
+              const isDirectExportNote = (item: string) =>
+                /^.+: (?:environments\[\d+\]\.)?durable_objects\.bindings\[\d+\] \((?:opaque|ambiguous) export\)$/.test(item);
+              const hasOtherCodeGaps = codeGaps.some((g) => !isDirectExportNote(g.item));
+              const nonStaticExportOnly = entryExamined && (isOpaqueExport || isAmbiguousExport) && !hasUnresolvedReexport && !hasOtherCodeGaps;
+              if (nonStaticExportOnly || !entryExamined || hasOtherCodeGaps) {
+                const relevantGaps = nonStaticExportOnly
+                  ? codeGaps.filter((g) => g.item === opaqueNote || g.item === ambiguousNote)
+                  : codeGaps;
+                const seenGaps = new Set<string>();
+                const gaps = [...scope.not_examined, ...relevantGaps].filter((g) => {
+                  const k = `${g.item}\0${g.reason}`;
+                  if (seenGaps.has(k)) return false;
+                  seenGaps.add(k);
+                  return true;
+                });
+                resultScope = {
+                  examined: [...scope.examined, `code snapshot ${m.code.id}`],
+                  not_examined: gaps,
+                };
+                resultSubject = bindingPath;
+                template = "do_class_export_unconfirmed";
+                actionParams = { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath };
+                if (nonStaticExportOnly && isAmbiguousExport) {
+                  message = `The Durable Object binding at ${bindingPath} is declared in exports, and the entrypoint at ${mainPath} exports that name ambiguously, so whether it exports a Durable Object class could not be confirmed.`;
+                  doneWhen = `the entrypoint at ${mainPath} exports a single unambiguous Durable Object class declaration or explicit re-export for ${bindingPath}, and check confirms it`;
+                } else if (nonStaticExportOnly) {
+                  message = `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} exports that name through a dynamic or non-static expression, so whether it exports a Durable Object class could not be confirmed.`;
+                  doneWhen = `the entrypoint at ${mainPath} exports the Durable Object class bound at ${bindingPath} as a static class declaration or explicit re-export, and check confirms it`;
+                } else {
+                  message = entryExamined
+                    ? `The Durable Object binding at ${bindingPath} is declared in exports, but parts of the code were not examined, so whether the Worker entrypoint exports that Durable Object class could not be confirmed.`
+                    : `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} was not examined in this code snapshot, so whether it exports that class could not be confirmed.`;
+                  argv = ["inspect"];
+                  doneWhen = `inspect examines the skipped files or imports and confirms whether the Worker entrypoint at ${mainPath} exports the Durable Object class bound at ${bindingPath}`;
+                }
+              } else {
+                message = `${b.class_name} is declared in exports, but the Worker entrypoint does not export a Durable Object class with that name.`;
+              }
             }
           } else if (notRead.length > 0) {
             message = `${b.class_name} is not declared in the parts of exports and migrations that were read, and ${notRead.join(" and ")} could not be read literally, so whether it is declared there is not known.`;

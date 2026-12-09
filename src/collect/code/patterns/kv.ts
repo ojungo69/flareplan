@@ -49,6 +49,10 @@ export function kvOps(ctx: Ctx): KvOp[] {
 
 const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
 const DEPENDENCY_LIMIT = 4096;
+const READ_ONLY_METHODS = new Set([
+  "getTime", "valueOf", "toISOString", "toString", "trim", "toLowerCase", "toUpperCase",
+  "startsWith", "endsWith", "includes", "slice", "split",
+]);
 
 /** `Date.now()`, `performance.now()`, `new Date()`: the clock a cached value's age or expiry is read from. */
 function isClock(n: N, ctx: Ctx): boolean {
@@ -70,6 +74,49 @@ type Declaration = NonNullable<ReturnType<typeof declarationOf>>;
 type Frame = { call: N; fn: N; parent: Frame | null; receiver?: Value | null };
 type Value = { node: N; frame: Frame | null };
 type CacheAccess = { owner: Declaration; path: string[] };
+type CacheLocation = { owners: Declaration[]; path: string[]; prefixUnknown: boolean };
+type ScopedCacheWrite = {
+  path: string[];
+  prefixUnknown: boolean;
+  value: Value | null;
+  unknownMutation: boolean;
+  node: N;
+  /** The write in the scope itself, or the call in that scope that reached it. */
+  siteInScope: N;
+  opaqueCall?: boolean;
+  /** Match only descendants of an argument path. A receiver can also affect the field at that path. */
+  strictPrefixOnly?: boolean;
+};
+type CacheExpiryValue = { value: Value | null; unknownMutation: boolean; outsideScope?: boolean };
+
+function mutationTarget(n: N): N | null {
+  if (n.type === "AssignmentExpression") return unwrap(n.left);
+  if (n.type === "UpdateExpression" || (n.type === "UnaryExpression" && n.operator === "delete")) return unwrap(n.argument);
+  if ((n.type === "ForOfStatement" || n.type === "ForInStatement") && n.left.type !== "VariableDeclaration") return unwrap(n.left);
+  return null;
+}
+
+function* mutationLeaves(raw: N): Iterable<N> {
+  const target = unwrap(raw);
+  if (target.type === "ObjectPattern") {
+    for (const prop of target.properties as N[]) {
+      if (prop.type === "RestElement") yield* mutationLeaves(prop.argument);
+      else if (prop.type === "Property" && prop.value) yield* mutationLeaves(prop.value);
+    }
+  } else if (target.type === "ArrayPattern") {
+    for (const el of target.elements as (N | null)[]) {
+      if (el) yield* mutationLeaves(el);
+    }
+  } else if (target.type === "RestElement") {
+    yield* mutationLeaves(target.argument);
+  } else if (target.type === "AssignmentPattern") {
+    yield* mutationLeaves(target.left);
+  } else if (target.type === "Identifier" || target.type === "MemberExpression") {
+    yield target;
+  }
+}
+
+const wholeWriteNode = (n: N): N => n.type === "ForOfStatement" || n.type === "ForInStatement" ? n.left : n;
 
 /** Undefined means absent; null means the property could not be read statically. */
 function propertyValue(object: N, key: string): N | null | undefined {
@@ -122,38 +169,13 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
   const convert = (call: N): N | null => convertKind(call)?.arg ?? null;
   // Pass 1: track variable writes and direct property mutations (`obj.x = ...`, `delete obj.x`, etc.).
   for (const n of ctx.nodes) {
-    const topTarget = n.type === "AssignmentExpression" ? unwrap(n.left)
-      : n.type === "UpdateExpression" ? unwrap(n.argument)
-      : n.type === "UnaryExpression" && n.operator === "delete" ? unwrap(n.argument)
-      : (n.type === "ForOfStatement" || n.type === "ForInStatement") && n.left.type !== "VariableDeclaration" ? unwrap(n.left) : null;
+    const topTarget = mutationTarget(n);
     if (!topTarget) continue;
-    const recordTarget = (raw: N, allowDefinite: boolean) => {
-      const target = unwrap(raw);
-      if (target.type === "ObjectPattern") {
-        for (const prop of target.properties as N[]) {
-          if (prop.type === "RestElement") recordTarget(prop.argument, false);
-          else if (prop.type === "Property" && prop.value) recordTarget(prop.value, false);
-        }
-        return;
-      }
-      if (target.type === "ArrayPattern") {
-        for (const el of target.elements as (N | null)[]) {
-          if (el) recordTarget(el, false);
-        }
-        return;
-      }
-      if (target.type === "RestElement") {
-        recordTarget(target.argument, false);
-        return;
-      }
-      if (target.type === "AssignmentPattern") {
-        recordTarget(target.left, false);
-        return;
-      }
+    for (const target of mutationLeaves(topTarget)) {
       let root = target;
       while (root.type === "MemberExpression") root = unwrap(root.object);
       const d = root.type === "Identifier" ? declarationOf(root, ctx) : null;
-      if (!d) return;
+      if (!d) continue;
       if (target !== root) {
         (directPropMutations.get(d) ?? directPropMutations.set(d, []).get(d)!).push({ node: n, target });
         recordMutation(d, n);
@@ -161,8 +183,8 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         varWrites.add(d);
       }
       const { cur, parent } = outerOf(n, ctx);
-      const definite = allowDefinite && target === root && n.type === "AssignmentExpression" && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
-      const writeNode = n.type === "ForOfStatement" || n.type === "ForInStatement" ? n.left : n;
+      const definite = target === topTarget && target === root && n.type === "AssignmentExpression" && n.operator === "=" && parent?.type === "ExpressionStatement" && parent.expression === cur;
+      const writeNode = wholeWriteNode(n);
       if (target === root) {
         (wholeVarWriteNodes.get(d) ?? wholeVarWriteNodes.set(d, []).get(d)!).push(writeNode);
       }
@@ -173,8 +195,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         const last = loopWrites.get(p) ?? loopWrites.set(p, new Map()).get(p)!;
         last.set(d, Math.max(n.end, last.get(d) ?? 0));
       }
-    };
-    recordTarget(topTarget, true);
+    }
   }
   const isStrictlyAfterRead = (readNode: N, mutation: N, fn: NonNullable<ReturnType<typeof ctx.fnOf.get>>): boolean => {
     if (ctx.fnOf.get(mutation) !== fn) return false;
@@ -506,8 +527,10 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     const raw = evalStaticNumber(rawTarget);
     return { cache_ttl_seconds: raw !== null && Number.isFinite(raw) && raw >= 0 ? raw / (ms ? 1000 : 1) : null };
   };
-  const cacheAccess = (value: Value, allowPropWrites = false): CacheAccess | null => {
-    const path: string[] = [];
+  const cacheReference = (
+    value: Value, allowPropWrites: boolean, allowUnknown: boolean,
+  ): (CacheAccess & { prefixUnknown: boolean }) | null => {
+    const steps: (string | null)[] = [];
     const seen = new Set<N>();
     let base = value;
     while (seen.size < DEPENDENCY_LIMIT) {
@@ -515,12 +538,13 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       if (seen.has(node)) return null;
       seen.add(node);
       if (node.type === "MemberExpression") {
-        const name = memberName(node);
-        if (name === null || node.optional) return null;
-        path.unshift(name);
+        const name = node.optional ? null : memberName(node);
+        if (name === null && !allowUnknown) return null;
+        steps.unshift(name);
         base = { node: node.object, frame: base.frame };
       } else if (node.type === "Identifier") {
         const owner = declarationOf(node, ctx);
+        if (allowUnknown && owner && reassignedObjectAliases.has(owner)) return { owner, path: [], prefixUnknown: true };
         const arg = argument({ ...base, node }, allowPropWrites);
         // A property write does not rebind an alias to the cache object.
         const init = allowPropWrites && owner && !varWrites.has(owner) && owner.site.end <= node.start
@@ -528,7 +552,15 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
           : valueOf(node);
         if (arg) base = arg;
         else if (init && ["Identifier", "MemberExpression", "ThisExpression"].includes(unwrap(init).type)) base = { node: init, frame: base.frame };
-        else return owner ? { owner, path } : null;
+        else {
+          if (!owner) return null;
+          const path: string[] = [];
+          for (const step of steps) {
+            if (step === null) return { owner, path, prefixUnknown: true };
+            path.push(step);
+          }
+          return { owner, path, prefixUnknown: false };
+        }
       } else if (node.type === "ThisExpression") {
         if (base.frame?.receiver) base = base.frame.receiver;
         else return null;
@@ -536,24 +568,17 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return null;
   };
+  const cacheAccess = (value: Value, allowPropWrites = false): CacheAccess | null =>
+    cacheReference(value, allowPropWrites, false);
   const cacheAliasOwners = new Map<Declaration, Declaration[]>();
-  const cacheAccessPrefix = (target: N): { owners: Declaration[]; path: string[]; prefixUnknown: boolean } | null => {
-    const steps: (string | null)[] = [];
-    let base = unwrap(target);
-    while (base.type === "MemberExpression") {
-      steps.unshift(base.optional ? null : memberName(base));
-      base = unwrap(base.object);
-    }
-    const access = cacheAccess({ node: base, frame: null }, true);
+  const cacheAccessPrefix = (target: N, frame: Frame | null = null): CacheLocation | null => {
+    const access = cacheReference({ node: target, frame }, true, true);
     if (access && access.owner.scope === ctx.nodes[0] && !reassignedObjectAliases.has(access.owner)) {
-      const path = [...access.path];
-      for (const step of steps) {
-        if (step === null) return { owners: [access.owner], path, prefixUnknown: true };
-        path.push(step);
-      }
-      return { owners: [access.owner], path, prefixUnknown: false };
+      return { owners: [access.owner], path: access.path, prefixUnknown: access.prefixUnknown };
     }
-    const decl = base.type === "Identifier" ? declarationOf(base, ctx) : null;
+    let base = unwrap(target);
+    while (base.type === "MemberExpression") base = unwrap(base.object);
+    const decl = access?.owner ?? (base.type === "Identifier" ? declarationOf(base, ctx) : null);
     if (!decl) return null;
     // A reassigned alias can refer to different objects or to a sub-object.
     let owners = cacheAliasOwners.get(decl);
@@ -597,14 +622,8 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return null;
   };
-  for (const node of ctx.nodes) {
-    if (node.type !== "CallExpression") continue;
-    const mutation = isObjectMutatingBuiltin(node);
-    if (!mutation || mutation.method === "setPrototypeOf") continue;
-    const location = cacheAccessPrefix(mutation.target);
-    if (!location) continue;
-    const { owners, path, prefixUnknown } = location;
-    if (mutation.method === "assign") {
+  function* builtinCacheWrites(node: N, method: string, { path, prefixUnknown }: CacheLocation): Iterable<CachePropertyWrite> {
+    if (method === "assign") {
       if (!prefixUnknown) {
         const sources = (node.arguments as N[]).slice(1);
         const assigned = new Map<string, N>();
@@ -622,50 +641,32 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         });
         if (plainSources) {
           for (const [propKey, val] of assigned) {
-            recordCacheWrite(owners, { path: [...path, propKey], prefixUnknown: false, value: val, unknownMutation: false, node });
+            yield { path: [...path, propKey], prefixUnknown: false, value: val, unknownMutation: false, node };
           }
-          continue;
+          return;
         }
       }
-      recordCacheWrite(owners, { path, prefixUnknown: true, value: null, unknownMutation: true, node });
-      continue;
+      yield { path, prefixUnknown: true, value: null, unknownMutation: true, node };
+      return;
     }
-    const keyed = mutation.method !== "defineProperties";
+    const keyed = method !== "defineProperties";
     const key = keyed && !prefixUnknown && node.arguments[1]?.type !== "SpreadElement" ? literalString(node.arguments[1]) : null;
-    recordCacheWrite(owners, {
+    yield {
       path: key === null ? path : [...path, key],
       prefixUnknown: key === null,
       value: null,
       unknownMutation: true,
       node,
-    });
-  }
-  // A captured cache can be populated after a read, for the next invocation. A whole replacement or a write
-  // to the field or its containing object can set the clock. Sibling writes do not affect it.
-  const cacheExpiryValues = (field: CacheAccess, scope: N): { value: Value | null; unknownMutation: boolean }[] => {
-    if (field.owner.scope !== ctx.nodes[0] || field.path.length === 0) return [];
-    const readField = (value: N | null, path: string[]): Value | null => {
-      let node = value;
-      for (const key of path) {
-        if (!node) return null;
-        node = propertyValue(unwrap(node), key) ?? null;
-      }
-      return node ? { node, frame: null } : null;
     };
-    const replacements = new Set(wholeVarWriteNodes.get(field.owner));
-    const values = (writes.get(field.owner) ?? [])
-      .filter(({ node }) => replacements.has(node))
-      .map(({ node, value }) => ({
-        value: ctx.fnOf.get(node)?.node === scope ? readField(value, field.path) : null,
-        unknownMutation: node.type !== "AssignmentExpression" || node.operator !== "=" || unwrap(node.left).type !== "Identifier",
-      }));
-    for (const { path, prefixUnknown, value, unknownMutation } of cachePropertyWrites.get(field.owner) ?? []) {
-      if (path.length > field.path.length || !path.every((key, i) => key === field.path[i])) continue;
-      const unknown = prefixUnknown || unknownMutation;
-      values.push({ value: unknown ? null : readField(value, field.path.slice(path.length)), unknownMutation: unknown });
-    }
-    return values;
-  };
+  }
+  for (const node of ctx.nodes) {
+    if (node.type !== "CallExpression") continue;
+    const mutation = isObjectMutatingBuiltin(node);
+    if (!mutation || mutation.method === "setPrototypeOf") continue;
+    const location = cacheAccessPrefix(mutation.target);
+    if (!location) continue;
+    for (const write of builtinCacheWrites(node, mutation.method, location)) recordCacheWrite(location.owners, write);
+  }
   const dependencies = (root: Value, followMembers = true, unconditional = false): Value[] | null => {
     const seen = new Map<Frame | null, Set<N>>();
     const out: Value[] = [];
@@ -862,7 +863,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     const fnNode = m.type === "MethodDefinition" || m.type === "PropertyDefinition" ? m.value : null;
     return fnNode ? resolveFunctionValue({ node: fnNode, frame: null }, depth + 1) : null;
   };
-  const resolveCallee = (call: N, frame: Frame | null): { fn: N; receiver: Value | null } | null => {
+  const resolveCallee = (call: N, frame: Frame | null, allowAsync = false): { fn: N; receiver: Value | null } | null => {
     if ((call.arguments as N[]).some((a) => a.type === "SpreadElement")) return null;
     const callee = unwrap(call.callee);
     if (callee.type === "MemberExpression") {
@@ -871,7 +872,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       const objNode = resolveObjectValue({ node: callee.object, frame }, prop);
       if (!objNode) return null;
       const fn = resolveMethodProp(objNode, prop);
-      if (!fn || fn.async || fn.generator) return null;
+      if (!fn || (!allowAsync && fn.async) || fn.generator) return null;
       const instanceFieldArrow = objNode.type === "NewExpression" && fn.type === "ArrowFunctionExpression";
       const receiver =
         fn.type !== "ArrowFunctionExpression" || instanceFieldArrow
@@ -882,8 +883,198 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
       return { fn, receiver };
     }
     const fn = resolveFunctionValue({ node: callee, frame });
-    if (!fn || fn.async || fn.generator) return null;
+    if (!fn || (!allowAsync && fn.async) || fn.generator) return null;
     return { fn, receiver: null };
+  };
+  function* exprCacheRefs(expr: N, frame: Frame | null): Iterable<CacheLocation> {
+    const e = unwrap(expr);
+    if (e.type === "Identifier" || e.type === "MemberExpression" || e.type === "ThisExpression") {
+      const location = cacheAccessPrefix(e, frame);
+      if (location) yield location;
+    } else if (e.type === "ObjectExpression") {
+      for (const p of e.properties as N[]) {
+        if (p.type === "SpreadElement") yield* exprCacheRefs(p, frame);
+        else if (p.type === "Property" && p.value) yield* exprCacheRefs(p.value, frame);
+      }
+    } else if (e.type === "ArrayExpression") {
+      for (const el of e.elements as (N | null)[]) {
+        if (el) yield* exprCacheRefs(el, frame);
+      }
+    } else if (e.type === "ConditionalExpression") {
+      yield* exprCacheRefs(e.consequent, frame);
+      yield* exprCacheRefs(e.alternate, frame);
+    } else if (e.type === "LogicalExpression") {
+      yield* exprCacheRefs(e.left, frame);
+      yield* exprCacheRefs(e.right, frame);
+    } else if (e.type === "SpreadElement") {
+      yield* exprCacheRefs(e.argument, frame);
+    }
+  }
+  const scopedWrites = new Map<N, { writes: Map<Declaration, ScopedCacheWrite[]>; visitedNodes: Set<N> }>();
+  const scopeCacheWrites = (scope: N) => {
+    const cached = scopedWrites.get(scope);
+    if (cached) return cached;
+    const writes = new Map<Declaration, ScopedCacheWrite[]>();
+    const visitedNodes = new Set<N>();
+    const record = (owners: Declaration[], write: ScopedCacheWrite) => {
+      for (const owner of owners) (writes.get(owner) ?? writes.set(owner, []).get(owner)!).push(write);
+    };
+    const selfSpreadOverrides = (location: CacheLocation, rhs: N, frame: Frame | null): Map<string, N> | null => {
+      if (location.prefixUnknown || location.owners.length !== 1) return null;
+      const obj = unwrap(rhs);
+      if (obj.type !== "ObjectExpression") return null;
+      const props = obj.properties as N[];
+      if (props.length === 0 || props[0]!.type !== "SpreadElement") return null;
+      const spreadLoc = cacheAccessPrefix(props[0]!.argument, frame);
+      if (
+        !spreadLoc ||
+        spreadLoc.prefixUnknown ||
+        spreadLoc.owners.length !== 1 ||
+        spreadLoc.owners[0] !== location.owners[0] ||
+        spreadLoc.path.length !== location.path.length ||
+        !spreadLoc.path.every((k, i) => k === location.path[i])
+      ) {
+        return null;
+      }
+      const assigned = new Map<string, N>();
+      for (const p of props.slice(1)) {
+        if (p.type !== "Property" || p.kind !== "init" || p.method) return null;
+        const propKey = keyName(p.key, p.computed);
+        if (propKey === null || propKey === "__proto__") return null;
+        assigned.set(propKey, p.value);
+      }
+      return assigned;
+    };
+    const seenFns = new Set([scope]);
+    const visit = (root: N, frame: Frame | null, expectedFn: N | null, topSite: N | null, depth: number) => {
+      for (const n of nodesWithin(ctx, root)) {
+        if (isFnNode(n) || ctx.fnOf.get(n)?.node !== expectedFn) continue;
+        const target = mutationTarget(n);
+        const siteInScope = topSite ?? n;
+        if (target) {
+          for (const leaf of mutationLeaves(target)) {
+            const location = cacheAccessPrefix(leaf, frame);
+            if (!location) continue;
+            visitedNodes.add(n);
+            visitedNodes.add(wholeWriteNode(n));
+            const { owners, path, prefixUnknown } = location;
+            const plain = !prefixUnknown && n.type === "AssignmentExpression" && n.operator === "=" && target === leaf;
+            if (plain) {
+              const overrides = selfSpreadOverrides(location, n.right, frame);
+              if (overrides !== null) {
+                for (const [propKey, val] of overrides) {
+                  record(owners, {
+                    path: [...path, propKey], prefixUnknown: false, value: { node: val, frame }, unknownMutation: false, node: n, siteInScope,
+                  });
+                }
+                continue;
+              }
+            }
+            record(owners, {
+              path, prefixUnknown, value: plain ? { node: n.right, frame } : null, unknownMutation: !plain, node: n, siteInScope,
+            });
+          }
+        }
+        if (n.type !== "CallExpression") continue;
+        const mutation = isObjectMutatingBuiltin(n);
+        if (mutation && mutation.method !== "setPrototypeOf") {
+          const location = cacheAccessPrefix(mutation.target, frame);
+          if (!location) continue;
+          visitedNodes.add(n);
+          for (const write of builtinCacheWrites(n, mutation.method, location)) {
+            record(location.owners, { ...write, value: write.value ? { node: write.value, frame } : null, siteInScope });
+          }
+          continue;
+        }
+        const callee = unwrap(n.callee);
+        const args = n.arguments as N[];
+        const recordUnknown = (ref: CacheLocation, strictPrefixOnly: boolean, opaqueCall = false) => {
+          record(ref.owners, {
+            path: ref.path, prefixUnknown: true, value: null, unknownMutation: true, node: n, siteInScope, strictPrefixOnly, opaqueCall,
+          });
+        };
+        const resolved = resolveCallee(n, frame, true);
+        if (resolved) {
+          const params = resolved.fn.params as N[];
+          const restIndex = params.findIndex((p) => p.type === "RestElement");
+          const stop = depth >= 8 || seenFns.has(resolved.fn);
+          for (const [i, arg] of args.entries()) {
+            const param = params[i];
+            if (stop || (param && param.type !== "Identifier") || (restIndex >= 0 && i >= restIndex)) {
+              for (const ref of exprCacheRefs(arg, frame)) recordUnknown(ref, true);
+            }
+          }
+          if (stop) {
+            if (callee.type === "MemberExpression") {
+              const receiver = cacheAccessPrefix(callee.object, frame);
+              if (receiver) recordUnknown(receiver, false);
+            }
+          } else {
+            seenFns.add(resolved.fn);
+            visit(resolved.fn.body, { call: n, fn: resolved.fn, parent: frame, receiver: resolved.receiver }, resolved.fn, siteInScope, depth + 1);
+            seenFns.delete(resolved.fn);
+          }
+          continue;
+        }
+        if (isPureBuiltinCall(n)) continue;
+        if (callee.type === "MemberExpression" && !READ_ONLY_METHODS.has(memberName(callee) ?? "")) {
+          const receiver = cacheAccessPrefix(callee.object, frame);
+          if (receiver) recordUnknown(receiver, false, true);
+        }
+        for (const arg of args) {
+          for (const ref of exprCacheRefs(arg, frame)) recordUnknown(ref, true, true);
+        }
+      }
+    };
+    const expectedFn = scope === ctx.nodes[0] ? null : scope;
+    visit(scope, null, expectedFn, null, 0);
+    const collected = { writes, visitedNodes };
+    scopedWrites.set(scope, collected);
+    return collected;
+  };
+  // A captured cache can be populated after a read, for the next invocation. A whole replacement or a write
+  // to the field or its containing object can set the clock. Sibling writes do not affect it.
+  const cacheExpiryValues = (field: CacheAccess, scope: N, hitBranch: N | null = null): CacheExpiryValue[] => {
+    if (field.owner.scope !== ctx.nodes[0] || field.path.length === 0) return [];
+    const readField = (value: Value | null, path: string[]): Value | null => {
+      if (!value) return null;
+      let node = value.node;
+      for (const key of path) {
+        const next = propertyValue(unwrap(node), key);
+        if (!next) return null;
+        node = next;
+      }
+      return { node, frame: value.frame };
+    };
+    const matches = (path: string[], strictPrefixOnly = false): boolean =>
+      (strictPrefixOnly ? path.length < field.path.length : path.length <= field.path.length) &&
+      path.every((key, i) => key === field.path[i]);
+    const { writes: scoped, visitedNodes } = scopeCacheWrites(scope);
+    const values: CacheExpiryValue[] = [];
+    for (const entry of scoped.get(field.owner) ?? []) {
+      // The hit-branch analysis handles opaque calls there using the full set of clock fields.
+      if (entry.opaqueCall && hitBranch && within(entry.siteInScope, hitBranch)) continue;
+      if (!matches(entry.path, entry.strictPrefixOnly)) continue;
+      const unknown = entry.prefixUnknown || entry.unknownMutation;
+      values.push({ value: unknown ? null : readField(entry.value, field.path.slice(entry.path.length)), unknownMutation: unknown });
+    }
+    // Static writes the traversal did not reach still contribute evidence about the shared cache.
+    const replacements = new Set(wholeVarWriteNodes.get(field.owner));
+    for (const { node, value } of writes.get(field.owner) ?? []) {
+      if (!replacements.has(node) || visitedNodes.has(node)) continue;
+      const unknown = node.type !== "AssignmentExpression" || node.operator !== "=" || unwrap(node.left).type !== "Identifier";
+      values.push({ value: value ? readField({ node: value, frame: null }, field.path) : null, unknownMutation: unknown, outsideScope: true });
+    }
+    for (const { node, path, prefixUnknown, value, unknownMutation } of cachePropertyWrites.get(field.owner) ?? []) {
+      if (visitedNodes.has(node) || !matches(path)) continue;
+      const unknown = prefixUnknown || unknownMutation;
+      values.push({
+        value: unknown || !value ? null : readField({ node: value, frame: null }, field.path.slice(path.length)),
+        unknownMutation: unknown,
+        outsideScope: true,
+      });
+    }
+    return values;
   };
   const isExportedDecl = (d: Declaration): boolean => {
     let cur: N | undefined = d.site;
@@ -1666,7 +1857,16 @@ function clockBase(
   return null;
 }
 
-function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnType<typeof valueFlow>): { field: CacheAccess; duration: Value | null } | null {
+function isShiftedClock(value: Value, ctx: Ctx, flow: ReturnType<typeof valueFlow>): boolean {
+  const resolved = flow.resolve(value, "condition");
+  const { node } = resolved;
+  return node.type === "BinaryExpression" && (node.operator === "+" || node.operator === "-") &&
+    [node.left, node.right].some((operand) => clockBase({ ...resolved, node: operand }, ctx, flow, false) !== null);
+}
+
+function cacheBound(
+  ctx: Ctx, low: Value, high: Value, scope: N, hitBranch: N | null, flow: ReturnType<typeof valueFlow>,
+): { field: CacheAccess; duration: Value | null } | null {
   const age = flow.resolve(low, "duration");
   if (age.node.type === "BinaryExpression" && age.node.operator === "-") {
     const clockNode = { ...age, node: age.node.left };
@@ -1674,18 +1874,12 @@ function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnTyp
       const field = flow.cacheAccess({ ...age, node: age.node.right });
       if (field?.path.length) {
         const compareClock = clockBase(clockNode, ctx, flow, false);
-        const unbounded = flow.cacheExpiryValues(field, scope).some(({ value, unknownMutation }) => {
-          if (unknownMutation) return true;
-          if (!value) return false;
-          const storedClock = clockBase(value, ctx, flow, false);
-          if (storedClock !== null && storedClock !== compareClock) return true;
-          const resolved = flow.resolve(value, "condition");
-          const { node } = resolved;
-          return node.type === "BinaryExpression" && (node.operator === "+" || node.operator === "-") &&
-            [node.left, node.right].some((operand) => clockBase({ ...resolved, node: operand }, ctx, flow, false) !== null);
-        });
-        if (unbounded) return { field, duration: null };
-        return { field, duration: high };
+        if (!compareClock) return { field, duration: null };
+        const storedWrites = flow.cacheExpiryValues(field, scope, hitBranch);
+        const matchingClock = storedWrites.length > 0 && storedWrites.every(({ value, unknownMutation }) =>
+          !unknownMutation && value !== null && clockBase(value, ctx, flow, false) === compareClock && !isShiftedClock(value, ctx, flow),
+        );
+        return { field, duration: matchingClock ? high : null };
       }
     }
   }
@@ -1694,9 +1888,11 @@ function cacheBound(ctx: Ctx, low: Value, high: Value, scope: N, flow: ReturnTyp
   if (!compareClock) return null;
   const field = flow.cacheAccess(high);
   if (!field?.path.length) return null;
-  const expiries = flow.cacheExpiryValues(field, scope);
+  const expiries = flow.cacheExpiryValues(field, scope, hitBranch);
   const [expiryWrite] = expiries;
-  if (expiries.length !== 1 || !expiryWrite || expiryWrite.unknownMutation || !expiryWrite.value) return { field, duration: null };
+  if (expiries.length !== 1 || !expiryWrite || expiryWrite.unknownMutation || expiryWrite.outsideScope || !expiryWrite.value) {
+    return { field, duration: null };
+  }
   const rawExpiry = expiryWrite.value;
   let expiry = flow.resolve(rawExpiry, "condition");
   if (compareClock === "date" && expiry.node.type === "NewExpression") {
@@ -1827,8 +2023,9 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
       }
       return g;
     };
+    const hitBranch = yes !== null ? guard.consequent : guard.alternate;
     for (const { low, high } of requiredComparisons(ctx, guard.test, yes !== null, flow)) {
-      const bound = cacheBound(ctx, low, high, scope, flow);
+      const bound = cacheBound(ctx, low, high, scope, hitBranch, flow);
       if (!bound || !caches.some((cache) => belongsToCache(cache, bound.field))) continue;
       const g = groupFor(bound.field);
       if (g.unbounded) continue;
@@ -1866,7 +2063,6 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
       const matchedCaches = caches.filter((c) => groups.some((g) => belongsToCache(c, g.field)));
       const clockFields = groups.map((g) => g.field);
       const candidateOwners = new Set(clockFields.map((f) => f.owner));
-      const hitBranch = yes !== null ? guard.consequent : guard.alternate;
       const { mutated: hitMutated, opaqueOwners } = hitBranch
         ? flow.mutatedFieldsIn(hitBranch, candidateOwners, clockFields)
         : { mutated: [], opaqueOwners: new Set<Declaration>() };
