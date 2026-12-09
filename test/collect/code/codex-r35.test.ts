@@ -49,7 +49,7 @@ describe("Codex round-35 code findings", () => {
       await writeFiles(sub, files);
 
       const entryEnvs = new Map<string, readonly number[]>([["src/index.ts", Array.from({ length: 2000 }, (_, i) => i)]]);
-      const spy = vi.fn(async () => "erase" as const);
+      const spy = vi.fn(async () => ({ inline: "erase", inferred: "erase", implicit: "unknown" } as const));
       const t0 = performance.now();
       const walked = await walkSources(sub, ["src/index.ts"], WALK_LIMITS, { KV: "kv" }, spy, entryEnvs);
       const elapsed = performance.now() - t0;

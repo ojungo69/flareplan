@@ -10,8 +10,8 @@ import { loadProjectConfig } from "../config/load.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
 import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertDefaultValues, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
-import { containsHomePath, createInlineTypeResolver, type InlineTypeMode } from "./tsconfig.ts";
-import { listFiles, readInside, WALK_LIMITS, walkSources } from "./walk.ts";
+import { containsHomePath, createInlineTypeResolver, type TypeImportModes } from "./tsconfig.ts";
+import { listFiles, readInside, type ResolvedTypeImports, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type UnresolvedReexport = { entry: string; file: string; line: number | null; specifier: string };
@@ -800,8 +800,8 @@ async function withEntryUses(
   envEntries: readonly { envIndex: number; entryPath: string }[],
   examinedPaths: ReadonlySet<string>,
   resolvedImports: Map<string, Map<string, string>>,
-  inlineTypeImports: Map<string, Map<string, string>>,
-  modeForEnv: (envIndex: number, fromFile: string) => Promise<InlineTypeMode>,
+  typeImports: ResolvedTypeImports,
+  modeForEnv: (envIndex: number, fromFile: string) => Promise<TypeImportModes>,
   includeEmpty = false,
   tsGroupKey?: (envIndex: number) => string,
 ): Promise<CodeSnapshot["entry_reachability"]> {
@@ -811,7 +811,7 @@ async function withEntryUses(
   for (const { envIndex, entryPath } of envEntries) {
     const normEntry = posix.normalize(entryPath);
     if (!examinedPaths.has(normEntry)) continue;
-    const key = inlineTypeImports.size === 0 ? normEntry : `${normEntry}\0${tsGroupKey ? tsGroupKey(envIndex) : envIndex}`;
+    const key = typeImports.size === 0 ? normEntry : `${normEntry}\0${tsGroupKey ? tsGroupKey(envIndex) : envIndex}`;
     const existing = groupByKey.get(key);
     if (existing === undefined) {
       groupByKey.set(key, groups.length);
@@ -839,20 +839,20 @@ async function withEntryUses(
       for (const next of resolvedImports.get(file)?.values() ?? []) {
         if (!visited.has(next)) queue.push(next);
       }
-      const inlineTargets = inlineTypeImports.get(file);
-      if (inlineTargets && inlineTargets.size > 0) {
-        const mode = await modeForEnv(repEnvIndex, file);
-        if (mode === "preserve" || (includeUnknown && mode === "unknown")) {
-          for (const next of inlineTargets.values()) {
-            if (!visited.has(next)) queue.push(next);
-          }
+      const typeTargets = typeImports.get(file);
+      if (!typeTargets) continue;
+      const modes = await modeForEnv(repEnvIndex, file);
+      for (const [kind, targets] of typeTargets) {
+        if (modes[kind] === "erase" || (!includeUnknown && modes[kind] !== "preserve")) continue;
+        for (const next of targets.values()) {
+          if (!visited.has(next)) queue.push(next);
         }
       }
     }
   };
   for (const [groupId, g] of groups.entries()) {
     await traverse(groupId, g.envs[0]!, g.entry, false, definiteGroupsByFile);
-    if (inlineTypeImports.size > 0) await traverse(groupId, g.envs[0]!, g.entry, true, possibleGroupsByFile);
+    if (typeImports.size > 0) await traverse(groupId, g.envs[0]!, g.entry, true, possibleGroupsByFile);
   }
   const sets: number[][] = [];
   const setIds = new Map<string, number>();
@@ -1071,7 +1071,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   }
   const unresolvedReexports: UnresolvedReexport[] = [];
   const examinedPaths = new Set(walked.parsed.filter((p) => p.ok).map((p) => p.path));
-  const entryReachability = await withEntryUses(facts, envEntries, examinedPaths, walked.resolvedImports, walked.inlineTypeImports, tsconfigResolver.modeForEnv, hasUnresolvedMain, tsGroupKey);
+  const entryReachability = await withEntryUses(facts, envEntries, examinedPaths, walked.resolvedImports, walked.typeImports, tsconfigResolver.modeForEnv, hasUnresolvedMain, tsGroupKey);
   facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry, unresolvedReexports);
   facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
 

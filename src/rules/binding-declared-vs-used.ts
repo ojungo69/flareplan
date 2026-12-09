@@ -98,7 +98,7 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
-  version: 35,
+  version: 36,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -399,7 +399,7 @@ export const bindingDeclaredVsUsed: Rule = {
               ...base,
               status: "pass",
               severity: "info",
-              message: `${name} is declared in the ${env.name} environment (an inline type-only import may pull in code that uses it).`,
+              message: `${name} is declared in the ${env.name} environment (an import used in types may pull in code that uses it).`,
               evidence: [...codeRefs, { type: "config", file: config.file, path: bindingConfigPath(env, isTop, ownBinding, m) }],
               actions: [],
             }),
@@ -412,7 +412,7 @@ export const bindingDeclaredVsUsed: Rule = {
               ...base,
               status: "pass",
               severity: "info",
-              message: `${name} is listed as a required secret of the ${env.name} environment (an inline type-only import may pull in code that uses it).`,
+              message: `${name} is listed as a required secret of the ${env.name} environment (an import used in types may pull in code that uses it).`,
               evidence: codeRefs,
               actions: [],
             }),
@@ -452,7 +452,7 @@ export const bindingDeclaredVsUsed: Rule = {
             ...base,
             status: "unknown",
             severity: "high",
-            message: `A binding used in code may be pulled in through an inline type-only import/re-export whose runtime retention is unknown, and is not confirmed declared for ${envRef}.`.slice(0, 500),
+            message: `An import or re-export used in types may bring in code that uses a binding whose declaration for ${envRef} could not be confirmed.`.slice(0, 500),
             evidence: [...codeRefs, ...(fromTop ? [{ type: "config" as const, file: config.file, path: configKeyOf(fromTop) }] : [])],
             actions: [
               makeAction(`binding.declared-vs-used:${actionSubject}`, {
@@ -461,7 +461,7 @@ export const bindingDeclaredVsUsed: Rule = {
                 template: "inline_type_import_unknown",
                 params: { env_index: envIndex, config_path: configPath, fact_index: factIndex },
                 argv: ["check"],
-                doneWhen: `tsconfig sets verbatimModuleSyntax explicitly, the import uses import type / export type, or the referenced binding is declared in ${envRef}`.slice(0, 300),
+                doneWhen: `check establishes whether the import is retained at runtime or confirms the binding is declared or listed as a required secret in ${envRef}`.slice(0, 300),
               }),
             ],
           }),
