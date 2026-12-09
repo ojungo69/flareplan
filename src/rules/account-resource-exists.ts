@@ -94,6 +94,8 @@ function unresolvedHow(env: string, label: string): string {
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
+  summary:
+    "Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account.",
   version: 10,
   kind: "deterministic",
   maturity: "reviewed",

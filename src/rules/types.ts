@@ -7,6 +7,8 @@ export type ModelPart = "settings" | "config" | "code" | "account" | "requiremen
 
 export interface Rule {
   id: string;
+  /** What the rule checks, in one or two sentences, for docs/rules.md (scripts/rules-doc.ts). */
+  summary: string;
   version: number;
   kind: "deterministic" | "heuristic";
   /** A draft rule's fail does not count toward exit 1 under --strict (spec §9.1). */

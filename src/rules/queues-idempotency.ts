@@ -9,6 +9,8 @@ const WEAK: ReadonlySet<string> = new Set(["message_id_check"]);
 
 export const queuesIdempotency: Rule = {
   id: "queues.idempotency",
+  summary:
+    "A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once.",
   version: 37,
   kind: "heuristic",
   maturity: "reviewed",

@@ -12,6 +12,8 @@ import { result, type Rule } from "./types.ts";
 
 export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
+  summary:
+    "A Durable Object class bound without `script_name` is declared once, in `exports` or in `migrations`, not in both.",
   version: 34,
   kind: "heuristic",
   maturity: "draft",

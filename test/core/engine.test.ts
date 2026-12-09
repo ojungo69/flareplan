@@ -32,6 +32,7 @@ afterEach(async () => {
 let evaluations = 0;
 const probe: Rule = {
   id: "test.probe",
+  summary: "Counts its own evaluations, so a test can tell a reused result from a new one.",
   version: 1,
   kind: "deterministic",
   maturity: "reviewed",

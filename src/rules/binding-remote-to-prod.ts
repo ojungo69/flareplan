@@ -11,6 +11,8 @@ const askUser = (subject: string, template: string, params: Record<string, strin
 
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
+  summary:
+    "A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.",
   version: 9,
   kind: "deterministic",
   maturity: "reviewed",

@@ -5,6 +5,8 @@ import type { Rule } from "./types.ts";
 
 export const queuesBatchRedelivery: Rule = {
   id: "queues.batch-redelivery",
+  summary:
+    "A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch.",
   version: 45,
   kind: "heuristic",
   maturity: "reviewed",

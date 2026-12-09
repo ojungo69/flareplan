@@ -18,7 +18,8 @@
     "eval:dev": "vitest run evals/dev",
     "seed:facts": "node scripts/seed-facts.ts",
     "gen:wrangler-keys": "node scripts/wrangler-keys.ts vendor/wrangler/config-schema.json",
-    "mutation": "node scripts/mutation.ts"
+    "mutation": "node scripts/mutation.ts",
+    "docs:rules": "node scripts/rules-doc.ts"
   },
   "dependencies": {
     "jsonc-parser": "3.3.1",

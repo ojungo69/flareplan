@@ -6,6 +6,8 @@ import type { Rule } from "./types.ts";
 
 export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
+  summary:
+    "A D1 SELECT followed by a write to the same table uses a conditional write (RETURNING, a changes check) or a UNIQUE constraint, so two concurrent requests cannot both pass the check.",
   version: 52,
   kind: "heuristic",
   maturity: "reviewed",

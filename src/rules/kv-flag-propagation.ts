@@ -80,6 +80,8 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
 
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
+  summary:
+    "A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound.",
   version: 47,
   kind: "heuristic",
   maturity: "reviewed",

@@ -102,6 +102,8 @@ const MAX_REFS = 5;
 
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
+  summary:
+    "Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply; a binding missing from a named environment that is deployed fails, and one whose environment's deployment is not known is unknown.",
   version: 37,
   kind: "deterministic",
   maturity: "reviewed",
