@@ -1361,6 +1361,8 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     }
     return out;
   };
+  const isPersistentOwner = (owner: Declaration): boolean =>
+    ctx.fnOf.get(owner.site)?.node === null && !within(owner.site, scope);
   for (const guard of nodesWithin(ctx, scope)) {
     const block = ctx.parent.get(guard);
     if (guard.type !== "IfStatement" || !block || ctx.fnOf.get(guard)?.node !== scope) continue;
@@ -1369,7 +1371,7 @@ function cacheGuards(ctx: Ctx, scope: N, flow: ReturnType<typeof valueFlow>) {
     if (!!yes === !!no) continue;
     const returned = flow.dependencies({ node: (yes ?? no)!, frame: null }, false);
     if (!returned) continue;
-    const caches = returned.flatMap((value) => flow.cacheAccess(value) ?? []);
+    const caches = returned.flatMap((value) => flow.cacheAccess(value) ?? []).filter((c) => isPersistentOwner(c.owner));
     if (caches.length === 0) continue;
     const groups: FieldGroup[] = [];
     const groupFor = (field: CacheAccess): FieldGroup => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactOutput } from "../../src/core/redact.ts";
+import { cleanStoredReason, redactOutput } from "../../src/core/redact.ts";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const KV_ID = "00000000000000000000000000000001";
@@ -41,5 +41,28 @@ describe("redactOutput", () => {
   it("removes canaries and ignores empty entries", () => {
     const out = redactOutput("x FLAREPLAN_CANARY_TOKEN_abc y", { accountIds: [""], canaries: ["FLAREPLAN_CANARY_TOKEN_abc", ""] });
     expect(out).toBe("x <redacted> y");
+  });
+
+  it("R41-2 redacts quoted 40-hex API keys and account IDs while keeping bare and quoted Git SHAs", () => {
+    const hex40 = "0123456789abcdef0123456789abcdef01234567";
+    const hex32 = "0123456789abcdef0123456789abcdef";
+    const redactions: [string, string][] = [
+      [`CLOUDFLARE_API_KEY="${hex40}"`, 'CLOUDFLARE_API_KEY="<redacted>"'],
+      [`CLOUDFLARE_API_KEY='${hex40}'`, "CLOUDFLARE_API_KEY='<redacted>'"],
+      [`CLOUDFLARE_API_KEY=\`${hex40}\``, "CLOUDFLARE_API_KEY=`<redacted>`"],
+      [`"CLOUDFLARE_API_KEY": "${hex40}"`, '"CLOUDFLARE_API_KEY": "<redacted>"'],
+      [`"X-Auth-Key": "${hex40}"`, '"X-Auth-Key": "<redacted>"'],
+      [`CF_API_KEY="${hex40}"`, 'CF_API_KEY="<redacted>"'],
+    ];
+    for (const [input, expected] of redactions) {
+      expect(redactOutput(input, { accountIds: [] })).toBe(expected);
+      expect(cleanStoredReason(input)).toBe(expected);
+    }
+    expect(cleanStoredReason(`account_id="${hex32}"`)).toBe('account_id="<account>"');
+
+    for (const shaText of [`commit="${hex40}"`, `v=${hex40}`]) {
+      expect(redactOutput(shaText, { accountIds: [] })).toBe(shaText);
+      expect(cleanStoredReason(shaText)).toBe(shaText);
+    }
   });
 });

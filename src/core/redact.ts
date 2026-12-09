@@ -15,7 +15,7 @@ const TOKEN40 = /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z]
 // Legacy Cloudflare global API keys are 37-45 lower-case hex characters. Redact 37-39 and 41-45 standalone
 // (leaving 40-char git SHAs untouched), and redact 37-45 including 40 when preceded by an API key header/var name.
 const GLOBAL_KEY_HEX = /(?<![A-Za-z0-9_-])(?:[0-9a-f]{37,39}|[0-9a-f]{41,45})(?![A-Za-z0-9_-])/g;
-const GLOBAL_KEY_CTX = /\b((?:x-auth-key|cloudflare_api_key)\s*[:=]\s*)[0-9a-f]{37,45}(?![A-Za-z0-9_-])/gi;
+const GLOBAL_KEY_CTX = /\b((?:x-auth-key|(?:cloudflare|cf)[_-]api[_-](?:key|token))["'`\\]*\s*[:=]\s*["'`\\]*)[0-9a-f]{37,45}(?![A-Za-z0-9_-])/gi;
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -47,7 +47,7 @@ const LOCAL_HOME_RE =
       )
     : null;
 
-const ACCOUNT_ID_CTX = /\b(account(?:[\s_-]*id)?(?:\s*[:=]\s*|\s+))[0-9a-f]{32}(?![0-9a-f])/gi;
+const ACCOUNT_ID_CTX = /\b(account(?:[\s_-]*id)?["'`\\]*(?:\s*[:=]\s*|\s+)["'`\\]*)[0-9a-f]{32}(?![0-9a-f])/gi;
 const ACCOUNT_URL_ID = /(dash\.cloudflare\.com\/|\/accounts\/)[0-9a-f]{32}(?![0-9a-f])/gi;
 const HEX32 = /\b[0-9a-f]{32}\b/gi;
 

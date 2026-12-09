@@ -5,14 +5,14 @@ import type { Rule } from "./types.ts";
 
 export const queuesBatchRedelivery: Rule = {
   id: "queues.batch-redelivery",
-  version: 37,
+  version: 38,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["queues"],
   sources: ["SF-queues-batch-retry-whole", "SF-queues-at-least-once"],
   limitations: [
     "A consumer is flagged when it has side effects and no per-message ack(); the scanner does not prove the effects sit in a message loop.",
-    "A consumer is not flagged when every normal path of each side-effecting message loop is statically established to ack its message (or explicitly retry on catch); thrown exceptions or unfollowed control flow can still leave messages unacked.",
+    "A consumer is not flagged when every normal path of each side-effecting message loop is statically established to ack its message (or explicitly retry it on failure paths while at least one path acks); thrown exceptions or unfollowed control flow can still leave messages unacked.",
     "A consumer the scanner could not follow whole, with no side effects seen and no per-message ack, is unknown: its effects are not known.",
     "Static analysis alone never gives pass: only a passing batch-failure test does.",
   ],
