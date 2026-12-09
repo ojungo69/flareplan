@@ -50,6 +50,17 @@ describe("help", () => {
     }
   });
 
+  it("prints a command's own output as text when --json comes only after --", async () => {
+    let out = "";
+    const offline = async (): Promise<never> => {
+      throw new Error("offline");
+    };
+    const ctx = { cwd: sb.repo, now: "2026-12-06T10:00:00.000Z", exec: offline, fetcher: offline, stdout: (s: string) => void (out += s) };
+    await main(["start", "--", "--json"], ctx);
+    expect(() => JSON.parse(out)).toThrow();
+    expect(out.startsWith("start: ")).toBe(true);
+  });
+
   it("prints help as text when --json comes only after --", async () => {
     let out = "";
     const offline = async (): Promise<never> => {

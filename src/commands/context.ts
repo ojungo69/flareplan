@@ -56,15 +56,23 @@ export function parseFlags(argv: string[], own: Record<string, FlagType>): { fla
 }
 
 /**
- * Whether `--help` or `-h` is a flag of this command line as the command's own parser reads it, and whether `--json`
- * is one too; null without help. A string flag's value (`--value -h`), anything after `--`, and a cluster of short
- * flags (`-xh`, or `-changed` mistyped for `--changed`) are not.
+ * True when `--help` or `-h` is a flag of this command line as the command's own parser reads it: a string flag's
+ * value (`--value -h`), anything after `--`, and a cluster of short flags (`-xh`, or `-changed` mistyped for
+ * `--changed`) are not.
  */
-export function helpRequest(argv: string[], own: Record<string, FlagType>): { json: boolean } | null {
+export function asksForHelp(argv: string[], own: Record<string, FlagType>): boolean {
   const options = Object.fromEntries(Object.entries({ ...GLOBAL_FLAGS, ...own }).map(([name, type]) => [name, { type }]));
   const { tokens } = parseArgs({ args: argv, options: { ...options, help: { type: "boolean", short: "h" } }, strict: false, allowPositionals: true, tokens: true });
-  const given = (name: string, spellings: string[]) => tokens.some((t) => t.kind === "option" && t.name === name && spellings.includes(argv[t.index]!));
-  return given("help", ["--help", "-h"]) ? { json: given("json", ["--json"]) } : null;
+  return tokens.some((t) => t.kind === "option" && t.name === "help" && (argv[t.index] === "--help" || argv[t.index] === "-h"));
+}
+
+/**
+ * Whether the output is JSON: `--json` before `--`, even where it fills a string flag's missing value
+ * (`--repo --json`), so the usage error that follows still prints in the format asked for.
+ */
+export function wantsJson(argv: string[]): boolean {
+  const end = argv.indexOf("--");
+  return (end < 0 ? argv : argv.slice(0, end)).includes("--json");
 }
 
 /** Display language of reports and explanations; parseFlags already refused any other value. */
@@ -104,12 +112,11 @@ export async function runCommand(
   body: (args: { flags: Flags; positionals: string[]; known: Known }) => Promise<CommandOutput>,
 ): Promise<number> {
   // Known before parsing, so a usage error still prints in the requested format.
-  const json = argv.includes("--json");
-  const helpAsked = helpRequest(argv, own);
-  if (helpAsked) {
+  const json = wantsJson(argv);
+  if (asksForHelp(argv, own)) {
     // help.ts imports this module, so it is loaded only when asked for.
     const { help } = await import("./help.ts");
-    return help([command, ...(helpAsked.json ? ["--json"] : [])], ctx);
+    return help([command, ...(json ? ["--json"] : [])], ctx);
   }
   // Filled by the body as soon as it holds a raw value (e.g. account IDs from `cf auth whoami`), so the error path
   // redacts them too (spec §14).
