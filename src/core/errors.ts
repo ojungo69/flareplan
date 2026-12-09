@@ -10,6 +10,7 @@ export const ERROR_CODES = [
   "E_SYMLINK",
   "E_OUT_OF_ROOT",
   "E_LOCKED",
+  "E_NOT_WRITABLE",
   "E_NOT_FOUND",
   "E_DERIVED_FIELD",
   "E_UNKNOWN_FACT",
@@ -43,7 +44,11 @@ export class FlareplanError extends Error {
 
 export const EXIT = { complete: 0, fail: 1, usage: 2, conflict: 3, needs: 4, internal: 5 } as const;
 
-/** Exit code for a command that stops on this error. E_LOCKED counts as a conflict: another writer holds the ledger. */
+/**
+ * Exit code for a command that stops on this error. E_LOCKED counts as a conflict: another FlarePlan process holds the
+ * lock, so retrying later can succeed. E_NOT_WRITABLE (the lock cannot be created at all) is a usage error: retrying
+ * cannot help until the directory is writable.
+ */
 export function exitCodeFor(code: ErrorCode): number {
   if (code === "E_INTERNAL") return EXIT.internal;
   if (code === "E_REVISION_CONFLICT" || code === "E_LOCKED") return EXIT.conflict;
