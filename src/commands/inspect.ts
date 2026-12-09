@@ -130,8 +130,9 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
       }
     };
     if (resolved !== null && examined.has(resolved)) {
-      if (main !== resolved) pushUntrustedMain();
-      return resolved;
+      const relativeMain = posix.relative(configDir, resolved);
+      if (main !== relativeMain) pushUntrustedMain();
+      return relativeMain;
     }
     pushUntrustedMain();
     return null;

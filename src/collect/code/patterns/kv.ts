@@ -672,7 +672,16 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
   }
   const evalFlow: StaticEvalFlow = { resolve, evalStaticNumber };
   const truthCache = new Map<N, boolean | null>();
-  const abruptCache: [Map<N, boolean>, Map<N, boolean>] = [new Map(), new Map()];
+  type StmtCompletion = {
+    fallsThrough: boolean;
+    unlabeledBreak: boolean;
+    unlabeledContinue: boolean;
+    labeledBreaks?: ReadonlySet<string>;
+    labeledContinues?: ReadonlySet<string>;
+  };
+  const NORMAL: StmtCompletion = { fallsThrough: true, unlabeledBreak: false, unlabeledContinue: false };
+  const ABRUPT: StmtCompletion = { fallsThrough: false, unlabeledBreak: false, unlabeledContinue: false };
+  const completionCache = new Map<N, StmtCompletion>();
   type BlockAbruptInfo = { indexOf: Map<N, number>; firstAbrupt: number };
   const blockAbruptCache = new Map<N, BlockAbruptInfo>();
   const frameBlockAbruptCache = new WeakMap<Frame, Map<N, BlockAbruptInfo>>();
@@ -700,43 +709,118 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     const p = staticPrimitive(ctx, { node: expr, frame }, evalFlow);
     return p !== null && (p.value === null || p.value === undefined);
   };
-  function stmtAlwaysAbrupt(stmt: N | null | undefined, inLoopOrSwitch: boolean, frame: Frame | null, depth = 0): boolean {
-    if (!stmt || depth > 32) return false;
-    const cache = frame === null && depth === 0 ? abruptCache[inLoopOrSwitch ? 1 : 0] : null;
+  function mergeSets(a?: ReadonlySet<string>, b?: ReadonlySet<string>): ReadonlySet<string> | undefined {
+    if (!a?.size) return b?.size ? b : undefined;
+    return b?.size ? new Set([...a, ...b]) : a;
+  }
+  function withoutLabel(s: ReadonlySet<string> | undefined, label: string | undefined): ReadonlySet<string> | undefined {
+    if (!s?.size) return undefined;
+    if (label === undefined || !s.has(label)) return s;
+    const remaining = new Set(s);
+    remaining.delete(label);
+    return remaining.size ? remaining : undefined;
+  }
+  function unionCompletion(a: StmtCompletion, b: StmtCompletion): StmtCompletion {
+    return {
+      fallsThrough: a.fallsThrough || b.fallsThrough,
+      unlabeledBreak: a.unlabeledBreak || b.unlabeledBreak,
+      unlabeledContinue: a.unlabeledContinue || b.unlabeledContinue,
+      labeledBreaks: mergeSets(a.labeledBreaks, b.labeledBreaks),
+      labeledContinues: mergeSets(a.labeledContinues, b.labeledContinues),
+    };
+  }
+  function unwrapLabeledLoop(stmt: N | null | undefined): N | null {
+    while (stmt?.type === "LabeledStatement") stmt = stmt.body;
+    return stmt && LOOPS.has(stmt.type) ? stmt : null;
+  }
+  function stmtListCompletion(list: N[], frame: Frame | null, depth: number): StmtCompletion {
+    let completion = NORMAL;
+    for (const stmt of list) {
+      const next = stmtCompletion(stmt, frame, depth);
+      if (next === NORMAL) continue;
+      completion = { ...unionCompletion(completion, next), fallsThrough: next.fallsThrough };
+      if (!completion.fallsThrough) break;
+    }
+    return completion;
+  }
+  function stmtCompletion(stmt: N | null | undefined, frame: Frame | null, depth = 0): StmtCompletion {
+    if (!stmt || depth > 32) return NORMAL;
+    const cache = frame === null && depth === 0 ? completionCache : null;
     const cached = cache?.get(stmt);
     if (cached !== undefined) return cached;
-    const compute = (): boolean => {
-      if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
-      if (stmt.type === "BreakStatement" || stmt.type === "ContinueStatement") return !inLoopOrSwitch;
-      if (stmt.type === "BlockStatement") {
-        const list = stmt.body as N[];
-        return inLoopOrSwitch
-          ? list.some((s) => stmtAlwaysAbrupt(s, inLoopOrSwitch, frame, depth + 1))
-          : getBlockAbruptInfo(stmt, frame).firstAbrupt < list.length;
+    const compute = (): StmtCompletion => {
+      if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return ABRUPT;
+      if (stmt.type === "BreakStatement") {
+        const label = stmt.label?.name as string | undefined;
+        return label ? { ...ABRUPT, labeledBreaks: new Set([label]) } : { ...ABRUPT, unlabeledBreak: true };
       }
-      if (stmt.type === "LabeledStatement" || stmt.type === "DoWhileStatement") {
-        return stmtAlwaysAbrupt(stmt.body, true, frame, depth + 1);
+      if (stmt.type === "ContinueStatement") {
+        const label = stmt.label?.name as string | undefined;
+        return label ? { ...ABRUPT, labeledContinues: new Set([label]) } : { ...ABRUPT, unlabeledContinue: true };
+      }
+      if (stmt.type === "BlockStatement") {
+        return stmtListCompletion(stmt.body as N[], frame, depth + 1);
+      }
+      if (stmt.type === "LabeledStatement") {
+        const label = stmt.label?.name as string | undefined;
+        const inner = stmtCompletion(stmt.body, frame, depth + 1);
+        const caughtBreak = Boolean(label && inner.labeledBreaks?.has(label));
+        const loopTarget = unwrapLabeledLoop(stmt.body);
+        const caughtContinue = loopTarget !== null && Boolean(label && inner.labeledContinues?.has(label));
+        const continueCanExit = caughtContinue && (loopTarget.type !== "DoWhileStatement" || truthOf(loopTarget.test, frame) !== true);
+        return {
+          ...inner,
+          fallsThrough: inner.fallsThrough || caughtBreak || continueCanExit,
+          labeledBreaks: withoutLabel(inner.labeledBreaks, label),
+          labeledContinues: caughtContinue ? withoutLabel(inner.labeledContinues, label) : inner.labeledContinues,
+        };
+      }
+      if (stmt.type === "DoWhileStatement") {
+        const inner = stmtCompletion(stmt.body, frame, depth + 1);
+        const testAlwaysTrue = truthOf(stmt.test, frame) === true;
+        return {
+          ...inner,
+          fallsThrough: inner.unlabeledBreak || ((inner.fallsThrough || inner.unlabeledContinue) && !testAlwaysTrue),
+          unlabeledBreak: false,
+          unlabeledContinue: false,
+        };
+      }
+      if (LOOPS.has(stmt.type)) {
+        if ((stmt.type === "ForStatement" || stmt.type === "WhileStatement") && stmt.test && truthOf(stmt.test, frame) === false) {
+          return NORMAL;
+        }
+        const inner = stmtCompletion(stmt.body, frame, depth + 1);
+        return { ...inner, fallsThrough: true, unlabeledBreak: false, unlabeledContinue: false };
+      }
+      if (stmt.type === "SwitchStatement") {
+        let completion = NORMAL;
+        for (const switchCase of stmt.cases as N[]) {
+          const inner = stmtListCompletion(switchCase.consequent as N[], frame, depth + 1);
+          completion = unionCompletion(completion, inner);
+        }
+        return { ...completion, unlabeledBreak: false };
       }
       if (stmt.type === "IfStatement") {
         const truth = truthOf(stmt.test, frame);
-        if (truth === true) return stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, frame, depth + 1);
-        if (truth === false) return stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, frame, depth + 1);
-        return (
-          Boolean(stmt.alternate) &&
-          stmtAlwaysAbrupt(stmt.consequent, inLoopOrSwitch, frame, depth + 1) &&
-          stmtAlwaysAbrupt(stmt.alternate, inLoopOrSwitch, frame, depth + 1)
+        if (truth === true) return stmtCompletion(stmt.consequent, frame, depth + 1);
+        if (truth === false) return stmtCompletion(stmt.alternate, frame, depth + 1);
+        return unionCompletion(
+          stmtCompletion(stmt.consequent, frame, depth + 1),
+          stmtCompletion(stmt.alternate, frame, depth + 1),
         );
       }
       if (stmt.type === "TryStatement") {
-        if (stmtAlwaysAbrupt(stmt.finalizer, inLoopOrSwitch, frame, depth + 1)) return true;
-        return stmtAlwaysAbrupt(stmt.block, inLoopOrSwitch, frame, depth + 1) &&
-          (!stmt.handler || stmtAlwaysAbrupt(stmt.handler.body, inLoopOrSwitch, frame, depth + 1));
+        const fin = stmtCompletion(stmt.finalizer, frame, depth + 1);
+        if (!fin.fallsThrough) return fin;
+        const block = stmtCompletion(stmt.block, frame, depth + 1);
+        const body = stmt.handler ? unionCompletion(block, stmtCompletion(stmt.handler.body, frame, depth + 1)) : block;
+        return { ...unionCompletion(body, fin), fallsThrough: body.fallsThrough };
       }
-      return false;
+      return NORMAL;
     };
-    const abrupt = compute();
-    cache?.set(stmt, abrupt);
-    return abrupt;
+    const completion = compute();
+    cache?.set(stmt, completion);
+    return completion;
   }
   function getBlockAbruptInfo(block: N, frame: Frame | null): BlockAbruptInfo {
     let cache = blockAbruptCache;
@@ -752,7 +836,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     let firstAbrupt = list.length;
     for (const [i, stmt] of list.entries()) {
       indexOf.set(stmt, i);
-      if (firstAbrupt === list.length && stmtAlwaysAbrupt(stmt, false, frame)) firstAbrupt = i;
+      if (firstAbrupt === list.length && !stmtCompletion(stmt, frame).fallsThrough) firstAbrupt = i;
     }
     const info = { indexOf, firstAbrupt };
     cache.set(block, info);
