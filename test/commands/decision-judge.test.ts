@@ -204,6 +204,10 @@ describe("decision judge, after the judgment", () => {
     const impacts = await manualImpacts(at("2026-12-07"));
     expect(impacts).toHaveLength(2);
     for (const i of impacts) expect((await sb.run(["change", "triage", i.id, "--verdict", "still-valid", "--json"], at("2026-12-07"))).exit).toBe(0);
+    // Each impact names the other candidate's reason as a remaining concern: its own judgment is a separate impact.
+    const byReason = new Map(impacts.map((i) => [i.previous_reason, i.remaining_concerns]));
+    expect(byReason.get("r")).toContain("other: r2");
+    expect(byReason.get("r2")).toContain("status-quo: r");
     // The other candidate's judgment ends on 2026-12-08: status-quo's impact stays triaged, nothing new to triage.
     expect(await manualImpacts(at("2026-12-09"))).toEqual([]);
     const held = manual((await sb.run(["check", "--full", "--json"], at("2026-12-09"))).env?.results);
@@ -220,6 +224,11 @@ describe("decision judge, after the judgment", () => {
     const r = await judge(["--condition", "2", "--does-not-hold"]);
     expect(r.env?.results[0]).toMatchObject({ conditions: [`${d.id}#status-quo#1`, `${d.id}#status-quo#2`] });
     expect(r.env?.summary).toContain(`${d.id}#status-quo#1, ${d.id}#status-quo#2`);
+    // Judged to hold, the twice-listed condition is one impact, with its reason once.
+    await judge(["--condition", "1", "--holds"]);
+    const [only, ...rest] = await manualImpacts(at("2026-12-07"));
+    expect(rest).toEqual([]);
+    expect(only?.previous_reason).toBe("r");
   });
 
   it("accepts a judgment that ends today", async () => {
