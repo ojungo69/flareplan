@@ -318,13 +318,26 @@ describe("verify", () => {
   it("reports a record whose event was never appended as missing_event", async () => {
     const ledger = await openLedger(root);
     await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
-    expect(await ledger.verify()).toEqual([]);
-    await chmod(join(root.ledger, "events.jsonl"), 0o444);
-    // The record is renamed into place, then the append fails: the write throws and the record has already changed.
     const first = await ledger.read("SourceFact", "SF-kv-no-atomic");
+    await ledger.write("SourceFact", fact({ needs_review: true }), { expectRevision: first!.revision, actor: "agent", now: LATER });
+    expect(await ledger.verify()).toEqual([]);
+    // A write stopped after the record was renamed into place and before its event was appended (a crash): drop the event.
+    const events = join(root.ledger, "events.jsonl");
+    const lines = (await readFile(events, "utf8")).trimEnd().split("\n");
+    await writeFile(events, `${lines.slice(0, -1).join("\n")}\n`);
+    expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "missing_event" }]);
+  });
+
+  it("leaves the record as it was when the events file cannot take the event", async () => {
+    const ledger = await openLedger(root);
+    await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    const first = await ledger.read("SourceFact", "SF-kv-no-atomic");
+    await chmod(join(root.ledger, "events.jsonl"), 0o444);
+    // The events file is opened and checked before the record changes, so the refused write changes nothing.
     await expect(ledger.write("SourceFact", fact({ needs_review: true }), { expectRevision: first!.revision, actor: "agent", now: LATER })).rejects.toThrow();
     await chmod(join(root.ledger, "events.jsonl"), 0o644);
-    expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "missing_event" }]);
+    expect(await ledger.read("SourceFact", "SF-kv-no-atomic")).toEqual(first);
+    expect(await ledger.verify()).toEqual([]);
   });
 
   it("reports a hand-edited record as out_of_band_edit", async () => {

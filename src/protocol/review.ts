@@ -9,7 +9,7 @@ import { FlareplanError } from "../core/errors.ts";
 import { KEY_RE, legacyId, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
 import { acquireLock } from "../core/lock.ts";
-import { cleanOrphanPublishLink, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { cleanOrphanPublishLink, readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -285,7 +285,8 @@ export async function writeAdr(
   opts?: { strictRevision?: boolean },
 ): Promise<string> {
   const dir = await safePath(root.root, "adr");
-  await mkdir(dir, { recursive: true });
+  const modes = rootModes(root);
+  await mkdir(dir, { recursive: true, ...modes.dir });
   const own = new RegExp(`^\\d{8}-${d.key}\\.md$`); // keys are [a-z0-9-], safe in a pattern
   // Under the ledger's lock and only while `d` is the ledger's revision: a slower command that read an older one must
   // not overwrite the ADR a newer command already wrote, nor return a fabricated path that does not exist.
@@ -310,7 +311,7 @@ export async function writeAdr(
     const path = await safePath(root.root, rel);
     const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
     const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
-    if (old !== text) await writeFileAtomic(path, text);
+    if (old !== text) await writeFileAtomic(path, text, modes.file);
     return rel;
   } finally {
     await release();

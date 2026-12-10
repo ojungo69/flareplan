@@ -16,7 +16,7 @@
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
 | `binding.declared-vs-used` | deterministic | reviewed | 37 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
-| `binding.remote-to-prod` | deterministic | reviewed | 9 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
+| `binding.remote-to-prod` | deterministic | reviewed | 10 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
@@ -54,7 +54,7 @@ Facts it rests on:
 
 A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.
 
-- deterministic, reviewed, version 9.
+- deterministic, reviewed, version 10.
 - Products: workers.
 - Reads: config, settings.
 

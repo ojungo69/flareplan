@@ -121,12 +121,13 @@ export interface CommandOutput {
 
 /**
  * An error's `path` as the user should see it: relative to the working directory, or under `~` for the home
- * directory, never the checkout's absolute location (no home paths in output). JSON pointers ("/links/code"),
- * relative paths and labels such as "argv" do not start with either base and stay as they are.
+ * directory, so a checkout under the home never shows its absolute location (no home paths in output). A path
+ * outside both stays absolute. JSON pointers ("/links/code"), relative paths and labels such as "argv" do not start
+ * with either base and stay as they are; so the root directory is never a base, as every absolute path starts with it.
  */
 export function shownPath(path: string, cwds: readonly string[], home = homedir()): string {
   const under = (base: string) => path === base || path.startsWith(base.endsWith(sep) ? base : base + sep);
-  for (const base of cwds) if (under(base)) return relative(base, path) || ".";
+  for (const base of cwds) if (base.length > 1 && under(base)) return relative(base, path) || ".";
   return home.length > 1 && under(home) ? `~${path.slice(home.length)}` : path;
 }
 

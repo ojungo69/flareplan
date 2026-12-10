@@ -19,18 +19,23 @@ Found by an audit of the trust boundaries; each fix comes with a test under `tes
 
 - A ledger write no longer builds a new revision on a record edited outside FlarePlan. Before, `attest` copied a
   hand-edited decision forward, so the edit (for example `reviewed_by_human: true`) got a fresh revision and was no
-  longer reported. `doctor`'s remedy for `out_of_band_edit` is now to restore the file from git, or delete it and run
-  `review` again (`review` alone could carry a hand-written `condition_reviews` forward).
+  longer reported. `doctor`'s remedy for `out_of_band_edit` is to restore the file from git; for a decision, also to
+  delete it and record it again by reviewing a new-decision proposal
+  (`docs/superpowers/specs/2026-12-10-trust-decisions.md`, decision 19).
 - Appending a ledger event refuses a file with a second name (a hard link), as reads already did: the line could
-  land in a file outside the state root.
-- `config:` in `flareplan.yaml` can no longer name a secrets file (`.dev.vars*`, `.env*`, any extension), and the code
-  scan's secrets check folds names the way `isSecretsFile` does, so `.dev.var\u017f` (a long s, which a
-  case-insensitive volume opens as `.dev.vars`) is not read either.
-- A binding with a `__proto__` key has an unknown `remote` setting, as a reader that assigns keys can take a
-  `remote: true` from it; `attest` then asks for `--allow-remote`.
-- Error paths are shown relative to the working directory, or under `~`, never as the checkout's absolute location.
-- A state root inside `FLAREPLAN_HOME` keeps 0700 directories and 0600 files for every file FlarePlan writes there,
-  not only for what `init` creates.
+  land in a file outside the state root. The events file is checked before the record is written, so a refused write
+  changes nothing.
+- `config:` in `flareplan.yaml` can no longer name a secrets file (`.dev.vars*`, `.env*`, any extension, a backslash
+  read either way), and the code scan's secrets check folds names the way `isSecretsFile` does, so `.dev.var\u017f`
+  (a long s, which a case-insensitive volume opens as `.dev.vars`) is not read either.
+- A binding entry with a `__proto__` key, which a reader that assigns keys makes the entry's prototype, has no value
+  that it does not write as its own key: `remote`, an R2 jurisdiction and a D1 database ID are not known, and a D1
+  entry is not read literally. `attest` then asks for `--allow-remote`.
+- An error's path is shown relative to the working directory, or under `~` for the home directory, so a checkout
+  under the home never shows its absolute location; `E_STATE_ROOT` names the rule, not the absolute paths.
+- A state root inside `FLAREPLAN_HOME` keeps 0700 directories and 0600 files for every file FlarePlan writes there
+  (ledger, inputs, proposals, ADRs, suppressions), not only for what `init` creates; the events file is tightened on
+  its next append. A file an earlier version wrote and FlarePlan never rewrites keeps its mode: `doctor` reports it.
 
 ## [0.1.0] - 2026-12-10
 

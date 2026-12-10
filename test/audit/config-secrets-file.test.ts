@@ -13,7 +13,8 @@ vi.setConfig({ testTimeout: 60_000 });
 // config, record its digest and print its key names.
 const SECRET = JSON.stringify({ name: "booking-api", main: "src/index.ts", STRIPE_SECRET_KEY: "FLAREPLAN_AUDIT_CANARY_CONFIG" });
 
-describe.each([".dev.vars.json", ".env.jsonc"])("audit: flareplan.yaml config: %s", (name) => {
+// `.env\\prod.jsonc` is one file name on POSIX: a check that reads the backslash as a separator must not miss it.
+describe.each([".dev.vars.json", ".env.jsonc", ".env\\prod.jsonc"])("audit: flareplan.yaml config: %s", (name) => {
   it("loadProjectConfig never opens a secrets file named by config:", async () => {
     const s = await sandbox("booking-kv");
     try {

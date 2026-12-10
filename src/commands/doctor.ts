@@ -36,7 +36,8 @@ const MESSAGES: Record<Problem, string> = {
   state_root_outside: "The state root resolves outside the repository and the FlarePlan home. Fix the symlink or --state-dir.",
   too_many_entries: "The state root holds more entries than doctor scans, so the rest is unchecked. Remove old files, or inspect the rest by hand.",
   depth_limit: "A directory nests deeper than doctor scans, so what is below it is unchecked. Flatten it or inspect it by hand.",
-  out_of_band_edit: "This ledger file was edited outside FlarePlan: its content no longer matches its revision. FlarePlan writes no new revision on it. Restore it from git, or delete it and run review again to record it anew.",
+  out_of_band_edit:
+    "This ledger file was edited outside FlarePlan: its content no longer matches its revision. FlarePlan writes no new revision on it. Restore it from git: review records decisions only, `sources add` checks a fact against its live page again, and `changes` records an impact again only while its predicate still fires.",
   bad_schema: "This ledger file is not a valid FlarePlan record. Restore it from git.",
   bad_id: "This ledger file name is not a valid record ID, or does not match its content. Remove or rename it.",
   missing_event: "This ledger record has no matching entry in events.jsonl: a write was interrupted after the record changed. Restore the record from git.",
@@ -61,17 +62,24 @@ const LEDGER: ReadonlySet<Problem> = new Set(["out_of_band_edit", "bad_schema", 
 // A file name is external text: no control or bidi characters, and bounded.
 const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/g, "?").slice(0, 300);
 
+// A decision can also be recorded anew: delete the file and review a proposal for it whose decision.existing is null.
+// Nothing records a deleted fact or impact the same way, so for those only restoring the file is offered.
+const DECISION_EDIT =
+  "This decision record was edited outside FlarePlan: its content no longer matches its revision. FlarePlan writes no new revision on it. Restore it from git, or delete it and review a proposal for it whose decision.existing is null to record it anew.";
+
 /** One fail result per problem. The path is the subject only, never part of an Action. */
 export function problemResult(problem: Problem, path: string): CheckResult {
   const rule = LEDGER.has(problem) ? `ledger.${problem}` : "doctor.state-root";
   const subject = printable(path);
+  const decisionEdit = problem === "out_of_band_edit" && path.startsWith("ledger/decisions/");
   const action = makeAction(`${problem}:${path}`, {
     kind: "resolve_conflict",
     actor: "user",
-    template: `state_${problem}`,
+    // A template of its own: actions with one why are merged, and their options with them.
+    template: decisionEdit ? "state_out_of_band_edit_decision" : `state_${problem}`,
     argv: ["doctor"],
     doneWhen: `doctor reports no ${problem} for this path`,
-    ...(problem === "out_of_band_edit" ? { options: ["restore-from-git", "delete-and-review-again"] } : {}),
+    ...(problem === "out_of_band_edit" ? { options: decisionEdit ? ["restore-from-git", "delete-and-review-again"] : ["restore-from-git"] } : {}),
   });
   return {
     rule,
@@ -83,7 +91,7 @@ export function problemResult(problem: Problem, path: string): CheckResult {
     freshness: "current",
     provenance: "observed",
     severity: SEVERITY[problem],
-    message: MESSAGES[problem],
+    message: decisionEdit ? DECISION_EDIT : MESSAGES[problem],
     evidence: [],
     // The path itself, or everything below it, was not looked at: say so instead of listing it as examined.
     scope: NOT_LOOKED_AT[problem] ? { examined: [], not_examined: [{ item: subject, reason: NOT_LOOKED_AT[problem] }] } : { examined: [subject], not_examined: [] },

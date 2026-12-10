@@ -85,16 +85,17 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     if (x !== undefined && !isObj(x)) wrong(key);
     return isObj(x) ? x : {};
   };
-  // Left out, `remote` is false (Wrangler's default). In a cleared entry of a kind that can be remote, it is not known
-  // unless written after the spread. Nor in an entry with a `__proto__` key: a reader that assigns keys (JSON.parse and
-  // jsonc-parser's parse do) makes it the prototype, so a `remote: true` inside it reads as the entry's own.
-  const remote = (b: Obj, key: string) =>
-    Object.hasOwn(b, "remote") ? b.remote === true : (cleared.has(b) || Object.hasOwn(b, "__proto__")) && REMOTE_KEYS.has(key) ? null : false;
+  // An entry whose keys the config may set without writing them as its own: a cleared entry (a spread not written
+  // after), or one with a `__proto__` key, which a reader that assigns keys (JSON.parse and jsonc-parser's parse do)
+  // makes the prototype, so the keys inside it read as the entry's own.
+  const unsure = (b: Obj) => cleared.has(b) || Object.hasOwn(b, "__proto__");
+  // Left out, `remote` is false (Wrangler's default). In an unsure entry of a kind that can be remote, it is not known.
+  const remote = (b: Obj, key: string) => (Object.hasOwn(b, "remote") ? b.remote === true : unsure(b) && REMOTE_KEYS.has(key) ? null : false);
   // An optional ID or script left out is null; "" when the config does not state it literally: a value that is not a
-  // string, or one a spread in a cleared entry may set because it is not written after the spread.
+  // string, or one an unsure entry may set without writing it.
   const optional = (b: Obj, key: string) => {
     if (Object.hasOwn(b, key)) return str(b[key]) ?? "";
-    return cleared.has(b) ? "" : null;
+    return unsure(b) ? "" : null;
   };
   each("kv_namespaces", list("kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
   const d1 = v.d1_databases;
@@ -112,6 +113,8 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     const rawPattern = typeof b.migrations_pattern === "string" ? b.migrations_pattern : null;
     const homePattern = rawPattern !== null && containsHomePath(rawPattern);
     if (homeDir || homePattern) pushUnresolved("d1_databases", HOME_PATH_REASON);
+    // `wrangler d1` reads keys like migrations_dir through the prototype as well, so such an entry is not read literally.
+    if (Object.hasOwn(b, "__proto__")) pushUnresolved("d1_databases", "an entry has a __proto__ key, which may set any of its keys");
     out.push({
       type: "d1",
       name,
@@ -124,10 +127,10 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     });
     d1NormIndex++;
   }
-  // Left out, a bucket is in the default jurisdiction; in a cleared entry that is not known unless written after the spread.
+  // Left out, a bucket is in the default jurisdiction; in an unsure entry that is not known.
   const jurisdiction = (b: Obj) => {
     if (Object.hasOwn(b, "jurisdiction")) return str(b.jurisdiction);
-    return cleared.has(b) ? null : "default";
+    return unsure(b) ? null : "default";
   };
   each("r2_buckets", list("r2_buckets", v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), jurisdiction: jurisdiction(b), remote: remote(b, "r2_buckets") }));
   const queues = table("queues", v.queues);

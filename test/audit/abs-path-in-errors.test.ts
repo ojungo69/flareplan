@@ -33,4 +33,7 @@ it("shows a path relative to the working directory, under ~ in the home director
   // JSON pointers and labels start with neither base.
   expect(shownPath("/links/code (inputs/requirements/a.yaml:3:5)", cwds, "/home/u")).toBe("/links/code (inputs/requirements/a.yaml:3:5)");
   expect(shownPath("argv", cwds, "/home/u")).toBe("argv");
+  // The root directory is never a base: every absolute path starts with it, a JSON pointer included.
+  expect(shownPath("/links/code", ["/"], "/home/u")).toBe("/links/code");
+  expect(shownPath("/home/u/repo/a.json", ["/"], "/home/u")).toBe("~/repo/a.json");
 });

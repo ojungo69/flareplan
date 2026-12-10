@@ -1,4 +1,4 @@
-import { link, mkdir, readFile, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { sandbox, seedDecision } from "../protocol/helpers-15b.ts";
@@ -18,9 +18,12 @@ it("a ledger write never appends through a hard link to a file outside the state
     await mkdir(root.ledger, { recursive: true });
     await link(outside, join(root.ledger, "events.jsonl"));
 
-    await seedDecision(s).catch(() => undefined); // a refusal is the fixed behavior; only the outside file matters
+    const refused = await seedDecision(s).then(() => null, (e: unknown) => e);
+    expect(refused).toMatchObject({ code: "E_NOT_ALLOWED" });
 
     expect(await readFile(outside, "utf8")).toBe(original);
+    // The events file is checked before the record is written, so the refused write leaves no record behind either.
+    expect(await readdir(join(root.ledger, "decisions")).catch(() => [])).toEqual([]);
   } finally {
     await s.cleanup();
   }

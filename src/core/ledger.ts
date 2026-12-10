@@ -6,7 +6,7 @@ import { canonicalize, type Digest, digest } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
 import { assertId, type IdKind } from "./ids.ts";
 import { acquireLock } from "./lock.ts";
-import { appendFileSafe, openReadableFile, readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
+import { openAppendSafe, openReadableFile, readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
 import { parseInput } from "./schema/parse.ts";
 import { ChangeImpact, Decision, LedgerEvent, SourceFact, type UpdatedBy } from "./schema/records.ts";
 
@@ -92,17 +92,16 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } = {}): Promise<Ledger> {
   const lockWaitMs = opts.lockWaitMs ?? 5000;
 
-  /**
-   * Whether the stored record's raw JSON still hashes to its revision. A record edited outside FlarePlan does not, and
-   * a write must never build a new revision on it: the edit would get a fresh revision and an event, and nothing would
-   * report it again.
-   */
-  async function editedOutOfBand(kind: LedgerKind, id: string): Promise<boolean> {
-    const rec = parseJsonObject(await readFileCapped(await safePath(root.root, recordRel(kind, id)), MAX_RECORD_BYTES));
-    return rec === null || revisionOf(rec) !== rec.revision;
+  async function readRecord<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null> {
+    return (await readStored(kind, id))?.record ?? null;
   }
 
-  async function readRecord<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null> {
+  /**
+   * A record and whether its raw JSON still hashes to its revision (`intact`). A record edited outside FlarePlan does
+   * not, and a write must never build a new revision on it: the edit would get a fresh revision and an event, and
+   * nothing would report it again. The hash covers the raw object, not the parsed one, which zod may have trimmed.
+   */
+  async function readStored<K extends LedgerKind>(kind: K, id: string): Promise<{ record: RecordOf<K>; intact: boolean } | null> {
     const rel = recordRel(kind, id);
     let text: string;
     try {
@@ -113,6 +112,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     }
     const rec = parseJsonObject(text);
     if (!rec) throw new FlareplanError("E_VALIDATION", { path: rel, expected: "a JSON ledger record", got: "invalid_json" });
+    const intact = revisionOf(rec) === rec.revision;
     const { _generated, ...body } = rec;
     const r = KINDS[kind].schema.safeParse(body);
     // Name the file, not a pointer: the fix is `flareplan doctor`, not editing one field.
@@ -131,7 +131,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         }),
       });
     }
-    return record;
+    return { record, intact };
   }
 
   async function listIds(kind: LedgerKind): Promise<{ dirRel: string; names: string[] }> {
@@ -251,11 +251,12 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       await mkdir(dirname(path), { recursive: true, ...modes.dir });
       const release = await lock();
       try {
-        const current = (await readRecord(kind, content.id))?.revision ?? null;
+        const existing = await readStored(kind, content.id);
+        const current = existing?.record.revision ?? null;
         if (current !== opts.expectRevision) {
           throw new FlareplanError("E_REVISION_CONFLICT", { path: rel, expected: opts.expectRevision ?? "none", got: current ?? "none" });
         }
-        if (current !== null && (await editedOutOfBand(kind, content.id))) {
+        if (existing !== null && !existing.intact) {
           throw new FlareplanError("E_VALIDATION", {
             path: rel,
             expected: "a record whose content matches its revision: restore it from git, or delete it and record it again",
@@ -281,8 +282,14 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         if (Buffer.byteLength(line) > MAX_EVENT_BYTES) {
           throw new FlareplanError("E_VALIDATION", { path: EVENTS_REL, expected: `a ledger event of at most ${MAX_EVENT_BYTES} bytes`, got: "too_large" });
         }
-        await writeFileAtomic(path, serialize(record), modes.file);
-        await appendFileSafe(eventsPath, line, modes.file);
+        // The events file passes its checks before the record changes, so a refusal leaves the ledger as it was.
+        const events = await openAppendSafe(eventsPath, modes.file);
+        try {
+          await writeFileAtomic(path, serialize(record), modes.file);
+          await events.writeFile(`${line}\n`, "utf8");
+        } finally {
+          await events.close();
+        }
         return record;
       } finally {
         await release();

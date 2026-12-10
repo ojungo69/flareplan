@@ -8,9 +8,13 @@ import { makeAction } from "./actions.ts";
 import { sha256Hex } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
 
-/** Never read .dev.vars* or .env* as registered tests or agent JSON, including Windows paths and case-insensitive aliases. */
+const secretsName = (name: string) => /^\.(?:dev\.vars(?:\..*)?|env)/.test(name.normalize("NFKC").toLowerCase());
+/**
+ * Never read .dev.vars* or .env* as registered tests or agent JSON, including Windows paths and case-insensitive
+ * aliases. A backslash is a separator on Windows and part of the name on POSIX, so both readings are checked.
+ */
 export const isSecretsFile = (path: string): boolean =>
-  /^\.(?:dev\.vars(?:\..*)?|env)/.test(posix.basename(posix.normalize(path.replaceAll("\\", "/"))).normalize("NFKC").toLowerCase());
+  secretsName(posix.basename(posix.normalize(path.replaceAll("\\", "/")))) || secretsName(posix.basename(posix.normalize(path)));
 
 const STANDARD_HOME_RE =
   /(?:^|[\s"'=,:;({[]|file:\/\/)(?:\/+(?:Users|home)\/+[^/\s"'\\]+|\/+root(?:\/|$)|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"']+)/i;
@@ -94,7 +98,7 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
   }
   const root = await realpathLoose(configured);
   if (root !== inRepo && !root.startsWith(home + sep)) {
-    throw new FlareplanError("E_STATE_ROOT", { path: root, expected: `${inRepo} or a directory under ${home}` });
+    throw new FlareplanError("E_STATE_ROOT", { path: root, expected: "the repository's .flareplan, or a directory under the FlarePlan home (FLAREPLAN_HOME)" });
   }
   const privateDir = await safePath(home, join("state", sha256Hex(repo).slice(0, 16)));
   await mkdir(privateDir, { recursive: true, mode: 0o700 });
@@ -337,7 +341,12 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
 }
 
 /** Appends `line` plus a newline if it lacks one; `mode` applies when the file is created. */
-export async function appendFileSafe(path: string, line: string, mode = 0o644): Promise<void> {
+/**
+ * Opens a file for appending after the checks a write must pass first: no symlink, a regular file, one name. Open it
+ * before anything else changes, so a refusal leaves nothing half written. A private mode also tightens a file an
+ * earlier version created looser (O_CREAT applies the mode only to a new file).
+ */
+export async function openAppendSafe(path: string, mode = 0o644) {
   let fh;
   try {
     // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it.
@@ -352,6 +361,17 @@ export async function appendFileSafe(path: string, line: string, mode = 0o644): 
     if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
     // A second name (a hard link) would carry the line into a file outside the state root, as reads refuse too.
     if (st.nlink > 1) throw new FlareplanError("E_NOT_ALLOWED", { path, expected: "a file with one name (a hard link can lead outside the state root)", got: "hard_link" });
+    if ((mode & 0o077) === 0 && (st.mode & 0o077) !== 0) await fh.chmod(mode);
+    return fh;
+  } catch (e) {
+    await fh.close();
+    throw e;
+  }
+}
+
+export async function appendFileSafe(path: string, line: string, mode = 0o644): Promise<void> {
+  const fh = await openAppendSafe(path, mode);
+  try {
     await fh.writeFile(line.endsWith("\n") ? line : `${line}\n`, "utf8");
   } finally {
     await fh.close();
