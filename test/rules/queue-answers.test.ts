@@ -147,6 +147,23 @@ describe("queues.consumer-dlq and queue_answers", () => {
   });
 
   // The config takes any environment name, a line break included, so the key has to take it too.
+  // untrusted[] shows a name with its line breaks as spaces, without hidden characters, and clipped at 300 characters.
+  // An answer is offered only for a name it shows as it is; an answer recorded under the exact name still counts.
+  it("offers an answer only where untrusted[] shows the environment's name as it is", () => {
+    const asked = (name: string) => {
+      const m = withEnvs({ ...heuristicModel("notify-queue"), requirements: [] }, (env) => [
+        { ...env, name, queue_consumers: [{ ...env.queue_consumers[0]!, queue: "orders", dead_letter_queue: null }] },
+      ]);
+      const [r] = queuesConsumerDlq.evaluate(m);
+      return [r!.actions[0]!.options, r!.actions[0]!.done_when.includes("queue_answers")];
+    };
+    // Control: a name of exactly 300 characters is shown whole.
+    expect(asked("a".repeat(300))).toEqual([["add-dlq", "accept-loss"], true]);
+    for (const name of ["prod\nblue", "prod\tblue", "prod\u202eblue", "a".repeat(301)]) {
+      expect(asked(name), JSON.stringify(name)).toEqual([["add-dlq"], false]);
+    }
+  });
+
   it("takes the answer for an environment whose name holds a line break", () => {
     const m = withEnvs({ ...heuristicModel("notify-queue"), requirements: [] }, (env) => [{ ...env, name: "prod\nblue" }]);
     expect(queuesConsumerDlq.evaluate(withAnswers(m, { "prod\nblue.booking-notices": "accept-loss" }))[0]).toMatchObject({ status: "not_applicable" });

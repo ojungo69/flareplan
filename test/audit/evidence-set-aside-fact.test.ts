@@ -1,7 +1,8 @@
 // Audit: an `unknown` must carry an Action whose done_when can become true (AGENTS.md, honesty rules).
-// evidence.integrity treats a cited fact that a person set aside (`facts resolve`) like any fact that is not current,
-// and asks for `sources sync` until "<fact> is current". FlarePlan keeps a set-aside fact stale for good
-// (src/collect/sources/facts.ts markConflicts and resolveConflict), so the sync can never make that true.
+// evidence.integrity once treated a cited fact that a person set aside (`facts resolve`) like any fact that is not
+// current, and asked for `sources sync` until "<fact> is current". FlarePlan keeps a set-aside fact stale for good
+// (src/collect/sources/facts.ts markConflicts and resolveConflict), so the sync could never make that true. The Action
+// now asks to cite the kept fact through review --rebase; this follows that step and checks that it settles the result.
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -66,16 +67,16 @@ it("an unknown about a set-aside fact carries an Action that its own step can co
   const before = await evaluate(old.id);
   // Control: a decision resting on a set-aside fact is not a pass.
   expect(before.status).toBe("unknown");
-  const syncSteps = before.actions.filter((a) => a.do.argv.join(" ") === "flareplan sources sync");
+  // Its Action asks to cite the kept fact through review --rebase, and not for a sync, which cannot help.
+  expect(before.actions.map((a) => [a.why.template, a.do.argv.includes("review") && a.do.argv.includes("--rebase")])).toEqual([["fact_set_aside", true]]);
+  expect(before.actions.filter((a) => a.do.argv.join(" ") === "flareplan sources sync")).toEqual([]);
 
-  // Do what a sync Action says, with every page reachable and unchanged.
+  // Why a sync cannot help: with every page reachable and unchanged, the fact stays set aside and stale by design.
   await syncFacts(ledger, pages, T3);
   const fact = (await listFacts(ledger)).find((f) => f.id === old.id)!;
-  // By design the fact stays set aside and stale, so no sync can make "<fact> is current" true.
   expect([fact.freshness, Boolean(fact.set_aside)]).toEqual(["stale", true]);
 
-  // The honest behaviour: an Action's own step resolves it, so check does not ask for the same step again.
-  const after = await evaluate(old.id);
-  const stillAsked = after.actions.filter((a) => syncSteps.some((s) => s.id === a.id)).map((a) => `${a.id}: ${a.done_when}`);
-  expect(stillAsked).toEqual([]);
+  // Do what the Action says: the claim cites the kept fact. Checked again, the decision passes and nothing is asked.
+  const after = await evaluate(kept.id);
+  expect([after.status, after.actions]).toEqual(["pass", []]);
 });

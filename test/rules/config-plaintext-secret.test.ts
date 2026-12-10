@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { actionsOf } from "../../src/core/actions.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { configPlaintextSecret } from "../../src/rules/config-plaintext-secret.ts";
 import { config, model, settings, withBindings } from "./deterministic-model.ts";
@@ -65,6 +66,21 @@ describe("config.plaintext-secret", () => {
 
   const apiToken = (name: string) => ({ ...config.environments[0]!, name, bindings: [{ type: "var" as const, name: "API_TOKEN", kept_value: null, value_type: "string" as const, length: 40 }] });
 
+  // A result's subject is cut at 300 characters, so a longer one cannot be copied into plain_vars: none is offered,
+  // though an entry with the whole subject still counts.
+  it("offers plain_vars only for a subject a result shows whole", () => {
+    const asked = (env: string) => {
+      const [r] = configPlaintextSecret.evaluate(model({ config: { ...config, environments: [apiToken(env)] } }));
+      return [r!.actions[0]!.options, r!.actions[0]!.done_when.includes("plain_vars")];
+    };
+    // Control: "<290 a>.API_TOKEN" is 300 characters.
+    expect(asked("a".repeat(290))).toEqual([["secret", "not-a-secret"], true]);
+    expect(asked("a".repeat(291))).toEqual([["secret"], false]);
+    const listed = ProjectSettings.parse({ ...settings, plain_vars: [`${"a".repeat(291)}.API_TOKEN`] });
+    const m = model({ config: { ...config, environments: [apiToken("a".repeat(291))] }, settings: listed });
+    expect(configPlaintextSecret.evaluate(m)[0]).toMatchObject({ status: "not_applicable" });
+  });
+
   it("takes a subject whose environment name holds a line break", () => {
     const m = model({ config: { ...config, environments: [apiToken("prod\nblue")] } });
     const [r] = configPlaintextSecret.evaluate(m);
@@ -80,6 +96,22 @@ describe("config.plaintext-secret", () => {
     const rs = configPlaintextSecret.evaluate(m);
     expect(rs.map((r) => [r.subject, r.status])).toEqual([["default.API_TOKEN", "unknown"], ["default.API_TOKEN", "unknown"]]);
     for (const r of rs) expect([r.actions[0]!.done_when.includes("plain_vars"), r.actions[0]!.options]).toEqual([false, ["secret"]]);
+  });
+
+  // The index form of the seed must never equal a plain subject: an environment may be called "1:default".
+  it("gives every var its own Action, even where an environment name looks like the index form of another's seed", () => {
+    const m = model({ config: { ...config, environments: [apiToken("default"), apiToken("default"), apiToken("1:default")] } });
+    const rs = configPlaintextSecret.evaluate(m);
+    expect(rs.map((r) => [r.subject, r.actions[0]!.options])).toEqual([
+      ["default.API_TOKEN", ["secret"]],
+      ["default.API_TOKEN", ["secret"]],
+      ["1:default.API_TOKEN", ["secret", "not-a-secret"]],
+    ]);
+    // Merged by ID, two would become one Action, offering not-a-secret for a var no entry can name.
+    expect(new Set(rs.map((r) => r.actions[0]!.id)).size).toBe(3);
+    const merged = actionsOf(rs);
+    expect(merged.filter((a) => a.options?.includes("not-a-secret")).map((a) => a.id)).toEqual([rs[2]!.actions[0]!.id]);
+    expect(merged.filter((a) => a.id !== rs[2]!.actions[0]!.id).map((a) => a.options)).not.toContainEqual(expect.arrayContaining(["not-a-secret"]));
   });
 
   it("offers no plain_vars entry for a subject two vars give, and asks about each var apart", () => {

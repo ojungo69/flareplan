@@ -65,7 +65,8 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    reach it, record that under `queue_answers` as `<environment>.<queue name>: accept-loss | consumed-elsewhere |
    confirm-dlq-only`. The result's `untrusted[]` gives the environment (`.env`; `default` is the top level) and the
    queue (`.queue`, or `.dead_letter_queue` for `dlq_without_consumer`). An answer covers that environment only.
-   Offer only the answers in the Action's `options`: where flareplan.yaml cannot hold one, they are left out.
+   Offer only the answers in the Action's `options`: where flareplan.yaml cannot hold one, or `untrusted[]` does not
+   show a name as it is (a line break, a hidden character, a cut), they are left out.
    While a requirement says no message may be lost, `accept-loss` settles nothing: tell the person about the conflict.
 4. When the question is about the account, run `flareplan inspect --account --json` (see Account checks).
 5. When the review leads to a design decision, continue with the flow below from step 3.

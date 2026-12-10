@@ -16,32 +16,34 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Changed
 
-- `config.plaintext-secret` (version 5): a person who confirms that a secret-looking plain var is not a secret lists
+- `config.plaintext-secret` (version 6): a person who confirms that a secret-looking plain var is not a secret lists
   it under `plain_vars` in `.flareplan/flareplan.yaml`, and the result becomes `not_applicable`. Before, the answer had
   no place to go and the `unknown` could never be resolved
   (`docs/superpowers/specs/2026-12-10-dogfood-decisions.md`, decision 12). An entry is the result's subject as it is,
   so environment and var names with dots, hyphens or line breaks can be listed too. When the top level and a named
   environment called `default` share that name, `plain_vars` is read for neither: one entry would name the vars of
-  both. There, for an environment with an empty name, and for two vars whose environment and name join to the same
-  text, the Action offers only moving the var to a secret.
+  both. There, for an environment with an empty name, for two vars whose environment and name join to the same text,
+  and for a subject longer than a result shows (300 characters), the Action offers only moving the var to a secret.
 - `evidence.integrity` (version 15): a code key that only the claims of candidates not selected cite, and that
   resolved when the decision was recorded, no longer fails once the code scan no longer finds it and has not recorded
   its file as skipped (a file the scan no longer reaches counts too); the message lists it. Implementing a decision
   removes the code of the status quo it rejected; before, that failed the decision and pushed agents to delete the
   evidence. `review --rebase` and an update keep such a key's recorded digest, and the rules that read an obligation's
-  proof (`d1.check-then-act` 53, `kv.atomic-requirement` 23, `kv.flag-propagation` 48, `queues.batch-redelivery` 46,
-  `queues.idempotency` 38) do not count it as a changed dependency, so the decision's obligations do not go stale for
+  proof (`d1.check-then-act` 56, `kv.atomic-requirement` 26, `kv.flag-propagation` 51, `queues.batch-redelivery` 49,
+  `queues.idempotency` 41) do not count it as a changed dependency, so the decision's obligations do not go stale for
   it. A key that never resolved, or that only a judgment cites, still fails. A decision that cites nothing but keys the
   scan no longer finds is `unknown`, not `pass` (decision 13).
 - A new `requirement_link_gone` Action runs `req unlink` for each linked key a complete scan no longer finds; the
   `requirement_link_stale` Action still offers the replacements (decision 14). `requirement_link_gone` lists each key
-  once, at most 25 at a time.
-- `queues.consumer-dlq` (version 18): a person's answer to its questions (accept-loss, consumed-elsewhere,
+  once, at most 25 at a time. Its ID follows the keys still gone, so `next` does not count an unlink that removed one
+  as an attempt that left the Action pending.
+- `queues.consumer-dlq` (version 19): a person's answer to its questions (accept-loss, consumed-elsewhere,
   confirm-dlq-only) goes under `queue_answers` in `.flareplan/flareplan.yaml`, keyed `<environment>.<queue name>`,
   and the result becomes `not_applicable`; before, the answers had nowhere to go (decision 15). An answer settles only
   its environment's queue, never a queue of the same name elsewhere, and is read for neither the top level nor a named
-  environment called `default` when both exist. There, and where no key can name the queue (an empty environment name,
-  a queue name outside `[A-Za-z0-9_-]{1,63}`), the Action offers only config changes. While a requirement says no
+  environment called `default` when both exist. There, where no key can name the queue (an empty environment name,
+  a queue name outside `[A-Za-z0-9_-]{1,63}`), and where `untrusted[]` does not show the environment's name as it is
+  (a line break, a hidden character, a home path, more than 300 characters), the Action offers only config changes. While a requirement says no
   message may be lost, accept-loss does not settle the question, and the Action does not offer it.
 - `evidence.integrity` (version 15): a cited fact a person set aside for another asks to cite the kept fact, or a
   current fact once the kept one can no longer be cited; before, it asked for a `sources sync` that could never make

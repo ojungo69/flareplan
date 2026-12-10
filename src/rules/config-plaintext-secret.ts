@@ -3,7 +3,7 @@ import { PLAIN_VAR_KEY } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { configScope, factRefs, sharesEnvName } from "./heuristic-support.ts";
-import { result, type Rule } from "./types.ts";
+import { result, type Rule, SUBJECT_MAX } from "./types.ts";
 
 const SECRET_NAME = /(^|_)(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|API_?KEY|PRIVATE_?KEY)(S)?(_|$)/;
 // Names that look secret but are not: addresses, labels and public keys. Whole name segments: REPUBLIC is not PUBLIC.
@@ -15,7 +15,7 @@ export const configPlaintextSecret: Rule = {
   id: "config.plaintext-secret",
   summary:
     "No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.",
-  version: 5,
+  version: 6,
   kind: "heuristic",
   maturity: "draft",
   products: ["workers"],
@@ -25,6 +25,7 @@ export const configPlaintextSecret: Rule = {
     "The value is never read or printed. Only the name, the value type and the length are used, so a prefix or entropy check is not possible.",
     "A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.",
     "plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty, and for a var whose environment and name join to the same text as another var's (names may hold dots). Such a var is settled only by moving it to a secret.",
+    "No Action offers plain_vars for a subject longer than a result shows (300 characters): it could not be copied. An entry with the whole subject still counts.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -58,9 +59,12 @@ export const configPlaintextSecret: Rule = {
         // another var also gives, or a subject the schema refuses (an empty environment name). Without one, no Action
         // offers the settings file.
         const entry = !sharedName && env.name !== "" && subjects.get(subject) === 1 && PLAIN_VAR_KEY.test(subject) ? subject : null;
-        // The Action's seed: the subject, so the ID stays as environments come and go, and the environment's place too
-        // where two vars give one subject, so each keeps its own Action.
-        const seed = !sharedName && subjects.get(subject) === 1 ? subject : `${envIndex}:${subject}`;
+        // The Action's seed: the subject, so the ID stays as environments come and go; where two vars give one subject,
+        // the environment's place and the var's name, after "#" rather than ":", so no subject can spell that form.
+        const seed = !sharedName && subjects.get(subject) === 1 ? `:${subject}` : `#${envIndex}:${b.name}`;
+        // Offered only for a subject the result shows whole: a cut one cannot be copied into plain_vars, though an
+        // entry with the whole subject still counts.
+        const offered = entry !== null && subject.length <= SUBJECT_MAX;
         if (entry !== null && plain.has(entry)) {
           out.push(
             result(rule, {
@@ -88,14 +92,14 @@ export const configPlaintextSecret: Rule = {
             evidence,
             scope,
             actions: [
-              makeAction(`${rule.id}:${seed}`, {
+              makeAction(`${rule.id}${seed}`, {
                 kind: "ask_user",
                 actor: "user",
                 template: "var_may_be_secret",
                 params: { var: b.name, env: env.name },
                 argv: ["check"],
-                options: entry === null ? ["secret"] : ["secret", "not-a-secret"],
-                doneWhen: `the var in this result's subject is moved to a secret${entry === null ? "" : ", or .flareplan/flareplan.yaml lists this result's subject under plain_vars"}`,
+                options: offered ? ["secret", "not-a-secret"] : ["secret"],
+                doneWhen: `the var in this result's subject is moved to a secret${offered ? ", or .flareplan/flareplan.yaml lists this result's subject under plain_vars" : ""}`,
               }),
             ],
           }),

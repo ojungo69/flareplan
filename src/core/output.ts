@@ -35,6 +35,17 @@ function clean(s: string, max: number, redact: Redact): string {
   return clip(redact(stripped), max);
 }
 
+/** The most characters an untrusted[] entry shows of its text. */
+export const UNTRUSTED_TEXT_MAX = 300;
+
+/**
+ * Whether an untrusted[] entry shows `s` exactly as it is: nothing redacted, no line break or hidden character
+ * replaced, nothing clipped. An answer a person copies from it is then the string FlarePlan compares.
+ */
+export function shownAsIs(s: string): boolean {
+  return clean(s, UNTRUSTED_TEXT_MAX, (x) => redactOutput(x, NO_KNOWN_SECRETS)) === s;
+}
+
 /**
  * State: an internal error → failed; else a user action that blocks something → blocked_on_human; else any
  * action (including an error's fix) → needs_input; else any error → failed (never complete); else complete.
@@ -78,7 +89,7 @@ export function buildEnvelope(
     results: parts.results,
     actions: parts.actions,
     errors: parts.errors,
-    untrusted: (parts.untrusted ?? []).map((u) => ({ source: clean(u.source, 200, redact), provenance: u.provenance, text: clean(u.text, 300, redact) })),
+    untrusted: (parts.untrusted ?? []).map((u) => ({ source: clean(u.source, 200, redact), provenance: u.provenance, text: clean(u.text, UNTRUSTED_TEXT_MAX, redact) })),
   };
   return { envelope, exitCode };
 }

@@ -27,8 +27,8 @@
 | `d1.check-then-act` | heuristic | reviewed | 56 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
 | `kv.flag-propagation` | heuristic | reviewed | 51 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
 | `do.class-declaration` | heuristic | draft | 36 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
-| `config.plaintext-secret` | heuristic | draft | 5 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
-| `queues.consumer-dlq` | heuristic | draft | 18 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
+| `config.plaintext-secret` | heuristic | draft | 6 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
+| `queues.consumer-dlq` | heuristic | draft | 19 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
 
 ## `binding.declared-vs-used`
 
@@ -277,7 +277,7 @@ Facts it rests on:
 
 No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.
 
-- heuristic, draft, version 5.
+- heuristic, draft, version 6.
 - Products: workers.
 - Reads: config, settings.
 
@@ -287,6 +287,7 @@ Limits:
 - The value is never read or printed. Only the name, the value type and the length are used, so a prefix or entropy check is not possible.
 - A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.
 - plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty, and for a var whose environment and name join to the same text as another var's (names may hold dots). Such a var is settled only by moving it to a secret.
+- No Action offers plain_vars for a subject longer than a result shows (300 characters): it could not be copied. An entry with the whole subject still counts.
 
 Facts it rests on:
 
@@ -297,7 +298,7 @@ Facts it rests on:
 
 A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.
 
-- heuristic, draft, version 18.
+- heuristic, draft, version 19.
 - Products: queues.
 - Reads: config, requirements, settings.
 
@@ -310,6 +311,7 @@ Limits:
 - Severity is high when any requirement says no_message_loss, otherwise low.
 - An answer a person records under queue_answers in .flareplan/flareplan.yaml, keyed <environment>.<queue name> (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it), makes the result not_applicable. It settles only that environment's queue: a queue of the same name in another environment, maybe another account, needs its own answer.
 - queue_answers is not read, and no Action offers it, where no key can name the queue alone: in an environment whose name another one shares (the top level and a named environment called default; one key would name the queues of both, maybe in two accounts) or whose name is empty, and for a queue name outside [A-Za-z0-9_-]{1,63}. Such a question is settled only by a change to the config.
+- No Action offers queue_answers for an environment whose name untrusted[] does not show as it is (a line break, a hidden character, a home path, more than 300 characters): the key could not be copied. An answer recorded under the exact key still counts.
 
 Facts it rests on:
 

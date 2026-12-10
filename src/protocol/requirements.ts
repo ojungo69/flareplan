@@ -185,7 +185,9 @@ export function unlinkGoneAction(req: Requirement, code: Pick<CodeSnapshot, "fac
   if (gone.length === 0) return null;
   // Capped as linkCodeAction caps its candidates; the rest come up once the shown ones are unlinked.
   const shown = gone.slice(0, MAX_LINK_OPTIONS);
-  return makeAction(`${req.id}:unlink-code`, {
+  // Seeded by the keys still gone: each unlink that removes one asks a new question, so next counts progress as no
+  // stalled attempt; an unlink that leaves them all linked keeps the same Action and counts.
+  return makeAction(`${req.id}:unlink-code:${JSON.stringify([...gone].sort())}`, {
     kind: "link_code",
     actor: "agent",
     blocking: [req.id],
