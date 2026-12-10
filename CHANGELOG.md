@@ -63,6 +63,11 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Fixed
 
+- `--json` output could be invalid JSON. A last redaction pass over the serialized text read an escape's letter (the
+  `n` of `\n`) as part of a 40-character token and left `\<redacted>`, which no parser takes; a config string such as
+  an environment name could trigger it. Every key and string is redacted before it is serialized, each value also with
+  its key in front as the serialized text showed them (so `"CLOUDFLARE_API_KEY": "<hex>"` is still caught), and that
+  pass now runs on text output only.
 - The report (JSON, Markdown and HTML) and the ADR no longer present a strong pass as passed once the code or the test
   changed after its run, or the code scan cannot confirm it: the report counts it under `stale`, and the ADR line and
   the HTML proof table mark it `stale`. A strong pass on code no claim of the decision cites, which the rules do not

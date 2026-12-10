@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { actionsOf } from "../../src/core/actions.ts";
-import { ProjectSettings } from "../../src/core/schema/inputs.ts";
+import { PLAIN_VAR_KEY, ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { configPlaintextSecret } from "../../src/rules/config-plaintext-secret.ts";
 import { config, model, settings, withBindings } from "./deterministic-model.ts";
 
@@ -142,4 +142,12 @@ describe("config.plaintext-secret", () => {
     const [d] = configPlaintextSecret.evaluate(model({ config: { ...config, environments: [dotted] }, settings: listed }));
     expect([d?.subject, d?.status, d?.actions[0]?.options, d?.actions[0]?.done_when.includes("plain_vars")]).toEqual([".prod.API_TOKEN", "unknown", ["secret"], false]);
   });
+});
+
+// The entry pattern takes what /^.+\..+$/s took (a dot with a character before and after it), without its backtracking.
+it("takes a plain_vars entry exactly where the earlier pattern did", () => {
+  const before = /^.+\..+$/s;
+  for (const s of ["a.b", "a.", ".a", "...", "a..", "..a", "a\n.b", "a.\nb", "", ".", "ab", "a.b.c", "\n.\n", ". ."]) {
+    expect(PLAIN_VAR_KEY.test(s), JSON.stringify(s)).toBe(before.test(s));
+  }
 });

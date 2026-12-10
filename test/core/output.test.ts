@@ -165,3 +165,24 @@ describe("shownAsIs and jsonShowsAsIs", () => {
     expect(jsonShowsAsIs("prod\nblue")).toBe(true);
   });
 });
+
+// JSON escapes a line break as \n. A redaction pass over the serialized text read that n as the start of a 40-character
+// token, replaced the run and left "\<redacted>", which no JSON parser takes.
+it("keeps --json output valid and whole when a string holds an escape before a long run of letters", () => {
+  const word = `\nAb${"x".repeat(37)}.API_TOKEN`;
+  const { envelope } = buildEnvelope("check", { summary: "s", results: [], errors: [], actions: [{ ...action("agent"), do: { argv: ["flareplan", "check", word] } }] });
+  const parsed = JSON.parse(printEnvelope(envelope, "json")) as Envelope;
+  expect(parsed.actions[0]!.do.argv[2]).toBe(word);
+  expect(jsonShowsAsIs(word)).toBe(true);
+});
+
+// A credential pattern may need the key beside the value, as the serialized text shows them: each value is redacted with
+// its key, so dropping the pass over the whole text loses nothing.
+it("redacts a value that only its key shows to be a credential", () => {
+  const hex = "0123456789abcdef".repeat(3).slice(0, 40);
+  const params = { CLOUDFLARE_API_KEY: hex, "x-auth-key": hex, commit: hex };
+  const { envelope } = buildEnvelope("check", { summary: "s", results: [], errors: [], actions: [{ ...action("agent"), why: { template: "t", params } }] });
+  const shown = (JSON.parse(printEnvelope(envelope, "json")) as Envelope).actions[0]!.why.params;
+  // Control: the same 40 hex digits under another key may be a commit SHA, and stays.
+  expect(shown).toEqual({ CLOUDFLARE_API_KEY: "<redacted>", "x-auth-key": "<redacted>", commit: hex });
+});

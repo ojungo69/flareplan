@@ -145,9 +145,10 @@ export type EnvironmentSetting = z.infer<typeof EnvironmentSetting>;
 
 /**
  * A plain_vars entry: config.plaintext-secret's subject, <environment>.<NAME>. Either name may hold any character, dots
- * and line breaks included; neither may be empty.
+ * and line breaks included; neither may be empty. That is a dot with a character before and after it: the first dot
+ * after the first character, then one more character (no overlapping parts, so no backtracking).
  */
-export const PLAIN_VAR_KEY = /^.+\..+$/s;
+export const PLAIN_VAR_KEY = /^.[^.]*\../s;
 /** A queue_answers key: <environment>.<queue name>, an environment as plain_vars has it and a queue name after the last dot. */
 export const QUEUE_ANSWER_KEY = /^.+\.[A-Za-z0-9_-]{1,63}$/s;
 
