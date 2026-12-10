@@ -84,6 +84,11 @@ where they quote it.
 By contributing, you agree that your contribution is licensed under the Apache License, Version 2.0, as section 5 of
 the license says.
 
+## Conduct
+
+Be kind and constructive in issues, pull requests and reviews. To report abuse, use GitHub's "Report content" on the
+comment, issue or pull request.
+
 ## Releasing (maintainers)
 
 1. On a branch, set the new version in all three places: `version` in `package.json`, `version` in
