@@ -379,6 +379,16 @@ describe("link_code action", () => {
     expect(gone?.why.params).toMatchObject({ gone: 30, more: 5 });
   });
 
+  // links.code may repeat a key (a hand edit). req unlink removes every copy, so the Action offers and counts it once,
+  // and repeats never crowd out the other gone keys.
+  it("offers and counts a repeated gone key once", () => {
+    const facts = [{ kind: "d1.statement", key: "d1.statement:x" }];
+    const [f, g] = ["kv.read-then-write:src/gone.ts#f", "kv.read-then-write:src/gone.ts#g"];
+    const gone = unlinkGoneAction(REQ_OF(["single-winner"], [...Array<string>(30).fill(f), "d1.statement:x", g, f]), snap(facts));
+    expect(gone?.options).toEqual([f, g]);
+    expect(gone?.why.params).toMatchObject({ gone: 2, more: 0 });
+  });
+
   it("includes a judged KV flag read even when the required capability points to D1", () => {
     const facts = [
       { kind: "d1.statement", key: "d1.statement:src/db.ts#find" },

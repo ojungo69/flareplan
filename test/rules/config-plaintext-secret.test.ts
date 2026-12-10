@@ -62,4 +62,35 @@ describe("config.plaintext-secret", () => {
     const listed = ProjectSettings.parse({ ...settings, plain_vars: subjects });
     expect(configPlaintextSecret.evaluate({ ...m, settings: listed }).map((r) => r.status)).toEqual(["not_applicable", "not_applicable", "not_applicable"]);
   });
+
+  const apiToken = (name: string) => ({ ...config.environments[0]!, name, bindings: [{ type: "var" as const, name: "API_TOKEN", kept_value: null, value_type: "string" as const, length: 40 }] });
+
+  it("takes a subject whose environment name holds a line break", () => {
+    const m = model({ config: { ...config, environments: [apiToken("prod\nblue")] } });
+    const [r] = configPlaintextSecret.evaluate(m);
+    expect(r!.subject).toBe("prod\nblue.API_TOKEN");
+    const listed = ProjectSettings.parse({ ...settings, plain_vars: [r!.subject] });
+    expect(configPlaintextSecret.evaluate({ ...m, settings: listed })[0]).toMatchObject({ status: "not_applicable" });
+  });
+
+  // The top level and a named environment called default give their vars one subject, so one entry would name the vars
+  // of both, maybe in two accounts. plain_vars is read for neither, and no done_when offers an entry it could never read.
+  it("reads no entry, and offers none, when the top level and a named environment are both called default", () => {
+    const m = model({ config: { ...config, environments: [apiToken("default"), apiToken("default")] }, settings: { ...settings, plain_vars: ["default.API_TOKEN"] } });
+    const rs = configPlaintextSecret.evaluate(m);
+    expect(rs.map((r) => [r.subject, r.status])).toEqual([["default.API_TOKEN", "unknown"], ["default.API_TOKEN", "unknown"]]);
+    for (const r of rs) expect([r.actions[0]!.done_when.includes("plain_vars"), r.actions[0]!.options]).toEqual([false, ["secret"]]);
+  });
+
+  it("offers no plain_vars entry for a var in an environment with an empty name, since none can be recorded", () => {
+    const [r] = configPlaintextSecret.evaluate(model({ config: { ...config, environments: [apiToken("")] } }));
+    expect(r?.subject).toBe(".API_TOKEN");
+    expect(ProjectSettings.safeParse({ plain_vars: [r!.subject] }).success).toBe(false); // control: the schema refuses it
+    expect([r!.actions[0]!.done_when.includes("plain_vars"), r!.actions[0]!.options]).toEqual([false, ["secret"]]);
+    // A dot in the var name makes a subject the schema takes, but an empty environment name still names no entry.
+    const dotted = { ...apiToken(""), bindings: [{ type: "var" as const, name: "prod.API_TOKEN", kept_value: null, value_type: "string" as const, length: 40 }] };
+    const listed = { ...settings, plain_vars: [".prod.API_TOKEN"] };
+    const [d] = configPlaintextSecret.evaluate(model({ config: { ...config, environments: [dotted] }, settings: listed }));
+    expect([d?.subject, d?.status, d?.actions[0]?.options, d?.actions[0]?.done_when.includes("plain_vars")]).toEqual([".prod.API_TOKEN", "unknown", ["secret"], false]);
+  });
 });

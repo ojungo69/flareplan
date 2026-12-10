@@ -4,6 +4,7 @@ import { type Digest, digest } from "../core/canonical.ts";
 import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
+import type { EnvConfig } from "../core/schema/config.ts";
 import { CodeKey, type EvidenceRef, type Scope } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, Obligation } from "../core/schema/records.ts";
@@ -39,9 +40,12 @@ function notSelectedCode(d: Decision): Set<string> {
 }
 
 /**
- * The keys of notSelectedCode that resolved when the decision was recorded (its deps.code holds their digest) and that a
- * scan which examined their file no longer finds. review keeps their digest as history (decision 13), so evidence.integrity
- * does not count them missing and the staleness checks do not count them as dependencies.
+ * The keys of notSelectedCode that resolved when the decision was recorded (its deps.code holds their digest) and that
+ * the code scan no longer finds, in a file it has not recorded as skipped. That includes a file the scan no longer
+ * reaches from the entrypoint: the snapshot cannot tell it from a deleted one, so code still bundled through an import
+ * the scan does not follow (a bare-specifier alias) counts as gone too. review keeps their digest as history
+ * (decision 13), so evidence.integrity does not count them missing and the staleness checks do not count them as
+ * dependencies.
  */
 export function goneNotSelectedCode(m: Model, d: Decision): Set<string> {
   const { keys } = fingerprint(m.code);
@@ -50,6 +54,14 @@ export function goneNotSelectedCode(m: Model, d: Decision): Set<string> {
 
 export function codeScope(m: Model): Scope {
   return { examined: [`code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
+}
+
+/**
+ * Another environment has this one's name: the top level and a named environment called default. A settings key made
+ * of the environment's name would then name both, maybe in two accounts.
+ */
+export function sharesEnvName(environments: readonly EnvConfig[], env: EnvConfig): boolean {
+  return environments.filter((e) => e.name === env.name).length > 1;
 }
 
 /** A non-literal part of the config was not read, so a rule must not treat it as absent. */
@@ -134,14 +146,15 @@ function fingerprint(code: CodeSnapshot) {
   return fingerprint;
 }
 
-export function staleCodeDeps(m: Model, d: Decision): { missing: string[]; changed: string[]; unexamined: string[] } {
+/** `gone`: goneNotSelectedCode(m, d), when the caller has it already. */
+export function staleCodeDeps(m: Model, d: Decision, gone?: ReadonlySet<string>): { missing: string[]; changed: string[]; unexamined: string[] } {
   if (!m.code) return { missing: [], changed: [], unexamined: [] };
   const { files } = fingerprint(m.code);
   const missing = new Set<string>();
   const changed = new Set<string>();
   const unexamined = new Set<string>();
   const registeredTests = new Set(d.obligations.map((o) => o.test.file));
-  const gone = goneNotSelectedCode(m, d);
+  gone ??= goneNotSelectedCode(m, d);
   // Plain watched paths and registered tests have their own meaning. A claim's code key cites a source file; a gone key
   // the decision keeps as history depends on no file.
   for (const [k, recorded] of Object.entries(d.deps.code)) {
@@ -262,13 +275,15 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
   const found: Proof[] = [];
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
+    const matching = d.obligations.filter((o) => o.candidate === d.selected && o.status !== "waived" && (o.id.startsWith(key) || o.test.file === file));
+    if (matching.length === 0) continue;
+    // Once per decision, and only for a decision with an obligation for this finding.
     const gone = goneNotSelectedCode(m, d);
-    for (const o of d.obligations) {
-      if (o.candidate !== d.selected || o.status === "waived" || !(o.id.startsWith(key) || o.test.file === file)) continue;
+    const depDrift = staleCodeDeps(m, d, gone);
+    for (const o of matching) {
       const run = o.last_run;
       const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
-      const depDrift = staleCodeDeps(m, d);
       const hasUnexaminedDeps = depDrift.unexamined.length > 0 || subjectUnexamined;
       const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
       const effectiveGaps = gaps.length > 0 ? gaps : (depDrift.unexamined.length > 0 ? depDrift.unexamined : [codeFile]);

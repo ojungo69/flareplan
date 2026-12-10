@@ -177,6 +177,15 @@ describe("evidence.integrity after a decision is implemented", () => {
     expect(check(twoCandidates({ rejected: [{ fact: "SF-kv-no-atomic" }], judged: [{ code: gone }], deps: { [gone]: recorded } }))).toMatchObject({ status: "fail" });
   });
 
+  // When those keys are all the decision cites, nothing it cites resolves: that is not a pass.
+  it("is unknown, not pass, when every reference is such a key", () => {
+    const r = check(twoCandidates({ rejected: [{ code: gone }, { code: gone }], selected: [], deps: { [gone]: recorded } }));
+    expect(r).toMatchObject({ status: "unknown", actions: [{ kind: "ask_user", actor: "user", why: { template: "decision_no_live_evidence" } }] });
+    expect(r.message).toContain("0 of 2 evidence references resolve");
+    expect(r.message).toContain(gone);
+    expect(r.actions[0]!.done_when).toContain("that resolves");
+  });
+
   it("still fails a key a candidate not selected cites that never resolved", () => {
     expect(check(twoCandidates({ rejected: [{ code: gone }] }))).toMatchObject({ status: "fail" });
   });

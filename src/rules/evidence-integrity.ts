@@ -82,7 +82,7 @@ export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
   summary:
     "Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown.",
-  version: 13,
+  version: 14,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -92,7 +92,7 @@ export const evidenceIntegrity: Rule = {
     "An observation of a resource the snapshot lacks fails only when that listing was complete; a denied, partial or skipped listing is unknown.",
     "A Worker settings listing covers its named Worker. An unmatched R2 observation is unknown because the reference does not specify a jurisdiction.",
     "A code key whose file the code scan could not examine is unknown, never fail.",
-    "A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when a scan of its file no longer finds it: implementing the decision removes such code. The message lists it. A key only a judgment cites has no recorded digest, so it still fails.",
+    "A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.",
     "A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.",
   ],
   reads: ["decisions", "facts", "code", "account"],
@@ -191,6 +191,26 @@ export const evidenceIntegrity: Rule = {
               params: { decision: d.id },
               argv: ["check"],
               doneWhen: `${d.id} cites at least one fact, code key or observation`,
+            }),
+          ],
+        });
+      }
+      // Nor does citing only keys the scan no longer finds (goneNotSelectedCode): none of the references resolves.
+      if (goneCited.length === refs.length) {
+        return result(evidenceIntegrity, {
+          ...base,
+          status: "unknown",
+          severity: "medium",
+          message: `0 of ${refs.length} evidence references resolve.${goneNote}`,
+          actions: [
+            makeAction(`evidence.integrity:${d.id}:no-live-evidence`, {
+              kind: "ask_user",
+              actor: "user",
+              blocking: [d.id],
+              template: "decision_no_live_evidence",
+              params: { decision: d.id },
+              argv: ["check"],
+              doneWhen: `${d.id} cites at least one fact, code key or observation that resolves`,
             }),
           ],
         });

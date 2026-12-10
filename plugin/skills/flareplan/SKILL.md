@@ -58,12 +58,14 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    `config_unreadable` means the file `config:` names could not be read. The template `var_may_be_secret` means a
    plain var looks like a secret: ask the person. If it is one, it moves to a secret (`wrangler secret put`) and out
    of `vars`. If the person says it is not, and only then, list it in `.flareplan/flareplan.yaml` as
-   `plain_vars: [<environment>.<NAME>]` (the Action's `params` give both). The Queues questions
+   `plain_vars: [<environment>.<NAME>]` (the Action's `params` give both), when the Action's `options` include
+   `not-a-secret`; without it, no entry can name that var, and only moving it to a secret settles it. The Queues questions
    (`consumer_without_dlq`, `dlq_without_consumer`, `dlq_producers_unresolved`) work the same way: when the person
    accepts losing failed messages, says the dead letter queue is read elsewhere, or confirms only failed messages
    reach it, record that under `queue_answers` as `<environment>.<queue name>: accept-loss | consumed-elsewhere |
    confirm-dlq-only`. The result's `untrusted[]` gives the environment (`.env`; `default` is the top level) and the
    queue (`.queue`, or `.dead_letter_queue` for `dlq_without_consumer`). An answer covers that environment only.
+   Offer only the answers in the Action's `options`: where flareplan.yaml cannot hold one, they are left out.
    While a requirement says no message may be lost, `accept-loss` settles nothing: tell the person about the conflict.
 4. When the question is about the account, run `flareplan inspect --account --json` (see Account checks).
 5. When the review leads to a design decision, continue with the flow below from step 3.

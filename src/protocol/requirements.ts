@@ -177,7 +177,8 @@ export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts
 export function unlinkGoneAction(req: Requirement, code: Pick<CodeSnapshot, "facts" | "scope" | "config"> | null): Action | null {
   if (!code || code.config === null || code.scope.not_examined.length > 0) return null;
   const known = new Set(code.facts.map((f) => f.key));
-  const gone = (req.input.links?.code ?? []).filter((key) => !known.has(key));
+  // Once each: a hand-edited links.code may repeat a key, and req unlink removes every copy.
+  const gone = [...new Set(req.input.links?.code ?? [])].filter((key) => !known.has(key));
   if (gone.length === 0) return null;
   // Capped as linkCodeAction caps its candidates; the rest come up once the shown ones are unlinked.
   const shown = gone.slice(0, MAX_LINK_OPTIONS);
