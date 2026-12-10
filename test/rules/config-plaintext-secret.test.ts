@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { configPlaintextSecret } from "../../src/rules/config-plaintext-secret.ts";
-import { model, settings, withBindings } from "./deterministic-model.ts";
+import { config, model, settings, withBindings } from "./deterministic-model.ts";
 
 const vars = (names: string[]) => withBindings("default", names.map((name) => ({ type: "var", name, kept_value: null, value_type: "string", length: 40 })));
 const flagged = (names: string[]) =>
@@ -45,9 +45,21 @@ describe("config.plaintext-secret", () => {
   });
 
   it("refuses a plain_vars entry that is not <environment>.<NAME>", () => {
-    for (const bad of ["API_TOKEN", "default.", ".API_TOKEN", "default.API TOKEN", "default.API_TOKEN.x"]) {
+    for (const bad of ["API_TOKEN", "default.", ".API_TOKEN"]) {
       expect(ProjectSettings.safeParse({ project: "demo", plain_vars: [bad] }).success, bad).toBe(false);
     }
     expect(ProjectSettings.safeParse({ project: "demo", plain_vars: ["default.API_TOKEN", "staging-eu.SIGNING_SECRET"] }).success).toBe(true);
+  });
+
+  // The config allows any environment or var name, so the subject may hold a hyphen or a dot. flareplan.yaml has to
+  // take every subject the Action asks to list there, or the person's answer could not be recorded.
+  it("takes every subject it asks to list under plain_vars, and then matches it", () => {
+    const env = config.environments[0]!;
+    const named = (name: string, vars: string[]) => ({ ...env, name, bindings: vars.map((v) => ({ type: "var" as const, name: v, kept_value: null, value_type: "string" as const, length: 40 })) });
+    const m = model({ config: { ...config, environments: [named("default", ["my-app_token"]), named("prod.eu", ["stripe.api_token", "API_TOKEN"])] } });
+    const subjects = configPlaintextSecret.evaluate(m).map((r) => r.subject);
+    expect(subjects).toEqual(["default.my-app_token", "prod.eu.stripe.api_token", "prod.eu.API_TOKEN"]);
+    const listed = ProjectSettings.parse({ ...settings, plain_vars: subjects });
+    expect(configPlaintextSecret.evaluate({ ...m, settings: listed }).map((r) => r.status)).toEqual(["not_applicable", "not_applicable", "not_applicable"]);
   });
 });

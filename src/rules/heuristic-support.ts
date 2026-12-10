@@ -26,6 +26,28 @@ export function notExaminedFile(m: Model, key: string): string | null {
   return isFileNotExamined(m.code, file, { includeInFile: true }) ? file : null;
 }
 
+/**
+ * Code keys only the claims of candidates not selected cite: neither the selected candidate's claims nor the judgments
+ * about it. Implementing a decision removes such code (decision 13). A judgment's key is not one of them: review
+ * --judgments records no digest for it, so nothing shows it resolved when it was cited.
+ */
+function notSelectedCode(d: Decision): Set<string> {
+  const code = (refs: readonly ({ fact: string } | { code: string } | { observation: string })[]) => refs.flatMap((r) => ("code" in r ? [r.code] : []));
+  const claims = (selected: boolean) => d.candidates.filter((c) => (c.key === d.selected) === selected).flatMap((c) => c.claims.flatMap((cl) => code(cl.evidence)));
+  const kept = new Set([...claims(true), ...d.judgments.filter((j) => j.about.candidate === d.selected).flatMap((j) => code(j.evidence))]);
+  return new Set(claims(false).filter((k) => !kept.has(k)));
+}
+
+/**
+ * The keys of notSelectedCode that resolved when the decision was recorded (its deps.code holds their digest) and that a
+ * scan which examined their file no longer finds. review keeps their digest as history (decision 13), so evidence.integrity
+ * does not count them missing and the staleness checks do not count them as dependencies.
+ */
+export function goneNotSelectedCode(m: Model, d: Decision): Set<string> {
+  const { keys } = fingerprint(m.code);
+  return new Set([...notSelectedCode(d)].filter((k) => Object.hasOwn(d.deps.code, k) && !keys.has(k) && notExaminedFile(m, k) === null));
+}
+
 export function codeScope(m: Model): Scope {
   return { examined: [`code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
 }
@@ -54,18 +76,20 @@ const citedCodeKey = (key: string, registeredTests: ReadonlySet<string>): boolea
   !registeredTests.has(key) && CodeKey.safeParse(key).success;
 
 // review records each cited code key with the digest of the file that holds it (protocol/review.ts depsOf), and a
-// plain path may be recorded too. Any of them names the file content the decision was made on.
-function recordedFileDigest(d: Decision, subject: string, codeFile: string): string | undefined {
+// plain path may be recorded too. Any of them names the file content the decision was made on, except a gone key the
+// decision keeps as history (goneNotSelectedCode): no review records it again, so it never names the file as it is.
+function recordedFileDigest(d: Decision, subject: string, codeFile: string, gone: ReadonlySet<string>): string | undefined {
   const code = d.deps.code;
   if (code[subject] !== undefined) return code[subject];
   if (code[codeFile] !== undefined) return code[codeFile];
   const registeredTests = new Set(d.obligations.map((o) => o.test.file));
-  return Object.entries(code).find(([k]) => citedCodeKey(k, registeredTests) && fileOfKey(k) === codeFile)?.[1];
+  return Object.entries(code).find(([k]) => citedCodeKey(k, registeredTests) && !gone.has(k) && fileOfKey(k) === codeFile)?.[1];
 }
 
-// Snapshots are immutable after collection. Every candidate on the same scan uses one file index and digest.
+// Snapshots are immutable after collection. Every candidate on the same scan uses one file index, key set and digest.
 const fingerprints = new WeakMap<CodeSnapshot, {
   files: Map<string, Digest>;
+  keys: Set<string>;
   gaps: string[];
   digest: Digest | undefined;
 }>();
@@ -101,6 +125,7 @@ function fingerprint(code: CodeSnapshot) {
   });
   const fingerprint = {
     files,
+    keys: new Set(code.facts.map((f) => f.key)),
     gaps,
     // The object form invalidates old attestations that did not check scan coverage.
     digest: gaps.length ? undefined : digest({ files: [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) }),
@@ -116,9 +141,11 @@ export function staleCodeDeps(m: Model, d: Decision): { missing: string[]; chang
   const changed = new Set<string>();
   const unexamined = new Set<string>();
   const registeredTests = new Set(d.obligations.map((o) => o.test.file));
-  // Plain watched paths and registered tests have their own meaning. A claim's code key cites a source file.
+  const gone = goneNotSelectedCode(m, d);
+  // Plain watched paths and registered tests have their own meaning. A claim's code key cites a source file; a gone key
+  // the decision keeps as history depends on no file.
   for (const [k, recorded] of Object.entries(d.deps.code)) {
-    if (!citedCodeKey(k, registeredTests)) continue;
+    if (!citedCodeKey(k, registeredTests) || gone.has(k)) continue;
     const file = fileOfKey(k);
     const now = files.get(file);
     if (now === undefined) {
@@ -235,6 +262,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
   const found: Proof[] = [];
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
+    const gone = goneNotSelectedCode(m, d);
     for (const o of d.obligations) {
       if (o.candidate !== d.selected || o.status === "waived" || !(o.id.startsWith(key) || o.test.file === file)) continue;
       const run = o.last_run;
@@ -244,7 +272,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       const hasUnexaminedDeps = depDrift.unexamined.length > 0 || subjectUnexamined;
       const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
       const effectiveGaps = gaps.length > 0 ? gaps : (depDrift.unexamined.length > 0 ? depDrift.unexamined : [codeFile]);
-      const recorded = recordedFileDigest(d, subject, codeFile);
+      const recorded = recordedFileDigest(d, subject, codeFile, gone);
       const hasPassingRun = Boolean(run && (o.status === "passed" || o.status === "open") && run.exit_code === 0 && run.tests_counted >= 1);
       const lastOutcome: "none" | "passed" | "failed" | "inconclusive" =
         !run ? "none"
@@ -267,7 +295,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       }
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
       // every cited code dependency must match its recorded digest, and the registered test must be the one now in the repository.
-      else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+      else if (now === undefined || recorded !== now || testChanged(m, o)) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
       else if (hasStaleDeps) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
       else if (gaps.length) found.push({ s: "scan_incomplete", d, o, gaps });
       else if (run.code_digest === undefined || run.code_digest !== currentDigest) found.push({ s: "stale", d, o, lastOutcome, rereview: false });

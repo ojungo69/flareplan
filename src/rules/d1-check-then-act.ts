@@ -8,7 +8,7 @@ export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
   summary:
     "A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.",
-  version: 52,
+  version: 53,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],

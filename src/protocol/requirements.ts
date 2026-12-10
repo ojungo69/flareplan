@@ -179,14 +179,16 @@ export function unlinkGoneAction(req: Requirement, code: Pick<CodeSnapshot, "fac
   const known = new Set(code.facts.map((f) => f.key));
   const gone = (req.input.links?.code ?? []).filter((key) => !known.has(key));
   if (gone.length === 0) return null;
+  // Capped as linkCodeAction caps its candidates; the rest come up once the shown ones are unlinked.
+  const shown = gone.slice(0, MAX_LINK_OPTIONS);
   return makeAction(`${req.id}:unlink-code`, {
     kind: "link_code",
     actor: "agent",
     blocking: [req.id],
     template: "requirement_link_gone",
-    params: { requirement: req.id, gone: gone.length },
+    params: { requirement: req.id, gone: gone.length, more: gone.length - shown.length },
     argv: ["req", "unlink", req.id, "--code", "<code key>"],
-    options: gone,
+    options: shown,
     doneWhen: `links.code in ${req.file} lists only code keys the scan finds`,
   });
 }

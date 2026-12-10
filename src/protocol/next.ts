@@ -271,10 +271,10 @@ function traceOf(m: Model, a: Action): string | null {
   const [, verb, sub, id] = a.do.argv;
   if (verb === "attest") return m.decisions.flatMap((d) => d.obligations).find((o) => o.id === sub)?.last_run?.run ?? null;
   if (verb === "review") return m.decisions.find((d) => d.id === a.why.params.existing)?.inputs_digest ?? null;
-  // A link is attempted by changing the links, not by any other edit of the requirement.
+  // A link or an unlink is attempted by changing the links, not by any other edit of the requirement.
   if (verb === "req") {
     const req = m.requirements.find((r) => r.id === id);
-    return req === undefined ? null : sub === "link" ? JSON.stringify(req.input.links?.code ?? []) : req.digest;
+    return req === undefined ? null : sub === "link" || sub === "unlink" ? JSON.stringify(req.input.links?.code ?? []) : req.digest;
   }
   return verb === "inspect" && sub === "--account" ? (m.account?.id ?? null) : null;
 }

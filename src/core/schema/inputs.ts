@@ -152,10 +152,12 @@ export const ProjectSettings = z.strictObject({
   shared_resources: z
     .array(z.strictObject({ binding: z.string(), envs: z.array(z.string()), reason: z.string() }))
     .optional(),
-  // Vars a person confirmed are not secrets, as <environment>.<NAME> (config.plaintext-secret; decision 12).
-  plain_vars: z.array(z.string().regex(/^[A-Za-z0-9_-]+\.[A-Za-z_][A-Za-z0-9_]*$/)).optional(),
-  // A person's answers to the queues.consumer-dlq questions that no config change expresses, per queue (decision 15).
-  queue_answers: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,63}$/), z.enum(["accept-loss", "consumed-elsewhere", "confirm-dlq-only"])).optional(),
+  // Vars a person confirmed are not secrets, as <environment>.<NAME>: config.plaintext-secret's subject, where either
+  // name may hold any character the config allows, dots included (decision 12).
+  plain_vars: z.array(z.string().regex(/^.+\..+$/)).optional(),
+  // A person's answers to the queues.consumer-dlq questions that no config change expresses, as
+  // <environment>.<queue name>: an environment as plain_vars has it, and a queue name after the last dot (decision 15).
+  queue_answers: z.record(z.string().regex(/^.+\.[A-Za-z0-9_-]{1,63}$/), z.enum(["accept-loss", "consumed-elsewhere", "confirm-dlq-only"])).optional(),
 });
 export type ProjectSettings = z.infer<typeof ProjectSettings>;
 

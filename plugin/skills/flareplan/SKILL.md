@@ -61,7 +61,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    `plain_vars: [<environment>.<NAME>]` (the Action's `params` give both). The Queues questions
    (`consumer_without_dlq`, `dlq_without_consumer`, `dlq_producers_unresolved`) work the same way: when the person
    accepts losing failed messages, says the dead letter queue is read elsewhere, or confirms only failed messages
-   reach it, record that under `queue_answers` (`<queue name>: accept-loss | consumed-elsewhere | confirm-dlq-only`).
+   reach it, record that under `queue_answers` as `<environment>.<queue name>: accept-loss | consumed-elsewhere |
+   confirm-dlq-only`. The result's `untrusted[]` gives the environment (`.env`; `default` is the top level) and the
+   queue (`.queue`, or `.dead_letter_queue` for `dlq_without_consumer`). An answer covers that environment only.
    While a requirement says no message may be lost, `accept-loss` settles nothing: tell the person about the conflict.
 4. When the question is about the account, run `flareplan inspect --account --json` (see Account checks).
 5. When the review leads to a design decision, continue with the flow below from step 3.
@@ -72,8 +74,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    `flareplan start "<requirement>" --json`. It drafts `inputs/requirements/<key>.yaml`, guesses capabilities
    (marked as guesses) and returns questions as Actions. Ask the user each `ask_user` question, then record the
    answer: `flareplan req answer REQ-<key> Q-<id> --value <v> --json`.
-2. Link the code the requirement is about: `flareplan req link REQ-<key> --code '<code key>' --json`. Pass the key
-   as one single-quoted argument. Code keys look like `kv.read-then-write:src/booking.ts#claimSlot`. The `link_code`
+2. Link the code the requirement is about: `flareplan req link REQ-<key> --code '<code key>' --json`. Take the key
+   from the Action's `options` and pass it as one single-quoted argument: a key the scan found never holds a quote
+   or a backtick. Code keys look like `kv.read-then-write:src/booking.ts#claimSlot`. The `link_code`
    Action that `start`, `req` and `next` return lists the candidate keys in its `options` (the code of the products
    the requirement's capabilities point to, including products that document a gap for them such as KV for
    single-winner, else all code facts but `env.use`; `params.more` counts the keys cut off). The keys the rules
@@ -125,10 +128,13 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    Never weaken a test or its control to get a pass.
 8. After any code edit: `flareplan check --json` re-runs only what changed. Implementing a decision removes code that
    the candidates it rejected cited: that is expected, and `evidence.integrity` lists it without failing. A linked key
-   the code no longer has comes back as `requirement_link_stale`: remove it with
-   `flareplan req unlink REQ-<key> --code '<key>' --json` (the Action's `options` list the gone keys), then link the
-   code that replaced it if the requirement applies to it. Never delete evidence from a recorded decision's
-   proposal to make a check pass. After Cloudflare doc changes:
+   the code no longer has comes back as two Actions: `requirement_link_gone`, whose `options` list the gone keys (25 at
+   a time; `params.more` counts the rest), and `requirement_link_stale`, whose `options` are candidates to replace
+   them. Remove each gone key with
+   `flareplan req unlink REQ-<key> --code '<code key>' --json`, taking the key from the `requirement_link_gone`
+   options, then link the code that replaced it if the requirement applies to it. A key written by hand in the
+   requirement file may hold a single quote: write each one as `'\''` inside the quotes. Never delete evidence from a
+   recorded decision's proposal to make a check pass. After Cloudflare doc changes:
    `flareplan sources sync --json`, then `flareplan changes --json`, and triage each impact with
    `flareplan change triage IMP-<id> --verdict <still-valid|needs-redecision|dismissed> --json`.
 9. When unsure what to do next: `flareplan next --json`.

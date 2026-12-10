@@ -19,19 +19,27 @@ All notable changes to FlarePlan are recorded here. The format follows
 - `config.plaintext-secret` (version 3): a person who confirms that a secret-looking plain var is not a secret lists
   it under `plain_vars` in `.flareplan/flareplan.yaml`, and the result becomes `not_applicable`. Before, the answer had
   no place to go and the `unknown` could never be resolved
-  (`docs/superpowers/specs/2026-12-10-dogfood-decisions.md`, decision 12).
-- `evidence.integrity` (version 11): a code key that only candidates not selected cite, and that resolved when the
-  decision was recorded, no longer fails once it is gone. Implementing a decision removes the code of the status quo
-  it rejected; before, that failed the decision and pushed agents to delete the evidence. `review --rebase` keeps such
-  a key's recorded digest. A key that never resolved still fails (decision 13).
+  (`docs/superpowers/specs/2026-12-10-dogfood-decisions.md`, decision 12). An entry is the result's subject as it is,
+  so environment and var names with dots or hyphens can be listed too.
+- `evidence.integrity` (version 13): a code key that only the claims of candidates not selected cite, and that
+  resolved when the decision was recorded, no longer fails once a scan of its file no longer finds it; the message
+  lists it. Implementing a decision removes the code of the status quo it rejected; before, that failed the decision
+  and pushed agents to delete the evidence. `review --rebase` and an update keep such a key's recorded digest, and the
+  rules that read an obligation's proof (`d1.check-then-act` 53, `kv.atomic-requirement` 23, `kv.flag-propagation` 48,
+  `queues.batch-redelivery` 46, `queues.idempotency` 38) do not count it as a changed dependency, so the decision's
+  obligations do not go stale for it. A key that never resolved, or that only a judgment cites, still fails
+  (decision 13).
 - A new `requirement_link_gone` Action runs `req unlink` for each linked key a complete scan no longer finds; the
-  `requirement_link_stale` Action still offers the replacements (decision 14).
-- `queues.consumer-dlq` (version 15): a person's answer to its questions (accept-loss, consumed-elsewhere,
-  confirm-dlq-only) goes under `queue_answers` in `.flareplan/flareplan.yaml`, and the result becomes `not_applicable`;
-  before, the answers had nowhere to go (decision 15). While a requirement says no message may be lost, accept-loss
-  does not settle the question.
-- `evidence.integrity` (version 12): a cited fact a person set aside for another asks to cite the kept fact; before,
-  it asked for a `sources sync` that could never make it current.
+  `requirement_link_stale` Action still offers the replacements (decision 14). `requirement_link_gone` lists at most
+  25 keys at a time.
+- `queues.consumer-dlq` (version 16): a person's answer to its questions (accept-loss, consumed-elsewhere,
+  confirm-dlq-only) goes under `queue_answers` in `.flareplan/flareplan.yaml`, keyed `<environment>.<queue name>`,
+  and the result becomes `not_applicable`; before, the answers had nowhere to go (decision 15). An answer settles only
+  its environment's queue, never a queue of the same name elsewhere. While a requirement says no message may be lost,
+  accept-loss does not settle the question.
+- `evidence.integrity` (version 13): a cited fact a person set aside for another asks to cite the kept fact, or a
+  current fact once the kept one can no longer be cited; before, it asked for a `sources sync` that could never make
+  it current.
 
 ## [0.1.0] - 2026-12-10
 

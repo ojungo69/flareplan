@@ -371,6 +371,14 @@ describe("link_code action", () => {
     expect(unlinkGoneAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f"]), null)).toBeNull();
   });
 
+  it("caps the gone keys it offers as link_code caps its candidates, and counts the rest", () => {
+    const facts = [{ kind: "d1.statement", key: "d1.statement:x" }];
+    const keys = Array.from({ length: 30 }, (_, i) => `kv.read-then-write:src/gone.ts#f${i}`);
+    const gone = unlinkGoneAction(REQ_OF(["single-winner"], keys), snap(facts));
+    expect(gone?.options).toEqual(keys.slice(0, 25));
+    expect(gone?.why.params).toMatchObject({ gone: 30, more: 5 });
+  });
+
   it("includes a judged KV flag read even when the required capability points to D1", () => {
     const facts = [
       { kind: "d1.statement", key: "d1.statement:src/db.ts#find" },

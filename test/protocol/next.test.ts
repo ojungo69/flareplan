@@ -260,12 +260,13 @@ describe("attempts", () => {
     }
   });
 
-  it("counts a link attempt only when the links change, not any other edit of the requirement", async () => {
+  it("counts a link or unlink attempt only when the links change, not any other edit of the requirement", async () => {
     const root = await s.root();
     const link = act("link", { kind: "link_code", argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
-    const pending = new Set([link.id]);
+    const unlink = act("unlink", { kind: "link_code", argv: ["req", "unlink", "REQ-a", "--code", "<code key>"] });
+    const pending = new Set([link.id, unlink.id]);
     const after = (n: number) => model({ requirements: [{ id: "REQ-a", digest: `sha256:${String(n).repeat(64)}`, input: { title: `t${n}` } }] } as unknown as Partial<Model>);
-    for (let n = 1; n <= STUCK_AFTER + 2; n++) expect((await countAttempts(root, after(n), [link], pending))[0]!.attempts).toBe(0);
+    for (let n = 1; n <= STUCK_AFTER + 2; n++) expect((await countAttempts(root, after(n), [link, unlink], pending)).map((a) => a.attempts)).toEqual([0, 0]);
   });
 
   it("never counts what FlarePlan cannot see the agent run, nor what waits on the user", async () => {

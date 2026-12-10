@@ -23,6 +23,7 @@ export const configPlaintextSecret: Rule = {
     "Draft: a finding here does not count toward --strict.",
     "The value is never read or printed. Only the name, the value type and the length are used, so a prefix or entropy check is not possible.",
     "A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.",
+    "An entry matches the subject's text, and names may hold dots: two vars whose environment and name join to the same text share one entry.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {

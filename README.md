@@ -114,7 +114,7 @@ flareplan init --json
 flareplan start "Two customers must never both get the same booking slot" --json
 flareplan req answer REQ-… Q-priority --value must --json    # start's Actions ask questions; a person answers this one
 flareplan req answer REQ-… Q-capabilities --value single-winner,atomic-conditional-write --json
-flareplan req link REQ-… --code kv.read-then-write:src/booking.ts#claimSlot --json   # the link_code Action lists the keys
+flareplan req link REQ-… --code 'kv.read-then-write:src/booking.ts#claimSlot' --json   # the link_code Action lists the keys
 flareplan check --json
 flareplan inspect --account --json        # optional: a read-only listing of the account through cf
 ```
@@ -124,7 +124,8 @@ Run `flareplan help` to list the commands, and `flareplan <command> --help` for 
 If the build writes a Wrangler config under `dist/`, or the repository has more than one, `check` asks which one
 to read: name it in `.flareplan/flareplan.yaml`, for example `config: wrangler.jsonc`. When a plain var looks like a
 secret and the person says it is not one, list it there too: `plain_vars: [default.API_TOKEN]`; a person's answer to a
-Queues question goes under `queue_answers`, for example `booking-notices: accept-loss`.
+Queues question goes under `queue_answers`, keyed by environment and queue, for example
+`default.booking-notices: accept-loss`.
 
 Decide and record:
 
@@ -174,7 +175,7 @@ shortened to one of its six results and one of its four Actions:
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 22,
+      "rule_version": 23,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -203,7 +204,7 @@ shortened to one of its six results and one of its four Actions:
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:89f4c06156c34111d356b24f7f2dc07137f6e5cf2bdcca93f96df1f8e78b1f29",
+      "inputs_digest": "sha256:e0250dea0d0cc4073c924b6d56c954e54effb3cb9d3154b7a7bce51a42e2e6e8",
       "reused": false
     }
   ],

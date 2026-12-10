@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { EnvConfig } from "../../src/core/schema/config.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { queuesConsumerDlq } from "../../src/rules/queues-consumer-dlq.ts";
@@ -6,16 +7,20 @@ import { heuristicModel } from "./heuristic-model.ts";
 
 // Decision 15 (docs/superpowers/specs/2026-12-10-dogfood-decisions.md): the DLQ questions offered answers that change
 // no config ("accept-loss", "consumed-elsewhere", "confirm-dlq-only") and had nowhere to record them, so the unknown
-// could never be resolved by them. A person records the answer per queue under queue_answers in flareplan.yaml.
-const withAnswers = (m: Model, queue_answers: Record<string, string>): Model => ({ ...m, settings: { ...m.settings, queue_answers } as Model["settings"] });
+// could never be resolved by them. A person records the answer per environment and queue, as
+// <environment>.<queue name>, under queue_answers in flareplan.yaml. The settings go through the schema here, so
+// every key a test records is one flareplan.yaml accepts.
+const withAnswers = (m: Model, queue_answers: Record<string, string>): Model => ({ ...m, settings: ProjectSettings.parse({ ...m.settings, queue_answers }) });
+const withEnvs = (m: Model, envs: (env: EnvConfig) => EnvConfig[]): Model => ({ ...m, config: { ...m.config!, environments: envs(m.config!.environments[0]!) } });
+const text = (r: object) => JSON.stringify(r);
 
 describe("queues.consumer-dlq and queue_answers", () => {
   it("is not_applicable, with no Action, for a consumer without a DLQ whose queue a person accepted losing", () => {
     // Without a requirement that says no message may be lost.
     const m = { ...heuristicModel("notify-queue"), requirements: [] };
-    const [r] = queuesConsumerDlq.evaluate(withAnswers(m, { "booking-notices": "accept-loss" }));
+    const [r] = queuesConsumerDlq.evaluate(withAnswers(m, { "default.booking-notices": "accept-loss" }));
     expect(r).toMatchObject({ subject: "queues.consumers[0]", status: "not_applicable", severity: "info", actions: [] });
-    expect(r!.message).toContain("queue_answers");
+    expect(r!.message).toContain("for the queue of the consumer at queues.consumers[0] under queue_answers");
     // The queue name is a config string: it stays out of the result, as the unknown keeps it out (decision 10).
     expect(r!.message).not.toContain("booking-notices");
   });
@@ -23,7 +28,7 @@ describe("queues.consumer-dlq and queue_answers", () => {
   it("keeps the unknown, high, when a requirement says no message may be lost, and says accept-loss conflicts with it", () => {
     const m = heuristicModel("notify-queue");
     expect(m.requirements.some((q) => q.input.semantics.no_message_loss === true)).toBe(true);
-    const [r] = queuesConsumerDlq.evaluate(withAnswers(m, { "booking-notices": "accept-loss" }));
+    const [r] = queuesConsumerDlq.evaluate(withAnswers(m, { "default.booking-notices": "accept-loss" }));
     expect(r).toMatchObject({ status: "unknown", severity: "high", actions: [{ why: { template: "consumer_without_dlq" } }] });
     expect(r!.message).toContain("records accept-loss for this queue under queue_answers, but a requirement says no message may be lost");
     // The way out the Action names can become true: a DLQ, or no such requirement together with the recorded answer.
@@ -32,24 +37,69 @@ describe("queues.consumer-dlq and queue_answers", () => {
 
   it("keeps the unknown for an answer that does not fit the question, and says where the answer goes", () => {
     const m = heuristicModel("notify-queue");
-    const [r] = queuesConsumerDlq.evaluate(withAnswers(m, { "booking-notices": "consumed-elsewhere" }));
+    const [r] = queuesConsumerDlq.evaluate(withAnswers(m, { "default.booking-notices": "consumed-elsewhere" }));
     expect(r).toMatchObject({ status: "unknown", actions: [{ why: { template: "consumer_without_dlq" } }] });
     expect(r!.actions[0]!.done_when).toContain("queue_answers");
+    expect(r!.actions[0]!.done_when).toContain("<environment>.<queue name>");
     expect(r!.actions[0]!.done_when).not.toContain("booking-notices");
   });
 
-  it("is not_applicable for a dead letter queue a person said is consumed elsewhere", () => {
+  it("is not_applicable for a dead letter queue a person said is consumed elsewhere, and says it is the dead letter queue's answer", () => {
     const m = heuristicModel("clean-queue-worker");
     const env = m.config!.environments[0]!;
     const orphan = { ...m, config: { ...m.config!, environments: [{ ...env, queue_consumers: env.queue_consumers.slice(0, 1) }] } };
     const dlq = env.queue_consumers[0]!.dead_letter_queue!;
     expect(queuesConsumerDlq.evaluate(orphan)[0]).toMatchObject({ status: "unknown", actions: [{ why: { template: "dlq_without_consumer" } }] });
-    expect(queuesConsumerDlq.evaluate(withAnswers(orphan, { [dlq]: "consumed-elsewhere" }))[0]).toMatchObject({ status: "not_applicable", actions: [] });
+    // The answer is looked up by the dead letter queue, in the environment of the consumer that names it.
+    const [r] = queuesConsumerDlq.evaluate(withAnswers(orphan, { [`default.${dlq}`]: "consumed-elsewhere" }));
+    expect(r).toMatchObject({ status: "not_applicable", actions: [] });
+    expect(r!.message).toContain("for the dead letter queue configured by the consumer at queues.consumers[0]");
   });
 
-  it("refuses an answer that is not one FlarePlan offers, and a key that is not a queue name", () => {
-    expect(ProjectSettings.safeParse({ project: "demo", queue_answers: { "booking-notices": "ignore" } }).success).toBe(false);
-    expect(ProjectSettings.safeParse({ project: "demo", queue_answers: { "a queue": "accept-loss" } }).success).toBe(false);
-    expect(ProjectSettings.safeParse({ project: "demo", queue_answers: { "booking-notices": "accept-loss", "dlq-1": "consumed-elsewhere", q: "confirm-dlq-only" } }).success).toBe(true);
+  // An answer is about one environment's queue: the same name elsewhere may be another queue, in another account.
+  it("does not let an answer for one environment settle a same-named queue in another", () => {
+    const m = withEnvs({ ...heuristicModel("notify-queue"), requirements: [] }, (env) => [env, { ...env, name: "staging-eu" }]);
+    const statuses = (answers: Record<string, string>) => queuesConsumerDlq.evaluate(withAnswers(m, answers)).map((r) => [r.subject, r.status]);
+    expect(statuses({ "default.booking-notices": "accept-loss" })).toEqual([["queues.consumers[0]", "not_applicable"], ["environments[1].queues.consumers[0]", "unknown"]]);
+    expect(statuses({ "staging-eu.booking-notices": "accept-loss" })).toEqual([["queues.consumers[0]", "unknown"], ["environments[1].queues.consumers[0]", "not_applicable"]]);
+    // The environment's name is a config string too: neither result carries it.
+    for (const r of queuesConsumerDlq.evaluate(withAnswers(m, { "default.booking-notices": "accept-loss" }))) expect(text(r)).not.toContain("staging-eu");
+  });
+
+  // One environment asks whether losing the queue's messages is accepted; another, whose consumer sends its failures to
+  // the same queue name, asks whether something else reads it. Each gets its own answer.
+  it("takes a different answer for each question asked about the same queue name in two environments", () => {
+    const m = withEnvs({ ...heuristicModel("notify-queue"), requirements: [] }, (env) => {
+      const c = env.queue_consumers[0]!;
+      return [
+        { ...env, name: "a", queue_consumers: [{ ...c, queue: "orders", dead_letter_queue: null }] },
+        { ...env, name: "b", queue_consumers: [{ ...c, queue: "intake", dead_letter_queue: "orders" }] },
+      ];
+    });
+    expect(queuesConsumerDlq.evaluate(m).map((r) => r.actions[0]?.why.template)).toEqual(["consumer_without_dlq", "dlq_without_consumer"]);
+    const settled = queuesConsumerDlq.evaluate(withAnswers(m, { "a.orders": "accept-loss", "b.orders": "consumed-elsewhere" }));
+    expect(settled.map((r) => r.status)).toEqual(["not_applicable", "not_applicable"]);
+  });
+
+  // A key splits at its last dot. A queue name with a dot (not one Cloudflare allows) would read the answer of another
+  // environment: "a.b.orders" is environment "a.b" with queue "orders", never environment "a" with queue "b.orders".
+  it("never reads an answer for a queue name with a dot in it", () => {
+    const m = withEnvs({ ...heuristicModel("notify-queue"), requirements: [] }, (env) => {
+      const c = env.queue_consumers[0]!;
+      return [
+        { ...env, name: "a", queue_consumers: [{ ...c, queue: "b.orders" }] },
+        { ...env, name: "a.b", queue_consumers: [{ ...c, queue: "orders" }] },
+      ];
+    });
+    expect(queuesConsumerDlq.evaluate(withAnswers(m, { "a.b.orders": "accept-loss" })).map((r) => r.status)).toEqual(["unknown", "not_applicable"]);
+  });
+
+  it("refuses an answer that is not one FlarePlan offers, and a key that is not <environment>.<queue name>", () => {
+    const parses = (queue_answers: Record<string, string>) => ProjectSettings.safeParse({ project: "demo", queue_answers }).success;
+    expect(parses({ "default.booking-notices": "ignore" })).toBe(false);
+    // A bare queue name, the form before environments were part of the key, names no environment.
+    for (const bad of ["booking-notices", "default.a queue", "default.", ".booking-notices", `default.${"q".repeat(64)}`]) expect(parses({ [bad]: "accept-loss" }), bad).toBe(false);
+    // Any environment name the config can hold, dots included; the queue name follows the last dot.
+    expect(parses({ "default.booking-notices": "accept-loss", "staging.dlq-1": "consumed-elsewhere", "prod.eu.q": "confirm-dlq-only" })).toBe(true);
   });
 });

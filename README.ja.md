@@ -93,14 +93,14 @@ flareplan init --json
 flareplan start "Two customers must never both get the same booking slot" --json
 flareplan req answer REQ-… Q-priority --value must --json    # start の Action が質問する。これは人が答える
 flareplan req answer REQ-… Q-capabilities --value single-winner,atomic-conditional-write --json
-flareplan req link REQ-… --code kv.read-then-write:src/booking.ts#claimSlot --json   # link_code の Action がキーの候補を示す
+flareplan req link REQ-… --code 'kv.read-then-write:src/booking.ts#claimSlot' --json   # link_code の Action がキーの候補を示す
 flareplan check --json
 flareplan inspect --account --json        # 任意: cf でアカウントを読み取りだけで一覧にする
 ```
 
 `flareplan help` でコマンドの一覧、`flareplan <command> --help` で 1 つのコマンドの使い方を表示します。
 
-ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。秘密に見える普通の `var` を、人が秘密ではないと答えたときも、ここに `plain_vars: [default.API_TOKEN]` と書きます。Queues の問いへの人の答えは、`queue_answers` に、たとえば `booking-notices: accept-loss` と書きます。
+ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。秘密に見える普通の `var` を、人が秘密ではないと答えたときも、ここに `plain_vars: [default.API_TOKEN]` と書きます。Queues の問いへの人の答えは、`queue_answers` に、環境とキューの名前を鍵にして、たとえば `default.booking-notices: accept-loss` と書きます。
 
 判断して記録する:
 
@@ -147,7 +147,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 22,
+      "rule_version": 23,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -176,7 +176,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:89f4c06156c34111d356b24f7f2dc07137f6e5cf2bdcca93f96df1f8e78b1f29",
+      "inputs_digest": "sha256:e0250dea0d0cc4073c924b6d56c954e54effb3cb9d3154b7a7bce51a42e2e6e8",
       "reused": false
     }
   ],

@@ -9,11 +9,14 @@ import { resourceIdentities } from "./env-resource-mapping.ts";
 import { configScope, factRefs } from "./heuristic-support.ts";
 import { result, type Rule } from "./types.ts";
 
+// Where a person's answer goes, without the config's names (decision 15).
+const ANSWER_KEY = "keyed <environment>.<queue name>";
+
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
   summary:
     "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
-  version: 15,
+  version: 16,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -24,7 +27,7 @@ export const queuesConsumerDlq: Rule = {
     "A dead letter queue's consumer is exempt unless it configures its own dead letter queue or a configured producer may also send regular messages to it.",
     "Consumers in another environment are not treated as confirming a deployed subscription because environments deploy independently and FlarePlan does not inspect remote queue consumer subscriptions.",
     "Severity is high when any requirement says no_message_loss, otherwise low.",
-    "An answer a person records for a queue under queue_answers in .flareplan/flareplan.yaml (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it) makes the result not_applicable.",
+    "An answer a person records under queue_answers in .flareplan/flareplan.yaml, keyed <environment>.<queue name> (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it), makes the result not_applicable. It settles only that environment's queue: a queue of the same name in another environment, maybe another account, needs its own answer.",
   ],
   reads: ["config", "requirements", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -61,12 +64,14 @@ export const queuesConsumerDlq: Rule = {
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, severity, scope };
         const params = { env_index: envIndex, consumer_index: rawIndex, config_path: consumerPath };
-        // The answer flareplan.yaml records for a queue (decision 15). The queue name is a config string: it stays out of
-        // the result. accept-loss settles nothing while a requirement says no message may be lost.
-        const answerOf = (queue: string | null) => (queue === null ? undefined : m.settings.queue_answers?.[queue]);
+        // The answer flareplan.yaml records for a queue in this consumer's environment (decision 15): the same name in
+        // another environment may be another queue. Queue and environment names are config strings: they stay out of the
+        // result. accept-loss settles nothing while a requirement says no message may be lost.
+        // A key splits at its last dot, so a queue name with a dot (never a valid one) would read another environment's.
+        const answerOf = (queue: string | null) => (queue === null || queue.includes(".") ? undefined : m.settings.queue_answers?.[`${env.name}.${queue}`]);
         const conflict = (queue: string | null) =>
           noLoss && answerOf(queue) === "accept-loss" ? " .flareplan/flareplan.yaml records accept-loss for this queue under queue_answers, but a requirement says no message may be lost." : "";
-        const answered = (queue: string | null, fits: readonly string[]) => {
+        const answered = (queue: string | null, fits: readonly string[], which: string) => {
           const answer = answerOf(queue);
           if (answer === undefined || !fits.includes(answer) || (answer === "accept-loss" && noLoss)) return false;
           out.push(
@@ -75,7 +80,7 @@ export const queuesConsumerDlq: Rule = {
               status: "not_applicable",
               provenance: "observed",
               severity: "info",
-              message: `.flareplan/flareplan.yaml records ${answer} for the queue of the consumer at ${consumerPath} under queue_answers.`,
+              message: `.flareplan/flareplan.yaml records ${answer} for ${which} at ${consumerPath} under queue_answers.`,
               evidence,
               actions: [],
             }),
@@ -83,7 +88,7 @@ export const queuesConsumerDlq: Rule = {
           return true;
         };
         const recordable = (answers: readonly string[]) => {
-          const record = (a: string) => `.flareplan/flareplan.yaml records ${a} for this consumer's queue under queue_answers`;
+          const record = (a: string) => `.flareplan/flareplan.yaml records ${a} for this consumer's queue under queue_answers, ${ANSWER_KEY}`;
           const settling = answers.filter((a) => a !== "accept-loss" || !noLoss);
           return [
             ...(settling.length > 0 ? [record(settling.join(" or "))] : []),
@@ -91,7 +96,7 @@ export const queuesConsumerDlq: Rule = {
           ].map((p) => `, or ${p}`).join("");
         };
         if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length > 0) {
-          if (answered(c.queue, ["confirm-dlq-only", "accept-loss"])) continue;
+          if (answered(c.queue, ["confirm-dlq-only", "accept-loss"], "the queue of the consumer")) continue;
           out.push(
             result(rule, {
               ...base,
@@ -121,7 +126,7 @@ export const queuesConsumerDlq: Rule = {
           continue;
         }
         if (c.dead_letter_queue === null) {
-          if (answered(c.queue, ["accept-loss"])) continue;
+          if (answered(c.queue, ["accept-loss"], "the queue of the consumer")) continue;
           out.push(
             result(rule, {
               ...base,
@@ -142,7 +147,7 @@ export const queuesConsumerDlq: Rule = {
             }),
           );
         } else if (!env.queue_consumers.some((o) => o.queue === c.dead_letter_queue)) {
-          if (answered(c.dead_letter_queue, ["consumed-elsewhere"])) continue;
+          if (answered(c.dead_letter_queue, ["consumed-elsewhere"], "the dead letter queue configured by the consumer")) continue;
           out.push(
             result(rule, {
               ...base,
@@ -157,7 +162,7 @@ export const queuesConsumerDlq: Rule = {
                   params,
                   argv: ["check"],
                   options: ["add-dlq-consumer", "consumed-elsewhere"],
-                  doneWhen: `something reads the dead letter queue configured at ${consumerPath}, or .flareplan/flareplan.yaml records consumed-elsewhere for that dead letter queue under queue_answers`,
+                  doneWhen: `something reads the dead letter queue configured at ${consumerPath}, or .flareplan/flareplan.yaml records consumed-elsewhere for that dead letter queue under queue_answers, ${ANSWER_KEY} with this consumer's environment`,
                 }),
               ],
             }),
