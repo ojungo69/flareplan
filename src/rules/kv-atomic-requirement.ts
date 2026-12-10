@@ -9,7 +9,7 @@ export const kvAtomicRequirement: Rule = {
   id: "kv.atomic-requirement",
   summary:
     "A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic.",
-  version: 23,
+  version: 26,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -22,8 +22,8 @@ export const kvAtomicRequirement: Rule = {
   reads: ["requirements", "code", "decisions", "obligation_tests"],
   evaluate(m: Model): CheckResult[] {
     const rule = kvAtomicRequirement;
+    // No read-then-write in the scan does not end the check: a linked file the scan skipped may hold one.
     const rtw = m.code.facts.filter((f) => f.kind === "kv.read-then-write");
-    if (rtw.length === 0) return [];
     const rtwKeys = new Set(rtw.map((f) => f.key));
     const known = new Set(m.code.facts.map((f) => f.key));
     const scope = codeScope(m);
@@ -56,13 +56,16 @@ export const kvAtomicRequirement: Rule = {
             freshness: "current",
             provenance: "inferred",
             severity: "high",
-            message: "This requirement needs a single winner, and the code has a KV read-then-write. The scan skipped at least one file linked by the requirement, so FlarePlan cannot say whether that link is related to the KV pattern.",
+            message: rtw.length > 0
+              ? "This requirement needs a single winner, and the code has a KV read-then-write. The scan skipped at least one file linked by the requirement, so FlarePlan cannot say whether that link is related to the KV pattern."
+              : "This requirement needs a single winner. The scan skipped at least one file linked by the requirement, so FlarePlan cannot say whether the linked code is a KV read-then-write.",
             evidence,
             scope,
             actions: [
               makeAction(`${rule.id}:${req.id}:unexamined`, {
                 kind: "ask_user",
                 actor: "user",
+                blocking: [req.id],
                 template: "code_not_examined",
                 params: { requirement: req.id, count: unexamined.length },
                 argv: ["check"],
@@ -73,6 +76,8 @@ export const kvAtomicRequirement: Rule = {
         );
         continue;
       }
+      // With no read-then-write in a scan that examined the linked files, there is nothing to link or judge.
+      if (rtw.length === 0) continue;
       // When every link is unmatched, the replacement may use a different product. Use the same candidates as next.
       const replacement = unmatched.length > 0 && !hasCurrentLink ? linkCodeAction(req, m.code) : null;
       out.push(

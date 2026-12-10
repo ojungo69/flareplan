@@ -1,14 +1,14 @@
 import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
-import { ATOMIC_CAPS, codeScope, factRefs, withProof } from "./heuristic-support.ts";
+import { ATOMIC_CAPS, codeScope, factRefs, linkedButNotExamined, withProof } from "./heuristic-support.ts";
 import type { Rule } from "./types.ts";
 
 export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
   summary:
     "A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.",
-  version: 53,
+  version: 56,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],
@@ -63,6 +63,10 @@ export const d1CheckThenAct: Rule = {
         }),
       );
     }
-    return out;
+    return [
+      ...out,
+      ...linkedButNotExamined(d1CheckThenAct, m, "d1.check-then-act", "high",
+        "A requirement links this D1 check-then-act, but the code scan did not fully examine its file, so FlarePlan cannot say whether two concurrent requests can both pass the check."),
+    ];
   },
 };

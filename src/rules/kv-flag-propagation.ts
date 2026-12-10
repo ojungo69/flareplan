@@ -5,7 +5,8 @@ import type { CodeFact } from "../core/schema/code.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
-import { codeScope, factRefs, withProof } from "./heuristic-support.ts";
+import { askQuestion, QUESTIONS } from "../protocol/requirements.ts";
+import { codeScope, factRefs, linkedButNotExamined, withProof } from "./heuristic-support.ts";
 import { result, type Rule } from "./types.ts";
 
 const USUAL = "With default caching, KV changes can take 60 seconds or more to be seen everywhere, and there is no documented maximum.";
@@ -78,11 +79,13 @@ function cacheDelay(m: Model, f: Extract<CodeFact, { kind: "kv.flag-read" }>): n
     : fallback;
 }
 
+const MAX_PROPAGATION = QUESTIONS.find((q) => q.field === "max_propagation_seconds")!;
+
 export const kvFlagPropagation: Rule = {
   id: "kv.flag-propagation",
   summary:
     "A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound.",
-  version: 48,
+  version: 51,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -99,10 +102,14 @@ export const kvFlagPropagation: Rule = {
     const out: CheckResult[] = [];
     for (const f of m.code.facts) {
       if (f.kind !== "kv.flag-read") continue;
-      const limits = m.requirements.flatMap((r) => {
+      const linking = m.requirements.filter((r) => r.input.links?.code?.includes(f.key));
+      const limits = linking.flatMap((r) => {
         const max = r.input.semantics.max_propagation_seconds;
-        return typeof max === "number" && r.input.links?.code?.includes(f.key) ? [{ id: r.id, max }] : [];
+        return typeof max === "number" ? [{ id: r.id, max }] : [];
       });
+      // A linked requirement that states no limit is not "no limit" (null): whether the flag fits it is not established.
+      // It is asked whatever its capabilities, since this rule judges the flag against it.
+      const unanswered = linking.filter((r) => r.input.semantics.max_propagation_seconds === undefined).map((r) => askQuestion(r, MAX_PROPAGATION));
       const tightest = limits.sort((a, b) => a.max - b.max)[0];
       const evidence = [{ type: "code" as const, key: f.key }, ...factRefs("SF-kv-eventual-60s")];
       const delay = cacheDelay(m, f);
@@ -134,12 +141,19 @@ export const kvFlagPropagation: Rule = {
           ...(tightest ? { forReq: tightest.id, maxSeconds: tightest.max } : {}),
           status: "unknown",
           severity: "medium",
-          message: `${USUAL} A requirement limit cannot be confirmed without measuring.`,
+          message: unanswered.length > 0
+            ? `${USUAL} A linked requirement has not stated its propagation limit yet, so FlarePlan cannot say whether the flag fits it.`
+            : `${USUAL} A requirement limit cannot be confirmed without measuring.`,
           evidence,
           scope,
+          ...(unanswered.length > 0 ? { canPass: false, actions: unanswered } : {}),
         }),
       );
     }
-    return out;
+    return [
+      ...out,
+      ...linkedButNotExamined(kvFlagPropagation, m, "kv.flag-read", "medium",
+        `${USUAL} A requirement links this flag read, but the code scan did not fully examine its file, so FlarePlan cannot say whether the flag fits the requirement's limit.`),
+    ];
   },
 };

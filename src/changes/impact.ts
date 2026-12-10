@@ -9,6 +9,7 @@ import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
 import { codeWatchDigest, comparableCodeGlobBaseline, matchesCodeGlob, normalizeCodeGlob, normalizeCodePath } from "../protocol/code-watch.ts";
+import { obligationCurrent } from "../rules/heuristic-support.ts";
 import { absentWatchedPaths, currentDeps, factDigest, evaluateCondition, manualHoldsDigest, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
@@ -364,7 +365,16 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
       const others = d.not_selected
         .filter((ns) => (pl.candidate !== undefined ? ns.candidate !== pl.candidate : !ns.reconsider_when.some((p) => canonicalize(p) === canonicalize(pl.trigger))))
         .map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
-      const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);
+      // Only a strong pass that still proves the current code is settled; a weak, stale or uncited pass is still a
+      // concern, named as the report names it (report/madr.ts proofFreshness).
+      const openObligations = d.obligations.flatMap((o) => {
+        if (o.status === "waived") return [];
+        if (o.status !== "passed") return [`${o.id}: ${o.status}`];
+        if (o.strength !== "strong") return [`${o.id}: passed, ${o.strength}`];
+        const fresh = obligationCurrent(m, d, o);
+        if (fresh.current) return [];
+        return [`${o.id}: passed, ${fresh.reason === "uncited" ? "uncited" : "stale"}`];
+      });
       written.push(
         await ledger.write(
           "ChangeImpact",

@@ -218,14 +218,12 @@ export async function knownAccountHashes(root: StateRoot, cfg?: ProjectConfig | 
   return hashes;
 }
 
-const DEAD_DECISIONS: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
-
+/**
+ * The current digest of every registered test a person did not waive, of every candidate and decision: the rules
+ * judge only selected candidates of live decisions, but the report and change impacts judge every recorded pass.
+ */
 export async function readObligationTests(root: StateRoot, decisions: Decision[]): Promise<Map<string, Digest>> {
-  const paths = new Set(
-    decisions
-      .filter((d) => !DEAD_DECISIONS.has(d.status))
-      .flatMap((d) => d.obligations.filter((o) => o.candidate === d.selected && o.status !== "waived").map((o) => o.test.file)),
-  );
+  const paths = new Set(decisions.flatMap((d) => d.obligations.filter((o) => o.status !== "waived").map((o) => o.test.file)));
   const files = new Map<string, Digest>();
   for (const rel of paths) {
     if (isSecretsFile(rel)) continue;

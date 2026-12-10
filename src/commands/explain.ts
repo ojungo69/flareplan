@@ -11,7 +11,7 @@ import { CodeKey } from "../core/schema/common.ts";
 import { localRuns } from "../protocol/attest.ts";
 import { allowedCodeGlob, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 import { currentDeps, depFiles, explainDecision } from "../protocol/explain.ts";
-import { codeScanGaps, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
+import { citeReview, codeScanGaps, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 /** flareplan explain DEC: the decision's reasons, its reconsider-when conditions and its open obligations. */
@@ -177,6 +177,7 @@ export const explain: Command = (argv, ctx) =>
         let gapsNoted = false;
         for (const [idx, o] of liveObls.entries()) {
           const hasPassingRun = o.last_run !== null && o.last_run.exit_code === 0 && o.last_run.tests_counted >= 1;
+          const fresh = hasPassingRun && o.status === "passed" && o.strength === "strong" ? obligationCurrent(m, d, o, files) : null;
           if (!hasUnexaminedDeps && testChanged(m, o, files)) {
             actions.push(
               makeAction(`${d.id}:${o.id}:stale-test`, {
@@ -190,6 +191,9 @@ export const explain: Command = (argv, ctx) =>
               }),
             );
             untrusted.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file.slice(0, 300) });
+          } else if (fresh?.current === false && fresh.reason === "uncited") {
+            // In obligationCurrent's order: attest again would change nothing, a review that cites the code does.
+            actions.push(citeReview(d, o, fresh.subject));
           } else if (effectiveGaps.length > 0) {
             const uniqueGaps = [...new Set(effectiveGaps)];
             actions.push(
@@ -209,7 +213,7 @@ export const explain: Command = (argv, ctx) =>
                 if (!containsHomePath(g)) untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g.slice(0, 300) });
               }
             }
-          } else if (hasPassingRun && o.status === "passed" && o.strength === "strong" && !obligationCurrent(m, d, o, files).current) {
+          } else if (fresh?.current === false) {
             actions.push(
               makeAction(`${d.id}:${o.id}:stale`, {
                 kind: "run_obligation",

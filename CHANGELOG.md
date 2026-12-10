@@ -46,6 +46,42 @@ All notable changes to FlarePlan are recorded here. The format follows
   current fact once the kept one can no longer be cited; before, it asked for a `sources sync` that could never make
   it current.
 
+### Changed
+
+- `check --strict` always counts a `fail` a person recorded (a manual reconsider-when condition judged to hold), as it
+  already counted ledger problems: `--strict` drops only draft rules' fails (decision 17 of
+  `docs/superpowers/specs/2026-12-10-audit-decisions.md`). Manual conditions are evaluated only with `--full`, so it is
+  `check --strict --full` that counts such a `fail`.
+- `report` returns the same Actions as `check` without `--full` and exits as it does: 4 while Actions remain (unless
+  `--allow-needs`), else 1 for a counted `fail`, else 0. The report is still printed. Before, it always said `complete`
+  with exit code 0, even when the results it holds had unknowns (decision 18).
+
+### Fixed
+
+- The report (JSON, Markdown and HTML) and the ADR no longer present a strong pass as passed once the code or the test
+  changed after its run, or the code scan cannot confirm it: the report counts it under `stale`, and the ADR line and
+  the HTML proof table mark it `stale`. A strong pass on code no claim of the decision cites, which the rules do not
+  count, is counted and marked `uncited`, and `next` and `explain` ask for the review that cites the code, not for an
+  `attest` that could not change it.
+- A change impact's `remaining_concerns` lists weak passes and stale or uncited strong passes, not only open and failed
+  obligations.
+- A manual condition judged to hold stays a `fail` of `check --full` after its impact is triaged, while the judgment
+  lasts, and now says how to clear it: a person judges it again with `decision judge`. Before, that `fail` had no
+  Action. As the Action waits on a person, `check --full` then exits 4, not 1 (1 with `--allow-needs`).
+- `next --for <REQ>` lists the Action of a requirement whose linked code the scan could not examine. The Action now
+  blocks the requirement, and since it asks a person to make the file readable, the state is `blocked_on_human` instead
+  of `needs_input` (exit code 4 either way).
+- A requirement linked to code in a file the scan could not examine (a syntax error, no read permission) no longer
+  makes `kv.atomic-requirement`, `d1.check-then-act` and `kv.flag-propagation` silent: each such linked key is
+  `unknown` until the scan examines the file. Before, `check` could say `complete`.
+- `kv.flag-propagation` no longer passes against a limit nobody stated: while a linked requirement leaves
+  `max_propagation_seconds` unanswered, the result is `unknown` and asks for it, whatever the requirement's
+  capabilities.
+- A passing run of a decision whose claims do not cite the tested code is no longer called stale, with an Action that
+  could not fix it: the new `obligation_code_uncited` Action asks to cite the code in the decision.
+- A weak pass whose obligation registers no negative control is sent to `review` to add one, as `next` already did,
+  instead of back to `attest`, which never runs a control that is not registered.
+
 ### Security
 
 Found by an audit of the trust boundaries; each fix comes with a test under `test/audit/` that failed before it.

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { digest } from "../../src/core/canonical.ts";
 import { redactOutput } from "../../src/core/redact.ts";
 import { renderReportHtml } from "../../src/report/html.ts";
 import { buildReport, type ReportDocument } from "../../src/report/report.ts";
@@ -27,7 +28,7 @@ const hostileDoc = (url: string) =>
         drivers: [HOSTILE],
         candidates: [{ key: "c1", title: "C" }],
         not_selected: [],
-        obligations: { open: 0, passed: 1, weak: 0, failed: 0, waived: 0 },
+        obligations: { open: 0, passed: 1, weak: 0, stale: 0, uncited: 0, failed: 0, waived: 0 },
       },
     ],
     results: [
@@ -44,7 +45,7 @@ const hostileDoc = (url: string) =>
           facts: ["sf_1"],
           code: [HOSTILE, "src/a.ts"],
           subjects: ["dec_1", "req_1", "src/a.ts"],
-          proof: [{ id: "obl_1", statement: HOSTILE, status: "passed", strength: "strong", test: HOSTILE, label: "agent-authored, unreviewed", candidate: "other", last_run: null }],
+          proof: [{ id: "obl_1", statement: HOSTILE, status: "passed", strength: "strong", freshness: "current", test: HOSTILE, label: "agent-authored, unreviewed", candidate: "other", last_run: null }],
         },
       },
     },
@@ -248,6 +249,19 @@ describe("renderReportHtml", () => {
       expect(out).toMatch(/OBL-c<\/td>[\s\S]*?never run/);
       expect(out).toContain("<th>Statement</th>");
       expect(renderReportHtml(buildReport(model(dec()), [], "en", true, true))).toContain("unknown (2026-12-05");
+    });
+    it("counts and marks a strong pass as stale once the code it ran on changed, and as passed while it is current", () => {
+      const files = [["src/a.ts", "sha256:new"]] as const;
+      const code = { id: "c", files: files.map(([path, d]) => ({ path, digest: d })), facts: [], scope: { examined: ["src/a.ts"], not_examined: [] } };
+      const obligation = { id: "OBL-a", statement: "s", status: "passed", strength: "strong", candidate: "keep", reviewed_by_human: false, test: { runner: "vitest", file: "t.ts", args: [], file_digest: "sha256:t" }, last_run: { run: "sha256:r1", at: "2026-12-05T00:00:00.000Z", code_digest: digest({ files }) } };
+      // The decision recorded src/a.ts with `recorded`; the code snapshot now has sha256:new.
+      const html = (recorded: string) => renderReportHtml(buildReport({ ...model(dec({ obligations: [obligation], deps: { facts: {}, code: { "kv.read:src/a.ts#f": recorded } } })), code, obligationTests: new Map([["t.ts", "sha256:t"]]) } as never, [], "en", true, true));
+      const current = html("sha256:new");
+      expect(current).toContain("open 0, passed 1, weak 0, stale 0, uncited 0, failed 0, waived 0");
+      expect(current).toMatch(/OBL-a<\/td>[\s\S]*?<td>strong<\/td><td>current<\/td>/);
+      const stale = html("sha256:old");
+      expect(stale).toContain("open 0, passed 0, weak 0, stale 1, uncited 0, failed 0, waived 0");
+      expect(stale).toMatch(/OBL-a<\/td>[\s\S]*?<td>strong<\/td><td>stale<\/td>/);
     });
   });
 });

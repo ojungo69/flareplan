@@ -11,7 +11,7 @@ export interface EnvelopeParts {
   errors: ErrorInfo[];
   untrusted?: Untrusted[];
   summary: string;
-  /** The results hold a fail that counts toward exit 1 (under --strict, only fails from reviewed rules). */
+  /** The results hold a fail that counts toward exit 1 (under --strict, a fail from a draft rule does not count). */
   failed?: boolean;
 }
 

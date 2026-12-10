@@ -33,7 +33,7 @@ const guessFile = (key: string, field: Drafted) => `inputs/requirements/${key}.$
 // Where earlier versions of start kept a draft (per machine); still read, so such a draft is not shown as confirmed.
 const legacyGuessFile = (key: string, field: Drafted) => `requirements/${key}.${field}.guess.json`;
 
-interface Question {
+export interface Question {
   key: string;
   field: keyof Semantics;
   /** Closed answers; without them `placeholder` says what to write. */
@@ -60,18 +60,21 @@ export const requirementFile = (key: string) => `inputs/requirements/${key}.yaml
 
 /** One ask_user Action per unanswered question that the requirement's capabilities make relevant. */
 export function requirementQuestions(req: Requirement): Action[] {
-  return QUESTIONS.filter((q) => req.input.semantics[q.field] === undefined && q.capabilities.some((c) => req.input.capabilities.includes(c))).map((q) =>
-    makeAction(`${req.id}:${q.key}`, {
-      kind: "ask_user",
-      actor: "user",
-      blocking: [req.id],
-      template: "requirement_semantics_missing",
-      params: { requirement: req.id, field: q.field },
-      argv: ["req", "answer", req.id, `Q-${q.key}`, "--value", q.options ? `<${q.options.join("|")}>` : q.placeholder!],
-      ...(q.options ? { options: q.options } : {}),
-      doneWhen: `requirement ${req.id} has semantics.${q.field}`,
-    }),
-  );
+  return QUESTIONS.filter((q) => req.input.semantics[q.field] === undefined && q.capabilities.some((c) => req.input.capabilities.includes(c))).map((q) => askQuestion(req, q));
+}
+
+/** The ask_user Action for one question; `req answer` takes any question, whatever the requirement's capabilities. */
+export function askQuestion(req: Requirement, q: Question): Action {
+  return makeAction(`${req.id}:${q.key}`, {
+    kind: "ask_user",
+    actor: "user",
+    blocking: [req.id],
+    template: "requirement_semantics_missing",
+    params: { requirement: req.id, field: q.field },
+    argv: ["req", "answer", req.id, `Q-${q.key}`, "--value", q.options ? `<${q.options.join("|")}>` : q.placeholder!],
+    ...(q.options ? { options: q.options } : {}),
+    doneWhen: `requirement ${req.id} has semantics.${q.field}`,
+  });
 }
 
 /** Asks the agent to confirm the capabilities start guessed, or to name them when nothing matched (spec §10). */
