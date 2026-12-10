@@ -180,7 +180,7 @@ shortened to one of its six results and one of its four Actions:
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 26,
+      "rule_version": 27,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -209,7 +209,7 @@ shortened to one of its six results and one of its four Actions:
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:4a8febb637750d109cf67c8cd37deafbd8cb5039b574726174e59478481156f3",
+      "inputs_digest": "sha256:6d537721800ce8911169e9d36bc05aeac71b0f3a169cd50c8b4a0376e424bd20",
       "reused": false
     }
   ],

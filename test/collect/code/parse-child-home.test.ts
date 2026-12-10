@@ -35,5 +35,5 @@ it("a binding name that holds a home outside /Users and /home is not read in the
   }
   const snap = await buildCodeSnapshot(repo, ProjectSettings.parse({ project: "child-home" }), "2026-12-11T09:00:00.000Z");
   expect(JSON.stringify(snap.facts)).not.toContain(home);
-  expect(snap.scope.not_examined).toContainEqual({ item: "src/index.ts:1", reason: "other" });
+  expect(snap.scope.not_examined).toContainEqual({ item: "src/index.ts:1: home-path binding name omitted", reason: "outside_root" });
 });

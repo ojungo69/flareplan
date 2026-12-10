@@ -5,6 +5,7 @@ import { CONFIG_NAMES } from "../collect/config/detect.ts";
 import { BINDING_KEYS, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
+import { HOME_NAME_OMITTED } from "../core/home-path.ts";
 import { containsHomePath, showsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
@@ -104,7 +105,7 @@ export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
   summary:
     "Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.",
-  version: 39,
+  version: 40,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -121,20 +122,7 @@ export const bindingDeclaredVsUsed: Rule = {
     const scope = { examined: [...(m.config ? [m.config.file] : []), `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
     const config = m.config;
     if (!config) {
-      if (uses.length === 0) return [];
-      return [
-        result(rule, {
-          subject: "default",
-          status: "unknown",
-          freshness: "current",
-          provenance: "observed",
-          severity: "high",
-          message: "The code uses bindings, but no Wrangler config could be read, so they cannot be compared with declarations.",
-          evidence: uses.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key })),
-          scope,
-          actions: [configQuestion(m.settings, m)],
-        }),
-      ];
+      return noConfigResults(rule, m, uses, scope);
     }
     const top = config.environments[0]!;
     const table = m.code.entry_reachability;
@@ -337,7 +325,7 @@ export const bindingDeclaredVsUsed: Rule = {
         // may declare it there.
         if (fromTop) {
           const cfgKey = configKeyOf(fromTop);
-          const hidden = env.unresolved.filter((u) => u.key === "*" || u.key === cfgKey || u.key === cfgKey.split(".")[0]).map((u) => u.key);
+          const hidden = env.unresolved.filter((u) => u.key === cfgKey || u.key === cfgKey.split(".")[0] || mayDeclare(u)).map((u) => u.key);
           if (hidden.length > 0) {
             out.push(unresolvedResult(hidden));
             continue;
@@ -443,7 +431,7 @@ export const bindingDeclaredVsUsed: Rule = {
         const fromTop = isTop ? undefined : top.bindings.find((b) => b.name === name);
         if (fromTop) {
           const cfgKey = configKeyOf(fromTop);
-          const hidden = env.unresolved.some((u) => u.key === "*" || u.key === cfgKey || u.key === cfgKey.split(".")[0]);
+          const hidden = env.unresolved.some((u) => u.key === cfgKey || u.key === cfgKey.split(".")[0] || mayDeclare(u));
           if (!hidden && inheritanceStatus(m, fromTop) !== "unknown" && envDeployed(m, env) === false) {
             const listing = m.settings.environments?.[env.name]?.deployed === undefined ? m.account : null;
             out.push(
@@ -507,9 +495,73 @@ export const bindingDeclaredVsUsed: Rule = {
         }
       }
     }
+    out.push(...homeNameResults(rule, m, config, scope));
     return out;
   },
 };
+
+/**
+ * Without a Wrangler config read, the bindings the code uses cannot be compared with declarations: one it reads by a
+ * name that holds a home path (decision 21) is a use too, though its name is not read.
+ */
+function noConfigResults(rule: Rule, m: Model, uses: Model["code"]["facts"], scope: CheckResult["scope"]): CheckResult[] {
+  if (uses.length === 0 && !readsHomeName(m)) return [];
+  return [
+    result(rule, {
+      subject: "default",
+      status: "unknown",
+      freshness: "current",
+      provenance: "observed",
+      severity: "high",
+      message: "The code uses bindings, but no Wrangler config could be read, so they cannot be compared with declarations.",
+      evidence: uses.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key })),
+      scope,
+      actions: [configQuestion(m.settings, m)],
+    }),
+  ];
+}
+
+/** Whether the code reads a binding off the env by a name that holds a home path, which the scanner leaves as a gap. */
+const readsHomeName = (m: Model) => m.code.scope.not_examined.some((n) => n.reason === "outside_root" && n.item.endsWith(`: ${HOME_NAME_OMITTED}`));
+
+/**
+ * A binding the code reads by a name that holds a home path is not read (decision 21), and unlike a computed `env[x]`
+ * a rename fixes it: which binding it is, and whether an environment declares it, is not known, so every environment
+ * is unknown until the code reads no such name. Positional subjects: the result holds no config or code text.
+ */
+/**
+ * Whether an environment's unread key may declare a binding of any kind there, whatever made it unread: a spread over
+ * every key, any binding key (a var is a binding too), a producer list, or a key FlarePlan does not know. A field of a
+ * read binding (`kv_namespaces.id`) or a key that declares none (`queues.consumers`, `main`) may not.
+ */
+const mayDeclare = (u: { key: string }) => u.key === "*" || u.key === "queues.producers" || u.key === HOME_UNKNOWN_KEY || BINDING_KEYS.includes(u.key);
+
+function homeNameResults(rule: Rule, m: Model, config: NonNullable<Model["config"]>, scope: CheckResult["scope"]): CheckResult[] {
+  if (!readsHomeName(m)) return [];
+  return config.environments.map((_, envIndex) => {
+    const place = `environments[${envIndex}]`;
+    return result(rule, {
+      subject: place,
+      status: "unknown",
+      freshness: "current",
+      provenance: "observed",
+      severity: "high",
+      message: "The code reads a binding off the env by a name that holds a home-directory path, which is not read: which binding it is, and whether this environment declares it, is not known.",
+      evidence: [],
+      scope,
+      actions: [
+        makeAction(`${rule.id}:${place}:home-path-binding-name`, {
+          kind: "ask_user",
+          actor: "user",
+          template: "code_home_binding_name",
+          params: { env_index: envIndex },
+          argv: ["check"],
+          doneWhen: "the code reads no env binding by a name that holds a home-directory path",
+        }),
+      ],
+    });
+  });
+}
 
 /** External environment and binding names and real Wrangler config paths for unresolved main and inline-type actions (spec §13.2). */
 export function configMainUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {

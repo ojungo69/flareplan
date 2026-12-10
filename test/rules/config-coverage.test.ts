@@ -4,7 +4,7 @@ import type { EnvConfig, ProjectConfig } from "../../src/core/schema/config.ts";
 import { configCoverage } from "../../src/rules/config-coverage.ts";
 import { config, model } from "./deterministic-model.ts";
 
-// Decision 21, "追記: 読まなかった部分の受け皿": a part of the config left unread because it holds a home path is unknown
+// Decision 21, the addendum on the catch-all for unread parts: a part of the config left unread because it holds a home path is unknown
 // for its environment, whichever rule would have read it. Never a pass, and never the config's text.
 
 const HOME = { reason: HOME_PATH_REASON };
@@ -52,5 +52,14 @@ describe("config.coverage", () => {
     const results = evaluate(withEnvs(env("default", [{ key: "vars", ...HOME }]), env("default", [{ key: "vars", ...HOME }]), env("environments[0]", [{ key: "vars", ...HOME }])));
     expect(results.map((r) => r.subject)).toEqual(["environments[0]", "environments[1]", "environments[2]"]);
     expect(new Set(results.map((r) => r.actions[0]!.id)).size).toBe(3);
+  });
+});
+
+describe("review of PR #19", () => {
+  it("a config path longer than a scope entry is cut in what was examined, kept whole in the evidence (C20)", () => {
+    const file = `${"deep/".repeat(70)}wrangler.jsonc`;
+    const [r] = evaluate({ ...withEnvs(env("default", [{ key: "main", ...HOME }])), file });
+    expect(r!.scope.examined).toEqual([file.slice(0, 300)]);
+    expect(r!.evidence).toEqual([{ type: "config", file, path: "environments[0]" }]);
   });
 });

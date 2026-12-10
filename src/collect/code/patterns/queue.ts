@@ -704,14 +704,16 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
       let name: string | null = null;
       if (e.type === "Identifier" && !rewriteOf(e)) {
         const b = resolve(e);
-        if (b?.from && !b.loop && (!fixed || b.fixed)) name = b.simple ? bindingName(b.from, fixed, depth + 1) : roleOf(b.from) === "env" ? envBindingName(b.key ?? null) : null;
+        if (b?.from && !b.loop && (!fixed || b.fixed)) name = b.simple ? bindingName(b.from, fixed, depth + 1) : roleOf(b.from) === "env" ? (b.key ?? null) : null;
         else if (b?.role === "env") name = bindingOf(e, ctx.fnOf.get(e)!)?.name ?? null;
       } else if (e.type === "MemberExpression") {
-        if (roleOf(e.object) === "env") name = envBindingName(memberName(e));
+        if (roleOf(e.object) === "env") name = memberName(e);
       } else if (e.type === "CallExpression" && memberName(unwrap(e.callee)) === "withSession") {
         const candidate = bindingName(unwrap(e.callee).object, fixed, depth + 1);
         if (candidate !== null && ctx.kinds.get(candidate) === "d1") name = candidate;
       }
+      // A binding name that holds a home path is not read (decision 21): which binding it is is not known.
+      name = envBindingName(name);
       memo.set(e, name);
       return name;
     };

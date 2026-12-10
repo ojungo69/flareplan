@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
-import { isAbsoluteConfigPath, resolveConfigPath, showsHomePath } from "../../core/paths.ts";
+import { resolveConfigPath, showsHomePath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type CodeFact, CodeSnapshot, D1Mitigation } from "../../core/schema/code.ts";
 import { RelPath, type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
@@ -179,7 +179,11 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   const emptyDir: MigrationTables = { tables: new Map(), unknownTriggers: false, unknownSchema: false };
   // As migratedSchema does for a schema it cannot read: neither its constraints nor its triggers are known.
   const unreadDir: MigrationTables = { tables: new Map(), unknownTriggers: true, unknownSchema: true };
-  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, unreadDirs.has(name) ? unreadDir : dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir]));
+  const tablesOf = (name: string, dirs: ReadonlySet<string | null>) => {
+    if (unreadDirs.has(name)) return unreadDir;
+    return dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir;
+  };
+  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, tablesOf(name, dirs)]));
   return { files, constraints: [...unique.values()], byBinding, tables, untrusted };
 }
 
@@ -302,7 +306,8 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       }
       // As below for a statement short enough to read: a trigger the directory may hold can undo an INSERT's mitigation,
       // and an unread schema (decision 21) may hold a UNIQUE it meets, so neither is established absent.
-      const op = write ? classifySql(write.sql).op : "other";
+      // The class of the full statement: its kept text may be cut before the verb.
+      const op = write?.op ?? "other";
       const mayInsert = op === "insert" || op === "other";
       if (mayInsert && dirInfo?.unknownTriggers) return { ...f, mitigations: [], conflict_trigger_unknown: true as const };
       const unflagged = f.mitigations.length === 0 && !f.conflict_default_unknown && !f.conflict_trigger_unknown && !f.intervening_clear_unknown;
@@ -781,7 +786,7 @@ export function resolveEnvMain(config: ProjectConfig, env: EnvConfig): { rawMain
 }
 
 // Moved to core/home-path.ts, where the config reader's home-path check uses it too; kept here for the importers.
-export { isAbsoluteConfigPath, resolveConfigPath };
+export { resolveConfigPath };
 
 /** Normalized repo-relative Worker entrypoints resolved from top-level and environment `main` fields. */
 export function configEntrypoints(config: ProjectConfig | null): string[] {

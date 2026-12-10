@@ -36,7 +36,8 @@ function resolveRelTarget(baseDir: string, raw: string): string | null {
   if (raw.includes("\0") || isAbsoluteConfigPath(raw)) return null;
   const target = process.platform === "win32" ? raw.replaceAll("\\", "/") : raw;
   const joined = posix.normalize(baseDir === "." ? target : posix.join(baseDir, target));
-  if (joined === ".." || joined.startsWith("../")) return null;
+  // A target that spells a home path is not read (decision 21), as walk.ts does for an import.
+  if (joined === ".." || joined.startsWith("../") || containsHomePath(joined)) return null;
   return joined;
 }
 

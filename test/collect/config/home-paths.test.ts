@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { digestText } from "../../../src/core/canonical.ts";
 import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts";
-import { DYNAMIC_REASON, type EnvTsconfig, HOME_PATH_REASON, normalizeConfig } from "../../../src/collect/config/normalize.ts";
+import { DYNAMIC_REASON, type EnvTsconfig, HOME_PATH_REASON, HOME_UNKNOWN_KEY, normalizeConfig } from "../../../src/collect/config/normalize.ts";
 import { readJsonc, type RawConfigRead } from "../../../src/collect/config/read.ts";
 import type { ProjectConfig } from "../../../src/core/schema/config.ts";
 
@@ -114,7 +114,8 @@ describe("the config reader does not read a string that holds a home path", () =
     ]);
     // Both consumers are read: a queue or a dead letter queue that holds a home path reads as "" (C1 of the review).
     expect(top.queue_consumers).toEqual([{ queue: "", max_retries: null, dead_letter_queue: null }, { queue: "q", max_retries: null, dead_letter_queue: "" }]);
-    expect(top.do).toEqual({ exports: [], migrations: [] });
+    // A class or a migration is kept when only its state, its tag or another class holds a home path (PR #19, C10).
+    expect(top.do).toEqual({ exports: [{ class_name: "Kept", state: "unspecified", storage: null }], migrations: [{ tag: "", classes: ["A"] }, { tag: "v2", classes: [] }] });
     expect(top.secrets_required).toEqual(["S"]);
     expect(top.crons).toEqual([]);
     const keys = [
@@ -177,7 +178,8 @@ describe("the config reader does not read a string that holds a home path", () =
     expect(unresolvedOf(c, "prod")).toEqual([{ key: "unknown_keys", ...HOME }]);
     expect(names(c)).toEqual(["MODE"]);
     expect(names(c, "prod")).toEqual(["A"]);
-    expect(c.dynamic).toEqual([{ path: "unknown_keys", line: 2 }, { path: "env.prod", line: 3 }]);
+    // Never cut to an environment's own path, which would read as a part over the whole environment (PR #19, C2).
+    expect(c.dynamic).toEqual([{ path: "unknown_keys", line: 2 }, { path: "env.prod.unknown_keys", line: 3 }]);
   });
 
   it("a repository path that only looks like a home directory once rooted is still read", () => {
@@ -186,5 +188,55 @@ describe("the config reader does not read a string that holds a home path", () =
     expect(c.main).toBe("home/index.ts");
     expect(c.environments[0]!.bindings[0]).toMatchObject({ migrations_dir: "Users/app/migrations" });
     expect(unresolvedOf(c)).toEqual([]);
+  });
+});
+
+describe("review of PR #19: the reader", () => {
+  const ts = (value: object, dynamic: RawConfigRead["dynamic"]) =>
+    normalizeConfig({ value, lineOf: () => 1, errors: [], dynamic }, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+
+  it("an environment that inherits a top-level tsconfig holding a home path lists it, as the top-level key (C9, CR5)", () => {
+    const meta: { tsconfigs?: EnvTsconfig[] } = {};
+    const c = read({ name: "w", tsconfig: "/Users/x/tsconfig.json", env: { staging: {} } }, meta);
+    expect(unresolvedOf(c, "staging")).toContainEqual({ key: "tsconfig", ...HOME, inherited: true });
+    expect(meta.tsconfigs).toContainEqual({ env: "staging", path: null, unresolved: true });
+  });
+
+  it("each environment's own compatibility_date is checked, and one it inherits (CR4)", () => {
+    const own = read({ name: "w", compatibility_date: "2026-11-01", env: { staging: { compatibility_date: "/Users/x" } } });
+    expect(unresolvedOf(own, "staging")).toContainEqual({ key: "compatibility_date", ...HOME });
+    expect(unresolvedOf(own)).toEqual([]);
+    const inherited = read({ name: "w", compatibility_date: "/Users/x", env: { staging: {} } });
+    expect(unresolvedOf(inherited, "staging")).toContainEqual({ key: "compatibility_date", ...HOME, inherited: true });
+    expect(JSON.stringify([own, inherited])).not.toContain("/Users/x");
+  });
+
+  it("a migration keeps its readable classes when its tag or one class holds a home path (C10)", () => {
+    const c = read({ name: "w", migrations: [{ tag: "/Users/x/v1", new_classes: ["C", "/Users/x/D"], new_sqlite_classes: ["E"] }] });
+    expect(c.environments[0]!.do.migrations).toEqual([{ tag: "", classes: ["C", "E"] }]);
+    expect(unresolvedOf(c)).toEqual([{ key: "migrations", ...HOME }]);
+  });
+
+  it("an export keeps its class when its state or storage holds a home path (C10)", () => {
+    const c = read({ name: "w", exports: { C: { type: "durable-object", state: "/Users/x/s", storage: "/Users/x/t" } } });
+    expect(c.environments[0]!.do.exports).toEqual([{ class_name: "C", state: "unspecified", storage: null }]);
+    expect(unresolvedOf(c)).toEqual([{ key: "exports", ...HOME }]);
+    expect(JSON.stringify(c)).not.toContain("/Users/x");
+  });
+
+  it("a literal key or value that holds a home path, cleared by a sibling that is not literal, is listed for it (C11)", () => {
+    const vars = ts({ name: "w", vars: { "/Users/x/K": "v", other: null } }, [{ path: "vars.other", line: 2 }]);
+    expect(unresolvedOf(vars)).toEqual([{ key: "vars", reason: DYNAMIC_REASON }, { key: "vars", ...HOME }]);
+    const kv = ts({ name: "w", kv_namespaces: [{ binding: "/Users/x/KV", id: ID }] }, [{ path: "kv_namespaces", line: 2, kept: [] }]);
+    expect(unresolvedOf(kv)).toContainEqual({ key: "kv_namespaces", ...HOME });
+    // A spread over a whole scope drops its keys: each that holds a home path is listed by its own name.
+    const top = ts({ name: "w", main: "/Users/x/index.ts", "/Users/x/k": 1 }, [{ path: "", line: 2, kept: ["name"] }]);
+    expect(unresolvedOf(top)).toEqual(expect.arrayContaining([{ key: "main", ...HOME }, { key: HOME_UNKNOWN_KEY, ...HOME }]));
+    for (const c of [vars, kv, top]) expect(JSON.stringify(c)).not.toContain("/Users/x");
+  });
+
+  it("a home-path key in a known section that declares no binding is listed by the section's name (C16)", () => {
+    const c = ts({ name: "w", observability: { enabled: true, "/Users/alice/key": null } }, [{ path: 'observability["/Users/alice/key"]', line: 2 }]);
+    expect(unresolvedOf(c)).toEqual([{ key: "observability", reason: DYNAMIC_REASON }, { key: "observability", ...HOME }]);
   });
 });

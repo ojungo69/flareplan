@@ -5,7 +5,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { BINDING_KEYS, HOME_CHECKED } from "../../src/collect/config/normalize.ts";
 import { CodeSnapshot } from "../../src/core/schema/code.ts";
-import { checkResults, D1, expectReadUnshown, expectUnread, FIELD_ROWS, H, PATH_ROWS, runAll, SHOWN_ROWS, TOP } from "./home-path-coverage.ts";
+import { CODE, D1, expectReadUnshown, expectUnread, FIELD_ROWS, H, PATH_ROWS, runAll, SHOWN_ROWS, TOP } from "./home-path-coverage.ts";
+
+const CODE_HOME_DONE_WHEN = "the code reads no env binding by a name that holds a home-directory path";
 
 // Every command loads the model, which runs the code scanner in a child process: allow for a heavily loaded machine.
 vi.setConfig({ testTimeout: 300_000 });
@@ -33,29 +35,63 @@ describe("a path that spells a home path on its way into the repository is read,
   });
 });
 
-it("a migrations_dir in a repository directory that spells a home path once rooted is read, and inspect does not show it", async () => {
-  const out = await runAll({ config: { ...TOP, d1_databases: [{ binding: "DB", ...D1, migrations_dir: "Users/x/migrations" }] } }, ["inspect"]);
-  const snap = CodeSnapshot.parse(out.inspect!.env.results[0]);
-  // Shown neither as written nor resolved (both root to /Users/x/...); the directory itself is a repository path.
-  expect(snap.config!.environments[0]!.bindings.find((b) => b.type === "d1")).toMatchObject({ migrations_dir: "" });
+// What inspect shows of a config's D1 binding and main, for a config at `configFile`.
+const shownConfig = async (setup: Parameters<typeof runAll>[0]) => {
+  const out = await runAll(setup, ["inspect"]);
+  const config = CodeSnapshot.parse(out.inspect!.env.results[0]).config!;
+  return { main: config.main, d1: config.environments[0]!.bindings.find((b) => b.type === "d1") };
+};
+
+it("a path inside the repository that starts with no dot segment shows as written, a home directory's name or not (PR #19, C14)", async () => {
+  const home = await shownConfig({ config: { ...TOP, main: "home/index.ts", d1_databases: [{ binding: "DB", ...D1, migrations_dir: "home/migrations" }] }, files: { "home/index.ts": CODE } });
+  expect(home.main).toBe("home/index.ts");
+  expect(home.d1).toMatchObject({ migrations_dir: "home/migrations" });
+  const users = await shownConfig({ config: { ...TOP, d1_databases: [{ binding: "DB", ...D1, migrations_dir: "Users/x/migrations" }] } });
+  expect(users.d1).toMatchObject({ migrations_dir: "Users/x/migrations" });
+});
+
+it("a migrations_dir in a repository directory that spells a home path as written and from its config is read, and inspect does not show it", async () => {
+  // From a config in deploy/, ../Users/x/migrations is the repository's Users/x/migrations: read, yet it spells a home
+  // path both as written and relative to the config, so it is not shown.
+  const sub = await shownConfig({ config: { ...TOP, main: "../src/index.ts", d1_databases: [{ binding: "DB", ...D1, migrations_dir: "../Users/x/migrations" }] }, configFile: "deploy/wrangler.jsonc" });
+  expect(sub.d1).toMatchObject({ migrations_dir: "" });
 });
 
 describe("code that reads a binding by a name that holds a home path", () => {
-  const home = { config: TOP, code: `export default { fetch(r, env) { return new Response(String(env["${H}/K"])); } };\n` };
-  const computed = { config: TOP, code: "export default { fetch(r, env) { const k = r.url; return new Response(String(env[k])); } };\n" };
-  const summary = (out: Awaited<ReturnType<typeof runAll>>) => checkResults(out.check).map((r) => `${r.rule} ${r.subject} ${r.status}`);
-
-  it("never prints it, and ends as a computed name does", async () => {
-    const [h, c] = [await runAll(home), await runAll(computed, ["inspect", "check"])];
+  // Every way the scanner reads a binding off the env. Unlike a computed env[x], such a name can be renamed, so it is a
+  // gap of its own that leaves the run open (review of PR #19, CR2).
+  const READS: [string, string][] = [
+    ["a member", `export default { fetch(r, env) { return new Response(String(env["${H}/K"])); } };\n`],
+    ["a destructured name", `export default { fetch(r, env) { const { "${H}/K": k } = env; return new Response(String(k)); } };\n`],
+    ["a handler's parameter", `export default { fetch(r, { "${H}/K": k }) { return new Response(String(k)); } };\n`],
+    ["an alias of env", `export default { fetch(r, env) { const e = env; return new Response(String(e["${H}/K"])); } };\n`],
+    ["a receiver that may be env", `export default { fetch(r, env) { const e = r.url ? env : {}; return new Response(String(e["${H}/K"])); } };\n`],
+    ["a typed helper's parameter", `interface Env { K: string }\nfunction get(e: Env) { return e["${H}/K"]; }\nexport default { fetch(r: Request, env: Env) { return new Response(String(get(env))); } };\n`],
+    ["a KV read", `export default { async fetch(r, env) { return new Response(await env["${H}/KV"].get("k")); } };\n`],
+    ["a queue send", `export default { async fetch(r, env) { await env["${H}/Q"].send("m"); return new Response("ok"); } };\n`],
+  ];
+  it.each(READS)("%s: never printed, and the run stays open with its own question", async (_, code) => {
+    const h = await runAll({ config: TOP, code });
     for (const [command, out] of Object.entries(h)) expect.soft(out.raw, command).not.toContain(H);
-    expect(summary(h)).toEqual(summary(c));
-    expect(h.check!.env.state).toBe(c.check!.env.state);
+    for (const command of ["check", "next", "report"] as const) {
+      const env = h[command]!.env;
+      expect.soft(env.errors, command).toEqual([]);
+      expect.soft(["needs_input", "blocked_on_human"], command).toContain(env.state);
+      expect.soft(env.actions.filter((a) => a.why.template === "code_home_binding_name").map((a) => a.done_when), command).toEqual([CODE_HOME_DONE_WHEN]);
+    }
   });
 
-  // Known gap (issue #18): code names follow the computed env[x], which no rule reports, so the run ends complete; before
-  // decision 21 the name was read and reported as undeclared, and printed. This starts passing once #18 is fixed.
-  it.fails("leaves the run open", async () => {
-    const h = await runAll(home);
-    for (const command of ["check", "next", "report"] as const) expect.soft(h[command]!.env.state, command).not.toBe("complete");
+  // Known gaps: no rule reports a computed env[x] (issue #18), and a read through an untyped helper's parameter is not
+  // seen as a read off the env at all, whatever its name (`e.K` is not either). The run ends complete; these start
+  // passing once each is fixed.
+  const open = async (code: string) => {
+    const c = await runAll({ config: TOP, code });
+    for (const command of ["check", "next", "report"] as const) expect.soft(c[command]!.env.state, command).not.toBe("complete");
+  };
+  it.fails("a computed name leaves the run open (#18)", async () => {
+    await open("export default { fetch(r, env) { const k = r.url; return new Response(String(env[k])); } };\n");
+  });
+  it.fails("a name read through an untyped helper's parameter leaves the run open (#20)", async () => {
+    await open(`function get(e) { return e["${H}/K"]; }\nexport default { fetch(r, env) { return new Response(String(get(env))); } };\n`);
   });
 });

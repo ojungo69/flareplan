@@ -1,4 +1,4 @@
-// Harness for the home-path coverage audit (decision 21, "追記: 読まなかった部分の受け皿"): a config the reader leaves
+// Harness for the home-path coverage audit (decision 21, its addendum on the catch-all for unread parts): a config the reader leaves
 // partly unread because a string holds a home path must leave the run open, never `complete`, and never print the
 // path; the same config without the home path must reach `complete`. Each row swaps one string of a config that is
 // `complete` with nothing else open: no requirement, resources that exist in fixtures/account/basic, trivial code.

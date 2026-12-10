@@ -51,7 +51,7 @@ async function scan(files: Record<string, string>): Promise<CodeSnapshot> {
 }
 
 describe("a binding name the code reads off the env", () => {
-  it("is not read when it holds a home path, as a computed env[x] is not", async () => {
+  it("is not read when it holds a home path: each read is a gap of its own, with no name (review of PR #19, CR2)", async () => {
     const snap = await scan({
       "wrangler.jsonc": JSON.stringify({ name: "w", main: "src/index.ts", kv_namespaces: [{ binding: "KV", id: ID }] }),
       "src/index.ts": [
@@ -68,7 +68,9 @@ describe("a binding name the code reads off the env", () => {
     });
     expect(JSON.stringify(snap)).not.toContain("/Users/x");
     expect(snap.facts.filter((f) => f.kind === "env.use").map((f) => (f.kind === "env.use" ? f.binding : ""))).toEqual(["KV"]);
-    for (const line of [4, 5, 6]) expect(snap.scope.not_examined).toContainEqual({ item: `src/index.ts:${line}`, reason: "other" });
+    for (const line of [4, 5, 6]) {
+      expect(snap.scope.not_examined).toContainEqual({ item: `src/index.ts:${line}: home-path binding name omitted`, reason: "outside_root" });
+    }
   });
 });
 
@@ -198,12 +200,13 @@ describe("an Action asked because of a home path can become true", () => {
 
   it("do.class-declaration asks for exports, migrations, script_name and class_name that hold no home path", () => {
     const exportsHome = config({ name: "w", main: "src/index.ts", exports: { "/Users/x": { type: "durable-object" } }, migrations: [{ tag: "v1", new_classes: ["A"] }] });
-    const migrationsHome = config({ name: "w", main: "src/index.ts", exports: { A: { type: "durable-object" } }, migrations: [{ tag: "/Users/x", new_classes: ["A"] }] });
+    // A migration whose tag holds a home path is kept (PR #19, C10): a class name that holds one leaves the class bound unknown.
+    const migrationsHome = config({ name: "w", main: "src/index.ts", durable_objects: { bindings: [{ name: "D", class_name: "D" }] }, migrations: [{ tag: "v1", new_classes: ["/Users/x"] }] });
     const scriptHome = config({ name: "w", main: "src/index.ts", durable_objects: { bindings: [{ name: "D", class_name: "D", script_name: "/Users/x" }] } });
     const classHome = config({ name: "w", main: "src/index.ts", durable_objects: { bindings: [{ name: "D", class_name: "/Users/x" }] } });
     const evaluate = (c: ProjectConfig) => doClassDeclaration.evaluate(model({ config: c, code: codeUsing([]) }));
     expect(doneWhen(evaluate(exportsHome), "do_exports_unresolved")).toEqual([expect.stringMatching(HOME_DONE_WHEN)]);
-    expect(doneWhen(evaluate(migrationsHome), "do_migrations_unresolved")).toEqual([expect.stringMatching(HOME_DONE_WHEN)]);
+    expect(doneWhen(evaluate(migrationsHome), "do_class_undeclared")).toEqual([expect.stringMatching(HOME_DONE_WHEN)]);
     expect(doneWhen(evaluate(scriptHome), "do_script_unresolved")).toEqual([expect.stringMatching(HOME_DONE_WHEN)]);
     const classResults = evaluate(classHome);
     expect(classResults).toHaveLength(1);
@@ -240,6 +243,24 @@ describe("commands on a config that holds home paths", () => {
         expect(env.state, argv.join(" ")).not.toBe("complete");
         expect(exit, argv.join(" ")).toBe(4);
       }
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  // The Markdown report shows a hidden character as a space, so "prefix\u200B/Users/x/key" would show as a home path
+  // there, after a space (review of PR #19, C4): such a name is not read, in the config or in the code.
+  it("the Markdown report never shows a name that spells a home path once a hidden character is a space", async () => {
+    const s = await sandbox("booking-kv");
+    const name = "prefix\u200B/Users/x/key";
+    try {
+      await writeFile(join(s.repo, "wrangler.jsonc"), JSON.stringify({ name: "booking-api", main: "src/index.ts", compatibility_date: "2026-11-01", kv_namespaces: [{ binding: name, id: ID }] }));
+      await writeFile(join(s.repo, "src/index.ts"), `export default { async fetch(r: Request, env: any) { return new Response(await env[${JSON.stringify(name)}].get("k")); } };\n`);
+      const { env, raw } = await run(s, ["report"]);
+      const markdown = (env.results[0] as { report: { content: string } }).report.content;
+      expect(markdown).not.toContain("Users/x");
+      expect(raw).not.toContain("Users/x");
+      expect(env.state).not.toBe("complete");
     } finally {
       await s.cleanup();
     }

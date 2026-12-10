@@ -177,7 +177,7 @@ function envMembers(ctx: Ctx): string[] {
       : n.type === "TSTypeAliasDeclaration" && n.id.name === "Env" && n.typeAnnotation.type === "TSTypeLiteral" ? n.typeAnnotation.members
       : null;
     for (const m of members ?? []) {
-      const name = m.type === "TSPropertySignature" ? envBindingName(keyName(m.key, m.computed)) : null;
+      const name = m.type === "TSPropertySignature" ? keyName(m.key, m.computed) : null;
       if (name !== null && stringish(m.typeAnnotation?.typeAnnotation)) out.add(name);
     }
   }
@@ -555,7 +555,8 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
       imports,
       ...(typeImports.length > 0 ? { typeImports } : {}),
       facts,
-      envMembers: envMembers(ctx),
+      // A member whose name holds a home path is not read (decision 21).
+      envMembers: envMembers(ctx).filter((name) => envBindingName(name) !== null),
       exports: exportsOf,
       notExamined,
     };

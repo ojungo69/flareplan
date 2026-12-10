@@ -16,7 +16,7 @@ const secretsName = (name: string) => /^\.(?:dev\.vars(?:\..*)?|env)/.test(name.
 export const isSecretsFile = (path: string): boolean =>
   secretsName(posix.basename(posix.normalize(path.replaceAll("\\", "/")))) || secretsName(posix.basename(posix.normalize(path)));
 
-export { containsHomePath, holdsHomePath, isAbsoluteConfigPath, resolveConfigPath, showsHomePath } from "./home-path.ts";
+export { containsHomePath, holdsHomePath, resolveConfigPath, showsHomePath } from "./home-path.ts";
 
 export interface StateRoot {
   repo: string;

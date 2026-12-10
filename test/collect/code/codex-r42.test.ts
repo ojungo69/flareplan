@@ -242,10 +242,10 @@ describe("Codex round-42 code and rule findings", () => {
       });
 
       const snap = await buildCodeSnapshot(sub, SETTINGS, NOW);
-      // Decision 21: a binding name that holds a home path is not read, as a computed env[x] is not: a scan gap at its
-      // line, never a fact, so neither the snapshot nor a result's subject can show it.
+      // Decision 21: a binding name that holds a home path is not read: a scan gap of its own at its line (review of
+      // PR #19, CR2), never a fact, so neither the snapshot nor a result's subject can show it.
       expect(JSON.stringify(snap)).not.toContain("example-user");
-      expect(snap.scope.not_examined).toContainEqual({ item: "src/register.ts:6", reason: "other" });
+      expect(snap.scope.not_examined).toContainEqual({ item: "src/register.ts:6: home-path binding name omitted", reason: "outside_root" });
       const m = detModel({ config: snap.config!, code: snap });
       const results = bindingDeclaredVsUsed.evaluate(m).filter((r) => r.subject.startsWith(`${hostileEnv}.`));
       expect(results).toHaveLength(2);

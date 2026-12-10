@@ -9,6 +9,9 @@ import type { ProjectConfig } from "../../../src/core/schema/config.ts";
 // config.coverage and the audit rows (test/audit/home-path-coverage-*.test.ts) are keyed on it, so it must match what
 // the reader does: a home path is put in every key and every string of a config that uses each kind of key the reader
 // knows, one at a time, and every key the reader then lists for it must be in HOME_CHECKED, and every entry reached.
+// A section the inheritance table knows that declares no binding (observability) is listed by its own name when a part
+// that is not literal sits under a key of it that holds a home path (review of PR #19, C16): config.coverage shows it
+// as unknown_keys, and attest does not refuse for it.
 
 const table = loadInheritanceTable();
 const ID = "0000000000000000000000000000000a";
@@ -38,9 +41,11 @@ const scope: Record<string, Json> = {
   triggers: { crons: ["0 * * * *"] },
   exports: { C: { type: "durable-object", state: "s", storage: "sqlite" } },
   migrations: [{ tag: "v1", new_classes: ["C"], new_sqlite_classes: ["D"] }],
+  observability: { enabled: true },
   unknown_key: true,
 };
-const BASE: Json = { name: "w", compatibility_date: "2026-11-01", ...scope, env: { staging: { name: "w-staging", ...scope } } };
+// The environment's copy is its own: a variant puts a home path in one place, never in both scopes at once.
+const BASE: Json = { name: "w", compatibility_date: "2026-11-01", ...scope, env: { staging: { name: "w-staging", ...structuredClone(scope) } } };
 
 /** Every path to a string and to an object key in `v`. */
 function places(v: Json, at: Path = []): { strings: Path[]; keys: Path[] } {
@@ -77,6 +82,8 @@ function withKey(root: Json, path: Path, to: string, value?: Json): Json {
 }
 
 const normalize = (read: RawConfigRead): ProjectConfig => normalizeConfig(read, "wrangler.jsonc", "wrangler-jsonc", table, digestText("x"));
+/** A key the reader may list for a home path: one in HOME_CHECKED, or a section the inheritance table knows. */
+const listable = (k: string) => HOME_CHECKED.includes(k) || Object.hasOwn(table.keys, k);
 const homeKeys = (c: ProjectConfig) => c.environments.flatMap((e) => e.unresolved.filter((u) => u.reason === HOME_PATH_REASON).map((u) => u.key));
 
 const { strings, keys } = places(BASE);
@@ -104,9 +111,15 @@ describe("HOME_CHECKED lists every key the reader leaves unread for a home path"
         const label = `${what} under a home key at ${pathKey(p)}`;
         expect(JSON.stringify(c), label).not.toContain("/Users/x");
         expect(homeKeys(c).length, label).toBeGreaterThan(0);
-        for (const k of homeKeys(c)) expect(HOME_CHECKED, `${label} lists ${k}`).toContain(k);
+        for (const k of homeKeys(c)) expect(listable(k), `${label} lists ${k}`).toBe(true);
       }
     }
+  });
+
+  it("a known section that declares no binding is listed by its own name, not as unknown_keys (C16)", () => {
+    const p = ["observability", "enabled"];
+    const read: RawConfigRead = { value: withKey(BASE, p, HOME, null), lineOf: () => 1, errors: [], dynamic: [{ path: pathKey(["observability", HOME]), line: 1 }] };
+    expect(normalize(read).environments[0]!.unresolved).toContainEqual({ key: "observability", reason: HOME_PATH_REASON });
   });
 
   it("every entry of HOME_CHECKED is reached by some home path", () => {

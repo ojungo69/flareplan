@@ -7,7 +7,8 @@ import { result, type Rule } from "./types.ts";
 const list = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`);
 
 /**
- * The backstop of decision 21 ("追記: 読まなかった部分の受け皿" in docs/superpowers/specs/2026-12-11-home-path-decisions.md):
+ * The backstop of decision 21 (its addendum on the catch-all for unread parts, in
+ * docs/superpowers/specs/2026-12-11-home-path-decisions.md):
  * a part of the config the reader leaves unread because it holds a home path may declare or set anything, so the
  * environment it sits in is unknown here, whether or not a rule that reads that part says so too. Only FlarePlan's key
  * names and counts reach the result: a key the reader does not list (HOME_CHECKED) shows as unknown_keys.
@@ -34,7 +35,8 @@ export const configCoverage: Rule = {
     const c = m.config;
     if (!c) return [];
     return c.environments.flatMap((env, envIndex) => {
-      const keys = [...new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON).map((u) => (HOME_CHECKED.includes(u.key) ? u.key : HOME_UNKNOWN_KEY)))].sort();
+      // In code-unit order, as the keys are distinct: the order of params.keys must not depend on a locale.
+      const keys = [...new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON).map((u) => (HOME_CHECKED.includes(u.key) ? u.key : HOME_UNKNOWN_KEY)))].sort((a, b) => (a < b ? -1 : 1));
       if (keys.length === 0) return [];
       const place = `environments[${envIndex}]`;
       // A key the environment takes from the top level is written there, and fixed there.
@@ -60,7 +62,7 @@ export const configCoverage: Rule = {
           message: `Part of this environment's Wrangler config was not read because a string there holds a home-directory path (${keys.join(", ")}), so what it declares or sets is not known.`,
           evidence: [{ type: "config", file: c.file, path: place }],
           scope: {
-            examined: [c.file],
+            examined: [c.file.slice(0, 300)],
             not_examined: keys.map((k) => ({ item: `${c.file}#${label(k)}`.slice(0, 300), reason: "outside_root" as const })),
           },
           actions: [

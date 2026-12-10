@@ -7,19 +7,21 @@ import { describe, expect, it, vi } from "vitest";
 import { buildCodeSnapshot } from "../../src/collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { HOME_PATH_REASON, normalizeConfig } from "../../src/collect/config/normalize.ts";
-import { readJsonc } from "../../src/collect/config/read.ts";
+import { readJsonc, type RawConfigRead } from "../../src/collect/config/read.ts";
 import { digestText } from "../../src/core/canonical.ts";
 import type { CodeSnapshot } from "../../src/core/schema/code.ts";
 import type { ProjectConfig } from "../../src/core/schema/config.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
+import { confirmAccountLabel } from "../../src/collect/account/identity.ts";
 import { remoteRefusal } from "../../src/protocol/attest.ts";
 import { bindingDeclaredVsUsed } from "../../src/rules/binding-declared-vs-used.ts";
-import { doClassDeclaration } from "../../src/rules/do-class-declaration.ts";
+import { bindingRemoteToProd } from "../../src/rules/binding-remote-to-prod.ts";
+import { doClassDeclaration, doClassUntrusted } from "../../src/rules/do-class-declaration.ts";
 import { queuesConsumerDlq } from "../../src/rules/queues-consumer-dlq.ts";
 import { configCoverage } from "../../src/rules/config-coverage.ts";
 import { d1CheckThenAct } from "../../src/rules/d1-check-then-act.ts";
-import { codeUsing, model } from "../rules/deterministic-model.ts";
+import { codeUsing, model, settings } from "../rules/deterministic-model.ts";
 import { codeScanGaps } from "../../src/rules/heuristic-support.ts";
 
 // The scanner runs in a child process: allow for a heavily loaded machine.
@@ -301,5 +303,182 @@ describe("round 3, C9: attest names no key for a key name that holds a home path
     const refusal = remoteRefusal(model({ config: config({ name: "w", "/Users/x": [{ binding: "B", remote: true }] }) }), [], new Set(), OBL);
     expect(refusal?.infos[0]?.path).toBe("wrangler.jsonc");
     expect(refusal?.infos[0]?.fix?.why.params).toEqual({ keys: "", home_key_name: true });
+  });
+});
+
+// Review of PR #19 (its own numbering): what the pre-merge review found.
+
+describe("PR #19, CR2: a binding name the code reads that holds a home path", () => {
+  const HOME_NAME_DONE_WHEN = "the code reads no env binding by a name that holds a home-directory path";
+
+  it("the scanner records the read as a gap of its own, outside_root, with no fact and no path", async () => {
+    const snap = await scan({
+      "wrangler.jsonc": JSON.stringify({ name: "w", main: "src/index.ts" }),
+      "src/index.ts": 'export default { fetch(r: Request, env: any) { return new Response(String(env["/Users/x/K"])); } };\n',
+    });
+    expect(JSON.stringify(snap)).not.toContain("/Users/x");
+    expect(snap.facts.filter((f) => f.kind === "env.use")).toEqual([]);
+    expect(snap.scope.not_examined).toContainEqual({ item: "src/index.ts:1: home-path binding name omitted", reason: "outside_root" });
+    // As any code not read, it keeps a test's proof from standing for the code (the rules that check one).
+    expect(codeScanGaps(snap)).toContain("src/index.ts:1");
+  });
+
+  it("with no Wrangler config read, binding.declared-vs-used still says the code uses a binding (no config to compare)", () => {
+    const code = codeUsing([]);
+    const gap = { item: "src/index.ts:3: home-path binding name omitted", reason: "outside_root" as const };
+    const results = bindingDeclaredVsUsed.evaluate(model({ config: null, code: { ...code, scope: { ...code.scope, not_examined: [gap] } } }));
+    expect(results.map((r) => r.status)).toEqual(["unknown"]);
+  });
+
+  it("binding.declared-vs-used gives one unknown per environment, with an Action that can become true", () => {
+    const code = codeUsing([]);
+    const gap = { item: "src/index.ts:3: home-path binding name omitted", reason: "outside_root" as const };
+    const snap = { ...code, scope: { ...code.scope, not_examined: [...code.scope.not_examined, gap] } };
+    const c = config({ name: "w", main: "src/index.ts", env: { staging: {} } });
+    const results = bindingDeclaredVsUsed.evaluate(model({ config: c, code: snap })).filter((r) => r.actions.some((a) => a.why.template === "code_home_binding_name"));
+    expect(results.map((r) => [r.subject, r.status])).toEqual([["environments[0]", "unknown"], ["environments[1]", "unknown"]]);
+    expect(results.map((r) => r.actions[0]!.why.params)).toEqual([{ env_index: 0 }, { env_index: 1 }]);
+    expect(results[0]!.actions[0]).toMatchObject({ kind: "ask_user", actor: "user", done_when: HOME_NAME_DONE_WHEN });
+    // Without such a gap, nothing is asked.
+    expect(bindingDeclaredVsUsed.evaluate(model({ config: c, code })).filter((r) => r.actions.some((a) => a.why.template === "code_home_binding_name"))).toEqual([]);
+  });
+});
+
+describe("PR #19, C1: binding.remote-to-prod knows production only by every name marked so", () => {
+  const ID2 = "00000000000000000000000000000002";
+  const staging = { kv_namespaces: [{ binding: "KV", id: ID2, remote: true }] };
+  const env = (e: Record<string, { production: boolean }>) =>
+    ProjectSettings.parse({ ...settings, environments: Object.fromEntries(Object.entries(e).map(([n, v]) => [n, { account: "main", deployed: true, ...v }])) });
+  const stagingKv = (cfg: object, s: ProjectSettings) => bindingRemoteToProd.evaluate(model({ config: config({ name: "w", main: "src/index.ts", ...cfg }), settings: s })).filter((r) => r.subject === "staging.KV");
+
+  it("(a) a production environment absent from the config is unknown, though env.default makes the counts agree", () => {
+    const results = stagingKv({ env: { default: {}, staging } }, env({ default: { production: true }, production: { production: true }, staging: { production: false } }));
+    expect(results.map((r) => r.status)).toEqual(["unknown"]);
+  });
+
+  it("(b) a production environment whose name holds a home path, sharing staging's KV, never passes", () => {
+    const results = stagingKv(
+      { env: { default: {}, staging, "/Users/x/prod": { kv_namespaces: [{ binding: "KV", id: ID2 }] } } },
+      env({ default: { production: true }, "/Users/x/prod": { production: true }, staging: { production: false } }),
+    );
+    expect(results.map((r) => r.status)).toEqual(["unknown"]);
+    expect(JSON.stringify(results)).not.toContain("/Users/x");
+    // That environment is in the file, under a name that is not read: the Action asks for one without a home path.
+    expect(results[0]!.actions.map((a) => a.done_when)).toEqual([expect.stringMatching(HOME_DONE_WHEN)]);
+  });
+});
+
+describe("PR #19: a computed part under a home-path key", () => {
+  const ts = (value: object, dynamic: RawConfigRead["dynamic"]) =>
+    normalizeConfig({ value, lineOf: () => 1, errors: [], dynamic }, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+
+  it("C2: directly in an environment, it leaves the environment's literal account_id compared with the label's", () => {
+    const A = "00000000000000000000000000000001";
+    const B = "0000000000000000000000000000a002";
+    const c = ts({ name: "w", env: { prod: { account_id: A, "/Users/x/k": {} } } }, [{ path: 'env.prod["/Users/x/k"]', line: 3, kept: [] }]);
+    const s = ProjectSettings.parse({ project: "p", environments: { prod: { account: "main", deployed: true } }, accounts: { main: { cf_profile: "default" } } });
+    const answer = confirmAccountLabel(s, c, "main", { authenticated: true, accounts: [{ id: B }] }, { version: 1, projects: [], accounts: [] });
+    expect(answer).toMatchObject({ why: { template: "account_mapping_conflict" } });
+  });
+
+  it("C16: in a known section that declares no binding, attest does not refuse", () => {
+    const c = ts({ name: "w", main: "src/index.ts", observability: { enabled: true, "/Users/alice/key": null } }, [{ path: 'observability["/Users/alice/key"]', line: 2 }]);
+    expect(remoteRefusal(model({ config: c }), [], new Set(), OBL)).toBeNull();
+  });
+});
+
+describe("PR #19, C17: attest names a key an environment inherits at the top level, once", () => {
+  it("an inherited assets binding that holds a home path gives one info, at the top-level key", () => {
+    const c = config({ name: "w", main: "src/index.ts", assets: { binding: "/Users/alice/x", directory: "./public" }, env: { staging: {} } });
+    const refusal = remoteRefusal(model({ config: c }), [], new Set(), OBL);
+    expect(refusal?.infos.map((i) => i.path)).toEqual(["wrangler.jsonc#assets"]);
+    expect(refusal?.infos[0]?.fix).toBeDefined();
+  });
+});
+
+describe("PR #19: do.class-declaration", () => {
+  const evaluate = (cfg: object) => doClassDeclaration.evaluate(model({ config: config({ name: "w", main: "src/index.ts", ...cfg }), code: codeUsing([]) }));
+
+  it("C10: an export whose state holds a home path still declares its class, so exports and migrations are both read", () => {
+    const results = evaluate({ exports: { A: { type: "durable-object", state: "/Users/x/s" } }, migrations: [{ tag: "v1", new_classes: ["B"] }] });
+    expect(results.map((r) => r.status)).toEqual(["fail"]);
+  });
+
+  it("C18: an environment that inherits exports holding a home path is pointed at the top-level exports", () => {
+    const c = config({ name: "w", main: "src/index.ts", exports: { "/Users/x/C": { type: "durable-object" } }, env: { staging: { migrations: [{ tag: "v1", new_classes: ["A"] }] } } });
+    const m = model({ config: c, code: codeUsing([]) });
+    const r = doClassDeclaration.evaluate(m).find((x) => x.actions.some((a) => a.why.template === "do_exports_unresolved"))!;
+    expect(r.evidence.map((e) => (e.type === "config" ? e.path : ""))).toEqual(["environments[1].migrations", "exports"]);
+    expect(r.actions[0]!.why.params).toMatchObject({ env_index: 1, config_path: "exports" });
+    const untrusted = doClassUntrusted(m, r.actions);
+    expect(untrusted.map((u) => u.text)).toEqual(["exports"]);
+  });
+
+  it("C19: a class not found while a declaration list holds a home path asks for one that holds none", () => {
+    const [r] = evaluate({ durable_objects: { bindings: [{ name: "D", class_name: "D" }] }, migrations: [{ tag: "v1", new_classes: ["/Users/x"] }] });
+    expect(r).toMatchObject({ status: "unknown" });
+    expect(r!.message).toContain("or holds a home-directory path");
+    expect(r!.actions[0]!.done_when).toMatch(HOME_DONE_WHEN);
+    expect(JSON.stringify(r)).not.toContain("/Users/x");
+  });
+});
+
+describe("PR #19, C22: queues.consumer-dlq labels a producer left unread for a home path outside_root", () => {
+  it("the gap for such a producer is outside_root", () => {
+    const consumers = [{ queue: "main", dead_letter_queue: "dlq" }, { queue: "dlq" }];
+    const results = dlq({ queues: { producers: [{ binding: "/Users/x/P", queue: "q" }], consumers } });
+    const gaps = results.flatMap((r) => r.scope.not_examined).filter((g) => g.item.startsWith("queues"));
+    expect(gaps).toEqual([{ item: `queues: ${HOME_PATH_REASON}`, reason: "outside_root" }]);
+  });
+});
+
+describe("PR #19, C15: a statement too long to keep is classed by its full text", () => {
+  it("a conditional UPDATE after a long comment keeps its mitigation while the schema is not read", async () => {
+    const update = `/* ${"x".repeat(520)} */ UPDATE slots SET booked_by = ? WHERE id = ? AND booked_by IS NULL`;
+    const code = D1_CODE.replace('env.ARCHIVE.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user)', `env.ARCHIVE.prepare("${update}").bind(user, slot)`);
+    const snap = await scan(d1Files({ migrations_dir: "../Users/alice/migrations" }, code));
+    const archive = factOf(snap, "claimArchive")!;
+    expect(archive).toMatchObject({ mitigations: expect.arrayContaining(["conditional_where"]) });
+    expect(archive).not.toHaveProperty("conflict_trigger_unknown");
+  });
+});
+
+describe("PR #19, C23: a tsconfig target that spells a home path inside the repository is not read", () => {
+  it("through extends: the file is not read, and extends is outside_root", async () => {
+    const snap = await scan({
+      "wrangler.jsonc": JSON.stringify({ name: "w", main: "src/index.ts" }),
+      "tsconfig.json": JSON.stringify({ extends: "./ab:/Users/alice/t.json" }),
+      "ab:/Users/alice/t.json": JSON.stringify({ compilerOptions: {} }),
+      // A type-only import makes the scanner read tsconfig.
+      "src/index.ts": 'import { type Foo } from "./foo";\nexport default { fetch() { const f: Foo = "x"; return new Response(f); } };\n',
+      "src/foo.ts": "export type Foo = string;\nexport const bar = 1;\n",
+    });
+    expect(snap.files.map((f) => f.path)).not.toContain("ab:/Users/alice/t.json");
+    expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends", reason: "outside_root" });
+    expect(JSON.stringify(snap)).not.toContain("Users/alice");
+  });
+
+  it("through the Wrangler tsconfig, with backslashes read as part of a name (C5 closes this route)", async () => {
+    const tsconfig = "ab:/x/../Users/alice\\..\\..\\t.json";
+    expect(config({ name: "w", tsconfig }).environments[0]!.unresolved).toContainEqual({ key: "tsconfig", ...HOME });
+    const snap = await scan({
+      "wrangler.jsonc": JSON.stringify({ name: "w", main: "src/index.ts", tsconfig }),
+      "ab:/Users/alice\\..\\..\\t.json": JSON.stringify({ compilerOptions: {} }),
+      "src/index.ts": 'import { type Foo } from "./foo";\nexport default { fetch() { const f: Foo = "x"; return new Response(f); } };\n',
+      "src/foo.ts": "export type Foo = string;\nexport const bar = 1;\n",
+    });
+    expect(snap.files.map((f) => f.path).filter((p) => p.startsWith("ab:"))).toEqual([]);
+    expect(snap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#tsconfig", reason: "outside_root" });
+    expect(JSON.stringify(snap)).not.toContain("Users/alice");
+  });
+});
+
+describe("PR #19, C5: a migrations path whose backslash, read as part of a name, climbs into a home directory", () => {
+  it("is not read: a linked INSERT is unknown, and nothing in the scan spells the path", async () => {
+    const snap = await scan(d1Files({ migrations_dir: "x\\y/../../Users/alice/m" }));
+    const archive = factOf(snap, "claimArchive")!;
+    expect(archive).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    expect(linkedStatus(snap, archive.key)).toBe("unknown");
+    expect(JSON.stringify(snap.scope.not_examined)).not.toMatch(/\.\.\/Users\/|Users\/alice/);
   });
 });

@@ -1,10 +1,21 @@
 import { DYNAMIC_REASON, HOME_PATH_REASON, homeUnread, REMOTE_KEYS } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
+import type { ProjectConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { configKeyOf } from "./binding-declared-vs-used.ts";
 import { resourceIdentities } from "./env-resource-mapping.ts";
 import { result, type Rule } from "./types.ts";
+
+/**
+ * What the comparison with production needs. An environment whose name holds a home path is not read (decision 21):
+ * one marked production is in the file then, yet not in the config FlarePlan reads until it is renamed.
+ */
+function productionDoneWhen(config: ProjectConfig): string {
+  const homeEnv = config.environments[0]?.unresolved.some((u) => u.key === "env" && u.reason === HOME_PATH_REASON) ?? false;
+  const present = homeEnv ? "present in the config under a name that holds no home-directory path" : "present in the config";
+  return `flareplan.yaml sets production for this environment and marks at least one environment production: true, and every environment marked production is ${present}`;
+}
 
 const askUser = (subject: string, template: string, params: Record<string, string>, doneWhen: string) =>
   makeAction(`binding.remote-to-prod:${subject}`, { kind: "ask_user", actor: "user", template, params, argv: ["check"], doneWhen });
@@ -13,7 +24,7 @@ export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
   summary:
     "A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.",
-  version: 11,
+  version: 12,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -37,7 +48,9 @@ export const bindingRemoteToProd: Rule = {
       (b) => b.type,
     );
     // Passing needs both sides: some production is named and its resources are readable, and this environment is said not to be production.
-    const prodKnown = prodEnvs.size > 0 && prodInConfig.length === prodEnvs.size;
+    // By name: the top level and env.default share one, so equal counts can hide a production environment not read.
+    const prodKnown = prodEnvs.size > 0 && [...prodEnvs].every((n) => prodInConfig.some((e) => e.name === n));
+    const productionDone = productionDoneWhen(config);
     const scope = { examined: [config.file, "flareplan.yaml"], not_examined: [] };
     const out: CheckResult[] = [];
     for (const env of config.environments) {
@@ -154,7 +167,7 @@ export const bindingRemoteToProd: Rule = {
                   template: "remote_binding_production_unknown",
                   params: { env: env.name },
                   argv: ["check"],
-                  doneWhen: "flareplan.yaml sets production for this environment and marks at least one environment production: true, and every environment marked production is present in the config",
+                  doneWhen: productionDone,
                 }),
               ],
             }),

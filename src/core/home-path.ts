@@ -8,17 +8,34 @@ import { posix } from "node:path";
  * (spec §13.2): never in output text or a code key. A class body for a RegExp with the `u` flag. It is kept here, and
  * schema/common.ts re-exports it, so the parser child checks binding names without loading the schemas.
  */
-export const UNSAFE_CHARS = "\\p{Cc}\\p{Cf}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}";
+export const UNSAFE_CHARS = String.raw`\p{Cc}\p{Cf}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}`;
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 /** The text output shows for `value`: line breaks as spaces, hidden characters dropped (core/output.ts). */
 const shownForm = (value: string) => value.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
+/** The text the Markdown and HTML reports show for `value`: every hidden character as a space (report/report.ts). */
+const spacedForm = (value: string) => value.replace(UNSAFE, " ");
+/** `value` with "/" as its one separator, in runs of one, so no run of separators makes a match backtrack. */
+const oneSlash = (value: string) => value.replaceAll("\\", "/").replace(/\/{2,}/g, "/");
 
-// The home forms, after a boundary: one body, so key and value checks never disagree on what a home looks like.
-const HOME_BODY = String.raw`(?:\/+(?:Users|home)\/+[^/\s"'\\]+|\/+root(?:\/|$)|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"']+)`;
-const homeRe = (boundary: string) => new RegExp(String.raw`(?:^|[\s"'=,:;({[${boundary}]|file:\/\/)${HOME_BODY}`, "i");
+// What may follow a home: the end, a separator, a space or a closing delimiter; `/rooted` is no home.
+const HOME_END = String.raw`(?=$|[\/\s"'=,:;#(){}[\]<>|])`;
+// The home forms after a boundary, on text oneSlash made: one body, so key and value checks never disagree on what a
+// home looks like.
+const HOME_BODY = String.raw`(?:\/(?:Users|home)\/[^/\s"']+|\/root${HOME_END}|[A-Za-z]:\/Users\/[^/\s"']+)`;
+const homeRe = (boundary: string) => new RegExp(String.raw`(?:^|[\s"'=,:;({[${boundary}]|file:\/)${HOME_BODY}`, "i");
+// The same boundaries around a custom home directory.
+const BEFORE_HOME = /[\s"'=,:;({[/]/;
+const KEY_BEFORE_HOME = /[\s"'=,:;({[/.#]/;
+const AFTER_HOME = /[/\s"'=,:;#(){}[\]<>|]/;
 const STANDARD_HOME_RE = homeRe("");
 // Keys and names are joined into labels with "." and "#" (wrangler.jsonc#env.<name>.main): there, both end a word too.
 const KEY_HOME_RE = homeRe(".#");
+
+/**
+ * The scan gap's text for a binding the code reads off the env by a name that holds a home path, after `<file>:<line>: `.
+ * Unlike a computed `env[x]`, a rename fixes it, so binding.declared-vs-used asks for one (decision 21).
+ */
+export const HOME_NAME_OMITTED = "home-path binding name omitted";
 
 let homeSet: string | null = null;
 
@@ -50,24 +67,24 @@ export function containsHomePath(value: string): boolean {
   return containsIn(value, false);
 }
 
-/** containsHomePath, where in a key or a name "." and "#" also end a word. One pass each, whatever the length. */
+/**
+ * containsHomePath, where in a key or a name "." and "#" also end a word. Each form output can show is checked: as
+ * written, with hidden characters dropped (JSON output) and with them turned into spaces (the reports). One pass each.
+ */
 function containsIn(value: string, key: boolean): boolean {
-  const shown = shownForm(value);
-  return holdsAsWritten(value, key) || (shown !== value && holdsAsWritten(shown, key));
+  return [...new Set([value, shownForm(value), spacedForm(value)])].some((form) => holdsAsWritten(form, key));
 }
 
 function holdsAsWritten(value: string, key: boolean): boolean {
-  const slash = value.replaceAll("\\", "/");
-  const re = key ? KEY_HOME_RE : STANDARD_HOME_RE;
-  if (re.test(value) || re.test(slash)) return true;
-  const home = currentHome().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const norm = oneSlash(value);
+  if ((key ? KEY_HOME_RE : STANDARD_HOME_RE).test(norm)) return true;
+  const home = oneSlash(currentHome()).replace(/\/$/, "").toLowerCase();
   if (home.length <= 1 || /^[a-z]:$/.test(home)) return false;
-  const norm = slash.toLowerCase();
-  for (let pos = norm.indexOf(home); pos >= 0; pos = norm.indexOf(home, pos + 1)) {
+  const lower = norm.toLowerCase();
+  const before = key ? KEY_BEFORE_HOME : BEFORE_HOME;
+  for (let pos = lower.indexOf(home); pos >= 0; pos = lower.indexOf(home, pos + 1)) {
     const end = pos + home.length;
-    const beforeOk = pos === 0 || (key ? /[\s"'=,:;({[/.#]/ : /[\s"'=,:;({[/]/).test(norm[pos - 1]!);
-    const afterOk = end === norm.length || norm[end] === "/";
-    if (beforeOk && afterOk) return true;
+    if ((pos === 0 || before.test(lower[pos - 1]!)) && (end === lower.length || AFTER_HOME.test(lower[end]!))) return true;
   }
   return false;
 }
@@ -115,16 +132,25 @@ export function holdsHomePath(value: string, configDir?: string): boolean {
 }
 
 function pathHolds(value: string, configDir: string): boolean {
-  // A backslash may be a separator (Windows), so `..\Users\a` climbs out as `../Users/a` does.
-  const resolved = resolveConfigPath(configDir, value.replaceAll("\\", "/"));
+  // A backslash may be a separator (Windows: `..\Users\a` climbs out as `../Users/a` does) or part of a name (POSIX:
+  // `x\y/../..` climbs out of the repository): both readings are resolved.
+  return [value.replaceAll("\\", "/"), value].some((reading) => resolvedHolds(value, resolveConfigPath(configDir, reading)));
+}
+
+function resolvedHolds(value: string, resolved: string | null): boolean {
   if (resolved === null) return false;
   if (containsHomePath(resolved)) return true;
   const climbsOut = resolved === ".." || resolved.startsWith("../");
   return climbsOut && (rootedHolds(value) || rootedHolds(resolved));
 }
 
+// A path that starts with a dot segment, as written or as output shows it.
+const DOT_START = /^\.{1,2}[\\/]/;
+
 /**
- * Whether a config path, shown as text, would spell a home path: as holdsHomePath, and rooted even inside the
- * repository, so `./Users/a/../../src/x.ts` is read (it is `src/x.ts`) but its text is never shown.
+ * Whether a config path, shown as text, would spell a home path: as holdsHomePath, and also, for a path that starts
+ * with a dot segment, rooted, so `./Users/a/../../src/x.ts` is read (it is `src/x.ts`) but its text is never shown.
+ * Any other path inside the repository shows as written: `home/index.ts` names the repository's home/ directory.
  */
-export const showsHomePath = (value: string, configDir: string): boolean => holdsHomePath(value, configDir) || rootedHolds(value);
+export const showsHomePath = (value: string, configDir: string): boolean =>
+  holdsHomePath(value, configDir) || ((DOT_START.test(value) || DOT_START.test(shownForm(value))) && rootedHolds(value));

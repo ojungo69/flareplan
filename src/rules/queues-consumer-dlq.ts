@@ -14,12 +14,14 @@ import { result, type Rule } from "./types.ts";
 
 // Where a person's answer goes, without the config's names (decision 15).
 const ANSWER_KEY = "keyed <environment>.<queue name>";
+/** A producer left unread because it holds a home path is outside the repository's text (decision 21), not syntax. */
+const gapReason = (reason: string) => (reason === HOME_PATH_REASON ? ("outside_root" as const) : ("unsupported_syntax" as const));
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
   summary:
     "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
-  version: 22,
+  version: 23,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -133,7 +135,7 @@ export const queuesConsumerDlq: Rule = {
                 ...scope,
                 not_examined: [
                   ...scope.not_examined,
-                  ...unresolvedProducers.slice(0, 20).map((u) => ({ item: `${u.key}: ${u.reason}`.slice(0, 300), reason: "unsupported_syntax" as const })),
+                  ...unresolvedProducers.slice(0, 20).map((u) => ({ item: `${u.key}: ${u.reason}`.slice(0, 300), reason: gapReason(u.reason) })),
                 ],
               },
               message: `The consumer at ${consumerPath} serves a dead letter queue, but some queue producer configuration in the account could not be read literally${homeProducers ? " or holds a home-directory path" : ""}, so FlarePlan cannot rule out normal messages being sent to it.${noLoss ? " A requirement says no message may be lost." : ""}${conflict(c.queue)}`,
