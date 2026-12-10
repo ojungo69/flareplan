@@ -6,6 +6,14 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- CI installs the npm package with Bun and runs `init` and `check` on Bun's runtime (`scripts/bun-smoke.sh`); the
+  READMEs say how to install and run FlarePlan with Bun.
+- A Release workflow: a pushed version tag stages the package on npm through npm's trusted publishing, and a
+  maintainer approves the staged version with 2FA before it is public (CONTRIBUTING.md, "Releasing").
+- `flareplan req unlink REQ-… --code <key>` removes a key from a requirement's `links.code` (decision 14).
+
 ### Changed
 
 - `config.plaintext-secret` (version 3): a person who confirms that a secret-looking plain var is not a secret lists
@@ -16,17 +24,14 @@ All notable changes to FlarePlan are recorded here. The format follows
   decision was recorded, no longer fails once it is gone. Implementing a decision removes the code of the status quo
   it rejected; before, that failed the decision and pushed agents to delete the evidence. `review --rebase` keeps such
   a key's recorded digest. A key that never resolved still fails (decision 13).
-- The `requirement_link_stale` Action runs the new `req unlink` (decision 14).
+- A new `requirement_link_gone` Action runs `req unlink` for each linked key a complete scan no longer finds; the
+  `requirement_link_stale` Action still offers the replacements (decision 14).
 - `queues.consumer-dlq` (version 15): a person's answer to its questions (accept-loss, consumed-elsewhere,
   confirm-dlq-only) goes under `queue_answers` in `.flareplan/flareplan.yaml`, and the result becomes `not_applicable`;
   before, the answers had nowhere to go (decision 15). While a requirement says no message may be lost, accept-loss
   does not settle the question.
 - `evidence.integrity` (version 12): a cited fact a person set aside for another asks to cite the kept fact; before,
   it asked for a `sources sync` that could never make it current.
-
-### Added
-
-- `flareplan req unlink REQ-… --code <key>` removes a key from a requirement's `links.code` (decision 14).
 
 ## [0.1.0] - 2026-12-10
 

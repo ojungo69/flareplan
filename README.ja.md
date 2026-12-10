@@ -48,6 +48,8 @@ npm install -g flareplan
 flareplan --version
 ```
 
+Bun では、`bun add -g flareplan` で同じ npm のパッケージから入り、`bunx flareplan --version` で入れずに動かせます。`bunx` は、Node があれば Node で動かします。`bunx --bun flareplan` は Bun のランタイムで動かし、CI はそこでパッケージを入れて `init` と `check` を動かします（`scripts/bun-smoke.sh`）。下のプラグインの手順は、npm のグローバルのフォルダを使います。
+
 ### Claude Code で使う
 
 npm のパッケージに Claude Code のプラグインが入っています。入れたパッケージから追加します。
