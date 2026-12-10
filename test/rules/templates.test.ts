@@ -29,15 +29,16 @@ describe("obligationTemplate", () => {
   });
 
   // The skeleton imports Vitest; with only a `node --test` runner configured, an agent had to guess how to adapt it.
-  it.each(KINDS)("%s: says it is written for Vitest, and how to run it with node --test when the kind allows it", (kind) => {
+  it.each(KINDS)("%s: says it is written for Vitest, and how to run it with node --test", (kind) => {
     const { content } = obligationTemplate(kind, { subject: SUBJECT });
-    // attest reads a propagation measurement's bound only from Vitest's report, so that kind is never sent to node --test.
-    if (kind === "propagation-measure") {
-      expect(content).toContain("Written for Vitest, which this kind needs");
-      expect(content).not.toContain("node --test");
-    } else {
-      expect(content).toContain("Written for Vitest. For a node --test runner, import describe and it from node:test");
-    }
+    expect(content).toContain("Written for Vitest. For a node --test runner, import describe and it from node:test");
+  });
+
+  it("does not send a propagation measurement against a numeric limit to node --test", () => {
+    // attest reads the measured bound only from Vitest's JSON report, and needs it when there is a limit to check.
+    const { content } = obligationTemplate("propagation-measure", { subject: SUBJECT, maxSeconds: 30 });
+    expect(content).toContain("Written for Vitest, which this measurement needs");
+    expect(content).not.toContain("node --test");
   });
 
   // The header's registration example carries the level attest checks: a test against the real service is level 2,
