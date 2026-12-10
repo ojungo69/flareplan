@@ -38,10 +38,11 @@
 - 手動の条件を評価するのは `check --full` だけなので、人が記録した `fail` を数えるのは `check --strict --full`。`--full`
   を付けない `check` は、いままでどおり手動の条件を評価しない（`fullReview` をいつも走らせると、手間と出力の約束が
   変わるので、変えない）。
-- 仕分け（`change triage`）は、エージェントの判定で、人の判定ではない。成り立つと判定した条件は、仕分けた後も、人が
-  判定し直す（`decision judge … --does-not-hold`）か、判断が superseded になるまで `fail` のまま。仕分けた後は、仕分けを
-  求める Action の代わりに、判定し直す Action（`manual_reconsider_condition`）を付ける。Action が残るので、そのときの
-  `check --full` の終了コードは 1 から 4 になる（`--allow-needs` を付ければ 1）。
+- 仕分け（`change triage`）は、エージェントの判定で、人の判定ではない。成り立つと判定した条件は、仕分けた後も、判定が
+  有効な間は、人が判定し直して成り立たないとする（`decision judge … --does-not-hold`）か、判断が superseded になるまで
+  `fail` のまま。判定の期限が過ぎれば、判定の前と同じく `unknown` に戻る。仕分けた後は、仕分けを求める Action の代わりに、
+  判定し直す Action（`manual_reconsider_condition`。最初の判定と同じく、どちらの判定も選べる）を付ける。Action が残るので、
+  そのときの `check --full` の終了コードは 1 から 4 になる（`--allow-needs` を付ければ 1）。
 - 設計の §13.2 の「`--strict` では reviewed のルールだけ」に、「人が記録した `fail` は常に数える」を足す。README の終了コードの
   説明も同じにする。
 
@@ -60,7 +61,7 @@
 
 | 案 | 中身 | 利点 | 欠点 |
 |---|---|---|---|
-| A | `report` は `check` と同じ Action を返す。`unknown` や Action が残れば `needs_input`、終了コード 4（`--allow-needs` で 0）。数えた `fail` があれば 1 | ほかのコマンドと同じ約束になる。封筒が、本文と食い違わない | `report` の終了コードが、いつも 0 ではなくなる。報告をスクリプトで作る人は `--allow-needs` を足す |
+| A | `report` は `check` と同じ Action を返す。`unknown` などの Action が残れば `needs_input`（人を待つ Action があれば `blocked_on_human`）、終了コード 4。`--allow-needs` を付けると、数えた `fail` があれば 1、なければ 0。Action が無いときは、数えた `fail` があれば 1 | ほかのコマンドと同じ約束になる。封筒が、本文と食い違わない | `report` の終了コードが、いつも 0 ではなくなる。報告をスクリプトで作る人は `--allow-needs` を足す |
 | B | Action は空のまま、`done` だけを `false` にする | 終了コードが変わらない | `done` と状態と終了コードの関係が、`report` だけ例外になる |
 | C | いまのまま | 変わらない | 本文に `unknown` があるのに `done: true`。決まりに反する |
 

@@ -85,7 +85,11 @@ export function controlReview(d: Decision, o: Obligation): Action | null {
   });
 }
 
-/** A run cannot count for code no claim of the decision cites, and running it again changes nothing: a review that cites it does. */
+/**
+ * A run cannot count for code no claim of the decision cites, and running it again changes nothing: a review that
+ * cites it does. One request per obligation, the same from the rules, next and explain. A decision's requests ask for
+ * one review, so actionsOf (and next, with mergeActions) merge them into one Action that names each subject.
+ */
 export function citeReview(d: Decision, o: Obligation, subject: string): Action {
   // One ID for the rules, next and explain, as controlReview: a list shows the request once.
   return makeAction(`next:${o.id}:cite`, {
@@ -479,7 +483,8 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       severity: f.severity,
       message: `${f.message} A registered test of this code failed.`,
       evidence: [...f.evidence, { type: "test", obligation: proof.o.id, run: proof.run.run }],
-      actions: [attest(proof, "obligation_failed")],
+      // The finding's own questions (an unstated limit) stay: a failed run answers none of them.
+      actions: [...(f.actions ?? []), attest(proof, "obligation_failed")],
     });
   }
   let proofAction: Action[];

@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import * as z from "zod";
-import { actionsOf, makeAction, workKey } from "../core/actions.ts";
+import { actionsOf, makeAction, mergeActions, workKey } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
@@ -39,9 +39,15 @@ export interface NextOptions {
 function recordActions(m: Model, results: readonly CheckResult[], impacts: readonly ChangeImpact[], linkActions: readonly Action[]): { actions: Action[]; blockedAttest: Set<string> } {
   const ruleActions = actionsOf(results);
   const asked = new Set(ruleActions.flatMap((a) => (a.do.argv[1] === "attest" ? [a.do.argv[2]] : [])));
-  const reviewedDecisions = new Set(
-    ruleActions.flatMap((a) => (a.kind === "resolve_conflict" && a.do.argv[1] === "review" && typeof a.why.params.existing === "string" ? [a.why.params.existing] : [])),
-  );
+  // A decision gets one review request. A rule's request to cite its code still lets next ask about the decision's
+  // other uncited obligations: nextActions merges those requests into one Action, as actionsOf merges the rules'.
+  const reviewOf = (a: Action, cite: boolean) =>
+    a.kind === "resolve_conflict" && a.do.argv[1] === "review" && typeof a.why.params.existing === "string" && (a.why.template === "obligation_code_uncited") === cite
+      ? [a.why.params.existing]
+      : [];
+  const reviewedDecisions = new Set(ruleActions.flatMap((a) => reviewOf(a, false)));
+  const citing = new Set(ruleActions.flatMap((a) => reviewOf(a, true)));
+  const citedByRules = new Set(results.flatMap((r) => r.actions).filter((a) => a.why.template === "obligation_code_uncited").map((a) => a.id));
   const scanBlockedDecisions = new Set(
     ruleActions.flatMap((a) => (a.why.template === "obligation_code_scan_incomplete" ? a.blocking : [])),
   );
@@ -49,26 +55,22 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
   const out: Action[] = [...linkActions];
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
-    for (const o of d.obligations) {
-      // A waiver is a person's call and is not undone here; a current strong pass needs nothing more.
-      if (o.candidate !== d.selected || o.status === "waived") continue;
-      const fresh = obligationCurrent(m, d, o);
-      if (fresh.current) continue;
-      // Running the test again cannot make it count for code no claim cites; one review of the decision can.
-      if (fresh.reason === "uncited") {
-        blockedAttest.add(o.id);
-        if (!reviewedDecisions.has(d.id)) {
-          reviewedDecisions.add(d.id);
-          // One review can cite every subject the decision leaves uncited, so name them all.
-          const uncited = d.obligations.flatMap((x) => {
-            if (x.candidate !== d.selected || x.status === "waived") return [];
-            const r = obligationCurrent(m, d, x);
-            return !r.current && r.reason === "uncited" ? [r.subject] : [];
-          });
-          out.push(citeReview(d, o, [...new Set(uncited)].join(", ")));
-        }
-        continue;
+    // A waiver is a person's call and is not undone here; a current strong pass needs nothing more.
+    const live = d.obligations.flatMap((o) => (o.candidate !== d.selected || o.status === "waived" ? [] : [{ o, fresh: obligationCurrent(m, d, o) }]));
+    // Running the test again cannot make it count for code no claim cites; one review of the decision can. Asked first,
+    // so which review a decision gets never depends on the order of its obligations.
+    for (const { o, fresh } of live) {
+      if (fresh.current || fresh.reason !== "uncited") continue;
+      blockedAttest.add(o.id);
+      // One review cites every subject a decision leaves uncited: a request for each obligation no rule asks about.
+      const ask = citeReview(d, o, fresh.subject);
+      if (!reviewedDecisions.has(d.id) && !citedByRules.has(ask.id)) {
+        citing.add(d.id);
+        out.push(ask);
       }
+    }
+    for (const { o, fresh } of live) {
+      if (fresh.current || fresh.reason === "uncited") continue;
       if (m.code) {
         const depDrift = staleCodeDeps(m, d);
         const gaps = codeScanGaps(m.code);
@@ -76,7 +78,7 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
         const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
         if (!hasUnexaminedDeps && (hasStaleDeps || testChanged(m, o))) {
           blockedAttest.add(o.id);
-          if (!reviewedDecisions.has(d.id)) {
+          if (!reviewedDecisions.has(d.id) && !citing.has(d.id)) {
             reviewedDecisions.add(d.id);
             out.push(
               makeAction(`next:${d.id}:stale-decision`, {
@@ -218,8 +220,8 @@ export function nextActions(m: Model, results: readonly CheckResult[], opts: Nex
   const linking = new Set(linkActions.flatMap((a) => a.blocking));
   const refused = (a: Action) =>
     (a.do.argv[1] === "attest" && (waived.has(a.do.argv[2] ?? "") || blockedAttest.has(a.do.argv[2] ?? ""))) || (a.kind === "link_code" && a.blocking.length === 0 && a.do.argv[1] === "req" && a.do.argv[2] === "link" && linking.has(a.do.argv[3] ?? ""));
-  const seen = new Set<string>();
-  const all = ranked([...actionsOf(results), ...recActions], results).filter((a) => !refused(a) && !seen.has(a.id) && seen.add(a.id));
+  // Requests for the same work merge, as actionsOf merges the rules': a decision's cite requests become one Action.
+  const all = ranked(mergeActions([...actionsOf(results), ...recActions]), results).filter((a) => !refused(a));
   const related = opts.for === undefined ? null : relatedTo(m, opts.for, impacts);
   const kept = related === null ? all : all.filter((a) => a.blocking.some((b) => related.has(b)) || a.do.argv.some((x) => related.has(x)));
   const limit = opts.limit ?? Number.POSITIVE_INFINITY;

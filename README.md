@@ -177,7 +177,7 @@ shortened to one of its six results and one of its four Actions:
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 24,
+      "rule_version": 25,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -206,7 +206,7 @@ shortened to one of its six results and one of its four Actions:
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:11ba481b7ff07bf98d566addfdff20a3bbd04c2b3ce84e1aea360bf3b24fe906",
+      "inputs_digest": "sha256:c93f27ecac19331ec1bdfe77218e65d66e0b4c75c39c9c681bc029e21409d31d",
       "reused": false
     }
   ],
@@ -248,8 +248,9 @@ shortened to one of its six results and one of its four Actions:
 - A reconsider-when condition written as text (`manual`) is judged by a person: `check --full` lists it as `unknown`
   until `decision judge DEC-… --candidate <key> --condition <n> (--holds | --does-not-hold)` records a judgment, which
   lasts until a date (at most 90 days) or until the condition's text changes. A condition judged to hold fails, and
-  `changes` records it as an impact to triage. Triage does not clear the `fail`: it stays until a person judges the
-  condition again (`--does-not-hold`).
+  `changes` records it as an impact to triage. Triage does not clear the `fail`: while the judgment lasts, it stays
+  until a person judges the condition again and finds it does not hold. When the judgment ends, the condition is
+  `unknown` again.
 
 ## Where FlarePlan keeps things
 

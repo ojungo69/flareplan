@@ -28,7 +28,9 @@ beforeEach(async () => {
   await cp(FX("workers/booking-kv"), repo, { recursive: true });
 });
 afterEach(async () => {
-  process.env.FLAREPLAN_HOME = saved;
+  // Assigning undefined would store the string "undefined".
+  if (saved === undefined) delete process.env.FLAREPLAN_HOME;
+  else process.env.FLAREPLAN_HOME = saved;
   await chmod(join(repo, "src/booking.ts"), 0o644).catch(() => {});
   await rm(base, { recursive: true, force: true });
 });

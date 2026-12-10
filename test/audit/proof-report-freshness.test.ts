@@ -110,7 +110,8 @@ it("report and ADR do not present a strong run as passed once the code under tes
     const counts = (await jsonReport(s)).decisions[0]!.obligations;
     expect.soft(notCurrentPass(counts), `JSON report: decisions[0].obligations ${JSON.stringify(counts)} counts it as passed, not stale`).toBe(true);
     const mdLine = (await mdReport(s)).split("\n").find((l) => l.startsWith("- Proof obligations:"));
-    expect.soft(mdLine, "Markdown report: obligations line").toMatch(/passed 0\b|stale/);
+    // As notCurrentPass: the line always names "stale", so only a count of at least one says it.
+    expect.soft(mdLine, "Markdown report: obligations line").toMatch(/passed 0\b|stale [1-9]/);
     // Defect (src/report/madr.ts:205): the ADR written now, next to a stale Confirmation row, says passed, strong.
     const adr = await adrLines(s, d);
     expect(adr.confirmation).toMatch(/\| fail \| stale \|/); // control: the same ADR's Confirmation row is stale

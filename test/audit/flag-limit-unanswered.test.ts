@@ -42,4 +42,13 @@ describe("kv.flag-propagation with the requirement's limit not yet answered", ()
     // The honest behaviour: whether the flag fits the requirement's limit is not established while the limit is unknown.
     expect(r?.status).not.toBe("pass");
   });
+
+  it("keeps asking for the limit while the registered test fails", () => {
+    const failed = withProof(modelWith(undefined), { kind: "propagation-measure", subject: KEY, reviewedByHuman: true, maxSeconds: 3600, status: "failed" });
+    const [r] = kvFlagPropagation.evaluate(failed);
+    expect(r?.status).toBe("fail");
+    // The run is to be fixed and attested again, and the limit is still the person's to state.
+    expect(r!.actions.some((a) => a.do.argv[1] === "attest")).toBe(true);
+    expect(r!.actions.map((a) => a.why.params.field)).toContain("max_propagation_seconds");
+  });
 });

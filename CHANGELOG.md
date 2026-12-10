@@ -32,9 +32,9 @@ All notable changes to FlarePlan are recorded here. The format follows
   `attest` that could not change it.
 - A change impact's `remaining_concerns` lists weak passes and stale or uncited strong passes, not only open and failed
   obligations.
-- A manual condition judged to hold stays a `fail` of `check --full` after its impact is triaged, and now says how to
-  clear it: a person judges it again with `decision judge … --does-not-hold`. Before, that `fail` had no Action. As the
-  Action waits on a person, `check --full` then exits 4, not 1 (1 with `--allow-needs`).
+- A manual condition judged to hold stays a `fail` of `check --full` after its impact is triaged, while the judgment
+  lasts, and now says how to clear it: a person judges it again with `decision judge`. Before, that `fail` had no
+  Action. As the Action waits on a person, `check --full` then exits 4, not 1 (1 with `--allow-needs`).
 - `next --for <REQ>` lists the Action of a requirement whose linked code the scan could not examine. The Action now
   blocks the requirement, and since it asks a person to make the file readable, the state is `blocked_on_human` instead
   of `needs_input` (exit code 4 either way).

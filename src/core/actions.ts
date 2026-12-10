@@ -36,30 +36,33 @@ export const sameWork = (a: Action, b: Action): boolean => workKey(a) === workKe
 
 /** The actions of all results, once each. Equal IDs, and different IDs that ask for the same command, collapse into the first; their `blocking` lists are united. */
 export function actionsOf(results: readonly CheckResult[]): Action[] {
+  return mergeActions(results.flatMap((r) => r.actions));
+}
+
+/** `actions` once each, merged as actionsOf merges the actions of results. */
+export function mergeActions(actions: readonly Action[]): Action[] {
   const out: Action[] = [];
   const byId = new Map<string, number>();
   const byWork = new Map<string, number>();
-  for (const r of results) {
-    for (const a of r.actions) {
-      const wk = workKey(a);
-      const idHit = byId.get(a.id);
-      const wkHit = byWork.get(wk);
-      const i =
-        idHit !== undefined && wkHit !== undefined
-          ? Math.min(idHit, wkHit)
-          : (idHit ?? wkHit ?? -1);
-      if (i < 0) {
-        const idx = out.length;
-        out.push({ ...a, blocking: [...a.blocking] });
-        byId.set(a.id, idx);
-        byWork.set(wk, idx);
-        continue;
-      }
-      const o = out[i]!;
-      o.blocking = [...new Set([...o.blocking, ...a.blocking])];
-      if (a.done_when !== o.done_when && !o.done_when.split("; ").includes(a.done_when)) o.done_when = `${o.done_when}; ${a.done_when}`;
-      if (a.options) o.options = [...new Set([...(o.options ?? []), ...a.options])];
+  for (const a of actions) {
+    const wk = workKey(a);
+    const idHit = byId.get(a.id);
+    const wkHit = byWork.get(wk);
+    const i =
+      idHit !== undefined && wkHit !== undefined
+        ? Math.min(idHit, wkHit)
+        : (idHit ?? wkHit ?? -1);
+    if (i < 0) {
+      const idx = out.length;
+      out.push({ ...a, blocking: [...a.blocking] });
+      byId.set(a.id, idx);
+      byWork.set(wk, idx);
+      continue;
     }
+    const o = out[i]!;
+    o.blocking = [...new Set([...o.blocking, ...a.blocking])];
+    if (a.done_when !== o.done_when && !o.done_when.split("; ").includes(a.done_when)) o.done_when = `${o.done_when}; ${a.done_when}`;
+    if (a.options) o.options = [...new Set([...(o.options ?? []), ...a.options])];
   }
   return out;
 }
