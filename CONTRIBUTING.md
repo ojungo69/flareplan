@@ -88,7 +88,8 @@ the license says.
 
 1. On a branch, set the new version in all three places: `version` in `package.json`, `version` in
    `plugin/.claude-plugin/plugin.json` and `VERSION` in `src/core/output.ts` (`test/version.test.ts` fails if they
-   differ). In `CHANGELOG.md`, turn `Unreleased` into that version with today's date. Open a pull request and merge it
+   differ). Both READMEs show a real envelope with the version in it: `test/readme-example.test.ts` fails until the new
+   output is copied into them. In `CHANGELOG.md`, turn `Unreleased` into that version with today's date. Open a pull request and merge it
    once it meets the merge criteria.
 2. Check out the merged commit on `main` with a clean working tree (`git status` shows nothing) and CI green on it.
    Run `pnpm test:pack`, then `npm publish` (its `prepack` script builds `dist/`).
