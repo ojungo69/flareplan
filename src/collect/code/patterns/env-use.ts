@@ -32,7 +32,7 @@ export function envUses(ctx: Ctx, notes: NotExamined): EnvUse[] {
         const raw = memberName(n);
         const name = envBindingName(raw);
         // env[name] with a computed name, or one that holds a home path: which binding it reads is not visible.
-        if (name === null) notes.push(unreadName(ctx, n, isHomeName(raw)));
+        if (name === null) notes.push(unreadName(ctx, n, raw !== null));
         else out.push({ binding: name, at: n.property, fn });
       } else if (isUncertainEnv(n.object, fn)) {
         const parent = ctx.parent.get(n);
@@ -44,7 +44,7 @@ export function envUses(ctx: Ctx, notes: NotExamined): EnvUse[] {
         for (const p of n.properties) {
           const raw = p.type === "Property" ? keyName(p.key, p.computed) : null;
           const name = envBindingName(raw);
-          if (name === null) notes.push(unreadName(ctx, p, isHomeName(raw)));
+          if (name === null) notes.push(unreadName(ctx, p, raw !== null));
           else out.push({ binding: name, at: p.key, fn });
         }
       } else {

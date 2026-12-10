@@ -211,7 +211,9 @@ describe("remoteRefusal with a computed part in the config", () => {
       ["", env("default", ["*"]), "cloudflare.config.ts#*", "*"],
     ] as const;
     for (const [dynamic, e, path, key] of cases) {
-      expect(refusal([dynamic], env("default", []), e)?.infos).toEqual([
+      // The top level is the first environment (attest decides it by position, as load.ts does): a "default" case is it.
+      const environments = e.name === "default" ? [e] : [env("default", []), e];
+      expect(refusal([dynamic], ...environments)?.infos).toEqual([
         expect.objectContaining({ code: "E_REMOTE_BINDING", path, got: "config_unresolved", fix: expect.objectContaining({ why: { template: "attest_config_dynamic", params: { keys: key } } }) }),
       ]);
     }

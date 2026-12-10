@@ -7,7 +7,7 @@ export const queuesBatchRedelivery: Rule = {
   id: "queues.batch-redelivery",
   summary:
     "A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch.",
-  version: 50,
+  version: 51,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["queues"],

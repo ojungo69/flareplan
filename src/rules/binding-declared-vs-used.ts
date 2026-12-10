@@ -525,17 +525,17 @@ function noConfigResults(rule: Rule, m: Model, uses: Model["code"]["facts"], sco
 const readsHomeName = (m: Model) => m.code.scope.not_examined.some((n) => n.reason === "outside_root" && n.item.endsWith(`: ${HOME_NAME_OMITTED}`));
 
 /**
- * A binding the code reads by a name that holds a home path is not read (decision 21), and unlike a computed `env[x]`
- * a rename fixes it: which binding it is, and whether an environment declares it, is not known, so every environment
- * is unknown until the code reads no such name. Positional subjects: the result holds no config or code text.
- */
-/**
  * Whether an environment's unread key may declare a binding of any kind there, whatever made it unread: a spread over
  * every key, any binding key (a var is a binding too), a producer list, or a key FlarePlan does not know. A field of a
  * read binding (`kv_namespaces.id`) or a key that declares none (`queues.consumers`, `main`) may not.
  */
 const mayDeclare = (u: { key: string }) => u.key === "*" || u.key === "queues.producers" || u.key === HOME_UNKNOWN_KEY || BINDING_KEYS.includes(u.key);
 
+/**
+ * A binding the code reads by a name that holds a home path is not read (decision 21), and unlike a computed `env[x]`
+ * a rename fixes it: which binding it is, and whether an environment declares it, is not known, so every environment
+ * is unknown until the code reads no such name. Positional subjects: the result holds no config or code text.
+ */
 function homeNameResults(rule: Rule, m: Model, config: NonNullable<Model["config"]>, scope: CheckResult["scope"]): CheckResult[] {
   if (!readsHomeName(m)) return [];
   return config.environments.map((_, envIndex) => {

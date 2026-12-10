@@ -135,3 +135,21 @@ describe("review of PR #19", () => {
     expect(showsHomePath("../Users/a/x.ts", "deploy")).toBe(true);
   });
 });
+
+describe("delta review of PR #19", () => {
+  afterEach(() => setHome(null));
+
+  it("a custom home after a run of separators is still found, in values and in keys (C1)", () => {
+    setHome("/srv/profiles/alice");
+    for (const v of ["http://host//srv/profiles/alice", "prefix//srv/profiles/alice/file", "/tmp//srv/profiles/alice", "prefix\\/srv/profiles/alice/x"]) {
+      expect(containsHomePath(v), v).toBe(true);
+      expect(holdsHomePath(v), v).toBe(true);
+    }
+    expect(containsHomePath("..//srv/profiles/alice/x")).toBe(true);
+    expect(containsHomePath("prefix/srv/profiles/alice/x")).toBe(false);
+  });
+
+  it("a home path split by a control character JSON output may delete is found (C2)", () => {
+    expect(holdsHomePath("/Us\ners/alice/file sk-abcdefghij\nklmnopqrst")).toBe(true);
+  });
+});

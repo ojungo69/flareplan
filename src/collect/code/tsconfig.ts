@@ -33,7 +33,8 @@ const hasSecretSegment = (rel: string): boolean =>
 const isRecordablePath = (rel: string): boolean => RelPath.safeParse(rel).success && rel.length <= 300;
 
 function resolveRelTarget(baseDir: string, raw: string): string | null {
-  if (raw.includes("\0") || isAbsoluteConfigPath(raw)) return null;
+  // A string that holds a home path is not read (decision 21), though `..` would erase the home from the path it names.
+  if (raw.includes("\0") || isAbsoluteConfigPath(raw) || containsHomePath(raw)) return null;
   const target = process.platform === "win32" ? raw.replaceAll("\\", "/") : raw;
   const joined = posix.normalize(baseDir === "." ? target : posix.join(baseDir, target));
   // A target that spells a home path is not read (decision 21), as walk.ts does for an import.
@@ -122,9 +123,11 @@ export function createInlineTypeResolver(
     notExaminedList.push({ item: truncated, reason });
   };
 
-  const noteUntrusted = (source: string, rawValue: string) => {
+  // `dir`: the directory a path in `rawValue` is relative to. Such a path is not listed when it shows as a home path,
+  // even through a leading `..` (decision 21).
+  const noteUntrusted = (source: string, rawValue: string, dir?: string) => {
     if (untrustedList.length >= MAX_TSCONFIG_UNTRUSTED) return;
-    if (containsHomePath(rawValue)) return;
+    if (dir === undefined ? containsHomePath(rawValue) : showsHomePath(rawValue, dir)) return;
     const src = source.slice(0, 200);
     const text = rawValue.slice(0, 300);
     const key = `${src}\0${text}`;
@@ -220,32 +223,35 @@ export function createInlineTypeResolver(
     if (!consumeStep(loc)) return { file: null, unreadable: true };
     if (spec.includes("\0") || isAbsoluteConfigPath(spec)) {
       note(loc, "outside_root");
-      noteUntrusted(loc, spec);
+      noteUntrusted(loc, spec, fromDir);
       return { file: null, unreadable: true };
     }
     if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
       note(loc, "other");
-      noteUntrusted(loc, spec);
+      noteUntrusted(loc, spec, fromDir);
       return { file: null, unreadable: true };
     }
     const base = resolveRelTarget(fromDir, spec);
     if (base === null) {
       note(loc, "outside_root");
-      noteUntrusted(loc, spec);
+      noteUntrusted(loc, spec, fromDir);
       return { file: null, unreadable: true };
     }
-    const candidates = base.endsWith(".json") ? [base] : [base, `${base}.json`, posix.join(base, "tsconfig.json")];
+    // A candidate that spells a home path is not probed, and the ones after it neither: the target is not read.
+    const all = base.endsWith(".json") ? [base] : [base, `${base}.json`, posix.join(base, "tsconfig.json")];
+    const home = all.findIndex((cand) => containsHomePath(cand));
+    const candidates = home < 0 ? all : all.slice(0, home);
     for (const cand of candidates) {
       const probed = await probeFile(cand);
       if (probed.status === "file") return { file: cand, unreadable: false };
       if (probed.status === "unreadable") {
         note(loc, probed.reason);
-        noteUntrusted(loc, spec);
+        noteUntrusted(loc, spec, fromDir);
         return { file: null, unreadable: true };
       }
     }
-    note(loc, "other");
-    noteUntrusted(loc, spec);
+    note(loc, home < 0 ? "other" : "outside_root");
+    noteUntrusted(loc, spec, fromDir);
     return { file: null, unreadable: true };
   };
 

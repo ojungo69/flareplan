@@ -240,3 +240,71 @@ describe("review of PR #19: the reader", () => {
     expect(unresolvedOf(c)).toEqual([{ key: "observability", reason: DYNAMIC_REASON }, { key: "observability", ...HOME }]);
   });
 });
+
+describe("delta review of PR #19: the reader", () => {
+  const ts = (value: object, dynamic: RawConfigRead["dynamic"]) =>
+    normalizeConfig({ value, lineOf: () => 1, errors: [], dynamic }, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+
+  it("a string split by a control character that spells a home path once it is deleted is not read (C2)", () => {
+    const c = read({ name: "w", r2_buckets: [{ binding: "R2", bucket_name: "/Us\ners/alice/file sk-abcdefghij\nklmnopqrst" }] });
+    expect(unresolvedOf(c)).toEqual([{ key: "r2_buckets.bucket_name", ...HOME }]);
+    expect(c.environments[0]!.bindings[0]).toMatchObject({ bucket_name: null });
+  });
+
+  it("a var's value that holds a home path, cleared by a part that is not literal, does not make the vars unread for it (C5)", () => {
+    expect(unresolvedOf(ts({ name: "w", vars: { CACHE_DIR: "/home/alice/cache" } }, [{ path: "vars", line: 2, kept: [] }]))).toEqual([{ key: "vars", reason: DYNAMIC_REASON }]);
+    expect(unresolvedOf(ts({ name: "w", vars: { DIR: "/home/alice/x" } }, [{ path: "", line: 2, kept: ["name"] }]))).not.toContainEqual({ key: "vars", ...HOME });
+    const nested = ts({ name: "w", env: { prod: { vars: { DIR: "/home/alice/x" } } } }, [{ path: "", line: 2, kept: ["name"] }]);
+    expect(unresolvedOf(nested)).not.toContainEqual({ key: "env", ...HOME });
+    // A var's name that holds one is still listed.
+    expect(unresolvedOf(ts({ name: "w", vars: { "/home/alice/K": "v" } }, [{ path: "vars", line: 2, kept: [] }]))).toContainEqual({ key: "vars", ...HOME });
+  });
+
+  it("a producer under a part that is not literal is listed under queues, as a producer is (C13, C15)", () => {
+    const c = ts({ name: "w", queues: { producers: [{ binding: "/Users/alice/Q" }] } }, [{ path: "queues.producers[0]", line: 2, kept: [] }]);
+    expect(unresolvedOf(c)).toContainEqual({ key: "queues", ...HOME });
+    expect(unresolvedOf(c)).not.toContainEqual({ key: "unknown_keys", ...HOME });
+  });
+});
+
+describe("second delta review of PR #19: the reader", () => {
+  const ts = (value: object, dynamic: RawConfigRead["dynamic"]) =>
+    normalizeConfig({ value, lineOf: () => 1, errors: [], dynamic }, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+
+  it("C5: an environment named vars is an environment: its main that holds a home path, cleared by a spread, is listed", () => {
+    const c = ts({ name: "w", env: { vars: { main: "/Users/alice/index.ts" } } }, [{ path: "env", line: 2, kept: [] }]);
+    expect(unresolvedOf(c)).toContainEqual({ key: "env", ...HOME });
+  });
+
+  it("C6: a key that holds a home path inside a var's value, over a computed value, leaves the vars read for the home path", () => {
+    const c = ts({ name: "w", vars: { SETTINGS: { "/home/alice/cache": null } } }, [{ path: 'vars.SETTINGS["/home/alice/cache"]', line: 2 }]);
+    expect(unresolvedOf(c)).toEqual([{ key: "vars", reason: DYNAMIC_REASON }]);
+  });
+
+  it("C7: a literal key named queues.producers is a key FlarePlan does not know, not the producer list", () => {
+    const c = ts({ name: "w", "queues.producers": "/home/alice/data", queues: { producers: [] } }, [{ path: "", line: 2, kept: ["queues"] }]);
+    expect(unresolvedOf(c)).toContainEqual({ key: HOME_UNKNOWN_KEY, ...HOME });
+    expect(unresolvedOf(c)).not.toContainEqual({ key: "queues", ...HOME });
+  });
+});
+
+describe("final delta review of PR #19: the reader", () => {
+  const ts = (value: object, dynamic: RawConfigRead["dynamic"]) =>
+    normalizeConfig({ value, lineOf: () => 1, errors: [], dynamic }, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+
+  it("a key named env inside an environment is that environment's data, not a map of environments", () => {
+    const c = ts({ name: "w", env: { prod: { env: { nested: { vars: { DIR: "/home/alice/x" } } } } } }, [{ path: "env.prod", line: 2, kept: [] }]);
+    expect(unresolvedOf(c, "prod").some((u) => u.reason === HOME_PATH_REASON)).toBe(true);
+  });
+
+  it("a literal key named queues.producers, cleared by a part inside it, is a key FlarePlan does not know", () => {
+    const c = ts({ name: "w", "queues.producers": { a: "/home/alice/x" } }, [{ path: '["queues.producers"]', line: 2, kept: [] }]);
+    expect(unresolvedOf(c)).toContainEqual({ key: HOME_UNKNOWN_KEY, ...HOME });
+    expect(unresolvedOf(c)).not.toContainEqual({ key: "queues", ...HOME });
+  });
+
+  it("vars written as a list are no map of var names: a home path in them is listed", () => {
+    const c = ts({ name: "w", vars: [{ "/home/alice/cache": null }] }, [{ path: 'vars[0]["/home/alice/cache"]', line: 2 }]);
+    expect(unresolvedOf(c)).toContainEqual({ key: "vars", ...HOME });
+  });
+});

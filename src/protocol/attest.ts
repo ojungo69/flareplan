@@ -406,6 +406,8 @@ function remoteAllowed(m: Model, argv: readonly string[], obligation: string, le
 /** A key an environment lists as unread that may hide a binding a test can reach. */
 interface HiddenKey {
   env: string;
+  /** The top level, by position as load.ts decides it: a named environment may be called default too. */
+  isTop: boolean;
   key: string;
   /** Unread because a string there holds a home path (decision 21). */
   home: boolean;
@@ -425,8 +427,8 @@ function hiddenKeys(config: ProjectConfig): HiddenKey[] {
   const homeHides = (u: EnvConfig["unresolved"][number]) => u.reason === HOME_PATH_REASON && (REACHING_KEYS.has(u.key) || u.key === HOME_UNKNOWN_KEY);
   const hides = (u: EnvConfig["unresolved"][number]) =>
     u.key === "*" || u.key === "env" || (REACHING_KEYS.has(u.key) && computed.has(u.key)) || homeHides(u);
-  return config.environments.flatMap((env) =>
-    env.unresolved.filter(hides).map((u) => ({ env: env.name, key: u.key, home: u.reason === HOME_PATH_REASON, inherited: u.inherited === true })),
+  return config.environments.flatMap((env, envIndex) =>
+    env.unresolved.filter(hides).map((u) => ({ env: env.name, isTop: envIndex === 0, key: u.key, home: u.reason === HOME_PATH_REASON, inherited: u.inherited === true })),
   );
 }
 
@@ -436,8 +438,8 @@ function hiddenKeys(config: ProjectConfig): HiddenKey[] {
  */
 function hiddenPath(file: string, h: HiddenKey): string {
   if (h.key === HOME_UNKNOWN_KEY) return file;
-  const scope = h.env === "default" || h.inherited ? "" : `env.${h.env}.`;
-  return `${file}#${scope}${h.key}`.slice(0, 300);
+  const scope = h.isTop || h.inherited ? "" : `env.${h.env}.`;
+  return `${file}#${scope}${h.key}`;
 }
 
 /** The refusal for keys that may hide a binding a test can reach: one error per place, the first with the Action. */
@@ -461,8 +463,8 @@ function hiddenRefusal(config: ProjectConfig, hidden: readonly HiddenKey[], obli
     argv: ["attest", obligation],
     doneWhen: `${asked.join(", and ")}, so every binding a test can reach is known`,
   });
-  // A key each environment takes from the top level is one place.
-  const paths = [...new Set(hidden.map((h) => hiddenPath(config.file, h)))];
+  // A key each environment takes from the top level is one place. Deduplicated in full, then cut to fit an error.
+  const paths = [...new Set(hidden.map((h) => hiddenPath(config.file, h)))].map((p) => p.slice(0, 300));
   const infos = paths.map((path, i): ErrorInfo => ({ code: "E_REMOTE_BINDING", path, expected, got: "config_unresolved", ...(i === 0 ? { fix } : {}) }));
   return new RemoteBindingRefusal(infos, []);
 }

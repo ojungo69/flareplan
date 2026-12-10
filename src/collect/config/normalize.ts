@@ -425,32 +425,83 @@ function clearContainer(root: Obj, path: (string | number)[], kept: string[] | u
   const container = holder ? path : path.slice(0, -1);
   const target = holder ? here : valueAt(root, container);
   const keep = new Set(holder ? (kept ?? []) : []);
-  const dropped = homeDropped(target, keep);
+  const { scope, rel } = scopeOf(container);
+  const dropped = homeDropped(target, keep, rel, scope === null);
   if (Array.isArray(target)) target.length = 0;
   else if (isObj(target)) for (const k of Object.keys(target)) if (!keep.has(k)) delete target[k];
   return { container, dropped };
 }
 
 /**
- * What clearing `target`, but for its `keep` keys, drops that holds a home path, which is then listed though it is gone
- * (decision 21): each key whose value holds one by its name, HOME_UNKNOWN_KEY for a key whose own name does, and "*"
- * when an entry of a list does.
+ * What clearing `target`, at `rel` below its scope, but for its `keep` keys, drops that holds a home path, which is then
+ * listed though it is gone (decision 21): each key whose value holds one by its name, HOME_UNKNOWN_KEY for a key whose
+ * own name does, and "*" when an entry of a list does. Of a scope's `vars`, only the names count (see scopeKeyHolds).
  */
-function homeDropped(target: unknown, keep: ReadonlySet<string>): string[] {
+function homeDropped(target: unknown, keep: ReadonlySet<string>, rel: readonly (string | number)[], top: boolean): string[] {
+  if (rel[0] === "vars") return varNamesDropped(target, keep, rel);
   if (Array.isArray(target)) return target.some(holdsHomeDeep) ? ["*"] : [];
   if (!isObj(target)) return [];
+  const holds = droppedKeyHolds(rel, top);
   return Object.keys(target)
-    .filter((k) => !keep.has(k) && (home(k) || holdsHomeDeep(target[k])))
+    .filter((k) => !keep.has(k) && holds(k, target[k]))
     .map((k) => (home(k) ? HOME_UNKNOWN_KEY : k));
 }
 
 /**
- * The keys of a scope to list as unread for what a clear dropped that holds a home path: each by its own name when the
- * scope itself was cleared (`rel` is empty), else the key the clear sits in.
+ * How a key of a cleared container holds a home path: as a key of a scope, as an environment of `env` (only the top
+ * level's `env` maps environments), or plainly.
  */
-function droppedKeys(rel: readonly (string | number)[], dropped: readonly string[], lostKey: string): readonly string[] {
-  if (rel.length === 0) return dropped;
-  return dropped.length > 0 ? [lostKey] : [];
+function droppedKeyHolds(rel: readonly (string | number)[], top: boolean): (k: string, x: unknown) => boolean {
+  if (rel.length === 0) return (k, x) => scopeKeyHolds(k, x, top);
+  if (top && rel.length === 1 && rel[0] === "env") return (name, e) => home(name) || envScopeHolds(e);
+  return (k, x) => home(k) || holdsHomeDeep(x);
+}
+
+/**
+ * Whether a key of a scope (the top level or an environment) holds a home path in what the reader reads. Of the scope's
+ * `vars`, only the names: a var's value is kept as its type and length only, so a home path in it is read (decision 21).
+ * The rule goes by position: a key named `vars` anywhere else, or an environment named `vars`, is read as any other;
+ * so is a key named `env` inside an environment (`top` is false there): only the top level's `env` maps environments.
+ */
+function scopeKeyHolds(k: string, x: unknown, top: boolean): boolean {
+  if (home(k)) return true;
+  if (k === "vars") return isObj(x) && Object.keys(x).some(home);
+  if (top && k === "env") return isObj(x) ? Object.entries(x).some(([name, e]) => home(name) || envScopeHolds(e)) : holdsHomeDeep(x);
+  return holdsHomeDeep(x);
+}
+
+/** Whether an environment's own keys hold a home path in what the reader reads. */
+const envScopeHolds = (scope: unknown) => (isObj(scope) ? Object.entries(scope).some(([k, x]) => scopeKeyHolds(k, x, false)) : holdsHomeDeep(scope));
+
+/** Of a cleared `vars`, only a var's name counts, and inside a var's value nothing does (decision 21). */
+function varNamesDropped(target: unknown, keep: ReadonlySet<string>, rel: readonly (string | number)[]): string[] {
+  if (rel.length > 1 || !isObj(target)) return [];
+  return Object.keys(target).some((k) => !keep.has(k) && home(k)) ? ["*"] : [];
+}
+
+/** Whether the first key of `path` that holds a home path sits inside a var's value, which is read (decision 21). */
+function homeInVarValue(path: (string | number)[]): boolean {
+  const { rel } = scopeOf(path);
+  return rel[0] === "vars" && typeof rel[1] === "string" && rel.findIndex(home) > 1;
+}
+
+/**
+ * The keys of its scope a clear leaves unread for a home path, by the names `homeKey` gives: the key it clears, when the
+ * part sits under a key that holds one (the container drops a computed value's own key, so the path shows it) or the
+ * clear drops a literal one; or each key the clear drops by its own name, when the scope itself was cleared.
+ */
+function homeLostKeys(
+  path: (string | number)[], rel: readonly (string | number)[], dropped: readonly string[], lostKey: string, homeKey: (key: string) => string,
+): string[] {
+  // A producer list's entries are listed under `queues`, as one whose binding name holds a home path is; a literal key
+  // that only spells queues.producers is not that list.
+  const producers = rel[0] === "queues" && rel[1] === "producers";
+  const cleared = homeKey(producers ? "queues" : lostKey);
+  const out: string[] = [];
+  if (upToHome(path).length < path.length && !homeInVarValue(path)) out.push(cleared);
+  if (rel.length === 0) out.push(...dropped.map(homeKey));
+  else if (dropped.length > 0) out.push(cleared);
+  return out;
 }
 
 /**
@@ -522,10 +573,7 @@ function clearDynamic(root: Obj, dynamic: RawConfigRead["dynamic"], known: (key:
     }
     const lostKey = lostKeyOf(rel, d.kept);
     add(out.lost, scope, lostKey);
-    // The part sits under a key that holds a home path (the container drops a computed value's own key, so the path
-    // is what shows it), or the clear drops a literal one: the key it clears is unread for the home path as well.
-    if (upToHome(path).length < path.length) add(out.homeLost, scope, homeKey(lostKey));
-    for (const k of droppedKeys(rel, dropped, lostKey)) add(out.homeLost, scope, homeKey(k));
+    for (const k of homeLostKeys(path, rel, dropped, lostKey, homeKey)) add(out.homeLost, scope, k);
   }
   return out;
 }
@@ -536,6 +584,8 @@ function topEnvOf(root: Obj, dyn: Lost, envsUnread: boolean, configDir: string):
   for (const k of dyn.lost.get(null) ?? []) top.unresolved.push({ key: k, reason: DYNAMIC_REASON });
   for (const k of dyn.homeLost.get(null) ?? []) addUnresolved(top.unresolved, k, HOME_PATH_REASON);
   if (root.env !== undefined && !isObj(root.env)) top.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
+  // A spread over the whole top level may set `env` too: unless one is written after it, the environments are not known.
+  if (root.env === undefined && dyn.lost.get(null)?.has("*")) addUnresolved(top.unresolved, "env", DYNAMIC_REASON);
   // An environment whose name holds a home path is not read: its key, `env`, is unresolved as a computed one is.
   if (envsUnread) addUnresolved(top.unresolved, "env", HOME_PATH_REASON);
   if (Object.keys(root).some(home)) addUnresolved(top.unresolved, HOME_UNKNOWN_KEY, HOME_PATH_REASON);

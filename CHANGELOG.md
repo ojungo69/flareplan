@@ -132,8 +132,8 @@ Found by an audit of the trust boundaries; each fix comes with a test under `tes
   now checks against its parent's home directory: the read is a scan gap of its own (`outside_root`), and
   `binding.declared-vs-used` reports each environment as `unknown` until the code reads no such name; before, it was
   reported as undeclared, with the path printed. A string is checked as output would show it: without the hidden
-  characters JSON output drops, and with the spaces the Markdown and HTML reports put for them (`/U\u200Bsers/…`,
-  with a zero-width space, also inside a leading `..`). A home directory ends at a closing quote, bracket or space as
+  characters JSON output drops, also with every control character dropped, and with the spaces the Markdown and HTML
+  reports put for them (`/U\u200Bsers/…`, with a zero-width space, also inside a leading `..`). A home directory ends at a closing quote, bracket or space as
   at a `/`, a backslash in a path is read both as a separator and as part of a name, and a key or a name is checked
   also after a `.` or `#`, where FlarePlan joins it into labels. A path that starts with `.` or `..` and spells one
   only on its way into the repository (`./Users/<name>/../../src/index.ts`) is read but never printed; any other path
@@ -151,12 +151,13 @@ Found by an audit of the trust boundaries; each fix comes with a test under `tes
   the field (`kv_namespaces.id`, `queues.queue`), so it hides no binding: a producer whose queue holds one no longer
   makes `attest` refuse a local run, a Durable Object export or migration keeps its classes, and a migrations path
   that holds one hides only its own D1 binding's migrations, whose schema is then unknown, as for a literal empty one.
-  `d1.check-then-act` (59) then reports a check-then-act INSERT there as `unknown`, never `fail`, and the rules that
-  check a test's proof hold the scan as incomplete, as they do for a binding name the code reads that holds one
-  (`kv.atomic-requirement` 27, `kv.flag-propagation` 52, `queues.batch-redelivery` 50, `queues.idempotency` 42).
+  `d1.check-then-act` (60) then reports a check-then-act INSERT there as `unknown`, never `fail`, and the rules that
+  check a test's proof hold the scan as incomplete, as they do for a binding name the code reads that holds one, and
+  count a code key in its file as not examined, never absent (`kv.atomic-requirement` 28, `kv.flag-propagation` 53,
+  `queues.batch-redelivery` 51, `queues.idempotency` 43, `evidence.integrity` 16).
   A queue consumer whose dead letter queue holds one is read, and asked for a dead letter queue without it; an
   environment that is not read counts as one that may hold a producer in any account, and `discover` confirms no
-  product in use while one is not read. A Durable Object binding whose `class_name` is not written
+  product in use while one is not read, or while a spread over the whole top level may add one. A Durable Object binding whose `class_name` is not written
   literally is `unknown` with its own question (`do_class_unresolved`), not asked to declare an empty class name.
 
 ## [0.1.0] - 2026-12-10

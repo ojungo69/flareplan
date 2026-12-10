@@ -69,10 +69,11 @@ export function containsHomePath(value: string): boolean {
 
 /**
  * containsHomePath, where in a key or a name "." and "#" also end a word. Each form output can show is checked: as
- * written, with hidden characters dropped (JSON output) and with them turned into spaces (the reports). One pass each.
+ * written; with line breaks as spaces and hidden characters dropped (JSON output); with every control character dropped
+ * too (JSON output's last redaction pass); and with hidden characters as spaces (the reports). One pass each.
  */
 function containsIn(value: string, key: boolean): boolean {
-  return [...new Set([value, shownForm(value), spacedForm(value)])].some((form) => holdsAsWritten(form, key));
+  return [...new Set([value, shownForm(value), value.replace(UNSAFE, ""), spacedForm(value)])].some((form) => holdsAsWritten(form, key));
 }
 
 function holdsAsWritten(value: string, key: boolean): boolean {
@@ -80,8 +81,14 @@ function holdsAsWritten(value: string, key: boolean): boolean {
   if ((key ? KEY_HOME_RE : STANDARD_HOME_RE).test(norm)) return true;
   const home = oneSlash(currentHome()).replace(/\/$/, "").toLowerCase();
   if (home.length <= 1 || /^[a-z]:$/.test(home)) return false;
-  const lower = norm.toLowerCase();
   const before = key ? KEY_BEFORE_HOME : BEFORE_HOME;
+  // With runs of separators collapsed (`/srv//profiles` is the home) and as written (in `host//srv`, a `/` before the
+  // home still starts it).
+  return [...new Set([norm, value.replaceAll("\\", "/")])].some((form) => homeAt(form.toLowerCase(), home, before));
+}
+
+/** Whether `home` is in `lower` as a whole path: after a boundary, and before a separator, a delimiter or the end. */
+function homeAt(lower: string, home: string, before: RegExp): boolean {
   for (let pos = lower.indexOf(home); pos >= 0; pos = lower.indexOf(home, pos + 1)) {
     const end = pos + home.length;
     if ((pos === 0 || before.test(lower[pos - 1]!)) && (end === lower.length || AFTER_HOME.test(lower[end]!))) return true;

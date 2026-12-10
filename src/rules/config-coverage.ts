@@ -35,7 +35,8 @@ export const configCoverage: Rule = {
     const c = m.config;
     if (!c) return [];
     return c.environments.flatMap((env, envIndex) => {
-      // In code-unit order, as the keys are distinct: the order of params.keys must not depend on a locale.
+      // The compare function is there for the analyzer (SonarCloud S2871 flags a bare sort()): distinct keys sort by
+      // code unit either way.
       const keys = [...new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON).map((u) => (HOME_CHECKED.includes(u.key) ? u.key : HOME_UNKNOWN_KEY)))].sort((a, b) => (a < b ? -1 : 1));
       if (keys.length === 0) return [];
       const place = `environments[${envIndex}]`;

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { buildCodeSnapshot } from "../../src/collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotUntrusted } from "../../src/collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { HOME_PATH_REASON, normalizeConfig } from "../../src/collect/config/normalize.ts";
 import { readJsonc, type RawConfigRead } from "../../src/collect/config/read.ts";
@@ -480,5 +480,72 @@ describe("PR #19, C5: a migrations path whose backslash, read as part of a name,
     expect(archive).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
     expect(linkedStatus(snap, archive.key)).toBe("unknown");
     expect(JSON.stringify(snap.scope.not_examined)).not.toMatch(/\.\.\/Users\/|Users\/alice/);
+  });
+});
+
+describe("delta review of PR #19", () => {
+  const ts = (value: object, dynamic: RawConfigRead["dynamic"]) =>
+    normalizeConfig({ value, lineOf: () => 1, errors: [], dynamic }, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+  const TYPED = {
+    "src/index.ts": 'import { type Foo } from "./foo";\nexport default { fetch() { const f: Foo = "x"; return new Response(f); } };\n',
+    "src/foo.ts": "export type Foo = string;\nexport const bar = 1;\n",
+  };
+  const extendsScan = (spec: string, files: Record<string, string>) =>
+    scan({ "wrangler.jsonc": JSON.stringify({ name: "w", main: "src/index.ts" }), "tsconfig.json": JSON.stringify({ extends: spec }), ...TYPED, ...files });
+
+  it("C6: an extends target that holds a home path before `..` erases it is not read", async () => {
+    const snap = await extendsScan("./fixtures,/home/alice/../../../base.json", { "base.json": JSON.stringify({ compilerOptions: {} }) });
+    expect(snap.files.map((f) => f.path)).not.toContain("base.json");
+    expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends", reason: "outside_root" });
+    // A path that only climbs through a repository directory named Users is still read.
+    const plain = await extendsScan("./Users/alice/../../base.json", { "base.json": JSON.stringify({ compilerOptions: {} }) });
+    expect(plain.files.map((f) => f.path)).toContain("base.json");
+  });
+
+  it("C7: an extends candidate that spells a home path is not read; apps/home/tsconfig.json still is", async () => {
+    const snap = await extendsScan("./fixtures,/home", { "fixtures,/home/tsconfig.json": JSON.stringify({ compilerOptions: {} }) });
+    expect(snap.files.map((f) => f.path)).not.toContain("fixtures,/home/tsconfig.json");
+    expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends", reason: "outside_root" });
+    const apps = await extendsScan("./apps/home", { "apps/home/tsconfig.json": JSON.stringify({ compilerOptions: {} }) });
+    expect(apps.files.map((f) => f.path)).toContain("apps/home/tsconfig.json");
+  });
+
+  it("C11: attest names a named environment called default by its own path, not the top level's", () => {
+    const c = config({ name: "w", main: "src/index.ts", kv_namespaces: [{ binding: "/Users/x/A", id: ID }], env: { default: { kv_namespaces: [{ binding: "/Users/x/B", id: ID }] } } });
+    const refusal = remoteRefusal(model({ config: c }), [], new Set(), OBL);
+    expect(refusal?.infos.map((i) => i.path)).toEqual(["wrangler.jsonc#kv_namespaces", "wrangler.jsonc#env.default.kv_namespaces"]);
+  });
+
+  it("C12, U2: each path is cut to 300 characters, after paths are deduplicated in full", () => {
+    const file = `${"d/".repeat(149)}w.jsonc`.slice(0, 299);
+    const top = (unresolved: { key: string; reason: string }[]) => ({ ...config({ name: "w" }), file, environments: [{ ...config({ name: "w" }).environments[0]!, unresolved }] });
+    // A key name that holds a home path points at the config as a whole: cut too (C12).
+    const home = remoteRefusal(model({ config: { ...top([{ key: "unknown_keys", reason: HOME_PATH_REASON }]), file: `${file}xyz` } }), [], new Set(), OBL);
+    expect(home?.infos.map((i) => i.path?.length)).toEqual([300]);
+    // Two places whose paths share their first 300 characters stay two (U2).
+    const long = remoteRefusal(model({ config: top([{ key: "kv_namespaces", reason: HOME_PATH_REASON }, { key: "r2_buckets", reason: HOME_PATH_REASON }]) }), [], new Set(), OBL);
+    expect(long?.infos.map((i) => i.path?.length)).toEqual([300, 300]);
+  });
+
+  it("C13, C15: a producer under a part that is not literal asks for queues without a home path, in config.coverage and the DLQ rule", () => {
+    const c = ts({ name: "w", queues: { producers: [{ binding: "/Users/alice/Q" }], consumers: [{ queue: "main", dead_letter_queue: "dlq" }, { queue: "dlq" }] } }, [{ path: "queues.producers[0]", line: 2, kept: [] }]);
+    const [coverage] = configCoverage.evaluate(model({ config: c }));
+    expect(coverage!.actions[0]!.done_when).toBe("the names and values in queues of this environment's Wrangler config hold no home-directory path");
+    const dlqResult = queuesConsumerDlq.evaluate(model({ config: c })).find((r) => r.actions.some((a) => a.why.template === "dlq_producers_unresolved"))!;
+    expect(dlqResult.message).toContain("or holds a home-directory path");
+    expect(dlqResult.actions[0]!.done_when).toContain("literal queues.producers config that holds no home-directory path");
+  });
+});
+
+describe("second delta review of PR #19", () => {
+  it("C1: an extends that spells a home path after a leading `..` is neither read nor listed in untrusted[]", async () => {
+    const snap = await scan({
+      "wrangler.jsonc": JSON.stringify({ name: "w", main: "src/index.ts" }),
+      "tsconfig.json": JSON.stringify({ extends: "../Users/alice/base.json" }),
+      "src/index.ts": 'import { type Foo } from "./foo";\nexport default { fetch() { const f: Foo = "x"; return new Response(f); } };\n',
+      "src/foo.ts": "export type Foo = string;\nexport const bar = 1;\n",
+    });
+    expect(snap.scope.not_examined).toContainEqual({ item: "tsconfig.json#extends", reason: "outside_root" });
+    expect(JSON.stringify(codeSnapshotUntrusted(snap))).not.toContain("Users/alice");
   });
 });
