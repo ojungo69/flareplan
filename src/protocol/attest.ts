@@ -290,6 +290,10 @@ function checkTestArgs(args: readonly string[], node: boolean): void {
 
 function checkControlEnv(env: Record<string, string>): void {
   for (const name of Object.keys(env)) {
+    // The template names this variable; a record that lists it gets the reason instead of the general rule.
+    if (name === NEGATIVE_CONTROL_VAR) {
+      throw notAllowed(name, `nothing for ${NEGATIVE_CONTROL_VAR}: attest sets ${NEGATIVE_CONTROL_VAR}=1 itself on the negative-control run, so remove it from negative_control.env`, "negative_control.env");
+    }
     if (!ENV_NAME.test(name) || CREDENTIAL_NAME.test(name) || RUNNER_NAME.test(name)) {
       throw notAllowed(name, "a negative-control variable for the code under test: no credentials and no runner settings", "negative_control.env");
     }

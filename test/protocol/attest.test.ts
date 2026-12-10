@@ -1139,6 +1139,15 @@ describe("flareplan attest", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("says, when a record lists the negative-control variable, that attest sets it itself", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s, { negativeControl: { env: { FLAREPLAN_NEGATIVE_CONTROL: "1" }, expect: "fail" }, key: "control-own-var" });
+    const res = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
+    expect(res.env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "negative_control.env", got: "FLAREPLAN_NEGATIVE_CONTROL" });
+    expect(res.env.errors[0]!.expected).toContain("attest sets FLAREPLAN_NEGATIVE_CONTROL=1 itself on the negative-control run");
+    expect(calls).toHaveLength(0);
+  });
+
   it("never reads or runs a secrets file a record names as its test", async () => {
     await writeUserConfig(s);
     // macOS opens `.DEV.VARS` and `.dev.varſ` (long s) as `.dev.vars`, and safePath opens `.dev.vars/.` as `.dev.vars`.

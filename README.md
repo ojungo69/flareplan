@@ -114,10 +114,14 @@ flareplan init --json
 flareplan start "Two customers must never both get the same booking slot" --json
 flareplan req answer REQ-… Q-priority --value must --json    # start's Actions ask questions; a person answers this one
 flareplan req answer REQ-… Q-capabilities --value single-winner,atomic-conditional-write --json
-flareplan req link REQ-… --code kv.read-then-write:src/booking.ts#claimSlot --json   # the link_code Action lists the keys
+flareplan req link REQ-… --code 'kv.read-then-write:src/booking.ts#claimSlot' --json   # the link_code Action lists the keys
 flareplan check --json
 flareplan inspect --account --json        # optional: a read-only listing of the account through cf
 ```
+
+An answer can open follow-up questions (for this requirement, the slot model, the source of truth and other writers):
+answer every `ask_user` Action that `start` and `req` return. `inspect --account` needs `cf` signed in to the account;
+without it, the Action to take a snapshot stays open and the account checks stay `unknown`.
 
 Run `flareplan help` to list the commands, and `flareplan <command> --help` for one command's usage.
 
