@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEnvelope, printEnvelope, VERSION } from "../../src/core/output.ts";
+import { buildEnvelope, jsonShowsAsIs, printEnvelope, shownAsIs, VERSION } from "../../src/core/output.ts";
 import { type Action, Envelope, type ErrorInfo } from "../../src/core/schema/actions.ts";
 
 const action = (actor: Action["actor"], blocking: string[] = []): Action => ({
@@ -148,5 +148,20 @@ describe("printEnvelope text mode", () => {
       actions: [{ ...action("agent"), do: { argv: ["flareplan", "next", "a".repeat(454), token] } }],
     }));
     expect(printEnvelope(envelope, "text").includes(token.slice(0, 12))).toBe(false);
+  });
+});
+
+// What a person copies from the output must be the string FlarePlan compares: an answer is offered only for those.
+describe("shownAsIs and jsonShowsAsIs", () => {
+  const TOKEN40 = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd";
+  it("takes a plain name, and one of exactly 300 characters in untrusted[]", () => {
+    for (const s of ["prod", "x".repeat(300)]) expect([shownAsIs(s), jsonShowsAsIs(s)], s).toEqual([true, true]);
+  });
+  it("refuses what output redacts or hides, in both", () => {
+    for (const s of [TOKEN40, `p-${"0123456789ABCDEF".repeat(2)}`, "/Users/x"]) expect([shownAsIs(s), jsonShowsAsIs(s)], s).toEqual([false, false]);
+  });
+  it("refuses in untrusted[] what it changes for display, while JSON keeps a line break", () => {
+    for (const s of ["prod\nblue", "prod\tblue", "prod\u202eblue", "x".repeat(301)]) expect(shownAsIs(s), JSON.stringify(s)).toBe(false);
+    expect(jsonShowsAsIs("prod\nblue")).toBe(true);
   });
 });

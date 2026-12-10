@@ -73,11 +73,15 @@ describe("config.plaintext-secret", () => {
       const [r] = configPlaintextSecret.evaluate(model({ config: { ...config, environments: [apiToken(env)] } }));
       return [r!.actions[0]!.options, r!.actions[0]!.done_when.includes("plain_vars")];
     };
-    // Control: "<290 a>.API_TOKEN" is 300 characters.
-    expect(asked("a".repeat(290))).toEqual([["secret", "not-a-secret"], true]);
-    expect(asked("a".repeat(291))).toEqual([["secret"], false]);
-    const listed = ProjectSettings.parse({ ...settings, plain_vars: [`${"a".repeat(291)}.API_TOKEN`] });
-    const m = model({ config: { ...config, environments: [apiToken("a".repeat(291))] }, settings: listed });
+    // Control: "<290 x>.API_TOKEN" is 300 characters, and JSON keeps a line break. ("x", not "a": 32 a's may be an
+    // account ID's hex digits.)
+    expect(asked("x".repeat(290))).toEqual([["secret", "not-a-secret"], true]);
+    expect(asked("prod\nblue")).toEqual([["secret", "not-a-secret"], true]);
+    expect(asked("x".repeat(291))).toEqual([["secret"], false]);
+    // Output redacts what looks like a secret or an account ID the run knows, so the subject shown is not the one compared.
+    for (const env of ["AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd", "preview-0123456789abcdef0123456789abcdef"]) expect(asked(env), env).toEqual([["secret"], false]);
+    const listed = ProjectSettings.parse({ ...settings, plain_vars: [`${"x".repeat(291)}.API_TOKEN`] });
+    const m = model({ config: { ...config, environments: [apiToken("x".repeat(291))] }, settings: listed });
     expect(configPlaintextSecret.evaluate(m)[0]).toMatchObject({ status: "not_applicable" });
   });
 

@@ -57,9 +57,11 @@
   （深刻度 `info`、出所 `observed`、message は「`flareplan.yaml` の `plain_vars` に並び、秘密ではないと記録されている」。
   FlarePlan が確かめたのは記録があることだけなので、人が確かめたとは書かない）。並んでいない `var` は、
   これまでどおり `unknown`。結果が変わるので、ルールの `version` を 2 から 3 にする（レビューの後の直しで 4、
-  同じ文字列を出す `var` の直しで 5、Action の ID の形の直しで 6）。結果の `subject` は 300 文字で切られる
-  （`src/rules/types.ts` の `SUBJECT_MAX`）ので、それより長い `subject` は写せない。そのときは Action に
-  `plain_vars` の道を出さない（`options` は `secret` だけ）。`subject` の全体を書いた項目は、これまでどおり読む。
+  同じ文字列を出す `var` の直しで 5、Action の ID の形の直しで 6、写せない `subject` の直しで 7）。結果の `subject` は 300 文字で切られる
+  （`src/rules/types.ts` の `SUBJECT_MAX`）ので、それより長い `subject` は写せない。出力が伏せる文字列（秘密に見える
+  文字列、32 桁の 16 進数の並び、ホームのパス）を含む `subject` も同じ（`src/core/output.ts` の `jsonShowsAsIs`。JSON は
+  改行をそのまま保つので、改行は妨げない）。そのときは Action に `plain_vars` の道を出さない（`options` は `secret`
+  だけ）。`subject` の全体を書いた項目は、これまでどおり読む。
 - レビューの後で足した: 最上位と、`default` という名前の名前付きの環境は、どちらも環境の名前が `default` なので、
   同じ名前の `var` の `subject` が同じになり、一つの項目が、別のアカウントかもしれない二つの環境の `var` に当たる。
   そこで、ほかの環境と名前が同じ環境では `plain_vars` を読まず、Action の `done_when` にも `plain_vars` の道を
@@ -261,12 +263,14 @@ A の鍵（キューの名前だけ）では、ある環境やアカウントの
   答えを記録する場所と鍵の形（`keyed <environment>.<queue name>`）を書く。環境の名前も設定の文字列なので書かない。
   エージェントは、環境とキューの名前を `untrusted[]` の `.env`、`.queue`、`.dead_letter_queue` から取る。ルールの
   `version` を 14 から 15 にする（レビューの後の直しで 16、名前が同じ環境の直しで 17。no_message_loss の要件が
-  あるあいだは `accept-loss` を `options` に出さない直しで 18。下の直しで 19）。
+  あるあいだは `accept-loss` を `options` に出さない直しで 18。下の直しで 19 と 20）。
 - PR 全体のレビュー（GitHub の CodeRabbit）の後で足した: `untrusted[]` は、改行と見えない文字を空白にするか除き、
-  300 文字で切る（ホームのパスを含む文字列は載せない）。そうした環境の名前から写した鍵は、ルールが読む鍵と同じに
-  ならず、答えても `unknown` が残る。そこで、`untrusted[]` が環境の名前をそのままは見せないときは、Action の
-  `options` と `done_when` に `queue_answers` の道を出さない（真にならない道を示さないため）。そのままの鍵で記録された
-  答えは、これまでどおり読む（その鍵は一つのキューだけを指すので）。
+  300 文字で切る。秘密に見える文字列と、その実行が知るアカウント ID（32 桁の 16 進数）は伏せ、ホームのパスを含む
+  文字列は載せない。そうした名前から写した鍵は、ルールが読む鍵と同じにならず、答えても `unknown` が残る。そこで、
+  `untrusted[]` が環境の名前かキューの名前をそのままは見せないとき（`src/core/output.ts` の `shownAsIs`）は、Action の
+  `options` と `done_when` に `queue_answers` の道を出さない（真にならない道を示さないため）。アカウント ID は実行
+  ごとに違うので、32 桁の 16 進数の並びがあれば、見せないものとして扱う。そのままの鍵で記録された答えは、これまで
+  どおり読む（その鍵は一つのキューだけを指すので）。
 
 ## 監査の F7（判断を要さない直し）: 人が退けた事実を引く判断
 

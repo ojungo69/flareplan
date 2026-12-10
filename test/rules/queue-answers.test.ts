@@ -147,21 +147,24 @@ describe("queues.consumer-dlq and queue_answers", () => {
   });
 
   // The config takes any environment name, a line break included, so the key has to take it too.
-  // untrusted[] shows a name with its line breaks as spaces, without hidden characters, and clipped at 300 characters.
-  // An answer is offered only for a name it shows as it is; an answer recorded under the exact name still counts.
-  it("offers an answer only where untrusted[] shows the environment's name as it is", () => {
-    const asked = (name: string) => {
+  // untrusted[] shows a name with its line breaks as spaces, without hidden characters, and clipped at 300 characters;
+  // it redacts what looks like a secret or an account ID the run knows, and lists no home path. An answer is offered
+  // only for names it shows as they are; an answer recorded under the exact key still counts.
+  it("offers an answer only where untrusted[] shows the environment's and the queue's names as they are", () => {
+    const asked = (name: string, queue = "orders") => {
       const m = withEnvs({ ...heuristicModel("notify-queue"), requirements: [] }, (env) => [
-        { ...env, name, queue_consumers: [{ ...env.queue_consumers[0]!, queue: "orders", dead_letter_queue: null }] },
+        { ...env, name, queue_consumers: [{ ...env.queue_consumers[0]!, queue, dead_letter_queue: null }] },
       ]);
       const [r] = queuesConsumerDlq.evaluate(m);
       return [r!.actions[0]!.options, r!.actions[0]!.done_when.includes("queue_answers")];
     };
-    // Control: a name of exactly 300 characters is shown whole.
-    expect(asked("a".repeat(300))).toEqual([["add-dlq", "accept-loss"], true]);
-    for (const name of ["prod\nblue", "prod\tblue", "prod\u202eblue", "a".repeat(301)]) {
+    // Control: a name of exactly 300 characters is shown whole. ("x", not "a": 32 a's may be an account ID's hex digits.)
+    expect(asked("x".repeat(300))).toEqual([["add-dlq", "accept-loss"], true]);
+    for (const name of ["prod\nblue", "prod\tblue", "prod\u202eblue", "x".repeat(301), "/Users/x", "preview-0123456789abcdef0123456789abcdef"]) {
       expect(asked(name), JSON.stringify(name)).toEqual([["add-dlq"], false]);
     }
+    // A queue name the schema takes, but that output redacts as a secret.
+    expect(asked("prod", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd")).toEqual([["add-dlq"], false]);
   });
 
   it("takes the answer for an environment whose name holds a line break", () => {

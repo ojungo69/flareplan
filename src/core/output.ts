@@ -1,4 +1,5 @@
 import { EXIT, exitCodeFor } from "./errors.ts";
+import { containsHomePath } from "./paths.ts";
 import { redactOutput } from "./redact.ts";
 import { UNSAFE_CHARS } from "./schema/common.ts";
 import type { Action, Envelope, EnvelopeState, ErrorInfo, Untrusted } from "./schema/actions.ts";
@@ -38,12 +39,22 @@ function clean(s: string, max: number, redact: Redact): string {
 /** The most characters an untrusted[] entry shows of its text. */
 export const UNTRUSTED_TEXT_MAX = 300;
 
+// What output may hide in a string that no pattern shows here: a home path (never listed), or an account ID the run
+// knows (redacted case-insensitively), which may be any run of 32 hex digits.
+const mayBeHidden = (s: string) => containsHomePath(s) || /[0-9a-f]{32}/i.test(s);
+const redactPatterns = (s: string) => redactOutput(s, NO_KNOWN_SECRETS);
+
 /**
- * Whether an untrusted[] entry shows `s` exactly as it is: nothing redacted, no line break or hidden character
- * replaced, nothing clipped. An answer a person copies from it is then the string FlarePlan compares.
+ * Whether an untrusted[] entry shows `s` exactly as it is: nothing redacted or hidden, no line break or hidden
+ * character replaced, nothing clipped. An answer a person copies from it is then the string FlarePlan compares.
  */
 export function shownAsIs(s: string): boolean {
-  return clean(s, UNTRUSTED_TEXT_MAX, (x) => redactOutput(x, NO_KNOWN_SECRETS)) === s;
+  return !mayBeHidden(s) && clean(s, UNTRUSTED_TEXT_MAX, redactPatterns) === s;
+}
+
+/** Whether a JSON field (a result's subject, say) shows `s` exactly as it is; JSON keeps line breaks, escaped. */
+export function jsonShowsAsIs(s: string): boolean {
+  return !mayBeHidden(s) && redactJsonString(s, redactPatterns) === s;
 }
 
 /**

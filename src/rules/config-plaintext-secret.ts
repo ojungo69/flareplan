@@ -1,4 +1,5 @@
 import { makeAction } from "../core/actions.ts";
+import { jsonShowsAsIs } from "../core/output.ts";
 import { PLAIN_VAR_KEY } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -15,7 +16,7 @@ export const configPlaintextSecret: Rule = {
   id: "config.plaintext-secret",
   summary:
     "No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.",
-  version: 6,
+  version: 7,
   kind: "heuristic",
   maturity: "draft",
   products: ["workers"],
@@ -25,7 +26,7 @@ export const configPlaintextSecret: Rule = {
     "The value is never read or printed. Only the name, the value type and the length are used, so a prefix or entropy check is not possible.",
     "A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.",
     "plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty, and for a var whose environment and name join to the same text as another var's (names may hold dots). Such a var is settled only by moving it to a secret.",
-    "No Action offers plain_vars for a subject longer than a result shows (300 characters): it could not be copied. An entry with the whole subject still counts.",
+    "No Action offers plain_vars for a subject a result cannot show as it is (longer than 300 characters, or holding what output redacts or hides: a secret-shaped string, a run of 32 hex digits, a home path): it could not be copied. An entry with the whole subject still counts.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -62,9 +63,9 @@ export const configPlaintextSecret: Rule = {
         // The Action's seed: the subject, so the ID stays as environments come and go; where two vars give one subject,
         // the environment's place and the var's name, after "#" rather than ":", so no subject can spell that form.
         const seed = !sharedName && subjects.get(subject) === 1 ? `:${subject}` : `#${envIndex}:${b.name}`;
-        // Offered only for a subject the result shows whole: a cut one cannot be copied into plain_vars, though an
-        // entry with the whole subject still counts.
-        const offered = entry !== null && subject.length <= SUBJECT_MAX;
+        // Offered only for a subject the result shows whole and as it is: a cut or redacted one cannot be copied into
+        // plain_vars, though an entry with the whole subject still counts.
+        const offered = entry !== null && subject.length <= SUBJECT_MAX && jsonShowsAsIs(subject);
         if (entry !== null && plain.has(entry)) {
           out.push(
             result(rule, {

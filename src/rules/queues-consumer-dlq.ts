@@ -18,7 +18,7 @@ export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
   summary:
     "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
-  version: 19,
+  version: 20,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -31,7 +31,7 @@ export const queuesConsumerDlq: Rule = {
     "Severity is high when any requirement says no_message_loss, otherwise low.",
     "An answer a person records under queue_answers in .flareplan/flareplan.yaml, keyed <environment>.<queue name> (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it), makes the result not_applicable. It settles only that environment's queue: a queue of the same name in another environment, maybe another account, needs its own answer.",
     "queue_answers is not read, and no Action offers it, where no key can name the queue alone: in an environment whose name another one shares (the top level and a named environment called default; one key would name the queues of both, maybe in two accounts) or whose name is empty, and for a queue name outside [A-Za-z0-9_-]{1,63}. Such a question is settled only by a change to the config.",
-    "No Action offers queue_answers for an environment whose name untrusted[] does not show as it is (a line break, a hidden character, a home path, more than 300 characters): the key could not be copied. An answer recorded under the exact key still counts.",
+    "No Action offers queue_answers where untrusted[] does not show the environment's or the queue's name as it is (a line break, a hidden character, more than 300 characters, or what output redacts or hides: a secret-shaped string, a run of 32 hex digits, a home path): the key could not be copied. An answer recorded under the exact key still counts.",
   ],
   reads: ["config", "requirements", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -76,9 +76,9 @@ export const queuesConsumerDlq: Rule = {
       };
       const conflict = (queue: string | null) =>
         noLoss && answerOf(queue) === "accept-loss" ? " .flareplan/flareplan.yaml records accept-loss for this queue under queue_answers, but a requirement says no message may be lost." : "";
-      // An answer is offered only where untrusted[] lists the environment's name as it is (configQueueUntrusted drops
-      // one with a home path), so the key a person copies from it is the one read. A recorded exact key still counts.
-      const offerable = (queue: string | null) => keyOf(queue) !== null && !containsHomePath(env.name) && shownAsIs(env.name);
+      // An answer is offered only where untrusted[] lists the environment's and the queue's names as they are, so the
+      // key a person copies from it is the one read. A recorded exact key still counts.
+      const offerable = (queue: string | null) => queue !== null && keyOf(queue) !== null && shownAsIs(env.name) && shownAsIs(queue);
       const recordable = (queue: string | null, answers: readonly string[]) => {
         if (!offerable(queue)) return "";
         const record = (a: string) => `.flareplan/flareplan.yaml records ${a} for this consumer's queue under queue_answers, ${ANSWER_KEY}`;

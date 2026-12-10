@@ -16,14 +16,15 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Changed
 
-- `config.plaintext-secret` (version 6): a person who confirms that a secret-looking plain var is not a secret lists
+- `config.plaintext-secret` (version 7): a person who confirms that a secret-looking plain var is not a secret lists
   it under `plain_vars` in `.flareplan/flareplan.yaml`, and the result becomes `not_applicable`. Before, the answer had
   no place to go and the `unknown` could never be resolved
   (`docs/superpowers/specs/2026-12-10-dogfood-decisions.md`, decision 12). An entry is the result's subject as it is,
   so environment and var names with dots, hyphens or line breaks can be listed too. When the top level and a named
   environment called `default` share that name, `plain_vars` is read for neither: one entry would name the vars of
   both. There, for an environment with an empty name, for two vars whose environment and name join to the same text,
-  and for a subject longer than a result shows (300 characters), the Action offers only moving the var to a secret.
+  and for a subject a result cannot show as it is (longer than 300 characters, or holding what output redacts), the
+  Action offers only moving the var to a secret.
 - `evidence.integrity` (version 15): a code key that only the claims of candidates not selected cite, and that
   resolved when the decision was recorded, no longer fails once the code scan no longer finds it and has not recorded
   its file as skipped (a file the scan no longer reaches counts too); the message lists it. Implementing a decision
@@ -37,13 +38,14 @@ All notable changes to FlarePlan are recorded here. The format follows
   `requirement_link_stale` Action still offers the replacements (decision 14). `requirement_link_gone` lists each key
   once, at most 25 at a time. Its ID follows the keys still gone, so `next` does not count an unlink that removed one
   as an attempt that left the Action pending.
-- `queues.consumer-dlq` (version 19): a person's answer to its questions (accept-loss, consumed-elsewhere,
+- `queues.consumer-dlq` (version 20): a person's answer to its questions (accept-loss, consumed-elsewhere,
   confirm-dlq-only) goes under `queue_answers` in `.flareplan/flareplan.yaml`, keyed `<environment>.<queue name>`,
   and the result becomes `not_applicable`; before, the answers had nowhere to go (decision 15). An answer settles only
   its environment's queue, never a queue of the same name elsewhere, and is read for neither the top level nor a named
   environment called `default` when both exist. There, where no key can name the queue (an empty environment name,
-  a queue name outside `[A-Za-z0-9_-]{1,63}`), and where `untrusted[]` does not show the environment's name as it is
-  (a line break, a hidden character, a home path, more than 300 characters), the Action offers only config changes. While a requirement says no
+  a queue name outside `[A-Za-z0-9_-]{1,63}`), and where `untrusted[]` does not show the environment's or the queue's
+  name as it is (a line break, a hidden character, more than 300 characters, or what output redacts or hides), the
+  Action offers only config changes. While a requirement says no
   message may be lost, accept-loss does not settle the question, and the Action does not offer it.
 - `evidence.integrity` (version 15): a cited fact a person set aside for another asks to cite the kept fact, or a
   current fact once the kept one can no longer be cited; before, it asked for a `sources sync` that could never make
