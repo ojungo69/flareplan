@@ -345,7 +345,7 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
  * before anything else changes, so a refusal leaves nothing half written. A private mode also tightens a file an
  * earlier version created looser (O_CREAT applies the mode only to a new file).
  */
-export async function openAppendSafe(path: string, mode = 0o644) {
+export async function openAppendSafe(path: string, mode: number) {
   let fh;
   try {
     // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it.

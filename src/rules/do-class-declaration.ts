@@ -154,7 +154,8 @@ export const doClassDeclaration: Rule = {
               message: `The Durable Object binding at ${bindingPath} has a script_name that is empty or not written as a string key of its own entry, so whether it binds a class of this Worker, which must be declared, or another Worker's class is not known.`,
               evidence: [{ type: "config", file: m.config!.file, path: bindingPath }],
               actions: [
-                makeAction(`${rule.id}:${subject}:script`, {
+                // Seeded by the binding's place: two bindings may share a name, and each needs its own Action.
+                makeAction(`${rule.id}:${bindingPath}:script`, {
                   kind: "ask_user",
                   actor: "user",
                   template: "do_script_unresolved",

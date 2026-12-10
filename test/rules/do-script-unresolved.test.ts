@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Model } from "../../src/core/schema/model.ts";
+import { actionsOf } from "../../src/core/actions.ts";
 import { doClassDeclaration, doClassUntrusted } from "../../src/rules/do-class-declaration.ts";
 import { heuristicModel } from "./heuristic-model.ts";
 
@@ -30,5 +31,18 @@ describe("do.class-declaration with a script_name the config does not state lite
     // Controls: another Worker's class is not checked, and this Worker's undeclared class is.
     expect(doClassDeclaration.evaluate(withScript("other-worker"))).toEqual([]);
     expect(doClassDeclaration.evaluate(withScript(null)).map((x) => x.status)).not.toEqual([]);
+  });
+
+  it("keeps one Action per binding when two bindings in one environment share a name", () => {
+    const m = withScript("");
+    const env = m.config!.environments[0]!;
+    const binding = env.bindings.find((b) => b.type === "durable_object")!;
+    const twin = { ...binding, raw_index: (binding.raw_index ?? 0) + 1 };
+    const twins = { ...m, config: { ...m.config!, environments: [{ ...env, bindings: [...env.bindings, twin] }, ...m.config!.environments.slice(1)] } };
+    const results = doClassDeclaration.evaluate(twins);
+    expect(results.map((r) => r.subject)).toHaveLength(2);
+    // Merged by ID, the second binding's place would be lost from the Action and from untrusted[].
+    const actions = actionsOf(results);
+    expect(actions.map((a) => a.why.params.config_path).sort()).toEqual(results.map((r) => r.subject).sort());
   });
 });
