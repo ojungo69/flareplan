@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as z from "zod";
-import { BINDING_KEYS } from "../collect/config/normalize.ts";
+import { BINDING_KEYS, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
 import { parsePathKey } from "../collect/config/read.ts";
 import { buildCodeSnapshot, codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
@@ -416,12 +416,18 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   }
   // A computed part empties the key it sits in (collect/config/normalize.ts), so only a key that can hold a binding
   // hides one: `*` (everything), `env` (every named environment) or a binding key other than `vars`. A binding key is
-  // also listed for an entry without a name, such as `assets` without `binding`; that one hides nothing.
+  // also listed for an entry without a name, such as `assets` without `binding`; that one hides nothing. A string that
+  // holds a home path is not read (decision 21), so a binding key it sits in hides as a computed one does, and so does
+  // a key that holds one, which may be a binding kind as any key FlarePlan does not know.
   const computed = computedKeys(config.dynamic);
-  const hides = (key: string) => key === "*" || key === "env" || (REACHING_KEYS.has(key) && computed.has(key));
-  const hidden = config.environments.flatMap((env) => env.unresolved.filter((u) => hides(u.key)).map((u) => ({ env: env.name, key: u.key })));
+  const homeHides = (u: { key: string; reason: string }) => u.reason === HOME_PATH_REASON && (REACHING_KEYS.has(u.key) || u.key === HOME_UNKNOWN_KEY);
+  const hides = (u: { key: string; reason: string }) =>
+    u.key === "*" || u.key === "env" || (REACHING_KEYS.has(u.key) && computed.has(u.key)) || homeHides(u);
+  const hidden = config.environments.flatMap((env) => env.unresolved.filter(hides).map((u) => ({ env: env.name, key: u.key, home: u.reason === HOME_PATH_REASON })));
   if (hidden.length > 0) {
     const keys = [...new Set(hidden.map((h) => h.key))];
+    // A home path is literal too, in a name (an environment's, a key) as in a value: only one without it can be read.
+    const literal = hidden.some((h) => h.home) ? "literal names and values that hold no home-directory path" : "literal values";
     const fix = makeAction(`attest:${obligation}:config`, {
       kind: "ask_user",
       actor: "user",
@@ -429,7 +435,7 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
       template: "attest_config_dynamic",
       params: { keys: keys.join(",") },
       argv: ["attest", obligation],
-      doneWhen: `the Wrangler config gives ${keys.join(", ")} as literal values, so every binding a test can reach is known`,
+      doneWhen: `the Wrangler config gives ${keys.join(", ")} as ${literal}, so every binding a test can reach is known`,
     });
     const infos = hidden.map((h, i): ErrorInfo => ({
       code: "E_REMOTE_BINDING",

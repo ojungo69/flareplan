@@ -117,6 +117,24 @@ Found by an audit of the trust boundaries; each fix comes with a test under `tes
 - A state root inside `FLAREPLAN_HOME` keeps 0700 directories and 0600 files for every file FlarePlan writes there
   (ledger, inputs, proposals, ADRs, suppressions), not only for what `init` creates; the events file is tightened on
   its next append. A file an earlier version wrote and FlarePlan never rewrites keeps its mode: `doctor` reports it.
+- A Wrangler config string that holds a home-directory path is no longer read, so it never reaches output: an
+  environment, binding or var name, a resource ID or name, a key FlarePlan does not know, and a path field that
+  climbs out of the repository into a home directory (`../Users/<name>/…`). Neither is a binding name the code reads
+  off the env (`env["…"]`) that holds one: it is treated as a computed `env[x]`. A string is checked as output would
+  show it, without the hidden characters output drops (`/U\u200Bsers/…`, with a zero-width space), and a key or a name
+  also after a `.` or `#`, where FlarePlan joins it into labels. Not read is not absent: the key it
+  sits in is listed as unresolved (a key FlarePlan does not know as `unknown_keys`), `attest` refuses as it does for a
+  computed part, and the rules that need it report `unknown`, with an Action that asks for a value without a home
+  path (`binding.declared-vs-used` 38, `binding.remote-to-prod` 11, `do.class-declaration` 37, `queues.consumer-dlq`
+  21; decision 21 of `docs/superpowers/specs/2026-12-11-home-path-decisions.md`). A field of a binding that is read
+  otherwise is listed as the field (`kv_namespaces.id`, `d1_databases.migrations_dir`), so it hides no binding: a
+  home-path migrations directory no longer makes `binding.remote-to-prod` ask whether a D1 binding is remote.
+  `config.plaintext-secret` (version 8) gives an environment whose vars are not all read, by a computed part or a home
+  path, one `unknown` result (`<environment>.vars`): before, it said nothing, so with nothing else open `check` ended
+  `complete` while a secret could sit in those vars, which was already so on 0.1.0 for a computed var. A path
+  that stays inside the repository, such as `home/index.ts`, is still read. A Durable Object binding whose
+  `class_name` is not written literally is `unknown` with its own question (`do_class_unresolved`), not asked to
+  declare an empty class name.
 
 ## [0.1.0] - 2026-12-10
 

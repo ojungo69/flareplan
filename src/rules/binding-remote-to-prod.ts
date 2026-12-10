@@ -1,4 +1,4 @@
-import { DYNAMIC_REASON, REMOTE_KEYS } from "../collect/config/normalize.ts";
+import { DYNAMIC_REASON, HOME_PATH_REASON, homeUnread, REMOTE_KEYS } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
@@ -13,7 +13,7 @@ export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
   summary:
     "A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.",
-  version: 10,
+  version: 11,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -71,7 +71,7 @@ export const bindingRemoteToProd: Rule = {
         // The config alone proves sharing, so it fails even when the environment is missing from the mapping.
         const sharesProd = comparisons.includes("same");
         // A non-literal value may hide a production resource of this kind.
-        const top = configKeyOf(b).split(".")[0];
+        const top = configKeyOf(b).split(".")[0]!;
         const prodUnread = candidates.some((p) => p.resource === null) || prodInConfig.some((e) => e.unresolved.some((u) => u.key === "*" || u.key === top));
         const accountUnknown = comparisons.includes("account_unknown");
         const databaseUnknown = comparisons.includes("database_unknown");
@@ -112,8 +112,10 @@ export const bindingRemoteToProd: Rule = {
           const reasons: string[] = [];
           const required: string[] = [];
           if (!resource || prodUnread) {
-            reasons.push("At least one resource reference could not be read literally.");
-            required.push("the remote binding and production bindings of its kind are written literally with their resource references");
+            // A reference that holds a home path is literal too, but not read (decision 21): only one without it can be.
+            const home = [env, ...prodInConfig].some((e) => homeUnread(e, [top]));
+            reasons.push(`At least one resource reference could not be read literally${home ? " or holds a home-directory path" : ""}.`);
+            required.push(`the remote binding and production bindings of its kind are written literally with their resource references${home ? ", which hold no home-directory path" : ""}`);
             if (!resource) unread.add(configKeyOf(b));
           }
           if (accountUnknown) {
@@ -170,6 +172,7 @@ export const bindingRemoteToProd: Rule = {
         if (unread.has(key) && env.unresolved.every((u) => u.key !== key || u.reason === DYNAMIC_REASON)) continue;
         const subject = `${env.name}.${key}`;
         const part = key === "*" ? `the ${env.name} environment` : key === "env" ? "the env map" : `${key} in the ${env.name} environment`;
+        const home = env.unresolved.some((u) => u.key === key && u.reason === HOME_PATH_REASON);
         out.push(
           result(bindingRemoteToProd, {
             subject,
@@ -179,8 +182,8 @@ export const bindingRemoteToProd: Rule = {
             scope,
             status: "unknown",
             severity: "critical",
-            message: `Part of ${part} is not written literally, so a binding there may be remote and use a production resource; whether a local run can write to production is not known.`.slice(0, 500),
-            actions: [askUser(subject, "remote_binding_unread", { env: env.name, key }, `the config writes every binding of ${part} literally`)],
+            message: `Part of ${part} is not written literally${home ? " or holds a home-directory path, which is not read" : ""}, so a binding there may be remote and use a production resource; whether a local run can write to production is not known.`.slice(0, 500),
+            actions: [askUser(subject, "remote_binding_unread", { env: env.name, key }, `the config writes every binding of ${part} literally${home ? ", in names and values that hold no home-directory path" : ""}`)],
           }),
         );
       }

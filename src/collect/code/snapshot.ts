@@ -1,12 +1,14 @@
 import { posix } from "node:path";
 import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
+import { isAbsoluteConfigPath, resolveConfigPath, showsHomePath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type CodeFact, CodeSnapshot, D1Mitigation } from "../../core/schema/code.ts";
 import { RelPath, type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { Binding, EnvConfig, ProjectConfig } from "../../core/schema/config.ts";
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
+import { d1MigrationsHidden } from "../config/normalize.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
 import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertDefaultValues, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
@@ -106,7 +108,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     let d1NormIndex = 0;
     // A spread or computed part in d1_databases may set migrations_dir or migrations_pattern. One around the whole config
     // ("*") cannot: a d1_databases written after it is kept whole, and one written before it is cleared.
-    const hidden = e.unresolved.some((u) => u.key === "d1_databases");
+    const hidden = d1MigrationsHidden(e);
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
       const normalizedIndex = d1NormIndex++;
@@ -115,11 +117,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       if (rawPattern) {
         const label = `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
         notExamined.push({ item: label.slice(0, 300), reason: "other" });
-        const rooted = `/${rawPattern.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
-        const resolved = resolveConfigPath(configDir, rawPattern);
-        if (!containsHomePath(rawPattern) && !containsHomePath(rooted) && (resolved === null || !containsHomePath(resolved))) {
-          untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
-        }
+        if (!showsHomePath(rawPattern, configDir)) untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
       }
       const rawDir = hidden || b.migrations_pattern ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
       const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
@@ -765,25 +763,8 @@ export function resolveEnvMain(config: ProjectConfig, env: EnvConfig): { rawMain
   return unreadMain ? { rawMain: null, mainUnresolved: true } : { rawMain: config.main, mainUnresolved: false };
 }
 
-/** Whether a config path is absolute (POSIX `/...`, Windows drive `C:...`, or backslash root `\...`). */
-export function isAbsoluteConfigPath(p: string): boolean {
-  return p.startsWith("/") || p.startsWith("\\") || /^[A-Za-z]:/.test(p);
-}
-
-/** Resolves a Wrangler config path against `configDir`, preserving absolute paths rather than joining them under `configDir`. */
-export function resolveConfigPath(configDir: string, raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  if (isAbsoluteConfigPath(raw)) {
-    const slash = raw.replaceAll("\\", "/");
-    if (/^[A-Za-z]:/.test(slash)) {
-      const drive = slash.slice(0, 2);
-      const rest = slash.slice(2);
-      return `${drive}${posix.normalize(rest || "/")}`;
-    }
-    return posix.normalize(slash);
-  }
-  return posix.normalize(posix.join(configDir, raw));
-}
+// Moved to core/home-path.ts, where the config reader's home-path check uses it too; kept here for the importers.
+export { isAbsoluteConfigPath, resolveConfigPath };
 
 /** Normalized repo-relative Worker entrypoints resolved from top-level and environment `main` fields. */
 export function configEntrypoints(config: ProjectConfig | null): string[] {

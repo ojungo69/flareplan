@@ -1,3 +1,4 @@
+import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import { shownAsIs } from "../core/output.ts";
@@ -18,7 +19,7 @@ export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
   summary:
     "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
-  version: 20,
+  version: 21,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -59,6 +60,8 @@ export const queuesConsumerDlq: Rule = {
       const unresolvedProducers = m.config.environments
         .filter((other) => sameAccount(other, env) !== false)
         .flatMap((other) => other.unresolved.filter((u) => UNRESOLVED_PRODUCERS.has(u.key)));
+      // A producer that holds a home path is literal but not read (decision 21): only config without one confirms anything.
+      const homeProducers = unresolvedProducers.some((u) => u.reason === HOME_PATH_REASON);
       // The answer flareplan.yaml records for a queue in this consumer's environment (decision 15): the same name in
       // another environment may be another queue. Queue and environment names are config strings: they stay out of the
       // result. accept-loss settles nothing while a requirement says no message may be lost.
@@ -129,7 +132,7 @@ export const queuesConsumerDlq: Rule = {
                   ...unresolvedProducers.slice(0, 20).map((u) => ({ item: `${u.key}: ${u.reason}`.slice(0, 300), reason: "unsupported_syntax" as const })),
                 ],
               },
-              message: `The consumer at ${consumerPath} serves a dead letter queue, but some queue producer configuration in the account could not be read literally, so FlarePlan cannot rule out normal messages being sent to it.${noLoss ? " A requirement says no message may be lost." : ""}${conflict(c.queue)}`,
+              message: `The consumer at ${consumerPath} serves a dead letter queue, but some queue producer configuration in the account could not be read literally${homeProducers ? " or holds a home-directory path" : ""}, so FlarePlan cannot rule out normal messages being sent to it.${noLoss ? " A requirement says no message may be lost." : ""}${conflict(c.queue)}`,
               evidence: [...evidence, ...factRefs("SF-queues-dlq-no-dlq-deleted", "SF-queues-max-retries-default")],
               actions: [
                 makeAction(`${rule.id}:${consumerPath}`, {
@@ -139,7 +142,7 @@ export const queuesConsumerDlq: Rule = {
                   params,
                   argv: ["check"],
                   options: offerable(c.queue) ? ["confirm-dlq-only", "add-dlq", ...(noLoss ? [] : ["accept-loss"])] : ["add-dlq"],
-                  doneWhen: `literal queues.producers config confirms no producer sends regular messages to the queue at ${consumerPath}, or that consumer has a dead letter queue${recordable(c.queue, ["confirm-dlq-only", "accept-loss"])}`,
+                  doneWhen: `literal queues.producers config${homeProducers ? " that holds no home-directory path" : ""} confirms no producer sends regular messages to the queue at ${consumerPath}, or that consumer has a dead letter queue${recordable(c.queue, ["confirm-dlq-only", "accept-loss"])}`,
                 }),
               ],
             }),

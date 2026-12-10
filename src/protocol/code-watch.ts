@@ -1,5 +1,6 @@
 import { matchesGlob, posix } from "node:path";
 import { configEntrypoints, resolveConfigPath } from "../collect/code/snapshot.ts";
+import { d1MigrationsHidden } from "../collect/config/normalize.ts";
 import { type Digest, digest } from "../core/canonical.ts";
 import type { Model } from "../core/schema/model.ts";
 
@@ -189,7 +190,7 @@ function migrationDirs(m: Model): Set<string> {
   if (!m.config) return dirs;
   const configDir = posix.dirname(m.config.file);
   for (const env of m.config.environments) {
-    const hidden = env.unresolved.some((u) => u.key === "d1_databases");
+    const hidden = d1MigrationsHidden(env);
     for (const b of env.bindings) {
       if (b.type !== "d1" || hidden || b.migrations_pattern) continue;
       const norm = resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);

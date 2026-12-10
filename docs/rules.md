@@ -15,8 +15,8 @@
 
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
-| `binding.declared-vs-used` | deterministic | reviewed | 37 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
-| `binding.remote-to-prod` | deterministic | reviewed | 10 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
+| `binding.declared-vs-used` | deterministic | reviewed | 38 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
+| `binding.remote-to-prod` | deterministic | reviewed | 11 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
@@ -26,15 +26,15 @@
 | `queues.idempotency` | heuristic | reviewed | 41 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
 | `d1.check-then-act` | heuristic | reviewed | 56 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
 | `kv.flag-propagation` | heuristic | reviewed | 51 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
-| `do.class-declaration` | heuristic | draft | 36 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
-| `config.plaintext-secret` | heuristic | draft | 7 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
-| `queues.consumer-dlq` | heuristic | draft | 20 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
+| `do.class-declaration` | heuristic | draft | 37 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
+| `config.plaintext-secret` | heuristic | draft | 8 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
+| `queues.consumer-dlq` | heuristic | draft | 21 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
 
 ## `binding.declared-vs-used`
 
 Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.
 
-- deterministic, reviewed, version 37.
+- deterministic, reviewed, version 38.
 - Products: workers.
 - Reads: config, code, account, settings, inheritance.
 
@@ -54,7 +54,7 @@ Facts it rests on:
 
 A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.
 
-- deterministic, reviewed, version 10.
+- deterministic, reviewed, version 11.
 - Products: workers.
 - Reads: config, settings.
 
@@ -255,7 +255,7 @@ Facts it rests on:
 
 Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.
 
-- heuristic, draft, version 36.
+- heuristic, draft, version 37.
 - Products: durable-objects.
 - Reads: config, code.
 
@@ -264,6 +264,7 @@ Limits:
 - Draft: a fail here does not count toward --strict.
 - Bindings with a script_name point at another Worker's class and are not checked.
 - A binding whose script_name is empty or not written as a string key of its own entry (a spread, a __proto__ key, a value that is not a string) is unknown: it may name this Worker's class. Its result names the binding by its place in the config, not by its name.
+- A binding whose class_name is not written literally (a value that is not a string, or one that holds a home path, which is not read) is unknown: which class it binds is not known. Its result names the binding by its place in the config.
 - Each environment's own declaration is read as the config reader reports it, without re-applying inheritance.
 - A migrations-only declaration is reported as not_applicable with severity info: it is legacy but still works, and a heuristic rule cannot pass.
 
@@ -277,7 +278,7 @@ Facts it rests on:
 
 No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.
 
-- heuristic, draft, version 7.
+- heuristic, draft, version 8.
 - Products: workers.
 - Reads: config, settings.
 
@@ -288,6 +289,7 @@ Limits:
 - A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.
 - plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty, and for a var whose environment and name join to the same text as another var's (names may hold dots). Such a var is settled only by moving it to a secret.
 - No Action offers plain_vars for a subject a result cannot show as it is (longer than 300 characters, or holding what output redacts or hides: a secret-shaped string, a run of 32 hex digits, a home path): it could not be copied. An entry with the whole subject still counts.
+- Vars the config reader does not read (a spread or computed part, a vars table that is not one, or a var name that holds a home path) are unknown for their environment as a whole (subject <environment>.vars): a secret-looking value among them is not ruled out.
 
 Facts it rests on:
 
@@ -298,7 +300,7 @@ Facts it rests on:
 
 A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.
 
-- heuristic, draft, version 20.
+- heuristic, draft, version 21.
 - Products: queues.
 - Reads: config, requirements, settings.
 

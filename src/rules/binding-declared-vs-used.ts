@@ -104,7 +104,7 @@ export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
   summary:
     "Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.",
-  version: 37,
+  version: 38,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -286,17 +286,29 @@ export const bindingDeclaredVsUsed: Rule = {
             ...(options ? { options } : {}),
           });
         const base = { subject, freshness: "current" as const, provenance: "observed" as const, scope };
-        /** ④ Parts of the config the reader could not resolve might declare the binding: unknown, never fail. */
-        const unresolvedResult = (unreadable: string[]) =>
-          result(rule, {
+        /**
+         * ④ Parts of the config the reader could not resolve might declare the binding: unknown, never fail. A part that
+         * holds a home path is literal but not read (decision 21), so the Action asks for a part without one.
+         */
+        const unresolvedResult = (unreadable: string[]) => {
+          const home = new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON).map((u) => u.key));
+          const anyHome = unreadable.some((item) => home.has(item));
+          return result(rule, {
             ...base,
             status: "unknown",
             severity: "high",
-            message: `${name} is used in code but not found; part of the config could not be read literally, so it may be declared there.`,
+            message: `${name} is used in code but not found; part of the config could not be read literally${anyHome ? " or holds a home-directory path" : ""}, so it may be declared there.`,
             evidence: codeRefs,
-            scope: { ...scope, not_examined: [...scope.not_examined, ...unreadable.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: "unsupported_syntax" as const }))] },
-            actions: [ask("config_unresolved", `${name} is declared in a literal part of the config`)],
+            scope: {
+              ...scope,
+              not_examined: [
+                ...scope.not_examined,
+                ...unreadable.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: home.has(item) ? ("outside_root" as const) : ("unsupported_syntax" as const) })),
+              ],
+            },
+            actions: [ask("config_unresolved", `${name} is declared in a literal part of the config${anyHome ? " that holds no home-directory path" : ""}`)],
           });
+        };
         // ① Declared in the environment. The config reader gives an environment the top-level bindings it inherits for
         // certain, so a top-level one missing here is one it overrides with its own key, or may override (a spread).
         const own = env.bindings.find((b) => b.name === name);

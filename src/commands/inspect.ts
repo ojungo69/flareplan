@@ -19,7 +19,7 @@ import { codeSnapshotReexportUntrusted, codeSnapshotUntrusted, resolveConfigPath
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
-import { containsHomePath, type StateRoot } from "../core/paths.ts";
+import { showsHomePath, type StateRoot } from "../core/paths.ts";
 import { loadRegistry, updateRegistry } from "../core/registry.ts";
 import { type AccountSnapshot, OpName } from "../core/schema/account.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
@@ -114,10 +114,8 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   const examined = new Set(code.scope.examined);
   const seen = new Set(untrusted.map(({ source, text }) => `${source}\0${text}`));
   const configDir = posix.dirname(config.file);
-  const pushUntrustedText = (key: string, raw: string, resolved: string | null) => {
-    // Check the raw path without leading dot segments before normalization can remove a home directory spelling.
-    const rooted = `/${raw.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
-    if (containsHomePath(raw) || containsHomePath(rooted) || (resolved !== null && containsHomePath(resolved))) return;
+  const pushUntrustedText = (key: string, raw: string) => {
+    if (showsHomePath(raw, configDir)) return;
     const source = `${config.file}#${key}`.slice(0, 200);
     const text = raw.slice(0, 300);
     const id = `${source}\0${text}`;
@@ -131,10 +129,10 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
     const resolved = resolveConfigPath(configDir, main);
     if (resolved !== null && examined.has(resolved)) {
       const relativeMain = posix.relative(configDir, resolved);
-      if (main !== relativeMain) pushUntrustedText(key, main, resolved);
+      if (main !== relativeMain) pushUntrustedText(key, main);
       return relativeMain;
     }
-    pushUntrustedText(key, main, resolved);
+    pushUntrustedText(key, main);
     return null;
   };
   const main = visibleMain(config.main, "main");
@@ -147,7 +145,7 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
       const { migrations_pattern, ...rest } = b;
       if (migrations_pattern === undefined) return b;
       const patternKey = `${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
-      pushUntrustedText(patternKey, migrations_pattern, resolveConfigPath(configDir, migrations_pattern));
+      pushUntrustedText(patternKey, migrations_pattern);
       return rest;
     });
     if (typeof env.main !== "string") return { ...env, bindings };

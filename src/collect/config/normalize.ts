@@ -1,7 +1,8 @@
+import { posix } from "node:path";
 import { digestText, type Digest } from "../../core/canonical.ts";
-import { containsHomePath } from "../../core/paths.ts";
+import { holdsHomePath } from "../../core/paths.ts";
 import type { Binding, EnvConfig, InheritanceTable, ProjectConfig } from "../../core/schema/config.ts";
-import { parsePathKey, type RawConfigRead } from "./read.ts";
+import { parsePathKey, pathKey, type RawConfigRead } from "./read.ts";
 
 type Obj = Record<string, unknown>;
 type Unresolved = EnvConfig["unresolved"];
@@ -9,6 +10,11 @@ const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !
 const str = (v: unknown) => (typeof v === "string" ? v : null);
 const objs = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter(isObj) : []);
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+/** A config string, key or value, that holds a home path: it is never read (decision 21). */
+const home = (v: unknown): v is string => typeof v === "string" && holdsHomePath(v);
+const addUnresolved = (unresolved: Unresolved, key: string, reason: string) => {
+  if (!unresolved.some((u) => u.key === key && u.reason === reason)) unresolved.push({ key, reason });
+};
 
 // Var values are kept only for names that do not look secret and only when the value is all digits (spec §8.1).
 const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|AUTH/i;
@@ -45,8 +51,29 @@ export const REMOTE_KEYS: ReadonlySet<string> = new Set([
 /** The reason a key cleared by a non-literal part is unresolved; exported so a rule can tell it from the others. */
 export const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
 
-/** The reason a config path pointing into a home directory is omitted from snapshots and diagnostics. */
-export const HOME_PATH_REASON = "points to a home-directory path outside the repository, so the raw path is omitted";
+/**
+ * The reason a key is unresolved when a string in it, a key or a value, holds a home path, which is never read and so
+ * never reaches a snapshot or diagnostic (decision 21 of docs/superpowers/specs/2026-12-11-home-path-decisions.md).
+ */
+export const HOME_PATH_REASON = "holds a home-directory path, so it is not read";
+
+/**
+ * The unresolved key of a config key that holds a home path. It is one FlarePlan does not know (every key it knows is a
+ * plain name), so it would be in `unknown_keys`, which may declare a binding; it is not listed there, as it is not read.
+ */
+export const HOME_UNKNOWN_KEY = "unknown_keys";
+
+/**
+ * Whether the environment's D1 migrations may be other than its bindings say: a spread or computed part in
+ * d1_databases may set a migrations path, or a migrations path holds a home path and is not read. An entry left out
+ * because its binding name holds a home path is no binding, so it hides nothing of the others.
+ */
+export const d1MigrationsHidden = (env: EnvConfig): boolean =>
+  env.unresolved.some((u) => (u.key === "d1_databases" && u.reason !== HOME_PATH_REASON) || u.key === "d1_databases.migrations_dir" || u.key === "d1_databases.migrations_pattern");
+
+/** Whether the environment leaves one of `keys`, or a field of one (`kv_namespaces.id`), unread because a string there holds a home path. */
+export const homeUnread = (env: EnvConfig, keys: readonly string[]): boolean =>
+  env.unresolved.some((u) => u.reason === HOME_PATH_REASON && keys.some((k) => u.key === k || u.key.startsWith(`${k}.`)));
 
 function varBinding(name: string, value: unknown): Binding {
   const kept = !SECRET_NAME.test(name) && (typeof value === "string" || typeof value === "number") && /^\d+$/.test(String(value));
@@ -61,14 +88,35 @@ function varBinding(name: string, value: unknown): Binding {
   };
 }
 
-/** `cleared`: entries a spread or computed part emptied (see clearContainer), whose keys not written after it are unknown. */
-function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Binding[] {
+/**
+ * `cleared`: entries a spread or computed part emptied (see clearContainer), whose keys not written after it are unknown.
+ * `configDir`: the config's directory, which its path fields are resolved against.
+ */
+function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, configDir: string): Binding[] {
   const out: Binding[] = [];
-  const pushUnresolved = (key: string, reason: string) => {
-    if (!unresolved.some((u) => u.key === key && u.reason === reason)) unresolved.push({ key, reason });
+  const pushUnresolved = (key: string, reason: string) => addUnresolved(unresolved, key, reason);
+  // Decision 21: an entry whose binding name holds a home path is not read, and its key is unresolved. A field of a
+  // read entry that holds one is read as `null`, so it takes the value one the config does not state literally gets,
+  // and the field (`kv_namespaces.id`) is unresolved: the binding itself is read, so nothing that reads the key as a
+  // possibly hidden binding (attest, the D1 migrations) treats it as one. A producer's queue is the exception: unread,
+  // it may be any queue, and queues.consumer-dlq reads producers that may be anywhere from `queues`.
+  const homeName = (key: string, name: unknown) => {
+    if (home(name)) pushUnresolved(key, HOME_PATH_REASON);
+    return home(name);
   };
-  const each = (key: string, list: Obj[], nameKey: string, make: (b: Obj, name: string) => Binding) => {
-    for (const b of list) {
+  const unhome = (key: string, b: Obj, fields: readonly string[]): Obj => {
+    const found = fields.filter((f) => home(b[f]));
+    if (found.length === 0) return b;
+    for (const f of found) pushUnresolved(key === "queues" ? key : `${key}.${f}`, HOME_PATH_REASON);
+    const read: Obj = { ...b };
+    for (const f of found) read[f] = null;
+    if (cleared.has(b)) cleared.add(read);
+    return read;
+  };
+  const each = (key: string, list: Obj[], nameKey: string, make: (b: Obj, name: string) => Binding, fields: readonly string[] = []) => {
+    for (const raw of list) {
+      if (homeName(key, raw[nameKey])) continue;
+      const b = unhome(key, raw, fields);
       const name = str(b[nameKey]);
       if (name) out.push(make(b, name));
       else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) unresolved.push({ key, reason: "an entry has no literal binding name" });
@@ -97,22 +145,24 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     if (Object.hasOwn(b, key)) return str(b[key]) ?? "";
     return unsure(b) ? "" : null;
   };
-  each("kv_namespaces", list("kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }));
+  each("kv_namespaces", list("kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(b, "kv_namespaces") }), ["id"]);
   const d1 = v.d1_databases;
   if (d1 !== undefined && !(Array.isArray(d1) && d1.every(isObj))) wrong("d1_databases");
   let d1NormIndex = 0;
-  for (const [rawIndex, b] of (Array.isArray(d1) ? d1 : []).entries()) {
-    if (!isObj(b)) continue;
+  for (const [rawIndex, raw] of (Array.isArray(d1) ? d1 : []).entries()) {
+    if (!isObj(raw) || homeName("d1_databases", raw.binding)) continue;
+    const b = unhome("d1_databases", raw, ["database_id", "database_name"]);
     const name = str(b.binding);
     if (!name) {
       unresolved.push({ key: "d1_databases", reason: "an entry has no literal binding name" });
       continue;
     }
     const rawDir = str(b.migrations_dir);
-    const homeDir = rawDir !== null && containsHomePath(rawDir);
+    const homeDir = rawDir !== null && holdsHomePath(rawDir, configDir);
     const rawPattern = typeof b.migrations_pattern === "string" ? b.migrations_pattern : null;
-    const homePattern = rawPattern !== null && containsHomePath(rawPattern);
-    if (homeDir || homePattern) pushUnresolved("d1_databases", HOME_PATH_REASON);
+    const homePattern = rawPattern !== null && holdsHomePath(rawPattern, configDir);
+    if (homeDir) pushUnresolved("d1_databases.migrations_dir", HOME_PATH_REASON);
+    if (homePattern) pushUnresolved("d1_databases.migrations_pattern", HOME_PATH_REASON);
     // `wrangler d1` reads keys like migrations_dir through the prototype as well, so such an entry is not read literally.
     if (Object.hasOwn(b, "__proto__")) pushUnresolved("d1_databases", "an entry has a __proto__ key, which may set any of its keys");
     out.push({
@@ -132,17 +182,18 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     if (Object.hasOwn(b, "jurisdiction")) return str(b.jurisdiction);
     return unsure(b) ? null : "default";
   };
-  each("r2_buckets", list("r2_buckets", v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), jurisdiction: jurisdiction(b), remote: remote(b, "r2_buckets") }));
+  each("r2_buckets", list("r2_buckets", v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), jurisdiction: jurisdiction(b), remote: remote(b, "r2_buckets") }), ["bucket_name", "jurisdiction"]);
   const queues = table("queues", v.queues);
   // "" (here, for class_name and for a consumer's queue) is a name the config does not state literally: never looked up.
-  each("queues", list("queues", queues.producers), "binding", (b, name) => ({ type: "queue_producer", name, queue: str(b.queue) ?? "" }));
+  each("queues", list("queues", queues.producers), "binding", (b, name) => ({ type: "queue_producer", name, queue: str(b.queue) ?? "" }), ["queue"]);
   const durable = table("durable_objects", v.durable_objects);
   if (durable.bindings !== undefined && !(Array.isArray(durable.bindings) && durable.bindings.every(isObj))) {
     wrong("durable_objects");
   }
   let doNormIndex = 0;
-  for (const [rawIndex, entry] of (Array.isArray(durable.bindings) ? durable.bindings : []).entries()) {
-    if (!isObj(entry)) continue;
+  for (const [rawIndex, raw] of (Array.isArray(durable.bindings) ? durable.bindings : []).entries()) {
+    if (!isObj(raw) || homeName("durable_objects", raw.name)) continue;
+    const entry = unhome("durable_objects", raw, ["class_name", "script_name"]);
     const name = str(entry.name);
     if (!name) {
       unresolved.push({ key: "durable_objects", reason: "an entry has no literal binding name" });
@@ -157,7 +208,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     });
     doNormIndex++;
   }
-  each("services", list("services", v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "" }));
+  each("services", list("services", v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "" }), ["service"]);
   for (const [key, nameKey] of Object.entries(OTHER_BINDING_KEYS)) {
     const raw = v[key];
     if (raw === undefined) continue;
@@ -165,8 +216,10 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     each(key, isObj(raw) ? [raw] : list(key, raw), nameKey, (b, name) => ({ type: "other", name, config_key: key, remote: remote(b, key) }));
   }
   each("unsafe", list("unsafe", table("unsafe", v.unsafe).bindings), "name", (b, name) => ({ type: "other", name, config_key: "unsafe", remote: false }));
-  for (const key of NAME_MAP_KEYS) for (const name of Object.keys(table(key, v[key]))) out.push({ type: "other", name, config_key: key, remote: false });
-  for (const [name, value] of Object.entries(table("vars", v.vars))) out.push(varBinding(name, value));
+  for (const key of NAME_MAP_KEYS) {
+    for (const name of Object.keys(table(key, v[key]))) if (!homeName(key, name)) out.push({ type: "other", name, config_key: key, remote: false });
+  }
+  for (const [name, value] of Object.entries(table("vars", v.vars))) if (!homeName("vars", name)) out.push(varBinding(name, value));
   return out;
 }
 
@@ -183,17 +236,21 @@ function topKeyOfBinding(b: Binding): string {
   }
 }
 
-/** `open`: the environment's own keys are not all known (a spread, a non-literal value), so its name may be set unseen. */
+/**
+ * `open`: the environment's own keys are not all known (a spread, a non-literal value), so its name may be set unseen.
+ * `configDir`: the config's directory, which its path fields are resolved against.
+ */
 function envOf(
-  name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>,
+  name: string, v: Obj, top: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, configDir: string,
   open = false, mainInherited = false, inheritedKeys?: ReadonlySet<string>,
 ): EnvConfig {
   const queues = isObj(v.queues) ? v.queues : {};
   const exportsMap = isObj(v.exports) ? v.exports : {};
-  const topName = str(top.name);
+  const topName = home(top.name) ? null : str(top.name);
   const own = name === "default" || typeof v.name === "string";
+  if (own && home(v.name)) addUnresolved(unresolved, "name", HOME_PATH_REASON);
   const rawMain = Object.hasOwn(v, "main") ? v.main : undefined;
-  const homeMain = typeof rawMain === "string" && containsHomePath(rawMain);
+  const homeMain = typeof rawMain === "string" && holdsHomePath(rawMain, configDir);
   const main = typeof rawMain === "string" && rawMain.trim() !== "" && !homeMain ? rawMain : null;
   if (rawMain !== undefined && main === null && !unresolved.some((u) => u.key === "main")) {
     unresolved.push({
@@ -201,34 +258,47 @@ function envOf(
       reason: homeMain ? HOME_PATH_REASON : "is not a non-empty string, so the entrypoint is not known",
     });
   }
-  const bindings = bindingsOf(v, unresolved, cleared);
+  const bindings = bindingsOf(v, unresolved, cleared, configDir);
   const inheritedBindingKeys = [...(inheritedKeys ?? [])].filter((k) => bindings.some((b) => topKeyOfBinding(b) === k)).sort();
+  // Decision 21: what holds a home path is not read; the key it sits in is unresolved instead.
+  const readable = (key: string, holds: boolean) => {
+    if (holds) addUnresolved(unresolved, key, HOME_PATH_REASON);
+    return !holds;
+  };
   return {
     name,
     main,
     ...(mainInherited ? { main_inherited: true } : {}),
     ...(inheritedBindingKeys.length > 0 ? { inherited_binding_keys: inheritedBindingKeys } : {}),
-    worker_name: own ? str(v.name) : topName && !open ? `${topName}-${name}` : null,
+    worker_name: own ? (home(v.name) ? null : str(v.name)) : topName && !open ? `${topName}-${name}` : null,
     // The documented env-worker-name rule is a naming convention, not something the config states.
     worker_name_provenance: own ? "documented" : "inferred",
     account_id_hash: typeof v.account_id === "string" ? digestText(v.account_id) : null,
     bindings,
-    queue_consumers: (Array.isArray(queues.consumers)
-      ? queues.consumers.flatMap((entry, rawIndex) => (isObj(entry) ? [{ entry, rawIndex }] : []))
-      : []
-    ).map(({ entry: c, rawIndex }, normIndex) => ({
-      queue: str(c.queue) ?? "",
-      max_retries: Number.isInteger(c.max_retries) ? (c.max_retries as number) : null,
-      dead_letter_queue: str(c.dead_letter_queue),
-      ...(rawIndex !== normIndex ? { raw_index: rawIndex } : {}),
-    })),
-    secrets_required: strs(isObj(v.secrets) ? v.secrets.required : undefined),
-    crons: strs(isObj(v.triggers) ? v.triggers.crons : undefined),
+    // A consumer's queue that holds a home path reads as "" (not stated literally). Its dead letter queue has no such
+    // value (null is "none"), so a consumer whose one holds a home path is not read.
+    queue_consumers: (Array.isArray(queues.consumers) ? queues.consumers : [])
+      .flatMap((entry, rawIndex) => {
+        if (!isObj(entry) || !readable("queues.consumers", home(entry.dead_letter_queue))) return [];
+        if (home(entry.queue)) addUnresolved(unresolved, "queues.consumers", HOME_PATH_REASON);
+        return [{ entry, rawIndex }];
+      })
+      .map(({ entry: c, rawIndex }, normIndex) => ({
+        queue: home(c.queue) ? "" : (str(c.queue) ?? ""),
+        max_retries: Number.isInteger(c.max_retries) ? (c.max_retries as number) : null,
+        dead_letter_queue: str(c.dead_letter_queue),
+        ...(rawIndex !== normIndex ? { raw_index: rawIndex } : {}),
+      })),
+    secrets_required: strs(isObj(v.secrets) ? v.secrets.required : undefined).filter((s) => readable("secrets", home(s))),
+    crons: strs(isObj(v.triggers) ? v.triggers.crons : undefined).filter((c) => readable("triggers", home(c))),
     do: {
       exports: Object.entries(exportsMap)
         .filter(([, e]) => isObj(e) && e.type === "durable-object")
+        .filter(([class_name, e]) => readable("exports", [class_name, (e as Obj).state, (e as Obj).storage].some(home)))
         .map(([class_name, e]) => ({ class_name, state: str((e as Obj).state) ?? "unspecified", storage: str((e as Obj).storage) })),
-      migrations: objs(v.migrations).map((m) => ({ tag: str(m.tag) ?? "", classes: [...strs(m.new_classes), ...strs(m.new_sqlite_classes)] })),
+      migrations: objs(v.migrations)
+        .filter((m) => readable("migrations", [m.tag, ...strs(m.new_classes), ...strs(m.new_sqlite_classes)].some(home)))
+        .map((m) => ({ tag: str(m.tag) ?? "", classes: [...strs(m.new_classes), ...strs(m.new_sqlite_classes)] })),
     },
     unresolved,
   };
@@ -281,18 +351,25 @@ export function normalizeConfig(
 ): ProjectConfig {
   // Work on a copy: dynamic parts are cleared below and the caller's read must stay intact.
   const root: Obj = isObj(read.value) ? (structuredClone(read.value) as Obj) : {};
+  const configDir = posix.dirname(file);
   // Own keys only: a config key named `constructor` must not find Object.prototype's.
   const known = (key: string) => Object.hasOwn(table.keys, key);
   const status = (key: string) => (known(key) ? table.keys[key]!.status : "unknown");
+  // A key that holds a home path is not read (decision 21): a path through one stops at the key above it.
+  const upToHome = (path: (string | number)[]) => {
+    const at = path.findIndex(home);
+    return at < 0 ? path : path.slice(0, at);
+  };
 
   // Keys cleared by a non-literal part, per scope (null = top level, string = environment name); "*" means any key.
   const lost = new Map<string | null, Set<string>>();
   const lose = (scope: string | null, key: string) => lost.set(scope, (lost.get(scope) ?? new Set()).add(key));
   const cleared = new WeakSet<Obj>();
   for (const d of read.dynamic) {
-    const parent = clearContainer(root, parsePathKey(d.path), d.kept);
-    const held = valueAt(root, parent);
+    const container = clearContainer(root, parsePathKey(d.path), d.kept);
+    const held = valueAt(root, container);
     if (isObj(held)) cleared.add(held);
+    const parent = upToHome(container);
     const inEnv = parent[0] === "env" && typeof parent[1] === "string";
     const rel = inEnv ? parent.slice(2) : parent;
     const scope = inEnv ? (parent[1] as string) : null;
@@ -311,31 +388,44 @@ export function normalizeConfig(
     lose(scope, lostKey);
   }
 
-  const envsRaw = isObj(root.env) ? root.env : {};
-  const topEnv = envOf("default", root, root, [], cleared);
+  // An environment whose name holds a home path is not read: its key, `env`, is unresolved as a computed one is.
+  const envs = Object.entries(isObj(root.env) ? root.env : {});
+  const envsRead = envs.filter(([name]) => !home(name));
+  const topEnv = envOf("default", root, root, [], cleared, configDir);
   const lostTop = lost.get(null) ?? new Set<string>();
   for (const k of lostTop) topEnv.unresolved.push({ key: k, reason: DYNAMIC_REASON });
   if (root.env !== undefined && !isObj(root.env)) topEnv.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
+  if (envsRead.length < envs.length) addUnresolved(topEnv.unresolved, "env", HOME_PATH_REASON);
+  if (Object.keys(root).some(home)) addUnresolved(topEnv.unresolved, HOME_UNKNOWN_KEY, HOME_PATH_REASON);
+  if (home(root.compatibility_date)) addUnresolved(topEnv.unresolved, "compatibility_date", HOME_PATH_REASON);
 
+  // A tsconfig path that holds a home path is not read: the environment's tsconfig is unresolved.
+  const tsPath = (env: Obj, unresolved: Unresolved) => {
+    const p = typeof env.tsconfig === "string" && env.tsconfig.trim() !== "" ? env.tsconfig : null;
+    if (p === null || !holdsHomePath(p, configDir)) return p;
+    addUnresolved(unresolved, "tsconfig", HOME_PATH_REASON);
+    return null;
+  };
   const hasTopTs = Object.hasOwn(root, "tsconfig");
-  const topTsPath = hasTopTs && typeof root.tsconfig === "string" && root.tsconfig.trim() !== "" ? root.tsconfig : null;
+  const topTsPath = hasTopTs ? tsPath(root, topEnv.unresolved) : null;
   const topTsInvalid = hasTopTs && topTsPath === null;
   const topTsUnresolved = topTsInvalid || (!hasTopTs && (lostTop.has("*") || lostTop.has("tsconfig")));
   const topTs: EnvTsconfig = { env: "default", path: topTsPath, unresolved: topTsUnresolved };
   const tsInheritance = status("tsconfig");
   const namedTs: EnvTsconfig[] = [];
 
-  const named = Object.entries(envsRaw).map(([name, raw]) => {
+  const named = envsRead.map(([name, raw]) => {
     const own: Obj = isObj(raw) ? raw : {};
     const unresolved: Unresolved = [];
     if (!isObj(raw)) unresolved.push({ key: "*", reason: "this environment is not an object, so none of its keys are known" });
+    if (Object.keys(own).some(home)) addUnresolved(unresolved, HOME_UNKNOWN_KEY, HOME_PATH_REASON);
     const effective: Obj = { ...own };
     const inheritedKeys = new Set<string>();
     // An environment whose own keys are not all known (a spread over it) may override what it would inherit.
     const open = !isObj(raw) || (lost.get(name)?.has("*") ?? false);
     const envLost = lost.get(name) ?? new Set<string>();
     const hasOwnTs = Object.hasOwn(own, "tsconfig");
-    const ownTsPath = hasOwnTs && typeof own.tsconfig === "string" && own.tsconfig.trim() !== "" ? own.tsconfig : null;
+    const ownTsPath = hasOwnTs ? tsPath(own, unresolved) : null;
     const ownTsInvalid = hasOwnTs && ownTsPath === null;
     const envTsBlocked = open || envLost.has("tsconfig");
     if (hasOwnTs) namedTs.push({ env: name, path: ownTsPath, unresolved: ownTsInvalid });
@@ -350,7 +440,7 @@ export function normalizeConfig(
     for (const key of new Set([...Object.keys(root), ...lostTop])) {
       const topKey = key === "queues.producers" || key === "queues.consumers" ? "queues" : key;
       // `name` is never copied: an environment without its own name deploys as <top name>-<env> (env-worker-name).
-      if (topKey === "env" || topKey === "$schema" || topKey === "*" || topKey === "name" || Object.hasOwn(own, topKey)) continue;
+      if (topKey === "env" || topKey === "$schema" || topKey === "*" || topKey === "name" || home(topKey) || Object.hasOwn(own, topKey)) continue;
       const s = status(topKey);
       // Top-level-only keys apply to the Worker as a whole and so to every environment (env-top-level-only); an
       // inherited key is the environment's for certain only when nothing unseen there may override it.
@@ -368,23 +458,28 @@ export function normalizeConfig(
       !Object.hasOwn(own, "main") &&
       (Object.hasOwn(effective, "main") || ((lostTop.has("main") || lostTop.has("*")) && !open && !envLost.has("main")));
     // An environment whose own keys are not all known may set its own name: none is guessed for it.
-    return envOf(name, effective, root, unresolved, cleared, open, mainInherited, inheritedKeys);
+    return envOf(name, effective, root, unresolved, cleared, configDir, open, mainInherited, inheritedKeys);
   });
   if (meta) meta.tsconfigs = [topTs, ...namedTs];
 
+  // A key that holds a home path is not listed: its environment lists HOME_UNKNOWN_KEY instead (above).
   const keyLines = (obj: Obj, prefix: (string | number)[]) =>
     Object.keys(obj)
-      .filter((k) => !known(k))
+      .filter((k) => !known(k) && !home(k))
       .map((k) => ({ path: [...prefix, k].join("."), line: read.lineOf([...prefix, k]) }));
   return {
     format,
     file,
     file_digest: fileDigest,
     main: topEnv.main ?? null,
-    compatibility_date: str(root.compatibility_date),
+    compatibility_date: home(root.compatibility_date) ? null : str(root.compatibility_date),
     environments: [topEnv, ...named],
-    unknown_keys: [...keyLines(root, []), ...Object.entries(envsRaw).flatMap(([n, e]) => (isObj(e) ? keyLines(e, ["env", n]) : []))],
-    dynamic: read.dynamic.map((d) => ({ path: d.path, line: d.line })),
+    unknown_keys: [...keyLines(root, []), ...envsRead.flatMap(([n, e]) => (isObj(e) ? keyLines(e, ["env", n]) : []))],
+    dynamic: read.dynamic.map((d) => {
+      const path = parsePathKey(d.path);
+      const shown = upToHome(path);
+      return { path: shown.length < path.length ? pathKey(shown) : d.path, line: d.line };
+    }),
     candidates: [file],
   };
 }
