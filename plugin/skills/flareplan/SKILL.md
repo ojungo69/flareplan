@@ -94,8 +94,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    observation. To cite a page that is not a fact yet, register it: it fetches the page and checks the quote.
    `flareplan sources add <url> --key <topic> --quote "<exact sentence>" --claim "<what it shows>" --json`.
    If the quote is not found, it returns the nearest sentences; retry with one of them. Never paraphrase a quote.
-5. Record and check it: `flareplan review .flareplan/inputs/proposals/<decision-key>.json --json`. It writes the
-   decision, runs the rules and writes an ADR under `.flareplan/adr/`.
+5. Record and check it: `flareplan review .flareplan/inputs/proposals/<decision-key>.json --json`, with the path
+   `proposal new` printed (it is under the `--state-dir` you used, if any). It writes the decision, runs the rules and
+   writes an ADR under the state root's `adr/`.
 6. Semantic review: `flareplan review --packet DEC-<id> --json` gives one packet per candidate (only the
    quotes and code its claims cite) and a response schema. Judge each requirement against the packet, write the
    judgments file, then `flareplan review --judgments <file> --json`. A `supports` on a `must` requirement
