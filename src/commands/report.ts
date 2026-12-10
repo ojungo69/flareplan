@@ -53,13 +53,14 @@ export const report: Command = (argv, ctx) =>
     const markdown = format === "md" ? renderReportMarkdown(doc, redact) : null;
     const html = format === "html" ? renderReportHtml(doc, redact) : null;
     const htmlJson = format === "html" ? renderReportHtml(doc, redact, { omitExternalText: true }) : null;
+    const ledgerPart = doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded";
     return {
       parts: {
         results: [{ report: { format, lang, content: markdown ?? htmlJson ?? doc } }],
         actions: checkActions,
         errors: [],
         untrusted,
-        summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results`,
+        summary: `report (${format}, ${lang}): ${ledgerPart}, ${doc.results.length} check results`,
         // As check without --strict: every fail counts, and so does a ledger problem.
         failed: hasCountedFail(checkResults, false) || found.length > 0,
       },

@@ -97,7 +97,14 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
     parts.push(`<h4>${esc(t.obligations)}</h4><p>open ${o.open}, passed ${o.passed}, weak ${o.weak}, stale ${o.stale}, uncited ${o.uncited}, failed ${o.failed}, waived ${o.waived}</p>`);
     if (dd && dd.proof.length > 0) {
       // t.cols[3] is the Freshness heading of the results table.
-      parts.push(`<table><tr><th>ID</th><th>${esc(x.statement)}</th><th>${esc(t.status)}</th><th>${esc(x.strength)}</th><th>${esc(t.cols[3])}</th><th>${esc(x.test)}</th><th>${esc(x.label)}</th><th>${esc(x.option)}</th><th>${esc(x.lastRun)}</th></tr>${dd.proof.map((p) => `<tr>${[p.id, p.statement, p.status, p.strength, p.freshness ?? "", p.test, p.label, p.candidate === d.selected ? p.candidate : `${p.candidate} (${x.optionNote})`, p.last_run ? `${p.last_run.where === "here" ? x.here : p.last_run.where === "unknown" ? x.unknown : x.elsewhere} (${p.last_run.at})` : x.never].map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table>`);
+      const where = { here: x.here, unknown: x.unknown, "elsewhere, not run here": x.elsewhere } as const;
+      const rows = dd.proof.map((p) => {
+        const option = p.candidate === d.selected ? p.candidate : `${p.candidate} (${x.optionNote})`;
+        const lastRun = p.last_run ? `${where[p.last_run.where]} (${p.last_run.at})` : x.never;
+        const cells = [p.id, p.statement, p.status, p.strength, p.freshness ?? "", p.test, p.label, option, lastRun].map((v) => `<td>${esc(v)}</td>`);
+        return `<tr>${cells.join("")}</tr>`;
+      });
+      parts.push(`<table><tr><th>ID</th><th>${esc(x.statement)}</th><th>${esc(t.status)}</th><th>${esc(x.strength)}</th><th>${esc(t.cols[3])}</th><th>${esc(x.test)}</th><th>${esc(x.label)}</th><th>${esc(x.option)}</th><th>${esc(x.lastRun)}</th></tr>${rows.join("")}</table>`);
     }
     if (dd && dd.facts.length > 0) {
       parts.push(`<h4>${esc(x.facts)}</h4><ul>${dd.facts.map((id) => {

@@ -422,6 +422,44 @@ export interface Finding {
   canPass?: boolean;
 }
 
+/** The sentence withProof adds to a finding's message: why the registered run does not count as proof yet. */
+function proofNote(proof: Proof, limitNotCovered: boolean, unreviewedMeasurement: boolean): string {
+  if (limitNotCovered) return " A test passed, but the run did not establish an assertion with a limit as short as the requirement's, so it does not show the requirement is met.";
+  if (unreviewedMeasurement) return " The run passed, but its measurement and limit assertion have not been reviewed.";
+  switch (proof.s) {
+    case "scan_incomplete":
+      return proof.o.last_run === null
+        ? " The code scan left inputs unexamined, so attesting this obligation cannot establish proof until the skipped inputs are resolved."
+        : " The code scan left inputs unexamined, so the registered run cannot verify the current code.";
+    case "weak":
+      return proof.o.negative_control === null
+        ? " A test passed, but the obligation registers no negative control, so it proves nothing."
+        : " A test passed but its negative control did not fail as expected, so it proves nothing.";
+    case "uncited":
+      return proof.lastOutcome === "failed"
+        ? " A registered test failed, but the decision's claims do not cite this code, so the run cannot count for or against it."
+        : " The decision's claims do not cite this code, so a run of its test cannot count as proof for it.";
+    case "stale":
+      return staleNote(proof);
+    default:
+      return "";
+  }
+}
+
+/** proofNote for a stale proof: what the last run showed, never calling a failure or an inconclusive run a pass. */
+function staleNote(proof: Extract<Proof, { s: "stale" }>): string {
+  if (proof.lastOutcome === "none") return " The decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof.";
+  if (proof.lastOutcome === "inconclusive") {
+    return proof.rereview
+      ? " An earlier run did not establish a verdict, and the decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
+      : " An earlier run did not establish a verdict on an earlier version of this code.";
+  }
+  if (proof.lastOutcome === "passed" && proof.o.status === "open" && proof.rereview) {
+    return " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof.";
+  }
+  return proof.lastOutcome === "failed" ? " A test failed on an earlier version of this code." : " A test passed on an earlier version of this code.";
+}
+
 /**
  * Turns a static finding into a result. The only way to `pass` is a strong, current, passing obligation run
  * (provenance tested); a failed run is a tested fail; anything weaker stays at the static status with an action.
@@ -531,36 +569,7 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
     const template = { open: "obligation_not_run", weak: "obligation_weak", stale: "obligation_stale" }[proof.s];
     proofAction = [control ?? attest(proof, template)];
   }
-  const note =
-    limitNotCovered ? " A test passed, but the run did not establish an assertion with a limit as short as the requirement's, so it does not show the requirement is met."
-    : unreviewedMeasurement ? " The run passed, but its measurement and limit assertion have not been reviewed."
-    : proof.s === "scan_incomplete" ? (
-        proof.o.last_run === null
-          ? " The code scan left inputs unexamined, so attesting this obligation cannot establish proof until the skipped inputs are resolved."
-          : " The code scan left inputs unexamined, so the registered run cannot verify the current code."
-      )
-    : proof.s === "weak" ? (
-        proof.o.negative_control === null
-          ? " A test passed, but the obligation registers no negative control, so it proves nothing."
-          : " A test passed but its negative control did not fail as expected, so it proves nothing."
-      )
-    : proof.s === "uncited" ? (
-        proof.lastOutcome === "failed"
-          ? " A registered test failed, but the decision's claims do not cite this code, so the run cannot count for or against it."
-          : " The decision's claims do not cite this code, so a run of its test cannot count as proof for it."
-      )
-    : proof.s === "stale" ? (
-        proof.lastOutcome === "none"
-          ? " The decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
-          : proof.lastOutcome === "inconclusive"
-            ? proof.rereview
-              ? " An earlier run did not establish a verdict, and the decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
-              : " An earlier run did not establish a verdict on an earlier version of this code."
-            : proof.lastOutcome === "passed" && proof.o.status === "open" && proof.rereview
-              ? " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof."
-              : ` A test ${proof.lastOutcome === "failed" ? "failed" : "passed"} on an earlier version of this code.`
-      )
-    : "";
+  const note = proofNote(proof, limitNotCovered, unreviewedMeasurement);
   const actions = [...(f.actions ?? []), ...proofAction];
   return result(rule, {
     ...base,

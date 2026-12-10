@@ -117,7 +117,7 @@ export function buildReport(
           facts: factsOf(d),
           code: [...new Set([...Object.keys(d.deps.code), ...citedRefs(d).code])],
           subjects: [...decisionSubjects(d, model.requirements ?? [])],
-          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, freshness: fresh(d, o), label: testLabel(o), candidate: o.candidate, last_run: o.last_run ? { at: o.last_run.at, where: runLocation(localRuns, o.last_run.run) } : null, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
+          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, freshness: fresh(d, o), label: testLabel(o), candidate: o.candidate, last_run: o.last_run ? { at: o.last_run.at, where: runLocation(localRuns, o.last_run.run) } : null, test: [o.test.runner, o.test.file, ...o.test.args].join(" ") })),
         },
       ]),
     ),
