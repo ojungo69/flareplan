@@ -318,13 +318,26 @@ describe("verify", () => {
   it("reports a record whose event was never appended as missing_event", async () => {
     const ledger = await openLedger(root);
     await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
-    expect(await ledger.verify()).toEqual([]);
-    await chmod(join(root.ledger, "events.jsonl"), 0o444);
-    // The record is renamed into place, then the append fails: the write throws and the record has already changed.
     const first = await ledger.read("SourceFact", "SF-kv-no-atomic");
+    await ledger.write("SourceFact", fact({ needs_review: true }), { expectRevision: first!.revision, actor: "agent", now: LATER });
+    expect(await ledger.verify()).toEqual([]);
+    // A write stopped after the record was renamed into place and before its event was appended (a crash): drop the event.
+    const events = join(root.ledger, "events.jsonl");
+    const lines = (await readFile(events, "utf8")).trimEnd().split("\n");
+    await writeFile(events, `${lines.slice(0, -1).join("\n")}\n`);
+    expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "missing_event" }]);
+  });
+
+  it("leaves the record as it was when the events file cannot take the event", async () => {
+    const ledger = await openLedger(root);
+    await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    const first = await ledger.read("SourceFact", "SF-kv-no-atomic");
+    await chmod(join(root.ledger, "events.jsonl"), 0o444);
+    // The events file is opened and checked before the record changes, so the refused write changes nothing.
     await expect(ledger.write("SourceFact", fact({ needs_review: true }), { expectRevision: first!.revision, actor: "agent", now: LATER })).rejects.toThrow();
     await chmod(join(root.ledger, "events.jsonl"), 0o644);
-    expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "missing_event" }]);
+    expect(await ledger.read("SourceFact", "SF-kv-no-atomic")).toEqual(first);
+    expect(await ledger.verify()).toEqual([]);
   });
 
   it("reports a hand-edited record as out_of_band_edit", async () => {
@@ -333,6 +346,20 @@ describe("verify", () => {
     const file = join(root.ledger, "facts", "SF-kv-no-atomic.json");
     await writeFile(file, (await readFile(file, "utf8")).replace("all plans", "paid plans only"));
     expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "out_of_band_edit" }]);
+  });
+
+  it("reports a value the revision hash cannot take as out_of_band_edit, and refuses to write on it, never crashing", async () => {
+    const ledger = await openLedger(root);
+    await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    const first = await ledger.read("SourceFact", "SF-kv-no-atomic");
+    const file = join(root.ledger, "facts", "SF-kv-no-atomic.json");
+    // 1e400 parses as Infinity, which the canonical hash refuses: an added key, so the schema check passes.
+    await writeFile(file, (await readFile(file, "utf8")).replace(/^\{/, '{"extra": 1e400,'));
+    expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "out_of_band_edit" }]);
+    await expect(ledger.write("SourceFact", fact({ needs_review: true }), { expectRevision: first!.revision, actor: "agent", now: LATER })).rejects.toMatchObject({
+      code: "E_VALIDATION",
+      info: { got: "out_of_band_edit" },
+    });
   });
 
   it("reports an added key as out_of_band_edit", async () => {

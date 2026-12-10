@@ -62,6 +62,8 @@ export interface SeedOptions {
   decision?: Partial<Pick<Decision, "status" | "review" | "requirements">>;
   /** The decision key; a different key seeds another decision in the same repository. */
   key?: string;
+  /** The state root to record it in; the sandbox's default root otherwise. */
+  root?: StateRoot;
 }
 
 /** Writes a registered test file and a Decision whose selected candidate owns one obligation about `subject`. */
@@ -118,7 +120,7 @@ export async function seedDecision(s: Sandbox, opts: SeedOptions = {}): Promise<
     inputs_digest: digest({ seed: true }),
     judgments: [],
   };
-  const decision = await (await openLedger(await s.root())).write("Decision", content, { expectRevision: null, actor: "agent", now: NOW });
+  const decision = await (await openLedger(opts.root ?? (await s.root()))).write("Decision", content, { expectRevision: null, actor: "agent", now: NOW });
   return { decision, obligation };
 }
 

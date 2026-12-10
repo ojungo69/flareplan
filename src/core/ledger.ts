@@ -6,7 +6,7 @@ import { canonicalize, type Digest, digest } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
 import { assertId, type IdKind } from "./ids.ts";
 import { acquireLock } from "./lock.ts";
-import { appendFileSafe, openReadableFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
+import { openAppendSafe, openReadableFile, readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
 import { parseInput } from "./schema/parse.ts";
 import { ChangeImpact, Decision, LedgerEvent, SourceFact, type UpdatedBy } from "./schema/records.ts";
 
@@ -74,6 +74,15 @@ function revisionOf(rec: Record<string, unknown>): Digest {
   return digest(rest);
 }
 
+/** Whether a stored record's raw JSON still hashes to its revision; a value the hash cannot take is not intact. */
+function intactRevision(rec: Record<string, unknown>): boolean {
+  try {
+    return revisionOf(rec) === rec.revision;
+  } catch {
+    return false;
+  }
+}
+
 function serialize(rec: object): string {
   // Canonical key order keeps git diffs stable; the GENERATED marker sits on line 1 for humans.
   const body = JSON.stringify(JSON.parse(canonicalize(rec)), null, 2);
@@ -93,6 +102,15 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
   const lockWaitMs = opts.lockWaitMs ?? 5000;
 
   async function readRecord<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null> {
+    return (await readStored(kind, id))?.record ?? null;
+  }
+
+  /**
+   * A record and whether its raw JSON still hashes to its revision (`intact`). A record edited outside FlarePlan does
+   * not, and a write must never build a new revision on it: the edit would get a fresh revision and an event, and
+   * nothing would report it again. The hash covers the raw object, not the parsed one, which zod may have trimmed.
+   */
+  async function readStored<K extends LedgerKind>(kind: K, id: string): Promise<{ record: RecordOf<K>; intact: boolean } | null> {
     const rel = recordRel(kind, id);
     let text: string;
     try {
@@ -103,6 +121,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     }
     const rec = parseJsonObject(text);
     if (!rec) throw new FlareplanError("E_VALIDATION", { path: rel, expected: "a JSON ledger record", got: "invalid_json" });
+    const intact = intactRevision(rec);
     const { _generated, ...body } = rec;
     const r = KINDS[kind].schema.safeParse(body);
     // Name the file, not a pointer: the fix is `flareplan doctor`, not editing one field.
@@ -121,7 +140,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         }),
       });
     }
-    return record;
+    return { record, intact };
   }
 
   async function listIds(kind: LedgerKind): Promise<{ dirRel: string; names: string[] }> {
@@ -205,7 +224,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         if (!rec || !KINDS[kind].schema.safeParse(body).success) problems.push({ id, file, problem: "bad_schema" });
         else if (rec.id !== id) problems.push({ id, file, problem: "bad_id" });
         // Hash the raw JSON, not the parsed record: zod strips unknown keys, which would hide added fields.
-        else if (revisionOf(rec) !== rec.revision) problems.push({ id, file, problem: "out_of_band_edit" });
+        else if (!intactRevision(rec)) problems.push({ id, file, problem: "out_of_band_edit" });
         else pending.set(`${kind}\0${id}\0${String(rec.revision)}`, { id, file, problem: "missing_event" });
       }
     }
@@ -237,12 +256,29 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       const rel = recordRel(kind, content.id);
       const path = await safePath(root.root, rel);
       const eventsPath = await safePath(root.root, EVENTS_REL);
-      await mkdir(dirname(path), { recursive: true });
+      const modes = rootModes(root);
+      await mkdir(dirname(path), { recursive: true, ...modes.dir });
       const release = await lock();
       try {
-        const current = (await readRecord(kind, content.id))?.revision ?? null;
+        const existing = await readStored(kind, content.id);
+        const current = existing?.record.revision ?? null;
         if (current !== opts.expectRevision) {
           throw new FlareplanError("E_REVISION_CONFLICT", { path: rel, expected: opts.expectRevision ?? "none", got: current ?? "none" });
+        }
+        if (existing !== null && !existing.intact) {
+          throw new FlareplanError("E_VALIDATION", {
+            path: rel,
+            expected: "a record whose content matches its revision: restore it from git, or delete it and record it again",
+            got: "out_of_band_edit",
+            fix: makeAction(`ledger:edited:${content.id}`, {
+              kind: "resolve_conflict",
+              actor: "user",
+              blocking: [content.id],
+              template: "state_out_of_band_edit",
+              argv: ["doctor"],
+              doneWhen: `doctor reports no out_of_band_edit for ${rel}`,
+            }),
+          });
         }
         const base = { ...content, kind, schema_version: 1, parent_revision: current, updated_at: opts.now, updated_by: opts.actor };
         // Validate first, then hash the parsed record: zod strips unknown keys (and any stale revision or
@@ -255,8 +291,15 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         if (Buffer.byteLength(line) > MAX_EVENT_BYTES) {
           throw new FlareplanError("E_VALIDATION", { path: EVENTS_REL, expected: `a ledger event of at most ${MAX_EVENT_BYTES} bytes`, got: "too_large" });
         }
-        await writeFileAtomic(path, serialize(record));
-        await appendFileSafe(eventsPath, line);
+        // The events file passes its checks before the record changes, so a refusal leaves every record as it was (the
+        // open may have created an empty events file).
+        const events = await openAppendSafe(eventsPath, modes.file);
+        try {
+          await writeFileAtomic(path, serialize(record), modes.file);
+          await events.writeFile(`${line}\n`, "utf8");
+        } finally {
+          await events.close();
+        }
         return record;
       } finally {
         await release();

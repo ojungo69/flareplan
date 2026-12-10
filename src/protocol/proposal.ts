@@ -7,7 +7,7 @@ import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId, assertKey } from "../core/ids.ts";
-import { cleanOrphanPublishLink, createFileExclusive, readFileCapped, readOrNull, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { cleanOrphanPublishLink, createFileExclusive, readFileCapped, readOrNull, rootModes, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { ErrorInfo } from "../core/schema/actions.ts";
 import { Digest as DigestSchema, IsoDateTime, ReqId, SfId } from "../core/schema/common.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -206,7 +206,8 @@ export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requir
   const scaffold = scaffoldOf(req, found, m, key);
   const cited = scaffold.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
   const base = currentBase({ facts: cited.flatMap((ev) => ("fact" in ev ? [ev.fact] : [])), code: cited.flatMap((ev) => ("code" in ev ? [ev.code] : [])) }, m);
-  await mkdir(dirname(path), { recursive: true });
+  const modes = rootModes(root);
+  await mkdir(dirname(path), { recursive: true, ...modes.dir });
   // Prepare the base before publishing the scaffold. The previous base is untouched until exclusive creation wins.
   const basePath = await safePath(root.privateDir, baseFile(key));
   const pending = pendingBase(basePath);
@@ -214,7 +215,7 @@ export async function writeScaffoldLocked(root: StateRoot, m: Model, req: Requir
   await writeFileAtomic(pending, `${JSON.stringify({ version: 1, requirement: req.id, created_at: now, ...base }, null, 2)}\n`, 0o600);
   let published = false;
   try {
-    published = await createFileExclusive(path, `${JSON.stringify(scaffold, null, 2)}\n`, 0o644, journalDir);
+    published = await createFileExclusive(path, `${JSON.stringify(scaffold, null, 2)}\n`, modes.file, journalDir);
     if (!published) throw taken();
   } finally {
     if (!published) await rm(pending, { force: true });
