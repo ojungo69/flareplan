@@ -6,6 +6,13 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- CI installs the npm package with Bun and runs `init` and `check` on Bun's runtime (`scripts/bun-smoke.sh`); the
+  READMEs say how to install and run FlarePlan with Bun.
+- A Release workflow: a pushed version tag stages the package on npm through npm's trusted publishing, and a
+  maintainer approves the staged version with 2FA before it is public (CONTRIBUTING.md, "Releasing").
+
 ### Security
 
 Found by an audit of the trust boundaries; each fix comes with a test under `test/audit/` that failed before it.

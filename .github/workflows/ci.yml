@@ -47,6 +47,28 @@ jobs:
       - name: npm package (pack, install, run)
         run: pnpm test:pack
 
+  bun:
+    name: npm package on Bun
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+      # A pinned Bun, so a Bun release cannot fail an unrelated pull request; the weekly run tries the newest Bun, as
+      # `bunx flareplan` meets it. When that run fails on a new Bun, fix the package or raise the pin.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ github.event_name == 'schedule' && 'latest' || '1.4.5' }}
+      - run: pnpm install --frozen-lockfile
+      - name: pack, install with bun, run with bun --bun
+        run: sh scripts/bun-smoke.sh
+
   gates:
     name: corpus, mutation
     runs-on: ubuntu-latest
