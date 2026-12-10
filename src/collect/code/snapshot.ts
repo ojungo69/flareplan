@@ -103,6 +103,8 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   const explicitDirs = new Map<string, boolean>();
   // null: the binding's migration files are not known, so it gets no constraint.
   const dirsOf = new Map<string, Set<string | null>>();
+  // Bindings whose migrations path is "" (one that holds a home path, or a literal ""): their schema is unknown, not empty.
+  const unreadDirs = new Set<string>();
   for (const [envIndex, e] of (config?.environments ?? []).entries()) {
     const envPrefix = envIndex === 0 && e.name === "default" ? "" : `environments[${envIndex}].`;
     let d1NormIndex = 0;
@@ -119,6 +121,11 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
         const label = `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
         notExamined.push({ item: label.slice(0, 300), reason: "other" });
         if (rawPattern !== "" && !showsHomePath(rawPattern, configDir)) untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
+      }
+      if (b.migrations_dir === "" || rawPattern === "") unreadDirs.add(b.name);
+      // A migrations_dir that is not read is a gap in the scan, as a pattern is: a passing test cannot stand in for it.
+      if (b.migrations_dir === "" && rawPattern === undefined) {
+        notExamined.push({ item: `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_dir`.slice(0, 300), reason: "other" });
       }
       const rawDir = hidden || rawPattern !== undefined ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
       const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
@@ -170,7 +177,9 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   const byBinding = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (inDir.get([...dirs][0]!) ?? []) : []]));
   // By binding, the tables read from its one migrations dir, when that directory was read whole.
   const emptyDir: MigrationTables = { tables: new Map(), unknownTriggers: false, unknownSchema: false };
-  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir]));
+  // As migratedSchema does for a schema it cannot read: neither its constraints nor its triggers are known.
+  const unreadDir: MigrationTables = { tables: new Map(), unknownTriggers: true, unknownSchema: true };
+  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, unreadDirs.has(name) ? unreadDir : dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir]));
   return { files, constraints: [...unique.values()], byBinding, tables, untrusted };
 }
 
@@ -291,6 +300,13 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
         const { same_value_columns: _s, non_null_columns: _n, ...stripped } = f;
         return { ...stripped, mitigations: [], intervening_clear_unknown: true as const };
       }
+      // As below for a statement short enough to read: a trigger the directory may hold can undo an INSERT's mitigation,
+      // and an unread schema (decision 21) may hold a UNIQUE it meets, so neither is established absent.
+      const op = write ? classifySql(write.sql).op : "other";
+      const mayInsert = op === "insert" || op === "other";
+      if (mayInsert && dirInfo?.unknownTriggers) return { ...f, mitigations: [], conflict_trigger_unknown: true as const };
+      const unflagged = f.mitigations.length === 0 && !f.conflict_default_unknown && !f.conflict_trigger_unknown && !f.intervening_clear_unknown;
+      if (mayInsert && dirInfo?.unknownSchema && unflagged) return { ...f, conflict_trigger_unknown: true as const };
       return f;
     }
     const shape = classifySql(write.sql);

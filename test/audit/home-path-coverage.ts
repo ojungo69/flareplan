@@ -107,6 +107,8 @@ export interface Row {
   plain: Setup;
   /** Config text that must not reach config.coverage's result (a key the reader does not list). */
   absent?: string;
+  /** For a path read but never shown: its target is not there, so neither run ends complete. */
+  missing?: true;
 }
 
 /** No command prints the text, and none lists an empty untrusted entry (a value not read has no text to show). */
@@ -124,9 +126,15 @@ function expectUnshown(outs: Partial<Record<Command, Out>>, text: string): void 
 export async function expectUnread(row: Row): Promise<void> {
   const home = await runAll(row.home);
   expectUnshown(home, H);
-  for (const command of ["check", "next", "report"] as const) expect.soft(home[command]!.env.state, `${command} with the home path`).not.toBe("complete");
-  const doneWhen = home.check!.env.actions.map((a) => a.done_when);
-  expect.soft(doneWhen, "an Action asks for a value without a home path").toContainEqual(expect.stringMatching(HOME_DONE_WHEN));
+  // Open for the unread part itself, not for a crash: no error, Actions pending, among them config.coverage's own for
+  // this row's key (another rule's Action with the same words proves nothing about the backstop).
+  for (const command of ["check", "next", "report"] as const) {
+    const env = home[command]!.env;
+    expect.soft(env.errors, `${command}'s errors with the home path`).toEqual([]);
+    expect.soft(["needs_input", "blocked_on_human"], `${command} with the home path`).toContain(env.state);
+    const own = env.actions.filter((a) => a.why.template === "config_home_path_unread" && String(a.why.params.keys).split(", ").includes(row.key));
+    expect.soft(own.map((a) => a.done_when), `${command}: config.coverage asks for ${row.key} without a home path`).toContainEqual(expect.stringMatching(HOME_DONE_WHEN));
+  }
   // The backstop itself, whatever other rule also reports the part: other rules' Actions prove nothing about it.
   const coverage = checkResults(home.check).filter((r) => r.rule === "config.coverage");
   expect.soft(coverage.map((r) => r.status), "config.coverage with the home path").toContain("unknown");
@@ -148,6 +156,17 @@ export async function expectReadUnshown(row: Row): Promise<void> {
   const plain = await runAll(row.plain, ["inspect", "check"]);
   expect.soft(home.check!.env.state, "check ends as without the home path").toBe(plain.check!.env.state);
   expect.soft(home.check!.exit, "check's exit as without the home path").toBe(plain.check!.exit);
+  // Read, so nothing asks for a value without a home path; a missing target is the same question either way.
+  expect.soft(home.check!.env.actions.map((a) => a.done_when), "an Action asks for a value without a home path").not.toContainEqual(expect.stringMatching(HOME_DONE_WHEN));
+  if (row.missing) {
+    // The plain run itself reports the missing entrypoint, so the two runs are compared on something.
+    expect.soft(plain.check!.env.errors, "check's errors without the home path").toEqual([]);
+    expect.soft(checkResults(plain.check).filter((r) => r.status === "unknown" && r.actions.some((a) => a.why.template === "config_unexamined_main")), "the missing main without the home path").not.toEqual([]);
+    expect.soft(plain.check!.env.actions.map((a) => a.why.template), "check's Actions without the home path").toContain("config_unexamined_main");
+    const summary = (out: Out | undefined) => checkResults(out).map((r) => `${r.rule} ${r.subject} ${r.status}`);
+    expect.soft(summary(home.check), "check's results as without the home path").toEqual(summary(plain.check));
+    expect.soft(home.check!.env.actions.map((a) => a.done_when), "check's Actions as without the home path").toEqual(plain.check!.env.actions.map((a) => a.done_when));
+  } else expect.soft(plain.check!.env.state, "check without the home path").toBe("complete");
 }
 
 const NAME_MAPS = ["wasm_modules", "text_blobs", "data_blobs"];
@@ -224,8 +243,9 @@ export const PATH_ROWS: Row[] = PATH_FIELDS.flatMap((f) => [
 /** Paths that resolve inside the repository and spell a home path only on the way (read, never shown). */
 export const SHOWN_ROWS: Row[] = [
   ...PATH_FIELDS.map((f) => ({ key: f.key, what: `${f.key} spelled ./Users/x/../../`, home: f.home(`./Users/x/../../${f.inRepo}`), plain: f.home(f.inRepo) })),
-  // C10: an entrypoint that is not there, so the scanner notes it; the same for a tsconfig.
-  { key: "main", what: "a missing main spelled ./Users/x/../../", home: { config: { ...TOP, main: "./Users/x/../../missing.ts" } }, plain: { config: { ...TOP, main: "missing.ts" } } },
+  // C10: an entrypoint that is not there, so the scanner notes it and neither run is complete. A tsconfig that is not
+  // there is noted too, but leaves the run complete.
+  { key: "main", what: "a missing main spelled ./Users/x/../../", home: { config: { ...TOP, main: "./Users/x/../../missing.ts" } }, plain: { config: { ...TOP, main: "missing.ts" } }, missing: true },
   // An inline type import makes the scanner read the configured tsconfig, and note it when it is not there.
   { key: "tsconfig", what: "a missing tsconfig spelled ./Users/x/../../", home: { config: { ...TOP, tsconfig: "./Users/x/../../missing.json" }, ...TYPE_IMPORT }, plain: { config: { ...TOP, tsconfig: "missing.json" }, ...TYPE_IMPORT } },
   // C8: a config in a sub-directory whose main climbs to a repository directory named Users.

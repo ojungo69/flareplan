@@ -104,7 +104,8 @@ describe("not read is not absent", () => {
     const refusal = remoteRefusal(model({ config: c }), [], new Set(), "OBL-single-winner-0001");
     expect(JSON.stringify(refusal?.infos)).not.toContain("/Users/x");
     expect(refusal?.infos).toEqual([
-      expect.objectContaining({ code: "E_REMOTE_BINDING", path: "wrangler.jsonc#unknown_keys", got: "config_unresolved", fix: expect.objectContaining({ done_when: expect.stringMatching(HOME_DONE_WHEN) }) }),
+      // The key has no name to point at, so the error names the config file (review round 3, C9).
+      expect.objectContaining({ code: "E_REMOTE_BINDING", path: "wrangler.jsonc", got: "config_unresolved", fix: expect.objectContaining({ done_when: expect.stringMatching(HOME_DONE_WHEN) }) }),
     ]);
     // The key itself holds the home path, so values alone could all be clean and the refusal stay: the Action asks
     // for key names without one, in fixed words (C20 of the review), not for a key called unknown_keys.

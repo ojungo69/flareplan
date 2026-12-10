@@ -13,8 +13,12 @@ const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 /** The text output shows for `value`: line breaks as spaces, hidden characters dropped (core/output.ts). */
 const shownForm = (value: string) => value.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
 
-const STANDARD_HOME_RE =
-  /(?:^|[\s"'=,:;({[]|file:\/\/)(?:\/+(?:Users|home)\/+[^/\s"'\\]+|\/+root(?:\/|$)|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"']+)/i;
+// The home forms, after a boundary: one body, so key and value checks never disagree on what a home looks like.
+const HOME_BODY = String.raw`(?:\/+(?:Users|home)\/+[^/\s"'\\]+|\/+root(?:\/|$)|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"']+)`;
+const homeRe = (boundary: string) => new RegExp(String.raw`(?:^|[\s"'=,:;({[${boundary}]|file:\/\/)${HOME_BODY}`, "i");
+const STANDARD_HOME_RE = homeRe("");
+// Keys and names are joined into labels with "." and "#" (wrangler.jsonc#env.<name>.main): there, both end a word too.
+const KEY_HOME_RE = homeRe(".#");
 
 let homeSet: string | null = null;
 
@@ -43,19 +47,25 @@ export function currentHome(): string {
  * `/U\u200Bsers/a` shows as `/Users/a`.
  */
 export function containsHomePath(value: string): boolean {
-  const shown = shownForm(value);
-  return holdsAsWritten(value) || (shown !== value && holdsAsWritten(shown));
+  return containsIn(value, false);
 }
 
-function holdsAsWritten(value: string): boolean {
+/** containsHomePath, where in a key or a name "." and "#" also end a word. One pass each, whatever the length. */
+function containsIn(value: string, key: boolean): boolean {
+  const shown = shownForm(value);
+  return holdsAsWritten(value, key) || (shown !== value && holdsAsWritten(shown, key));
+}
+
+function holdsAsWritten(value: string, key: boolean): boolean {
   const slash = value.replaceAll("\\", "/");
-  if (STANDARD_HOME_RE.test(value) || STANDARD_HOME_RE.test(slash)) return true;
+  const re = key ? KEY_HOME_RE : STANDARD_HOME_RE;
+  if (re.test(value) || re.test(slash)) return true;
   const home = currentHome().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
   if (home.length <= 1 || /^[a-z]:$/.test(home)) return false;
   const norm = slash.toLowerCase();
   for (let pos = norm.indexOf(home); pos >= 0; pos = norm.indexOf(home, pos + 1)) {
     const end = pos + home.length;
-    const beforeOk = pos === 0 || /[\s"'=,:;({[/]/.test(norm[pos - 1]!);
+    const beforeOk = pos === 0 || (key ? /[\s"'=,:;({[/.#]/ : /[\s"'=,:;({[/]/).test(norm[pos - 1]!);
     const afterOk = end === norm.length || norm[end] === "/";
     if (beforeOk && afterOk) return true;
   }
@@ -82,8 +92,10 @@ export function resolveConfigPath(configDir: string, raw: string | null | undefi
   return posix.normalize(posix.join(configDir, raw));
 }
 
-// A path without its leading dot segments, from the root, as output shows it: `../Users/a/x` reads as `/Users/a/x`.
-const rooted = (p: string) => `/${shownForm(p).replace(/^(?:\.{1,2}[\\/])+/, "")}`;
+// A path without its leading dot segments, from the root: `../Users/a/x` reads as `/Users/a/x`.
+const rooted = (p: string) => `/${p.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
+// Rooted as written (a home may hold a hidden character itself) and as output shows it (`.\u200B./Users/a`).
+const rootedHolds = (p: string) => containsHomePath(rooted(p)) || containsHomePath(rooted(shownForm(p)));
 
 /**
  * Whether a config string, a key or a value, holds a home path: such a string is never read (decision 21 of
@@ -93,10 +105,10 @@ const rooted = (p: string) => `/${shownForm(p).replace(/^(?:\.{1,2}[\\/])+/, "")
  * there names a directory of the repository, and reading it as a home would leave the Worker's entrypoint unread.
  */
 export function holdsHomePath(value: string, configDir?: string): boolean {
-  if (containsHomePath(value)) return true;
   // A key or a name is joined into labels with "." and "#" (wrangler.jsonc#env.<name>.main), where a home path right
-  // after one is easy to miss: the text after each is checked as a fresh start (a home may hold a dot itself).
-  if (configDir === undefined) return [...value.matchAll(/[.#]/g)].some((m) => containsHomePath(value.slice(m.index + 1)));
+  // after one is easy to miss: there both end a word, in one pass (a home may hold a dot itself).
+  if (configDir === undefined) return containsIn(value, true);
+  if (containsHomePath(value)) return true;
   // Output drops hidden characters, so `.\u200B./Users/a` shows as `../Users/a`: the shown spelling is checked too.
   const shown = shownForm(value);
   return pathHolds(value, configDir) || (shown !== value && pathHolds(shown, configDir));
@@ -108,11 +120,11 @@ function pathHolds(value: string, configDir: string): boolean {
   if (resolved === null) return false;
   if (containsHomePath(resolved)) return true;
   const climbsOut = resolved === ".." || resolved.startsWith("../");
-  return climbsOut && (containsHomePath(rooted(value)) || containsHomePath(rooted(resolved)));
+  return climbsOut && (rootedHolds(value) || rootedHolds(resolved));
 }
 
 /**
  * Whether a config path, shown as text, would spell a home path: as holdsHomePath, and rooted even inside the
  * repository, so `./Users/a/../../src/x.ts` is read (it is `src/x.ts`) but its text is never shown.
  */
-export const showsHomePath = (value: string, configDir: string): boolean => holdsHomePath(value, configDir) || containsHomePath(rooted(value));
+export const showsHomePath = (value: string, configDir: string): boolean => holdsHomePath(value, configDir) || rootedHolds(value);

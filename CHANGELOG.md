@@ -133,7 +133,9 @@ Found by an audit of the trust boundaries; each fix comes with a test under `tes
   11, `do.class-declaration` 38, `queues.consumer-dlq` 22; decision 21 of
   `docs/superpowers/specs/2026-12-11-home-path-decisions.md`). A field of a binding that is read otherwise is listed as
   the field (`kv_namespaces.id`, `queues.queue`), so it hides no binding: a producer whose queue holds one no longer
-  makes `attest` refuse a local run, and a migrations path that holds one hides only its own D1 binding's migrations.
+  makes `attest` refuse a local run, and a migrations path that holds one hides only its own D1 binding's migrations,
+  whose schema is then unknown, as for a literal empty one, so `d1.check-then-act` (58) is `unknown` there, never
+  `fail`.
   A queue consumer whose dead letter queue holds one is read, and asked for a dead letter queue without it; an
   environment that is not read counts as one that may hold a producer in any account. A path that stays inside the
   repository, such as `home/index.ts`, is still read, though `inspect` shows it as `main: null`, as it shows a main it

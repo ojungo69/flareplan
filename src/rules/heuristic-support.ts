@@ -223,7 +223,7 @@ function fingerprint(code: CodeSnapshot) {
     const clippedConfigGap = reason === "other" && item.length === 300 &&
       (configPosition !== null || configPrefix?.startsWith(item));
     const isConfigScanGap = clippedConfigGap || (configPosition !== null &&
-      /^(?:environments\[\d+\]\.)?(?:main|d1_databases\[\d+\]\.migrations_pattern)$/.test(configPosition));
+      /^(?:environments\[\d+\]\.)?(?:main|d1_databases\[\d+\]\.migrations_(?:pattern|dir))$/.test(configPosition));
     if (!isConfigScanGap && reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
     // An in-file DO export diagnostic on an already-examined entrypoint does not mean any dependency file went unread;
     // unread re-export targets emit their own `unresolved re-export` note which remains a gap below.

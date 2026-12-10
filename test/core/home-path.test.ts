@@ -68,3 +68,21 @@ describe("the home directory the checks use", () => {
     }
   });
 });
+
+describe("review round 3", () => {
+  afterEach(() => setHome(null));
+
+  it("a long key or name is checked in one pass (C2)", () => {
+    for (const name of [".".repeat(100_000), "a.".repeat(50_000)]) {
+      const start = performance.now();
+      expect(holdsHomePath(name)).toBe(false);
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+  });
+
+  it("a home whose own text holds a hidden character is still found when a path climbs to it (C6)", () => {
+    setHome("/srv/team\u200Buser");
+    expect(holdsHomePath("../srv/team\u200Buser/migrations", ".")).toBe(true);
+    expect(showsHomePath("../srv/team\u200Buser/migrations", ".")).toBe(true);
+  });
+});

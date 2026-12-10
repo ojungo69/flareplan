@@ -2,7 +2,6 @@ import { HOME_CHECKED, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/con
 import { makeAction } from "../core/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
-import { sharesEnvName } from "./heuristic-support.ts";
 import { result, type Rule } from "./types.ts";
 
 const list = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`);
@@ -17,7 +16,7 @@ export const configCoverage: Rule = {
   id: "config.coverage",
   summary:
     "The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass.",
-  version: 1,
+  version: 2,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -27,6 +26,8 @@ export const configCoverage: Rule = {
     "Only parts left unread because they hold a home-directory path are reported here (decision 21). One left unread because it is not written literally is not: only a rule that reads that part may report it (issue #17).",
     "The result names the config keys by FlarePlan's names, never their text; a key FlarePlan does not list is reported as unknown_keys.",
     "An environment whose name holds a home-directory path is not read: the top level reports it under env.",
+    "Each environment is named by its position (environments[i]), never by its name, which is config text.",
+    "A key an environment takes from the top level is listed, and asked for, as the top-level key.",
   ],
   reads: ["config"],
   evaluate(m: Model): CheckResult[] {
@@ -36,13 +37,22 @@ export const configCoverage: Rule = {
       const keys = [...new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON).map((u) => (HOME_CHECKED.includes(u.key) ? u.key : HOME_UNKNOWN_KEY)))].sort();
       if (keys.length === 0) return [];
       const place = `environments[${envIndex}]`;
-      const parts = keys.filter((k) => k !== HOME_UNKNOWN_KEY);
+      // A key the environment takes from the top level is written there, and fixed there.
+      const inherited = new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON && u.inherited).map((u) => u.key));
+      const fromTop = keys.filter((k) => inherited.has(k));
+      const parts = keys.filter((k) => k !== HOME_UNKNOWN_KEY && !inherited.has(k));
       const names = keys.includes(HOME_UNKNOWN_KEY);
-      const what = [parts.length > 0 ? `the names and values in ${list(parts)}` : "", names ? "the key names" : ""].filter(Boolean).join(", and ");
+      const what = [
+        parts.length > 0 ? `the names and values in ${list(parts)} of this environment's Wrangler config` : "",
+        fromTop.length > 0 ? `the top-level ${list(fromTop)} this environment inherits` : "",
+        names ? "the key names of this environment's Wrangler config" : "",
+      ].filter(Boolean);
       const isTop = envIndex === 0 && env.name === "default";
+      const label = (k: string) => (inherited.has(k) || isTop ? k : `${place}.${k}`);
       return [
         result(configCoverage, {
-          subject: env.name === "" || sharesEnvName(c.environments, env) ? place : env.name,
+          // By position, never by name: an environment's name is config text, and a name may look like a position.
+          subject: place,
           status: "unknown",
           freshness: "current",
           provenance: "observed",
@@ -51,7 +61,7 @@ export const configCoverage: Rule = {
           evidence: [{ type: "config", file: c.file, path: place }],
           scope: {
             examined: [c.file],
-            not_examined: keys.map((k) => ({ item: `${c.file}#${isTop ? "" : `${place}.`}${k}`.slice(0, 300), reason: "outside_root" as const })),
+            not_examined: keys.map((k) => ({ item: `${c.file}#${label(k)}`.slice(0, 300), reason: "outside_root" as const })),
           },
           actions: [
             makeAction(`${configCoverage.id}#${place}`, {
@@ -60,7 +70,7 @@ export const configCoverage: Rule = {
               template: "config_home_path_unread",
               params: { env_index: envIndex, keys: keys.join(", "), key_count: keys.length },
               argv: ["check"],
-              doneWhen: `${what} of this environment's Wrangler config hold no home-directory path${names ? " (rename or remove the key that does)" : ""}`,
+              doneWhen: `${list(what)} ${what.length === 1 && fromTop.length === 1 ? "holds" : "hold"} no home-directory path${names ? " (rename or remove the key that does)" : ""}`,
             }),
           ],
         }),

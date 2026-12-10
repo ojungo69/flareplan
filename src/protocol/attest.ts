@@ -439,13 +439,14 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
       actor: "user",
       blocking: [obligation],
       template: "attest_config_dynamic",
-      params: { keys: keys.join(",") },
+      params: { keys: named.join(","), ...(keys.includes(HOME_UNKNOWN_KEY) ? { home_key_name: true } : {}) },
       argv: ["attest", obligation],
       doneWhen: `${asked.join(", and ")}, so every binding a test can reach is known`,
     });
     const infos = hidden.map((h, i): ErrorInfo => ({
       code: "E_REMOTE_BINDING",
-      path: `${config.file}#${h.env === "default" ? "" : `env.${h.env}.`}${h.key}`.slice(0, 300),
+      // A key name that holds a home path has no key to point at: the error names the config as a whole.
+      path: (h.key === HOME_UNKNOWN_KEY ? config.file : `${config.file}#${h.env === "default" ? "" : `env.${h.env}.`}${h.key}`).slice(0, 300),
       expected,
       got: "config_unresolved",
       ...(i === 0 ? { fix } : {}),

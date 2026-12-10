@@ -171,6 +171,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, confi
     }
     const rawDir = str(b.migrations_dir);
     const homeDir = rawDir !== null && holdsHomePath(rawDir, configDir);
+    // A literal "" stays "": what Wrangler reads then is not known, so it reads as a path not read (decision 21).
     const rawPattern = typeof b.migrations_pattern === "string" ? b.migrations_pattern : null;
     const homePattern = rawPattern !== null && holdsHomePath(rawPattern, configDir);
     if (homeDir) pushUnresolved("d1_databases.migrations_dir", HOME_PATH_REASON);
@@ -449,6 +450,8 @@ export function normalizeConfig(
     if (Object.keys(own).some(home)) addUnresolved(unresolved, HOME_UNKNOWN_KEY, HOME_PATH_REASON);
     const effective: Obj = { ...own };
     const inheritedKeys = new Set<string>();
+    // Every key copied from the top level, binding or not: a home path in one is written there, not here.
+    const copied = new Set<string>();
     // An environment whose own keys are not all known (a spread over it) may override what it would inherit.
     const open = !isObj(raw) || (lost.get(name)?.has("*") ?? false);
     const envLost = lost.get(name) ?? new Set<string>();
@@ -475,6 +478,7 @@ export function normalizeConfig(
       const blocked = (lost.get(name)?.has(key) || lost.get(name)?.has(topKey)) ?? false;
       if ((s === "top_level_only" || (s === "inherited" && !open && !blocked)) && Object.hasOwn(root, key)) {
         effective[key] = root[key];
+        copied.add(key);
         if (BINDING_KEYS.includes(topKey)) inheritedKeys.add(topKey);
       }
       if ((lostTop.has(key) || blocked) && (s === "inherited" || s === "unknown")) unresolved.push({ key, reason: DYNAMIC_REASON });
@@ -487,7 +491,9 @@ export function normalizeConfig(
       !Object.hasOwn(own, "main") &&
       (Object.hasOwn(effective, "main") || ((lostTop.has("main") || lostTop.has("*")) && !open && !envLost.has("main")));
     // An environment whose own keys are not all known may set its own name: none is guessed for it.
-    return envOf(name, effective, root, unresolved, cleared, configDir, open, mainInherited, inheritedKeys);
+    const env = envOf(name, effective, root, unresolved, cleared, configDir, open, mainInherited, inheritedKeys);
+    for (const u of env.unresolved) if (u.reason === HOME_PATH_REASON && copied.has(u.key.split(".")[0]!)) u.inherited = true;
+    return env;
   });
   if (meta) meta.tsconfigs = [topTs, ...namedTs];
 

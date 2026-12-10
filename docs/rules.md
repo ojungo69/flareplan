@@ -21,11 +21,11 @@
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
 | `evidence.integrity` | deterministic | reviewed | 15 | Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown. |
-| `config.coverage` | deterministic | reviewed | 1 | The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass. |
+| `config.coverage` | deterministic | reviewed | 2 | The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass. |
 | `kv.atomic-requirement` | heuristic | reviewed | 26 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
 | `queues.batch-redelivery` | heuristic | reviewed | 49 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
 | `queues.idempotency` | heuristic | reviewed | 41 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
-| `d1.check-then-act` | heuristic | reviewed | 56 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
+| `d1.check-then-act` | heuristic | reviewed | 58 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
 | `kv.flag-propagation` | heuristic | reviewed | 51 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
 | `do.class-declaration` | heuristic | draft | 38 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
 | `config.plaintext-secret` | heuristic | draft | 7 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
@@ -157,7 +157,7 @@ Limits:
 
 The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass.
 
-- deterministic, reviewed, version 1.
+- deterministic, reviewed, version 2.
 - Products: workers.
 - Reads: config.
 
@@ -166,6 +166,8 @@ Limits:
 - Only parts left unread because they hold a home-directory path are reported here (decision 21). One left unread because it is not written literally is not: only a rule that reads that part may report it (issue #17).
 - The result names the config keys by FlarePlan's names, never their text; a key FlarePlan does not list is reported as unknown_keys.
 - An environment whose name holds a home-directory path is not read: the top level reports it under env.
+- Each environment is named by its position (environments[i]), never by its name, which is config text.
+- A key an environment takes from the top level is listed, and asked for, as the top-level key.
 
 Facts it rests on:
 
@@ -236,7 +238,7 @@ Facts it rests on:
 
 A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.
 
-- heuristic, reviewed, version 56.
+- heuristic, reviewed, version 58.
 - Products: d1.
 - Reads: requirements, code, decisions, obligation_tests.
 

@@ -17,7 +17,10 @@ import { remoteRefusal } from "../../src/protocol/attest.ts";
 import { bindingDeclaredVsUsed } from "../../src/rules/binding-declared-vs-used.ts";
 import { doClassDeclaration } from "../../src/rules/do-class-declaration.ts";
 import { queuesConsumerDlq } from "../../src/rules/queues-consumer-dlq.ts";
+import { configCoverage } from "../../src/rules/config-coverage.ts";
+import { d1CheckThenAct } from "../../src/rules/d1-check-then-act.ts";
 import { codeUsing, model } from "../rules/deterministic-model.ts";
+import { codeScanGaps } from "../../src/rules/heuristic-support.ts";
 
 // The scanner runs in a child process: allow for a heavily loaded machine.
 vi.setConfig({ testTimeout: 300_000 });
@@ -171,5 +174,132 @@ describe("C4: a migrations path that holds a home path hides only its own bindin
     });
     expect(JSON.stringify(snap)).not.toContain("Users/alice");
     expect(snap.facts.find((f) => f.kind === "d1.check-then-act")).toMatchObject({ mitigations: ["unique_constraint"] });
+  });
+});
+
+// Review round 3 (its own numbering): what a delta review of round 2 found.
+
+const D1_CODE = [
+  "async function claimDb(env: { DB: D1Database }, slot: string, user: string) {",
+  '  const row = await env.DB.prepare("SELECT booked_by FROM slots WHERE id = ?").bind(slot).first();',
+  "  if (row) return false;",
+  '  await env.DB.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();',
+  "  return true;",
+  "}",
+  "async function claimArchive(env: { ARCHIVE: D1Database }, slot: string, user: string) {",
+  '  const row = await env.ARCHIVE.prepare("SELECT booked_by FROM slots WHERE id = ?").bind(slot).first();',
+  "  if (row) return false;",
+  '  await env.ARCHIVE.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user).run();',
+  "  return true;",
+  "}",
+  "export default { async fetch(r: Request, env: any) { await claimDb(env, 's', 'u'); await claimArchive(env, 's', 'u'); return new Response('ok'); } };",
+].join("\n");
+const UNIQUE_SQL = "CREATE TABLE slots (id TEXT NOT NULL, booked_by TEXT, UNIQUE (id));";
+const d1Files = (archive: object, code = D1_CODE) => ({
+  "wrangler.jsonc": JSON.stringify({
+    name: "w",
+    main: "src/index.ts",
+    d1_databases: [{ binding: "ARCHIVE", database_id: "00000000-0000-4000-8000-0000000000d2", ...archive }, { binding: "DB", database_id: "00000000-0000-4000-8000-0000000000d1" }],
+  }),
+  "migrations/0001_init.sql": UNIQUE_SQL,
+  "src/index.ts": code,
+});
+const factOf = (snap: CodeSnapshot, fn: string) => snap.facts.find((f) => f.kind === "d1.check-then-act" && f.key.endsWith(`#${fn}`));
+
+/** d1.check-then-act's status for `key` when a single-winner requirement links it. */
+function linkedStatus(snap: CodeSnapshot, key: string) {
+  const m = model({ config: snap.config!, code: snap });
+  const input = {
+    key: "no-double-booking", title: "example no-double-booking", statement: "example statement", priority: "must" as const,
+    capabilities: ["single-winner"], semantics: {}, links: { code: [key] },
+  };
+  const requirements = [{ id: "REQ-no-double-booking-0001", digest: digestText("r"), input, file: ".flareplan/inputs/requirements/no-double-booking.yaml" }] as typeof m.requirements;
+  return d1CheckThenAct.evaluate({ ...m, requirements }).find((r) => r.subject === key)?.status;
+}
+
+describe("round 3, C1: a D1 binding whose migrations path holds a home path is unknown, never fail", () => {
+  it.each([["migrations_dir", "../Users/alice/migrations"], ["migrations_pattern", "../Users/alice/*.sql"]])("its %s", async (field, value) => {
+    const snap = await scan(d1Files({ [field]: value }));
+    const archive = factOf(snap, "claimArchive")!;
+    expect(archive).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    expect(factOf(snap, "claimDb")).toMatchObject({ mitigations: ["unique_constraint"] });
+    expect(linkedStatus(snap, archive.key)).toBe("unknown");
+  });
+});
+
+describe("round 4, C3: a literal empty migrations path is not known, so its schema is unknown", () => {
+  // What Wrangler reads for "" is not known (its schema wants a set migrations_pattern to start with migrations_dir),
+  // so neither the default directory nor the config's own is read: reversed from round 3, which read the default.
+  it.each(["migrations_dir", "migrations_pattern"])("%s", async (field) => {
+    const read = config({ name: "w", d1_databases: [{ binding: "DB", database_id: ID, [field]: "" }] });
+    expect(read.environments[0]!.bindings[0]).toMatchObject({ [field]: "" });
+    expect(read.environments[0]!.unresolved).toEqual([]);
+    const snap = await scan(d1Files({ [field]: "" }));
+    const archive = factOf(snap, "claimArchive")!;
+    expect(archive).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    expect(linkedStatus(snap, archive.key)).toBe("unknown");
+    // Not a home path: config.coverage says nothing.
+    expect(configCoverage.evaluate(model({ config: snap.config! }))).toEqual([]);
+  });
+});
+
+describe("round 4: an unread migrations directory leaves a linked INSERT unknown", () => {
+  it("C1: also when a statement is too long to keep (500 characters or more)", async () => {
+    const long = `SELECT booked_by FROM slots WHERE id = ? /* ${"x".repeat(520)} */`;
+    const code = D1_CODE.replace('env.ARCHIVE.prepare("SELECT booked_by FROM slots WHERE id = ?")', `env.ARCHIVE.prepare("${long}")`);
+    const snap = await scan(d1Files({ migrations_dir: "../Users/alice/migrations" }, code));
+    const archive = factOf(snap, "claimArchive")!;
+    expect(archive).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    expect(linkedStatus(snap, archive.key)).toBe("unknown");
+  });
+
+  it("C2: also a conditional INSERT, which a trigger in the unread directory may undo", async () => {
+    const code = D1_CODE.replace(
+      'env.ARCHIVE.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user)',
+      'env.ARCHIVE.prepare("INSERT INTO slots (id, booked_by) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM slots WHERE id = ?)").bind(slot, user, slot)',
+    );
+    const snap = await scan(d1Files({ migrations_dir: "../Users/alice/migrations" }, code));
+    const archive = factOf(snap, "claimArchive")!;
+    expect(archive).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    expect(linkedStatus(snap, archive.key)).toBe("unknown");
+  });
+
+  // Both at once: a too-long statement must not keep the conditional INSERT's mitigation the short one loses.
+  it("a conditional INSERT checked by a too-long SELECT", async () => {
+    const long = `SELECT booked_by FROM slots WHERE id = ? /* ${"x".repeat(520)} */`;
+    const code = D1_CODE.replace('env.ARCHIVE.prepare("SELECT booked_by FROM slots WHERE id = ?")', `env.ARCHIVE.prepare("${long}")`).replace(
+      'env.ARCHIVE.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user)',
+      'env.ARCHIVE.prepare("INSERT INTO slots (id, booked_by) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM slots WHERE id = ?)").bind(slot, user, slot)',
+    );
+    const snap = await scan(d1Files({ migrations_dir: "../Users/alice/migrations" }, code));
+    const archive = factOf(snap, "claimArchive")!;
+    expect(archive).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    expect(linkedStatus(snap, archive.key)).toBe("unknown");
+  });
+
+  // A literal "" is not read, as a home path is not: the scan says so, so a passing test cannot stand in for it.
+  it("a literal empty migrations_dir is listed as not examined", async () => {
+    const snap = await scan(d1Files({ migrations_dir: "" }));
+    expect(snap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#d1_databases[0].migrations_dir", reason: "other" });
+    expect(codeScanGaps(snap)).toContain("wrangler.jsonc#d1_databases[0].migrations_dir");
+  });
+});
+
+describe("round 4, C4: an inherited key that holds a home path is the top level's", () => {
+  it("config.coverage names the top-level key, with top-level wording", () => {
+    const c = config({ name: "w", main: "src/index.ts", triggers: { crons: ["/Users/x/c"] }, env: { staging: {} } });
+    expect(c.environments[0]!.unresolved).toEqual([{ key: "triggers", ...HOME }]);
+    expect(c.environments[1]!.unresolved).toEqual([{ key: "triggers", ...HOME, inherited: true }]);
+    const staging = configCoverage.evaluate(model({ config: c })).find((r) => r.subject === "environments[1]")!;
+    expect(staging.scope.not_examined).toEqual([{ item: "wrangler.jsonc#triggers", reason: "outside_root" }]);
+    expect(staging.actions[0]!.done_when).toBe("the top-level triggers this environment inherits holds no home-directory path");
+  });
+});
+
+describe("round 3, C9: attest names no key for a key name that holds a home path", () => {
+  it("its error points at the config file, and its params carry a fixed flag, not unknown_keys", () => {
+    const refusal = remoteRefusal(model({ config: config({ name: "w", "/Users/x": [{ binding: "B", remote: true }] }) }), [], new Set(), OBL);
+    expect(refusal?.infos[0]?.path).toBe("wrangler.jsonc");
+    expect(refusal?.infos[0]?.fix?.why.params).toEqual({ keys: "", home_key_name: true });
   });
 });
