@@ -98,6 +98,8 @@ flareplan check --json
 flareplan inspect --account --json        # 任意: cf でアカウントを読み取りだけで一覧にする
 ```
 
+答えると、続きの質問が開くことがあります（この要件では、枠の決め方、正となるデータの置き場、ほかの書き手）。`start` と `req` が返す `ask_user` の Action に、すべて答えてください。`inspect --account` には、アカウントにサインインした `cf` が要ります。無ければ、スナップショットを取る Action が残り、アカウントの確かめは `unknown` のままです。
+
 `flareplan help` でコマンドの一覧、`flareplan <command> --help` で 1 つのコマンドの使い方を表示します。
 
 ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。秘密に見える普通の `var` を、人が秘密ではないと答えたときも、ここに `plain_vars: [default.API_TOKEN]` と書きます。Queues の問いへの人の答えは、`queue_answers` に、環境とキューの名前を鍵にして、たとえば `default.booking-notices: accept-loss` と書きます。

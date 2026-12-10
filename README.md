@@ -119,6 +119,10 @@ flareplan check --json
 flareplan inspect --account --json        # optional: a read-only listing of the account through cf
 ```
 
+An answer can open follow-up questions (for this requirement, the slot model, the source of truth and other writers):
+answer every `ask_user` Action that `start` and `req` return. `inspect --account` needs `cf` signed in to the account;
+without it, the Action to take a snapshot stays open and the account checks stay `unknown`.
+
 Run `flareplan help` to list the commands, and `flareplan <command> --help` for one command's usage.
 
 If the build writes a Wrangler config under `dist/`, or the repository has more than one, `check` asks which one
