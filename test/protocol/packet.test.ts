@@ -50,8 +50,8 @@ describe("review --packet", () => {
     expect(packets[0]!.facts.map((f) => f.id)).toEqual(["SF-kv-no-atomic", "SF-kv-last-write-wins"]);
     expect(packets[1]!.facts.map((f) => f.id)).toEqual(["SF-d1-conditional-update"]);
     expect(packets[2]!.facts).toEqual([]);
-    // The quotes are third-party text: listed apart from the tool's own fields.
-    expect(env.untrusted.map((u) => u.source)).toEqual(packets.flatMap((p) => p.facts.map((f) => `${p.id}:${f.id}`)));
+    // The quotes and headings are third-party text: listed apart from the tool's own fields.
+    expect(env.untrusted.map((u) => u.source)).toEqual(packets.flatMap((p) => p.facts.flatMap((f) => [`${p.id}:${f.id}`, `${p.id}:${f.id}#section`])));
     expect(JSON.stringify(env.actions)).toBe("[]");
   });
 

@@ -75,8 +75,13 @@ export const review: Command = (argv, ctx) =>
         throw new FlareplanError("E_NOT_FOUND", { path: id, expected: "an existing decision ID", allowed: ids, did_you_mean: didYouMean(id, ids) });
       }
       const packets = d.candidates.map((c) => buildPacket(d, c.key, m));
-      // Quotes are third-party text: they stay inside the packet data and are listed in untrusted[] (spec §13.2).
-      const untrusted: Untrusted[] = packets.flatMap((p) => p.packet.facts.flatMap((f) => (typeof f.quote === "string" ? [{ source: `${p.id}:${f.id}`, provenance: "documented" as const, text: f.quote }] : [])));
+      // Quotes and headings are third-party text: they stay inside the packet data and are listed in untrusted[] (spec §13.2).
+      const untrusted: Untrusted[] = packets.flatMap((p) =>
+        p.packet.facts.flatMap((f) => [
+          ...(typeof f.quote === "string" ? [{ source: `${p.id}:${f.id}`, provenance: "documented" as const, text: f.quote }] : []),
+          ...(typeof f.section === "string" && f.section !== "" ? [{ source: `${p.id}:${f.id}#section`, provenance: "documented" as const, text: f.section }] : []),
+        ]),
+      );
       return {
         parts: {
           results: packets.map((p) => ({ packet: p.packet, response_schema: p.responseSchema, respond_with: ["flareplan", "review", "--judgments", "<file>"] })),

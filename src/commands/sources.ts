@@ -8,6 +8,7 @@ import { openLedger } from "../core/ledger.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { SourceFact } from "../core/schema/records.ts";
 import { type Command, type CommandOutput, type Flags, runCommand, stateRootFor } from "./context.ts";
+import { factUntrusted } from "./facts.ts";
 
 // flareplan sources add <url> --key <key> --quote <text> --claim <text> [--applies-to <text>]
 //                  sources sync
@@ -106,6 +107,7 @@ export const sources: Command = (argv, ctx) =>
           results: [fact, ...peers],
           actions: conflictActions(all.filter((f) => topicOf(f) === topicOf(fact))),
           errors: [],
+          untrusted: factUntrusted([fact, ...peers]),
           // The peer list goes last: the summary is clipped at 300 characters, and results name every peer.
           summary: `${fact.id}: ${fact.freshness}${aside}${suspicious}; ${NUMBERS_ONLY}${conflict}`,
         },

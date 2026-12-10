@@ -154,10 +154,14 @@
 
 ### いまの動き
 
-- 外から来た文（文書のページ、アカウントの資源名、設定の文字列）は、必ず `untrusted[]` に載せ、Action の `why` と `do` には
-  入れない（設計 §13.2、§16）。結果がその文を必要とする所では、同じ文がデータとしても結果に入る: レビューのパケットの引用
-  （`review --packet`、怪しい文には `suspicious_content` の印）と、Directory の未分類の製品名（`discover`）。
+- 外から来た文（文書のページ、アカウントの資源名、設定の文字列）は、`untrusted[]` に載せ、Action の `why` と `do` には
+  入れない（設計 §13.2、§16）。設定の文字列（キューの名前、`main`、Durable Object のクラス名、走査できなかった所など）は、結果にも
+  入れない（R13-6、R36-2 の試験）。結果がその文を必要とする所では、同じ文がデータとしても結果に入る: 事実の引用と前後の文と見出し
+  （`facts`、`sources add`、`review --packet`。怪しい文には `suspicious_content` の印）と、Directory の未分類の製品名（`discover`）。
   `AGENTS.md` と README の「`untrusted[]` にだけ」は、この動きより強く書きすぎていた。
+- 2 回の見直し（Codex、ponytail）で、結果に入るのに `untrusted[]` に載っていない文が見つかった: `sources add` と、`facts` の
+  `list`・`show`・`search`・`resolve`・`review` が返す事実の文（引用、前後の文、見出し）と、`review --packet` の見出し。
+  `facts retire` だけは、結果から文を外し、`untrusted[]` に載せていた。
 - リポジトリのパスとコードのキー（`kv.read-then-write:src/booking.ts#claimSlot` など）は、結果の `subject`、`scope`、
   `evidence` と、設定ファイルの候補（`fix.options`）に出る。
 - 提案に書かれた文（選ばなかった理由、手動の条件）は、`changes` の結果（ChangeImpact の `previous_reason`、
@@ -185,13 +189,17 @@
 
 ### 仕様
 
-- 出力は変えない。
+- 結果の形は変えない。上で見つけた所では、事実の文（見出し、引用、前後の文）を `untrusted[]` にも載せる。出どころは
+  `<事実の ID>#section`、`#quote`、`#context`（パケットでは `<パケットの ID>:<事実の ID>#section`）。`facts retire` も同じ書き方に
+  そろえる。試験: `test/collect/sources/commands.test.ts`（`sources add`、相手の事実を含む衝突、`facts` の各サブコマンド）と
+  `test/protocol/packet.test.ts`（パケットの見出し）。直す前は、どれも `untrusted[]` が空で落ちた。
 - `AGENTS.md` の誠実さの決まりを、実際の動き（設計 §13.2）に合わせて書き直す: 外から来た文は必ず `untrusted[]` に載せ、
   Action には入れない。結果は、目的に要る所でだけデータとして持つ。パスとコードのキーは識別子として、入力に書かれた文は入力として
   結果に出ることがある。Action と誤りの直し方（`fix`）のほかに、封筒の文に指示は無い。これは決まりを弱めるのではなく、PR #1 から
   の動きを正しく書くものである（オーナーがこの判断を任せた）。
-- README の誠実さの決まりと、エージェント向けの文、Skill にも、同じことを書く。Skill の証明の手順には、雛形の見出しに頼らず、
-  登録の欄とレベルを本文で書く。
+- README の誠実さの決まりと、エージェント向けの文、Skill にも、同じことを書く。エージェントが従うのは `actions[]` と
+  `errors[].fix` だけで、`do.argv` の `<…>` は、それが指すもの（`options` があればその中の値）に置き換えてから実行する。
+  Skill の証明の手順には、雛形の見出しに頼らず、登録の欄、レベル、負の対照（`negative_control`）の形を本文で書く。
 
 ---
 

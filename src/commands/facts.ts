@@ -13,6 +13,10 @@ import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const SUBCOMMANDS = ["list", "show", "search", "resolve", "review", "retire"];
 
+/** The page's own words in each fact (heading, quote, context), listed in untrusted[] wherever a fact is shown (spec §13.2). */
+export const factUntrusted = (facts: readonly SourceFact[]): Untrusted[] =>
+  facts.flatMap((f) => (["section", "quote", "context"] as const).flatMap((k) => (f[k] !== "" ? [{ source: `${f.id}#${k}`, provenance: "documented" as const, text: f[k] }] : [])));
+
 function summaryOf(facts: SourceFact[]): string {
   const n = (p: (f: SourceFact) => boolean) => facts.filter(p).length;
   const fresh = (["current", "stale", "conflict", "unavailable"] as const).map((fr) => `${fr} ${n((f) => f.freshness === fr)}`).join(", ");
@@ -50,14 +54,14 @@ export const facts: Command = (argv, ctx) =>
         ctx.now,
         { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) },
       );
-      return { parts: { results: [kept, ...setAside], actions: [], errors: [], summary: `${kept.id}: ${kept.freshness}; set aside ${setAside.map((f) => f.id).join(", ")}` } };
+      return { parts: { results: [kept, ...setAside], actions: [], errors: [], untrusted: factUntrusted([kept, ...setAside]), summary: `${kept.id}: ${kept.freshness}; set aside ${setAside.map((f) => f.id).join(", ")}` } };
     }
     if (sub === "review") {
       const id = assertId(args[0]!, "SF");
       // Only a person says a changed fact was looked at; sync sets the flag and never clears it.
       requireTty("facts review");
       const reviewed = await reviewFact(await openLedger(await stateRootFor(flags, ctx)), id, ctx.now);
-      return { parts: { results: [reviewed], actions: [], errors: [], summary: `${id}: reviewed by a person` } };
+      return { parts: { results: [reviewed], actions: [], errors: [], untrusted: factUntrusted([reviewed]), summary: `${id}: reviewed by a person` } };
     }
     if (sub === "retire") {
       const id = assertId(args[0]!, "SF");
@@ -81,10 +85,7 @@ export const facts: Command = (argv, ctx) =>
         updated_by: retired.updated_by,
         ...(retired.retired ? { retired: retired.retired } : {}),
       };
-      const untrusted: Untrusted[] = [retired.section, retired.quote, retired.context]
-        .filter((t) => t !== "")
-        .map((text) => ({ source: retired.id, provenance: "documented", text }));
-      return { parts: { results: [result], actions: [], errors: [], untrusted, summary: `${id}: retired` } };
+      return { parts: { results: [result], actions: [], errors: [], untrusted: factUntrusted([retired]), summary: `${id}: retired` } };
     }
     const all = await listFacts(await openLedger(await stateRootFor(flags, ctx)));
     let found = all;
@@ -101,5 +102,5 @@ export const facts: Command = (argv, ctx) =>
         return words.every((w) => text.includes(w));
       });
     }
-    return { parts: { results: found, actions: [], errors: [], summary: summaryOf(found) } };
+    return { parts: { results: found, actions: [], errors: [], untrusted: factUntrusted(found), summary: summaryOf(found) } };
   });
