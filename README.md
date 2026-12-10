@@ -223,9 +223,9 @@ shortened to one of its six results and one of its four Actions:
 - `state`: `complete`, `needs_input` (Actions remain), `blocked_on_human` (a person must act) or `failed`. `ok`
   only says the tool ran; it is not the verdict.
 - `actions[]`: when `actor` is `agent`, the agent fills in each `<…>` of `do.argv` (with values from `options` where
-  they are given), first makes any change `done_when` needs that the command does not make itself (such as an edit to
-  the proposal), and runs it from the repository's directory with the same `--state-dir`; when it is `user`, the
-  agent asks the person. `errors[].fix` is an Action too.
+  they are given) and runs it from the repository's directory with the same `--state-dir`; `done_when` says when the
+  Action is finished, which can also need an edit before the command (to the proposal) or work after it (a test to
+  write and register). When `actor` is `user`, the agent asks the person. `errors[].fix` is an Action too.
 - Exit codes: 0 complete, 1 a counted `fail`, 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`;
   `E_NOT_WRITABLE` when FlarePlan cannot write its state root or private home), 3 revision conflict or a lock another
   FlarePlan process holds (read again or wait, then retry), 4 Actions remain (`--allow-needs` turns this into 0),
