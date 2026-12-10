@@ -3,7 +3,7 @@ import { knownAccountHashes } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
-import type { Untrusted } from "../core/schema/actions.ts";
+import type { Envelope, Untrusted } from "../core/schema/actions.ts";
 import type { SourceFact } from "../core/schema/records.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -13,7 +13,10 @@ import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const SUBCOMMANDS = ["list", "show", "search", "resolve", "review", "retire"];
 
-/** The page's own words in each fact (heading, quote, context), listed in untrusted[] wherever a fact is shown (spec §13.2). */
+/**
+ * The page's own words in each fact (heading, quote, context), listed in untrusted[] wherever a fact is shown
+ * (spec §13.2). The envelope clips each entry to 300 characters; the result keeps the whole text.
+ */
 export const factUntrusted = (facts: readonly SourceFact[]): Untrusted[] =>
   facts.flatMap((f) => (["section", "quote", "context"] as const).flatMap((k) => (f[k] !== "" ? [{ source: `${f.id}#${k}`, provenance: "documented" as const, text: f[k] }] : [])));
 
@@ -102,5 +105,9 @@ export const facts: Command = (argv, ctx) =>
         return words.every((w) => text.includes(w));
       });
     }
-    return { parts: { results: found, actions: [], errors: [], untrusted: factUntrusted(found), summary: summaryOf(found) } };
+    return {
+      parts: { results: found, actions: [], errors: [], untrusted: factUntrusted(found), summary: summaryOf(found) },
+      // Without --json the whole list is its summary line, not every fact's page text.
+      ...(sub === "list" ? { render: (env: Envelope) => `${env.command}: ${env.state} - ${env.summary}` } : {}),
+    };
   });

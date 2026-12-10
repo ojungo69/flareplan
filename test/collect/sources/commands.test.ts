@@ -51,6 +51,22 @@ async function run(argv: string[], now = "2026-12-06T12:00:00.000Z"): Promise<{ 
   return { exit, env: EnvelopeSchema.parse(JSON.parse(out)), out };
 }
 
+/** The same command without --json: what a person sees. */
+async function runText(argv: string[], now = "2026-12-06T12:00:00.000Z"): Promise<string> {
+  const [name, ...rest] = argv;
+  let out = "";
+  await COMMANDS[name!]!(rest, {
+    cwd: repo,
+    now,
+    exec: async () => {
+      throw new Error("sources and facts never run a process");
+    },
+    fetcher: (url) => fixtureFetcher(pages)(url),
+    stdout: (s) => (out += s),
+  });
+  return out;
+}
+
 const add = (url: string, key: string, quote: string) => run(["sources", "add", url, "--key", key, "--quote", quote, "--claim", "A claim."]);
 // Every `sources add` summary states what the conflict check compares.
 const NUMBERS_ONLY = "conflict check compares only the numbers in quotes under one key";
@@ -319,6 +335,8 @@ describe("facts", () => {
     expect(list.results).toHaveLength(seed + 1);
     expect(list.summary).toBe(`${seed + 1} facts (seed ${seed}, added 1): current ${seed + 1}, stale 0, conflict 0, unavailable 0; needs_review 0; suspicious 0`);
     expect(list.untrusted.map((u) => u.source)).toEqual(pageTextSources(list.results));
+    // Without --json, a person sees the summary line, not every fact's page text.
+    expect(await runText(["facts", "list"])).toBe(`facts: complete - ${list.summary}\n`);
     const shown = (await run(["facts", "show", "SF-kv-no-atomic"])).env;
     expect(shown.results).toEqual([expect.objectContaining({ id: "SF-kv-no-atomic", origin: "seed" })]);
     expect(shown.untrusted.map((u) => u.source)).toEqual(["SF-kv-no-atomic#section", "SF-kv-no-atomic#quote", "SF-kv-no-atomic#context"]);
