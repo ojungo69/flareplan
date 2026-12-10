@@ -8,7 +8,7 @@ import type { Action } from "../core/schema/actions.ts";
 import { CodeKey, type Severity } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
-import { linkCodeAction } from "./requirements.ts";
+import { linkCodeAction, unlinkGoneAction } from "./requirements.ts";
 import { codeScanGaps, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
 import { type ObligationKind, obligationKey, obligationTemplate } from "../rules/templates.ts";
 
@@ -206,10 +206,7 @@ export function nextActions(m: Model, results: readonly CheckResult[], opts: Nex
   // attest refuses a waived obligation, so a rule's request to run one would be a dead end: a person's waiver stands.
   const waived = new Set(m.decisions.flatMap((d) => d.obligations.filter((o) => o.status === "waived").map((o) => o.id)));
   // Compute each requirement's link_code action once; its blocking ID also identifies narrower rule link_code actions to drop.
-  const linkActions = m.requirements.flatMap((r) => {
-    const link = linkCodeAction(r, m.code);
-    return link ? [link] : [];
-  });
+  const linkActions = m.requirements.flatMap((r) => [linkCodeAction(r, m.code), unlinkGoneAction(r, m.code)].filter((a): a is Action => a !== null));
   const { actions: recActions, blockedAttest } = recordActions(m, results, impacts, linkActions);
   const linking = new Set(linkActions.flatMap((a) => a.blocking));
   const refused = (a: Action) =>

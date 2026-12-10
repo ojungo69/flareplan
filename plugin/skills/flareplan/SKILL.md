@@ -55,7 +55,14 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    a requirement is not the same as a `pass`. The template `config_not_chosen` means FlarePlan found no Wrangler
    config, or several (a generated one under `dist/`, say): ask the person which one to read, and put it in
    `.flareplan/flareplan.yaml` as `config: <file>`; the Action's `options` list the files found.
-   `config_unreadable` means the file `config:` names could not be read.
+   `config_unreadable` means the file `config:` names could not be read. The template `var_may_be_secret` means a
+   plain var looks like a secret: ask the person. If it is one, it moves to a secret (`wrangler secret put`) and out
+   of `vars`. If the person says it is not, and only then, list it in `.flareplan/flareplan.yaml` as
+   `plain_vars: [<environment>.<NAME>]` (the Action's `params` give both). The Queues questions
+   (`consumer_without_dlq`, `dlq_without_consumer`, `dlq_producers_unresolved`) work the same way: when the person
+   accepts losing failed messages, says the dead letter queue is read elsewhere, or confirms only failed messages
+   reach it, record that under `queue_answers` (`<queue name>: accept-loss | consumed-elsewhere | confirm-dlq-only`).
+   While a requirement says no message may be lost, `accept-loss` settles nothing: tell the person about the conflict.
 4. When the question is about the account, run `flareplan inspect --account --json` (see Account checks).
 5. When the review leads to a design decision, continue with the flow below from step 3.
 
@@ -116,7 +123,12 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    declared in the same file to obtain measured `seconds`. For older matcher-based runs, update the test, register
    it again through `review`, and repeat `attest` and human review. A passing Node run leaves this bound unverified.
    Never weaken a test or its control to get a pass.
-8. After any code edit: `flareplan check --json` re-runs only what changed. After Cloudflare doc changes:
+8. After any code edit: `flareplan check --json` re-runs only what changed. Implementing a decision removes code that
+   the candidates it rejected cited: that is expected, and `evidence.integrity` lists it without failing. A linked key
+   the code no longer has comes back as `requirement_link_stale`: remove it with
+   `flareplan req unlink REQ-<key> --code '<key>' --json` (the Action's `options` list the gone keys), then link the
+   code that replaced it if the requirement applies to it. Never delete evidence from a recorded decision's
+   proposal to make a check pass. After Cloudflare doc changes:
    `flareplan sources sync --json`, then `flareplan changes --json`, and triage each impact with
    `flareplan change triage IMP-<id> --verdict <still-valid|needs-redecision|dismissed> --json`.
 9. When unsure what to do next: `flareplan next --json`.

@@ -117,7 +117,9 @@ flareplan inspect --account --json        # optional: a read-only listing of the
 Run `flareplan help` to list the commands, and `flareplan <command> --help` for one command's usage.
 
 If the build writes a Wrangler config under `dist/`, or the repository has more than one, `check` asks which one
-to read: name it in `.flareplan/flareplan.yaml`, for example `config: wrangler.jsonc`.
+to read: name it in `.flareplan/flareplan.yaml`, for example `config: wrangler.jsonc`. When a plain var looks like a
+secret and the person says it is not one, list it there too: `plain_vars: [default.API_TOKEN]`; a person's answer to a
+Queues question goes under `queue_answers`, for example `booking-notices: accept-loss`.
 
 Decide and record:
 
@@ -253,7 +255,7 @@ shortened to one of its six results and one of its four Actions:
 |---|---|
 | `init` | Creates `.flareplan/` for the repository. |
 | `start "<text>"` | Drafts a requirement from the user's words, with questions as Actions. |
-| `req answer` / `req link` | Answers a requirement's question; links code to it. |
+| `req answer` / `req link` / `req unlink` | Answers a requirement's question; links code to it, or removes a link the code no longer has. |
 | `discover REQ` | Candidate designs, the status quo included, with the facts behind each capability. |
 | `proposal new` / `proposal validate` | Scaffolds a proposal; checks one. |
 | `review` | Records a decision from a proposal, runs the rules, writes the ADR; `--packet` and `--judgments` for the semantic review. |

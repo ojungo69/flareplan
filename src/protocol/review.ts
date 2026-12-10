@@ -121,14 +121,23 @@ function depsOf(p: ProposalInput, m: Model, obligations: Obligation[], keep?: De
     const r = m.requirements.find((x) => x.id === id);
     if (r) requirements[id] = r.digest;
   }
-  const evidence = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence));
-  for (const ev of evidence) {
+  const cited = p.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence.map((ev) => ({ ev, selected: c.key === p.selected }))));
+  const evidence = cited.map((x) => x.ev);
+  const selectedCode = new Set(cited.flatMap(({ ev, selected }) => (selected && "code" in ev ? [ev.code] : [])));
+  for (const { ev, selected } of cited) {
     if ("fact" in ev) {
       const f = m.facts.get(ev.fact);
       if (f) facts[ev.fact] = factDigest(f);
     } else if ("code" in ev) {
       const file = codeFile(ev.code);
-      const d = codeKeys.has(ev.code) ? files.get(file) : !absent?.has(file) && notExamined(m, file, true) ? keep?.code[ev.code] : undefined;
+      // A key only a candidate not selected cites may be gone because the decision was implemented: it keeps the
+      // digest it had when it resolved (decision 13), so evidence.integrity can tell it from a key that never did.
+      const historical = !selected && !selectedCode.has(ev.code);
+      const d = codeKeys.has(ev.code)
+        ? files.get(file)
+        : (!absent?.has(file) && notExamined(m, file, true)) || historical
+          ? keep?.code[ev.code]
+          : undefined;
       if (d) code[ev.code] = d;
     }
   }

@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BRIEF_ACTIONS, briefText } from "../../src/commands/next.ts";
 import { trustRepo } from "../../src/commands/trust.ts";
 import { digestText } from "../../src/core/canonical.ts";
 import { DEADLINE_MS, hook, MAX_STDIN_BYTES } from "../../src/hooks/run.ts";
@@ -131,9 +132,7 @@ describe("hooks act only in a repository with .flareplan/flareplan.yaml that a p
     await plantCanaries(s.repo);
     await trustRepo(await s.root());
     let before = await tree(s.repo);
-    // Without a decision every action fits in the brief, so whatever an action carries would show.
     const brief = await fire(start(s.repo));
-    expect(context(brief, "SessionStart")).not.toContain("Showing");
     expect(await tree(s.repo)).toEqual(before);
     await trusted(s);
     before = await tree(s.repo);
@@ -141,8 +140,14 @@ describe("hooks act only in a repository with .flareplan/flareplan.yaml that a p
     expect(notice).not.toBe("");
     expect(await tree(s.repo)).toEqual(before);
     for (const out of [brief, notice]) for (const text of [CANARY, ...FIXTURE_SECRETS]) expect(out).not.toContain(text);
-    // The canary is in what `next --json` hands the agent, so the hook did leave it out.
-    expect(JSON.stringify((await run(s, ["next"])).env.actions)).toContain(CANARY);
+    // The canary is in what `next --json` hands the agent, so the hook did leave it out...
+    const actions = (await run(s, ["next"])).env.actions;
+    expect(JSON.stringify(actions)).toContain(CANARY);
+    // ...and the brief's renderer runs on every action, BRIEF_ACTIONS at a time, not only on those the hook showed.
+    for (let i = 0; i < actions.length; i += BRIEF_ACTIONS) {
+      const text = briefText({ agent: actions.slice(i, i + BRIEF_ACTIONS), user: [], counts: [] });
+      for (const t of [CANARY, ...FIXTURE_SECRETS]) expect(text).not.toContain(t);
+    }
   });
 });
 

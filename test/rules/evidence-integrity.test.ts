@@ -14,9 +14,10 @@ import { account, codeUsing, model, seed, withOp } from "./deterministic-model.t
 
 const base = JSON.parse(readFileSync(fileURLToPath(new URL("../../fixtures/schema/Decision.json", import.meta.url)), "utf8"));
 type Ref = Decision["candidates"][number]["claims"][number]["evidence"][number];
+// The evidence goes on the selected candidate: what a decision relies on (decision 13 treats a candidate not selected apart).
 const decision = (evidence: Ref[]) => {
   const d = Decision.parse(base);
-  return { ...d, candidates: [{ ...d.candidates[0]!, claims: [{ ...d.candidates[0]!.claims[0]!, evidence }] }], judgments: [] };
+  return { ...d, candidates: [{ ...d.candidates[0]!, key: d.selected, claims: [{ ...d.candidates[0]!.claims[0]!, evidence }] }], judgments: [] };
 };
 const run = (evidence: Ref[], over: Parameters<typeof model>[0] = {}) => evidenceIntegrity.evaluate(model({ code: codeUsing(["BOOKINGS"]), ...over, decisions: [decision(evidence)] }));
 const inSnapshot = `${account.id}:kv_namespace/00000000000000000000000000000001`;
@@ -102,6 +103,44 @@ describe("evidence.integrity (spec §9.2)", () => {
   });
 });
 
+// Decision 13 (docs/superpowers/specs/2026-12-10-dogfood-decisions.md): implementing a decision removes the code the
+// status quo it rejected cited. That is not an evidence error, but a key that never resolved still is.
+describe("evidence.integrity after a decision is implemented", () => {
+  const gone = "kv.read-then-write:src/booking.ts#claimSlot";
+  const recorded = `sha256:${"a".repeat(64)}` as const;
+  const twoCandidates = (opts: { rejected: Ref[]; selected?: Ref[]; deps?: Record<string, `sha256:${string}`>; judged?: Ref[] }) => {
+    const d = decision(opts.selected ?? [{ fact: "SF-kv-no-atomic" }]);
+    const picked = d.candidates[0]!;
+    const quo = { ...picked, key: "status-quo", claims: [{ ...picked.claims[0]!, evidence: opts.rejected }] };
+    const judgments = (opts.judged ?? []).map((ev) => ({ about: { requirement: d.requirements[0]!, candidate: "status-quo" }, verdict: "contradicts" as const, reasoning: "r", evidence: [ev], accepted: true, reason: null }));
+    // The fixture records this key as resolved; a test that wants it recorded passes it in deps.
+    const recordedCode = Object.fromEntries(Object.entries(d.deps.code).filter(([k]) => k !== gone));
+    return { ...d, candidates: [picked, quo], selected: picked.key, judgments, deps: { ...d.deps, code: { ...recordedCode, ...(opts.deps ?? {}) } } } as Decision;
+  };
+  const check = (d: Decision) => evidenceIntegrity.evaluate(model({ code: codeUsing(["BOOKINGS"]), decisions: [d] }))[0]!;
+
+  it("does not fail a code key only a candidate not selected cites, when it resolved as the decision was recorded", () => {
+    const r = check(twoCandidates({ rejected: [{ code: gone }], deps: { [gone]: recorded } }));
+    expect(r).toMatchObject({ status: "pass" });
+    expect(r.message).toContain("changed after the decision was recorded");
+    expect(r.message).toContain(gone);
+  });
+
+  it("treats the judgments about a candidate not selected like its claims", () => {
+    expect(check(twoCandidates({ rejected: [{ fact: "SF-kv-no-atomic" }], judged: [{ code: gone }], deps: { [gone]: recorded } }))).toMatchObject({ status: "pass" });
+  });
+
+  it("still fails a key a candidate not selected cites that never resolved", () => {
+    expect(check(twoCandidates({ rejected: [{ code: gone }] }))).toMatchObject({ status: "fail" });
+  });
+
+  it("still fails a missing key the selected candidate cites, even one that resolved as the decision was recorded", () => {
+    expect(check(twoCandidates({ rejected: [{ fact: "SF-kv-no-atomic" }], selected: [{ code: gone }], deps: { [gone]: recorded } }))).toMatchObject({ status: "fail" });
+    // The same key cited by both: the selected candidate still relies on it.
+    expect(check(twoCandidates({ rejected: [{ code: gone }], selected: [{ code: gone }], deps: { [gone]: recorded } }))).toMatchObject({ status: "fail" });
+  });
+});
+
 it("keeps an unlisted R2 observation unknown when its jurisdiction is unspecified", () => {
   expect(run([{ observation: `${account.id}:r2_bucket/not-listed` }])).toMatchObject([
     { status: "unknown", actions: [{ kind: "resolve_conflict", done_when: expect.stringContaining("jurisdiction") }] },
@@ -151,6 +190,31 @@ it("updates stale observations on the same decision through an edited proposal",
     await writeFile(file, JSON.stringify(proposal));
     const updated = await reviewProposal(root, file, { now: NOW, rebase: true });
     expect(updated.decision).toMatchObject({ id: initial.id, parent_revision: initial.revision, selected: initial.selected, not_selected: initial.not_selected });
+    expect(updated.results.find((r) => r.rule === evidenceIntegrity.id)).toMatchObject({ status: "pass" });
+  } finally {
+    await s.cleanup();
+  }
+});
+
+it("keeps the status quo's code evidence through review --rebase after the decision is implemented", async () => {
+  const s = await sandbox();
+  try {
+    const root = await s.root();
+    const file = join(s.repo, ".flareplan/inputs/proposals/booking-write-path.json");
+    const proposal = JSON.parse(await readFile(file, "utf8"));
+    const key = "kv.read-then-write:src/booking.ts#claimSlot";
+    const quo = proposal.candidates.find((c: { kind: string }) => c.kind === "status-quo");
+    quo.claims[0].evidence.push({ code: key });
+    await writeFile(file, JSON.stringify(proposal));
+    const initial = (await reviewProposal(root, file, { now: NOW })).decision;
+    expect(Object.keys(initial.deps.code)).toContain(key);
+    // The decision is implemented: the read-then-write on KV is gone from claimSlot.
+    await writeFile(join(s.repo, "src/booking.ts"), "export async function claimSlot(): Promise<boolean> {\n  return true;\n}\n");
+    proposal.decision.existing = initial.id;
+    proposal.decision.expect_revision = initial.revision;
+    await writeFile(file, JSON.stringify(proposal));
+    const updated = await reviewProposal(root, file, { now: NOW, rebase: true });
+    expect(updated.decision.deps.code[key]).toBe(initial.deps.code[key]);
     expect(updated.results.find((r) => r.rule === evidenceIntegrity.id)).toMatchObject({ status: "pass" });
   } finally {
     await s.cleanup();

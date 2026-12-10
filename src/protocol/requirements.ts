@@ -162,10 +162,32 @@ export function linkCodeAction(req: Requirement, code: Pick<CodeSnapshot, "facts
     ...base,
     template,
     params: { requirement: req.id, candidates: keys.length, judged, more: keys.length - shown.length, from: hasProduct ? "capability products" : "all code facts", scan: partial ? "partial" : "complete", ...(missing > 0 ? { missing, missing_link_positions: missingPositions.join(",") } : {}) },
-    ...(stale ? { argv: ["inspect"], doneWhen: `Use inspect to find replacements, link them if applicable, and remove obsolete entries from links.code in ${req.file}.` }
+    ...(stale ? { argv: ["inspect"], doneWhen: `Use inspect to find replacements, link them if applicable, and remove obsolete entries from links.code in ${req.file} with req unlink.` }
       : partial && (missing > 0 || keys.length === 0) ? { argv: ["inspect"], doneWhen: `Resolve the unexamined code reported by inspect and verify the links in ${req.file} against a complete scan.` }
       : keys.length === 0 ? { argv: ["inspect"], doneWhen: `Add or expose Worker code so inspect finds linkable facts for ${req.id}, then link ${req.id} to its code.` } : {}),
     ...(shown.length > 0 ? { options: shown } : {}),
+  });
+}
+
+/**
+ * The Action that removes linked keys a complete scan no longer finds (decision 14), next to linkCodeAction's request
+ * to link their replacement. The keys come from the repository, so they fill the <code key> slot as options and are
+ * never written into do.argv (decision 10). A partial or failed scan never calls a key gone, so it gives none.
+ */
+export function unlinkGoneAction(req: Requirement, code: Pick<CodeSnapshot, "facts" | "scope" | "config"> | null): Action | null {
+  if (!code || code.config === null || code.scope.not_examined.length > 0) return null;
+  const known = new Set(code.facts.map((f) => f.key));
+  const gone = (req.input.links?.code ?? []).filter((key) => !known.has(key));
+  if (gone.length === 0) return null;
+  return makeAction(`${req.id}:unlink-code`, {
+    kind: "link_code",
+    actor: "agent",
+    blocking: [req.id],
+    template: "requirement_link_gone",
+    params: { requirement: req.id, gone: gone.length },
+    argv: ["req", "unlink", req.id, "--code", "<code key>"],
+    options: gone,
+    doneWhen: `links.code in ${req.file} lists only code keys the scan finds`,
   });
 }
 
@@ -178,8 +200,11 @@ export async function openQuestions(root: StateRoot, req: Requirement, code?: Pi
   if ((await prioritySource(root, req)) === "guessed") out.push(priorityAction(req));
   if ((await capabilitiesSource(root, req)) === "guessed") out.push(capabilitiesAction(req, req.input.capabilities));
   // Scan only the code when the caller has no model: an unrelated bad input must not turn an answer into an error.
-  const link = linkCodeAction(req, code ?? (await scanCode(root, now)));
+  const snapshot = code ?? (await scanCode(root, now));
+  const link = linkCodeAction(req, snapshot);
   if (link) out.push(link);
+  const unlink = unlinkGoneAction(req, snapshot);
+  if (unlink) out.push(unlink);
   return out;
 }
 
@@ -382,6 +407,21 @@ export async function linkRequirement(root: StateRoot, req: string, code: string
   return editRequirement(root, req, ["links", "code"], (input) => {
     const links = input.links?.code ?? [];
     return links.includes(code) ? undefined : [...links, code];
+  });
+}
+
+/**
+ * flareplan req unlink REQ --code <key>: removes one key from links.code, for instance one the code no longer has after
+ * a decision was implemented (decision 14 of docs/superpowers/specs/2026-12-10-dogfood-decisions.md).
+ */
+export async function unlinkRequirement(root: StateRoot, req: string, code: string): Promise<Requirement> {
+  if (!CodeKey.safeParse(code).success) throw new FlareplanError("E_VALIDATION", { path: "--code", expected: "a code key like kv.read-then-write:src/booking.ts#claimSlot", got: code.slice(0, 80) });
+  return editRequirement(root, req, ["links", "code"], (input) => {
+    const links = input.links?.code ?? [];
+    if (!links.includes(code)) {
+      throw new FlareplanError("E_NOT_FOUND", { path: "--code", expected: `a code key ${req} links`, got: code, did_you_mean: didYouMean(code, links) });
+    }
+    return links.filter((k) => k !== code);
   });
 }
 

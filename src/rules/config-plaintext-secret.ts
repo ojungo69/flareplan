@@ -14,7 +14,7 @@ export const configPlaintextSecret: Rule = {
   id: "config.plaintext-secret",
   summary:
     "No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.",
-  version: 2,
+  version: 3,
   kind: "heuristic",
   maturity: "draft",
   products: ["workers"],
@@ -22,12 +22,15 @@ export const configPlaintextSecret: Rule = {
   limitations: [
     "Draft: a finding here does not count toward --strict.",
     "The value is never read or printed. Only the name, the value type and the length are used, so a prefix or entropy check is not possible.",
+    "A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.",
   ],
-  reads: ["config"],
+  reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
     const rule = configPlaintextSecret;
     if (!m.config) return [];
     const scope = configScope(m);
+    // Vars a person confirmed are not secrets (decision 12): the answer the Action asks for, kept in the project settings.
+    const plain = new Set(m.settings.plain_vars ?? []);
     const out: CheckResult[] = [];
     for (const env of m.config.environments) {
       for (const b of env.bindings) {
@@ -35,6 +38,23 @@ export const configPlaintextSecret: Rule = {
         const name = b.name.toUpperCase();
         if (!SECRET_NAME.test(name) || NOT_SECRET.test(name)) continue;
         const subject = `${env.name}.${b.name}`;
+        const evidence = [{ type: "config" as const, file: m.config.file, path: `vars.${b.name}` }, ...factRefs("SF-vars-not-for-secrets")];
+        if (plain.has(subject)) {
+          out.push(
+            result(rule, {
+              subject,
+              status: "not_applicable",
+              freshness: "current",
+              provenance: "observed",
+              severity: "info",
+              message: `.flareplan/flareplan.yaml lists ${subject} under plain_vars, which records it as not a secret.`,
+              evidence,
+              scope,
+              actions: [],
+            }),
+          );
+          continue;
+        }
         out.push(
           result(rule, {
             subject,
@@ -43,7 +63,7 @@ export const configPlaintextSecret: Rule = {
             provenance: "inferred",
             severity: "medium",
             message: `${b.name} looks like a secret but is set as a plain var, which is stored in the config file and shown in the dashboard. Use a secret if it is one.`,
-            evidence: [{ type: "config", file: m.config.file, path: `vars.${b.name}` }, ...factRefs("SF-vars-not-for-secrets")],
+            evidence,
             scope,
             actions: [
               makeAction(`${rule.id}:${subject}`, {
@@ -53,7 +73,7 @@ export const configPlaintextSecret: Rule = {
                 params: { var: b.name, env: env.name },
                 argv: ["check"],
                 options: ["secret", "not-a-secret"],
-                doneWhen: `${b.name} is moved to a secret, or confirmed not to be one`,
+                doneWhen: "the var in this result's subject is moved to a secret, or .flareplan/flareplan.yaml lists this result's subject under plain_vars",
               }),
             ],
           }),

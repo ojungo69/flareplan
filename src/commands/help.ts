@@ -17,8 +17,8 @@ export const HELP = {
   init: { summary: "Creates .flareplan/ for the repository.", usage: ["flareplan init [--project <name>]"] },
   start: { summary: "Drafts a requirement from the user's words, with questions as Actions.", usage: ['flareplan start "<the requirement in your words>"'] },
   req: {
-    summary: "Answers a requirement's question; links code to it.",
-    usage: ["flareplan req answer REQ-… Q-… --value <v>", "flareplan req link REQ-… --code <key>"],
+    summary: "Answers a requirement's question; links code to it, or removes a link.",
+    usage: ["flareplan req answer REQ-… Q-… --value <v>", "flareplan req link REQ-… --code <key>", "flareplan req unlink REQ-… --code <key>"],
   },
   discover: { summary: "Candidate designs, the status quo included, with the facts behind each capability.", usage: ["flareplan discover REQ-…"] },
   proposal: {

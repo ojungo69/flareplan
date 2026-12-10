@@ -6,6 +6,28 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `config.plaintext-secret` (version 3): a person who confirms that a secret-looking plain var is not a secret lists
+  it under `plain_vars` in `.flareplan/flareplan.yaml`, and the result becomes `not_applicable`. Before, the answer had
+  no place to go and the `unknown` could never be resolved
+  (`docs/superpowers/specs/2026-12-10-dogfood-decisions.md`, decision 12).
+- `evidence.integrity` (version 11): a code key that only candidates not selected cite, and that resolved when the
+  decision was recorded, no longer fails once it is gone. Implementing a decision removes the code of the status quo
+  it rejected; before, that failed the decision and pushed agents to delete the evidence. `review --rebase` keeps such
+  a key's recorded digest. A key that never resolved still fails (decision 13).
+- The `requirement_link_stale` Action runs the new `req unlink` (decision 14).
+- `queues.consumer-dlq` (version 15): a person's answer to its questions (accept-loss, consumed-elsewhere,
+  confirm-dlq-only) goes under `queue_answers` in `.flareplan/flareplan.yaml`, and the result becomes `not_applicable`;
+  before, the answers had nowhere to go (decision 15). While a requirement says no message may be lost, accept-loss
+  does not settle the question.
+- `evidence.integrity` (version 12): a cited fact a person set aside for another asks to cite the kept fact; before,
+  it asked for a `sources sync` that could never make it current.
+
+### Added
+
+- `flareplan req unlink REQ-… --code <key>` removes a key from a requirement's `links.code` (decision 14).
+
 ## [0.1.0] - 2026-12-10
 
 The first release.
