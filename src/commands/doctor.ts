@@ -65,7 +65,7 @@ const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f؜​-‏
 // A decision can also be recorded anew: delete the file and review a proposal for it whose decision.existing is null.
 // Nothing records a deleted fact or impact the same way, so for those only restoring the file is offered.
 const DECISION_EDIT =
-  "This decision record was edited outside FlarePlan: its content no longer matches its revision. FlarePlan writes no new revision on it. Restore it from git, or delete it and review a proposal for it whose decision.existing is null to record it anew.";
+  "This decision record was edited outside FlarePlan: its content no longer matches its revision. FlarePlan writes no new revision on it. Restore it from git, which keeps its ID. Or delete it and review a proposal for it whose decision.existing is null: that records a new decision with a new ID, and impacts and suppressions that name the old ID do not carry over.";
 
 /** One fail result per problem. The path is the subject only, never part of an Action. */
 export function problemResult(problem: Problem, path: string): CheckResult {

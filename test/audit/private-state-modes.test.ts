@@ -1,4 +1,4 @@
-import { lstat, readdir } from "node:fs/promises";
+import { chmod, lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { addSuppression } from "../../src/changes/suppress.ts";
@@ -44,6 +44,9 @@ it("an ADR and a suppression keep a private state root's 0700 directories and 06
     const { decision } = await seedDecision(s, { root });
     const m = await loadModel(root, { now: NOW });
     // review writes the ADR through writeAdr; `suppress add` needs a terminal, so call what it calls.
+    const adr = await writeAdr(root, decision, m, "en", []);
+    // An unchanged ADR is not rewritten; one an earlier version left loose is tightened all the same.
+    await chmod(join(stateDir, adr), 0o644);
     await writeAdr(root, decision, m, "en", []);
     const until = new Date(Date.parse(NOW) + 7 * 86_400_000).toISOString().slice(0, 10);
     await addSuppression(root, { decision: decision.id, reason: "known churn", until }, m, NOW);

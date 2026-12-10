@@ -74,6 +74,15 @@ function revisionOf(rec: Record<string, unknown>): Digest {
   return digest(rest);
 }
 
+/** Whether a stored record's raw JSON still hashes to its revision; a value the hash cannot take is not intact. */
+function intactRevision(rec: Record<string, unknown>): boolean {
+  try {
+    return revisionOf(rec) === rec.revision;
+  } catch {
+    return false;
+  }
+}
+
 function serialize(rec: object): string {
   // Canonical key order keeps git diffs stable; the GENERATED marker sits on line 1 for humans.
   const body = JSON.stringify(JSON.parse(canonicalize(rec)), null, 2);
@@ -112,7 +121,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     }
     const rec = parseJsonObject(text);
     if (!rec) throw new FlareplanError("E_VALIDATION", { path: rel, expected: "a JSON ledger record", got: "invalid_json" });
-    const intact = revisionOf(rec) === rec.revision;
+    const intact = intactRevision(rec);
     const { _generated, ...body } = rec;
     const r = KINDS[kind].schema.safeParse(body);
     // Name the file, not a pointer: the fix is `flareplan doctor`, not editing one field.
@@ -215,7 +224,7 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         if (!rec || !KINDS[kind].schema.safeParse(body).success) problems.push({ id, file, problem: "bad_schema" });
         else if (rec.id !== id) problems.push({ id, file, problem: "bad_id" });
         // Hash the raw JSON, not the parsed record: zod strips unknown keys, which would hide added fields.
-        else if (revisionOf(rec) !== rec.revision) problems.push({ id, file, problem: "out_of_band_edit" });
+        else if (!intactRevision(rec)) problems.push({ id, file, problem: "out_of_band_edit" });
         else pending.set(`${kind}\0${id}\0${String(rec.revision)}`, { id, file, problem: "missing_event" });
       }
     }
@@ -282,7 +291,8 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         if (Buffer.byteLength(line) > MAX_EVENT_BYTES) {
           throw new FlareplanError("E_VALIDATION", { path: EVENTS_REL, expected: `a ledger event of at most ${MAX_EVENT_BYTES} bytes`, got: "too_large" });
         }
-        // The events file passes its checks before the record changes, so a refusal leaves the ledger as it was.
+        // The events file passes its checks before the record changes, so a refusal leaves every record as it was (the
+        // open may have created an empty events file).
         const events = await openAppendSafe(eventsPath, modes.file);
         try {
           await writeFileAtomic(path, serialize(record), modes.file);

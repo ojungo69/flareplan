@@ -340,7 +340,6 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
   }
 }
 
-/** Appends `line` plus a newline if it lacks one; `mode` applies when the file is created. */
 /**
  * Opens a file for appending after the checks a write must pass first: no symlink, a regular file, one name. Open it
  * before anything else changes, so a refusal leaves nothing half written. A private mode also tightens a file an
@@ -369,6 +368,7 @@ export async function openAppendSafe(path: string, mode = 0o644) {
   }
 }
 
+/** Appends `line` plus a newline if it lacks one; `mode` applies when the file is created, or tightens it (above). */
 export async function appendFileSafe(path: string, line: string, mode = 0o644): Promise<void> {
   const fh = await openAppendSafe(path, mode);
   try {

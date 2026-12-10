@@ -38,7 +38,8 @@
   `fix` は `flareplan doctor` の Action）。
 - `doctor` の `out_of_band_edit` の直し方は、判断の記録なら `options: ["restore-from-git", "delete-and-review-again"]`
   （テンプレート `state_out_of_band_edit_decision`）。消してから記録し直すには、`decision.existing` が null の提案を
-  `review` する。事実と影響の記録は `review` で記録し直せないので、`["restore-from-git"]` だけ（テンプレート
+  `review` する。その判断は新しい ID になり、古い ID を指す影響と抑止は引き継がれない、と message に書く（git から
+  戻せば ID は変わらないので、そちらを先に勧める）。事実と影響の記録は `review` で記録し直せないので、`["restore-from-git"]` だけ（テンプレート
   `state_out_of_band_edit`）。封筒は同じ `why` の Action をまとめて選択肢を合わせるので、テンプレートを分ける。
   FlarePlan は、書き換えた記録の上に新しい版を書かない、と message に書く。
 - CHANGELOG（Security）に書く。
@@ -53,7 +54,8 @@
 - `flareplan.yaml` の `config:` は、秘密のファイル（`.dev.vars*`、`.env*`）を指せない（読まずに not_examined）。
 - コードの走査の秘密の確かめも、`isSecretsFile` と同じく名前を畳む（大文字と小文字、長い s）。
 - `__proto__` の鍵を持つバインディングの項目は、自分の鍵として書いていない値（`remote`、R2 の jurisdiction、D1 の
-  database_id）を「分からない」とする。
+  database_id）を「分からない」とする。Durable Object のバインディングで `script_name` を自分の鍵の文字列として
+  書いていないものは、ほかの Worker のクラスとして飛ばさず、`unknown`（テンプレート `do_script_unresolved`）にする。
 - 誤りの `path` は、作業フォルダの下なら相対パスで、家のフォルダの下なら `~` で始めて出す（出力の形が変わる）。
   `E_STATE_ROOT` の `expected` は、絶対パスではなく決まりを書く。
 - `FLAREPLAN_HOME` の下の状態の置き場所では、FlarePlan が書くすべてのファイルを 0600、フォルダを 0700 にする。

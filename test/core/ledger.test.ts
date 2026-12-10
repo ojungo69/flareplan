@@ -348,6 +348,20 @@ describe("verify", () => {
     expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "out_of_band_edit" }]);
   });
 
+  it("reports a value the revision hash cannot take as out_of_band_edit, and refuses to write on it, never crashing", async () => {
+    const ledger = await openLedger(root);
+    await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
+    const first = await ledger.read("SourceFact", "SF-kv-no-atomic");
+    const file = join(root.ledger, "facts", "SF-kv-no-atomic.json");
+    // 1e400 parses as Infinity, which the canonical hash refuses: an added key, so the schema check passes.
+    await writeFile(file, (await readFile(file, "utf8")).replace(/^\{/, '{"extra": 1e400,'));
+    expect(await ledger.verify()).toEqual([{ id: "SF-kv-no-atomic", file: "ledger/facts/SF-kv-no-atomic.json", problem: "out_of_band_edit" }]);
+    await expect(ledger.write("SourceFact", fact({ needs_review: true }), { expectRevision: first!.revision, actor: "agent", now: LATER })).rejects.toMatchObject({
+      code: "E_VALIDATION",
+      info: { got: "out_of_band_edit" },
+    });
+  });
+
   it("reports an added key as out_of_band_edit", async () => {
     const ledger = await openLedger(root);
     await ledger.write("SourceFact", fact(), { expectRevision: null, actor: "flareplan", now: NOW });
