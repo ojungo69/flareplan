@@ -75,8 +75,10 @@ function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: obj
           actor: "user",
           blocking: [d.id],
           template: "manual_reconsider_condition",
-          argv: ["decision", "judge", d.id, "--candidate", n.candidate, "--condition", String(position), "--does-not-hold"],
-          doneWhen: `a person has judged condition ${position} of ${n.candidate} in ${d.id} not to hold, or ${d.id} is superseded`,
+          // Both verdicts, as for the first judgment: the person decides, and a condition that still holds keeps the fail.
+          argv: ["decision", "judge", d.id, "--candidate", n.candidate, "--condition", String(position), "<--holds or --does-not-hold>"],
+          options: ["--does-not-hold", "--holds"],
+          doneWhen: `a person has judged condition ${position} of ${n.candidate} in ${d.id} again and it does not hold, or ${d.id} is superseded`,
         });
         // An unjudged condition asks a person to judge it; a held one asks for its impact to be triaged, then to be judged again.
         let actions: CheckResult["actions"] = [];

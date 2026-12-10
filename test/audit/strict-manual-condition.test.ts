@@ -82,7 +82,7 @@ it("a held condition whose impact was triaged still says how to clear its fail, 
   const [held] = manual(full.env);
   expect(held).toMatchObject({ status: "fail" });
   expect(held!.actions).toMatchObject([
-    { kind: "review_decision", actor: "user", blocking: [d.id], do: { argv: ["flareplan", "decision", "judge", d.id, "--candidate", "status-quo", "--condition", "1", "--does-not-hold"] } },
+    { kind: "review_decision", actor: "user", blocking: [d.id], do: { argv: ["flareplan", "decision", "judge", d.id, "--candidate", "status-quo", "--condition", "1", "<--holds or --does-not-hold>"] }, options: ["--does-not-hold", "--holds"] },
   ]);
   // Doing what it says clears both the fail and the Action.
   const judged = await atTerminal(() => sb.run(["decision", "judge", d.id, "--candidate", "status-quo", "--condition", "1", "--does-not-hold", "--json"], LATER));

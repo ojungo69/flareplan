@@ -136,6 +136,22 @@ it("an uncited failed run keeps the rule unknown and still says that the registe
   expect(r!.actions.map((a) => a.why.template)).toEqual(["obligation_code_uncited"]);
 });
 
+it("next's review names every subject the decision leaves uncited, so one review can cite them all", () => {
+  const K = "kv.read-then-write:src/booking.ts#claimSlot";
+  const a = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, recorded: null });
+  const b = withProof(heuristicModel("kv-booking-linked"), { kind: "concurrent-claims", subject: K, recorded: null });
+  // One decision with both obligations, over a scan that holds both facts.
+  const files = [...a.code.files, ...b.code.files.filter((f) => !a.code.files.some((x) => x.path === f.path))];
+  const code = { ...a.code, facts: [...a.code.facts, ...b.code.facts], files };
+  const d = { ...a.decisions[0]!, obligations: [...a.decisions[0]!.obligations, b.decisions[0]!.obligations[0]!] };
+  const m = { ...a, code, decisions: [d] };
+  expect(d.obligations.map((o) => obligationCurrent(m, d, o))).toMatchObject([{ reason: "uncited", subject: Q }, { reason: "uncited", subject: K }]);
+  const cite = nextActions(m, []).agent.filter((a2) => a2.why.template === "obligation_code_uncited");
+  expect(cite).toHaveLength(1);
+  expect(cite[0]!.done_when).toContain(Q);
+  expect(cite[0]!.done_when).toContain(K);
+});
+
 it("next asks for the review that cites the code, not for attest, even when no rule result asks for it", () => {
   // The decision records no digest of the consumer's file: the strong pass is uncited.
   const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, recorded: null });

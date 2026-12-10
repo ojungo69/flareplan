@@ -59,7 +59,13 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
         blockedAttest.add(o.id);
         if (!reviewedDecisions.has(d.id)) {
           reviewedDecisions.add(d.id);
-          out.push(citeReview(d, o, fresh.subject));
+          // One review can cite every subject the decision leaves uncited, so name them all.
+          const uncited = d.obligations.flatMap((x) => {
+            if (x.candidate !== d.selected || x.status === "waived") return [];
+            const r = obligationCurrent(m, d, x);
+            return !r.current && r.reason === "uncited" ? [r.subject] : [];
+          });
+          out.push(citeReview(d, o, [...new Set(uncited)].join(", ")));
         }
         continue;
       }
