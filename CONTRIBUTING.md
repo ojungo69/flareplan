@@ -39,9 +39,11 @@ Also, depending on what you changed:
 | `src/collect/code/` or `src/rules/` | `./scripts/clean-corpus.sh` | fail 0 and critical 0 on the 12 official templates; explain any change in the unknown count in `docs/eval/clean-corpus.md` |
 | `src/rules/`, `src/core/`, `src/protocol/`, `src/collect/`, `src/changes/`, `src/discover/` or `src/cost/` | `pnpm mutation` | every mutant killed; it rewrites `docs/eval/mutation.md`, so commit that file too |
 | `package.json`, `plugin/`, `catalog/` or the build | `pnpm test:pack` | `pack-smoke: ok` (it packs, installs the tarball and runs it) |
+| the same, when Bun is installed (CI always runs it) | `sh scripts/bun-smoke.sh` | `bun-smoke: ok` (it installs the tarball with Bun and runs it on Bun) |
 
 CI runs them on every pull request: typecheck, the tests, the dev cases, the build and the package test on Node 22, 24
-and 26, and the corpus and the mutation list on Node 26. When a number in `docs/eval/` changes, update both READMEs
+and 26, the corpus and the mutation list on Node 26, and the package test on Bun (a pinned version, and the newest
+one in the weekly run). When a number in `docs/eval/` changes, update both READMEs
 where they quote it.
 
 ## Writing a change
@@ -97,6 +99,25 @@ comment, issue or pull request.
    output is copied into them. In `CHANGELOG.md`, turn `Unreleased` into that version with today's date, and update
    the links at its end: `[Unreleased]` compares `v<version>...HEAD`, and a new `[<version>]` line compares
    `v<previous version>...v<version>`. Open a pull request and merge it once it meets the merge criteria.
-2. Check out the merged commit on `main` with a clean working tree (`git status` shows nothing) and CI green on it.
-   Run `pnpm test:pack`, then `npm publish` (its `prepack` script builds `dist/`).
-3. Tag that same commit `v<version>`, push the tag, and create a GitHub release from that section of `CHANGELOG.md`.
+2. Wait until CI is green on the merged commit on `main`, then tag it and push the tag: `git tag v<version> <commit>`,
+   then `git push origin v<version>`. The Release workflow (`.github/workflows/release.yml`) checks that the tag
+   names the version in `package.json`, sits on `main` and has a successful CI run, tests and packs the package, and
+   stages it on npm. A staged version is not public yet.
+3. Approve it with 2FA, from a terminal whose npm has `npm stage` (npm 11.21 or later, bundled with Node 24.24 and
+   26.15; Node 22's bundled npm has none): `npm stage list flareplan` shows the staged version and its ID. Check that
+   it is the version you tagged and the only staged entry for it; if there is another one, or you did not push that
+   tag, reject the extra one (`npm stage reject <stage-id>`) and find out where it came from before approving
+   anything. Then run `npm stage approve <stage-id>`: npm prints a URL and waits until you approve in the browser.
+   (npm asks for 2FA only in a terminal: an agent runs the command in a pseudo-terminal and gives the owner the URL.
+   On macOS: `script -q /dev/null npm stage approve <stage-id> --auth-type=web --browser=false`; with util-linux's
+   `script`: `script -q -e -c 'npm stage approve <stage-id> --auth-type=web --browser=false' /dev/null`.)
+4. Check the registry (`npm view flareplan@<version> version`), then create a GitHub release for the tag from that
+   section of `CHANGELOG.md`.
+
+The Release workflow can stage only once npm trusts that workflow file. The owner sets this up once, with 2FA,
+before the first staged release:
+`npm trust github flareplan --file release.yml --repo ojungo69/flareplan --allow-stage-publish`. It allows staging
+and nothing else, so every release still waits for a maintainer's approval. Without it, or if the workflow fails,
+first run `npm stage list flareplan`: a failed run may still have staged the version, and then you approve that
+stage instead. Only when nothing is staged, publish by hand from the merged commit with a clean working tree:
+`pnpm test:pack`, then `npm publish`, which also asks for 2FA.

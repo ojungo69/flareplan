@@ -38,7 +38,8 @@ local only), read it first: it says who leads the work and what comes next.
 - `pnpm build` must keep working; `plugin/scripts/flareplan` prefers `src/cli.ts`. After changes to what ships
   (`package.json`, `plugin/`, `catalog/` or the build), also run `pnpm test:pack`.
 - CI (`.github/workflows/ci.yml`) runs on every pull request: typecheck, the tests, the dev cases, the build and
-  `pnpm test:pack` on Node 22, 24 and 26; `./scripts/clean-corpus.sh` and `pnpm mutation` on Node 26.
+  `pnpm test:pack` on Node 22, 24 and 26; `./scripts/clean-corpus.sh` and `pnpm mutation` on Node 26;
+  `scripts/bun-smoke.sh` on a pinned Bun (the weekly run uses the newest Bun).
 - Run every command to completion and read its result before you go on; never end a turn while a command still runs.
 
 ## Boundaries
@@ -61,8 +62,9 @@ local only), read it first: it says who leads the work and what comes next.
   Japanese under `docs/superpowers/specs/`, then implement it.
 - The honesty rules and the boundaries above are not delegated: propose a change to them to the owner, in Japanese,
   and wait for the answer.
-- Releases: the lead agent may publish a release to npm when its commit meets the merge criteria below (the owner
-  signs in to npm). Changing the repository's visibility needs the owner's explicit OK each time.
+- Releases: the lead agent may release a commit that meets the merge criteria below, as CONTRIBUTING.md "Releasing"
+  describes: it pushes the version tag, the Release workflow stages the package on npm, and the owner approves it
+  with 2FA. Changing the repository's visibility needs the owner's explicit OK each time.
 - The design (`docs/superpowers/specs/2026-12-06-flareplan-design.md`) and plan
   (`docs/superpowers/plans/2026-12-06-flareplan.md`) are in Japanese; keep their language when you update them.
   Everything else (code comments, docs, commit messages, PR text) is plain English prose. Questions and reports to the
