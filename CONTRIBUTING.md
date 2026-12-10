@@ -42,7 +42,8 @@ Also, depending on what you changed:
 | the same, when Bun is installed (CI always runs it) | `sh scripts/bun-smoke.sh` | `bun-smoke: ok` (it installs the tarball with Bun and runs it on Bun) |
 
 CI runs them on every pull request: typecheck, the tests, the dev cases, the build and the package test on Node 22, 24
-and 26, the corpus and the mutation list on Node 26, and the package test on the newest Bun. When a number in `docs/eval/` changes, update both READMEs
+and 26, the corpus and the mutation list on Node 26, and the package test on Bun (a pinned version, and the newest
+one in the weekly run). When a number in `docs/eval/` changes, update both READMEs
 where they quote it.
 
 ## Writing a change
@@ -98,19 +99,23 @@ comment, issue or pull request.
    output is copied into them. In `CHANGELOG.md`, turn `Unreleased` into that version with today's date, and update
    the links at its end: `[Unreleased]` compares `v<version>...HEAD`, and a new `[<version>]` line compares
    `v<previous version>...v<version>`. Open a pull request and merge it once it meets the merge criteria.
-2. Tag the merged commit on `main` (CI green on it) and push the tag: `git tag v<version> <commit>`, then
-   `git push origin v<version>`. The Release workflow (`.github/workflows/release.yml`) checks that the tag names the
-   version in `package.json` and sits on `main`, tests the package, and stages it on npm. A staged version is not
-   public yet.
-3. Approve it with 2FA: `npm stage list flareplan` shows the staged version and its ID; check that it is the version
-   you tagged, then run `npm stage approve <stage-id>`. npm prints a URL and waits until you approve in the browser.
-   (npm asks for 2FA only in a terminal: an agent runs the command in a pseudo-terminal, for example
+2. Wait until CI is green on the merged commit on `main`, then tag it and push the tag: `git tag v<version> <commit>`,
+   then `git push origin v<version>`. The Release workflow (`.github/workflows/release.yml`) checks that the tag
+   names the version in `package.json`, sits on `main` and has a successful CI run, tests and packs the package, and
+   stages it on npm. A staged version is not public yet.
+3. Approve it with 2FA, from a terminal whose npm has `npm stage` (npm 11.21 or later, bundled with Node 24.24 and
+   26.15; Node 22's bundled npm has none): `npm stage list flareplan` shows the staged version and its ID. Check that it is the version you
+   tagged and the only staged entry for it; if there is another one, or you did not push that tag, reject the
+   extra one (`npm stage reject <stage-id>`) and find out where it came from before approving anything. Then run
+   `npm stage approve <stage-id>`: npm prints a URL and waits until you approve in the browser. (npm asks for 2FA
+   only in a terminal: an agent runs the command in a pseudo-terminal, for example
    `script -q /dev/null npm stage approve <stage-id> --auth-type=web --browser=false`, and gives the owner the URL.)
 4. Check the registry (`npm view flareplan@<version> version`), then create a GitHub release for the tag from that
    section of `CHANGELOG.md`.
 
 The Release workflow can stage only because npm trusts that workflow file. The owner set this up once, with 2FA:
 `npm trust github flareplan --file release.yml --repo ojungo69/flareplan --allow-stage-publish`. It allows staging
-and nothing else, so every release still waits for a maintainer's approval. Without it (or if the workflow fails),
-publish by hand from the merged commit with a clean working tree: `pnpm test:pack`, then `npm publish`, which also
-asks for 2FA.
+and nothing else, so every release still waits for a maintainer's approval. Without it, or if the workflow fails,
+first run `npm stage list flareplan`: a failed run may still have staged the version, and then you approve that
+stage instead. Only when nothing is staged, publish by hand from the merged commit with a clean working tree:
+`pnpm test:pack`, then `npm publish`, which also asks for 2FA.
