@@ -143,6 +143,15 @@ export const EnvironmentSetting = z.strictObject({
 });
 export type EnvironmentSetting = z.infer<typeof EnvironmentSetting>;
 
+/**
+ * A plain_vars entry: config.plaintext-secret's subject, <environment>.<NAME>. Either name may hold any character, dots
+ * and line breaks included; neither may be empty. That is a dot with a character before and after it: the first dot
+ * after the first character, then one more character (no overlapping parts, so no backtracking).
+ */
+export const PLAIN_VAR_KEY = /^.[^.]*\../s;
+/** A queue_answers key: <environment>.<queue name>, an environment as plain_vars has it and a queue name after the last dot. */
+export const QUEUE_ANSWER_KEY = /^.+\.[A-Za-z0-9_-]{1,63}$/s;
+
 /** .flareplan/flareplan.yaml (spec §6.6). Account labels only; raw account IDs never appear here. */
 export const ProjectSettings = z.strictObject({
   project: Key,
@@ -152,6 +161,10 @@ export const ProjectSettings = z.strictObject({
   shared_resources: z
     .array(z.strictObject({ binding: z.string(), envs: z.array(z.string()), reason: z.string() }))
     .optional(),
+  // Vars a person confirmed are not secrets, as <environment>.<NAME> (decision 12).
+  plain_vars: z.array(z.string().regex(PLAIN_VAR_KEY)).optional(),
+  // A person's answers to the queues.consumer-dlq questions that no config change expresses (decision 15).
+  queue_answers: z.record(z.string().regex(QUEUE_ANSWER_KEY), z.enum(["accept-loss", "consumed-elsewhere", "confirm-dlq-only"])).optional(),
 });
 export type ProjectSettings = z.infer<typeof ProjectSettings>;
 

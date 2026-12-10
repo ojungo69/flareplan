@@ -27,8 +27,11 @@ const PENDING_DIGEST: Digest = `sha256:${"0".repeat(64)}`;
 /** Cuts text past the schema's limit, so a long name from the repo shortens a message instead of failing the check. */
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
+/** The most characters a result's subject keeps; a longer one is cut and marked. */
+export const SUBJECT_MAX = 300;
+
 /** Builds a result through the schema, so an unknown without an action or a heuristic pass without a test throws here. */
 export function result(rule: Rule, r: Omit<CheckResult, "rule" | "rule_version" | "rule_kind" | "inputs_digest" | "reused">): CheckResult {
-  const fitted = { ...r, subject: cut(r.subject, 300), message: cut(r.message, 500) };
+  const fitted = { ...r, subject: cut(r.subject, SUBJECT_MAX), message: cut(r.message, 500) };
   return CheckResult.parse({ ...fitted, rule: rule.id, rule_version: rule.version, rule_kind: rule.kind, inputs_digest: PENDING_DIGEST, reused: false });
 }

@@ -126,7 +126,10 @@ without it, the Action to take a snapshot stays open and the account checks stay
 Run `flareplan help` to list the commands, and `flareplan <command> --help` for one command's usage.
 
 If the build writes a Wrangler config under `dist/`, or the repository has more than one, `check` asks which one
-to read: name it in `.flareplan/flareplan.yaml`, for example `config: wrangler.jsonc`.
+to read: name it in `.flareplan/flareplan.yaml`, for example `config: wrangler.jsonc`. When a plain var looks like a
+secret and the person says it is not one, list it there too: `plain_vars: [default.API_TOKEN]`; a person's answer to a
+Queues question goes under `queue_answers`, keyed by environment and queue, for example
+`default.booking-notices: accept-loss`.
 
 Decide and record:
 
@@ -177,7 +180,7 @@ shortened to one of its six results and one of its four Actions:
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 25,
+      "rule_version": 26,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -206,7 +209,7 @@ shortened to one of its six results and one of its four Actions:
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:c93f27ecac19331ec1bdfe77218e65d66e0b4c75c39c9c681bc029e21409d31d",
+      "inputs_digest": "sha256:4a8febb637750d109cf67c8cd37deafbd8cb5039b574726174e59478481156f3",
       "reused": false
     }
   ],
@@ -267,7 +270,7 @@ shortened to one of its six results and one of its four Actions:
 |---|---|
 | `init` | Creates `.flareplan/` for the repository. |
 | `start "<text>"` | Drafts a requirement from the user's words, with questions as Actions. |
-| `req answer` / `req link` | Answers a requirement's question; links code to it. |
+| `req answer` / `req link` / `req unlink` | Answers a requirement's question; links code to it, or removes a link the code no longer has. |
 | `discover REQ` | Candidate designs, the status quo included, with the facts behind each capability. |
 | `proposal new` / `proposal validate` | Scaffolds a proposal; checks one. |
 | `review` | Records a decision from a proposal, runs the rules, writes the ADR; `--packet` and `--judgments` for the semantic review. |

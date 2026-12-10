@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, stat, utimes, writeFile } from "node:fs/promis
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { answerRequirement, linkCodeAction, linkRequirement, openQuestions, requirementQuestions } from "../../src/protocol/requirements.ts";
+import { answerRequirement, linkCodeAction, linkRequirement, openQuestions, requirementQuestions, unlinkGoneAction, unlinkRequirement } from "../../src/protocol/requirements.ts";
 import { start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
@@ -249,6 +249,40 @@ describe("req link", () => {
   });
 });
 
+// Decision 14 (docs/superpowers/specs/2026-12-10-dogfood-decisions.md): a link that went stale had no command to
+// remove it, only a hand edit of the YAML.
+describe("req unlink", () => {
+  const key = "kv.read-then-write:src/booking.ts#claimSlot";
+
+  it("removes one linked key from links.code and keeps the rest of the file", async () => {
+    await linkRequirement(t.root, REQ, key, T1);
+    const before = parseYaml(await readFile(file(), "utf8"));
+    const r = await unlinkRequirement(t.root, REQ, key);
+    expect(r.input.links?.code).toEqual([]);
+    expect(parseYaml(await readFile(file(), "utf8"))).toEqual({ ...before, links: { ...before.links, code: [] } });
+  });
+
+  it("refuses a key that is not linked, suggesting the linked ones, without touching the file", async () => {
+    await linkRequirement(t.root, REQ, key, T1);
+    const before = await readFile(file(), "utf8");
+    const e = await rejects(unlinkRequirement(t.root, REQ, "kv.read-then-write:src/booking.ts#claimSlt"));
+    expect(e.info).toMatchObject({ code: "E_NOT_FOUND", path: "--code", did_you_mean: [key] });
+    expect(await readFile(file(), "utf8")).toBe(before);
+  });
+
+  it("refuses a malformed key", async () => {
+    expect((await rejects(unlinkRequirement(t.root, REQ, "claimSlot"))).info).toMatchObject({ code: "E_VALIDATION", path: "--code" });
+  });
+
+  it("runs from the CLI and reports the requirement", async () => {
+    await linkRequirement(t.root, REQ, key, T1);
+    const { exit, env } = await t.run(["req", "unlink", REQ, "--code", key]);
+    expect(exit).not.toBe(2);
+    expect(env.summary).toContain(`${REQ} unlinked`);
+    expect(env.results[0]).toMatchObject({ input: { links: { code: [] } } });
+  });
+});
+
 describe("link_code action", () => {
   const linkAction = async (r: Parameters<typeof openQuestions>[1]) => (await openQuestions(t.root, r)).find((a) => a.kind === "link_code");
   const REQ_OF = (capabilities: string[], code?: string[]) => ({ id: REQ, digest: "x", file: "x", input: { capabilities, semantics: {}, ...(code ? { links: { code } } : {}) } }) as never;
@@ -323,6 +357,36 @@ describe("link_code action", () => {
     expect(mixed?.why).toMatchObject({ template: "requirement_link_stale", params: { missing: 1, missing_link_positions: "1" } });
     expect(mixed?.done_when).toContain("links.code");
     expect(linkCodeAction(REQ_OF(["single-winner"], ["d1.statement:x"]), snap(facts))).toBeNull();
+  });
+
+  // Decision 14: next to the request to link the replacement, an Action removes the gone key with req unlink. The key
+  // comes from the repository, so it is an option for the <code key> slot, never written into do.argv (decision 10).
+  it("offers req unlink for each key a complete scan no longer finds, and nothing on a partial scan", () => {
+    const facts = [{ kind: "d1.statement", key: "d1.statement:x" }];
+    const gone = unlinkGoneAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f", "d1.statement:x"]), snap(facts));
+    expect(gone).toMatchObject({ kind: "link_code", actor: "agent", why: { template: "requirement_link_gone", params: { gone: 1 } }, options: ["kv.read-then-write:src/gone.ts#f"] });
+    expect(gone?.do.argv).toEqual(["flareplan", "req", "unlink", REQ, "--code", "<code key>"]);
+    expect(unlinkGoneAction(REQ_OF(["single-winner"], ["d1.statement:x"]), snap(facts))).toBeNull();
+    expect(unlinkGoneAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f"]), snap(facts, [{ item: "src/gone.ts", reason: "other" }]))).toBeNull();
+    expect(unlinkGoneAction(REQ_OF(["single-winner"], ["kv.read-then-write:src/gone.ts#f"]), null)).toBeNull();
+  });
+
+  it("caps the gone keys it offers as link_code caps its candidates, and counts the rest", () => {
+    const facts = [{ kind: "d1.statement", key: "d1.statement:x" }];
+    const keys = Array.from({ length: 30 }, (_, i) => `kv.read-then-write:src/gone.ts#f${i}`);
+    const gone = unlinkGoneAction(REQ_OF(["single-winner"], keys), snap(facts));
+    expect(gone?.options).toEqual(keys.slice(0, 25));
+    expect(gone?.why.params).toMatchObject({ gone: 30, more: 5 });
+  });
+
+  // links.code may repeat a key (a hand edit). req unlink removes every copy, so the Action offers and counts it once,
+  // and repeats never crowd out the other gone keys.
+  it("offers and counts a repeated gone key once", () => {
+    const facts = [{ kind: "d1.statement", key: "d1.statement:x" }];
+    const [f, g] = ["kv.read-then-write:src/gone.ts#f", "kv.read-then-write:src/gone.ts#g"];
+    const gone = unlinkGoneAction(REQ_OF(["single-winner"], [...Array<string>(30).fill(f), "d1.statement:x", g, f]), snap(facts));
+    expect(gone?.options).toEqual([f, g]);
+    expect(gone?.why.params).toMatchObject({ gone: 2, more: 0 });
   });
 
   it("includes a judged KV flag read even when the required capability points to D1", () => {

@@ -119,10 +119,15 @@ describe("flareplan next --brief", () => {
     // The canary does reach the actions (params, argv or options), so the brief has something to leave out...
     expect(JSON.stringify(full.env.actions)).toContain(CANARY);
     const { out } = await briefCli(s.repo);
-    // ...and every action is listed, so whatever one carries would show.
-    expect(full.env.actions.length).toBeLessThanOrEqual(BRIEF_ACTIONS);
-    expect(out.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(full.env.actions.length);
+    expect(out.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(Math.min(BRIEF_ACTIONS, full.env.actions.length));
     for (const text of [CANARY, ...FIXTURE_SECRETS]) expect(out).not.toContain(text);
+    // ...and the CLI's renderer runs on every action, BRIEF_ACTIONS at a time, so whatever one carries would show.
+    const actions = full.env.actions;
+    for (let i = 0; i < actions.length; i += BRIEF_ACTIONS) {
+      const text = briefText({ agent: actions.slice(i, i + BRIEF_ACTIONS), user: [], counts: [] });
+      expect(text.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(Math.min(BRIEF_ACTIONS, actions.length - i));
+      for (const t of [CANARY, ...FIXTURE_SECRETS]) expect(text).not.toContain(t);
+    }
   });
 });
 

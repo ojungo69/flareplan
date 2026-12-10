@@ -8,6 +8,7 @@ import { type Action, ActionKind } from "../../src/core/schema/actions.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, Obligation } from "../../src/core/schema/records.ts";
 import { countAttempts, nextActions, STUCK_AFTER } from "../../src/protocol/next.ts";
+import { unlinkGoneAction } from "../../src/protocol/requirements.ts";
 import { queuesIdempotency } from "../../src/rules/queues-idempotency.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
 import { digestText } from "../../src/core/canonical.ts";
@@ -270,12 +271,33 @@ describe("attempts", () => {
     }
   });
 
-  it("counts a link attempt only when the links change, not any other edit of the requirement", async () => {
+  it("counts a link or unlink attempt only when the links change, not any other edit of the requirement", async () => {
     const root = await s.root();
     const link = act("link", { kind: "link_code", argv: ["req", "link", "REQ-a", "--code", "<code-key>"] });
-    const pending = new Set([link.id]);
+    const unlink = act("unlink", { kind: "link_code", argv: ["req", "unlink", "REQ-a", "--code", "<code key>"] });
+    const pending = new Set([link.id, unlink.id]);
     const after = (n: number) => model({ requirements: [{ id: "REQ-a", digest: `sha256:${String(n).repeat(64)}`, input: { title: `t${n}` } }] } as unknown as Partial<Model>);
-    for (let n = 1; n <= STUCK_AFTER + 2; n++) expect((await countAttempts(root, after(n), [link], pending))[0]!.attempts).toBe(0);
+    for (let n = 1; n <= STUCK_AFTER + 2; n++) expect((await countAttempts(root, after(n), [link, unlink], pending)).map((a) => a.attempts)).toEqual([0, 0]);
+  });
+
+  // Each unlink of a gone key changes the links, and the keys still gone ask a new question: that is progress, not a
+  // stalled attempt. An unlink that leaves every gone key linked is one.
+  it("does not count an unlink that removed a gone key as an attempt that left the action pending", async () => {
+    const root = await s.root();
+    const code = { facts: [{ key: "src/a.ts#found" }], scope: { not_examined: [] }, config: {} } as never;
+    const req = (links: string[]) => ({ id: "REQ-a", file: "requirements/REQ-a.yaml", digest: `sha256:${"0".repeat(64)}`, input: { links: { code: links } } }) as never;
+    const step = async (links: string[]) => {
+      const r = req(links);
+      const action = unlinkGoneAction(r, code)!;
+      return (await countAttempts(root, model({ requirements: [r] } as unknown as Partial<Model>), [action], new Set([action.id])))[0]!.attempts;
+    };
+    const gone = ["src/b.ts#k1", "src/b.ts#k2", "src/b.ts#k3", "src/b.ts#k4"];
+    const counted: number[] = [];
+    for (let left = gone.length; left >= 1; left--) counted.push(await step(gone.slice(gone.length - left)));
+    expect(counted).toEqual([0, 0, 0, 0]);
+    // Control: removing a key the scan still finds leaves every gone key linked, so it counts.
+    expect(await step(["src/b.ts#k5", "src/a.ts#found"])).toBe(0);
+    expect(await step(["src/b.ts#k5"])).toBe(1);
   });
 
   it("never counts what FlarePlan cannot see the agent run, nor what waits on the user", async () => {

@@ -1,4 +1,5 @@
 import { EXIT, exitCodeFor } from "./errors.ts";
+import { containsHomePath } from "./paths.ts";
 import { redactOutput } from "./redact.ts";
 import { UNSAFE_CHARS } from "./schema/common.ts";
 import type { Action, Envelope, EnvelopeState, ErrorInfo, Untrusted } from "./schema/actions.ts";
@@ -33,6 +34,27 @@ function clean(s: string, max: number, redact: Redact): string {
   // Redact what is present in the original and anything that becomes contiguous after removing hidden characters.
   const stripped = redact(s).replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
   return clip(redact(stripped), max);
+}
+
+/** The most characters an untrusted[] entry shows of its text. */
+export const UNTRUSTED_TEXT_MAX = 300;
+
+// What output may hide in a string that no pattern shows here: a home path (never listed), or an account ID the run
+// knows (redacted case-insensitively), which may be any run of 32 hex digits.
+const mayBeHidden = (s: string) => containsHomePath(s) || /[0-9a-f]{32}/i.test(s);
+const redactPatterns = (s: string) => redactOutput(s, NO_KNOWN_SECRETS);
+
+/**
+ * Whether an untrusted[] entry shows `s` exactly as it is: nothing redacted or hidden, no line break or hidden
+ * character replaced, nothing clipped. An answer a person copies from it is then the string FlarePlan compares.
+ */
+export function shownAsIs(s: string): boolean {
+  return !mayBeHidden(s) && clean(s, UNTRUSTED_TEXT_MAX, redactPatterns) === s;
+}
+
+/** Whether a JSON field (a result's subject, say) shows `s` exactly as it is; JSON keeps line breaks, escaped. */
+export function jsonShowsAsIs(s: string): boolean {
+  return !mayBeHidden(s) && redactJsonString(s, redactPatterns) === s;
 }
 
 /**
@@ -78,7 +100,7 @@ export function buildEnvelope(
     results: parts.results,
     actions: parts.actions,
     errors: parts.errors,
-    untrusted: (parts.untrusted ?? []).map((u) => ({ source: clean(u.source, 200, redact), provenance: u.provenance, text: clean(u.text, 300, redact) })),
+    untrusted: (parts.untrusted ?? []).map((u) => ({ source: clean(u.source, 200, redact), provenance: u.provenance, text: clean(u.text, UNTRUSTED_TEXT_MAX, redact) })),
   };
   return { envelope, exitCode };
 }
@@ -118,8 +140,18 @@ function redactJsonString(s: string, redact: Redact): string {
 /** Redact keys and values before JSON escapes characters that can be part of a secret or its separator. */
 export function stringifyRedactedJson(value: object, redact: Redact): string {
   const cleanField = (s: string) => redactJsonString(s, redact);
-  return JSON.stringify(value, (_, field: unknown) => {
-    if (typeof field === "string") return cleanField(field);
+  // A pattern may need the key beside the value, as the serialized text shows them ("CLOUDFLARE_API_KEY": "<hex>"), so a
+  // value is also redacted with its key in front. An array element's key is its index, which no pattern reads.
+  const cleanValue = (key: string, s: string) => {
+    const own = cleanField(s);
+    if (key === "") return own;
+    const prefix = `"${cleanField(key)}": "`;
+    const inContext = redact(`${prefix}${own}"`);
+    if (inContext === `${prefix}${own}"`) return own;
+    return inContext.startsWith(prefix) && inContext.endsWith('"') ? inContext.slice(prefix.length, -1) : "<redacted>";
+  };
+  return JSON.stringify(value, (key: string, field: unknown) => {
+    if (typeof field === "string") return cleanValue(key, field);
     if (field === null || typeof field !== "object" || Array.isArray(field)) return field;
 
     const entries = Object.entries(field).map(([key, v]) => ({ key, clean: cleanField(key), v }));
@@ -141,13 +173,15 @@ export function stringifyRedactedJson(value: object, redact: Redact): string {
   }, 2);
 }
 
-/** Renders for stdout; everything passes through redactOutput. */
+/** Renders for stdout; every string passes through redactOutput. */
 export function printEnvelope(
   env: Envelope,
   format: "json" | "text",
   known: Known = NO_KNOWN_SECRETS,
 ): string {
   const redact = (s: string) => redactOutput(s, known);
-  const text = format === "json" ? stringifyRedactedJson(env, redact) : textLines(env, redact).join("\n");
-  return redact(`${text}\n`);
+  // JSON redacts every key and string before it is serialized. A pass over the serialized text would read an escape's
+  // letter (the n of \n) as part of the next word, redact across it and leave JSON no parser takes.
+  if (format === "json") return `${stringifyRedactedJson(env, redact)}\n`;
+  return redact(`${textLines(env, redact).join("\n")}\n`);
 }

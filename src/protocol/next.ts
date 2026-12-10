@@ -8,7 +8,7 @@ import type { Action } from "../core/schema/actions.ts";
 import { CodeKey, type Severity } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
-import { linkCodeAction } from "./requirements.ts";
+import { linkCodeAction, unlinkGoneAction } from "./requirements.ts";
 import { citeReview, codeScanGaps, controlReview, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
 import { type ObligationKind, obligationKey, obligationTemplate } from "../rules/templates.ts";
 
@@ -212,10 +212,7 @@ export function nextActions(m: Model, results: readonly CheckResult[], opts: Nex
   // attest refuses a waived obligation, so a rule's request to run one would be a dead end: a person's waiver stands.
   const waived = new Set(m.decisions.flatMap((d) => d.obligations.filter((o) => o.status === "waived").map((o) => o.id)));
   // Compute each requirement's link_code action once; its blocking ID also identifies narrower rule link_code actions to drop.
-  const linkActions = m.requirements.flatMap((r) => {
-    const link = linkCodeAction(r, m.code);
-    return link ? [link] : [];
-  });
+  const linkActions = m.requirements.flatMap((r) => [linkCodeAction(r, m.code), unlinkGoneAction(r, m.code)].filter((a): a is Action => a !== null));
   const { actions: recActions, blockedAttest } = recordActions(m, results, impacts, linkActions);
   const linking = new Set(linkActions.flatMap((a) => a.blocking));
   const refused = (a: Action) =>
@@ -280,10 +277,10 @@ function traceOf(m: Model, a: Action): string | null {
   const [, verb, sub, id] = a.do.argv;
   if (verb === "attest") return m.decisions.flatMap((d) => d.obligations).find((o) => o.id === sub)?.last_run?.run ?? null;
   if (verb === "review") return m.decisions.find((d) => d.id === a.why.params.existing)?.inputs_digest ?? null;
-  // A link is attempted by changing the links, not by any other edit of the requirement.
+  // A link or an unlink is attempted by changing the links, not by any other edit of the requirement.
   if (verb === "req") {
     const req = m.requirements.find((r) => r.id === id);
-    return req === undefined ? null : sub === "link" ? JSON.stringify(req.input.links?.code ?? []) : req.digest;
+    return req === undefined ? null : sub === "link" || sub === "unlink" ? JSON.stringify(req.input.links?.code ?? []) : req.digest;
   }
   return verb === "inspect" && sub === "--account" ? (m.account?.id ?? null) : null;
 }

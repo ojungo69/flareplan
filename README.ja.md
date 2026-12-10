@@ -102,7 +102,7 @@ flareplan inspect --account --json        # 任意: cf でアカウントを読�
 
 `flareplan help` でコマンドの一覧、`flareplan <command> --help` で 1 つのコマンドの使い方を表示します。
 
-ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。
+ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。秘密に見える普通の `var` を、人が秘密ではないと答えたときも、ここに `plain_vars: [default.API_TOKEN]` と書きます。Queues の問いへの人の答えは、`queue_answers` に、環境とキューの名前を鍵にして、たとえば `default.booking-notices: accept-loss` と書きます。
 
 判断して記録する:
 
@@ -150,7 +150,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 25,
+      "rule_version": 26,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -179,7 +179,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:c93f27ecac19331ec1bdfe77218e65d66e0b4c75c39c9c681bc029e21409d31d",
+      "inputs_digest": "sha256:4a8febb637750d109cf67c8cd37deafbd8cb5039b574726174e59478481156f3",
       "reused": false
     }
   ],
@@ -222,7 +222,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 |---|---|
 | `init` | リポジトリに `.flareplan/` を作る。 |
 | `start "<文>"` | 利用者の言葉から要件を下書きし、質問を Action で返す。 |
-| `req answer` / `req link` | 要件の質問に答える。コードを要件につなぐ。 |
+| `req answer` / `req link` / `req unlink` | 要件の質問に答える。コードを要件につなぐ。コードから消えたつながりを外す。 |
 | `discover REQ` | 候補の設計（いまの設計を含む）と、能力ごとの根拠。 |
 | `proposal new` / `proposal validate` | 提案の雛形を作る。提案を確かめる。 |
 | `review` | 提案から判断を記録し、規則を走らせ、ADR を書く。意味のレビューは `--packet` と `--judgments`。 |

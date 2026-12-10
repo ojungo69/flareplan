@@ -1,19 +1,24 @@
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
+import { shownAsIs } from "../core/output.ts";
 import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
+import { QUEUE_ANSWER_KEY } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { resourceIdentities } from "./env-resource-mapping.ts";
-import { configScope, factRefs } from "./heuristic-support.ts";
+import { configScope, factRefs, sharesEnvName } from "./heuristic-support.ts";
 import { result, type Rule } from "./types.ts";
+
+// Where a person's answer goes, without the config's names (decision 15).
+const ANSWER_KEY = "keyed <environment>.<queue name>";
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
   summary:
     "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
-  version: 14,
+  version: 20,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -24,6 +29,9 @@ export const queuesConsumerDlq: Rule = {
     "A dead letter queue's consumer is exempt unless it configures its own dead letter queue or a configured producer may also send regular messages to it.",
     "Consumers in another environment are not treated as confirming a deployed subscription because environments deploy independently and FlarePlan does not inspect remote queue consumer subscriptions.",
     "Severity is high when any requirement says no_message_loss, otherwise low.",
+    "An answer a person records under queue_answers in .flareplan/flareplan.yaml, keyed <environment>.<queue name> (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it), makes the result not_applicable. It settles only that environment's queue: a queue of the same name in another environment, maybe another account, needs its own answer.",
+    "queue_answers is not read, and no Action offers it, where no key can name the queue alone: in an environment whose name another one shares (the top level and a named environment called default; one key would name the queues of both, maybe in two accounts) or whose name is empty, and for a queue name outside [A-Za-z0-9_-]{1,63}. Such a question is settled only by a change to the config.",
+    "No Action offers queue_answers where untrusted[] does not show the environment's or the queue's name as it is (a line break, a hidden character, more than 300 characters, or what output redacts or hides: a secret-shaped string, a run of 32 hex digits, a home path): the key could not be copied. An answer recorded under the exact key still counts.",
   ],
   reads: ["config", "requirements", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -45,9 +53,41 @@ export const queuesConsumerDlq: Rule = {
     }
     const UNRESOLVED_PRODUCERS = new Set(["*", "env", "queues", "queues.producers"]);
     for (const [envIndex, env] of m.config.environments.entries()) {
+      // The top level and a named environment called default share a name, so one key would name the queues of both: no
+      // answer is read for either, and no done_when offers one (resourceIdentities reads no account label for them either).
+      const sharedName = sharesEnvName(m.config.environments, env);
       const unresolvedProducers = m.config.environments
         .filter((other) => sameAccount(other, env) !== false)
         .flatMap((other) => other.unresolved.filter((u) => UNRESOLVED_PRODUCERS.has(u.key)));
+      // The answer flareplan.yaml records for a queue in this consumer's environment (decision 15): the same name in
+      // another environment may be another queue. Queue and environment names are config strings: they stay out of the
+      // result. accept-loss settles nothing while a requirement says no message may be lost.
+      // The key an answer is kept under, or null when no key can name this queue alone: a shared environment name, an
+      // empty one, or a queue name the schema refuses. A key splits at its last dot, so a dot in the queue name (never a
+      // valid one) would read another environment's answer. Without a key, no Action offers the settings file.
+      const keyOf = (queue: string | null) => {
+        if (sharedName || queue === null || queue.includes(".")) return null;
+        const key = `${env.name}.${queue}`;
+        return QUEUE_ANSWER_KEY.test(key) ? key : null;
+      };
+      const answerOf = (queue: string | null) => {
+        const key = keyOf(queue);
+        return key === null ? undefined : m.settings.queue_answers?.[key];
+      };
+      const conflict = (queue: string | null) =>
+        noLoss && answerOf(queue) === "accept-loss" ? " .flareplan/flareplan.yaml records accept-loss for this queue under queue_answers, but a requirement says no message may be lost." : "";
+      // An answer is offered only where untrusted[] lists the environment's and the queue's names as they are, so the
+      // key a person copies from it is the one read. A recorded exact key still counts.
+      const offerable = (queue: string | null) => queue !== null && keyOf(queue) !== null && shownAsIs(env.name) && shownAsIs(queue);
+      const recordable = (queue: string | null, answers: readonly string[]) => {
+        if (!offerable(queue)) return "";
+        const record = (a: string) => `.flareplan/flareplan.yaml records ${a} for this consumer's queue under queue_answers, ${ANSWER_KEY}`;
+        const settling = answers.filter((a) => a !== "accept-loss" || !noLoss);
+        return [
+          ...(settling.length > 0 ? [record(settling.join(" or "))] : []),
+          ...(noLoss && answers.includes("accept-loss") ? [`no requirement says no_message_loss and ${record("accept-loss")}`] : []),
+        ].map((p) => `, or ${p}`).join("");
+      };
       for (const [consumerIndex, c] of env.queue_consumers.entries()) {
         // The consumer of a dead letter queue is the last stop for failed messages; it is not asked for a DLQ of its own,
         // unless a producer binding may also send it normal messages or producer declarations in the account could not be read.
@@ -60,7 +100,24 @@ export const queuesConsumerDlq: Rule = {
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, severity, scope };
         const params = { env_index: envIndex, consumer_index: rawIndex, config_path: consumerPath };
+        const answered = (queue: string | null, fits: readonly string[], which: string) => {
+          const answer = answerOf(queue);
+          if (answer === undefined || !fits.includes(answer) || (answer === "accept-loss" && noLoss)) return false;
+          out.push(
+            result(rule, {
+              ...base,
+              status: "not_applicable",
+              provenance: "observed",
+              severity: "info",
+              message: `.flareplan/flareplan.yaml records ${answer} for ${which} at ${consumerPath} under queue_answers.`,
+              evidence,
+              actions: [],
+            }),
+          );
+          return true;
+        };
         if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length > 0) {
+          if (answered(c.queue, ["confirm-dlq-only", "accept-loss"], "the queue of the consumer")) continue;
           out.push(
             result(rule, {
               ...base,
@@ -72,7 +129,7 @@ export const queuesConsumerDlq: Rule = {
                   ...unresolvedProducers.slice(0, 20).map((u) => ({ item: `${u.key}: ${u.reason}`.slice(0, 300), reason: "unsupported_syntax" as const })),
                 ],
               },
-              message: `The consumer at ${consumerPath} serves a dead letter queue, but some queue producer configuration in the account could not be read literally, so FlarePlan cannot rule out normal messages being sent to it.${noLoss ? " A requirement says no message may be lost." : ""}`,
+              message: `The consumer at ${consumerPath} serves a dead letter queue, but some queue producer configuration in the account could not be read literally, so FlarePlan cannot rule out normal messages being sent to it.${noLoss ? " A requirement says no message may be lost." : ""}${conflict(c.queue)}`,
               evidence: [...evidence, ...factRefs("SF-queues-dlq-no-dlq-deleted", "SF-queues-max-retries-default")],
               actions: [
                 makeAction(`${rule.id}:${consumerPath}`, {
@@ -81,8 +138,8 @@ export const queuesConsumerDlq: Rule = {
                   template: "dlq_producers_unresolved",
                   params,
                   argv: ["check"],
-                  options: ["confirm-dlq-only", "add-dlq", "accept-loss"],
-                  doneWhen: `literal queues.producers config confirms no producer sends regular messages to the queue at ${consumerPath}, or that consumer has a dead letter queue`,
+                  options: offerable(c.queue) ? ["confirm-dlq-only", "add-dlq", ...(noLoss ? [] : ["accept-loss"])] : ["add-dlq"],
+                  doneWhen: `literal queues.producers config confirms no producer sends regular messages to the queue at ${consumerPath}, or that consumer has a dead letter queue${recordable(c.queue, ["confirm-dlq-only", "accept-loss"])}`,
                 }),
               ],
             }),
@@ -90,11 +147,12 @@ export const queuesConsumerDlq: Rule = {
           continue;
         }
         if (c.dead_letter_queue === null) {
+          if (answered(c.queue, ["accept-loss"], "the queue of the consumer")) continue;
           out.push(
             result(rule, {
               ...base,
               status: "unknown",
-              message: `The consumer at ${consumerPath} has no dead letter queue, so a message that fails more often than max_retries allows is deleted.${noLoss ? " A requirement says no message may be lost." : ""}`,
+              message: `The consumer at ${consumerPath} has no dead letter queue, so a message that fails more often than max_retries allows is deleted.${noLoss ? " A requirement says no message may be lost." : ""}${conflict(c.queue)}`,
               evidence: [...evidence, ...factRefs("SF-queues-dlq-no-dlq-deleted", "SF-queues-max-retries-default")],
               actions: [
                 makeAction(`${rule.id}:${consumerPath}`, {
@@ -103,13 +161,14 @@ export const queuesConsumerDlq: Rule = {
                   template: "consumer_without_dlq",
                   params,
                   argv: ["check"],
-                  options: ["add-dlq", "accept-loss"],
-                  doneWhen: `the consumer at ${consumerPath} has a dead letter queue, or losing failed messages is accepted`,
+                  options: offerable(c.queue) && !noLoss ? ["add-dlq", "accept-loss"] : ["add-dlq"],
+                  doneWhen: `the consumer at ${consumerPath} has a dead letter queue${recordable(c.queue, ["accept-loss"])}`,
                 }),
               ],
             }),
           );
         } else if (!env.queue_consumers.some((o) => o.queue === c.dead_letter_queue)) {
+          if (answered(c.dead_letter_queue, ["consumed-elsewhere"], "the dead letter queue configured by the consumer")) continue;
           out.push(
             result(rule, {
               ...base,
@@ -123,8 +182,8 @@ export const queuesConsumerDlq: Rule = {
                   template: "dlq_without_consumer",
                   params,
                   argv: ["check"],
-                  options: ["add-dlq-consumer", "consumed-elsewhere"],
-                  doneWhen: `something reads the dead letter queue configured at ${consumerPath}, or that is confirmed`,
+                  options: offerable(c.dead_letter_queue) ? ["add-dlq-consumer", "consumed-elsewhere"] : ["add-dlq-consumer"],
+                  doneWhen: `a consumer in this environment's config (queues.consumers) reads the dead letter queue configured at ${consumerPath}${!offerable(c.dead_letter_queue) ? "" : `, or .flareplan/flareplan.yaml records consumed-elsewhere for that dead letter queue under queue_answers, ${ANSWER_KEY} with this consumer's environment`}`,
                 }),
               ],
             }),

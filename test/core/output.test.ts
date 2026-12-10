@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEnvelope, printEnvelope, VERSION } from "../../src/core/output.ts";
+import { buildEnvelope, jsonShowsAsIs, printEnvelope, shownAsIs, VERSION } from "../../src/core/output.ts";
 import { type Action, Envelope, type ErrorInfo } from "../../src/core/schema/actions.ts";
 
 const action = (actor: Action["actor"], blocking: string[] = []): Action => ({
@@ -149,4 +149,40 @@ describe("printEnvelope text mode", () => {
     }));
     expect(printEnvelope(envelope, "text").includes(token.slice(0, 12))).toBe(false);
   });
+});
+
+// What a person copies from the output must be the string FlarePlan compares: an answer is offered only for those.
+describe("shownAsIs and jsonShowsAsIs", () => {
+  const TOKEN40 = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd";
+  it("takes a plain name, and one of exactly 300 characters in untrusted[]", () => {
+    for (const s of ["prod", "x".repeat(300)]) expect([shownAsIs(s), jsonShowsAsIs(s)], s).toEqual([true, true]);
+  });
+  it("refuses what output redacts or hides, in both", () => {
+    for (const s of [TOKEN40, `p-${"0123456789ABCDEF".repeat(2)}`, "/Users/x"]) expect([shownAsIs(s), jsonShowsAsIs(s)], s).toEqual([false, false]);
+  });
+  it("refuses in untrusted[] what it changes for display, while JSON keeps a line break", () => {
+    for (const s of ["prod\nblue", "prod\tblue", "prod\u202eblue", "x".repeat(301)]) expect(shownAsIs(s), JSON.stringify(s)).toBe(false);
+    expect(jsonShowsAsIs("prod\nblue")).toBe(true);
+  });
+});
+
+// JSON escapes a line break as \n. A redaction pass over the serialized text read that n as the start of a 40-character
+// token, replaced the run and left "\<redacted>", which no JSON parser takes.
+it("keeps --json output valid and whole when a string holds an escape before a long run of letters", () => {
+  const word = `\nAb${"x".repeat(37)}.API_TOKEN`;
+  const { envelope } = buildEnvelope("check", { summary: "s", results: [], errors: [], actions: [{ ...action("agent"), do: { argv: ["flareplan", "check", word] } }] });
+  const parsed = JSON.parse(printEnvelope(envelope, "json")) as Envelope;
+  expect(parsed.actions[0]!.do.argv[2]).toBe(word);
+  expect(jsonShowsAsIs(word)).toBe(true);
+});
+
+// A credential pattern may need the key beside the value, as the serialized text shows them: each value is redacted with
+// its key, so dropping the pass over the whole text loses nothing.
+it("redacts a value that only its key shows to be a credential", () => {
+  const hex = "0123456789abcdef".repeat(3).slice(0, 40);
+  const params = { CLOUDFLARE_API_KEY: hex, "x-auth-key": hex, commit: hex };
+  const { envelope } = buildEnvelope("check", { summary: "s", results: [], errors: [], actions: [{ ...action("agent"), why: { template: "t", params } }] });
+  const shown = (JSON.parse(printEnvelope(envelope, "json")) as Envelope).actions[0]!.why.params;
+  // Control: the same 40 hex digits under another key may be a commit SHA, and stays.
+  expect(shown).toEqual({ CLOUDFLARE_API_KEY: "<redacted>", "x-auth-key": "<redacted>", commit: hex });
 });

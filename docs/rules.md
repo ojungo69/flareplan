@@ -20,15 +20,15 @@
 | `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
-| `evidence.integrity` | deterministic | reviewed | 10 | Every fact, code key and account observation a recorded decision cites still resolves; a missing one fails, and one that is not current or cannot be checked is unknown. |
-| `kv.atomic-requirement` | heuristic | reviewed | 25 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
-| `queues.batch-redelivery` | heuristic | reviewed | 48 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
-| `queues.idempotency` | heuristic | reviewed | 40 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
-| `d1.check-then-act` | heuristic | reviewed | 55 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
-| `kv.flag-propagation` | heuristic | reviewed | 50 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
+| `evidence.integrity` | deterministic | reviewed | 15 | Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown. |
+| `kv.atomic-requirement` | heuristic | reviewed | 26 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
+| `queues.batch-redelivery` | heuristic | reviewed | 49 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
+| `queues.idempotency` | heuristic | reviewed | 41 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
+| `d1.check-then-act` | heuristic | reviewed | 56 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
+| `kv.flag-propagation` | heuristic | reviewed | 51 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
 | `do.class-declaration` | heuristic | draft | 36 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
-| `config.plaintext-secret` | heuristic | draft | 2 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
-| `queues.consumer-dlq` | heuristic | draft | 14 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
+| `config.plaintext-secret` | heuristic | draft | 7 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
+| `queues.consumer-dlq` | heuristic | draft | 20 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
 
 ## `binding.declared-vs-used`
 
@@ -137,9 +137,9 @@ Facts it rests on:
 
 ## `evidence.integrity`
 
-Every fact, code key and account observation a recorded decision cites still resolves; a missing one fails, and one that is not current or cannot be checked is unknown.
+Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown.
 
-- deterministic, reviewed, version 10.
+- deterministic, reviewed, version 15.
 - Products: none (it checks FlarePlan's own records).
 - Reads: decisions, facts, code, account.
 
@@ -149,12 +149,14 @@ Limits:
 - An observation of a resource the snapshot lacks fails only when that listing was complete; a denied, partial or skipped listing is unknown.
 - A Worker settings listing covers its named Worker. An unmatched R2 observation is unknown because the reference does not specify a jurisdiction.
 - A code key whose file the code scan could not examine is unknown, never fail.
+- A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.
+- A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.
 
 ## `kv.atomic-requirement`
 
 A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic.
 
-- heuristic, reviewed, version 25.
+- heuristic, reviewed, version 26.
 - Products: kv.
 - Reads: requirements, code, decisions, obligation_tests.
 
@@ -174,7 +176,7 @@ Facts it rests on:
 
 A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch.
 
-- heuristic, reviewed, version 48.
+- heuristic, reviewed, version 49.
 - Products: queues.
 - Reads: code, decisions, obligation_tests.
 
@@ -194,7 +196,7 @@ Facts it rests on:
 
 A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once.
 
-- heuristic, reviewed, version 40.
+- heuristic, reviewed, version 41.
 - Products: queues.
 - Reads: code, decisions, obligation_tests.
 
@@ -214,7 +216,7 @@ Facts it rests on:
 
 A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.
 
-- heuristic, reviewed, version 55.
+- heuristic, reviewed, version 56.
 - Products: d1.
 - Reads: requirements, code, decisions, obligation_tests.
 
@@ -234,7 +236,7 @@ Facts it rests on:
 
 A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound.
 
-- heuristic, reviewed, version 50.
+- heuristic, reviewed, version 51.
 - Products: kv.
 - Reads: requirements, code, config, decisions, obligation_tests.
 
@@ -275,14 +277,17 @@ Facts it rests on:
 
 No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.
 
-- heuristic, draft, version 2.
+- heuristic, draft, version 7.
 - Products: workers.
-- Reads: config.
+- Reads: config, settings.
 
 Limits:
 
 - Draft: a finding here does not count toward --strict.
 - The value is never read or printed. Only the name, the value type and the length are used, so a prefix or entropy check is not possible.
+- A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.
+- plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty, and for a var whose environment and name join to the same text as another var's (names may hold dots). Such a var is settled only by moving it to a secret.
+- No Action offers plain_vars for a subject a result cannot show as it is (longer than 300 characters, or holding what output redacts or hides: a secret-shaped string, a run of 32 hex digits, a home path): it could not be copied. An entry with the whole subject still counts.
 
 Facts it rests on:
 
@@ -293,7 +298,7 @@ Facts it rests on:
 
 A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.
 
-- heuristic, draft, version 14.
+- heuristic, draft, version 20.
 - Products: queues.
 - Reads: config, requirements, settings.
 
@@ -304,6 +309,9 @@ Limits:
 - A dead letter queue's consumer is exempt unless it configures its own dead letter queue or a configured producer may also send regular messages to it.
 - Consumers in another environment are not treated as confirming a deployed subscription because environments deploy independently and FlarePlan does not inspect remote queue consumer subscriptions.
 - Severity is high when any requirement says no_message_loss, otherwise low.
+- An answer a person records under queue_answers in .flareplan/flareplan.yaml, keyed <environment>.<queue name> (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it), makes the result not_applicable. It settles only that environment's queue: a queue of the same name in another environment, maybe another account, needs its own answer.
+- queue_answers is not read, and no Action offers it, where no key can name the queue alone: in an environment whose name another one shares (the top level and a named environment called default; one key would name the queues of both, maybe in two accounts) or whose name is empty, and for a queue name outside [A-Za-z0-9_-]{1,63}. Such a question is settled only by a change to the config.
+- No Action offers queue_answers where untrusted[] does not show the environment's or the queue's name as it is (a line break, a hidden character, more than 300 characters, or what output redacts or hides: a secret-shaped string, a run of 32 hex digits, a home path): the key could not be copied. An answer recorded under the exact key still counts.
 
 Facts it rests on:
 

@@ -39,6 +39,9 @@ const decision = (over: Partial<Decision> = {}): Decision =>
     title: "t",
     context: "chosen because D1 is atomic",
     requirements: [],
+    // Every recorded decision has these; the staleness checks read the claims and judgments.
+    candidates: [],
+    judgments: [],
     obligations: [],
     deps: deps({ facts: { [FACT]: factDigest(fact("old")) } }),
     not_selected: [{ candidate: "status-quo", state: "rejected", reason: "単一の勝者を保証できない。", reconsider_when: [{ fact_changed: FACT }] }],

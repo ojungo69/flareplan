@@ -120,6 +120,23 @@ describe("kv.atomic-requirement", () => {
     const m = withProof(heuristicModel("kv-booking-linked"), { kind: "concurrent-claims", subject: RTW });
     expect(only(kvAtomicRequirement, m)[0]).toMatchObject({ status: "fail" });
   });
+
+  // Decision 13: a key only a candidate not selected cited keeps its digest after the code is gone. That digest is
+  // history, not the decision's record of the file the obligation's code is in, so it never makes the proof stale.
+  it("does not read a gone key of a candidate not selected as the record of the obligation's file", () => {
+    const m = withProof(heuristicModel("kv-booking-linked"), { kind: "concurrent-claims", subject: RTW, status: "open", recorded: null });
+    const d = m.decisions[0]!;
+    const [quo, other] = d.candidates;
+    const old = "kv.op:src/booking.ts#oldHelper";
+    const decision = {
+      ...d,
+      candidates: [{ ...other!, key: d.selected }, { ...quo!, claims: [{ ...quo!.claims[0]!, evidence: [{ code: old }] }] }],
+      deps: { ...d.deps, code: { ...d.deps.code, [old]: `sha256:${"9".repeat(64)}` as const } },
+    };
+    const templates = only(kvAtomicRequirement, { ...m, decisions: [decision] })[0]!.actions.map((a) => a.why.template);
+    expect(templates).toContain("obligation_not_run");
+    expect(templates).not.toContain("obligation_stale_decision");
+  });
 });
 
 const flagWithProof = (name: string, over: Partial<Parameters<typeof withProof>[1]>) => {

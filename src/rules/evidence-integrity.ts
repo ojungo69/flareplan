@@ -5,7 +5,7 @@ import type { Model } from "../core/schema/model.ts";
 import type { Action } from "../core/schema/actions.ts";
 import type { OpName } from "../core/schema/account.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
-import { notExaminedFile } from "./heuristic-support.ts";
+import { goneNotSelectedCode, notExaminedFile } from "./heuristic-support.ts";
 import { coverageAction } from "./snapshot-coverage.ts";
 import { result, type Rule } from "./types.ts";
 
@@ -81,8 +81,8 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
   summary:
-    "Every fact, code key and account observation a recorded decision cites still resolves; a missing one fails, and one that is not current or cannot be checked is unknown.",
-  version: 10,
+    "Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown.",
+  version: 15,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -92,18 +92,23 @@ export const evidenceIntegrity: Rule = {
     "An observation of a resource the snapshot lacks fails only when that listing was complete; a denied, partial or skipped listing is unknown.",
     "A Worker settings listing covers its named Worker. An unmatched R2 observation is unknown because the reference does not specify a jurisdiction.",
     "A code key whose file the code scan could not examine is unknown, never fail.",
+    "A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.",
+    "A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.",
   ],
   reads: ["decisions", "facts", "code", "account"],
   evaluate(m: Model): CheckResult[] {
     const codeKeys = new Set(m.code.facts.map((f) => f.key));
     return m.decisions.map((d) => {
       const refs = refsOf(d);
+      const gone = goneNotSelectedCode(m, d);
+      const goneCited: string[] = [];
       let missing = 0;
       const missingFacts: string[] = [];
       const missingCode: string[] = [];
       const missingObs: string[] = [];
       const notCurrent: string[] = [];
       const retired: string[] = [];
+      const setAside: string[] = [];
       let otherSnapshot = 0; // cites a snapshot that is not the one loaded, or none is
       const partial: Action[] = []; // the listing cannot establish whether the resource is absent
       const notScanned: string[] = [];
@@ -115,6 +120,10 @@ export const evidenceIntegrity: Rule = {
             missingFacts.push(ref.fact);
           } else if (f.retired) {
             retired.push(ref.fact);
+          } else if (f.set_aside) {
+            // A person kept another fact over this one, and it stays stale for good: a sync can never make it current,
+            // so the decision has to cite the fact that was kept, or drop the claim.
+            setAside.push(ref.fact);
           } else if (f.freshness !== "current") {
             notCurrent.push(ref.fact);
           }
@@ -122,11 +131,12 @@ export const evidenceIntegrity: Rule = {
           if (!codeKeys.has(ref.code)) {
             // A file the scan skipped says nothing about its keys: unknown, never absent.
             const file = notExaminedFile(m, ref.code);
-            if (file === null) {
+            if (file !== null) notScanned.push(file);
+            else if (gone.has(ref.code)) goneCited.push(ref.code);
+            else {
               missing++;
               missingCode.push(ref.code);
             }
-            else notScanned.push(file);
           }
         } else {
           // Absent from the very snapshot the claim cites means the claim names a resource that is not there.
@@ -140,7 +150,11 @@ export const evidenceIntegrity: Rule = {
           else if (seen.state === "partial") partial.push(seen.action);
         }
       }
-      const firstUnfresh = notCurrent[0] ?? retired[0];
+      // What the scan found, and no more: a file it no longer reaches may still hold the key.
+      const goneKeys = [...new Set(goneCited)];
+      const goneNote =
+        goneKeys.length > 0 ? ` ${goneKeys.length} code keys that only candidates not selected cite, and that resolved when the decision was recorded, are not found by the code scan: ${goneKeys.slice(0, 5).join(", ")}.` : "";
+      const firstUnfresh = notCurrent[0] ?? retired[0] ?? setAside[0];
       const base = {
         subject: d.id,
         freshness: firstUnfresh !== undefined ? m.facts.get(firstUnfresh)!.freshness : ("current" as const),
@@ -149,15 +163,19 @@ export const evidenceIntegrity: Rule = {
         scope: { examined: [`decision ${d.id}`, `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined },
       };
       if (missing > 0) {
-        const parts = [`${missing} of ${refs.length} evidence references do not resolve.`];
+        // The keys set aside as gone are counted in the first sentence: a long list of missing keys may be cut at the
+        // message's limit, and only their names may go, never the fact that they were set aside.
+        const setAsideGone = goneKeys.length > 0 ? `, and ${goneKeys.length} code keys only candidates not selected cite are not found by the code scan` : "";
+        const parts = [`${missing} of ${refs.length} evidence references do not resolve${setAsideGone}.`];
         if (missingFacts.length > 0) parts.push(`Missing facts: ${[...new Set(missingFacts)].slice(0, 5).join(", ")}.`);
         if (missingCode.length > 0) parts.push(`Missing code: ${[...new Set(missingCode)].slice(0, 5).join(", ")}.`);
         if (missingObs.length > 0) parts.push(`Missing observations (${missingObs.length}): ${[...new Set(missingObs)].slice(0, 5).join(", ")}.`);
+        if (goneKeys.length > 0) parts.push(`Not found, cited only by candidates not selected: ${goneKeys.slice(0, 5).join(", ")}.`);
         return result(evidenceIntegrity, {
           ...base,
           status: "fail",
           severity: "high",
-          message: parts.join(" ").slice(0, 500),
+          message: parts.join(" "),
           actions: [],
         });
       }
@@ -177,6 +195,26 @@ export const evidenceIntegrity: Rule = {
               params: { decision: d.id },
               argv: ["check"],
               doneWhen: `${d.id} cites at least one fact, code key or observation`,
+            }),
+          ],
+        });
+      }
+      // Nor does citing only keys the scan no longer finds (goneNotSelectedCode): none of the references resolves.
+      if (goneCited.length === refs.length) {
+        return result(evidenceIntegrity, {
+          ...base,
+          status: "unknown",
+          severity: "medium",
+          message: `0 of ${refs.length} evidence references resolve.${goneNote}`,
+          actions: [
+            makeAction(`evidence.integrity:${d.id}:no-live-evidence`, {
+              kind: "ask_user",
+              actor: "user",
+              blocking: [d.id],
+              template: "decision_no_live_evidence",
+              params: { decision: d.id },
+              argv: ["check"],
+              doneWhen: `${d.id} cites at least one fact, code key or observation that resolves`,
             }),
           ],
         });
@@ -204,6 +242,21 @@ export const evidenceIntegrity: Rule = {
             doneWhen: `Edit the original proposal or create an update with the decision's key, candidates and selection. Set decision.existing to ${d.id} and decision.expect_revision to the current revision. Replace or remove retired fact ${id}, then review the proposal.`,
           }),
         ),
+        ...[...new Set(setAside)].map((id) => {
+          const kept = m.facts.get(id)!.set_aside!.kept;
+          // The kept fact may have gone stale, been retired or been set aside since: citing it would fail the next check.
+          const k = m.facts.get(kept);
+          const citable = k !== undefined && k.freshness === "current" && !k.retired && !k.set_aside;
+          return makeAction(`evidence.integrity:${d.id}:set-aside:${id}`, {
+            kind: "resolve_conflict",
+            actor: "agent",
+            blocking: [d.id],
+            template: "fact_set_aside",
+            params: { existing: d.id, expect_revision: d.revision, fact: id, ...(citable ? { kept } : {}) },
+            argv: ["review", "<proposal.json>", "--rebase"],
+            doneWhen: `Edit the original proposal or create an update with the decision's key, candidates and selection. Set decision.existing to ${d.id} and decision.expect_revision to the current revision. Replace set-aside fact ${id} with ${citable ? "the fact that was kept" : "a current fact"}, or remove the claim, then review the proposal.`,
+          });
+        }),
         ...[...new Map(partial.map((a) => [a.id, a])).values()],
         ...(notScanned.length > 0
           ? [
@@ -240,18 +293,21 @@ export const evidenceIntegrity: Rule = {
           : []),
       ];
       if (actions.length > 0) {
-        const factSummary = retired.length > 0
-          ? `${notCurrent.length} cited facts are not current, ${retired.length} cited facts are retired`
-          : `${notCurrent.length} cited facts are not current`;
+        const factSummary = [
+          `${notCurrent.length} cited facts are not current`,
+          ...(retired.length > 0 ? [`${retired.length} cited facts are retired`] : []),
+          ...(setAside.length > 0 ? [`${setAside.length} cited facts were set aside for another`] : []),
+        ].join(", ");
         return result(evidenceIntegrity, {
           ...base,
           status: "unknown",
           severity: "high",
-          message: `${factSummary}, ${otherSnapshot + partial.length} observations cannot be checked against the account snapshot and ${notScanned.length} code keys are in files the scan did not examine.`,
+          message: `${factSummary}, ${otherSnapshot + partial.length} observations cannot be checked against the account snapshot and ${notScanned.length} code keys are in files the scan did not examine.${goneNote}`,
           actions,
         });
       }
-      return result(evidenceIntegrity, { ...base, status: "pass", severity: "info", message: `All ${refs.length} evidence references resolve.`, actions: [] });
+      const resolved = goneKeys.length > 0 ? `${refs.length - goneCited.length} of ${refs.length} evidence references resolve.${goneNote}` : `All ${refs.length} evidence references resolve.`;
+      return result(evidenceIntegrity, { ...base, status: "pass", severity: "info", message: resolved, actions: [] });
     });
   },
 };

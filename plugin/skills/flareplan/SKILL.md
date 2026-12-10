@@ -55,7 +55,19 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    a requirement is not the same as a `pass`. The template `config_not_chosen` means FlarePlan found no Wrangler
    config, or several (a generated one under `dist/`, say): ask the person which one to read, and put it in
    `.flareplan/flareplan.yaml` as `config: <file>`; the Action's `options` list the files found.
-   `config_unreadable` means the file `config:` names could not be read.
+   `config_unreadable` means the file `config:` names could not be read. The template `var_may_be_secret` means a
+   plain var looks like a secret: ask the person. If it is one, it moves to a secret (`wrangler secret put`) and out
+   of `vars`. If the person says it is not, and only then, list it in `.flareplan/flareplan.yaml` as
+   `plain_vars: [<environment>.<NAME>]` (the Action's `params` give both), when the Action's `options` include
+   `not-a-secret`; without it, no entry can name that var, and only moving it to a secret settles it. The Queues questions
+   (`consumer_without_dlq`, `dlq_without_consumer`, `dlq_producers_unresolved`) work the same way: when the person
+   accepts losing failed messages, says the dead letter queue is read elsewhere, or confirms only failed messages
+   reach it, record that under `queue_answers` as `<environment>.<queue name>: accept-loss | consumed-elsewhere |
+   confirm-dlq-only`. The result's `untrusted[]` gives the environment (`.env`; `default` is the top level) and the
+   queue (`.queue`, or `.dead_letter_queue` for `dlq_without_consumer`). An answer covers that environment only.
+   Offer only the answers in the Action's `options`: where flareplan.yaml cannot hold one, or `untrusted[]` does not
+   show a name as it is (a line break, a hidden character, a cut), they are left out.
+   While a requirement says no message may be lost, `accept-loss` settles nothing: tell the person about the conflict.
 4. When the question is about the account, run `flareplan inspect --account --json` (see Account checks).
 5. When the review leads to a design decision, continue with the flow below from step 3.
 
@@ -64,10 +76,11 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
 1. Start from the business requirement, in the user's words, without naming a product:
    `flareplan start "<requirement>" --json`. It drafts `inputs/requirements/<key>.yaml` under the state root
    (`.flareplan/` by default, or the `--state-dir` you pass), guesses capabilities (marked as guesses) and returns
-   questions as Actions. Ask the user each `ask_user` question, then
-   record the answer: `flareplan req answer REQ-<key> Q-<id> --value <v> --json`.
-2. Link the code the requirement is about: `flareplan req link REQ-<key> --code '<code key>' --json`. Pass the key
-   as one single-quoted argument. Code keys look like `kv.read-then-write:src/booking.ts#claimSlot`. The `link_code`
+   questions as Actions. Ask the user each `ask_user` question, then record the answer:
+   `flareplan req answer REQ-<key> Q-<id> --value <v> --json`.
+2. Link the code the requirement is about: `flareplan req link REQ-<key> --code '<code key>' --json`. Take the key
+   from the Action's `options` and pass it as one single-quoted argument: a key the scan found never holds a quote
+   or a backtick. Code keys look like `kv.read-then-write:src/booking.ts#claimSlot`. The `link_code`
    Action that `start`, `req` and `next` return lists the candidate keys in its `options` (the code of the products
    the requirement's capabilities point to, including products that document a gap for them such as KV for
    single-winner, else all code facts but `env.use`; `params.more` counts the keys cut off). The keys the rules
@@ -118,7 +131,15 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    declared in the same file to obtain measured `seconds`. For older matcher-based runs, update the test, register
    it again through `review`, and repeat `attest` and human review. A passing Node run leaves this bound unverified.
    Never weaken a test or its control to get a pass.
-8. After any code edit: `flareplan check --json` re-runs only what changed. After Cloudflare doc changes:
+8. After any code edit: `flareplan check --json` re-runs only what changed. Implementing a decision removes code that
+   the candidates it rejected cited: that is expected, and `evidence.integrity` lists it without failing. A linked key
+   the code no longer has comes back as two Actions: `requirement_link_gone`, whose `options` list the gone keys (25 at
+   a time; `params.more` counts the rest), and `requirement_link_stale`, whose `options` are candidates to replace
+   them. Remove each gone key with
+   `flareplan req unlink REQ-<key> --code '<code key>' --json`, taking the key from the `requirement_link_gone`
+   options, then link the code that replaced it if the requirement applies to it. A key written by hand in the
+   requirement file may hold a single quote: write each one as `'\''` inside the quotes. Never delete evidence from a
+   recorded decision's proposal to make a check pass. After Cloudflare doc changes:
    `flareplan sources sync --json`, then `flareplan changes --json`, and triage each impact with
    `flareplan change triage IMP-<id> --verdict <still-valid|needs-redecision|dismissed> --json`.
 9. When unsure what to do next: `flareplan next --json`.
