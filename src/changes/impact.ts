@@ -9,6 +9,7 @@ import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, SourceFact } from "../core/schema/records.ts";
 import { codeWatchDigest, comparableCodeGlobBaseline, matchesCodeGlob, normalizeCodeGlob, normalizeCodePath } from "../protocol/code-watch.ts";
+import { obligationCurrent } from "../rules/heuristic-support.ts";
 import { absentWatchedPaths, currentDeps, factDigest, evaluateCondition, manualHoldsDigest, pathOfCodeDep } from "./predicates.ts";
 import { isSuppressed, readSuppressions, type Suppression } from "./suppress.ts";
 
@@ -364,7 +365,10 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
       const others = d.not_selected
         .filter((ns) => (pl.candidate !== undefined ? ns.candidate !== pl.candidate : !ns.reconsider_when.some((p) => canonicalize(p) === canonicalize(pl.trigger))))
         .map((ns) => clip(`${ns.candidate}: ${ns.reason}`, 300));
-      const openObligations = d.obligations.filter((o) => o.status !== "passed" && o.status !== "waived").map((o) => `${o.id}: ${o.status}`);
+      // Only a strong pass that still proves the current code is settled; a weak or stale pass is still a concern.
+      const openObligations = d.obligations
+        .filter((o) => o.status !== "waived" && !(o.status === "passed" && obligationCurrent(m, d, o).current))
+        .map((o) => `${o.id}: ${o.status !== "passed" ? o.status : `passed, ${o.strength === "strong" ? "stale" : o.strength}`}`);
       written.push(
         await ledger.write(
           "ChangeImpact",

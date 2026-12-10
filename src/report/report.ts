@@ -2,7 +2,7 @@ import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
 import { runLocation, testLabel } from "../protocol/attest.ts";
-import { citedRefs, code, decisionSubjects, md } from "./madr.ts";
+import { citedRefs, code, decisionSubjects, md, proofFreshness } from "./madr.ts";
 
 export type ReportLang = "en" | "ja";
 
@@ -27,8 +27,12 @@ export interface ReportDocument {
     drivers: string[];
     candidates: { key: string; title: string }[];
     not_selected: { candidate: string; state: string; reason: string }[];
-    /** Of the selected candidate only. `passed` is strong passes; `weak` is passes whose negative control did not fail (not a proof). */
-    obligations: Record<Decision["obligations"][number]["status"] | "weak", number>;
+    /**
+     * Of the selected candidate only. `passed` is strong passes that still prove the current code; `stale` is strong
+     * passes that no longer do (the code or the test changed after the run, or the code scan cannot confirm it); `weak`
+     * is passes whose negative control did not fail. Neither `stale` nor `weak` is a proof.
+     */
+    obligations: Record<Decision["obligations"][number]["status"] | "weak" | "stale", number>;
   }[];
   results: CheckResult[];
   /** Only for the HTML view (spec §17): requirement titles, cited facts and proof details. Absent from the md and json reports. */
@@ -39,19 +43,29 @@ export interface ReportDetail {
   requirements: { id: string; key: string; title: string }[];
   /** Page text: untrusted, always shown escaped (the quote as a block quote, the section as inline text). */
   facts: { id: string; url: string; section: string; quote: string; freshness: string; needs_review: boolean; suspicious_content: boolean }[];
-  /** `subjects`: what a check result can be about for this decision (see decisionSubjects); `proof.candidate` is the option the test belongs to. */
-  by_decision: Record<string, { facts: string[]; code: string[]; subjects: string[]; proof: { id: string; statement: string; status: string; strength: string; test: string; label: string; candidate: string; last_run: { at: string; where: "here" | "elsewhere, not run here" | "unknown" } | null }[] }>;
+  /**
+   * `subjects`: what a check result can be about for this decision (see decisionSubjects); `proof.candidate` is the
+   * option the test belongs to; `proof.freshness` is proofFreshness's, null for an obligation that is not a strong pass.
+   */
+  by_decision: Record<string, { facts: string[]; code: string[]; subjects: string[]; proof: { id: string; statement: string; status: string; strength: string; freshness: "current" | "stale" | null; test: string; label: string; candidate: string; last_run: { at: string; where: "here" | "elsewhere, not run here" | "unknown" } | null }[] }>;
 }
 
-function countObligations(d: Pick<Decision, "obligations" | "selected">) {
+function countObligations(d: Pick<Decision, "obligations" | "selected">, freshness: (o: Decision["obligations"][number]) => "current" | "stale" | null) {
   const own = d.obligations.filter((o) => o.candidate === d.selected);
-  const n = (status: string, weak = false) => own.filter((o) => o.status === status && (o.strength !== "strong") === weak).length;
-  return { open: own.filter((o) => o.status === "open").length, passed: n("passed"), weak: n("passed", true), failed: own.filter((o) => o.status === "failed").length, waived: own.filter((o) => o.status === "waived").length };
+  const n = (f: (o: (typeof own)[number]) => boolean) => own.filter(f).length;
+  return {
+    open: n((o) => o.status === "open"),
+    passed: n((o) => freshness(o) === "current"),
+    weak: n((o) => o.status === "passed" && o.strength !== "strong"),
+    stale: n((o) => freshness(o) === "stale"),
+    failed: n((o) => o.status === "failed"),
+    waived: n((o) => o.status === "waived"),
+  };
 }
 
 /** `model` may be a stub when the ledger could not be loaded: then only the check results are reported. */
 export function buildReport(
-  model: Pick<Model, "decisions" | "now"> & { settings: { project: string } } & Partial<Pick<Model, "requirements" | "facts">>,
+  model: Pick<Model, "decisions" | "now"> & { settings: { project: string } } & Partial<Pick<Model, "requirements" | "facts" | "code" | "obligationTests">>,
   results: readonly CheckResult[],
   lang: ReportLang,
   ledgerLoaded = true,
@@ -59,6 +73,8 @@ export function buildReport(
   /** The runs this machine recorded (see protocol/attest localRuns); absent: where a proof last ran is "unknown". */
   localRuns?: ReadonlyMap<string, unknown>,
 ): ReportDocument {
+  // Every loaded model has a code snapshot; obligationCurrent treats a model without one (a stub) as current.
+  const fresh = (d: Decision, o: Decision["obligations"][number]) => proofFreshness(model as Model, d, o);
   const doc: ReportDocument = {
     schema_version: 1,
     generated_at: model.now,
@@ -78,7 +94,7 @@ export function buildReport(
       drivers: d.drivers,
       candidates: d.candidates.map((c) => ({ key: c.key, title: c.title })),
       not_selected: d.not_selected.map((n) => ({ candidate: n.candidate, state: n.state, reason: n.reason })),
-      obligations: countObligations(d),
+      obligations: countObligations(d, (o) => fresh(d, o)),
     })),
     results: [...results],
   };
@@ -99,7 +115,7 @@ export function buildReport(
           facts: factsOf(d),
           code: [...new Set([...Object.keys(d.deps.code), ...citedRefs(d).code])],
           subjects: [...decisionSubjects(d, model.requirements ?? [])],
-          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, label: testLabel(o), candidate: o.candidate, last_run: o.last_run ? { at: o.last_run.at, where: runLocation(localRuns, o.last_run.run) } : null, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
+          proof: d.obligations.map((o) => ({ id: o.id, statement: o.statement, status: o.status, strength: o.strength, freshness: fresh(d, o), label: testLabel(o), candidate: o.candidate, last_run: o.last_run ? { at: o.last_run.at, where: runLocation(localRuns, o.last_run.run) } : null, test: `${o.test.runner} ${o.test.file}${o.test.args.length > 0 ? ` ${o.test.args.join(" ")}` : ""}` })),
         },
       ]),
     ),
@@ -181,7 +197,7 @@ export function renderReportMarkdown(doc: ReportDocument, redact: (s: string) =>
     out.push(`- ${t.status}: ${d.status}`, `- ${t.review}: ${d.review}`, `- ${t.selected}: ${line(d.selected)}`, `- ${t.revision}: ${d.revision}`);
     out.push(`- ${t.requirements}: ${d.requirements.map(line).join(", ")}`);
     const o = d.obligations;
-    out.push(`- ${t.obligations}: open ${o.open}, passed ${o.passed}, weak ${o.weak}, failed ${o.failed}, waived ${o.waived}`, "");
+    out.push(`- ${t.obligations}: open ${o.open}, passed ${o.passed}, weak ${o.weak}, stale ${o.stale}, failed ${o.failed}, waived ${o.waived}`, "");
     if (d.context !== "") out.push(`#### ${t.context}`, "", quote(d.context), "");
     if (d.drivers.length > 0) out.push(`#### ${t.drivers}`, "", ...d.drivers.map((x) => `- ${line(x)}`), "");
     out.push(`#### ${t.candidates}`, "", ...d.candidates.map((c) => `- ${line(c.title)} (${line(c.key)})${c.key === d.selected ? " *" : ""}`), "");

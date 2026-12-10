@@ -7,7 +7,7 @@ import { redactOutput } from "../core/redact.ts";
 import { localRuns } from "../protocol/attest.ts";
 import { renderReportHtml } from "../report/html.ts";
 import { buildReport, renderReportMarkdown } from "../report/report.ts";
-import { ALL_RULES } from "../rules/index.ts";
+import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
 import { doClassUntrusted } from "../rules/do-class-declaration.ts";
 import { scanGapUntrusted, staleDepsUntrusted } from "../rules/heuristic-support.ts";
@@ -20,7 +20,9 @@ const FORMATS = ["md", "json", "html"];
 
 /**
  * flareplan report [--format md|json|html] [--lang ja|en]. A view of the records and the current check results; it
- * runs no new account or network call, so it exits 0 whatever the results say (use check for exit codes).
+ * runs no new account or network call. Its envelope carries the same Actions as check and exits as check does: 4 while
+ * Actions remain (unless --allow-needs), else 1 for a counted fail, else 0. The report is printed either way (decision
+ * 18 of docs/superpowers/specs/2026-12-10-audit-decisions.md).
  */
 export const report: Command = (argv, ctx) =>
   runCommand(ctx, "report", argv, { format: "string" }, async ({ flags, positionals, known }) => {
@@ -51,7 +53,15 @@ export const report: Command = (argv, ctx) =>
     const html = format === "html" ? renderReportHtml(doc, redact) : null;
     const htmlJson = format === "html" ? renderReportHtml(doc, redact, { omitExternalText: true }) : null;
     return {
-      parts: { results: [{ report: { format, lang, content: markdown ?? htmlJson ?? doc } }], actions: [], errors: [], untrusted, summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results` },
+      parts: {
+        results: [{ report: { format, lang, content: markdown ?? htmlJson ?? doc } }],
+        actions: checkActions,
+        errors: [],
+        untrusted,
+        summary: `report (${format}, ${lang}): ${doc.ledger_loaded ? `${doc.decisions.length} decisions` : "ledger not loaded"}, ${doc.results.length} check results`,
+        // As check without --strict: every fail counts, and so does a ledger problem.
+        failed: hasCountedFail(checkResults, false) || found.length > 0,
+      },
       render: () => markdown ?? html ?? stringifyRedactedJson(doc, redact),
     };
   });

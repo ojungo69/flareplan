@@ -9,7 +9,7 @@ import { CodeKey, type Severity } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
 import { linkCodeAction } from "./requirements.ts";
-import { codeScanGaps, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
+import { codeScanGaps, controlReview, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
 import { type ObligationKind, obligationKey, obligationTemplate } from "../rules/templates.ts";
 
 // flareplan next (spec §13.3): every pending Action in one ranked list, split into what the agent can do now and
@@ -97,22 +97,10 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
           continue;
         }
       }
-      // A pass stays weak without a control that fails, however often it runs: only a review of the test changes it.
-      const noControl = o.negative_control === null;
-      if (o.status === "passed" && (noControl || o.last_run?.negative_control === "passed_unexpectedly")) {
-        out.push(
-          makeAction(`next:${o.id}:control`, {
-            // As in protocol/attest.ts, an Action that sends the agent back to `review` is a resolve_conflict.
-            kind: "resolve_conflict",
-            actor: "agent",
-            blocking: [d.id],
-            template: noControl ? "obligation_control_missing" : "obligation_control_passed",
-            // An update of a recorded decision names it and the revision it is based on (spec §6.7).
-            params: { existing: d.id, expect_revision: d.revision },
-            argv: ["review", "<proposal.json>"],
-            doneWhen: `${o.id} has a negative control under which its test fails`,
-          }),
-        );
+      // The rules route a weak proof through the same builder, so both ask for the same Action (one ID, listed once).
+      const control = controlReview(d, o);
+      if (control) {
+        out.push(control);
         continue;
       }
       if (asked.has(o.id)) continue;

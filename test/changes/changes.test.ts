@@ -159,6 +159,15 @@ describe("computeImpacts", () => {
     const [imp] = await computeImpacts(root, model({ decisions: [dec] }), NOW);
     expect(imp?.remaining_concerns).toEqual(["do-coordinator: r2", "OBL-t-0001: open"]);
   });
+  it("lists a weak or a stale pass as a remaining concern, never a strong pass that still proves the current code", async () => {
+    // model()'s code snapshot has no files, so a run on it records digest({ files: [] }).
+    const pass = (id: string, strength: string, codeDigest: string) =>
+      ({ id, status: "passed", strength, test: { runner: "vitest", file: "t.ts", args: [] }, last_run: { run: "sha256:r", at: NOW, code_digest: codeDigest } }) as never;
+    const current = digest({ files: [] });
+    const dec = decision({ obligations: [pass("OBL-current", "strong", current), pass("OBL-weak", "weak", current), pass("OBL-stale", "strong", d("earlier code"))] });
+    const [imp] = await computeImpacts(root, model({ decisions: [dec] }), NOW);
+    expect(imp?.remaining_concerns).toEqual(["OBL-weak: passed, weak", "OBL-stale: passed, stale"]);
+  });
   it("records a changed input no predicate watches without notifying", async () => {
     const dec = decision({ not_selected: [] });
     const [imp] = await computeImpacts(root, model({ decisions: [dec] }), NOW);

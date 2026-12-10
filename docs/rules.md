@@ -21,11 +21,11 @@
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
 | `evidence.integrity` | deterministic | reviewed | 10 | Every fact, code key and account observation a recorded decision cites still resolves; a missing one fails, and one that is not current or cannot be checked is unknown. |
-| `kv.atomic-requirement` | heuristic | reviewed | 22 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
-| `queues.batch-redelivery` | heuristic | reviewed | 45 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
-| `queues.idempotency` | heuristic | reviewed | 37 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
-| `d1.check-then-act` | heuristic | reviewed | 52 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
-| `kv.flag-propagation` | heuristic | reviewed | 47 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
+| `kv.atomic-requirement` | heuristic | reviewed | 23 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
+| `queues.batch-redelivery` | heuristic | reviewed | 46 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
+| `queues.idempotency` | heuristic | reviewed | 38 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
+| `d1.check-then-act` | heuristic | reviewed | 53 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
+| `kv.flag-propagation` | heuristic | reviewed | 48 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
 | `do.class-declaration` | heuristic | draft | 34 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
 | `config.plaintext-secret` | heuristic | draft | 2 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
 | `queues.consumer-dlq` | heuristic | draft | 14 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
@@ -154,7 +154,7 @@ Limits:
 
 A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic.
 
-- heuristic, reviewed, version 22.
+- heuristic, reviewed, version 23.
 - Products: kv.
 - Reads: requirements, code, decisions, obligation_tests.
 
@@ -174,7 +174,7 @@ Facts it rests on:
 
 A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch.
 
-- heuristic, reviewed, version 45.
+- heuristic, reviewed, version 46.
 - Products: queues.
 - Reads: code, decisions, obligation_tests.
 
@@ -194,7 +194,7 @@ Facts it rests on:
 
 A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once.
 
-- heuristic, reviewed, version 37.
+- heuristic, reviewed, version 38.
 - Products: queues.
 - Reads: code, decisions, obligation_tests.
 
@@ -214,7 +214,7 @@ Facts it rests on:
 
 A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.
 
-- heuristic, reviewed, version 52.
+- heuristic, reviewed, version 53.
 - Products: d1.
 - Reads: requirements, code, decisions, obligation_tests.
 
@@ -234,7 +234,7 @@ Facts it rests on:
 
 A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound.
 
-- heuristic, reviewed, version 47.
+- heuristic, reviewed, version 48.
 - Products: kv.
 - Reads: requirements, code, config, decisions, obligation_tests.
 

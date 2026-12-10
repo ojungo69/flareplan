@@ -145,7 +145,8 @@ Later:
 flareplan check --json                                   # re-checks only what changed
 flareplan check --full --json                            # also every decision, and the manual conditions a person judges
 flareplan sources sync --json && flareplan changes --json  # documentation changes that touch a decision
-flareplan report --format html > report.html             # one static file, no JavaScript
+flareplan report --format html > report.html             # one static file, no JavaScript; written even when
+                                                         # it exits 4 (Actions remain) or 1 (a counted fail)
 ```
 
 ## Reading the output
@@ -167,7 +168,7 @@ shortened to one of its six results and one of its four Actions:
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 22,
+      "rule_version": 23,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -196,7 +197,7 @@ shortened to one of its six results and one of its four Actions:
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:89f4c06156c34111d356b24f7f2dc07137f6e5cf2bdcca93f96df1f8e78b1f29",
+      "inputs_digest": "sha256:e0250dea0d0cc4073c924b6d56c954e54effb3cb9d3154b7a7bce51a42e2e6e8",
       "reused": false
     }
   ],
@@ -226,7 +227,8 @@ shortened to one of its six results and one of its four Actions:
   they are given) and runs it from the repository's directory with the same `--state-dir`; `done_when` says when the
   Action is finished, which can also need an edit before the command (to the proposal) or work after it (a test to
   write and register). When `actor` is `user`, the agent asks the person. `errors[].fix` is an Action too.
-- Exit codes: 0 complete, 1 a counted `fail`, 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`;
+- Exit codes: 0 complete, 1 a counted `fail` (with `--strict`, a draft rule's `fail` does not count; a `fail` a person
+  recorded always does), 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`;
   `E_NOT_WRITABLE` when FlarePlan cannot write its state root or private home), 3 revision conflict or a lock another
   FlarePlan process holds (read again or wait, then retry), 4 Actions remain (`--allow-needs` turns this into 0),
   5 internal error.
@@ -266,7 +268,7 @@ shortened to one of its six results and one of its four Actions:
 | `sources add` / `sync` / `show` | Registers a documentation page with a checked quote; re-fetches the pages. |
 | `changes` / `change triage` | Impacts of changes on recorded decisions; the agent's verdict on one. |
 | `cost` | A price-list estimate from `usage.yaml`, never an invoice. |
-| `report` | The records as Markdown, JSON or HTML. |
+| `report` | The records as Markdown, JSON or HTML; Actions and exit code as for `check`. |
 | `doctor` | Checks the state root, the private home and the ledger for damage or hand edits. |
 | `decision review`, `decision judge`, `obligation waive`, `suppress add`, `suppress migrate`, `trust` | Person-only steps. |
 

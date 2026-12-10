@@ -6,6 +6,33 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `check --strict` always counts a `fail` a person recorded (a manual reconsider-when condition judged to hold), as it
+  already counted ledger problems: `--strict` drops only draft rules' fails (decision 17 of
+  `docs/superpowers/specs/2026-12-10-audit-decisions.md`).
+- `report` returns the same Actions as `check` and exits as `check` does: 4 while Actions remain (unless
+  `--allow-needs`), else 1 for a counted `fail`, else 0. The report is still printed. Before, it always said `complete`
+  with exit code 0, even when the results it holds had unknowns (decision 18).
+
+### Fixed
+
+- The report (JSON, Markdown and HTML) and the ADR no longer present a strong pass as passed once the code or the test
+  changed after its run, or the code scan cannot confirm it: the report counts it under `stale`, and the ADR line and
+  the HTML proof table mark it `stale`.
+- A change impact's `remaining_concerns` lists weak passes and stale strong passes, not only open and failed
+  obligations.
+- A requirement linked to code in a file the scan could not examine (a syntax error, no read permission) no longer
+  makes `kv.atomic-requirement`, `d1.check-then-act` and `kv.flag-propagation` silent: each such linked key is
+  `unknown` until the scan examines the file. Before, `check` could say `complete`.
+- `kv.flag-propagation` no longer passes against a limit nobody stated: while a linked requirement leaves
+  `max_propagation_seconds` unanswered, the result is `unknown` and asks for it, whatever the requirement's
+  capabilities.
+- A passing run of a decision whose claims do not cite the tested code is no longer called stale, with an Action that
+  could not fix it: the new `obligation_code_uncited` Action asks to cite the code in the decision.
+- A weak pass whose obligation registers no negative control is sent to `review` to add one, as `next` already did,
+  instead of back to `attest`, which never runs a control that is not registered.
+
 ## [0.1.0] - 2026-12-10
 
 The first release.

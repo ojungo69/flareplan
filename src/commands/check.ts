@@ -164,8 +164,9 @@ export const check: Command = (argv, ctx) =>
         errors: [],
         untrusted,
         summary: `${stopped}${summaryOf(all, actions)}${note}`,
-        // A tampered or unreadable ledger fails the gate whatever --strict says: it is not a rule with a maturity.
-        failed: hasCountedFail(all, flags.strict === true) || found.length > 0,
+        // A tampered or unreadable ledger fails the gate whatever --strict says: it is not a rule with a maturity. Neither
+        // is a fail a person recorded, a manual condition judged to hold (decision 17 of 2026-12-10-audit-decisions.md).
+        failed: hasCountedFail(all, flags.strict === true) || found.length > 0 || all.some((r) => r.rule === "check.manual-condition" && r.status === "fail"),
       },
       render: renderSummary,
     };

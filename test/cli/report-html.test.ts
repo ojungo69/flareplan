@@ -63,7 +63,7 @@ describe("report --format html through main()", { timeout: 60_000 }, () => {
       await writeFile(join(dir, `${id}.json`), JSON.stringify({ ...seed, quote }));
     }
     const { exit, out, env } = await sb.run(["report", "--format", "html", "--json"]);
-    expect(exit).toBe(0);
+    expect(exit).toBe(4); // Actions remain, as check says (decision 18)
     expect(env?.untrusted).toEqual(expect.arrayContaining([
       expect.objectContaining({ source: "SF-kv-no-atomic", text: expect.stringContaining("a".repeat(260)) }),
       expect.objectContaining({ source: "SF-kv-last-write-wins", text: expect.stringContaining("auth: Bearer") }),
