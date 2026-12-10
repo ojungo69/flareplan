@@ -1,5 +1,5 @@
 import { mkdir, readdir, rm } from "node:fs/promises";
-import { dirname, sep } from "node:path";
+import { dirname } from "node:path";
 import { parseDocument } from "yaml";
 import * as z from "zod";
 import { makeAction } from "../core/actions.ts";
@@ -9,7 +9,7 @@ import { loadModel, loadSettings } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId, KEY_RE, makeId } from "../core/ids.ts";
 import { acquireLock } from "../core/lock.ts";
-import { readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
@@ -303,8 +303,7 @@ const LOCK_WAIT_MS = 5000;
  */
 export async function withEditLock<T>(root: StateRoot, edit: () => Promise<T>): Promise<T> {
   const path = await safePath(root.root, EDIT_LOCK);
-  const privateState = root.root.startsWith(root.home + sep);
-  await mkdir(dirname(path), { recursive: true, ...(privateState ? { mode: 0o700 } : {}) });
+  await mkdir(dirname(path), { recursive: true, ...rootModes(root).dir });
   const release = await acquireLock(path, LOCK_WAIT_MS, EDIT_LOCK);
   try {
     return await edit();
@@ -402,6 +401,7 @@ export async function readInputOrNull(root: StateRoot, rel: string): Promise<str
 /** Writes an input file the agent will edit next (requirement draft, proposal scaffold). */
 export async function writeInput(root: StateRoot, rel: string, text: string): Promise<void> {
   const path = await safePath(root.root, rel);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFileAtomic(path, text);
+  const modes = rootModes(root);
+  await mkdir(dirname(path), { recursive: true, ...modes.dir });
+  await writeFileAtomic(path, text, modes.file);
 }

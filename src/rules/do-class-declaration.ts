@@ -14,7 +14,7 @@ export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
   summary:
     "Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.",
-  version: 34,
+  version: 36,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -22,6 +22,7 @@ export const doClassDeclaration: Rule = {
   limitations: [
     "Draft: a fail here does not count toward --strict.",
     "Bindings with a script_name point at another Worker's class and are not checked.",
+    "A binding whose script_name is empty or not written as a string key of its own entry (a spread, a __proto__ key, a value that is not a string) is unknown: it may name this Worker's class. Its result names the binding by its place in the config, not by its name.",
     "Each environment's own declaration is read as the config reader reports it, without re-applying inheritance.",
     "A migrations-only declaration is reported as not_applicable with severity info: it is legacy but still works, and a heuristic rule cannot pass.",
   ],
@@ -134,10 +135,39 @@ export const doClassDeclaration: Rule = {
       for (const b of env.bindings) {
         if (b.type !== "durable_object") continue;
         const doNorm = doIdx++;
-        if (b.script_name !== null) continue;
+        if (b.script_name !== null && b.script_name !== "") continue;
         const rawIndex = b.raw_index ?? doNorm;
         const bindingPath = `${envPrefix}durable_objects.bindings[${rawIndex}]`;
         const subject = `${env.name}.${b.name}`;
+        // "" is a script_name the config does not state literally, or states empty: the binding may name this Worker's
+        // class, which must be declared here, or another Worker's. Never read it as another Worker's. The result names
+        // the binding by its place in the config: its name and the environment's are config strings (untrusted[]).
+        if (b.script_name === "") {
+          out.push(
+            result(rule, {
+              subject: bindingPath,
+              freshness: "current",
+              provenance: "observed",
+              scope,
+              status: "unknown",
+              severity: "medium",
+              message: `The Durable Object binding at ${bindingPath} has a script_name that is empty or not written as a string key of its own entry, so whether it binds a class of this Worker, which must be declared, or another Worker's class is not known.`,
+              evidence: [{ type: "config", file: m.config!.file, path: bindingPath }],
+              actions: [
+                // Seeded by the binding's place: two bindings may share a name, and each needs its own Action.
+                makeAction(`${rule.id}:${bindingPath}:script`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "do_script_unresolved",
+                  params: { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath },
+                  argv: ["check"],
+                  doneWhen: `the config writes the Durable Object binding at ${bindingPath} with its own keys only, and script_name, if any, as a non-empty string`,
+                }),
+              ],
+            }),
+          );
+          continue;
+        }
         const inExports = env.do.exports.some((e) => e.class_name === b.class_name);
         const inMigrations = env.do.migrations.some((mg) => mg.classes.includes(b.class_name));
         const evidence = [{ type: "config" as const, file: m.config!.file, path: "durable_objects.bindings" }];
@@ -283,7 +313,7 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
   };
   for (const a of actions) {
     const t = a.why.template;
-    if (t !== "do_exports_unresolved" && t !== "do_migrations_unresolved" && t !== "do_class_export_unconfirmed") continue;
+    if (t !== "do_exports_unresolved" && t !== "do_migrations_unresolved" && t !== "do_class_export_unconfirmed" && t !== "do_script_unresolved") continue;
     const ei = a.why.params.env_index;
     if (typeof ei !== "number") continue;
     const env = cfg.environments[ei];
