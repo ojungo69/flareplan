@@ -15,7 +15,7 @@ export const configPlaintextSecret: Rule = {
   id: "config.plaintext-secret",
   summary:
     "No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.",
-  version: 4,
+  version: 5,
   kind: "heuristic",
   maturity: "draft",
   products: ["workers"],
@@ -24,8 +24,7 @@ export const configPlaintextSecret: Rule = {
     "Draft: a finding here does not count toward --strict.",
     "The value is never read or printed. Only the name, the value type and the length are used, so a prefix or entropy check is not possible.",
     "A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.",
-    "An entry matches the subject's text, and names may hold dots: two vars whose environment and name join to the same text share one entry.",
-    "plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty. Such a var is settled only by moving it to a secret.",
+    "plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty, and for a var whose environment and name join to the same text as another var's (names may hold dots). Such a var is settled only by moving it to a secret.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -35,7 +34,17 @@ export const configPlaintextSecret: Rule = {
     // Vars a person confirmed are not secrets (decision 12): the answer the Action asks for, kept in the project settings.
     const plain = new Set(m.settings.plain_vars ?? []);
     const out: CheckResult[] = [];
-    for (const env of m.config.environments) {
+    // Names may hold dots, so two vars can join to one subject (prod.eu + API_TOKEN, prod + eu.API_TOKEN): one entry
+    // would settle both, maybe in two accounts.
+    const subjects = new Map<string, number>();
+    for (const e of m.config.environments) {
+      for (const b of e.bindings) {
+        if (b.type !== "var") continue;
+        const s = `${e.name}.${b.name}`;
+        subjects.set(s, (subjects.get(s) ?? 0) + 1);
+      }
+    }
+    for (const [envIndex, env] of m.config.environments.entries()) {
       // The top level and a named environment called default give their vars one subject, so one entry would name the
       // vars of both: plain_vars is read for neither, and no done_when offers it (as resourceIdentities reads no label).
       const sharedName = sharesEnvName(m.config.environments, env);
@@ -45,9 +54,13 @@ export const configPlaintextSecret: Rule = {
         if (!SECRET_NAME.test(name) || NOT_SECRET.test(name)) continue;
         const subject = `${env.name}.${b.name}`;
         const evidence = [{ type: "config" as const, file: m.config.file, path: `vars.${b.name}` }, ...factRefs("SF-vars-not-for-secrets")];
-        // The plain_vars entry for this var, or null when none can name it alone: a shared environment name, or a subject
-        // the schema refuses (an empty environment name). Without one, no Action offers the settings file.
-        const entry = !sharedName && env.name !== "" && PLAIN_VAR_KEY.test(subject) ? subject : null;
+        // The plain_vars entry for this var, or null when none can name it alone: a shared environment name, a subject
+        // another var also gives, or a subject the schema refuses (an empty environment name). Without one, no Action
+        // offers the settings file.
+        const entry = !sharedName && env.name !== "" && subjects.get(subject) === 1 && PLAIN_VAR_KEY.test(subject) ? subject : null;
+        // The Action's seed: the subject, so the ID stays as environments come and go, and the environment's place too
+        // where two vars give one subject, so each keeps its own Action.
+        const seed = !sharedName && subjects.get(subject) === 1 ? subject : `${envIndex}:${subject}`;
         if (entry !== null && plain.has(entry)) {
           out.push(
             result(rule, {
@@ -75,7 +88,7 @@ export const configPlaintextSecret: Rule = {
             evidence,
             scope,
             actions: [
-              makeAction(`${rule.id}:${subject}`, {
+              makeAction(`${rule.id}:${seed}`, {
                 kind: "ask_user",
                 actor: "user",
                 template: "var_may_be_secret",

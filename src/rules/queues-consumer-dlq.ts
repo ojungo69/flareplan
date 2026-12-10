@@ -17,7 +17,7 @@ export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
   summary:
     "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
-  version: 17,
+  version: 18,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -57,6 +57,32 @@ export const queuesConsumerDlq: Rule = {
       const unresolvedProducers = m.config.environments
         .filter((other) => sameAccount(other, env) !== false)
         .flatMap((other) => other.unresolved.filter((u) => UNRESOLVED_PRODUCERS.has(u.key)));
+      // The answer flareplan.yaml records for a queue in this consumer's environment (decision 15): the same name in
+      // another environment may be another queue. Queue and environment names are config strings: they stay out of the
+      // result. accept-loss settles nothing while a requirement says no message may be lost.
+      // The key an answer is kept under, or null when no key can name this queue alone: a shared environment name, an
+      // empty one, or a queue name the schema refuses. A key splits at its last dot, so a dot in the queue name (never a
+      // valid one) would read another environment's answer. Without a key, no Action offers the settings file.
+      const keyOf = (queue: string | null) => {
+        if (sharedName || queue === null || queue.includes(".")) return null;
+        const key = `${env.name}.${queue}`;
+        return QUEUE_ANSWER_KEY.test(key) ? key : null;
+      };
+      const answerOf = (queue: string | null) => {
+        const key = keyOf(queue);
+        return key === null ? undefined : m.settings.queue_answers?.[key];
+      };
+      const conflict = (queue: string | null) =>
+        noLoss && answerOf(queue) === "accept-loss" ? " .flareplan/flareplan.yaml records accept-loss for this queue under queue_answers, but a requirement says no message may be lost." : "";
+      const recordable = (queue: string | null, answers: readonly string[]) => {
+        if (keyOf(queue) === null) return "";
+        const record = (a: string) => `.flareplan/flareplan.yaml records ${a} for this consumer's queue under queue_answers, ${ANSWER_KEY}`;
+        const settling = answers.filter((a) => a !== "accept-loss" || !noLoss);
+        return [
+          ...(settling.length > 0 ? [record(settling.join(" or "))] : []),
+          ...(noLoss && answers.includes("accept-loss") ? [`no requirement says no_message_loss and ${record("accept-loss")}`] : []),
+        ].map((p) => `, or ${p}`).join("");
+      };
       for (const [consumerIndex, c] of env.queue_consumers.entries()) {
         // The consumer of a dead letter queue is the last stop for failed messages; it is not asked for a DLQ of its own,
         // unless a producer binding may also send it normal messages or producer declarations in the account could not be read.
@@ -69,23 +95,6 @@ export const queuesConsumerDlq: Rule = {
         const evidence = [{ type: "config" as const, file: m.config.file, path: "queues.consumers" }];
         const base = { subject, freshness: "current" as const, provenance: "documented" as const, severity, scope };
         const params = { env_index: envIndex, consumer_index: rawIndex, config_path: consumerPath };
-        // The answer flareplan.yaml records for a queue in this consumer's environment (decision 15): the same name in
-        // another environment may be another queue. Queue and environment names are config strings: they stay out of the
-        // result. accept-loss settles nothing while a requirement says no message may be lost.
-        // The key an answer is kept under, or null when no key can name this queue alone: a shared environment name, an
-        // empty one, or a queue name the schema refuses. A key splits at its last dot, so a dot in the queue name (never a
-        // valid one) would read another environment's answer. Without a key, no Action offers the settings file.
-        const keyOf = (queue: string | null) => {
-          if (sharedName || queue === null || queue.includes(".")) return null;
-          const key = `${env.name}.${queue}`;
-          return QUEUE_ANSWER_KEY.test(key) ? key : null;
-        };
-        const answerOf = (queue: string | null) => {
-          const key = keyOf(queue);
-          return key === null ? undefined : m.settings.queue_answers?.[key];
-        };
-        const conflict = (queue: string | null) =>
-          noLoss && answerOf(queue) === "accept-loss" ? " .flareplan/flareplan.yaml records accept-loss for this queue under queue_answers, but a requirement says no message may be lost." : "";
         const answered = (queue: string | null, fits: readonly string[], which: string) => {
           const answer = answerOf(queue);
           if (answer === undefined || !fits.includes(answer) || (answer === "accept-loss" && noLoss)) return false;
@@ -101,15 +110,6 @@ export const queuesConsumerDlq: Rule = {
             }),
           );
           return true;
-        };
-        const recordable = (queue: string | null, answers: readonly string[]) => {
-          if (keyOf(queue) === null) return "";
-          const record = (a: string) => `.flareplan/flareplan.yaml records ${a} for this consumer's queue under queue_answers, ${ANSWER_KEY}`;
-          const settling = answers.filter((a) => a !== "accept-loss" || !noLoss);
-          return [
-            ...(settling.length > 0 ? [record(settling.join(" or "))] : []),
-            ...(noLoss && answers.includes("accept-loss") ? [`no requirement says no_message_loss and ${record("accept-loss")}`] : []),
-          ].map((p) => `, or ${p}`).join("");
         };
         if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length > 0) {
           if (answered(c.queue, ["confirm-dlq-only", "accept-loss"], "the queue of the consumer")) continue;
@@ -133,7 +133,7 @@ export const queuesConsumerDlq: Rule = {
                   template: "dlq_producers_unresolved",
                   params,
                   argv: ["check"],
-                  options: keyOf(c.queue) === null ? ["add-dlq"] : ["confirm-dlq-only", "add-dlq", "accept-loss"],
+                  options: keyOf(c.queue) === null ? ["add-dlq"] : ["confirm-dlq-only", "add-dlq", ...(noLoss ? [] : ["accept-loss"])],
                   doneWhen: `literal queues.producers config confirms no producer sends regular messages to the queue at ${consumerPath}, or that consumer has a dead letter queue${recordable(c.queue, ["confirm-dlq-only", "accept-loss"])}`,
                 }),
               ],
@@ -156,7 +156,7 @@ export const queuesConsumerDlq: Rule = {
                   template: "consumer_without_dlq",
                   params,
                   argv: ["check"],
-                  options: keyOf(c.queue) === null ? ["add-dlq"] : ["add-dlq", "accept-loss"],
+                  options: keyOf(c.queue) === null || noLoss ? ["add-dlq"] : ["add-dlq", "accept-loss"],
                   doneWhen: `the consumer at ${consumerPath} has a dead letter queue${recordable(c.queue, ["accept-loss"])}`,
                 }),
               ],

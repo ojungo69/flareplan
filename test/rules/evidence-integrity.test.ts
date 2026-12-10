@@ -169,6 +169,14 @@ describe("evidence.integrity after a decision is implemented", () => {
     expect(r.message.endsWith("…")).toBe(true);
   });
 
+  it("says in its first sentence how many keys it set aside as gone, so a cut list never hides them", () => {
+    const missing = [1, 2, 3, 4, 5].map((i) => ({ code: `kv.read-then-write:src/handlers/reservations/booking-${i}.ts#confirmReservationAndNotify` }));
+    const r = check(twoCandidates({ rejected: [{ code: gone }], selected: [...missing, { fact: "SF-kv-no-atomic" }], deps: { [gone]: recorded } }));
+    expect(r.status).toBe("fail");
+    expect(r.message.endsWith("…")).toBe(true); // control: the message was cut
+    expect(r.message.split(". ")[0]).toBe("5 of 7 evidence references do not resolve, and 1 code keys only candidates not selected cite are not found by the code scan");
+  });
+
   // review --judgments records no digest for a judgment's code key, so nothing shows it resolved when the decision
   // was recorded: only the claims of candidates not selected get the leniency.
   it("does not extend this to a key only a judgment about a candidate not selected cites", () => {

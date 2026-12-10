@@ -11,8 +11,8 @@ const SUBCOMMANDS = ["answer", "link", "unlink"];
 export const req: Command = (argv, ctx) =>
   runCommand(ctx, "req", argv, { value: "string", code: "string" }, async ({ flags, positionals: [sub, id, ...rest] }) => {
     const answer = sub === "answer" && id !== undefined && rest.length === 1 && typeof flags.value === "string" && flags.code === undefined;
-    const link = (sub === "link" || sub === "unlink") && id !== undefined && rest.length === 0 && typeof flags.code === "string" && flags.value === undefined;
-    if (!answer && !link) {
+    const byCode = (sub === "link" || sub === "unlink") && id !== undefined && rest.length === 0 && typeof flags.code === "string" && flags.value === undefined;
+    if (!answer && !byCode) {
       throw new FlareplanError("E_VALIDATION", { path: "argv", expected: USAGE, got: [sub, id, ...rest].filter((x) => x !== undefined).join(" ") || "missing", allowed: SUBCOMMANDS, did_you_mean: didYouMean(sub ?? "", SUBCOMMANDS) });
     }
     const root = await stateRootFor(flags, ctx);

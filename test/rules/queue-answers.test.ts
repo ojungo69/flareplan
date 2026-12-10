@@ -33,6 +33,8 @@ describe("queues.consumer-dlq and queue_answers", () => {
     expect(r!.message).toContain("records accept-loss for this queue under queue_answers, but a requirement says no message may be lost");
     // The way out the Action names can become true: a DLQ, or no such requirement together with the recorded answer.
     expect(r!.actions[0]!.done_when).toContain("no requirement says no_message_loss and .flareplan/flareplan.yaml records accept-loss");
+    // accept-loss alone settles nothing here, so it is not offered as an answer.
+    expect(r!.actions[0]!.options).toEqual(["add-dlq"]);
   });
 
   it("keeps the unknown for an answer that does not fit the question, and says where the answer goes", () => {

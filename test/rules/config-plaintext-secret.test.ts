@@ -82,6 +82,19 @@ describe("config.plaintext-secret", () => {
     for (const r of rs) expect([r.actions[0]!.done_when.includes("plain_vars"), r.actions[0]!.options]).toEqual([false, ["secret"]]);
   });
 
+  it("offers no plain_vars entry for a subject two vars give, and asks about each var apart", () => {
+    // prod.eu + API_TOKEN and prod + eu.API_TOKEN join to one subject: an entry for it would settle both.
+    const varIn = (name: string, v: string) => ({ ...apiToken(name), bindings: [{ type: "var" as const, name: v, kept_value: null, value_type: "string" as const, length: 40 }] });
+    const environments = [varIn("prod.eu", "API_TOKEN"), varIn("prod", "eu.API_TOKEN")];
+    const listed = { ...settings, plain_vars: ["prod.eu.API_TOKEN"] };
+    const rs = configPlaintextSecret.evaluate(model({ config: { ...config, environments }, settings: listed }));
+    expect(rs.map((r) => [r.subject, r.status, r.actions[0]?.options, r.actions[0]?.done_when.includes("plain_vars")])).toEqual([
+      ["prod.eu.API_TOKEN", "unknown", ["secret"], false],
+      ["prod.eu.API_TOKEN", "unknown", ["secret"], false],
+    ]);
+    expect(new Set(rs.map((r) => r.actions[0]!.id)).size).toBe(2);
+  });
+
   it("offers no plain_vars entry for a var in an environment with an empty name, since none can be recorded", () => {
     const [r] = configPlaintextSecret.evaluate(model({ config: { ...config, environments: [apiToken("")] } }));
     expect(r?.subject).toBe(".API_TOKEN");

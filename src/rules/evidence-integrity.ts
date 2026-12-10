@@ -82,7 +82,7 @@ export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
   summary:
     "Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown.",
-  version: 14,
+  version: 15,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -163,15 +163,19 @@ export const evidenceIntegrity: Rule = {
         scope: { examined: [`decision ${d.id}`, `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined },
       };
       if (missing > 0) {
-        const parts = [`${missing} of ${refs.length} evidence references do not resolve.`];
+        // The keys set aside as gone are counted in the first sentence: a long list of missing keys may be cut at the
+        // message's limit, and only their names may go, never the fact that they were set aside.
+        const setAsideGone = goneKeys.length > 0 ? `, and ${goneKeys.length} code keys only candidates not selected cite are not found by the code scan` : "";
+        const parts = [`${missing} of ${refs.length} evidence references do not resolve${setAsideGone}.`];
         if (missingFacts.length > 0) parts.push(`Missing facts: ${[...new Set(missingFacts)].slice(0, 5).join(", ")}.`);
         if (missingCode.length > 0) parts.push(`Missing code: ${[...new Set(missingCode)].slice(0, 5).join(", ")}.`);
         if (missingObs.length > 0) parts.push(`Missing observations (${missingObs.length}): ${[...new Set(missingObs)].slice(0, 5).join(", ")}.`);
+        if (goneKeys.length > 0) parts.push(`Not found, cited only by candidates not selected: ${goneKeys.slice(0, 5).join(", ")}.`);
         return result(evidenceIntegrity, {
           ...base,
           status: "fail",
           severity: "high",
-          message: parts.join(" ") + goneNote,
+          message: parts.join(" "),
           actions: [],
         });
       }
