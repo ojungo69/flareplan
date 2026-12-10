@@ -22,7 +22,7 @@ describe("report", { timeout: 30_000 }, () => {
 
   it("json: a stable document with the decision and the results, in either language", async () => {
     const r = await sb.run(["report", "--format", "json", "--json"]);
-    expect(r.exit).toBe(0);
+    expect(r.exit).toBe(4); // Actions remain, as check says (decision 18)
     const { format, lang, content } = reportOf(r);
     expect([format, lang]).toEqual(["json", "en"]);
     const doc = content as { decisions: unknown[]; results: unknown[] };
@@ -32,6 +32,18 @@ describe("report", { timeout: 30_000 }, () => {
     // The status axes stay separate fields in every result.
     expect(doc.results[0]).toHaveProperty("freshness");
     expect(doc.results[0]).toHaveProperty("provenance");
+  });
+
+  it("carries check's Actions, state and exit code, with and without --allow-needs (decision 18)", async () => {
+    for (const [extra, exit] of [[[], 4], [["--allow-needs"], 1]] as const) {
+      const c = await sb.run(["check", "--json", ...extra]);
+      const r = await sb.run(["report", "--format", "json", "--json", ...extra]);
+      // Control: check has Actions left, and a counted fail that shows once --allow-needs lifts exit 4.
+      expect(c.exit).toBe(exit);
+      expect(c.env!.actions.length).toBeGreaterThan(0);
+      expect(r.env!.actions).toEqual(c.env!.actions);
+      expect([r.env!.state, r.env!.done, r.exit]).toEqual([c.env!.state, c.env!.done, c.exit]);
+    }
   });
 
   it("md: English by default, Japanese with --lang ja, record text unchanged", async () => {
@@ -58,7 +70,7 @@ describe("report", { timeout: 30_000 }, () => {
     const text = await sb.run(["report"]);
     expect(text.out.startsWith("# FlarePlan report: booking-app")).toBe(true);
     const html = await sb.run(["report", "--format", "html"]);
-    expect(html.exit).toBe(0);
+    expect(html.exit).toBe(4); // the file is printed although Actions remain (decision 18)
     expect(html.out.startsWith("<!doctype html>")).toBe(true);
     expect(html.out).toContain("Content-Security-Policy");
     expect(html.out.toLowerCase()).not.toContain("<script");
@@ -103,7 +115,7 @@ describe("report", { timeout: 30_000 }, () => {
     expect(edited.results.map((r) => r.rule)).toContain("ledger.out_of_band_edit");
     await writeFile(path, "{ not json");
     const broken = await sb.run(["report", "--format", "json", "--json"]);
-    expect(broken.exit).toBe(0);
+    expect(broken.exit).toBe(4); // the ledger problem's Action remains, as in check (decision 18)
     expect((reportOf(broken).content as { results: { rule: string }[] }).results.map((r) => r.rule)).toContain("ledger.bad_schema");
   });
 

@@ -3,7 +3,7 @@ import { makeAction } from "../core/actions.ts";
 import { type Digest, digest } from "../core/canonical.ts";
 import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
-import type { CodeSnapshot } from "../core/schema/code.ts";
+import type { CodeFact, CodeSnapshot } from "../core/schema/code.ts";
 import { CodeKey, type EvidenceRef, type Scope } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, Obligation } from "../core/schema/records.ts";
@@ -30,6 +30,79 @@ export function codeScope(m: Model): Scope {
   return { examined: [`code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
 }
 
+/**
+ * Keys of `kind` that a requirement links but the scan did not produce because it skipped their file. The rule judges
+ * every fact of its kind, so each such key is unknown, never absent, until the scan examines the file.
+ */
+export function linkedButNotExamined(rule: Rule, m: Model, kind: CodeFact["kind"], severity: CheckResult["severity"], message: string): CheckResult[] {
+  const known = new Set(m.code.facts.map((f) => f.key));
+  const reqsOf = new Map<string, string[]>();
+  for (const req of m.requirements) {
+    for (const key of req.input.links?.code ?? []) {
+      if (key.startsWith(`${kind}:`) && !known.has(key) && notExaminedFile(m, key) !== null) reqsOf.set(key, [...(reqsOf.get(key) ?? []), req.id]);
+    }
+  }
+  return [...reqsOf].map(([key, reqs]) =>
+    result(rule, {
+      subject: key,
+      status: "unknown",
+      freshness: "current",
+      provenance: "inferred",
+      severity,
+      message,
+      evidence: [],
+      scope: codeScope(m),
+      actions: [
+        makeAction(`${rule.id}:${key}:unexamined`, {
+          kind: "ask_user",
+          actor: "user",
+          blocking: reqs,
+          template: "code_not_examined",
+          params: { requirement: reqs[0]!, count: 1 },
+          argv: ["check"],
+          doneWhen: `${fileOfKey(key)} is examined by the code scan`.slice(0, 300),
+        }),
+      ],
+    }),
+  );
+}
+
+/** A pass stays weak without a control that fails, however often it runs: only a review of the test changes it. */
+export function controlReview(d: Decision, o: Obligation): Action | null {
+  const noControl = o.negative_control === null;
+  if (o.status !== "passed" || !(noControl || o.last_run?.negative_control === "passed_unexpectedly")) return null;
+  // next's ID, kept for the rules too: next lists a rule's request and its own as one Action.
+  return makeAction(`next:${o.id}:control`, {
+    // As in protocol/attest.ts, an Action that sends the agent back to `review` is a resolve_conflict.
+    kind: "resolve_conflict",
+    actor: "agent",
+    blocking: [d.id],
+    template: noControl ? "obligation_control_missing" : "obligation_control_passed",
+    // An update of a recorded decision names it and the revision it is based on (spec §6.7).
+    params: { existing: d.id, expect_revision: d.revision },
+    argv: ["review", "<proposal.json>"],
+    doneWhen: `${o.id} has a negative control under which its test fails`,
+  });
+}
+
+/**
+ * A run cannot count for code no claim of the decision cites, and running it again changes nothing: a review that
+ * cites it does. One request per obligation, the same from the rules, next and explain. A decision's requests ask for
+ * one review, so actionsOf (and next, with mergeActions) merge them into one Action that names each subject.
+ */
+export function citeReview(d: Decision, o: Obligation, subject: string): Action {
+  // One ID for the rules, next and explain, as controlReview: a list shows the request once.
+  return makeAction(`next:${o.id}:cite`, {
+    kind: "resolve_conflict",
+    actor: "agent",
+    blocking: [d.id],
+    template: "obligation_code_uncited",
+    params: { existing: d.id, expect_revision: d.revision },
+    argv: ["review", "<proposal.json>"],
+    doneWhen: `Update decision.existing ${d.id} with expect_revision so that a claim cites ${subject} as evidence. Then attest ${o.id} again.`,
+  });
+}
+
 /** A non-literal part of the config was not read, so a rule must not treat it as absent. */
 export function configScope(m: Model): Scope {
   return {
@@ -44,11 +117,13 @@ type Proof =
   | { s: "scan_incomplete"; d: Decision; o: Obligation; gaps: string[] }
   /** `lastOutcome`: how the run on the earlier code ended, so the note never calls a failure or inconclusive run a pass. */
   | { s: "stale"; d: Decision; o: Obligation; lastOutcome: "none" | "passed" | "failed" | "inconclusive"; /** the decision no longer records the code or test as they are: attest cannot clear it, a review can */ rereview: boolean }
+  /** No claim cites the subject's file, so a run cannot count for it. Nothing changed: a review that cites it clears this. */
+  | { s: "uncited"; d: Decision; o: Obligation; lastOutcome: "none" | "passed" | "failed" | "inconclusive" }
   | { s: "passed" | "failed"; d: Decision; o: Obligation; run: NonNullable<Obligation["last_run"]> };
 
 const DEAD: ReadonlySet<Decision["status"]> = new Set(["rejected", "deprecated", "superseded"]);
 // A current failure outranks any pass: two live obligations for one subject must not hide the failing one.
-const ORDER = ["failed", "passed", "weak", "stale", "scan_incomplete", "open"] as const;
+const ORDER = ["failed", "passed", "weak", "stale", "uncited", "scan_incomplete", "open"] as const;
 
 const citedCodeKey = (key: string, registeredTests: ReadonlySet<string>): boolean =>
   !registeredTests.has(key) && CodeKey.safeParse(key).success;
@@ -61,6 +136,30 @@ function recordedFileDigest(d: Decision, subject: string, codeFile: string): str
   if (code[codeFile] !== undefined) return code[codeFile];
   const registeredTests = new Set(d.obligations.map((o) => o.test.file));
   return Object.entries(code).find(([k]) => citedCodeKey(k, registeredTests) && fileOfKey(k) === codeFile)?.[1];
+}
+
+/** The scan has the subject's file but the decision records no digest of it: nothing changed, yet no run counts for it. */
+function uncitedSubject(m: Model, d: Decision, subject: string): boolean {
+  const file = fileOfKey(subject);
+  return fingerprint(m.code).files.has(file) && recordedFileDigest(d, subject, file) === undefined;
+}
+
+type TemplateMatch = { prefix: string; file: string };
+const templateMatch = (kind: ObligationKind, subject: string): TemplateMatch => ({ prefix: `OBL-${obligationKey(kind, subject)}-`, file: obligationFile(kind, subject) });
+/** An obligation proves (kind, subject) when its ID carries the template's key or its test is the template's file. */
+const proves = (o: Obligation, t: TemplateMatch): boolean => o.id.startsWith(t.prefix) || o.test.file === t.file;
+
+// Per snapshot: the template match of every scanned fact for every proof kind, since an obligation does not record its subject.
+const templateMatches = new WeakMap<CodeSnapshot, (TemplateMatch & { subject: string })[]>();
+
+/** The scanned code facts `o` is the proof of, by findProof's match. */
+function provenSubjects(code: CodeSnapshot, o: Obligation): string[] {
+  let all = templateMatches.get(code);
+  if (!all) {
+    all = code.facts.flatMap((f) => (Object.keys(SHOWN) as ObligationKind[]).map((kind) => ({ subject: f.key, ...templateMatch(kind, f.key) })));
+    templateMatches.set(code, all);
+  }
+  return all.filter((t) => proves(o, t)).map((t) => t.subject);
 }
 
 // Snapshots are immutable after collection. Every candidate on the same scan uses one file index and digest.
@@ -189,6 +288,8 @@ export const testChanged = (m: Model, o: Obligation, files?: ReadonlyMap<string,
 
 export type ObligationFreshness =
   | { current: true }
+  /** findProof's `uncited`: no claim cites the code fact `subject` the obligation proves. Only a review that cites it helps. */
+  | { current: false; reason: "uncited"; subject: string }
   | {
       current: false;
       reason: "not_passed" | "stale_deps" | "test_changed" | "scan_incomplete" | "stale_code";
@@ -211,6 +312,9 @@ export function obligationCurrent(m: Model, d: Decision, o: Obligation, files?: 
     return { current: false, reason: "stale_deps", missing: depDrift.missing, changed: depDrift.changed };
   }
   if (testChanged(m, o, files)) return { current: false, reason: "test_changed" };
+  // In findProof's order: the rule refuses a run on code no claim cites, so it does not prove that code.
+  const uncited = provenSubjects(m.code, o).find((subject) => uncitedSubject(m, d, subject));
+  if (uncited !== undefined) return { current: false, reason: "uncited", subject: uncited };
   if (gaps.length > 0) return { current: false, reason: "scan_incomplete", gaps };
   const currentDigest = fingerprint(m.code).digest;
   if (o.last_run.code_digest === undefined || o.last_run.code_digest !== currentDigest) {
@@ -226,8 +330,7 @@ const coversLimit = (run: NonNullable<Obligation["last_run"]>, limit?: number) =
 
 /** The state of the proof obligation for (kind, subject): the most telling one among the selected candidates' obligations. */
 function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?: number): Proof {
-  const key = `OBL-${obligationKey(kind, subject)}-`;
-  const file = obligationFile(kind, subject);
+  const match = templateMatch(kind, subject);
   const codeFile = fileOfKey(subject);
   const { files, gaps, digest: currentDigest } = fingerprint(m.code);
   const now = files.get(codeFile);
@@ -236,7 +339,7 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
   for (const d of m.decisions) {
     if (DEAD.has(d.status)) continue;
     for (const o of d.obligations) {
-      if (o.candidate !== d.selected || o.status === "waived" || !(o.id.startsWith(key) || o.test.file === file)) continue;
+      if (o.candidate !== d.selected || o.status === "waived" || !proves(o, match)) continue;
       const run = o.last_run;
       const failed = o.status === "failed" && run && run.exit_code !== 0 && run.tests_counted >= 1;
       const passed = o.status === "passed" && run && run.exit_code === 0 && run.tests_counted >= 1;
@@ -245,6 +348,8 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       const hasStaleDeps = depDrift.missing.length > 0 || depDrift.changed.length > 0;
       const effectiveGaps = gaps.length > 0 ? gaps : (depDrift.unexamined.length > 0 ? depDrift.unexamined : [codeFile]);
       const recorded = recordedFileDigest(d, subject, codeFile);
+      // The file is there, but the decision records no digest of it: not stale, since nothing it recorded has changed.
+      const uncited = uncitedSubject(m, d, subject);
       const hasPassingRun = Boolean(run && (o.status === "passed" || o.status === "open") && run.exit_code === 0 && run.tests_counted >= 1);
       const lastOutcome: "none" | "passed" | "failed" | "inconclusive" =
         !run ? "none"
@@ -252,13 +357,15 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
         : hasPassingRun ? "passed"
         : "inconclusive";
       const recordedDrift = hasPassingRun
-        ? now === undefined || recorded !== now
+        ? now === undefined || (!uncited && recorded !== now)
         : recorded !== undefined && (now === undefined || recorded !== now);
       if (hasUnexaminedDeps) {
         found.push({ s: "scan_incomplete", d, o, gaps: effectiveGaps });
       } else if (!run || !(failed || passed)) {
         if (recordedDrift || testChanged(m, o) || hasStaleDeps) {
           found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+        } else if (uncited && hasPassingRun) {
+          found.push({ s: "uncited", d, o, lastOutcome });
         } else if (gaps.length > 0) {
           found.push({ s: "scan_incomplete", d, o, gaps });
         } else {
@@ -267,8 +374,9 @@ function findProof(m: Model, kind: ObligationKind, subject: string, maxSeconds?:
       }
       // A run counts only for the code it ran on: the decision must record this file's digest and it must still match,
       // every cited code dependency must match its recorded digest, and the registered test must be the one now in the repository.
-      else if (now === undefined || recordedFileDigest(d, subject, codeFile) !== now || testChanged(m, o)) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+      else if (now === undefined || (!uncited && recorded !== now) || testChanged(m, o)) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
       else if (hasStaleDeps) found.push({ s: "stale", d, o, lastOutcome, rereview: true });
+      else if (uncited) found.push({ s: "uncited", d, o, lastOutcome });
       else if (gaps.length) found.push({ s: "scan_incomplete", d, o, gaps });
       else if (run.code_digest === undefined || run.code_digest !== currentDigest) found.push({ s: "stale", d, o, lastOutcome, rereview: false });
       else if (failed) found.push({ s: "failed", d, o, run });
@@ -312,6 +420,44 @@ export interface Finding {
   maxSeconds?: number;
   /** false: a passing test cannot overturn this finding (it rests on a documented limit, not on a pattern). */
   canPass?: boolean;
+}
+
+/** The sentence withProof adds to a finding's message: why the registered run does not count as proof yet. */
+function proofNote(proof: Proof, limitNotCovered: boolean, unreviewedMeasurement: boolean): string {
+  if (limitNotCovered) return " A test passed, but the run did not establish an assertion with a limit as short as the requirement's, so it does not show the requirement is met.";
+  if (unreviewedMeasurement) return " The run passed, but its measurement and limit assertion have not been reviewed.";
+  switch (proof.s) {
+    case "scan_incomplete":
+      return proof.o.last_run === null
+        ? " The code scan left inputs unexamined, so attesting this obligation cannot establish proof until the skipped inputs are resolved."
+        : " The code scan left inputs unexamined, so the registered run cannot verify the current code.";
+    case "weak":
+      return proof.o.negative_control === null
+        ? " A test passed, but the obligation registers no negative control, so it proves nothing."
+        : " A test passed but its negative control did not fail as expected, so it proves nothing.";
+    case "uncited":
+      return proof.lastOutcome === "failed"
+        ? " A registered test failed, but the decision's claims do not cite this code, so the run cannot count for or against it."
+        : " The decision's claims do not cite this code, so a run of its test cannot count as proof for it.";
+    case "stale":
+      return staleNote(proof);
+    default:
+      return "";
+  }
+}
+
+/** proofNote for a stale proof: what the last run showed, never calling a failure or an inconclusive run a pass. */
+function staleNote(proof: Extract<Proof, { s: "stale" }>): string {
+  if (proof.lastOutcome === "none") return " The decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof.";
+  if (proof.lastOutcome === "inconclusive") {
+    return proof.rereview
+      ? " An earlier run did not establish a verdict, and the decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
+      : " An earlier run did not establish a verdict on an earlier version of this code.";
+  }
+  if (proof.lastOutcome === "passed" && proof.o.status === "open" && proof.rereview) {
+    return " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof.";
+  }
+  return proof.lastOutcome === "failed" ? " A test failed on an earlier version of this code." : " A test passed on an earlier version of this code.";
 }
 
 /**
@@ -375,7 +521,8 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
       severity: f.severity,
       message: `${f.message} A registered test of this code failed.`,
       evidence: [...f.evidence, { type: "test", obligation: proof.o.id, run: proof.run.run }],
-      actions: [attest(proof, "obligation_failed")],
+      // The finding's own questions (an unstated limit) stay: a failed run answers none of them.
+      actions: [...(f.actions ?? []), attest(proof, "obligation_failed")],
     });
   }
   let proofAction: Action[];
@@ -413,31 +560,16 @@ export function withProof(rule: Rule, m: Model, f: Finding): CheckResult {
     proofAction = []; // The documented finding stands.
   } else if (proof.s === "stale" && proof.rereview) {
     proofAction = [rereview(proof)];
+  } else if (proof.s === "uncited") {
+    proofAction = [citeReview(proof.d, proof.o, f.subject)];
   } else {
+    // Without a control, or with one that passed, a weak pass needs the test or its control changed, which only a
+    // review records: attest never runs a control the obligation does not register, and the same control passes again.
+    const control = proof.s === "weak" ? controlReview(proof.d, proof.o) : null;
     const template = { open: "obligation_not_run", weak: "obligation_weak", stale: "obligation_stale" }[proof.s];
-    proofAction = [attest(proof, template)];
+    proofAction = [control ?? attest(proof, template)];
   }
-  const note =
-    limitNotCovered ? " A test passed, but the run did not establish an assertion with a limit as short as the requirement's, so it does not show the requirement is met."
-    : unreviewedMeasurement ? " The run passed, but its measurement and limit assertion have not been reviewed."
-    : proof.s === "scan_incomplete" ? (
-        proof.o.last_run === null
-          ? " The code scan left inputs unexamined, so attesting this obligation cannot establish proof until the skipped inputs are resolved."
-          : " The code scan left inputs unexamined, so the registered run cannot verify the current code."
-      )
-    : proof.s === "weak" ? " A test passed but its negative control did not fail as expected, so it proves nothing."
-    : proof.s === "stale" ? (
-        proof.lastOutcome === "none"
-          ? " The decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
-          : proof.lastOutcome === "inconclusive"
-            ? proof.rereview
-              ? " An earlier run did not establish a verdict, and the decision cites an earlier version of the code or test, so re-review is required before attesting can count as proof."
-              : " An earlier run did not establish a verdict on an earlier version of this code."
-            : proof.lastOutcome === "passed" && proof.o.status === "open" && proof.rereview
-              ? " A test passed, but the decision cites an earlier version of the code, so re-review is required before it can count as proof."
-              : ` A test ${proof.lastOutcome === "failed" ? "failed" : "passed"} on an earlier version of this code.`
-      )
-    : "";
+  const note = proofNote(proof, limitNotCovered, unreviewedMeasurement);
   const actions = [...(f.actions ?? []), ...proofAction];
   return result(rule, {
     ...base,

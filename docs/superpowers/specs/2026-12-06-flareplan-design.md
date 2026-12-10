@@ -550,7 +550,7 @@ interface Rule {
 ```
 
 - `ok` は「ツールが動いた」という意味だけ。結論は `state`（`complete | needs_input | blocked_on_human | failed`）と `done` で示す。
-- 終了コード: 0 = 完了、1 = fail あり（`--strict` では reviewed のルールだけ）、2 = 使い方・入力の誤り（状態の置き場所に書き込めない `E_NOT_WRITABLE` を含む。2026-12-10 の判断 4）、3 = revision の衝突、またはほかの FlarePlan が持つロック（`E_LOCKED`）、4 = 判断に Action が残っている（`review` と `check` の既定。`--allow-needs` で 0 にできる）、5 = 内部の誤り。
+- 終了コード: 0 = 完了、1 = fail あり（`--strict` では reviewed のルールだけ。ただし、人が記録した `fail` は常に数える。2026-12-10 の判断 17）、2 = 使い方・入力の誤り（状態の置き場所に書き込めない `E_NOT_WRITABLE` を含む。2026-12-10 の判断 4）、3 = revision の衝突、またはほかの FlarePlan が持つロック（`E_LOCKED`）、4 = 判断に Action が残っている（`review`、`check`、`report` の既定。`report` は 2026-12-10 の判断 18。`--allow-needs` で 0 にできる）、5 = 内部の誤り。
 - **Action**（`next` と結果の両方で同じ形）:
 
 ```json

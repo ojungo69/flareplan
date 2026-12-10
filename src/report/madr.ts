@@ -5,7 +5,8 @@ import { redactOutput } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
-import type { CheckResult, Claim, Decision } from "../core/schema/records.ts";
+import type { CheckResult, Claim, Decision, Obligation } from "../core/schema/records.ts";
+import { obligationCurrent } from "../rules/heuristic-support.ts";
 
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 const defaultRedact = (s: string) => redactOutput(s, { accountIds: [] });
@@ -154,6 +155,19 @@ function mdUrl(raw: string, redact: (s: string) => string): string {
   return code(safe);
 }
 
+/**
+ * Whether a strong pass still proves the code as it is now (rules/heuristic-support obligationCurrent, as the rules,
+ * `next` and `explain` judge it): `stale` once the code or the test changed after the run, or the code scan cannot
+ * confirm it; `uncited` while no claim of the decision cites the code its test is about (nothing changed, but the run
+ * cannot count for that code). null for any other obligation: only a strong pass is a proof, so only it has a freshness.
+ */
+export function proofFreshness(m: Model, d: Decision, o: Obligation): "current" | "stale" | "uncited" | null {
+  if (o.status !== "passed" || o.strength !== "strong") return null;
+  const fresh = obligationCurrent(m, d, o);
+  if (fresh.current) return "current";
+  return fresh.reason === "uncited" ? "uncited" : "stale";
+}
+
 /** Results about a decision (shared by the MADR and HTML views): an exact subject match, or an action that blocks it. */
 export const resultsAbout = (id: string, subjects: ReadonlySet<string>, results: readonly CheckResult[]): CheckResult[] =>
   results.filter((r) => subjects.has(r.subject) || r.actions.some((a) => a.blocking.includes(id)));
@@ -202,7 +216,11 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
   }
   out.push("", `${t.obligations}:`, "");
   if (d.obligations.length === 0) out.push(`- ${t.noObligations}`);
-  for (const o of d.obligations) out.push(`- ${o.id} (${code(o.candidate)}): ${md(o.statement)}: ${o.status}, ${o.strength}, ${code(o.test.file)} (${md(o.test.runner)})`);
+  for (const o of d.obligations) {
+    const fresh = proofFreshness(m, d, o);
+    const notProof = fresh === "stale" || fresh === "uncited" ? `, ${fresh}` : "";
+    out.push(`- ${o.id} (${code(o.candidate)}): ${md(o.statement)}: ${o.status}, ${o.strength}${notProof}, ${code(o.test.file)} (${md(o.test.runner)})`);
+  }
   out.push("", `${t.judgments}:`, "");
   if (d.judgments.length === 0) out.push(`- ${t.noJudgments}`);
   for (const j of d.judgments) {

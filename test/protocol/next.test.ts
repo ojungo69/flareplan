@@ -8,8 +8,10 @@ import { type Action, ActionKind } from "../../src/core/schema/actions.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision, Obligation } from "../../src/core/schema/records.ts";
 import { countAttempts, nextActions, STUCK_AFTER } from "../../src/protocol/next.ts";
+import { queuesIdempotency } from "../../src/rules/queues-idempotency.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
 import { digestText } from "../../src/core/canonical.ts";
+import { heuristicModel, withProof } from "../rules/heuristic-model.ts";
 import { fakeRunner, KV_SUBJECT, run, type Sandbox, sandbox, seedDecision, withTty, writeUserConfig } from "./helpers-15b.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
@@ -150,6 +152,14 @@ describe("nextActions ordering and split (spec §13.3)", () => {
       ["obligation_control_missing", ["review", "<proposal.json>"], { existing: "DEC-x-0001", expect_revision: ZERO }],
       ["obligation_control_passed", ["review", "<proposal.json>"], { existing: "DEC-x-0001", expect_revision: ZERO }],
     ]);
+  });
+
+  it("lists the review for a weak pass without a control once, though the rule asks for it too", () => {
+    const Q = "queue.consumer:src/index.ts#queue";
+    const m = withProof(heuristicModel("notify-queue"), { kind: "duplicate-delivery", subject: Q, strength: "weak", negative_control: "not_run" });
+    const results = queuesIdempotency.evaluate(m);
+    expect(results.flatMap((r) => r.actions.map((a) => a.why.template))).toContain("obligation_control_missing");
+    expect(nextActions(m, results).agent.filter((a) => a.why.template === "obligation_control_missing")).toHaveLength(1);
   });
 
   it("drops every attest action for an obligation a person waived, a rule's included: attest would refuse it", () => {

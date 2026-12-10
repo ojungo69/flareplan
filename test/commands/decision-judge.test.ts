@@ -65,8 +65,8 @@ describe("decision judge", () => {
     const r = await sb.run(["check", "--full", "--json"], at("2026-12-07"));
     const found = manual(r.env?.results);
     expect(found.map((c) => [c.subject, c.status, c.rule_version])).toEqual([
-      [`${d.id}#status-quo#1`, "unknown", 2],
-      [`${d.id}#status-quo#2`, "unknown", 2],
+      [`${d.id}#status-quo#1`, "unknown", 3],
+      [`${d.id}#status-quo#2`, "unknown", 3],
     ]);
     expect(found[0]?.actions[0]).toMatchObject({
       kind: "review_decision",
@@ -165,14 +165,15 @@ describe("decision judge, after the judgment", () => {
   });
   afterEach(() => sb.cleanup());
 
-  it("drops the held condition's Action once its impact is triaged, and records a new impact for a new judgment", async () => {
+  it("swaps the held condition's triage Action for a new judgment once its impact is triaged, and records a new impact for it", async () => {
     await judge(["--condition", "1", "--holds"]);
     const [first, ...more] = await manualImpacts(at("2026-12-07"));
     expect(more).toEqual([]);
     expect(first).toMatchObject({ trigger: { manual: FIRST }, triage: "open", notify: true });
     expect((await sb.run(["change", "triage", first!.id, "--verdict", "still-valid", "--json"], at("2026-12-07"))).exit).toBe(0);
+    // Triage is the agent's verdict: the person's fail stays, and its Action asks the person to judge the condition again.
     const triaged = manual((await sb.run(["check", "--full", "--json"], at("2026-12-07"))).env?.results);
-    expect(triaged).toMatchObject([{ status: "fail", actions: [] }]);
+    expect(triaged).toMatchObject([{ status: "fail", actions: [{ kind: "review_decision", actor: "user", do: { argv: ["flareplan", "decision", "judge", d.id, "--candidate", "status-quo", "--condition", "1", "<--holds or --does-not-hold>"] }, options: ["--does-not-hold", "--holds"] }] }]);
     // A person judges it again later: a new judgment is a new reason to reconsider, recorded as its own impact.
     await judge(["--condition", "1", "--does-not-hold"], at("2026-12-08"));
     await judge(["--condition", "1", "--holds"], at("2026-12-09"));
@@ -212,9 +213,12 @@ describe("decision judge, after the judgment", () => {
     expect(await manualImpacts(at("2026-12-09"))).toEqual([]);
     const held = manual((await sb.run(["check", "--full", "--json"], at("2026-12-09"))).env?.results);
     expect(held.map((c) => [c.subject, c.status, c.actions.length])).toEqual([
-      [`${d.id}#status-quo#1`, "fail", 0],
+      [`${d.id}#status-quo#1`, "fail", 1],
       [`${d.id}#other#1`, "unknown", 1],
     ]);
+    // Triaged, the held condition's fail stays until a person judges it again, and its one Action says so.
+    expect(held[0]!.actions[0]!.do.argv).toEqual(["flareplan", "decision", "judge", d.id, "--candidate", "status-quo", "--condition", "1", "<--holds or --does-not-hold>"]);
+    expect(held[0]!.actions[0]!.options).toEqual(["--does-not-hold", "--holds"]);
   });
 
   it("names every position of a condition whose text appears twice", async () => {
