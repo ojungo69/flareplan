@@ -29,12 +29,15 @@ export function obligationFile(kind: ObligationKind, subject: string): string {
 
 // Every template fails until the agent fills it in: a skeleton that passed would be a fake proof (spec §9.5).
 // Placeholders are JSON literals, so no value from the repository can break out of a string.
-// attest reads a measured bound from the passing test's title, which only Vitest's JSON report gives: a propagation
-// measurement against a numeric limit needs Vitest.
+// attest finds the one passing test through Vitest's JSON report, then checks the MAX_SECONDS guard in the file: a
+// propagation measurement against a numeric limit needs a Vitest runner.
 const runnerNote = (kind: ObligationKind, max: number | null) =>
   kind === "propagation-measure" && max !== null
-    ? "// Written for Vitest, which this measurement needs: attest reads the measured bound from the passing test's title in Vitest's report."
-    : "// Written for Vitest. For a node --test runner, import describe and it from node:test and check with node:assert.";
+    ? [
+        "// Written for Vitest, which this measurement needs: attest finds the one passing test in Vitest's JSON report, then",
+        "// checks the MAX_SECONDS guard in this file. Register a Vitest runner in config.json, with vitest installed.",
+      ]
+    : ["// Written for Vitest. For a node --test runner, import describe and it from node:test and check with node:assert."];
 
 const header = (kind: ObligationKind, max: number | null) => [
   "",
@@ -43,7 +46,7 @@ const header = (kind: ObligationKind, max: number | null) => [
   '// "test": {"runner": "<a runner in config.json>", "file": "<this path>"}, "negative_control": {"env": {}, "expect": "fail"}};',
   "// set decision.existing and decision.expect_revision to the decision ID and revision that review printed; and run",
   "// flareplan review again. That records the obligation (OBL-…) that flareplan attest runs.",
-  runnerNote(kind, max),
+  ...runnerNote(kind, max),
   "// Negative control: flareplan attest runs this test a second time with FLAREPLAN_NEGATIVE_CONTROL=1 (it sets the",
   "// variable itself, so leave it out of negative_control.env). Then the setup must use a deliberately wrong",
   "// implementation so that this test FAILS. A test that also passes against the wrong implementation proves nothing.",

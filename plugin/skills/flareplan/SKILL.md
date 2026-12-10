@@ -62,8 +62,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
 ## The flow
 
 1. Start from the business requirement, in the user's words, without naming a product:
-   `flareplan start "<requirement>" --json`. It drafts `.flareplan/inputs/requirements/<key>.yaml`, guesses
-   capabilities (marked as guesses) and returns questions as Actions. Ask the user each `ask_user` question, then
+   `flareplan start "<requirement>" --json`. It drafts `inputs/requirements/<key>.yaml` under the state root
+   (`.flareplan/` by default, or the `--state-dir` you pass), guesses capabilities (marked as guesses) and returns
+   questions as Actions. Ask the user each `ask_user` question, then
    record the answer: `flareplan req answer REQ-<key> Q-<id> --value <v> --json`.
 2. Link the code the requirement is about: `flareplan req link REQ-<key> --code '<code key>' --json`. Pass the key
    as one single-quoted argument. Code keys look like `kv.read-then-write:src/booking.ts#claimSlot`. The `link_code`

@@ -38,6 +38,7 @@ describe("obligationTemplate", () => {
     // attest reads the measured bound only from Vitest's JSON report, and needs it when there is a limit to check.
     const { content } = obligationTemplate("propagation-measure", { subject: SUBJECT, maxSeconds: 30 });
     expect(content).toContain("Written for Vitest, which this measurement needs");
+    expect(content).toContain("Register a Vitest runner in config.json");
     expect(content).not.toContain("node --test");
   });
 
