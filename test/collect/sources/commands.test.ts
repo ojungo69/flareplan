@@ -353,8 +353,16 @@ describe("facts", () => {
     expect((await run(["facts"])).exit).toBe(2);
   });
 
-  it("facts resolve needs one fact ID and --reason, and --reason belongs to resolve only", async () => {
-    for (const argv of [["facts", "resolve", "SF-kv-no-atomic"], ["facts", "resolve", "--reason", "x"], ["facts", "list", "--reason", "x"]]) {
+  it("each facts subcommand needs its arguments, and --reason belongs to resolve and retire only", async () => {
+    for (const argv of [
+      ["facts", "resolve", "SF-kv-no-atomic"],
+      ["facts", "resolve", "--reason", "x"],
+      ["facts", "retire", "SF-kv-no-atomic"],
+      ["facts", "list", "--reason", "x"],
+      ["facts", "show", "SF-kv-no-atomic", "--reason", "x"],
+      ["facts", "review", "SF-kv-no-atomic", "--reason", "x"],
+      ["facts", "search"],
+    ]) {
       const { exit, env } = await atTerminal(() => run(argv));
       expect([exit, env.errors[0]?.code], argv.join(" ")).toEqual([2, "E_VALIDATION"]);
     }
