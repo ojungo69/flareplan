@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Model } from "../../src/core/schema/model.ts";
-import { doClassDeclaration } from "../../src/rules/do-class-declaration.ts";
+import { doClassDeclaration, doClassUntrusted } from "../../src/rules/do-class-declaration.ts";
 import { heuristicModel } from "./heuristic-model.ts";
 
 /** The do-undeclared model with its Durable Object binding's script_name set to `script`. */
@@ -17,9 +17,16 @@ function withScript(script: string | null): Model {
 // value): the binding may name another Worker's class or this Worker's, which must be declared here.
 describe("do.class-declaration with a script_name the config does not state literally", () => {
   it("is unknown and asks for the binding to be written literally, not silent like another Worker's class", () => {
-    const [r] = doClassDeclaration.evaluate(withScript(""));
+    const m = withScript("");
+    const [r] = doClassDeclaration.evaluate(m);
     expect(r).toMatchObject({ status: "unknown", actions: [{ why: { template: "do_script_unresolved" } }] });
-    expect(r!.actions[0]!.done_when).toMatch(/script_name/);
+    // A literal "" reads the same, so the way out asks for a non-empty name.
+    expect(r!.actions[0]!.done_when).toMatch(/script_name, if any, as a non-empty string/);
+    // The binding is named by its place in the config; its name and the environment's go to untrusted[] only.
+    const binding = m.config!.environments[0]!.bindings.find((b) => b.type === "durable_object")!;
+    expect(r!.subject).toMatch(/^(environments\[\d+\]\.)?durable_objects\.bindings\[\d+\]$/);
+    expect(`${r!.subject} ${r!.message} ${JSON.stringify(r!.evidence)}`).not.toContain(binding.name);
+    expect(doClassUntrusted(m, r!.actions).map((u) => u.text)).toContain(binding.name);
     // Controls: another Worker's class is not checked, and this Worker's undeclared class is.
     expect(doClassDeclaration.evaluate(withScript("other-worker"))).toEqual([]);
     expect(doClassDeclaration.evaluate(withScript(null)).map((x) => x.status)).not.toEqual([]);

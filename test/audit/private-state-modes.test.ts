@@ -55,3 +55,19 @@ it("an ADR and a suppression keep a private state root's 0700 directories and 06
     await s.cleanup();
   }
 });
+
+it("an unchanged ADR outside a private root keeps whatever mode it has", async () => {
+  const s = await sandbox();
+  try {
+    // The repository's own .flareplan: not private, so FlarePlan neither tightens nor loosens what is there.
+    const root = await s.root();
+    const { decision } = await seedDecision(s);
+    const m = await loadModel(root, { now: NOW });
+    const adr = await writeAdr(root, decision, m, "en", []);
+    await chmod(join(root.root, adr), 0o664);
+    await writeAdr(root, decision, m, "en", []);
+    expect((await lstat(join(root.root, adr))).mode & 0o777).toBe(0o664);
+  } finally {
+    await s.cleanup();
+  }
+});

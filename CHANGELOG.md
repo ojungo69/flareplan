@@ -31,7 +31,7 @@ Found by an audit of the trust boundaries; each fix comes with a test under `tes
 - A binding entry with a `__proto__` key, which a reader that assigns keys makes the entry's prototype, has no value
   that it does not write as its own key: `remote`, an R2 jurisdiction and a D1 database ID are not known, and a D1
   entry is not read literally. `attest` then asks for `--allow-remote`. A Durable Object binding whose `script_name`
-  is not written as a string key of its own entry is `unknown` in `do.class-declaration` (version 35), not skipped
+  is not written as a string key of its own entry is `unknown` in `do.class-declaration` (version 36), not skipped
   as another Worker's class.
 - An error's path is shown relative to the working directory, or under `~` for the home directory, so a checkout
   under the home never shows its absolute location; `E_STATE_ROOT` names the rule, not the absolute paths.

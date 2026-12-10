@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { mkdir, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
 import { confirmedAbsentPaths, keptConditionReviews } from "../changes/predicates.ts";
 import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
@@ -9,7 +9,7 @@ import { FlareplanError } from "../core/errors.ts";
 import { KEY_RE, legacyId, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
 import { acquireLock } from "../core/lock.ts";
-import { cleanOrphanPublishLink, isPrivateRoot, readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { cleanOrphanPublishLink, isPrivateRoot, openReadableFile, readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -312,8 +312,17 @@ export async function writeAdr(
     const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
     const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
     if (old !== text) await writeFileAtomic(path, text, modes.file);
-    // An unchanged ADR an earlier version wrote looser is not rewritten, so tighten it in a private root.
-    else if (isPrivateRoot(root) && ((await lstat(path)).mode & 0o077) !== 0) await chmod(path, modes.file);
+    // An unchanged ADR an earlier version wrote looser is not rewritten, so tighten it in a private root. Through a
+    // handle opened without following links (one name, a regular file), so a link swapped in after the read is never
+    // the file that changes.
+    else if (isPrivateRoot(root)) {
+      const { fh } = await openReadableFile(path);
+      try {
+        if (((await fh.stat()).mode & 0o077) !== 0) await fh.chmod(modes.file);
+      } finally {
+        await fh.close();
+      }
+    }
     return rel;
   } finally {
     await release();
