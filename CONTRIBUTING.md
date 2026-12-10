@@ -84,12 +84,19 @@ where they quote it.
 By contributing, you agree that your contribution is licensed under the Apache License, Version 2.0, as section 5 of
 the license says.
 
+## Conduct
+
+Be kind and constructive in issues, pull requests and reviews. To report abuse, use GitHub's "Report content" on the
+comment, issue or pull request.
+
 ## Releasing (maintainers)
 
 1. On a branch, set the new version in all three places: `version` in `package.json`, `version` in
    `plugin/.claude-plugin/plugin.json` and `VERSION` in `src/core/output.ts` (`test/version.test.ts` fails if they
-   differ). In `CHANGELOG.md`, turn `Unreleased` into that version with today's date. Open a pull request and merge it
-   once it meets the merge criteria.
+   differ). Both READMEs show a real envelope with the version in it: `test/readme-example.test.ts` fails until the new
+   output is copied into them. In `CHANGELOG.md`, turn `Unreleased` into that version with today's date, and update
+   the links at its end: `[Unreleased]` compares `v<version>...HEAD`, and a new `[<version>]` line compares
+   `v<previous version>...v<version>`. Open a pull request and merge it once it meets the merge criteria.
 2. Check out the merged commit on `main` with a clean working tree (`git status` shows nothing) and CI green on it.
    Run `pnpm test:pack`, then `npm publish` (its `prepack` script builds `dist/`).
 3. Tag that same commit `v<version>`, push the tag, and create a GitHub release from that section of `CHANGELOG.md`.

@@ -51,11 +51,30 @@ async function run(argv: string[], now = "2026-12-06T12:00:00.000Z"): Promise<{ 
   return { exit, env: EnvelopeSchema.parse(JSON.parse(out)), out };
 }
 
+/** The same command without --json: what a person sees. */
+async function runText(argv: string[], now = "2026-12-06T12:00:00.000Z"): Promise<string> {
+  const [name, ...rest] = argv;
+  let out = "";
+  await COMMANDS[name!]!(rest, {
+    cwd: repo,
+    now,
+    exec: async () => {
+      throw new Error("sources and facts never run a process");
+    },
+    fetcher: (url) => fixtureFetcher(pages)(url),
+    stdout: (s) => (out += s),
+  });
+  return out;
+}
+
 const add = (url: string, key: string, quote: string) => run(["sources", "add", url, "--key", key, "--quote", quote, "--claim", "A claim."]);
 // Every `sources add` summary states what the conflict check compares.
 const NUMBERS_ONLY = "conflict check compares only the numbers in quotes under one key";
 // What a resolve_conflict action asks the person to run.
 const RESOLVE = ["flareplan", "facts", "resolve", "<fact to keep>", "--reason", "<why>"];
+// Wherever a fact is shown, the page's own words in it (heading, quote, context) are listed in untrusted[] too.
+const pageTextSources = (facts: unknown[]) =>
+  (facts as SourceFact[]).flatMap((f) => (["section", "quote", "context"] as const).filter((k) => f[k] !== "").map((k) => `${f.id}#${k}`));
 
 /** Runs `f` as if stdin were a terminal: vitest has none, and human-only verbs refuse to run without one. */
 async function atTerminal<T>(f: () => Promise<T>): Promise<T> {
@@ -94,6 +113,9 @@ describe("sources add", () => {
     expect(env.state).toBe("complete");
     expect(env.results).toEqual([expect.objectContaining({ kind: "SourceFact", origin: "added", freshness: "current", section: "Consistency" })]);
     expect(env.summary).toBe(`${(env.results[0] as SourceFact).id}: current; ${NUMBERS_ONLY}`);
+    const fact = env.results[0] as SourceFact;
+    expect(env.untrusted.map((u) => u.source)).toEqual(pageTextSources(env.results));
+    expect(env.untrusted).toContainEqual({ source: `${fact.id}#quote`, provenance: "documented", text: fact.quote });
   });
 
   const SKILL = "https://raw.githubusercontent.com/cloudflare/skills/000000000000000000000000000000000000a001/skills/cloudflare/SKILL.md";
@@ -112,6 +134,9 @@ describe("sources add", () => {
     expect(fact.freshness).toBe("conflict");
     expect(env.results).toEqual([fact, expect.objectContaining({ id: old.id, freshness: "stale" })]);
     expect(env.summary).toBe(`${fact.id}: conflict; ${NUMBERS_ONLY}; in conflict with ${old.id} (stale)`);
+    // The peer it names is shown too, so its page text is listed with the new fact's.
+    expect(env.untrusted.map((u) => u.source)).toEqual(pageTextSources(env.results));
+    expect(env.untrusted.map((u) => u.source)).toContain(`${old.id}#quote`);
     // Only the side marked conflict is blocked, and only it can be kept; keeping it sets the stale side aside.
     expect(env.actions).toEqual([expect.objectContaining({ kind: "resolve_conflict", blocking: [fact.id], do: { argv: RESOLVE }, options: [fact.id] })]);
   });
@@ -156,11 +181,13 @@ describe("sources add", () => {
     const fresh = await run(["sources", "add", SKILL, "--key", DAILY, "--quote", "Workers Free plan: 100,000 requests per day", "--claim", "100,000."], at(2));
     const fact = fresh.env.results[0] as SourceFact;
     expect([fresh.exit, fresh.env.state, fresh.env.summary]).toEqual([4, "blocked_on_human", `${fact.id}: current; ${NUMBERS_ONLY}`]);
+    expect(fresh.env.untrusted.map((u) => u.source)).toEqual(pageTextSources(fresh.env.results));
     expect(fresh.env.actions).toEqual([expect.objectContaining({ kind: "resolve_conflict", actor: "user", blocking: [docs.id], do: { argv: RESOLVE }, options: [docs.id] })]);
     expect((await run(["sources", "sync"], at(3))).exit).toBe(4);
     // A person keeps the docs at a terminal, which sets the stale skill quote aside.
     const kept = await atTerminal(() => run(["facts", "resolve", docs.id, "--reason", "The skill now states the docs' number."], at(4)));
     expect([kept.exit, kept.env.state, kept.env.summary]).toEqual([0, "complete", `${docs.id}: current; set aside ${old.id}`]);
+    expect(kept.env.untrusted.map((u) => u.source)).toEqual(pageTextSources(kept.env.results));
     // It stays ended: through a failed fetch of the skill page, its return, and a rewording that keeps the number.
     const steps: [string | undefined, Record<string, string>][] = [
       [undefined, { [old.id]: "stale", [docs.id]: "current", [fact.id]: "unavailable" }],
@@ -213,6 +240,7 @@ describe("sources add", () => {
     expect([refused.exit, refused.env.errors[0]?.code]).toEqual([2, "E_NEEDS_TTY"]);
     const done = await atTerminal(() => run(["facts", "review", fact.id], "2026-12-06T12:03:00.000Z"));
     expect([done.exit, done.env.results]).toEqual([0, [expect.objectContaining({ id: fact.id, needs_review: false, updated_by: "human" })]]);
+    expect(done.env.untrusted.map((u) => u.source)).toEqual(pageTextSources(done.env.results));
     const again = await atTerminal(() => run(["facts", "review", fact.id], "2026-12-06T12:04:00.000Z"));
     // Reviewing again changes nothing: the fact stays reviewed and not flagged.
     expect([again.exit, again.env.results]).toEqual([0, [expect.objectContaining({ id: fact.id, needs_review: false, review: "reviewed" })]]);
@@ -306,8 +334,15 @@ describe("facts", () => {
     const seed = (JSON.parse(readFileSync(fixture("../catalog/facts.seed.json"), "utf8")) as unknown[]).length;
     expect(list.results).toHaveLength(seed + 1);
     expect(list.summary).toBe(`${seed + 1} facts (seed ${seed}, added 1): current ${seed + 1}, stale 0, conflict 0, unavailable 0; needs_review 0; suspicious 0`);
-    expect((await run(["facts", "show", "SF-kv-no-atomic"])).env.results).toEqual([expect.objectContaining({ id: "SF-kv-no-atomic", origin: "seed" })]);
-    const hits = (await run(["facts", "search", "atomic", "kv"])).env.results as SourceFact[];
+    expect(list.untrusted.map((u) => u.source)).toEqual(pageTextSources(list.results));
+    // Without --json, a person sees the summary line, not every fact's page text.
+    expect(await runText(["facts", "list"])).toBe(`facts: complete - ${list.summary}\n`);
+    const shown = (await run(["facts", "show", "SF-kv-no-atomic"])).env;
+    expect(shown.results).toEqual([expect.objectContaining({ id: "SF-kv-no-atomic", origin: "seed" })]);
+    expect(shown.untrusted.map((u) => u.source)).toEqual(["SF-kv-no-atomic#section", "SF-kv-no-atomic#quote", "SF-kv-no-atomic#context"]);
+    const found = (await run(["facts", "search", "atomic", "kv"])).env;
+    expect(found.untrusted.map((u) => u.source)).toEqual(pageTextSources(found.results));
+    const hits = found.results as SourceFact[];
     expect(hits.map((f) => f.id)).toEqual(expect.arrayContaining(["SF-kv-no-atomic", expect.stringMatching(/^SF-kv-atomic-guidance-/)]));
     expect(hits.every((f) => /atomic/i.test(JSON.stringify(f)))).toBe(true);
   });
@@ -318,8 +353,16 @@ describe("facts", () => {
     expect((await run(["facts"])).exit).toBe(2);
   });
 
-  it("facts resolve needs one fact ID and --reason, and --reason belongs to resolve only", async () => {
-    for (const argv of [["facts", "resolve", "SF-kv-no-atomic"], ["facts", "resolve", "--reason", "x"], ["facts", "list", "--reason", "x"]]) {
+  it("each facts subcommand needs its arguments, and --reason belongs to resolve and retire only", async () => {
+    for (const argv of [
+      ["facts", "resolve", "SF-kv-no-atomic"],
+      ["facts", "resolve", "--reason", "x"],
+      ["facts", "retire", "SF-kv-no-atomic"],
+      ["facts", "list", "--reason", "x"],
+      ["facts", "show", "SF-kv-no-atomic", "--reason", "x"],
+      ["facts", "review", "SF-kv-no-atomic", "--reason", "x"],
+      ["facts", "search"],
+    ]) {
       const { exit, env } = await atTerminal(() => run(argv));
       expect([exit, env.errors[0]?.code], argv.join(" ")).toEqual([2, "E_VALIDATION"]);
     }

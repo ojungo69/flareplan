@@ -117,9 +117,9 @@ describe("Codex round-4 findings: watch scope, facts retire isolation and paths"
     expect(env.results[0]).not.toHaveProperty("context");
     expect(env.results[0]).not.toHaveProperty("claim");
     expect(env.untrusted).toEqual([
-      { source: "SF-retire-untrusted-0001", provenance: "documented", text: section },
-      { source: "SF-retire-untrusted-0001", provenance: "documented", text: quote },
-      { source: "SF-retire-untrusted-0001", provenance: "documented", text: context },
+      { source: "SF-retire-untrusted-0001#section", provenance: "documented", text: section },
+      { source: "SF-retire-untrusted-0001#quote", provenance: "documented", text: quote },
+      { source: "SF-retire-untrusted-0001#context", provenance: "documented", text: context },
     ]);
   });
 

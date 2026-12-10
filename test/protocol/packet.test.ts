@@ -50,9 +50,22 @@ describe("review --packet", () => {
     expect(packets[0]!.facts.map((f) => f.id)).toEqual(["SF-kv-no-atomic", "SF-kv-last-write-wins"]);
     expect(packets[1]!.facts.map((f) => f.id)).toEqual(["SF-d1-conditional-update"]);
     expect(packets[2]!.facts).toEqual([]);
-    // The quotes are third-party text: listed apart from the tool's own fields.
-    expect(env.untrusted.map((u) => u.source)).toEqual(packets.flatMap((p) => p.facts.map((f) => `${p.id}:${f.id}`)));
+    // The quotes and headings are third-party text: listed apart from the tool's own fields.
+    expect(env.untrusted.map((u) => u.source)).toEqual(packets.flatMap((p) => p.facts.flatMap((f) => [`${p.id}:${f.id}`, `${p.id}:${f.id}#section`])));
+    const heading = (packets[0]!.facts[0] as unknown as { section: string }).section;
+    expect(heading).not.toBe("");
+    expect(env.untrusted).toContainEqual({ source: `${packets[0]!.id}:SF-kv-no-atomic#section`, provenance: "documented", text: heading });
     expect(JSON.stringify(env.actions)).toBe("[]");
+  });
+
+  it("lists a cited fact's heading only when the fact has one", async () => {
+    await setFact("SF-kv-no-atomic", { section: "" });
+    const { env } = await t.run(["review", "--packet", d.id]);
+    const status = (env.results[0] as { packet: { id: string } }).packet.id;
+    const sources = env.untrusted.map((u) => u.source);
+    expect(sources).toContain(`${status}:SF-kv-no-atomic`);
+    expect(sources).not.toContain(`${status}:SF-kv-no-atomic#section`);
+    expect(sources).toContain(`${status}:SF-kv-last-write-wins#section`);
   });
 
   it("names the facts the catalog ties to each capability, and the answer's JSON Schema", async () => {

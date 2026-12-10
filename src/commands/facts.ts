@@ -3,7 +3,7 @@ import { knownAccountHashes } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
-import type { Untrusted } from "../core/schema/actions.ts";
+import type { Envelope, Untrusted } from "../core/schema/actions.ts";
 import type { SourceFact } from "../core/schema/records.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -13,23 +13,33 @@ import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 const SUBCOMMANDS = ["list", "show", "search", "resolve", "review", "retire"];
 
+/**
+ * The page's own words in each fact (heading, quote, context), listed in untrusted[] wherever a fact is shown
+ * (spec §13.2). The envelope clips each entry to 300 characters; the result keeps the whole text.
+ */
+export const factUntrusted = (facts: readonly SourceFact[]): Untrusted[] =>
+  facts.flatMap((f) => (["section", "quote", "context"] as const).flatMap((k) => (f[k] !== "" ? [{ source: `${f.id}#${k}`, provenance: "documented" as const, text: f[k] }] : [])));
+
 function summaryOf(facts: SourceFact[]): string {
   const n = (p: (f: SourceFact) => boolean) => facts.filter(p).length;
   const fresh = (["current", "stale", "conflict", "unavailable"] as const).map((fr) => `${fr} ${n((f) => f.freshness === fr)}`).join(", ");
   return `${facts.length} facts (seed ${n((f) => f.origin === "seed")}, added ${n((f) => f.origin === "added")}): ${fresh}; needs_review ${n((f) => f.needs_review)}; suspicious ${n((f) => f.suspicious_content)}`;
 }
 
+/** Whether `facts <sub>` got the arguments it takes; --reason belongs to resolve and retire only. */
+const usable = (sub: string | undefined, args: string[], reason: string | undefined): boolean =>
+  ((sub === "list" && args.length === 0) ||
+    (sub === "show" && args.length === 1) ||
+    (sub === "search" && args.length > 0) ||
+    (sub === "resolve" && args.length === 1 && reason !== undefined) ||
+    (sub === "review" && args.length === 1) ||
+    (sub === "retire" && args.length === 1 && reason !== undefined)) &&
+  (sub === "resolve" || sub === "retire" || reason === undefined);
+
 export const facts: Command = (argv, ctx) =>
   runCommand(ctx, "facts", argv, { reason: "string" }, async ({ flags, positionals: [sub, ...args], known }) => {
     const reason = typeof flags.reason === "string" ? flags.reason : undefined;
-    const usable =
-      (sub === "list" && args.length === 0) ||
-      (sub === "show" && args.length === 1) ||
-      (sub === "search" && args.length > 0) ||
-      (sub === "resolve" && args.length === 1 && reason !== undefined) ||
-      (sub === "review" && args.length === 1) ||
-      (sub === "retire" && args.length === 1 && reason !== undefined);
-    if (!usable || (sub !== "resolve" && sub !== "retire" && reason !== undefined)) {
+    if (!usable(sub, args, reason)) {
       throw new FlareplanError("E_VALIDATION", {
         path: "argv",
         expected: "flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id to keep> --reason <why> | facts review <SF-id> | facts retire <SF-id> --reason <why>",
@@ -50,14 +60,14 @@ export const facts: Command = (argv, ctx) =>
         ctx.now,
         { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) },
       );
-      return { parts: { results: [kept, ...setAside], actions: [], errors: [], summary: `${kept.id}: ${kept.freshness}; set aside ${setAside.map((f) => f.id).join(", ")}` } };
+      return { parts: { results: [kept, ...setAside], actions: [], errors: [], untrusted: factUntrusted([kept, ...setAside]), summary: `${kept.id}: ${kept.freshness}; set aside ${setAside.map((f) => f.id).join(", ")}` } };
     }
     if (sub === "review") {
       const id = assertId(args[0]!, "SF");
       // Only a person says a changed fact was looked at; sync sets the flag and never clears it.
       requireTty("facts review");
       const reviewed = await reviewFact(await openLedger(await stateRootFor(flags, ctx)), id, ctx.now);
-      return { parts: { results: [reviewed], actions: [], errors: [], summary: `${id}: reviewed by a person` } };
+      return { parts: { results: [reviewed], actions: [], errors: [], untrusted: factUntrusted([reviewed]), summary: `${id}: reviewed by a person` } };
     }
     if (sub === "retire") {
       const id = assertId(args[0]!, "SF");
@@ -81,10 +91,7 @@ export const facts: Command = (argv, ctx) =>
         updated_by: retired.updated_by,
         ...(retired.retired ? { retired: retired.retired } : {}),
       };
-      const untrusted: Untrusted[] = [retired.section, retired.quote, retired.context]
-        .filter((t) => t !== "")
-        .map((text) => ({ source: retired.id, provenance: "documented", text }));
-      return { parts: { results: [result], actions: [], errors: [], untrusted, summary: `${id}: retired` } };
+      return { parts: { results: [result], actions: [], errors: [], untrusted: factUntrusted([retired]), summary: `${id}: retired` } };
     }
     const all = await listFacts(await openLedger(await stateRootFor(flags, ctx)));
     let found = all;
@@ -101,5 +108,9 @@ export const facts: Command = (argv, ctx) =>
         return words.every((w) => text.includes(w));
       });
     }
-    return { parts: { results: found, actions: [], errors: [], summary: summaryOf(found) } };
+    return {
+      parts: { results: found, actions: [], errors: [], untrusted: factUntrusted(found), summary: summaryOf(found) },
+      // Without --json the whole list is its summary line, not every fact's page text.
+      ...(sub === "list" ? { render: (env: Envelope) => `${env.command}: ${env.state} - ${env.summary}` } : {}),
+    };
   });
