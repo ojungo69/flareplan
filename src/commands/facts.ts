@@ -26,17 +26,20 @@ function summaryOf(facts: SourceFact[]): string {
   return `${facts.length} facts (seed ${n((f) => f.origin === "seed")}, added ${n((f) => f.origin === "added")}): ${fresh}; needs_review ${n((f) => f.needs_review)}; suspicious ${n((f) => f.suspicious_content)}`;
 }
 
+/** Whether `facts <sub>` got the arguments it takes; --reason belongs to resolve and retire only. */
+const usable = (sub: string | undefined, args: string[], reason: string | undefined): boolean =>
+  ((sub === "list" && args.length === 0) ||
+    (sub === "show" && args.length === 1) ||
+    (sub === "search" && args.length > 0) ||
+    (sub === "resolve" && args.length === 1 && reason !== undefined) ||
+    (sub === "review" && args.length === 1) ||
+    (sub === "retire" && args.length === 1 && reason !== undefined)) &&
+  (sub === "resolve" || sub === "retire" || reason === undefined);
+
 export const facts: Command = (argv, ctx) =>
   runCommand(ctx, "facts", argv, { reason: "string" }, async ({ flags, positionals: [sub, ...args], known }) => {
     const reason = typeof flags.reason === "string" ? flags.reason : undefined;
-    const usable =
-      (sub === "list" && args.length === 0) ||
-      (sub === "show" && args.length === 1) ||
-      (sub === "search" && args.length > 0) ||
-      (sub === "resolve" && args.length === 1 && reason !== undefined) ||
-      (sub === "review" && args.length === 1) ||
-      (sub === "retire" && args.length === 1 && reason !== undefined);
-    if (!usable || (sub !== "resolve" && sub !== "retire" && reason !== undefined)) {
+    if (!usable(sub, args, reason)) {
       throw new FlareplanError("E_VALIDATION", {
         path: "argv",
         expected: "flareplan facts list | facts show <SF-id> | facts search <word>... | facts resolve <SF-id to keep> --reason <why> | facts review <SF-id> | facts retire <SF-id> --reason <why>",
