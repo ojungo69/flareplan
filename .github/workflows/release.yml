@@ -1,0 +1,58 @@
+name: Release
+
+# Runs when a version tag is pushed. It checks that the tag names the version in package.json and that the tagged commit
+# is on main, tests the package, and stages it on npm through npm's trusted publishing: npm trusts this workflow file
+# (`npm trust github flareplan --file release.yml --allow-stage-publish`), so no npm token is stored in the repository.
+# A staged version is not public: a maintainer approves it with 2FA (`npm stage list flareplan`, then
+# `npm stage approve <stage-id>`), as CONTRIBUTING.md "Releasing" describes.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    name: stage on npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # npm's trusted publishing exchanges this OIDC token for a short-lived token that can only stage this package.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: the tag names package.json's version, on a commit of main
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in package.json."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tagged commit is not on main: tag a merged commit (CONTRIBUTING.md, Releasing)."
+            exit 1
+          fi
+      # main's CI ran the full suite on this commit before it merged; these repeat the checks on what ships.
+      - run: pnpm typecheck
+      - name: npm package (pack, install, run)
+        run: pnpm test:pack
+      # Staged publishing needs npm 11.15 or later; the version is pinned so the release does not change under us.
+      - run: npm install -g npm@12.2.3
+      - name: stage on npm (approved later by a maintainer with 2FA)
+        run: npm stage publish

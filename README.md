@@ -63,6 +63,11 @@ npm install -g flareplan
 flareplan --version
 ```
 
+With Bun, `bun add -g flareplan` installs it from the same npm package, and `bunx flareplan --version` runs it without
+installing. `bunx` uses Node when Node is installed; `bunx --bun flareplan` runs FlarePlan on Bun's runtime, where CI
+installs the package and runs `init` and `check` (`scripts/bun-smoke.sh`). The plugin steps below use npm's global
+folder.
+
 ### With Claude Code
 
 The npm package carries the Claude Code plugin. Add it from the installed package:
