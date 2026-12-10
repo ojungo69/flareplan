@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -80,6 +80,13 @@ describe("resolveStateRoot", () => {
     expect(existsSync(elsewhere)).toBe(false);
   });
 
+  it("states where a state root may be without naming the checkout's or the home's absolute path", async () => {
+    const e = await resolveStateRoot({ repo, stateDir: join(base, "elsewhere") }).catch((x: unknown) => x);
+    const expected = String((e as { info?: { expected?: unknown } }).info?.expected ?? (e as { expected?: unknown }).expected);
+    expect(expected).toContain("FLAREPLAN_HOME");
+    expect(expected).not.toContain(base);
+  });
+
   it("rejects a repo .flareplan that is a symlink, wherever it points", async () => {
     await symlink(outside, join(repo, ".flareplan"));
     expect(await codeOf(resolveStateRoot({ repo }))).toBe("E_SYMLINK");
@@ -150,6 +157,20 @@ describe("writeFileAtomic", () => {
 });
 
 describe("appendFileSafe", () => {
+  it("tightens a file an earlier version created loose when it appends with a private mode, and only then", async () => {
+    const loose = join(outside, "loose.jsonl");
+    await writeFile(loose, "");
+    await chmod(loose, 0o644);
+    await appendFileSafe(loose, '{"a":1}', 0o600);
+    expect((await stat(loose)).mode & 0o777).toBe(0o600);
+    // Outside a private root (the default mode) a file keeps whatever mode it has, such as a checkout's 0664.
+    const shared = join(outside, "shared.jsonl");
+    await writeFile(shared, "");
+    await chmod(shared, 0o664);
+    await appendFileSafe(shared, '{"a":1}');
+    expect((await stat(shared)).mode & 0o777).toBe(0o664);
+  });
+
   it("appends one line per call", async () => {
     const file = join(outside, "events.jsonl");
     await appendFileSafe(file, '{"a":1}');

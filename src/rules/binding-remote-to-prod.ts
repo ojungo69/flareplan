@@ -13,7 +13,7 @@ export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
   summary:
     "A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.",
-  version: 9,
+  version: 10,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -49,14 +49,14 @@ export const bindingRemoteToProd: Rule = {
         const evidence = [{ type: "config" as const, file: config.file, path: configKeyOf(b) }];
         const base = { subject, provenance: "observed" as const, freshness: "current" as const, evidence, scope };
         if (b.remote === null) {
-          // A spread or computed part in its entry may set `remote: true` and a production resource.
+          // A spread, a computed part or a __proto__ key in its entry may set `remote: true` and a production resource.
           unread.add(configKeyOf(b));
           out.push(
             result(bindingRemoteToProd, {
               ...base,
               status: "unknown",
               severity: "critical",
-              message: `${subject} is written with a spread or a computed part, so whether it is remote, and which resource it uses, is not known: if it is remote, a local run uses the real resource, which may be production's.`.slice(0, 500),
+              message: `${subject}'s remote flag is not written as a key of its own entry (a spread, a computed part or a __proto__ key may set it), so whether it is remote, and which resource it uses, is not known: if it is remote, a local run uses the real resource, which may be production's.`.slice(0, 500),
               actions: [askUser(subject, "remote_binding_flag_unknown", { env: env.name }, "the config writes this binding's remote flag and resource literally")],
             }),
           );

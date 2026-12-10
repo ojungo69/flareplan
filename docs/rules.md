@@ -16,7 +16,7 @@
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
 | `binding.declared-vs-used` | deterministic | reviewed | 37 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
-| `binding.remote-to-prod` | deterministic | reviewed | 9 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
+| `binding.remote-to-prod` | deterministic | reviewed | 10 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
@@ -26,7 +26,7 @@
 | `queues.idempotency` | heuristic | reviewed | 38 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
 | `d1.check-then-act` | heuristic | reviewed | 53 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
 | `kv.flag-propagation` | heuristic | reviewed | 48 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
-| `do.class-declaration` | heuristic | draft | 34 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
+| `do.class-declaration` | heuristic | draft | 36 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
 | `config.plaintext-secret` | heuristic | draft | 4 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
 | `queues.consumer-dlq` | heuristic | draft | 17 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
 
@@ -54,7 +54,7 @@ Facts it rests on:
 
 A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.
 
-- deterministic, reviewed, version 9.
+- deterministic, reviewed, version 10.
 - Products: workers.
 - Reads: config, settings.
 
@@ -255,7 +255,7 @@ Facts it rests on:
 
 Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.
 
-- heuristic, draft, version 34.
+- heuristic, draft, version 36.
 - Products: durable-objects.
 - Reads: config, code.
 
@@ -263,6 +263,7 @@ Limits:
 
 - Draft: a fail here does not count toward --strict.
 - Bindings with a script_name point at another Worker's class and are not checked.
+- A binding whose script_name is empty or not written as a string key of its own entry (a spread, a __proto__ key, a value that is not a string) is unknown: it may name this Worker's class. Its result names the binding by its place in the config, not by its name.
 - Each environment's own declaration is read as the config reader reports it, without re-applying inheritance.
 - A migrations-only declaration is reported as not_applicable with severity info: it is legacy but still works, and a heuristic rule cannot pass.
 

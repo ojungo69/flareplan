@@ -1,9 +1,9 @@
-import { basename, sep } from "node:path";
+import { basename } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { targetLabel } from "../collect/account/identity.ts";
 import { assertKey, KEY_RE } from "../core/ids.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { cleanOrphanPublishLink, createFileExclusive, readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
+import { cleanOrphanPublishLink, createFileExclusive, isPrivateRoot, readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { updateRegistry } from "../core/registry.ts";
 import { ProjectSettings } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
@@ -52,7 +52,7 @@ async function initInputs(root: StateRoot, requested: string | undefined): Promi
   }
   // The directories first: safePath refuses a planted symlink before anything is created through it.
   // A state root inside the private home follows the home's modes (spec §6.1): 0700 directories, 0600 files.
-  const priv = root.root.startsWith(root.home + sep);
+  const priv = isPrivateRoot(root);
   for (const dir of DIRS) await mkdir(await safePath(root.root, dir), { recursive: true, ...(priv ? { mode: 0o700 } : {}) });
   // Own file, so an edit by the user survives a second init: only whether it exists matters, never what it holds.
   await createFileExclusive(await safePath(root.root, ".gitattributes"), "ledger/events.jsonl merge=union\n", priv ? 0o600 : undefined, journalDir);

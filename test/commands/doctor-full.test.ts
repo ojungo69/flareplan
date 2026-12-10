@@ -2,6 +2,7 @@ import { chmod, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { problemResult, walk, walkHome, type Walk } from "../../src/commands/doctor.ts";
+import { actionsOf } from "../../src/core/actions.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot } from "../../src/core/paths.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
@@ -230,9 +231,23 @@ describe("ledger edited outside FlarePlan", { timeout: 30_000 }, () => {
       const hit = checks(r.env?.results).filter((c) => c.rule === "ledger.out_of_band_edit");
       expect(hit).toHaveLength(1);
       expect(hit[0]).toMatchObject({ status: "fail", severity: "high", subject: `ledger/decisions/${file}` });
-      expect(hit[0]?.actions[0]).toMatchObject({ kind: "resolve_conflict", actor: "user", options: ["restore-from-git", "review-again"] });
+      expect(hit[0]?.actions[0]).toMatchObject({ kind: "resolve_conflict", actor: "user", options: ["restore-from-git", "delete-and-review-again"] });
       expect(r.exit).toBe(4);
     }
+  });
+
+  it("offers deleting and reviewing again only for a decision: review records nothing else", () => {
+    const fact = problemResult("out_of_band_edit", "ledger/facts/SF-kv-no-atomic.json");
+    const impact = problemResult("out_of_band_edit", "ledger/impacts/IMP-x.json");
+    const decision = problemResult("out_of_band_edit", "ledger/decisions/DEC-x.json");
+    for (const r of [fact, impact]) {
+      expect(r.actions[0]).toMatchObject({ options: ["restore-from-git"], why: { template: "state_out_of_band_edit" } });
+      expect(r.message).not.toContain("delete");
+    }
+    expect(decision.actions[0]).toMatchObject({ options: ["restore-from-git", "delete-and-review-again"], why: { template: "state_out_of_band_edit_decision" } });
+    // The envelope merges Actions with one why and unites their options: a fact's must stay apart from a decision's.
+    const merged = actionsOf([fact, impact, decision]);
+    expect(merged.find((a) => a.why.template === "state_out_of_band_edit")?.options).toEqual(["restore-from-git"]);
   });
 });
 

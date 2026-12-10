@@ -1,6 +1,6 @@
 import { digestText, type Digest } from "../../core/canonical.ts";
 import { FlareplanError } from "../../core/errors.ts";
-import { containsHomePath, readFileCapped, safePath } from "../../core/paths.ts";
+import { containsHomePath, isSecretsFile, readFileCapped, safePath } from "../../core/paths.ts";
 import type { Scope } from "../../core/schema/common.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
@@ -17,6 +17,11 @@ const MAX_BRACKET_DEPTH = 1000;
 const item = (s: string) => s.slice(0, 300);
 
 async function readCapped(repo: string, rel: string, notExamined: NotExamined): Promise<string | null> {
+  // `config:` in flareplan.yaml names this file: it is never a secrets file, whatever its extension (spec §8.1).
+  if (isSecretsFile(rel)) {
+    notExamined.push({ item: rel.slice(0, 300), reason: "other" });
+    return null;
+  }
   try {
     return await readFileCapped(await safePath(repo, rel), MAX_CONFIG_BYTES);
   } catch (e) {

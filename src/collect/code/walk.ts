@@ -1,7 +1,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { FlareplanError } from "../../core/errors.ts";
-import { containsHomePath, readFileCapped, safePath } from "../../core/paths.ts";
+import { containsHomePath, isSecretsFile, readFileCapped, safePath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
@@ -47,7 +47,6 @@ function reasonOf(e: unknown): NotExamined[number]["reason"] {
 
 // Files that hold real values (`.dev.vars`, `.dev.vars.staging`, `.env.local`, …): only the two example files are
 // read, by exact name (spec §8.1). Matched in lower case, since macOS volumes open `.DEV.VARS` as `.dev.vars`.
-const SECRET_FILE = /^\.(?:dev\.vars(?:\..*)?|env)/;
 const EXAMPLE_FILES = new Set([".dev.vars.example", ".env.example"]);
 
 /** A file under the repo, never through a symlink (spec §8.1); null and a scope entry when it cannot be read. */
@@ -58,7 +57,8 @@ export async function readInside(repo: string, rel: string, maxBytes: number, no
   }
   // The single read path, so a config `main` or an import cannot point it at a secrets file.
   const name = posix.basename(posix.normalize(rel.replaceAll("\\", "/")));
-  if (SECRET_FILE.test(name.toLowerCase()) && !EXAMPLE_FILES.has(name)) {
+  // isSecretsFile folds case and NFKC, as a case-insensitive volume opens `.dev.var\u017f` (a long s) as `.dev.vars`.
+  if (isSecretsFile(rel) && !EXAMPLE_FILES.has(name)) {
     notExamined.push({ item: rel.slice(0, 300), reason: "other" });
     return null;
   }
