@@ -230,7 +230,7 @@ describe("ledger edited outside FlarePlan", { timeout: 30_000 }, () => {
       const hit = checks(r.env?.results).filter((c) => c.rule === "ledger.out_of_band_edit");
       expect(hit).toHaveLength(1);
       expect(hit[0]).toMatchObject({ status: "fail", severity: "high", subject: `ledger/decisions/${file}` });
-      expect(hit[0]?.actions[0]).toMatchObject({ kind: "resolve_conflict", actor: "user", options: ["restore-from-git", "review-again"] });
+      expect(hit[0]?.actions[0]).toMatchObject({ kind: "resolve_conflict", actor: "user", options: ["restore-from-git", "delete-and-review-again"] });
       expect(r.exit).toBe(4);
     }
   });

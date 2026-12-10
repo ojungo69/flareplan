@@ -86,8 +86,10 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>): Bind
     return isObj(x) ? x : {};
   };
   // Left out, `remote` is false (Wrangler's default). In a cleared entry of a kind that can be remote, it is not known
-  // unless written after the spread.
-  const remote = (b: Obj, key: string) => (Object.hasOwn(b, "remote") ? b.remote === true : cleared.has(b) && REMOTE_KEYS.has(key) ? null : false);
+  // unless written after the spread. Nor in an entry with a `__proto__` key: a reader that assigns keys (JSON.parse and
+  // jsonc-parser's parse do) makes it the prototype, so a `remote: true` inside it reads as the entry's own.
+  const remote = (b: Obj, key: string) =>
+    Object.hasOwn(b, "remote") ? b.remote === true : (cleared.has(b) || Object.hasOwn(b, "__proto__")) && REMOTE_KEYS.has(key) ? null : false;
   // An optional ID or script left out is null; "" when the config does not state it literally: a value that is not a
   // string, or one a spread in a cleared entry may set because it is not written after the spread.
   const optional = (b: Obj, key: string) => {

@@ -6,7 +6,7 @@ import { canonicalize, type Digest, digest } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
 import { assertId, type IdKind } from "./ids.ts";
 import { acquireLock } from "./lock.ts";
-import { appendFileSafe, openReadableFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
+import { appendFileSafe, openReadableFile, readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "./paths.ts";
 import { parseInput } from "./schema/parse.ts";
 import { ChangeImpact, Decision, LedgerEvent, SourceFact, type UpdatedBy } from "./schema/records.ts";
 
@@ -91,6 +91,16 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 
 export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } = {}): Promise<Ledger> {
   const lockWaitMs = opts.lockWaitMs ?? 5000;
+
+  /**
+   * Whether the stored record's raw JSON still hashes to its revision. A record edited outside FlarePlan does not, and
+   * a write must never build a new revision on it: the edit would get a fresh revision and an event, and nothing would
+   * report it again.
+   */
+  async function editedOutOfBand(kind: LedgerKind, id: string): Promise<boolean> {
+    const rec = parseJsonObject(await readFileCapped(await safePath(root.root, recordRel(kind, id)), MAX_RECORD_BYTES));
+    return rec === null || revisionOf(rec) !== rec.revision;
+  }
 
   async function readRecord<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null> {
     const rel = recordRel(kind, id);
@@ -237,12 +247,28 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
       const rel = recordRel(kind, content.id);
       const path = await safePath(root.root, rel);
       const eventsPath = await safePath(root.root, EVENTS_REL);
-      await mkdir(dirname(path), { recursive: true });
+      const modes = rootModes(root);
+      await mkdir(dirname(path), { recursive: true, ...modes.dir });
       const release = await lock();
       try {
         const current = (await readRecord(kind, content.id))?.revision ?? null;
         if (current !== opts.expectRevision) {
           throw new FlareplanError("E_REVISION_CONFLICT", { path: rel, expected: opts.expectRevision ?? "none", got: current ?? "none" });
+        }
+        if (current !== null && (await editedOutOfBand(kind, content.id))) {
+          throw new FlareplanError("E_VALIDATION", {
+            path: rel,
+            expected: "a record whose content matches its revision: restore it from git, or delete it and record it again",
+            got: "out_of_band_edit",
+            fix: makeAction(`ledger:edited:${content.id}`, {
+              kind: "resolve_conflict",
+              actor: "user",
+              blocking: [content.id],
+              template: "state_out_of_band_edit",
+              argv: ["doctor"],
+              doneWhen: `doctor reports no out_of_band_edit for ${rel}`,
+            }),
+          });
         }
         const base = { ...content, kind, schema_version: 1, parent_revision: current, updated_at: opts.now, updated_by: opts.actor };
         // Validate first, then hash the parsed record: zod strips unknown keys (and any stale revision or
@@ -255,8 +281,8 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         if (Buffer.byteLength(line) > MAX_EVENT_BYTES) {
           throw new FlareplanError("E_VALIDATION", { path: EVENTS_REL, expected: `a ledger event of at most ${MAX_EVENT_BYTES} bytes`, got: "too_large" });
         }
-        await writeFileAtomic(path, serialize(record));
-        await appendFileSafe(eventsPath, line);
+        await writeFileAtomic(path, serialize(record), modes.file);
+        await appendFileSafe(eventsPath, line, modes.file);
         return record;
       } finally {
         await release();

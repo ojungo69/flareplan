@@ -1,4 +1,6 @@
-import { resolve } from "node:path";
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import type { ExecFn, Fetcher } from "../core/io.ts";
@@ -117,6 +119,24 @@ export interface CommandOutput {
   render?: (env: Envelope) => string;
 }
 
+/**
+ * An error's `path` as the user should see it: relative to the working directory, or under `~` for the home
+ * directory, never the checkout's absolute location (no home paths in output). JSON pointers ("/links/code"),
+ * relative paths and labels such as "argv" do not start with either base and stay as they are.
+ */
+export function shownPath(path: string, cwds: readonly string[], home = homedir()): string {
+  const under = (base: string) => path === base || path.startsWith(base.endsWith(sep) ? base : base + sep);
+  for (const base of cwds) if (under(base)) return relative(base, path) || ".";
+  return home.length > 1 && under(home) ? `~${path.slice(home.length)}` : path;
+}
+
+async function withShownPaths(errors: readonly ErrorInfo[], cwd: string): Promise<ErrorInfo[]> {
+  if (!errors.some((e) => typeof e.path === "string")) return [...errors];
+  // Both spellings of the working directory: an error built from a resolved path (/private/var/…) names the same place.
+  const cwds = [...new Set([cwd, await realpath(cwd).catch(() => cwd)])];
+  return errors.map((e) => (typeof e.path === "string" ? { ...e, path: shownPath(e.path, cwds) } : e));
+}
+
 /** Runs a command body and always prints exactly one envelope; nothing thrown escapes, and no third-party error text is printed. */
 export async function runCommand(
   ctx: CommandContext,
@@ -140,10 +160,11 @@ export async function runCommand(
   try {
     const args = parseFlags(argv, own);
     const out = await body({ ...args, known });
-    built = buildEnvelope(command, out.parts, { allowNeeds: args.flags["allow-needs"] === true, known });
+    const parts = { ...out.parts, errors: await withShownPaths(out.parts.errors, ctx.cwd) };
+    built = buildEnvelope(command, parts, { allowNeeds: args.flags["allow-needs"] === true, known });
     render = out.render;
   } catch (e) {
-    const errors: ErrorInfo[] = e instanceof FlareplanError ? [...e.infos] : [{ code: "E_INTERNAL" }];
+    const errors: ErrorInfo[] = e instanceof FlareplanError ? await withShownPaths(e.infos, ctx.cwd) : [{ code: "E_INTERNAL" }];
     built = buildEnvelope(command, { results: [], actions: [], errors, summary: e instanceof FlareplanError ? e.code : "internal error" });
   }
   ctx.stdout(json || !render ? printEnvelope(built.envelope, json ? "json" : "text", known) : redactOutput(`${render(built.envelope)}\n`, known));

@@ -36,7 +36,7 @@ const MESSAGES: Record<Problem, string> = {
   state_root_outside: "The state root resolves outside the repository and the FlarePlan home. Fix the symlink or --state-dir.",
   too_many_entries: "The state root holds more entries than doctor scans, so the rest is unchecked. Remove old files, or inspect the rest by hand.",
   depth_limit: "A directory nests deeper than doctor scans, so what is below it is unchecked. Flatten it or inspect it by hand.",
-  out_of_band_edit: "This ledger file was edited outside FlarePlan: its content no longer matches its revision. Restore it from git, or re-run review to write it again.",
+  out_of_band_edit: "This ledger file was edited outside FlarePlan: its content no longer matches its revision. FlarePlan writes no new revision on it. Restore it from git, or delete it and run review again to record it anew.",
   bad_schema: "This ledger file is not a valid FlarePlan record. Restore it from git.",
   bad_id: "This ledger file name is not a valid record ID, or does not match its content. Remove or rename it.",
   missing_event: "This ledger record has no matching entry in events.jsonl: a write was interrupted after the record changed. Restore the record from git.",
@@ -71,7 +71,7 @@ export function problemResult(problem: Problem, path: string): CheckResult {
     template: `state_${problem}`,
     argv: ["doctor"],
     doneWhen: `doctor reports no ${problem} for this path`,
-    ...(problem === "out_of_band_edit" ? { options: ["restore-from-git", "review-again"] } : {}),
+    ...(problem === "out_of_band_edit" ? { options: ["restore-from-git", "delete-and-review-again"] } : {}),
   });
   return {
     rule,

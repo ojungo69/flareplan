@@ -6,6 +6,25 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+Found by an audit of the trust boundaries; each fix comes with a test under `test/audit/` that failed before it.
+
+- A ledger write no longer builds a new revision on a record edited outside FlarePlan. Before, `attest` copied a
+  hand-edited decision forward, so the edit (for example `reviewed_by_human: true`) got a fresh revision and was no
+  longer reported. `doctor`'s remedy for `out_of_band_edit` is now to restore the file from git, or delete it and run
+  `review` again (`review` alone could carry a hand-written `condition_reviews` forward).
+- Appending a ledger event refuses a file with a second name (a hard link), as reads already did: the line could
+  land in a file outside the state root.
+- `config:` in `flareplan.yaml` can no longer name a secrets file (`.dev.vars*`, `.env*`, any extension), and the code
+  scan's secrets check folds names the way `isSecretsFile` does, so `.dev.var\u017f` (a long s, which a
+  case-insensitive volume opens as `.dev.vars`) is not read either.
+- A binding with a `__proto__` key has an unknown `remote` setting, as a reader that assigns keys can take a
+  `remote: true` from it; `attest` then asks for `--allow-remote`.
+- Error paths are shown relative to the working directory, or under `~`, never as the checkout's absolute location.
+- A state root inside `FLAREPLAN_HOME` keeps 0700 directories and 0600 files for every file FlarePlan writes there,
+  not only for what `init` creates.
+
 ## [0.1.0] - 2026-12-10
 
 The first release.

@@ -41,6 +41,13 @@ export interface StateRoot {
   home: string;
 }
 
+/** A state root inside FLAREPLAN_HOME follows the home's modes (spec §6.1): 0700 directories, 0600 files. */
+export const isPrivateRoot = (root: StateRoot): boolean => root.root.startsWith(root.home + sep);
+
+/** The mode of a new file and the options of a new directory under this state root. */
+export const rootModes = (root: StateRoot): { file: number; dir: { mode?: number } } =>
+  isPrivateRoot(root) ? { file: 0o600, dir: { mode: 0o700 } } : { file: 0o644, dir: {} };
+
 export function flareplanHome(): string {
   const env = process.env.FLAREPLAN_HOME;
   return env ? resolve(env) : join(homedir(), ".flareplan");
@@ -329,19 +336,22 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
   }
 }
 
-/** Appends `line` plus a newline if it lacks one. */
-export async function appendFileSafe(path: string, line: string): Promise<void> {
+/** Appends `line` plus a newline if it lacks one; `mode` applies when the file is created. */
+export async function appendFileSafe(path: string, line: string, mode = 0o644): Promise<void> {
   let fh;
   try {
     // O_NONBLOCK keeps a planted FIFO from hanging the open; regular files ignore it.
     const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-    fh = await open(path, flags, 0o644);
+    fh = await open(path, flags, mode);
   } catch (e) {
     if (errno(e) === "ELOOP") throw new FlareplanError("E_SYMLINK", { path, got: "symlink" });
     throw e;
   }
   try {
-    if (!(await fh.stat()).isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
+    const st = await fh.stat();
+    if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: "not_a_regular_file" });
+    // A second name (a hard link) would carry the line into a file outside the state root, as reads refuse too.
+    if (st.nlink > 1) throw new FlareplanError("E_NOT_ALLOWED", { path, expected: "a file with one name (a hard link can lead outside the state root)", got: "hard_link" });
     await fh.writeFile(line.endsWith("\n") ? line : `${line}\n`, "utf8");
   } finally {
     await fh.close();
