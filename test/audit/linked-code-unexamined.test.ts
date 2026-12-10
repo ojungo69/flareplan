@@ -6,6 +6,7 @@
 // The end-to-end form of the KV case (check says done, exit 0) is test/audit/degrade-code-scan.test.ts.
 import { describe, expect, it } from "vitest";
 import type { Model } from "../../src/core/schema/model.ts";
+import { nextActions } from "../../src/protocol/next.ts";
 import { d1CheckThenAct } from "../../src/rules/d1-check-then-act.ts";
 import { kvAtomicRequirement } from "../../src/rules/kv-atomic-requirement.ts";
 import { kvFlagPropagation } from "../../src/rules/kv-flag-propagation.ts";
@@ -42,5 +43,21 @@ describe("a requirement linked to code in a file the scan could not examine", ()
     const degraded = unexamined(m, file);
     expect(degraded.code.scope.not_examined.map((n) => n.item)).toContain(file);
     expect(about(rule.evaluate(degraded))).toEqual(["unknown"]);
+  });
+
+  it.each([
+    ["kv-booking-linked", kvAtomicRequirement],
+    ["d1-race-linked", d1CheckThenAct],
+    ["flag-short", kvFlagPropagation],
+  ] as [string, Rule][])("%s: next --for the requirement lists the Action that resolves the unknown", (fixture, rule) => {
+    const m = heuristicModel(fixture);
+    const [req] = m.requirements;
+    const key = req!.input.links!.code![0]!;
+    const degraded = unexamined(m, key.slice(key.indexOf(":") + 1, key.lastIndexOf("#")));
+    const results = rule.evaluate(degraded);
+    const asked = results.flatMap((r) => r.actions).filter((a) => a.why.template === "code_not_examined");
+    expect(asked).toHaveLength(1); // control: the unknown carries it
+    const { waiting_on_user } = nextActions(degraded, results, { for: req!.id });
+    expect(waiting_on_user.map((a) => a.id)).toContain(asked[0]!.id);
   });
 });

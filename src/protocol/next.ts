@@ -9,7 +9,7 @@ import { CodeKey, type Severity } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
 import { linkCodeAction } from "./requirements.ts";
-import { codeScanGaps, controlReview, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
+import { citeReview, codeScanGaps, controlReview, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
 import { type ObligationKind, obligationKey, obligationTemplate } from "../rules/templates.ts";
 
 // flareplan next (spec §13.3): every pending Action in one ranked list, split into what the agent can do now and
@@ -52,7 +52,17 @@ function recordActions(m: Model, results: readonly CheckResult[], impacts: reado
     for (const o of d.obligations) {
       // A waiver is a person's call and is not undone here; a current strong pass needs nothing more.
       if (o.candidate !== d.selected || o.status === "waived") continue;
-      if (obligationCurrent(m, d, o).current) continue;
+      const fresh = obligationCurrent(m, d, o);
+      if (fresh.current) continue;
+      // Running the test again cannot make it count for code no claim cites; one review of the decision can.
+      if (fresh.reason === "uncited") {
+        blockedAttest.add(o.id);
+        if (!reviewedDecisions.has(d.id)) {
+          reviewedDecisions.add(d.id);
+          out.push(citeReview(d, o, fresh.subject));
+        }
+        continue;
+      }
       if (m.code) {
         const depDrift = staleCodeDeps(m, d);
         const gaps = codeScanGaps(m.code);

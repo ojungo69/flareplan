@@ -262,7 +262,9 @@ describe("Codex round-38 findings", () => {
 
         await run(s, ["init"]);
         const first = await run(s, ["check"]);
-        expect(first.env.state).toBe("needs_input");
+        // Not complete: the requirement's linked src/booking.ts is no longer examined either, and the Action that asks a
+        // person to restore it blocks the requirement, so check waits on a person.
+        expect(first.env.state).toBe("blocked_on_human");
         expect(first.env.results).toContainEqual(
           expect.objectContaining({ rule: "binding.declared-vs-used", subject: "default.BOOKINGS", status: "pass" }),
         );

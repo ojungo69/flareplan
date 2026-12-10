@@ -17,8 +17,9 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 - `check --strict` always counts a `fail` a person recorded (a manual reconsider-when condition judged to hold), as it
   already counted ledger problems: `--strict` drops only draft rules' fails (decision 17 of
-  `docs/superpowers/specs/2026-12-10-audit-decisions.md`).
-- `report` returns the same Actions as `check` and exits as `check` does: 4 while Actions remain (unless
+  `docs/superpowers/specs/2026-12-10-audit-decisions.md`). Manual conditions are evaluated only with `--full`, so it is
+  `check --strict --full` that counts such a `fail`.
+- `report` returns the same Actions as `check` without `--full` and exits as it does: 4 while Actions remain (unless
   `--allow-needs`), else 1 for a counted `fail`, else 0. The report is still printed. Before, it always said `complete`
   with exit code 0, even when the results it holds had unknowns (decision 18).
 
@@ -26,9 +27,17 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 - The report (JSON, Markdown and HTML) and the ADR no longer present a strong pass as passed once the code or the test
   changed after its run, or the code scan cannot confirm it: the report counts it under `stale`, and the ADR line and
-  the HTML proof table mark it `stale`.
-- A change impact's `remaining_concerns` lists weak passes and stale strong passes, not only open and failed
+  the HTML proof table mark it `stale`. A strong pass on code no claim of the decision cites, which the rules do not
+  count, is counted and marked `uncited`, and `next` and `explain` ask for the review that cites the code, not for an
+  `attest` that could not change it.
+- A change impact's `remaining_concerns` lists weak passes and stale or uncited strong passes, not only open and failed
   obligations.
+- A manual condition judged to hold stays a `fail` of `check --full` after its impact is triaged, and now says how to
+  clear it: a person judges it again with `decision judge … --does-not-hold`. Before, that `fail` had no Action. As the
+  Action waits on a person, `check --full` then exits 4, not 1 (1 with `--allow-needs`).
+- `next --for <REQ>` lists the Action of a requirement whose linked code the scan could not examine. The Action now
+  blocks the requirement, and since it asks a person to make the file readable, the state is `blocked_on_human` instead
+  of `needs_input` (exit code 4 either way).
 - A requirement linked to code in a file the scan could not examine (a syntax error, no read permission) no longer
   makes `kv.atomic-requirement`, `d1.check-then-act` and `kv.flag-propagation` silent: each such linked key is
   `unknown` until the scan examines the file. Before, `check` could say `complete`.

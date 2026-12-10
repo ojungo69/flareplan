@@ -68,7 +68,7 @@ export const HELP = {
   changes: { summary: "Impacts of changes on recorded decisions.", usage: ["flareplan changes"] },
   change: { summary: "The agent's verdict on one impact.", usage: ["flareplan change triage IMP-… --verdict <verdict>"] },
   cost: { summary: "A price-list estimate from usage.yaml, never an invoice.", usage: ["flareplan cost [--account]"] },
-  report: { summary: "The records as Markdown, JSON or HTML; Actions and exit code as for check.", usage: ["flareplan report [--format md|json|html]"] },
+  report: { summary: "The records as Markdown, JSON or HTML; Actions and exit code as for check without --full.", usage: ["flareplan report [--format md|json|html]"] },
   doctor: { summary: "Checks the state root, the private home and the ledger for damage or hand edits.", usage: ["flareplan doctor"] },
   decision: {
     summary: "Person-only: marks a decision reviewed, or judges a manual reconsider-when condition.",

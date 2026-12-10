@@ -12,7 +12,7 @@ import { codeScanGaps, staleCodeDeps } from "../../src/rules/heuristic-support.t
 import { kvFlagPropagation } from "../../src/rules/kv-flag-propagation.ts";
 import { queuesBatchRedelivery } from "../../src/rules/queues-batch-redelivery.ts";
 import { heuristicModel } from "../rules/heuristic-model.ts";
-import { fakeRunner, NOW, readDecision, run, sandbox, seedDecision, type Sandbox, writeUserConfig } from "./helpers-15b.ts";
+import { fakeRunner, KV_SUBJECT, NOW, readDecision, run, sandbox, seedDecision, type Sandbox, writeUserConfig } from "./helpers-15b.ts";
 
 const SETTINGS = ProjectSettings.parse({ project: "codex-r53" });
 const KV = [{ binding: "KV", id: "00000000000000000000000000000001" }];
@@ -252,7 +252,8 @@ describe("Codex round-53 findings", () => {
   describe("R53-5 preserves historical test outcomes", () => {
     async function passingDecision() {
       await writeUserConfig(s);
-      const { decision, obligation } = await seedDecision(s);
+      // The decision cites the code under test, as review records it: a pass on code no claim cites is not a proof.
+      const { decision, obligation } = await seedDecision(s, { codeDeps: { [KV_SUBJECT]: digestText(await readFile(join(s.repo, "src/booking.ts"), "utf8")) } });
       expect((await run(s, ["attest", obligation.id], passingRunner)).exit).toBe(0);
       return readDecision(s, decision.id);
     }
@@ -267,7 +268,8 @@ describe("Codex round-53 findings", () => {
         if (sharesTest) await seedDecision(s, { key: "shares-test", file: passed!.test.file });
         const m = await loadModel(await s.root(), { now: NOW });
         const dead = m.decisions.find((item) => item.id === d.id)!;
-        expect(m.obligationTests?.has(passed!.test.file) ?? false).toBe(sharesTest);
+        // Every registered test is read, a dead decision's too: the report and change impacts judge its passes.
+        expect(m.obligationTests?.has(passed!.test.file)).toBe(true);
         expect(explainDecision(dead, m).open_obligations).toEqual([]);
         for (const [status, strength] of [["passed", "weak"], ["open", "none"], ["failed", "none"]] as const) {
           const obligation = { ...passed!, status, strength };

@@ -2,6 +2,7 @@ import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluateCondition } from "../../src/changes/predicates.ts";
+import { digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { localRuns } from "../../src/protocol/attest.ts";
 import { currentDeps, depFiles, explainDecision } from "../../src/protocol/explain.ts";
@@ -126,7 +127,8 @@ describe("explainDecision", () => {
 
   it("says whether the last run happened on this machine", async () => {
     await writeUserConfig(s);
-    const { decision, obligation } = await seedDecision(s);
+    // The decision cites the code under test, as review records it: a pass on code no claim cites is not a proof.
+    const { decision, obligation } = await seedDecision(s, { codeDeps: { [KV_SUBJECT]: digestText(await readFile(join(s.repo, "src/booking.ts"), "utf8")) } });
     await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
     const root = await s.root();
     const m = await loadModel(root, { now: "2026-12-06T12:00:00.000Z" });

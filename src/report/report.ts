@@ -29,10 +29,11 @@ export interface ReportDocument {
     not_selected: { candidate: string; state: string; reason: string }[];
     /**
      * Of the selected candidate only. `passed` is strong passes that still prove the current code; `stale` is strong
-     * passes that no longer do (the code or the test changed after the run, or the code scan cannot confirm it); `weak`
-     * is passes whose negative control did not fail. Neither `stale` nor `weak` is a proof.
+     * passes that no longer do (the code or the test changed after the run, or the code scan cannot confirm it);
+     * `uncited` is strong passes on code no claim of the decision cites (nothing changed, but the run cannot count for
+     * it); `weak` is passes whose negative control did not fail. None of `stale`, `uncited` and `weak` is a proof.
      */
-    obligations: Record<Decision["obligations"][number]["status"] | "weak" | "stale", number>;
+    obligations: Record<Decision["obligations"][number]["status"] | "weak" | "stale" | "uncited", number>;
   }[];
   results: CheckResult[];
   /** Only for the HTML view (spec §17): requirement titles, cited facts and proof details. Absent from the md and json reports. */
@@ -47,10 +48,10 @@ export interface ReportDetail {
    * `subjects`: what a check result can be about for this decision (see decisionSubjects); `proof.candidate` is the
    * option the test belongs to; `proof.freshness` is proofFreshness's, null for an obligation that is not a strong pass.
    */
-  by_decision: Record<string, { facts: string[]; code: string[]; subjects: string[]; proof: { id: string; statement: string; status: string; strength: string; freshness: "current" | "stale" | null; test: string; label: string; candidate: string; last_run: { at: string; where: "here" | "elsewhere, not run here" | "unknown" } | null }[] }>;
+  by_decision: Record<string, { facts: string[]; code: string[]; subjects: string[]; proof: { id: string; statement: string; status: string; strength: string; freshness: ReturnType<typeof proofFreshness>; test: string; label: string; candidate: string; last_run: { at: string; where: "here" | "elsewhere, not run here" | "unknown" } | null }[] }>;
 }
 
-function countObligations(d: Pick<Decision, "obligations" | "selected">, freshness: (o: Decision["obligations"][number]) => "current" | "stale" | null) {
+function countObligations(d: Pick<Decision, "obligations" | "selected">, freshness: (o: Decision["obligations"][number]) => ReturnType<typeof proofFreshness>) {
   const own = d.obligations.filter((o) => o.candidate === d.selected);
   const n = (f: (o: (typeof own)[number]) => boolean) => own.filter(f).length;
   return {
@@ -58,6 +59,7 @@ function countObligations(d: Pick<Decision, "obligations" | "selected">, freshne
     passed: n((o) => freshness(o) === "current"),
     weak: n((o) => o.status === "passed" && o.strength !== "strong"),
     stale: n((o) => freshness(o) === "stale"),
+    uncited: n((o) => freshness(o) === "uncited"),
     failed: n((o) => o.status === "failed"),
     waived: n((o) => o.status === "waived"),
   };
@@ -197,7 +199,7 @@ export function renderReportMarkdown(doc: ReportDocument, redact: (s: string) =>
     out.push(`- ${t.status}: ${d.status}`, `- ${t.review}: ${d.review}`, `- ${t.selected}: ${line(d.selected)}`, `- ${t.revision}: ${d.revision}`);
     out.push(`- ${t.requirements}: ${d.requirements.map(line).join(", ")}`);
     const o = d.obligations;
-    out.push(`- ${t.obligations}: open ${o.open}, passed ${o.passed}, weak ${o.weak}, stale ${o.stale}, failed ${o.failed}, waived ${o.waived}`, "");
+    out.push(`- ${t.obligations}: open ${o.open}, passed ${o.passed}, weak ${o.weak}, stale ${o.stale}, uncited ${o.uncited}, failed ${o.failed}, waived ${o.waived}`, "");
     if (d.context !== "") out.push(`#### ${t.context}`, "", quote(d.context), "");
     if (d.drivers.length > 0) out.push(`#### ${t.drivers}`, "", ...d.drivers.map((x) => `- ${line(x)}`), "");
     out.push(`#### ${t.candidates}`, "", ...d.candidates.map((c) => `- ${line(c.title)} (${line(c.key)})${c.key === d.selected ? " *" : ""}`), "");

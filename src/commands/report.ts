@@ -20,9 +20,10 @@ const FORMATS = ["md", "json", "html"];
 
 /**
  * flareplan report [--format md|json|html] [--lang ja|en]. A view of the records and the current check results; it
- * runs no new account or network call. Its envelope carries the same Actions as check and exits as check does: 4 while
- * Actions remain (unless --allow-needs), else 1 for a counted fail, else 0. The report is printed either way (decision
- * 18 of docs/superpowers/specs/2026-12-10-audit-decisions.md).
+ * runs no new account or network call. Its envelope carries the same Actions as check without --full and exits as it
+ * does: 4 while Actions remain (unless --allow-needs), else 1 for a counted fail, else 0. The results --full adds (each
+ * decision, the manual conditions, the facts that need a review) are not in it. The report is printed either way
+ * (decision 18 of docs/superpowers/specs/2026-12-10-audit-decisions.md).
  */
 export const report: Command = (argv, ctx) =>
   runCommand(ctx, "report", argv, { format: "string" }, async ({ flags, positionals, known }) => {

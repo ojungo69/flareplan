@@ -148,7 +148,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 23,
+      "rule_version": 24,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -177,7 +177,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:e0250dea0d0cc4073c924b6d56c954e54effb3cb9d3154b7a7bce51a42e2e6e8",
+      "inputs_digest": "sha256:11ba481b7ff07bf98d566addfdff20a3bbd04c2b3ce84e1aea360bf3b24fe906",
       "reused": false
     }
   ],
@@ -205,9 +205,9 @@ flareplan report --format html > report.html             # JavaScript の無い 
 - `actions[]`: `actor` が `agent` なら、エージェントは `do.argv` の `<…>` を埋め（`options` があればその値で）、リポジトリの
   フォルダから、同じ `--state-dir` を付けて実行します。`done_when` は Action が済む条件で、コマンドの前の書き直し（提案）や、
   後の作業（テストを書いて登録する）が要ることもあります。`user` ならエージェントが人に尋ねます。`errors[].fix` も Action です。
-- 終了コード: 0 完了、1 数えた `fail` がある（`--strict` では draft のルールの `fail` を数えない。人が記録した `fail` は必ず数える）、2 使い方か入力の誤り（`errors[]` に `did_you_mean` と `fix`。状態の置き場所や私的な置き場所に書き込めないときの `E_NOT_WRITABLE` もここ）、3 版の衝突、またはほかの FlarePlan が持つロック（読み直すか待ってからやり直す）、4 Action が残る（`--allow-needs` で 0 にする）、5 内部の誤り。
+- 終了コード: 0 完了、1 数えた `fail` がある（`--strict` では draft のルールの `fail` を数えない。人が記録した `fail`（成り立つと判定した手動の条件）は必ず数える。それを評価するのは `check --full` なので、`check --strict --full` で数える）、2 使い方か入力の誤り（`errors[]` に `did_you_mean` と `fix`。状態の置き場所や私的な置き場所に書き込めないときの `E_NOT_WRITABLE` もここ）、3 版の衝突、またはほかの FlarePlan が持つロック（読み直すか待ってからやり直す）、4 Action が残る（`--allow-needs` で 0 にする）、5 内部の誤り。
 - `decision review`、`decision judge`、`obligation waive`、`suppress add`、`suppress migrate`、`trust`、`facts resolve`、`facts review`、`inspect --account --confirm-label` は、人が端末からだけ実行できます。端末が無いと拒みます。
-- 文で書いた見直しの条件（`manual`）は、人が判定します。`check --full` は、`decision judge DEC-… --candidate <key> --condition <n> (--holds | --does-not-hold)` で判定が記録されるまで、その条件を `unknown` にします。判定は、決めた日まで（最長 90 日）か、条件の文が変わるまで有効です。成り立つと判定した条件は `fail` になり、`changes` が、仕分ける影響として記録します。
+- 文で書いた見直しの条件（`manual`）は、人が判定します。`check --full` は、`decision judge DEC-… --candidate <key> --condition <n> (--holds | --does-not-hold)` で判定が記録されるまで、その条件を `unknown` にします。判定は、決めた日まで（最長 90 日）か、条件の文が変わるまで有効です。成り立つと判定した条件は `fail` になり、`changes` が、仕分ける影響として記録します。仕分けても `fail` は消えず、人が条件をもう一度判定する（`--does-not-hold`）まで残ります。
 
 ## 置き場所
 
@@ -233,7 +233,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | `sources add` / `sync` / `show` | 引用を確かめて文書のページを登録する。ページを取り直す。 |
 | `changes` / `change triage` | 記録した判断への変更の影響。1 件へのエージェントの判定。 |
 | `cost` | `usage.yaml` からの料金表の見積もり（請求書ではない）。 |
-| `report` | 記録を Markdown、JSON、HTML で出す。Action と終了コードは `check` と同じ。 |
+| `report` | 記録を Markdown、JSON、HTML で出す。Action と終了コードは、`--full` を付けない `check` と同じ。 |
 | `doctor` | 状態の置き場所、非公開のホーム、台帳の壊れや手での書き換えを確かめる。 |
 | `decision review`、`decision judge`、`obligation waive`、`suppress add`、`suppress migrate`、`trust` | 人だけの操作。 |
 

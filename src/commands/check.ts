@@ -69,13 +69,22 @@ function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: obj
           argv: ["changes"],
           doneWhen: `the impact of condition ${position} of ${n.candidate} on ${d.id} is recorded and triaged`,
         });
-        // An unjudged condition asks a person to judge it; a held one asks for its impact to be triaged, until it is.
+        // Triage is the agent's verdict, not the person's: a held condition stays a fail until a person judges it again.
+        const rejudge = makeAction(`manual-rejudge:${subject}`, {
+          kind: "review_decision",
+          actor: "user",
+          blocking: [d.id],
+          template: "manual_reconsider_condition",
+          argv: ["decision", "judge", d.id, "--candidate", n.candidate, "--condition", String(position), "--does-not-hold"],
+          doneWhen: `a person has judged condition ${position} of ${n.candidate} in ${d.id} not to hold, or ${d.id} is superseded`,
+        });
+        // An unjudged condition asks a person to judge it; a held one asks for its impact to be triaged, then to be judged again.
         let actions: CheckResult["actions"] = [];
         if (state === "not_evaluated") actions = [review];
-        else if (state === "fired" && !triaged(d, n.candidate, p.manual)) actions = [reconsider];
+        else if (state === "fired") actions = [triaged(d, n.candidate, p.manual) ? rejudge : reconsider];
         results.push({
           ...base(),
-          rule_version: 2,
+          rule_version: 3,
           rule: "check.manual-condition",
           subject,
           status: MANUAL_OUTCOME[state].status,

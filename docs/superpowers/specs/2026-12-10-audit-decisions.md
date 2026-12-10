@@ -35,6 +35,13 @@
 ### 仕様
 
 - `hasCountedFail`（または `check` の判定）で、`rule` が `check.manual-condition` の `fail` は、`--strict` のときも数える。
+- 手動の条件を評価するのは `check --full` だけなので、人が記録した `fail` を数えるのは `check --strict --full`。`--full`
+  を付けない `check` は、いままでどおり手動の条件を評価しない（`fullReview` をいつも走らせると、手間と出力の約束が
+  変わるので、変えない）。
+- 仕分け（`change triage`）は、エージェントの判定で、人の判定ではない。成り立つと判定した条件は、仕分けた後も、人が
+  判定し直す（`decision judge … --does-not-hold`）か、判断が superseded になるまで `fail` のまま。仕分けた後は、仕分けを
+  求める Action の代わりに、判定し直す Action（`manual_reconsider_condition`）を付ける。Action が残るので、そのときの
+  `check --full` の終了コードは 1 から 4 になる（`--allow-needs` を付ければ 1）。
 - 設計の §13.2 の「`--strict` では reviewed のルールだけ」に、「人が記録した `fail` は常に数える」を足す。README の終了コードの
   説明も同じにする。
 
@@ -84,11 +91,17 @@
   付ける。要件の能力（capabilities）が問いを出さない場合も問う（`req answer` は能力を問わずに答えを受け取る）。
 - F5: 報告と ADR は、強い合格の後にコードか試験が変わっても「合格、強い」と書いていた。`next` と `explain` と同じ判定
   （`obligationCurrent`）で、古くなった合格を `stale` と書く。報告の JSON の `passed` は、いまのコードを証明する強い
-  合格だけを数え、`stale` の数を足す（結果の形が変わるので、CHANGELOG の Fixed に書いた）。
+  合格だけを数え、`stale` の数を足す（結果の形が変わるので、CHANGELOG の Fixed に書いた）。主張がそのコードを引いて
+  いない強い合格は、ルールと同じく証明に数えず、`uncited` と書いて数える（何も変わっていないので `stale` とは呼ばない。
+  F6）。報告と変更の影響は、選ばれなかった候補の合格や、終わった判断（rejected、deprecated、superseded）の合格も見るので、
+  モデルは、免除されていないすべての義務の試験の、いまのダイジェストを読む（読まないと、何も変わっていないのに `stale`
+  になる）。
 - F6: 判断の主張が試験の対象のコードを引いていないとき、合格した実行を「古い」と呼び、直らない Action を出していた。
   「引いていない」（`uncited`）を別の状態にし、判断がそのコードを引くよう求める Action（新しいテンプレート
-  `obligation_code_uncited`、種類は既存の `resolve_conflict`）を出す。Action の種類は増やしていない。
+  `obligation_code_uncited`、種類は既存の `resolve_conflict`）を出す。Action の種類は増やしていない。`next`、`explain`、
+  報告、変更の影響も同じ判定（`obligationCurrent` の理由 `uncited`。義務の対象は、走査したコードの事実から、ルールと
+  同じ照合で求める）を使う。`next` と `explain` は `attest` ではなくこの Action を求め、報告と変更の影響は `uncited` と書く。
 - F8: 負の対照を登録していない義務の弱い合格に、`attest` を求め続けていた（`attest` は登録の無い対照を走らせない）。
   `next` と同じく、対照を足すための `review` を求める。
-- F10: 変更の影響の `remaining_concerns` は、合格した義務をすべて外していた。弱い合格と古い合格は残す。
+- F10: 変更の影響の `remaining_concerns` は、合格した義務をすべて外していた。弱い合格、古い合格、引いていない合格は残す。
 

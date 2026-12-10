@@ -173,7 +173,7 @@ shortened to one of its six results and one of its four Actions:
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 23,
+      "rule_version": 24,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -202,7 +202,7 @@ shortened to one of its six results and one of its four Actions:
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:e0250dea0d0cc4073c924b6d56c954e54effb3cb9d3154b7a7bce51a42e2e6e8",
+      "inputs_digest": "sha256:11ba481b7ff07bf98d566addfdff20a3bbd04c2b3ce84e1aea360bf3b24fe906",
       "reused": false
     }
   ],
@@ -233,7 +233,8 @@ shortened to one of its six results and one of its four Actions:
   Action is finished, which can also need an edit before the command (to the proposal) or work after it (a test to
   write and register). When `actor` is `user`, the agent asks the person. `errors[].fix` is an Action too.
 - Exit codes: 0 complete, 1 a counted `fail` (with `--strict`, a draft rule's `fail` does not count; a `fail` a person
-  recorded always does), 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`;
+  recorded, a manual condition judged to hold, always does, and `check --full` is what evaluates those, so
+  `check --strict --full` counts it), 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`;
   `E_NOT_WRITABLE` when FlarePlan cannot write its state root or private home), 3 revision conflict or a lock another
   FlarePlan process holds (read again or wait, then retry), 4 Actions remain (`--allow-needs` turns this into 0),
   5 internal error.
@@ -243,7 +244,8 @@ shortened to one of its six results and one of its four Actions:
 - A reconsider-when condition written as text (`manual`) is judged by a person: `check --full` lists it as `unknown`
   until `decision judge DEC-… --candidate <key> --condition <n> (--holds | --does-not-hold)` records a judgment, which
   lasts until a date (at most 90 days) or until the condition's text changes. A condition judged to hold fails, and
-  `changes` records it as an impact to triage.
+  `changes` records it as an impact to triage. Triage does not clear the `fail`: it stays until a person judges the
+  condition again (`--does-not-hold`).
 
 ## Where FlarePlan keeps things
 
@@ -273,7 +275,7 @@ shortened to one of its six results and one of its four Actions:
 | `sources add` / `sync` / `show` | Registers a documentation page with a checked quote; re-fetches the pages. |
 | `changes` / `change triage` | Impacts of changes on recorded decisions; the agent's verdict on one. |
 | `cost` | A price-list estimate from `usage.yaml`, never an invoice. |
-| `report` | The records as Markdown, JSON or HTML; Actions and exit code as for `check`. |
+| `report` | The records as Markdown, JSON or HTML; Actions and exit code as for `check` without `--full`. |
 | `doctor` | Checks the state root, the private home and the ledger for damage or hand edits. |
 | `decision review`, `decision judge`, `obligation waive`, `suppress add`, `suppress migrate`, `trust` | Person-only steps. |
 

@@ -9,7 +9,7 @@ export const kvAtomicRequirement: Rule = {
   id: "kv.atomic-requirement",
   summary:
     "A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic.",
-  version: 23,
+  version: 24,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["kv"],
@@ -65,6 +65,7 @@ export const kvAtomicRequirement: Rule = {
               makeAction(`${rule.id}:${req.id}:unexamined`, {
                 kind: "ask_user",
                 actor: "user",
+                blocking: [req.id],
                 template: "code_not_examined",
                 params: { requirement: req.id, count: unexamined.length },
                 argv: ["check"],

@@ -33,7 +33,8 @@ beforeEach(async () => {
 });
 afterEach(() => sb.cleanup());
 
-it("check --full --strict still exits 1 for a manual condition a person judged to hold", async () => {
+/** A decision whose one manual condition a person judged to hold, and whose impact the agent triaged. */
+async function heldAndTriaged() {
   // No linked requirement, so no rule fails: the person's judgment is the only fail.
   await rm(join(sb.repo, ".flareplan/inputs/requirements/no-double-booking.yaml"));
   const root = await resolveStateRoot({ repo: sb.repo });
@@ -52,6 +53,14 @@ it("check --full --strict still exits 1 for a manual condition a person judged t
   expect(judged.exit).toBe(0);
   const impacts = (await computeImpacts(root, await loadModel(root, { now: LATER, account: null }), LATER)).filter((i) => i.decision === d.id && "manual" in i.trigger);
   for (const i of impacts) expect((await sb.run(["change", "triage", i.id, "--verdict", "still-valid", "--json"], LATER)).exit).toBe(0);
+  return d;
+}
+
+const manual = (env: { results: unknown[] } | null | undefined) =>
+  (env?.results ?? []).filter((r): r is CheckResult => typeof r === "object" && r !== null && "rule" in r && r.rule === "check.manual-condition");
+
+it("check --full --strict still exits 1 for a manual condition a person judged to hold", async () => {
+  await heldAndTriaged();
 
   const plain = await sb.run(["check", "--full", "--allow-needs", "--json"], LATER);
   const results = (plain.env?.results ?? []).filter((r): r is CheckResult => typeof r === "object" && r !== null && "rule" in r);
@@ -62,4 +71,22 @@ it("check --full --strict still exits 1 for a manual condition a person judged t
   // --strict drops only draft rules' fails; a person's judgment is not one.
   const strict = await sb.run(["check", "--full", "--strict", "--allow-needs", "--json"], LATER);
   expect(strict.exit).toBe(1);
+});
+
+it("a held condition whose impact was triaged still says how to clear its fail, and judging it again clears it", async () => {
+  const d = await heldAndTriaged();
+  // Triage settles the impact, not the person's judgment: the fail stays, with the command that a person runs to undo it.
+  const full = await sb.run(["check", "--full", "--json"], LATER);
+  // That Action waits on a person, so check exits 4 (1 with --allow-needs, as the test above shows).
+  expect([full.exit, full.env?.state]).toEqual([4, "blocked_on_human"]);
+  const [held] = manual(full.env);
+  expect(held).toMatchObject({ status: "fail" });
+  expect(held!.actions).toMatchObject([
+    { kind: "review_decision", actor: "user", blocking: [d.id], do: { argv: ["flareplan", "decision", "judge", d.id, "--candidate", "status-quo", "--condition", "1", "--does-not-hold"] } },
+  ]);
+  // Doing what it says clears both the fail and the Action.
+  const judged = await atTerminal(() => sb.run(["decision", "judge", d.id, "--candidate", "status-quo", "--condition", "1", "--does-not-hold", "--json"], LATER));
+  expect(judged.exit).toBe(0);
+  const after = await sb.run(["check", "--full", "--json"], LATER);
+  expect(manual(after.env)).toMatchObject([{ status: "pass", actions: [] }]);
 });
