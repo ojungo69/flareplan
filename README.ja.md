@@ -93,10 +93,12 @@ flareplan init --json
 flareplan start "Two customers must never both get the same booking slot" --json
 flareplan req answer REQ-… Q-priority --value must --json    # start の Action が質問する。これは人が答える
 flareplan req answer REQ-… Q-capabilities --value single-winner,atomic-conditional-write --json
-flareplan req link REQ-… --code kv.read-then-write:src/booking.ts#claimSlot --json   # link_code の Action がキーの候補を示す
+flareplan req link REQ-… --code 'kv.read-then-write:src/booking.ts#claimSlot' --json   # link_code の Action がキーの候補を示す
 flareplan check --json
 flareplan inspect --account --json        # 任意: cf でアカウントを読み取りだけで一覧にする
 ```
+
+答えると、続きの質問が開くことがあります（この要件では、枠の決め方、正となるデータの置き場、ほかの書き手）。`start` と `req` が返す `ask_user` の Action に、すべて答えてください。`inspect --account` には、アカウントにサインインした `cf` が要ります。無ければ、スナップショットを取る Action が残り、アカウントの確かめは `unknown` のままです。
 
 `flareplan help` でコマンドの一覧、`flareplan <command> --help` で 1 つのコマンドの使い方を表示します。
 

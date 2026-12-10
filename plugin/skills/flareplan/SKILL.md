@@ -62,9 +62,10 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
 ## The flow
 
 1. Start from the business requirement, in the user's words, without naming a product:
-   `flareplan start "<requirement>" --json`. It drafts `inputs/requirements/<key>.yaml`, guesses capabilities
-   (marked as guesses) and returns questions as Actions. Ask the user each `ask_user` question, then record the
-   answer: `flareplan req answer REQ-<key> Q-<id> --value <v> --json`.
+   `flareplan start "<requirement>" --json`. It drafts `inputs/requirements/<key>.yaml` under the state root
+   (`.flareplan/` by default, or the `--state-dir` you pass), guesses capabilities (marked as guesses) and returns
+   questions as Actions. Ask the user each `ask_user` question, then
+   record the answer: `flareplan req answer REQ-<key> Q-<id> --value <v> --json`.
 2. Link the code the requirement is about: `flareplan req link REQ-<key> --code '<code key>' --json`. Pass the key
    as one single-quoted argument. Code keys look like `kv.read-then-write:src/booking.ts#claimSlot`. The `link_code`
    Action that `start`, `req` and `next` return lists the candidate keys in its `options` (the code of the products
@@ -94,8 +95,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    observation. To cite a page that is not a fact yet, register it: it fetches the page and checks the quote.
    `flareplan sources add <url> --key <topic> --quote "<exact sentence>" --claim "<what it shows>" --json`.
    If the quote is not found, it returns the nearest sentences; retry with one of them. Never paraphrase a quote.
-5. Record and check it: `flareplan review inputs/proposals/<decision-key>.json --json`. It writes the decision,
-   runs the rules and writes an ADR under `adr/`.
+5. Record and check it: `flareplan review .flareplan/inputs/proposals/<decision-key>.json --json`. Use the path
+   `proposal new` printed and, if you gave `proposal new` a `--state-dir`, give `review` the same one. It writes the
+   decision, runs the rules and writes an ADR under the state root's `adr/`.
 6. Semantic review: `flareplan review --packet DEC-<id> --json` gives one packet per candidate (only the
    quotes and code its claims cite) and a response schema. Judge each requirement against the packet, write the
    judgments file, then `flareplan review --judgments <file> --json`. A `supports` on a `must` requirement

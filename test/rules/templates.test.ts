@@ -20,6 +20,28 @@ describe("obligationTemplate", () => {
     expect(content).toContain("FLAREPLAN_NEGATIVE_CONTROL");
   });
 
+  // attest sets the variable itself on the control run, and refuses a record that lists it in negative_control.env; an
+  // agent reading "with FLAREPLAN_NEGATIVE_CONTROL=1" registered it there (found running the published package).
+  it.each(KINDS)("%s: says attest sets the negative-control variable itself, so the record leaves it out", (kind) => {
+    const { content } = obligationTemplate(kind, { subject: SUBJECT });
+    expect(content).toContain("flareplan attest runs this test a second time with FLAREPLAN_NEGATIVE_CONTROL=1");
+    expect(content).toContain("leave it out of negative_control.env");
+  });
+
+  // The skeleton imports Vitest; with only a `node --test` runner configured, an agent had to guess how to adapt it.
+  it.each(KINDS)("%s: says it is written for Vitest, and how to run it with node --test", (kind) => {
+    const { content } = obligationTemplate(kind, { subject: SUBJECT });
+    expect(content).toContain("Written for Vitest. For a node --test runner, import describe and it from node:test");
+  });
+
+  it("does not send a propagation measurement against a numeric limit to node --test", () => {
+    // attest reads the measured bound only from Vitest's JSON report, and needs it when there is a limit to check.
+    const { content } = obligationTemplate("propagation-measure", { subject: SUBJECT, maxSeconds: 30 });
+    expect(content).toContain("Written for Vitest, which this measurement needs");
+    expect(content).toContain("Register a Vitest runner in config.json");
+    expect(content).not.toContain("node --test");
+  });
+
   // The header's registration example carries the level attest checks: a test against the real service is level 2,
   // so attest runs it only with --allow-remote, which needs the user's OK; the other kinds are local tests.
   it.each(KINDS)("%s: registers at the level its test needs", (kind) => {
