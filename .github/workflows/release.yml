@@ -26,6 +26,8 @@ jobs:
     permissions:
       contents: read
       actions: read # to find CI's runs on the tagged commit
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +47,8 @@ jobs:
             echo "::error::The tagged commit is not on main: tag a merged commit (CONTRIBUTING.md, Releasing)."
             exit 1
           fi
-          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          # The push run on main: a pull request or dispatch run on the same commit does not stand in for it.
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
           if [ "${passed:-0}" -lt 1 ]; then
             echo "::error::No successful CI run on $GITHUB_SHA. Wait for CI on main (re-run it if it was cancelled or failed), then re-run this workflow."
             exit 1
@@ -61,10 +64,11 @@ jobs:
       - name: npm package (pack, install, run)
         run: pnpm test:pack
       - name: pack the tarball to stage
+        id: pack
         run: |
           mkdir "$RUNNER_TEMP/package"
           npm pack --pack-destination "$RUNNER_TEMP/package"
-          sha256sum "$RUNNER_TEMP"/package/*.tgz
+          echo "sha256=$(sha256sum "$RUNNER_TEMP"/package/*.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
@@ -92,6 +96,9 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: stage on npm (approved later by a maintainer with 2FA)
+        env:
+          PACKED_SHA256: ${{ needs.package.outputs.sha256 }}
         run: |
-          sha256sum package/*.tgz
+          # The tarball the package job tested and packed, unchanged on the way.
+          echo "$PACKED_SHA256  $(ls package/*.tgz)" | sha256sum -c -
           npm stage publish package/*.tgz --ignore-scripts

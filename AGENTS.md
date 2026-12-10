@@ -39,7 +39,7 @@ local only), read it first: it says who leads the work and what comes next.
   (`package.json`, `plugin/`, `catalog/` or the build), also run `pnpm test:pack`.
 - CI (`.github/workflows/ci.yml`) runs on every pull request: typecheck, the tests, the dev cases, the build and
   `pnpm test:pack` on Node 22, 24 and 26; `./scripts/clean-corpus.sh` and `pnpm mutation` on Node 26;
-  `scripts/bun-smoke.sh` on the newest Bun.
+  `scripts/bun-smoke.sh` on a pinned Bun (the weekly run uses the newest Bun).
 - Run every command to completion and read its result before you go on; never end a turn while a command still runs.
 
 ## Boundaries
