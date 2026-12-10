@@ -15,26 +15,27 @@
 
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
-| `binding.declared-vs-used` | deterministic | reviewed | 38 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
+| `binding.declared-vs-used` | deterministic | reviewed | 39 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
 | `binding.remote-to-prod` | deterministic | reviewed | 11 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
 | `evidence.integrity` | deterministic | reviewed | 15 | Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown. |
+| `config.coverage` | deterministic | reviewed | 1 | The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass. |
 | `kv.atomic-requirement` | heuristic | reviewed | 26 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
 | `queues.batch-redelivery` | heuristic | reviewed | 49 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
 | `queues.idempotency` | heuristic | reviewed | 41 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
 | `d1.check-then-act` | heuristic | reviewed | 56 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
 | `kv.flag-propagation` | heuristic | reviewed | 51 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
-| `do.class-declaration` | heuristic | draft | 37 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
-| `config.plaintext-secret` | heuristic | draft | 8 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
-| `queues.consumer-dlq` | heuristic | draft | 21 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
+| `do.class-declaration` | heuristic | draft | 38 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
+| `config.plaintext-secret` | heuristic | draft | 7 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
+| `queues.consumer-dlq` | heuristic | draft | 22 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
 
 ## `binding.declared-vs-used`
 
 Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.
 
-- deterministic, reviewed, version 38.
+- deterministic, reviewed, version 39.
 - Products: workers.
 - Reads: config, code, account, settings, inheritance.
 
@@ -152,6 +153,25 @@ Limits:
 - A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.
 - A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.
 
+## `config.coverage`
+
+The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass.
+
+- deterministic, reviewed, version 1.
+- Products: workers.
+- Reads: config.
+
+Limits:
+
+- Only parts left unread because they hold a home-directory path are reported here (decision 21). One left unread because it is not written literally is not: only a rule that reads that part may report it (issue #17).
+- The result names the config keys by FlarePlan's names, never their text; a key FlarePlan does not list is reported as unknown_keys.
+- An environment whose name holds a home-directory path is not read: the top level reports it under env.
+
+Facts it rests on:
+
+- `SF-env-bindings-vars-per-env`: Non-inheritable keys and environments (https://developers.cloudflare.com/workers/wrangler/environments/)
+- `SF-env-non-inheritable-def`: Non-inheritable keys (https://developers.cloudflare.com/workers/wrangler/configuration/)
+
 ## `kv.atomic-requirement`
 
 A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic.
@@ -255,7 +275,7 @@ Facts it rests on:
 
 Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.
 
-- heuristic, draft, version 37.
+- heuristic, draft, version 38.
 - Products: durable-objects.
 - Reads: config, code.
 
@@ -278,7 +298,7 @@ Facts it rests on:
 
 No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.
 
-- heuristic, draft, version 8.
+- heuristic, draft, version 7.
 - Products: workers.
 - Reads: config, settings.
 
@@ -289,7 +309,6 @@ Limits:
 - A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.
 - plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty, and for a var whose environment and name join to the same text as another var's (names may hold dots). Such a var is settled only by moving it to a secret.
 - No Action offers plain_vars for a subject a result cannot show as it is (longer than 300 characters, or holding what output redacts or hides: a secret-shaped string, a run of 32 hex digits, a home path): it could not be copied. An entry with the whole subject still counts.
-- Vars the config reader does not read (a spread or computed part, a vars table that is not one, or a var name that holds a home path) are unknown for their environment as a whole (subject <environment>.vars): a secret-looking value among them is not ruled out.
 
 Facts it rests on:
 
@@ -300,7 +319,7 @@ Facts it rests on:
 
 A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.
 
-- heuristic, draft, version 21.
+- heuristic, draft, version 22.
 - Products: queues.
 - Reads: config, requirements, settings.
 
@@ -309,6 +328,7 @@ Limits:
 - Draft: a finding here does not count toward --strict.
 - The result is always unknown, never fail: whether losing a message matters is the requirement's call, and the rule cannot tell which requirement belongs to which queue.
 - A dead letter queue's consumer is exempt unless it configures its own dead letter queue or a configured producer may also send regular messages to it.
+- A queue or dead letter queue that is not written literally or holds a home-directory path is not read: it matches no other queue, and a consumer whose dead letter queue is one is unknown.
 - Consumers in another environment are not treated as confirming a deployed subscription because environments deploy independently and FlarePlan does not inspect remote queue consumer subscriptions.
 - Severity is high when any requirement says no_message_loss, otherwise low.
 - An answer a person records under queue_answers in .flareplan/flareplan.yaml, keyed <environment>.<queue name> (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it), makes the result not_applicable. It settles only that environment's queue: a queue of the same name in another environment, maybe another account, needs its own answer.

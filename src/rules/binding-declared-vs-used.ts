@@ -2,10 +2,10 @@ import { posix } from "node:path";
 import { snapshotStale } from "../collect/account/inventory.ts";
 import { configEntrypoints, hasInlineReachability, reachabilityIndex, resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
 import { CONFIG_NAMES } from "../collect/config/detect.ts";
-import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
+import { BINDING_KEYS, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
-import { containsHomePath } from "../core/paths.ts";
+import { containsHomePath, showsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { AccountSnapshot } from "../core/schema/account.ts";
@@ -104,7 +104,7 @@ export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
   summary:
     "Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.",
-  version: 38,
+  version: 39,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -387,8 +387,11 @@ export const bindingDeclaredVsUsed: Rule = {
           }
           continue;
         }
-        // Declared nowhere. ④ A key the reader could not resolve might declare it.
-        const unreadable = [...env.unresolved.map((u) => u.key), ...config.dynamic.map((d) => d.path)];
+        // Declared nowhere. ④ A key the reader could not resolve might declare it. A home path left unread (decision 21)
+        // hides a declaration only where one can sit: a binding key, an environment, or a key FlarePlan does not know;
+        // in a field of a read binding (kv_namespaces.id) or a key that declares none (tsconfig), it hides none.
+        const hides = (u: EnvConfig["unresolved"][number]) => u.reason !== HOME_PATH_REASON || u.key === "env" || u.key === HOME_UNKNOWN_KEY || BINDING_KEYS.includes(u.key);
+        const unreadable = [...env.unresolved.filter(hides).map((u) => u.key), ...config.dynamic.map((d) => d.path)];
         if (unreadable.length > 0) {
           out.push(unresolvedResult(unreadable));
           continue;
@@ -552,7 +555,8 @@ export function configMainUntrusted(model: Model | null, actions: readonly Actio
       const wranglerPath = isOwnMain ? pathKey(["env", env.name, "main"]) : "main";
       push(`config ${cfg.file}#${sourcePath}.wrangler_path`, wranglerPath);
       if (!isTopLevel) push(`config ${cfg.file}#${sourcePath}.env`, env.name);
-      push(`config ${cfg.file}#${sourcePath}.main`, rawMain);
+      // A main spelled as a home path is never shown, even one inside the repository (decision 21).
+      if (rawMain !== null && !showsHomePath(rawMain, posix.dirname(cfg.file))) push(`config ${cfg.file}#${sourcePath}.main`, rawMain);
       continue;
     }
     const isOwnMain = !isTopLevel && env.main_inherited !== true;

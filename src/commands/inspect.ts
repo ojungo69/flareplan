@@ -115,7 +115,8 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   const seen = new Set(untrusted.map(({ source, text }) => `${source}\0${text}`));
   const configDir = posix.dirname(config.file);
   const pushUntrustedText = (key: string, raw: string) => {
-    if (showsHomePath(raw, configDir)) return;
+    // "" is a value not read (decision 21): there is no text to show.
+    if (raw === "" || showsHomePath(raw, configDir)) return;
     const source = `${config.file}#${key}`.slice(0, 200);
     const text = raw.slice(0, 300);
     const id = `${source}\0${text}`;
@@ -130,10 +131,19 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
     if (resolved !== null && examined.has(resolved)) {
       const relativeMain = posix.relative(configDir, resolved);
       if (main !== relativeMain) pushUntrustedText(key, main);
-      return relativeMain;
+      // Spelled as a home path even inside the repository (../Users/a/x.ts from a sub-directory): never shown.
+      return showsHomePath(relativeMain, configDir) ? null : relativeMain;
     }
     pushUntrustedText(key, main);
     return null;
+  };
+  // A migrations_dir shown as a home path (./Users/a/../../migrations) shows as the directory it resolves to, or as ""
+  // (not shown) when that spells one too.
+  const visibleDir = (dir: string | null): string | null => {
+    if (dir === null || !showsHomePath(dir, configDir)) return dir;
+    const resolved = resolveConfigPath(configDir, dir);
+    const relative = resolved === null ? "" : posix.relative(configDir, resolved) || ".";
+    return relative === "" || showsHomePath(relative, configDir) ? "" : relative;
   };
   const main = visibleMain(config.main, "main");
   const environments = config.environments.map((env, i) => {
@@ -143,10 +153,11 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
       if (b.type !== "d1") return b;
       const normalizedIndex = d1NormIndex++;
       const { migrations_pattern, ...rest } = b;
-      if (migrations_pattern === undefined) return b;
+      const shown = { ...rest, migrations_dir: visibleDir(b.migrations_dir) };
+      if (migrations_pattern === undefined) return shown;
       const patternKey = `${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
       pushUntrustedText(patternKey, migrations_pattern);
-      return rest;
+      return shown;
     });
     if (typeof env.main !== "string") return { ...env, bindings };
     const key = i === 0 || env.main_inherited ? "main" : `environments[${i}].main`;

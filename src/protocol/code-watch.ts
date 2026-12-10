@@ -192,7 +192,7 @@ function migrationDirs(m: Model): Set<string> {
   for (const env of m.config.environments) {
     const hidden = d1MigrationsHidden(env);
     for (const b of env.bindings) {
-      if (b.type !== "d1" || hidden || b.migrations_pattern) continue;
+      if (b.type !== "d1" || hidden || b.migrations_pattern !== undefined) continue;
       const norm = resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
       if (norm === null) continue;
       dirs.add(norm === "/" ? "/" : norm.replace(/\/+$/, "") || ".");

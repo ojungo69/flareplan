@@ -214,7 +214,8 @@ describe("Codex round-34 findings", () => {
       expect(snap.config?.main).toBeNull();
       expect(snap.config?.environments[0]?.main).toBeNull();
       const d1 = snap.config?.environments[0]?.bindings.find((b) => b.type === "d1");
-      expect(d1?.type === "d1" ? d1.migrations_dir : undefined).toBeNull();
+      // "": not read, so this binding's migration files are not known (null would be the default directory; decision 21, C4).
+      expect(d1?.type === "d1" ? d1.migrations_dir : undefined).toBe("");
       expect(snap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#main", reason: "outside_root" });
       expect(snap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#d1_databases.migrations_dir", reason: "outside_root" });
     });

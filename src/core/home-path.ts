@@ -10,10 +10,32 @@ import { posix } from "node:path";
  */
 export const UNSAFE_CHARS = "\\p{Cc}\\p{Cf}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}";
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+/** The text output shows for `value`: line breaks as spaces, hidden characters dropped (core/output.ts). */
+const shownForm = (value: string) => value.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
 
 const STANDARD_HOME_RE =
   /(?:^|[\s"'=,:;({[]|file:\/\/)(?:\/+(?:Users|home)\/+[^/\s"'\\]+|\/+root(?:\/|$)|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"']+)/i;
-const HOME_NORM = homedir().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+
+let homeSet: string | null = null;
+
+/**
+ * Sets the home directory the checks use in place of this process's own, or with null goes back to it. The parser child
+ * runs without HOME, so its own may not be its parent's (or may not exist): the parent sends its home in each request.
+ */
+export function setHome(home: string | null): void {
+  homeSet = home;
+}
+
+/** The home directory the checks use: the one set, else this process's own, read each time ("" when it has none). */
+export function currentHome(): string {
+  if (homeSet !== null) return homeSet;
+  try {
+    return homedir();
+  } catch {
+    // No HOME and no passwd entry for the user (a container run with an arbitrary --user): no home to leak.
+    return "";
+  }
+}
 
 /**
  * Whether a string contains a user home directory path that must never leave the local machine. Output turns line
@@ -21,17 +43,18 @@ const HOME_NORM = homedir().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCas
  * `/U\u200Bsers/a` shows as `/Users/a`.
  */
 export function containsHomePath(value: string): boolean {
-  const shown = value.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
+  const shown = shownForm(value);
   return holdsAsWritten(value) || (shown !== value && holdsAsWritten(shown));
 }
 
 function holdsAsWritten(value: string): boolean {
   const slash = value.replaceAll("\\", "/");
   if (STANDARD_HOME_RE.test(value) || STANDARD_HOME_RE.test(slash)) return true;
-  if (HOME_NORM.length <= 1 || /^[a-z]:$/.test(HOME_NORM)) return false;
+  const home = currentHome().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  if (home.length <= 1 || /^[a-z]:$/.test(home)) return false;
   const norm = slash.toLowerCase();
-  for (let pos = norm.indexOf(HOME_NORM); pos >= 0; pos = norm.indexOf(HOME_NORM, pos + 1)) {
-    const end = pos + HOME_NORM.length;
+  for (let pos = norm.indexOf(home); pos >= 0; pos = norm.indexOf(home, pos + 1)) {
+    const end = pos + home.length;
     const beforeOk = pos === 0 || /[\s"'=,:;({[/]/.test(norm[pos - 1]!);
     const afterOk = end === norm.length || norm[end] === "/";
     if (beforeOk && afterOk) return true;
@@ -59,8 +82,8 @@ export function resolveConfigPath(configDir: string, raw: string | null | undefi
   return posix.normalize(posix.join(configDir, raw));
 }
 
-// A path without its leading dot segments, from the root: `../Users/a/x` reads as `/Users/a/x`.
-const rooted = (p: string) => `/${p.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
+// A path without its leading dot segments, from the root, as output shows it: `../Users/a/x` reads as `/Users/a/x`.
+const rooted = (p: string) => `/${shownForm(p).replace(/^(?:\.{1,2}[\\/])+/, "")}`;
 
 /**
  * Whether a config string, a key or a value, holds a home path: such a string is never read (decision 21 of
@@ -72,8 +95,14 @@ const rooted = (p: string) => `/${p.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
 export function holdsHomePath(value: string, configDir?: string): boolean {
   if (containsHomePath(value)) return true;
   // A key or a name is joined into labels with "." and "#" (wrangler.jsonc#env.<name>.main), where a home path right
-  // after one is easy to miss: it is read as it reads there.
-  if (configDir === undefined) return containsHomePath(value.replace(/[.#]/g, " "));
+  // after one is easy to miss: the text after each is checked as a fresh start (a home may hold a dot itself).
+  if (configDir === undefined) return [...value.matchAll(/[.#]/g)].some((m) => containsHomePath(value.slice(m.index + 1)));
+  // Output drops hidden characters, so `.\u200B./Users/a` shows as `../Users/a`: the shown spelling is checked too.
+  const shown = shownForm(value);
+  return pathHolds(value, configDir) || (shown !== value && pathHolds(shown, configDir));
+}
+
+function pathHolds(value: string, configDir: string): boolean {
   // A backslash may be a separator (Windows), so `..\Users\a` climbs out as `../Users/a` does.
   const resolved = resolveConfigPath(configDir, value.replaceAll("\\", "/"));
   if (resolved === null) return false;

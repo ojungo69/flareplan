@@ -49,7 +49,8 @@ describe("the config reader does not read a string that holds a home path", () =
   it("a migrations_pattern that climbs out of the repository into a home directory", () => {
     const c = read({ name: "w", d1_databases: [{ binding: "DB", database_id: ID, migrations_pattern: "../Users/x/*.sql" }] });
     expect(JSON.stringify(c)).not.toContain("/Users/x");
-    expect(c.environments[0]!.bindings[0]).not.toHaveProperty("migrations_pattern");
+    // "": a pattern is set, so the default directory is not read, but which one is not known (C4 of the review).
+    expect(c.environments[0]!.bindings[0]).toMatchObject({ migrations_pattern: "" });
     expect(unresolvedOf(c)).toEqual([{ key: "d1_databases.migrations_pattern", ...HOME }]);
   });
 
@@ -102,7 +103,8 @@ describe("the config reader does not read a string that holds a home path", () =
     expect(top.bindings).toEqual([
       { type: "d1", name: "D1A", database_id: "", database_name: null, migrations_dir: null, remote: false },
       { type: "d1", name: "D1B", database_id: ID, database_name: null, migrations_dir: null, remote: false },
-      { type: "d1", name: "D1C", database_id: ID, database_name: null, migrations_dir: null, remote: false },
+      // Not read, so its own migration files are not known; "" never falls back to the default directory (C4).
+      { type: "d1", name: "D1C", database_id: ID, database_name: null, migrations_dir: "", remote: false },
       { type: "r2", name: "R2A", bucket_name: null, jurisdiction: "default", remote: false },
       { type: "r2", name: "R2B", bucket_name: "b", jurisdiction: null, remote: false },
       { type: "queue_producer", name: "QP", queue: "" },
@@ -110,13 +112,14 @@ describe("the config reader does not read a string that holds a home path", () =
       { type: "durable_object", name: "DOB", class_name: "B", script_name: "" },
       { type: "service", name: "SVC", service: "" },
     ]);
-    expect(top.queue_consumers).toEqual([{ queue: "", max_retries: null, dead_letter_queue: null }]);
+    // Both consumers are read: a queue or a dead letter queue that holds a home path reads as "" (C1 of the review).
+    expect(top.queue_consumers).toEqual([{ queue: "", max_retries: null, dead_letter_queue: null }, { queue: "q", max_retries: null, dead_letter_queue: "" }]);
     expect(top.do).toEqual({ exports: [], migrations: [] });
     expect(top.secrets_required).toEqual(["S"]);
     expect(top.crons).toEqual([]);
     const keys = [
       ...["name", "main", "compatibility_date", "tsconfig", "unknown_keys", "d1_databases.migrations_dir", "d1_databases.database_id", "d1_databases.database_name"],
-      ...["r2_buckets.bucket_name", "r2_buckets.jurisdiction", "queues", "queues.consumers", "services.service", "durable_objects.class_name"],
+      ...["r2_buckets.bucket_name", "r2_buckets.jurisdiction", "queues.queue", "queues.consumers", "services.service", "durable_objects.class_name"],
       ...["durable_objects.script_name", "exports", "migrations", "secrets", "triggers", "wasm_modules", "ai", "unsafe"],
     ];
     expect(top.unresolved.map((u) => u.key).sort()).toEqual(keys.sort());
@@ -153,6 +156,28 @@ describe("the config reader does not read a string that holds a home path", () =
     expect(JSON.stringify(c)).not.toContain("/Users/x");
     expect(c.dynamic).toEqual([{ path: "vars", line: 2 }, { path: "env", line: 3 }]);
     expect(unresolvedOf(c)).toEqual(expect.arrayContaining([{ key: "vars", reason: DYNAMIC_REASON }, { key: "env", reason: DYNAMIC_REASON }, { key: "env", ...HOME }]));
+  });
+
+  it("a key that holds a home path over a computed value lists the home path as well (C14)", () => {
+    const raw: RawConfigRead = { value: { name: "w", vars: { "/Users/x/key": null } }, lineOf: () => 1, errors: [], dynamic: [{ path: 'vars["/Users/x/key"]', line: 2 }] };
+    const c = normalizeConfig(raw, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+    expect(unresolvedOf(c)).toEqual([{ key: "vars", reason: DYNAMIC_REASON }, { key: "vars", ...HOME }]);
+  });
+
+  it("a spread inside a key that holds a home path leaves the rest of its scope read (C5)", () => {
+    const raw: RawConfigRead = {
+      value: { name: "w", vars: { MODE: "on" }, "/Users/x/ignored": {}, env: { prod: { vars: { A: "1" }, "/Users/x/k": {} } } },
+      lineOf: () => 1,
+      errors: [],
+      dynamic: [{ path: '["/Users/x/ignored"]', line: 2, kept: [] }, { path: 'env.prod["/Users/x/k"]', line: 3, kept: [] }],
+    };
+    const c = normalizeConfig(raw, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+    expect(JSON.stringify(c)).not.toContain("/Users/x");
+    expect(unresolvedOf(c)).toEqual([{ key: "unknown_keys", ...HOME }]);
+    expect(unresolvedOf(c, "prod")).toEqual([{ key: "unknown_keys", ...HOME }]);
+    expect(names(c)).toEqual(["MODE"]);
+    expect(names(c, "prod")).toEqual(["A"]);
+    expect(c.dynamic).toEqual([{ path: "unknown_keys", line: 2 }, { path: "env.prod", line: 3 }]);
   });
 
   it("a repository path that only looks like a home directory once rooted is still read", () => {

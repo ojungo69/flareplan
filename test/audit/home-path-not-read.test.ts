@@ -106,8 +106,9 @@ describe("not read is not absent", () => {
     expect(refusal?.infos).toEqual([
       expect.objectContaining({ code: "E_REMOTE_BINDING", path: "wrangler.jsonc#unknown_keys", got: "config_unresolved", fix: expect.objectContaining({ done_when: expect.stringMatching(HOME_DONE_WHEN) }) }),
     ]);
-    // The key itself holds the home path, so values alone could all be clean and the refusal stay.
-    expect(refusal?.infos[0]?.fix?.done_when).toContain("names and values");
+    // The key itself holds the home path, so values alone could all be clean and the refusal stay: the Action asks
+    // for key names without one, in fixed words (C20 of the review), not for a key called unknown_keys.
+    expect(refusal?.infos[0]?.fix?.done_when).toContain("every key name in the Wrangler config holds no home-directory path");
   });
 
   it("binding.declared-vs-used is unknown, never pass, for a binding declared only where the config is not read", async () => {

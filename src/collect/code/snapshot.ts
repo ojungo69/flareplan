@@ -112,14 +112,15 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
       const normalizedIndex = d1NormIndex++;
-      // A migrations_pattern glob is not matched, so its binding gets no constraint.
+      // A migrations_pattern glob is not matched, so its binding gets no constraint; nor does one whose migrations path
+      // is "" (one that holds a home path is not read, and the config reader gives it that).
       const rawPattern = b.migrations_pattern;
-      if (rawPattern) {
+      if (rawPattern !== undefined) {
         const label = `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
         notExamined.push({ item: label.slice(0, 300), reason: "other" });
-        if (!showsHomePath(rawPattern, configDir)) untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
+        if (rawPattern !== "" && !showsHomePath(rawPattern, configDir)) untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
       }
-      const rawDir = hidden || b.migrations_pattern ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
+      const rawDir = hidden || rawPattern !== undefined ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
       const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
       dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
@@ -953,7 +954,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const hasUnresolvedMain = config !== null && config.environments.some((env) => resolveEnvMain(config, env).mainUnresolved);
   const envEntries: { envIndex: number; entryPath: string }[] = [];
   const entryEnvs = new Map<string, number[]>();
-  const entryLabels = new Map<string, { label: string; raw: string }[]>();
+  const entryLabels = new Map<string, { label: string; raw: string | null }[]>();
   const seenEntryGroups = new Set<string>();
   const seenEntryLabels = new Set<string>();
   const tsGroupKey = (envIndex: number): string => {
@@ -974,7 +975,8 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     const lKey = `${normEntry}\0${label}\0${rawMain!}`;
     if (!seenEntryLabels.has(lKey)) {
       seenEntryLabels.add(lKey);
-      (entryLabels.get(normEntry) ?? entryLabels.set(normEntry, []).get(normEntry)!).push({ label, raw: rawMain! });
+      // The raw text is shown only when it spells no home path (./Users/a/../../src/x.ts is read, never shown).
+      (entryLabels.get(normEntry) ?? entryLabels.set(normEntry, []).get(normEntry)!).push({ label, raw: showsHomePath(rawMain!, configDir) ? null : rawMain! });
     }
     envEntries.push({ envIndex, entryPath });
     const gKey = `${entryPath}\0${tsGroupKey(envIndex)}`;

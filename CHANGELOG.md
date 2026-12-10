@@ -120,21 +120,25 @@ Found by an audit of the trust boundaries; each fix comes with a test under `tes
 - A Wrangler config string that holds a home-directory path is no longer read, so it never reaches output: an
   environment, binding or var name, a resource ID or name, a key FlarePlan does not know, and a path field that
   climbs out of the repository into a home directory (`../Users/<name>/…`). Neither is a binding name the code reads
-  off the env (`env["…"]`) that holds one: it is treated as a computed `env[x]`. A string is checked as output would
-  show it, without the hidden characters output drops (`/U\u200Bsers/…`, with a zero-width space), and a key or a name
-  also after a `.` or `#`, where FlarePlan joins it into labels. Not read is not absent: the key it
-  sits in is listed as unresolved (a key FlarePlan does not know as `unknown_keys`), `attest` refuses as it does for a
-  computed part, and the rules that need it report `unknown`, with an Action that asks for a value without a home
-  path (`binding.declared-vs-used` 38, `binding.remote-to-prod` 11, `do.class-declaration` 37, `queues.consumer-dlq`
-  21; decision 21 of `docs/superpowers/specs/2026-12-11-home-path-decisions.md`). A field of a binding that is read
-  otherwise is listed as the field (`kv_namespaces.id`, `d1_databases.migrations_dir`), so it hides no binding: a
-  home-path migrations directory no longer makes `binding.remote-to-prod` ask whether a D1 binding is remote.
-  `config.plaintext-secret` (version 8) gives an environment whose vars are not all read, by a computed part or a home
-  path, one `unknown` result (`<environment>.vars`): before, it said nothing, so with nothing else open `check` ended
-  `complete` while a secret could sit in those vars, which was already so on 0.1.0 for a computed var. A path
-  that stays inside the repository, such as `home/index.ts`, is still read. A Durable Object binding whose
-  `class_name` is not written literally is `unknown` with its own question (`do_class_unresolved`), not asked to
-  declare an empty class name.
+  off the env (`env["…"]`) that holds one: it is treated as a computed `env[x]`, also in the parser child, which now
+  checks against its parent's home directory. Like a computed name, it does not yet keep the run open; before, it was
+  reported as undeclared, with the path printed (#18). A string is checked as output would show it, without the hidden
+  characters output drops (`/U\u200Bsers/…`, with a zero-width space, also inside a leading `..`), and a key or a
+  name also after a `.` or `#`, where FlarePlan joins it into labels. A path that spells one only on its way into the
+  repository (`./Users/<name>/../../src/index.ts`) is read but never printed. Not read is not absent: the key it sits
+  in is listed as unresolved (a key FlarePlan does not know as `unknown_keys`), and the new rule `config.coverage`
+  reports each environment with such a part as `unknown`, with an Action that asks for names and values without a
+  home path, so `check` never ends `complete` over it. `attest` refuses as it does for a computed part, and the rules
+  that read such a part ask for a value without a home path (`binding.declared-vs-used` 39, `binding.remote-to-prod`
+  11, `do.class-declaration` 38, `queues.consumer-dlq` 22; decision 21 of
+  `docs/superpowers/specs/2026-12-11-home-path-decisions.md`). A field of a binding that is read otherwise is listed as
+  the field (`kv_namespaces.id`, `queues.queue`), so it hides no binding: a producer whose queue holds one no longer
+  makes `attest` refuse a local run, and a migrations path that holds one hides only its own D1 binding's migrations.
+  A queue consumer whose dead letter queue holds one is read, and asked for a dead letter queue without it; an
+  environment that is not read counts as one that may hold a producer in any account. A path that stays inside the
+  repository, such as `home/index.ts`, is still read, though `inspect` shows it as `main: null`, as it shows a main it
+  did not examine. A Durable Object binding whose `class_name` is not written
+  literally is `unknown` with its own question (`do_class_unresolved`), not asked to declare an empty class name.
 
 ## [0.1.0] - 2026-12-10
 

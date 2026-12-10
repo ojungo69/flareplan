@@ -14,7 +14,7 @@ export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
   summary:
     "Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.",
-  version: 37,
+  version: 38,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -154,7 +154,7 @@ export const doClassDeclaration: Rule = {
               scope,
               status: "unknown",
               severity: "medium",
-              message: `The Durable Object binding at ${bindingPath} has a script_name that is empty or not written as a string key of its own entry${homeNote("durable_objects", ", or that holds a home-directory path")}, so whether it binds a class of this Worker, which must be declared, or another Worker's class is not known.`,
+              message: `The Durable Object binding at ${bindingPath} has a script_name that is empty or not written as a string key of its own entry${homeNote("durable_objects.script_name", ", or that holds a home-directory path")}, so whether it binds a class of this Worker, which must be declared, or another Worker's class is not known.`,
               evidence: [{ type: "config", file: m.config!.file, path: bindingPath }],
               actions: [
                 // Seeded by the binding's place: two bindings may share a name, and each needs its own Action.
@@ -164,7 +164,7 @@ export const doClassDeclaration: Rule = {
                   template: "do_script_unresolved",
                   params: { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath },
                   argv: ["check"],
-                  doneWhen: `the config writes the Durable Object binding at ${bindingPath} with its own keys only, and script_name, if any, as a non-empty string${homeNote("durable_objects", " that holds no home-directory path")}`,
+                  doneWhen: `the config writes the Durable Object binding at ${bindingPath} with its own keys only, and script_name, if any, as a non-empty string${homeNote("durable_objects.script_name", " that holds no home-directory path")}`,
                 }),
               ],
             }),
@@ -182,7 +182,7 @@ export const doClassDeclaration: Rule = {
               scope,
               status: "unknown",
               severity: "medium",
-              message: `The Durable Object binding at ${bindingPath} has a class_name that is not written literally${homeNote("durable_objects", " or holds a home-directory path")}, so which class it binds, and whether that class is declared, is not known.`,
+              message: `The Durable Object binding at ${bindingPath} has a class_name that is not written literally${homeNote("durable_objects.class_name", " or holds a home-directory path")}, so which class it binds, and whether that class is declared, is not known.`,
               evidence: [{ type: "config", file: m.config!.file, path: bindingPath }],
               actions: [
                 makeAction(`${rule.id}:${bindingPath}:class`, {
@@ -191,7 +191,7 @@ export const doClassDeclaration: Rule = {
                   template: "do_class_unresolved",
                   params: { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath },
                   argv: ["check"],
-                  doneWhen: `the config writes class_name of the Durable Object binding at ${bindingPath} as a non-empty string${homeNote("durable_objects", " that holds no home-directory path")}`,
+                  doneWhen: `the config writes class_name of the Durable Object binding at ${bindingPath} as a non-empty string${homeNote("durable_objects.class_name", " that holds no home-directory path")}`,
                 }),
               ],
             }),

@@ -64,12 +64,25 @@ export const HOME_PATH_REASON = "holds a home-directory path, so it is not read"
 export const HOME_UNKNOWN_KEY = "unknown_keys";
 
 /**
- * Whether the environment's D1 migrations may be other than its bindings say: a spread or computed part in
- * d1_databases may set a migrations path, or a migrations path holds a home path and is not read. An entry left out
- * because its binding name holds a home path is no binding, so it hides nothing of the others.
+ * Every key the reader lists as unresolved because a string there holds a home path: a binding's key when its name holds
+ * one, a field (`kv_namespaces.id`) when a read binding's value does, and the keys below. A test checks it against what
+ * the reader does, and config.coverage shows any other key as HOME_UNKNOWN_KEY, so no config text reaches its result.
  */
-export const d1MigrationsHidden = (env: EnvConfig): boolean =>
-  env.unresolved.some((u) => (u.key === "d1_databases" && u.reason !== HOME_PATH_REASON) || u.key === "d1_databases.migrations_dir" || u.key === "d1_databases.migrations_pattern");
+export const HOME_CHECKED: readonly string[] = [
+  "name", "main", "compatibility_date", "tsconfig", "env", HOME_UNKNOWN_KEY, ...BINDING_KEYS,
+  "kv_namespaces.id", "d1_databases.database_id", "d1_databases.database_name", "d1_databases.migrations_dir",
+  "d1_databases.migrations_pattern", "r2_buckets.bucket_name", "r2_buckets.jurisdiction", "queues.queue",
+  "durable_objects.class_name", "durable_objects.script_name", "services.service",
+  "queues.consumers", "secrets", "triggers", "exports", "migrations",
+];
+
+/**
+ * Whether the environment's D1 migrations may be other than its bindings say: a spread or computed part in
+ * d1_databases may set a migrations path. An entry left out because its binding name holds a home path is no binding,
+ * so it hides nothing of the others; a migrations path that holds one is "" on its own binding, which hides only that
+ * binding's migrations.
+ */
+export const d1MigrationsHidden = (env: EnvConfig): boolean => env.unresolved.some((u) => u.key === "d1_databases" && u.reason !== HOME_PATH_REASON);
 
 /** Whether the environment leaves one of `keys`, or a field of one (`kv_namespaces.id`), unread because a string there holds a home path. */
 export const homeUnread = (env: EnvConfig, keys: readonly string[]): boolean =>
@@ -97,9 +110,8 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, confi
   const pushUnresolved = (key: string, reason: string) => addUnresolved(unresolved, key, reason);
   // Decision 21: an entry whose binding name holds a home path is not read, and its key is unresolved. A field of a
   // read entry that holds one is read as `null`, so it takes the value one the config does not state literally gets,
-  // and the field (`kv_namespaces.id`) is unresolved: the binding itself is read, so nothing that reads the key as a
-  // possibly hidden binding (attest, the D1 migrations) treats it as one. A producer's queue is the exception: unread,
-  // it may be any queue, and queues.consumer-dlq reads producers that may be anywhere from `queues`.
+  // and the field (`kv_namespaces.id`, `queues.queue`) is unresolved: the binding itself is read, so nothing that reads
+  // the key as a possibly hidden binding (attest, the D1 migrations) treats it as one.
   const homeName = (key: string, name: unknown) => {
     if (home(name)) pushUnresolved(key, HOME_PATH_REASON);
     return home(name);
@@ -107,7 +119,7 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, confi
   const unhome = (key: string, b: Obj, fields: readonly string[]): Obj => {
     const found = fields.filter((f) => home(b[f]));
     if (found.length === 0) return b;
-    for (const f of found) pushUnresolved(key === "queues" ? key : `${key}.${f}`, HOME_PATH_REASON);
+    for (const f of found) pushUnresolved(`${key}.${f}`, HOME_PATH_REASON);
     const read: Obj = { ...b };
     for (const f of found) read[f] = null;
     if (cleared.has(b)) cleared.add(read);
@@ -170,8 +182,9 @@ function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, confi
       name,
       database_id: optional(b, "database_id"),
       database_name: str(b.database_name),
-      migrations_dir: homeDir ? null : rawDir,
-      ...(rawPattern !== null && !homePattern ? { migrations_pattern: rawPattern } : {}),
+      // "" when it holds a home path: not read, so this binding's migration files are not known (never the default).
+      migrations_dir: homeDir ? "" : rawDir,
+      ...(rawPattern !== null ? { migrations_pattern: homePattern ? "" : rawPattern } : {}),
       ...(rawIndex !== d1NormIndex ? { raw_index: rawIndex } : {}),
       remote: remote(b, "d1_databases"),
     });
@@ -275,18 +288,18 @@ function envOf(
     worker_name_provenance: own ? "documented" : "inferred",
     account_id_hash: typeof v.account_id === "string" ? digestText(v.account_id) : null,
     bindings,
-    // A consumer's queue that holds a home path reads as "" (not stated literally). Its dead letter queue has no such
-    // value (null is "none"), so a consumer whose one holds a home path is not read.
+    // A consumer's queue or dead letter queue that holds a home path reads as "" (not stated literally): the consumer
+    // is read, and so is that it has a dead letter queue, but not which.
     queue_consumers: (Array.isArray(queues.consumers) ? queues.consumers : [])
       .flatMap((entry, rawIndex) => {
-        if (!isObj(entry) || !readable("queues.consumers", home(entry.dead_letter_queue))) return [];
-        if (home(entry.queue)) addUnresolved(unresolved, "queues.consumers", HOME_PATH_REASON);
+        if (!isObj(entry)) return [];
+        readable("queues.consumers", home(entry.queue) || home(entry.dead_letter_queue));
         return [{ entry, rawIndex }];
       })
       .map(({ entry: c, rawIndex }, normIndex) => ({
         queue: home(c.queue) ? "" : (str(c.queue) ?? ""),
         max_retries: Number.isInteger(c.max_retries) ? (c.max_retries as number) : null,
-        dead_letter_queue: str(c.dead_letter_queue),
+        dead_letter_queue: home(c.dead_letter_queue) ? "" : str(c.dead_letter_queue),
         ...(rawIndex !== normIndex ? { raw_index: rawIndex } : {}),
       })),
     secrets_required: strs(isObj(v.secrets) ? v.secrets.required : undefined).filter((s) => readable("secrets", home(s))),
@@ -364,15 +377,26 @@ export function normalizeConfig(
   // Keys cleared by a non-literal part, per scope (null = top level, string = environment name); "*" means any key.
   const lost = new Map<string | null, Set<string>>();
   const lose = (scope: string | null, key: string) => lost.set(scope, (lost.get(scope) ?? new Set()).add(key));
+  // Keys of a scope a non-literal part leaves unread under a key that holds a home path: they are unresolved for the
+  // home path too, so the Actions ask for a value without one and config.coverage reports them.
+  const homeLost = new Map<string | null, Set<string>>();
+  const loseHome = (scope: string | null, key: string) => homeLost.set(scope, (homeLost.get(scope) ?? new Set()).add(key));
   const cleared = new WeakSet<Obj>();
   for (const d of read.dynamic) {
-    const container = clearContainer(root, parsePathKey(d.path), d.kept);
+    const path = parsePathKey(d.path);
+    const container = clearContainer(root, path, d.kept);
     const held = valueAt(root, container);
     if (isObj(held)) cleared.add(held);
     const parent = upToHome(container);
     const inEnv = parent[0] === "env" && typeof parent[1] === "string";
     const rel = inEnv ? parent.slice(2) : parent;
     const scope = inEnv ? (parent[1] as string) : null;
+    // A spread or computed part inside a key that holds a home path: that key is not read (its scope lists
+    // HOME_UNKNOWN_KEY), and no other key of the scope is lost to it.
+    if (parent.length < container.length && rel.length === 0) {
+      loseHome(scope, HOME_UNKNOWN_KEY);
+      continue;
+    }
     const lostKey =
       typeof rel[0] !== "string"
         ? "*"
@@ -386,6 +410,9 @@ export function normalizeConfig(
                 : "queues"
           : rel[0];
     lose(scope, lostKey);
+    // The part sits under a key that holds a home path (the container drops a computed value's own key, so the path
+    // is what shows it): the key it clears is unread for the home path as well, under a name FlarePlan lists.
+    if (upToHome(path).length < path.length) loseHome(scope, HOME_CHECKED.includes(lostKey) ? lostKey : HOME_UNKNOWN_KEY);
   }
 
   // An environment whose name holds a home path is not read: its key, `env`, is unresolved as a computed one is.
@@ -394,6 +421,7 @@ export function normalizeConfig(
   const topEnv = envOf("default", root, root, [], cleared, configDir);
   const lostTop = lost.get(null) ?? new Set<string>();
   for (const k of lostTop) topEnv.unresolved.push({ key: k, reason: DYNAMIC_REASON });
+  for (const k of homeLost.get(null) ?? []) addUnresolved(topEnv.unresolved, k, HOME_PATH_REASON);
   if (root.env !== undefined && !isObj(root.env)) topEnv.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
   if (envsRead.length < envs.length) addUnresolved(topEnv.unresolved, "env", HOME_PATH_REASON);
   if (Object.keys(root).some(home)) addUnresolved(topEnv.unresolved, HOME_UNKNOWN_KEY, HOME_PATH_REASON);
@@ -454,6 +482,7 @@ export function normalizeConfig(
     }
     if (lostTop.has("*")) unresolved.push({ key: "*", reason: DYNAMIC_REASON });
     for (const k of lost.get(name) ?? []) unresolved.push({ key: k, reason: DYNAMIC_REASON });
+    for (const k of homeLost.get(name) ?? []) addUnresolved(unresolved, k, HOME_PATH_REASON);
     const mainInherited =
       !Object.hasOwn(own, "main") &&
       (Object.hasOwn(effective, "main") || ((lostTop.has("main") || lostTop.has("*")) && !open && !envLost.has("main")));
@@ -478,7 +507,8 @@ export function normalizeConfig(
     dynamic: read.dynamic.map((d) => {
       const path = parsePathKey(d.path);
       const shown = upToHome(path);
-      return { path: shown.length < path.length ? pathKey(shown) : d.path, line: d.line };
+      // Cut to the root, the part sits under a top-level key that holds a home path: shown as that key's kind.
+      return { path: shown.length === path.length ? d.path : shown.length > 0 ? pathKey(shown) : HOME_UNKNOWN_KEY, line: d.line };
     }),
     candidates: [file],
   };

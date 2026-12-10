@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import { posix } from "node:path";
 import { type Digest, digestText } from "../../core/canonical.ts";
 import { FlareplanError } from "../../core/errors.ts";
-import { containsHomePath, isSecretsFile, readFileCapped, safePath } from "../../core/paths.ts";
+import { containsHomePath, isSecretsFile, readFileCapped, safePath, showsHomePath } from "../../core/paths.ts";
 export { containsHomePath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { RelPath, type Scope } from "../../core/schema/common.ts";
@@ -352,16 +352,18 @@ export function createInlineTypeResolver(
         return UNKNOWN_MODES;
       }
       const rawTs = envTs.path!;
+      // A tsconfig spelled as a home path is never shown, even one inside the repository (decision 21).
+      const shownTs = showsHomePath(rawTs, configDir) ? null : rawTs;
       const target = resolveRelTarget(configDir, rawTs);
       if (!target) {
         note(envLoc, "outside_root");
-        noteUntrusted(envLoc, rawTs);
+        if (shownTs !== null) noteUntrusted(envLoc, shownTs);
         return UNKNOWN_MODES;
       }
       const probed = await probeFile(target);
       if (probed.status === "file") return inspectConfig(target, envLoc);
       note(envLoc, probed.status === "unreadable" ? probed.reason : "other");
-      noteUntrusted(envLoc, rawTs);
+      if (shownTs !== null) noteUntrusted(envLoc, shownTs);
       return UNKNOWN_MODES;
     })();
     envCache.set(envIndex, work);

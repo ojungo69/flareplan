@@ -428,6 +428,12 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
     const keys = [...new Set(hidden.map((h) => h.key))];
     // A home path is literal too, in a name (an environment's, a key) as in a value: only one without it can be read.
     const literal = hidden.some((h) => h.home) ? "literal names and values that hold no home-directory path" : "literal values";
+    // A key that holds a home path has no name to give back: it is asked for in fixed words, never as unknown_keys.
+    const named = keys.filter((k) => k !== HOME_UNKNOWN_KEY);
+    const asked = [
+      ...(named.length > 0 ? [`the Wrangler config gives ${named.join(", ")} as ${literal}`] : []),
+      ...(keys.includes(HOME_UNKNOWN_KEY) ? ["every key name in the Wrangler config holds no home-directory path (rename or remove the one that does)"] : []),
+    ];
     const fix = makeAction(`attest:${obligation}:config`, {
       kind: "ask_user",
       actor: "user",
@@ -435,7 +441,7 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
       template: "attest_config_dynamic",
       params: { keys: keys.join(",") },
       argv: ["attest", obligation],
-      doneWhen: `the Wrangler config gives ${keys.join(", ")} as ${literal}, so every binding a test can reach is known`,
+      doneWhen: `${asked.join(", and ")}, so every binding a test can reach is known`,
     });
     const infos = hidden.map((h, i): ErrorInfo => ({
       code: "E_REMOTE_BINDING",

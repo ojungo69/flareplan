@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { containsHomePath, holdsHomePath, showsHomePath } from "../../src/core/home-path.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import { containsHomePath, holdsHomePath, setHome, showsHomePath } from "../../src/core/home-path.ts";
 
 // Decision 21 (docs/superpowers/specs/2026-12-11-home-path-decisions.md): the one check every entry point uses.
 
@@ -35,5 +35,36 @@ describe("showsHomePath", () => {
   it("also roots a path inside the repository: it is read, but its text is never shown", () => {
     expect(showsHomePath("./Users/a/../../src/x.ts", ".")).toBe(true);
     expect(showsHomePath("src/index.ts", ".")).toBe(false);
+  });
+});
+
+describe("a path with a hidden character in a leading dot segment (C6 of the review)", () => {
+  it("is checked as output shows it, too", () => {
+    for (const p of [".\u200B./Users/alice/*.sql", "..\u200B/Users/alice/x.ts", ".\u2060./home/alice/x", ".\u00AD./Users/alice/x"]) expect(holdsHomePath(p, "."), p).toBe(true);
+  });
+
+  it("is shown rooted as output shows it, while a path inside the repository is still read", () => {
+    expect(showsHomePath(".\u200B/Users/a/../../src/x.ts", ".")).toBe(true);
+    expect(holdsHomePath(".\u200B/Users/a/../../src/x.ts", ".")).toBe(false);
+  });
+});
+
+describe("the home directory the checks use", () => {
+  afterEach(() => setHome(null));
+
+  it("is the one set, in place of this process's own: the parser child gets its parent's (C11)", () => {
+    setHome("/srv/profiles/alice");
+    expect(containsHomePath("/srv/profiles/alice/KV")).toBe(true);
+    expect(holdsHomePath("prefix./srv/profiles/alice/TOKEN")).toBe(true);
+    setHome(null);
+    expect(containsHomePath("/srv/profiles/alice/KV")).toBe(false);
+  });
+
+  it("a home that holds a dot or a hash is still found after a dot or a hash of a key (C16)", () => {
+    for (const home of ["/var/home/first.last", "/mnt/team#user"]) {
+      setHome(home);
+      for (const key of [`qa#${home}/worker`, `staging.${home}/x`]) expect(holdsHomePath(key), key).toBe(true);
+      expect(holdsHomePath("staging.eu")).toBe(false);
+    }
   });
 });

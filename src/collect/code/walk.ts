@@ -281,7 +281,8 @@ export async function walkSources(
   bindings: BindingKinds = {},
   resolveTypeImportModes?: (fromFile: string, envIndex?: number) => Promise<TypeImportModes>,
   entryEnvs?: ReadonlyMap<string, readonly number[]>,
-  entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string }[]>,
+  /** Per entrypoint, its config labels and raw text, null where the text must not be shown (showsHomePath). */
+  entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string | null }[]>,
 ): Promise<{
   files: { path: string; text: string }[];
   parsed: ParsedFile[];
@@ -353,7 +354,7 @@ export async function walkSources(
         for (const { reason } of entryNotes) {
           for (const { label, raw } of labels) {
             notExamined.push({ item: label.slice(0, 300), reason });
-            if (!containsHomePath(raw) && !containsHomePath(path)) {
+            if (raw !== null && !containsHomePath(path)) {
               untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: raw.slice(0, 300) });
             }
           }

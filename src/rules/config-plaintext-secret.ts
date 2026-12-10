@@ -1,4 +1,3 @@
-import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
 import { jsonShowsAsIs } from "../core/output.ts";
 import { PLAIN_VAR_KEY } from "../core/schema/inputs.ts";
@@ -17,7 +16,7 @@ export const configPlaintextSecret: Rule = {
   id: "config.plaintext-secret",
   summary:
     "No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.",
-  version: 8,
+  version: 7,
   kind: "heuristic",
   maturity: "draft",
   products: ["workers"],
@@ -28,7 +27,6 @@ export const configPlaintextSecret: Rule = {
     "A var a person lists under plain_vars in .flareplan/flareplan.yaml (as <environment>.<NAME>) is not_applicable. The listing is by name: a real secret put in that var later is not seen.",
     "plain_vars is not read, and no Action offers it, for a var no entry can name alone: in an environment whose name another one shares (the top level and a named environment called default; one entry would name the vars of both, maybe in two accounts) or whose name is empty, and for a var whose environment and name join to the same text as another var's (names may hold dots). Such a var is settled only by moving it to a secret.",
     "No Action offers plain_vars for a subject a result cannot show as it is (longer than 300 characters, or holding what output redacts or hides: a secret-shaped string, a run of 32 hex digits, a home path): it could not be copied. An entry with the whole subject still counts.",
-    "Vars the config reader does not read (a spread or computed part, a vars table that is not one, or a var name that holds a home path) are unknown for their environment as a whole (subject <environment>.vars): a secret-looking value among them is not ruled out.",
   ],
   reads: ["config", "settings"],
   evaluate(m: Model): CheckResult[] {
@@ -49,36 +47,6 @@ export const configPlaintextSecret: Rule = {
       }
     }
     for (const [envIndex, env] of m.config.environments.entries()) {
-      // Vars the reader did not read may hold a secret-looking value: a partial listing never means absent. The
-      // Action names the environment by its place, so it holds no config text and two environments never share it.
-      const unread = env.unresolved.filter((u) => u.key === "vars" || u.key === "*");
-      if (unread.length > 0) {
-        const place = envIndex === 0 && env.name === "default" ? "vars" : `environments[${envIndex}].vars`;
-        // A home path is literal too (decision 21): only names and values without one are read.
-        const home = unread.some((u) => u.reason === HOME_PATH_REASON);
-        out.push(
-          result(rule, {
-            subject: `${env.name}.vars`.slice(0, SUBJECT_MAX),
-            status: "unknown",
-            freshness: "current",
-            provenance: "observed",
-            severity: "medium",
-            message: `Not every var of this environment could be read (one is not written literally${home ? " or holds a home-directory path" : ""}), so a secret-looking value set as a plain var there is not ruled out.`,
-            evidence: [{ type: "config" as const, file: m.config.file, path: place }],
-            scope,
-            actions: [
-              makeAction(`${rule.id}#environments[${envIndex}].vars`, {
-                kind: "ask_user",
-                actor: "user",
-                template: "vars_unread",
-                params: { env_index: envIndex },
-                argv: ["check"],
-                doneWhen: `the vars of this result's environment are written as literal names and values${home ? " that hold no home-directory path" : ""}`,
-              }),
-            ],
-          }),
-        );
-      }
       // The top level and a named environment called default give their vars one subject, so one entry would name the
       // vars of both: plain_vars is read for neither, and no done_when offers it (as resourceIdentities reads no label).
       const sharedName = sharesEnvName(m.config.environments, env);
