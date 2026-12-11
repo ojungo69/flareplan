@@ -4,10 +4,10 @@ import { Digest, RelPath } from "./common.ts";
 /** null when the config does not state it: a spread or computed part in the entry, with no `remote` written after it. */
 const Remote = z.boolean().nullable();
 /**
- * Set only when the config writes it, so other configs keep their digests; "" when it is not stated literally (not a
- * string, or an entry with a `__proto__` key may set it) or holds a home path, which is not read: the field is then
- * unresolved (decision 21). Wrangler's dev paths, the Vitest pool's remote bindings among them, use a preview resource
- * in place of the other; an environment picks another Worker's script.
+ * Set only when the config writes it, so other configs keep their digests. "" when FlarePlan does not read it: not
+ * stated literally (not a string, or an entry with a `__proto__` key may set it), or holding a home path, which alone
+ * also lists the field as unresolved (decision 21). Wrangler's dev paths, the Vitest pool's remote bindings among them,
+ * use a preview resource in place of the other; an environment picks another Worker's script.
  */
 const WrittenOnly = z.string().optional();
 

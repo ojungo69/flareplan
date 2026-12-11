@@ -411,7 +411,8 @@ const REACH_EXPECTED = {
 
 /**
  * `partial`: the line leaves out part of the target (see resourceOf; an unknown key's line shows only its path).
- * `names`: the config strings its error items show (the binding's or key's name, a named environment's), all in the line.
+ * `names`: the config strings its error items show (the binding's name and a named environment's, or a key's name and
+ * path), all in the line.
  */
 type Reach = { name: string; reach: keyof typeof REACH_EXPECTED; path: string; text: string; names?: readonly string[]; partial?: true };
 
@@ -428,6 +429,9 @@ const envPath = (name: string, i: number) => (i === 0 ? "" : `env.${name}.`);
 // path is then located by the file alone, and its not_shown_in_full item says to read it there.
 const keyPlace = (file: string, path: string) => (holdsHomePath(path) ? file : `${file}#${path}`);
 
+/** A config text an error shows: redacted before it is cut to 300 characters, so no part of a secret is left. */
+export const errorText = (s: string): string => redactOutput(s, { accountIds: [] }).slice(0, 300);
+
 /**
  * What a run can reach that needs the user's --allow-remote: remote bindings (every binding with `--remote`), keys
  * FlarePlan does not know, and for a level-2 or level-3 obligation the obligation itself (brief §6.2).
@@ -441,11 +445,14 @@ function reachOfRun(config: NonNullable<Model["config"]>, argv: readonly string[
         if (!reach) return [];
         const name = b.name ?? configKeyOf(b);
         const target = resourceOf(b);
+        // A named environment called default is not the top level, which FlarePlan calls default too.
+        const envLabel = i > 0 && env.name === "default" ? "env default" : env.name;
         return [{
           name,
           reach,
-          path: `${config.file}#${envPath(env.name, i)}${configKeyOf(b)}`,
-          text: `${b.type} ${name} (${env.name}): ${target.text}`,
+          // The environment's name and the key join with dots, and joined they can spell a home path, as a key's can.
+          path: keyPlace(config.file, `${envPath(env.name, i)}${configKeyOf(b)}`),
+          text: `${b.type} ${name} (${envLabel}): ${target.text}`,
           names: i === 0 ? [name] : [name, env.name],
           ...(target.partial ? { partial: true as const } : {}),
         }];
@@ -459,7 +466,7 @@ function reachOfRun(config: NonNullable<Model["config"]>, argv: readonly string[
       reach: "unknown_key" as const,
       path: keyPlace(config.file, k.path),
       text: `unknown key ${k.path}`,
-      names: [k.path.slice(k.path.lastIndexOf(".") + 1)],
+      names: [k.path.slice(k.path.lastIndexOf(".") + 1), k.path],
       partial: true as const,
     })),
     ...(level >= 2 ? [{ name: obligation, reach: "level" as const, path: `${obligation}#level`, text: `level ${level} obligation ${obligation}` }] : []),
@@ -512,7 +519,9 @@ export const shownRemoteAllowed = (names: readonly string[]): string[] => names.
 const TOKEN_CHANGED =
   "the token of the latest refusal's Action. It covers the whole Wrangler config file, the registered test and its runner command, and untrusted[] does not show every field: read what changed in the config and in the registered test before the user says yes again";
 const NOT_SHOWN_IN_FULL =
-  "an untrusted[] line that shows this entry in full. Output clips, cleans or redacts it, leaves it out for a home path its parts spell once joined, or FlarePlan does not hold its whole target (a value it does not read, as one not stated literally or one that holds a home path; an unknown key; this kind's resource): read the entry in the config before the user says yes";
+  "read this entry in the config before the user says yes: its untrusted[] line does not show it in full (output clips, cleans or redacts it, leaves it out for a home path its parts spell once joined, or FlarePlan does not read or keep its target: not read, an unknown key, this kind's resource)";
+const REMOTE_NOT_NEEDED =
+  "attest without --allow-remote: the run reaches no real resource that needs the user's OK, and no token given is this run's, so there is nothing for a token to allow";
 
 /** A key an environment lists as unread that may hide a binding a test can reach. */
 interface HiddenKey {
@@ -552,7 +561,7 @@ function hiddenKeys(config: ProjectConfig): HiddenKey[] {
 function hiddenPath(file: string, h: HiddenKey): string {
   if (h.key === HOME_UNKNOWN_KEY) return file;
   const scope = h.isTop || h.inherited ? "" : `env.${h.env}.`;
-  return `${file}#${scope}${h.key}`;
+  return keyPlace(file, `${scope}${h.key}`);
 }
 
 /** The refusal for keys that may hide a binding a test can reach: one error per place, the first with the Action. */
@@ -577,7 +586,7 @@ function hiddenRefusal(config: ProjectConfig, hidden: readonly HiddenKey[], obli
     doneWhen: `${asked.join(", and ")}, so every binding a test can reach is known`,
   });
   // A key each environment takes from the top level is one place. Deduplicated in full, then cut to fit an error.
-  const paths = [...new Set(hidden.map((h) => hiddenPath(config.file, h)))].map((p) => p.slice(0, 300));
+  const paths = [...new Set(hidden.map((h) => hiddenPath(config.file, h)))].map(errorText);
   const infos = paths.map((path, i): ErrorInfo => ({ code: "E_REMOTE_BINDING", path, expected, got: "config_unresolved", ...(i === 0 ? { fix } : {}) }));
   // A path names an environment of its own by its name, a config string: listed, once (decision 16).
   const shownEnvs = hidden.filter((h) => !h.isTop && !h.inherited && h.key !== HOME_UNKNOWN_KEY);
@@ -602,12 +611,25 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   if (remoteFlag(argv) && touched.every((t) => t.reach === "level")) {
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "test.args", expected: "no --remote: the config names no binding it would reach", got: "--remote" }], []);
   }
-  // Nothing needs the user's OK, so a token or name given anyway has nothing to allow or refuse.
-  if (touched.length === 0) return null;
-  const token = reachToken(config, touched, argv, obligation, level, registered);
   // An item of the token's form is a token, never a name. Given tokens of which none is this run's were given for the
   // config, the test and what the run reached when the user said yes; that has changed since, so the user decides again.
   const tokens = [...allow].filter((a) => TOKEN.test(a));
+  const token = reachToken(config, touched, argv, obligation, level, registered);
+  if (touched.length === 0) {
+    // Nothing needs the user's OK. Names track no change, so given here they allow and refuse nothing. A token given here
+    // that is not this run's was given for something else (an earlier config or test, say), and this run needs none: say
+    // so, rather than run as if an OK stood (review of PR #24, CR2).
+    if (tokens.length === 0 || tokens.includes(token)) return null;
+    const fix = makeAction(`attest:${obligation}:remote-not-needed`, {
+      kind: "run_obligation",
+      actor: "agent",
+      blocking: [obligation],
+      template: "attest_remote_not_needed",
+      argv: ["attest", obligation],
+      doneWhen: "attest ran the test without --allow-remote, which this run does not need",
+    });
+    return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "argv", expected: REMOTE_NOT_NEEDED, got: "token_changed", fix }], []);
+  }
   const changed = tokens.length > 0 && !tokens.includes(token);
   const missing = tokens.includes(token) ? [] : touched.filter((t) => TOKEN.test(t.name) || !allow.has(t.name));
   if (!changed && missing.length === 0) return null;
@@ -627,21 +649,21 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   });
   const problems: ErrorInfo[] = [
     ...(changed ? [{ code: "E_REMOTE_BINDING" as const, path: "argv", expected: TOKEN_CHANGED, got: "token_changed" }] : []),
-    ...missing.map((t): ErrorInfo => ({ code: "E_REMOTE_BINDING", path: t.path.slice(0, 300), expected: REACH_EXPECTED[t.reach], got: reachName(t) })),
-    ...unshown.map((t): ErrorInfo => ({ code: "E_REMOTE_BINDING", path: t.path.slice(0, 300), expected: NOT_SHOWN_IN_FULL, got: "not_shown_in_full" })),
+    ...missing.map((t): ErrorInfo => ({ code: "E_REMOTE_BINDING", path: errorText(t.path), expected: REACH_EXPECTED[t.reach], got: reachName(t) })),
+    ...unshown.map((t): ErrorInfo => ({ code: "E_REMOTE_BINDING", path: errorText(t.path), expected: NOT_SHOWN_IN_FULL, got: "not_shown_in_full" })),
   ];
   const infos = problems.map((p, i): ErrorInfo => (i === 0 ? { ...p, fix } : p));
   // Everything the token covers, also what a name allowed already: the user's OK is for all of it. The level entry is
   // FlarePlan's own text; only what the config names is the repository's.
   // Decision 21 reads no config string that holds a home path, but a line joins several, and joined they can spell one:
   // such a line is left out, as home paths never leave the machine. Its not_shown_in_full item stays, the token keeps its
-  // raw text, and the names its errors still show are listed on their own (decision 16). Each text once, at the first
-  // place found: the top level and an environment called default can show the same line.
+  // raw text, and the names its errors still show are listed on their own (decision 16), as for a line output cannot show
+  // in full. Each text once, at the first place found.
   const lines = touched.filter((t) => t.reach !== "level");
   const listed = (text: string): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text });
   const untrusted = pushUnlisted([], [
     ...lines.filter((t) => !holdsHomePath(t.text)).map((t) => listed(t.text)),
-    ...lines.filter((t) => holdsHomePath(t.text)).flatMap((t) => (t.names ?? []).filter((n) => !holdsHomePath(n)).map(listed)),
+    ...lines.filter((t) => holdsHomePath(t.text) || !shownInFull(t.text)).flatMap((t) => (t.names ?? []).filter((n) => !holdsHomePath(n)).map(listed)),
   ]);
   return new RemoteBindingRefusal(infos, untrusted);
 }

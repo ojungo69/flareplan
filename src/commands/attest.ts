@@ -1,7 +1,7 @@
 import { FlareplanError } from "../core/errors.ts";
 import { containsHomePath } from "../core/paths.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
-import { type AttestOutcome, attest as attestObligation, followUp, RemoteBindingRefusal, remoteAllowedUntrusted, testLabel } from "../protocol/attest.ts";
+import { type AttestOutcome, attest as attestObligation, errorText, followUp, RemoteBindingRefusal, remoteAllowedUntrusted, testLabel } from "../protocol/attest.ts";
 import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
@@ -22,7 +22,7 @@ export const attest: Command = (argv, ctx) =>
     } catch (e) {
       // Thrown errors lose untrusted[]; the resources a remote binding would reach are listed there.
       if (!(e instanceof RemoteBindingRefusal)) throw e;
-      return { parts: { results: [], actions: [], errors: [...e.infos], untrusted: e.untrusted, summary: `${id}: not run; ${e.infos.length} remote binding problem(s)` } };
+      return { parts: { results: [], actions: [], errors: [...e.infos], untrusted: e.untrusted, summary: `${id}: not run; ${e.infos.length} error item(s)` } };
     }
     const adr = await refreshAdr(root, out.decision, ctx.now);
     const o = out.obligation;
@@ -41,13 +41,13 @@ export const attest: Command = (argv, ctx) =>
     const changedDeps = out.stale_deps ? [...new Set(out.stale_deps.changed)] : [];
     const untrusted: Untrusted[] = [
       ...uniqueGaps.flatMap((g, i) =>
-        containsHomePath(g) ? [] : [{ source: `${out.decision.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: g.slice(0, 300) }],
+        containsHomePath(g) ? [] : [{ source: `${out.decision.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: errorText(g) }],
       ),
       ...missingDeps.flatMap((p, i) =>
-        containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.missing[${i}]`, provenance: "observed" as const, text: p.slice(0, 300) }],
+        containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.missing[${i}]`, provenance: "observed" as const, text: errorText(p) }],
       ),
       ...changedDeps.flatMap((p, i) =>
-        containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.changed[${i}]`, provenance: "observed" as const, text: p.slice(0, 300) }],
+        containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.changed[${i}]`, provenance: "observed" as const, text: errorText(p) }],
       ),
       ...(out.code_untrusted ?? []),
       // The summary and the record show the binding names the run was allowed to reach.
@@ -71,7 +71,7 @@ export const attest: Command = (argv, ctx) =>
         actions: followUp(out),
         errors: [],
         ...(untrusted.length > 0 ? { untrusted: [...new Map(untrusted.map((u) => [`${u.source}\0${u.text}`, u])).values()] } : {}),
-        summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}${run.remote_allowed?.length ? `; ran with --allow-remote ${run.remote_allowed.join(",")}` : ""}`.slice(0, 300),
+        summary: `${o.id}: ${head}; ${run.tests_counted} tests counted; ${control}; test ${label}${run.remote_allowed?.length ? `; allowed by --allow-remote (reached: ${run.remote_allowed.join(",")})` : ""}`.slice(0, 300),
         failed: o.status === "failed",
       },
     };

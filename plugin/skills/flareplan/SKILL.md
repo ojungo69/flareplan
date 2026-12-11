@@ -132,18 +132,23 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    `flareplan attest OBL-<id> --json`. A pass counts only when the test also fails against
    the negative control. Vitest must write its built-in JSON report to the destination requested by `attest`.
    Run attest only with a runner and tests you trust. The test process can write to the report destination.
-   A test that can reach real resources is refused with `E_REMOTE_BINDING` and an `attest_remote_binding` or
-   `attest_remote_unknown` Action: ask the person, showing them `untrusted[]` (the bindings and keys the test can
-   reach), the obligation's level when `why.params.level` is set, and the Action's `do.argv`. For an error with
-   `got: not_shown_in_full` (an unknown key, every `other` binding, a target left out, a target FlarePlan does not read,
-   which the line shows as `not read` (one not stated literally or one that holds a home path), a line whose parts spell
-   a home path once joined, which `untrusted[]` leaves out), tell
-   them that line is not shown in full and they must read that entry in the config. Only with their explicit OK, run
-   that argv as it is: its `--allow-remote` token covers what
-   they saw, the Wrangler config, the registered test and its runner command. After any change to these it no longer
-   matches (`got: token_changed`): ask again. An edit to the config during the run is found after it, and that run is
-   not recorded. A person may type the binding names and the `OBL-…` instead, but names allow whatever the config
-   names at run time and never ask again after a config edit; only the token tracks changes.
+   A test that can reach real resources through what attest finds (a remote binding, one that may be remote, an
+   unknown key, or a level-2 or level-3 obligation) is refused with `E_REMOTE_BINDING` and an `attest_remote_binding`
+   or `attest_remote_unknown` Action; a level-1 test that reaches a real resource without a binding (through `fetch`,
+   say) is not found, so check such a test yourself. Then: ask the person, showing them `untrusted[]` (the bindings
+   and keys the test can reach), the obligation's level when `why.params.level` is set, and the Action's `do.argv`.
+   For an error with `got: not_shown_in_full` (an unknown key, every `other` binding, a target left out, a target
+   FlarePlan does not read, which the line shows as `not read` (one not stated literally or one that holds a home
+   path), a line whose parts spell a home path once joined, which `untrusted[]` leaves out), tell them that line is
+   not shown in full and they must read that entry in the config. Only with their explicit OK, run that argv as it
+   is: its `--allow-remote` token covers what they saw, the Wrangler config, the registered test and its runner
+   command. It covers only the Wrangler config `flareplan.yaml` names and the registered test file: the runner must
+   use that same config, and files the test imports are not covered (issue #25). After any change to these it no
+   longer matches (`got: token_changed`): ask again, or, when the new Action has no `--allow-remote` (the run no
+   longer reaches anything that needs the OK), run it. An edit to the config during the run is found after it, when
+   the run may already have read or written what the edited config names, and that run is not recorded. A person may
+   type the binding names and the `OBL-…` instead, but names allow whatever the config names at run time and never
+   ask again after a config edit; only the token tracks changes.
    For a numeric propagation requirement, register the `propagation-measure` template with a Vitest runner.
    Keep the native numeric comparison and throw at the end of its single test. The test can await a polling helper
    declared in the same file to obtain measured `seconds`. For older matcher-based runs, update the test, register

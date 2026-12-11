@@ -149,20 +149,26 @@ flareplan attest OBL-… --json                                      # runs the 
 `attest` runs only a test runner that a person listed under `runners` in `config.json` in `$FLAREPLAN_HOME` (the
 command that starts it, as a list of arguments); without one, it asks the person.
 
-A test that can reach real resources (a remote binding, one that may be remote, a key FlarePlan does not know, or a
-level-2 or level-3 obligation) runs only with `--allow-remote`. `attest` first refuses with `E_REMOTE_BINDING`. Its
-Action's `do.argv` passes a token (`sha256:` and 64 hex digits) that covers each binding and key `untrusted[]` lists,
-the obligation for a level-2 or level-3 one (`why.params.level`), the Wrangler config file, the registered test and
-its runner command. A line shows the target the run uses (the preview resource, when the config gives one). An error
-with `got: not_shown_in_full` marks an entry whose line does not show it in full (a key FlarePlan does not know, every
-`other` binding, a target left out, a target FlarePlan does not read, which the line shows as `not read` (one not
-stated literally or one that holds a home path), and a line whose parts spell a home path once joined, which
-`untrusted[]` leaves out): read it in the config. An agent runs
-that argv as it is, and only with the user's explicit OK. Any edit to the config after that OK, another test or
+`attest` finds what a test can reach through the Wrangler config: a remote binding, one that may be remote, a key
+FlarePlan does not know, and, for a level-2 or level-3 obligation, the obligation itself (its test may reach real
+resources through `cf`, `wrangler` or `fetch`). Such a test runs only with `--allow-remote`; a level-1 test that
+reaches a real resource without a binding (through `fetch`, say) is not found, and `attest` does not refuse it. For a
+test it finds, `attest` first refuses with `E_REMOTE_BINDING`. Its Action's `do.argv` passes a token (`sha256:` and 64
+hex digits) that covers each binding and key `untrusted[]` lists, the obligation for a level-2 or level-3 one
+(`why.params.level`), the Wrangler config file, the registered test and its runner command. The token and what
+`attest` finds cover the Wrangler config `flareplan.yaml` names and the registered test file only: the test runner
+must use that same config, and files the test imports are not covered (issue #25 tracks both). A line shows the target
+the run uses (the preview resource, when the config gives one). An error with `got: not_shown_in_full` marks an entry
+whose line does not show it in full (a key FlarePlan does not know, every `other` binding, a target left out, a target
+FlarePlan does not read, which the line shows as `not read` (one not stated literally or one that holds a home path),
+and a line whose parts spell a home path once joined, which `untrusted[]` leaves out): read it in the config. An agent
+runs that argv as it is, and only with the user's explicit OK. Any edit to the config after that OK, another test or
 runner command for the obligation, or a change to its level, makes the token stop matching (`got: token_changed`), and
-`attest` asks again. The runner reads the config only after it starts: an edit during the run is found after the run,
-and that run is not recorded. A person may type the binding names and the `OBL-…` instead, but names allow whatever
-the config names at run time and never ask again after a config edit; only the token tracks changes.
+`attest` asks again, or, when the run no longer reaches anything that needs the OK, its Action runs the test without
+`--allow-remote`. The runner reads the config only after it starts: an edit during the run is found after the run,
+when the run may already have read or written what the edited config names, and that run is not recorded. A person may
+type the binding names and the `OBL-…` instead, but names allow whatever the config names at run time and never ask
+again after a config edit; only the token tracks changes.
 
 Later:
 

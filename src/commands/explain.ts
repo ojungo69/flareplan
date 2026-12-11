@@ -11,6 +11,7 @@ import { CodeKey } from "../core/schema/common.ts";
 import { localRuns, remoteAllowedUntrusted } from "../protocol/attest.ts";
 import { allowedCodeGlob, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 import { currentDeps, depFiles, explainDecision } from "../protocol/explain.ts";
+import { pushUnlisted } from "../rules/config-untrusted.ts";
 import { citeReview, codeScanGaps, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
@@ -229,10 +230,9 @@ export const explain: Command = (argv, ctx) =>
         }
       }
     }
-    // A run record keeps the binding names it was allowed to reach; the results show them.
-    // A loop, not a spread: a hand-edited record can hold more names than a call takes arguments.
-    for (const o of ex.obligations) for (const u of remoteAllowedUntrusted(o.id, o.last_run?.remote_allowed)) untrusted.push(u);
-    untrusted.push(...codeSnapshotUntrusted(m.code));
+    // A run record keeps the binding names it was allowed to reach; the results show them. Each text once (decision 16).
+    // One array, never spread into a call: a hand-edited record can hold more names than a call takes arguments.
+    pushUnlisted(untrusted, [...ex.obligations.flatMap((o) => remoteAllowedUntrusted(o.id, o.last_run?.remote_allowed)), ...codeSnapshotUntrusted(m.code)]);
     return {
       parts: {
         results: [ex],

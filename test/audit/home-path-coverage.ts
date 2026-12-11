@@ -145,7 +145,8 @@ export async function expectUnread(row: Row): Promise<void> {
   expect.soft(plain.check!.env.state, "check without the home path").toBe("complete");
   expect.soft(plain.check!.exit, "check's exit without the home path").toBe(0);
   expect.soft(checkResults(plain.check).filter((r) => r.rule === "config.coverage"), "config.coverage without the home path").toEqual([]);
-  if (row.shown) expect.soft(plain.inspect!.raw, "inspect shows the value without the home path").toContain(row.shown);
+  // In the config inspect's result shows, not only in its untrusted[] (review of PR #24, C12).
+  if (row.shown) expect.soft(JSON.stringify(plain.inspect!.env.results[0]), "inspect shows the value without the home path").toContain(row.shown);
 }
 
 /**

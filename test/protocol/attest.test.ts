@@ -780,7 +780,7 @@ describe("flareplan attest", () => {
       const allowed = await run(s, ["attest", obligation.id, "--allow-remote", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
       expect(allowed.exit).toBe(0);
       expect(allowed.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: [obligation.id] } } });
-      expect(allowed.env.summary).toContain(`ran with --allow-remote ${obligation.id}`);
+      expect(allowed.env.summary).toContain(`allowed by --allow-remote (reached: ${obligation.id})`);
     }
     // Level 1 needs no permission, and its run says none was given.
     const { obligation } = await seedDecision(s, { key: "level-1" });

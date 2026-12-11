@@ -125,18 +125,27 @@ All notable changes to FlarePlan are recorded here. The format follows
   say), whose resource FlarePlan does not keep. The `attest_code_changed` Action passes the same token. Any edit to
   the Wrangler config after the person's OK, another test or runner command registered for the obligation, or a change
   to its level, makes the token stop matching: when no token given is the current one, `attest` refuses with
-  `got: token_changed` and an Action with the new token, so the person is asked again. The runner reads the config
-  only after it starts, so an edit made during the run is found after the run, and that run is not recorded.
+  `got: token_changed` and an Action with the new token, so the person is asked again; when the run no longer reaches
+  anything that needs the OK, the Action runs the test without `--allow-remote` instead of letting the old token
+  through. The runner reads the config only after it starts, so an edit made during the run is found after the run,
+  when the run may already have read or written what the edited config names, and that run is not recorded.
   `--allow-remote` still takes the binding names and `OBL-…` a person types, and an item of the token's form is never
   read as a name. Names allow whatever the config names at run time and never ask again after a config edit: only the
   token tracks changes. Before, a binding whose name is not identifier-shaped showed as `<binding>` in the Action, so
   following it could never pass. The binding names a run record keeps (`last_run.remote_allowed`, unchanged) are
-  listed in `untrusted[]` where `attest`'s summary, `explain` and `obligation waive` show them. As decision 16 has it
-  for the other commands, `untrusted[]` lists each text once, and a refusal for a part of the config attest cannot
-  read lists the environment names its errors' paths show; when a line is left out for a home path its parts spell
-  once joined, the binding, key and environment names its errors show are listed on their own. The rules whose results
-  a home path in one of the new fields changes go up a version (`config.coverage` 3, `binding.remote-to-prod` 14,
-  `binding.declared-vs-used` 43, `evidence.integrity` 17, `kv.atomic-requirement` 29, `d1.check-then-act` 61,
+  listed in `untrusted[]` where `attest`'s summary, `explain` and `obligation waive` show them. What `attest` finds is
+  what the Wrangler config `flareplan.yaml` names and the registered test file show: a level-1 test that reaches a
+  real resource without a binding (through `fetch`, say) is not found, the runner must use that config, and the token
+  does not cover files the test imports (issue #25). A named environment called `default` shows as `env default`,
+  apart from the top level. Error paths are redacted before they are cut to 300 characters. The refusal's summary
+  counts its error items, and an allowed run's summary gives the names it reached as
+  `allowed by --allow-remote (reached: …)`, not as a command to copy. `explain-code E_REMOTE_BINDING` says what each
+  refusal needs. As decision 16 has it for the other commands, `untrusted[]` lists each text once, and a refusal for a
+  part of the config attest cannot read lists the environment names its errors' paths show; when a line is left out
+  for a home path its parts spell once joined, the binding, key and environment names its errors show are listed on
+  their own, as they are for a line output cannot show in full; `explain` lists each name once. The rules whose
+  results a home path in one of the new fields changes go up a version (`config.coverage` 3, `binding.remote-to-prod`
+  14, `binding.declared-vs-used` 43, `evidence.integrity` 17, `kv.atomic-requirement` 29, `d1.check-then-act` 61,
   `kv.flag-propagation` 54, `queues.batch-redelivery` 52, `queues.idempotency` 44;
   `docs/superpowers/specs/2026-12-10-trust-decisions.md`, decision 20; issue #15).
 

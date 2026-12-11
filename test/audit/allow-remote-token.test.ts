@@ -14,7 +14,7 @@ import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { normalizeConfig } from "../../src/collect/config/normalize.ts";
 import { readJsonc } from "../../src/collect/config/read.ts";
 import { setHome } from "../../src/core/home-path.ts";
-import { remoteRefusal } from "../../src/protocol/attest.ts";
+import { errorText, remoteRefusal } from "../../src/protocol/attest.ts";
 import { model } from "../rules/deterministic-model.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -486,11 +486,16 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
     expect(env.errors.map((e) => e.got)).toEqual(["token_changed"]);
   });
 
-  it("a token for a run that reaches nothing it needs is not asked about", async () => {
-    // No binding is remote and the obligation is level 1: there is nothing to allow, so no Action to follow.
+  it("a token for a run that reaches nothing it needs refuses with token_changed; names there allow nothing and refuse nothing", async () => {
+    // No binding is remote and the obligation is level 1: the token was for something else, so attest says so (review of
+    // PR #24, CR2), and its Action runs the test without --allow-remote.
     const { obligation } = await seedDecision(s);
-    const { exit } = await run(s, ["attest", obligation.id, "--allow-remote", `sha256:${"0".repeat(64)}`], passing(calls));
-    expect(exit).toBe(0);
+    const { exit, env } = await run(s, ["attest", obligation.id, "--allow-remote", `sha256:${"0".repeat(64)}`], passing(calls));
+    expect(exit).toBe(2);
+    expect(calls).toHaveLength(0);
+    expect(env.errors.map((e) => [e.got, e.fix?.do.argv])).toEqual([["token_changed", ["flareplan", "attest", obligation.id]]]);
+    // Names track no change: given with nothing to allow, they are not asked about.
+    expect((await run(s, ["attest", obligation.id, "--allow-remote", "BOOKINGS"], passing(calls))).exit).toBe(0);
     expect(calls).toHaveLength(2);
   });
 
@@ -500,7 +505,7 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
     const { argv } = await refused(obligation.id);
     const ran = await run(s, argv, passing());
     expect(ran.exit).toBe(0);
-    expect(ran.env.summary).toContain("ran with --allow-remote ZQ41BOOKINGS");
+    expect(ran.env.summary).toContain("allowed by --allow-remote (reached: ZQ41BOOKINGS)");
     expect(ran.env.untrusted).toContainEqual(expect.objectContaining({ provenance: "observed", text: "ZQ41BOOKINGS" }));
     const explained = await run(s, ["explain", decision.id]);
     expect(explained.env.results[0]).toMatchObject({ obligations: [{ last_run: { remote_allowed: ["ZQ41BOOKINGS"] } }] });
@@ -558,6 +563,110 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
     const { raw } = await run(s, ["explain", decision.id]);
     expect(raw).not.toContain(secret.slice(0, 19));
   });
+
+  // The pre-merge review of PR #24.
+  describe("review of PR #24", () => {
+    it("C2: a not_shown_in_full item gives its instruction first, in one shown line", async () => {
+      await config(beforeVars('"vectorize": [{ "binding": "VEC", "index_name": "example-index", "remote": true }],'));
+      const { obligation } = await seedDecision(s);
+      const { env } = await refused(obligation.id);
+      const item = env.errors.find((e) => e.got === "not_shown_in_full")!;
+      expect(item.expected).toMatch(/^read this entry in the config before the user says yes/);
+      expect(item.expected!.length).toBeLessThanOrEqual(300);
+    });
+
+    it("C5: an error's path is redacted before it is cut, so no part of a secret-shaped key shows", async () => {
+      // Built at run time from a digest: 40 characters of mixed case, as a token is, after 290 that output keeps.
+      const key = createHash("sha256").update("flareplan attest path redaction").digest("base64url").slice(0, 40);
+      expect(redactOutput(`x ${key}`, { accountIds: [] })).toBe("x <redacted>");
+      await config(beforeVars(`"env": { "${"e".repeat(270)}": { "${key}": true } },`));
+      const { obligation } = await seedDecision(s);
+      const { env } = await refused(obligation.id);
+      expect(env.errors.map((e) => e.path)).toContainEqual(expect.stringContaining("e".repeat(270)));
+      expect(JSON.stringify(env)).not.toContain(key.slice(0, 8));
+      expect(await text(["attest", obligation.id])).not.toContain(key.slice(0, 8));
+      // The paths attest's results list (scan gaps, cited files) go through the same helper.
+      expect(errorText(`${"p".repeat(290)}/${key}`)).toBe(`${"p".repeat(290)}/<redacted>`.slice(0, 300));
+    });
+
+    it("C6: a line output cannot show in full lists the names its errors show on their own", async () => {
+      const envName = `staging-${"s".repeat(228)}-tail-of-the-name`;
+      const binding = `B${"X".repeat(59)}`;
+      await config(beforeVars(`"env": { "${envName}": { "kv_namespaces": [{ "binding": "${binding}", "id": "0000000000000000000000000000000b", "remote": true }] } },`));
+      const { obligation } = await seedDecision(s);
+      const { env } = await refused(obligation.id);
+      // Control: the line is longer than an entry shows, and an error's path shows the whole environment name.
+      expect(`kv ${binding} (${envName}): 0000000000000000000000000000000b`.length).toBeGreaterThan(300);
+      expect(env.errors.map((e) => e.path)).toContainEqual(expect.stringContaining(envName));
+      expect(env.untrusted.map((u) => u.text)).toEqual(expect.arrayContaining([envName, binding]));
+    });
+
+    it("C7: a named environment called default is labeled apart from the top level", async () => {
+      await config(remote, beforeVars('"env": { "default": { "kv_namespaces": [{ "binding": "BOOKINGS", "id": "0000000000000000000000000000000b", "remote": true }] } },'));
+      const { obligation } = await seedDecision(s);
+      const { env } = await refused(obligation.id);
+      expect(env.untrusted.map((u) => u.text)).toEqual(
+        expect.arrayContaining(["kv BOOKINGS (default): 0000000000000000000000000000000a", "kv BOOKINGS (env default): 0000000000000000000000000000000b"]),
+      );
+    });
+
+    it("C9: explain lists a binding name two obligations' run records share once", async () => {
+      await config(remote);
+      const { decision, obligation } = await seedDecision(s);
+      expect((await run(s, ["attest", obligation.id, "--allow-remote", "BOOKINGS"], passing())).exit).toBe(0);
+      // A second obligation whose run record allowed the same name (a hand-edited record).
+      const ledger = await openLedger(await s.root());
+      const d = (await ledger.read("Decision", decision.id))!;
+      const o = d.obligations[0]!;
+      const { revision, parent_revision: _p, updated_at: _u, updated_by: _b, schema_version: _s, kind: _k, ...content } = d;
+      const twin = { ...o, id: `${o.id.slice(0, -1)}${o.id.endsWith("0") ? "1" : "0"}` };
+      await ledger.write("Decision", { ...content, obligations: [o, twin] }, { expectRevision: revision, actor: "agent", now: NOW });
+      const { env } = await run(s, ["explain", decision.id]);
+      expect(env.untrusted.filter((u) => u.text === "BOOKINGS")).toHaveLength(1);
+    });
+
+    it("C10, U2: explain-code says what each E_REMOTE_BINDING refusal needs", () => {
+      const { en, ja } = EXPLANATIONS.E_REMOTE_BINDING;
+      expect(en.fix).toContain("got config_unresolved: resolve the config first");
+      expect(en.fix).toContain("got --remote: drop --remote");
+      expect(en.fix).toContain("split on commas and trimmed");
+      expect(en.fix).toContain("names do not check the config again");
+      expect(ja.fix).toContain("config_unresolved");
+      expect(ja.fix).toContain("--remote を外して");
+      expect(ja.fix).toContain("コンマ");
+    });
+
+    it("C13, C14: the summaries count error items and print no name-based --allow-remote command", async () => {
+      await config(remote);
+      const { obligation } = await seedDecision(s);
+      const { env, argv } = await refused(obligation.id);
+      expect(env.summary).toMatch(new RegExp(`: not run; ${env.errors.length} error item\\(s\\)$`));
+      const ran = await run(s, argv, passing(calls));
+      expect(ran.exit).toBe(0);
+      expect(ran.env.summary).toContain("allowed by --allow-remote (reached: BOOKINGS)");
+      expect(ran.env.summary).not.toMatch(/--allow-remote [A-Z]/);
+    });
+
+    it("CR2: a token for a run that now reaches nothing needing the OK refuses, and its Action runs without --allow-remote", async () => {
+      await config(remote);
+      const { obligation } = await seedDecision(s);
+      const { argv } = await refused(obligation.id);
+      // The only remote binding is made local after the user's OK.
+      await config();
+      const { exit, env } = await run(s, argv, passing(calls));
+      expect(exit).toBe(2);
+      expect(calls).toHaveLength(0);
+      expect(env.errors).toEqual([
+        expect.objectContaining({ code: "E_REMOTE_BINDING", path: "argv", got: "token_changed", expected: expect.stringContaining("without --allow-remote") }),
+      ]);
+      const fix = env.errors[0]!.fix!;
+      expect(fix).toMatchObject({ actor: "agent", why: { template: "attest_remote_not_needed" }, do: { argv: ["flareplan", "attest", obligation.id] } });
+      expect(env.errors[0]!.expected!.length).toBeLessThanOrEqual(300);
+      // Its done_when becomes true: the run without --allow-remote passes the guard.
+      expect((await run(s, fix.do.argv.slice(1), passing(calls))).exit).toBe(0);
+      expect(calls).toHaveLength(2);
+    });
+  });
 });
 
 // Decision 21 reads each config string alone. attest joins strings into a line and a key into a path, and checks what
@@ -589,5 +698,28 @@ describe("audit: attest checks the text it joins for a home path", () => {
     // The key's name, which its error shows, is listed on its own (decision 16); its line, never.
     expect(refusal?.untrusted.map((u) => u.text)).toEqual(["b"]);
     expect(JSON.stringify({ infos: refusal?.infos, untrusted: refusal?.untrusted })).not.toContain(HOME_DIR);
+  });
+
+  // Review of PR #24, C4: a binding's path joins an environment's name and the binding key, as an unknown key's does.
+  describe("with a home directory that ends in .kv_namespaces", () => {
+    const HOME_KV = "/srv/a.kv_namespaces";
+
+    it("a reached binding's path that spells it is located by the file alone", () => {
+      setHome(HOME_KV);
+      const c = config({ name: "w", env: { "/srv/a": { kv_namespaces: [{ binding: "KV", id: "0000000000000000000000000000000a", remote: true }] } } });
+      expect(c.environments[1]!.name).toBe("/srv/a");
+      const refusal = remoteRefusal(model({ config: c }), [], new Set(), "OBL-single-winner-0001");
+      expect(refusal?.infos.map((i) => [i.path, i.got])).toEqual([["wrangler.jsonc", "KV"]]);
+      expect(JSON.stringify({ infos: refusal?.infos, untrusted: refusal?.untrusted })).not.toContain(HOME_KV);
+    });
+
+    it("a hidden key's path that spells it is located by the file alone", () => {
+      setHome(HOME_KV);
+      // A binding named the home directory is not read, so kv_namespaces hides a binding in that environment.
+      const c = config({ name: "w", env: { "/srv/a": { kv_namespaces: [{ binding: HOME_KV, id: "0000000000000000000000000000000a", remote: true }] } } });
+      const refusal = remoteRefusal(model({ config: c }), [], new Set(), "OBL-single-winner-0001");
+      expect(refusal?.infos.map((i) => [i.path, i.got])).toEqual([["wrangler.jsonc", "config_unresolved"]]);
+      expect(JSON.stringify({ infos: refusal?.infos, untrusted: refusal?.untrusted })).not.toContain(HOME_KV);
+    });
   });
 });
