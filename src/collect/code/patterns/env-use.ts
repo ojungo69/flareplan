@@ -11,12 +11,9 @@ export interface EnvUse {
 /** A literal binding name the code reads that holds a home path, which is never read (decision 21). */
 const isHomeName = (raw: string | null) => raw !== null && envBindingName(raw) === null;
 
-/**
- * The gap for a binding read whose name is not read. A computed one is `other`. One that holds a home path is a gap of
- * its own, `outside_root` with a fixed text and no name, as for an import (walk.ts): a rename fixes it.
- */
+/** A home path has its own reason and fixed label so it can be renamed without printing it. */
 function unreadName(ctx: Ctx, n: N, home: boolean): NotExamined[number] {
-  if (!home) return { item: spot(ctx, n), reason: "other" };
+  if (!home) return { item: spot(ctx, n), reason: "unresolved_binding_read" };
   // A long label is cut before the fixed text, which the rule looks for at the end.
   const tail = `: ${HOME_NAME_OMITTED}`;
   return { item: `${spot(ctx, n).slice(0, 300 - tail.length)}${tail}`, reason: "outside_root" };
@@ -28,10 +25,26 @@ function isPlainWrite(ctx: Ctx, n: N): boolean {
   return parent?.type === "AssignmentExpression" && parent.left === n && parent.operator === "=";
 }
 
-/** Notes a binding read whose name is not read. A plain `=` to a name that holds a home path writes it and reads nothing. */
+/** A computed write keeps its scan gap, but only a read raises the binding declaration question. */
 function noteUnread(ctx: Ctx, notes: NotExamined, n: N, home: boolean): void {
-  if (home && isPlainWrite(ctx, n)) return;
-  notes.push(unreadName(ctx, n, home));
+  if (!isPlainWrite(ctx, n)) notes.push(unreadName(ctx, n, home));
+  else if (!home) notes.push({ item: spot(ctx, n), reason: "other" });
+}
+
+function patternUses(ctx: Ctx, pattern: N, fn: Fn, out: EnvUse[], notes: NotExamined): void {
+  const parent = ctx.parent.get(pattern);
+  const source = parent?.type === "AssignmentExpression" && parent.left === pattern ? parent.right : parent?.init;
+  if (ctx.envPatterns.has(pattern) || (source && isEnvRoot(source, fn))) {
+    for (const p of pattern.properties) {
+      const raw = p.type === "Property" ? keyName(p.key, p.computed) : null;
+      const name = envBindingName(raw);
+      if (name === null) notes.push(unreadName(ctx, p, raw !== null));
+      else out.push({ binding: name, at: p.key, fn });
+    }
+  } else if (source && isUncertainEnv(source, fn)) {
+    const home = pattern.properties.some((p: N) => p.type === "Property" && isHomeName(keyName(p.key, p.computed)));
+    notes.push(unreadName(ctx, pattern, home));
+  }
 }
 
 /** Every read of a binding off the env, in source order: `env.X`, `this.env.X`, `const { X } = env`, a handler's `{ X }` parameter. */
@@ -50,19 +63,7 @@ export function envUses(ctx: Ctx, notes: NotExamined): EnvUse[] {
         if (!isPlainWrite(ctx, n)) notes.push(unreadName(ctx, n, isHomeName(memberName(n))));
       }
     } else if (n.type === "ObjectPattern") {
-      if (ctx.envPatterns.has(n)) {
-        for (const p of n.properties) {
-          const raw = p.type === "Property" ? keyName(p.key, p.computed) : null;
-          const name = envBindingName(raw);
-          if (name === null) notes.push(unreadName(ctx, p, raw !== null));
-          else out.push({ binding: name, at: p.key, fn });
-        }
-      } else {
-        const parent = ctx.parent.get(n);
-        const source = parent?.type === "VariableDeclarator" && parent.id === n ? parent.init
-          : parent?.type === "AssignmentExpression" && parent.left === n ? parent.right : null;
-        if (source && isUncertainEnv(source, fn)) notes.push(unreadName(ctx, n, n.properties.some((p: N) => p.type === "Property" && isHomeName(keyName(p.key, p.computed)))));
-      }
+      patternUses(ctx, n, fn, out, notes);
     }
   }
   return out;

@@ -80,6 +80,7 @@ export const NotExaminedReason = z.enum([
   "unsupported_syntax",
   "orm_or_dynamic_sql",
   "unknown_binding_kind",
+  "unresolved_binding_read",
   "not_configured",
   "other",
 ]);

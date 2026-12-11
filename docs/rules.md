@@ -15,7 +15,7 @@
 
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
-| `binding.declared-vs-used` | deterministic | reviewed | 43 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
+| `binding.declared-vs-used` | deterministic | reviewed | 44 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
 | `binding.remote-to-prod` | deterministic | reviewed | 14 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 12 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
@@ -35,12 +35,13 @@
 
 Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.
 
-- deterministic, reviewed, version 43.
+- deterministic, reviewed, version 44.
 - Products: workers.
 - Reads: config, code, account, settings, inheritance.
 
 Limits:
 
+- A computed binding read or an env handoff the scanner cannot follow leaves one question for the scanned code. Its location alone does not establish which environment uses the binding.
 - A binding that is used but declared nowhere is never fail: it may be a secret set outside the config.
 - Whether a named environment inherits a key comes from the inheritance table; a key marked unknown makes the result unknown.
 - Only literal values in the config are read; keys the reader could not resolve make a missing binding unknown.

@@ -62,10 +62,8 @@ says.
 - Parts of the configuration that FlarePlan does not read can still leave the run `complete`: a computed Durable
   Object binding name, a spread in `queues.consumers`, computed `vars`, or a whole environment that is a spread
   (#17).
-- A binding the code reads by a computed name (`env[k]`) is recorded as a scan gap, but the gap does not open the
-  run, so whether that binding is declared is never established (#18).
-- A binding read through the parameter of an untyped helper, or through a destructuring assignment from `env`, is
-  not seen as an env read and is not recorded as a gap (#20).
+- The scanner examines relative imports one file at a time. Passing the whole Worker env to an untyped helper
+  in another file can still hide which bindings it reads (#20).
 - `attest` reads only the Wrangler config that `flareplan.yaml` names, not one a Vitest workers pool may name in its
   own config, and its token does not cover files the registered test imports (#25).
 - A conditional UPDATE stays mitigated when an UPDATE trigger on its table may reset the checked column (#27).

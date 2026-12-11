@@ -110,12 +110,13 @@ export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
   summary:
     "Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.",
-  version: 43,
+  version: 44,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
   sources: ["SF-env-non-inheritable-def", "SF-env-bindings-vars-per-env", "SF-env-secrets-non-inheritable"],
   limitations: [
+    "A computed binding read or an env handoff the scanner cannot follow leaves one question for the scanned code. Its location alone does not establish which environment uses the binding.",
     "A binding that is used but declared nowhere is never fail: it may be a secret set outside the config.",
     "Whether a named environment inherits a key comes from the inheritance table; a key marked unknown makes the result unknown.",
     "Only literal values in the config are read; keys the reader could not resolve make a missing binding unknown.",
@@ -127,9 +128,10 @@ export const bindingDeclaredVsUsed: Rule = {
     // A fact's position, for the Actions that name a binding by the fact that reads it (decision 16).
     const factIndex = new Map(m.code.facts.map((f, i) => [f, i]));
     const scope = { examined: [...(m.config ? [m.config.file] : []), `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
+    const out = unresolvedBindingReads(rule, scope);
     const config = m.config;
     if (!config) {
-      return noConfigResults(rule, m, uses, scope);
+      return [...out, ...noConfigResults(rule, m, uses, scope)];
     }
     const top = config.environments[0]!;
     const table = m.code.entry_reachability;
@@ -149,7 +151,6 @@ export const bindingDeclaredVsUsed: Rule = {
     });
     const configDir = posix.dirname(config.file);
     const secretCandidates = new Set(m.code.secret_names.map((s) => s.name));
-    const out: CheckResult[] = [];
     for (const [envIndex, env] of config.environments.entries()) {
       const isTop = env === top;
       const { rawMain, mainUnresolved } = resolveEnvMain(config, env);
@@ -535,6 +536,28 @@ function noConfigResults(rule: Rule, m: Model, uses: Model["code"]["facts"], sco
 
 /** Whether the code reads a binding off the env by a name that holds a home path, which the scanner leaves as a gap. */
 const readsHomeName = (m: Model) => m.code.scope.not_examined.some((n) => n.reason === "outside_root" && n.item.endsWith(`: ${HOME_NAME_OMITTED}`));
+
+function unresolvedBindingReads(rule: Rule, scope: CheckResult["scope"]): CheckResult[] {
+  const gaps = scope.not_examined.filter((n) => n.reason === "unresolved_binding_read");
+  if (gaps.length === 0) return [];
+  return [result(rule, {
+    subject: "binding reads",
+    status: "unknown",
+    freshness: "current",
+    provenance: "observed",
+    severity: "high",
+    message: "The scanner could not identify every binding read at the listed locations, so their declarations could not be checked.",
+    evidence: [],
+    scope: { examined: scope.examined, not_examined: gaps },
+    actions: [makeAction(`${rule.id}#unresolved-binding-reads`, {
+      kind: "ask_user",
+      actor: "user",
+      template: "code_binding_read_unresolved",
+      argv: ["check"],
+      doneWhen: "the code reads the needed bindings by literal names on the Worker env at the listed sites, passing individual bindings to helpers where needed",
+    })],
+  })];
+}
 
 /**
  * Whether an environment's unread key may declare a binding of any kind there, whatever made it unread: a spread over

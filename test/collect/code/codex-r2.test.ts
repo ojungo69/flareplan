@@ -81,7 +81,7 @@ describe("Codex round-2 findings: code scanner and rules", () => {
     ]) {
       const r = scan(`export default { fetch(req: Request, env: any) { ${body} } };`);
       expect(ofKind(r.facts, "env.use")).toEqual([]);
-      expect(r.notExamined?.some((n) => n.reason === "other")).toBe(true);
+      expect(r.notExamined).toContainEqual({ item: "src/index.ts:1", reason: "unresolved_binding_read" });
     }
 
     // 3. Reassigning an ordinary non-env local variable must NOT pollute notExamined.

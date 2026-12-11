@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, declarationOf, type Draft, envBindingName, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, namesOnly, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, declarationOf, type Draft, envBindingName, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, localFunctionAt, locAt, memberName, namesOnly, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -224,41 +224,47 @@ function handedOff(ctx: Ctx, notes: NotExamined): void {
 // A specifier that names a package: not a relative path, and not a platform module such as cloudflare:workers.
 const isPackage = (spec: unknown) => typeof spec === "string" && !/^\.\.?(?:\/|$)/.test(spec) && !/^[a-z][a-z0-9+.-]*:/i.test(spec);
 
+function packageCallee(callee: N, ctx: Ctx): boolean {
+  let base = callee;
+  while (base.type === "MemberExpression") base = unwrap(base.object);
+  if (base.type !== "Identifier") return false;
+  const site = declarationOf(base, ctx)?.site;
+  return site !== undefined && isPackage(ctx.parent.get(site)?.source?.value);
+}
+
+function seesEnvParameter(local: N, index: number, ctx: Ctx): boolean {
+  const param = local.params[index];
+  const p = param?.type === "AssignmentPattern" ? param.left : param;
+  if (p?.type === "Identifier") return isEnvRoot(p, ctx.fnOf.get(local)!);
+  return p?.type === "ObjectPattern" && ctx.envPatterns.has(p);
+}
+
+function losesEnvArgument(call: N, local: N | null | undefined, fn: Fn, ctx: Ctx): boolean {
+  const hasEnv = (expr: N) => isEnvRoot(expr, fn) || isUncertainEnv(expr, fn);
+  let shifted = false;
+  return call.arguments.some((arg: N, i: number) => {
+    const spread = arg.type === "SpreadElement";
+    shifted ||= spread;
+    const value = unwrap(spread ? arg.argument : arg);
+    if (value.type === "ObjectExpression" && value.properties.some((p: N) => p.type === "Property" && hasEnv(p.value))) return true;
+    return hasEnv(value) && (!local || shifted || !seesEnvParameter(local, i, ctx));
+  });
+}
+
 /**
  * The env handed where its bindings are used unseen: to a package (`book(env, req)`, `svc.book(env)`,
  * `new Booking(env)`, `book({ env })`), or to a same-file function whose parameter in that place is not seen as the
  * env (`claim(env, slot)` into `claim(e, slot)`, see ast.ts envTyped). Relative imports are examined on their own.
  */
 function envHandedOff(ctx: Ctx, notes: NotExamined): void {
-  const packages = new Set<string>();
-  for (const s of ctx.nodes[0]!.body) {
-    if (s.type !== "ImportDeclaration" || s.importKind === "type" || !isPackage(s.source.value)) continue;
-    for (const sp of s.specifiers) if (sp.importKind !== "type") packages.add(sp.local.name);
-  }
-  const hasEnv = (expr: N, fn: Fn) => isEnvRoot(expr, fn) || isUncertainEnv(expr, fn);
   for (const n of ctx.nodes) {
     if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
     const fn = ctx.fnOf.get(n)!;
     const callee = unwrap(n.callee);
-    // A same-file function: the env is lost unless the parameter it lands in holds the env there too.
-    const local = callee.type === "Identifier" ? ctx.functions.get(callee.name) : undefined;
-    if (local) {
-      const own = ctx.fnOf.get(local)!;
-      const lost = n.arguments.some((a: N, i: number) => {
-        const p = local.params[i]?.type === "AssignmentPattern" ? local.params[i].left : local.params[i];
-        const seen = p?.type === "Identifier" ? isEnvRoot(p, own) : p?.type === "ObjectPattern" && ctx.envPatterns.has(p);
-        return a.type !== "SpreadElement" && hasEnv(a, fn) && !seen;
-      });
-      if (lost) notes.push({ item: spot(ctx, n), reason: "other" });
-      continue;
+    const local = localFunctionAt(callee, fn);
+    if ((local !== undefined || packageCallee(callee, ctx)) && losesEnvArgument(n, local, fn, ctx)) {
+      notes.push({ item: spot(ctx, n), reason: "unresolved_binding_read" });
     }
-    let base = callee;
-    while (base.type === "MemberExpression") base = unwrap(base.object);
-    if (base.type !== "Identifier" || !packages.has(base.name)) continue;
-    const holdsEnv = (a: N): boolean =>
-      hasEnv(a.type === "SpreadElement" ? a.argument : a, fn) ||
-      (unwrap(a).type === "ObjectExpression" && unwrap(a).properties.some((p: N) => p.type === "Property" && hasEnv(p.value, fn)));
-    if (n.arguments.some(holdsEnv)) notes.push({ item: spot(ctx, n), reason: "other" });
   }
 }
 
