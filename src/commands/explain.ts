@@ -8,7 +8,7 @@ import { assertId } from "../core/ids.ts";
 import { containsHomePath } from "../core/paths.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
-import { localRuns } from "../protocol/attest.ts";
+import { localRuns, remoteAllowedUntrusted } from "../protocol/attest.ts";
 import { allowedCodeGlob, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob } from "../protocol/code-watch.ts";
 import { currentDeps, depFiles, explainDecision } from "../protocol/explain.ts";
 import { citeReview, codeScanGaps, obligationCurrent, staleCodeDeps, testChanged } from "../rules/heuristic-support.ts";
@@ -210,7 +210,8 @@ export const explain: Command = (argv, ctx) =>
             if (!gapsNoted) {
               gapsNoted = true;
               for (const [i, g] of uniqueGaps.entries()) {
-                if (!containsHomePath(g)) untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g.slice(0, 300) });
+                // Not clipped here: the envelope redacts the whole text before it clips it.
+                if (!containsHomePath(g)) untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g });
               }
             }
           } else if (fresh?.current === false) {
@@ -228,6 +229,9 @@ export const explain: Command = (argv, ctx) =>
         }
       }
     }
+    // A run record keeps the binding names it was allowed to reach; the results show them.
+    // A loop, not a spread: a hand-edited record can hold more names than a call takes arguments.
+    for (const o of ex.obligations) for (const u of remoteAllowedUntrusted(o.id, o.last_run?.remote_allowed)) untrusted.push(u);
     untrusted.push(...codeSnapshotUntrusted(m.code));
     return {
       parts: {

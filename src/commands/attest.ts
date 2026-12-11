@@ -1,11 +1,11 @@
 import { FlareplanError } from "../core/errors.ts";
 import { containsHomePath } from "../core/paths.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
-import { type AttestOutcome, attest as attestObligation, followUp, RemoteBindingRefusal, testLabel } from "../protocol/attest.ts";
+import { type AttestOutcome, attest as attestObligation, followUp, RemoteBindingRefusal, remoteAllowedUntrusted, testLabel } from "../protocol/attest.ts";
 import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding|OBL-…>[,…]]";
+const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding|OBL-…|token>[,…]]";
 
 /** flareplan attest OBL: runs the obligation's registered test and records the run (spec §9.5). CLI only, never MCP. */
 export const attest: Command = (argv, ctx) =>
@@ -50,6 +50,8 @@ export const attest: Command = (argv, ctx) =>
         containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.changed[${i}]`, provenance: "observed" as const, text: p.slice(0, 300) }],
       ),
       ...(out.code_untrusted ?? []),
+      // The summary and the record show the binding names the run was allowed to reach.
+      ...remoteAllowedUntrusted(o.id, run.remote_allowed),
     ];
     return {
       parts: {

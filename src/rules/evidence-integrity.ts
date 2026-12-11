@@ -82,7 +82,7 @@ export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
   summary:
     "Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown.",
-  version: 16,
+  version: 17,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],

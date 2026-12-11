@@ -67,8 +67,9 @@ All notable changes to FlarePlan are recorded here. The format follows
   the top level and an environment called `default`, names that join with a dot (`staging` with `eu.KEY` and
   `staging.eu` with `KEY`) and two entries of one name in one environment keep an Action each. The text of `check`,
   `review` and `doctor` starts each Next line with the Action's ID and gives each result's Action IDs in a new Actions
-  column of its table, so two Actions that read alike can be told apart and tied to their results. Not covered yet: the
-  `--allow-remote` Actions of `attest` still carry binding names in `why.params` and `do.argv` (#15).
+  column of its table, so two Actions that read alike can be told apart and tied to their results. The
+  `--allow-remote` Actions of `attest`, which carried binding names in `why.params` and `do.argv`, now pass a token
+  instead (decision 20, below), so no Action carries a configuration string.
 - `untrusted[]` now lists the configuration strings that the results of `inspect`, `check`, `next`, `review`, `report`
   and `changes` show: `inspect` lists every string of the config it shows (it listed only `main` and D1
   `migrations_pattern`); `check`, `next`, `review` and `report` list the config strings of what results' subjects and
@@ -103,6 +104,41 @@ All notable changes to FlarePlan are recorded here. The format follows
 - `report` returns the same Actions as `check` without `--full` and exits as it does: 4 while Actions remain (unless
   `--allow-needs`), else 1 for a counted `fail`, else 0. The report is still printed. Before, it always said `complete`
   with exit code 0, even when the results it holds had unknowns (decision 18).
+- `attest`'s `E_REMOTE_BINDING` Action no longer carries binding names from the config. Its `why.params` are counts:
+  `count` (every entry the test can reach, a level-2 or level-3 obligation included), `remote_unknown` (those that may
+  be remote, when there are any) and `level` (for level 2 or 3); before, `bindings` and `remote_unknown` listed names.
+  Its `do.argv` is `attest <OBL> --allow-remote <token>`: a token, `sha256:` and 64 hex digits, that covers everything
+  the run can reach, the Wrangler config file itself, the registered test (its file, arguments and negative control)
+  and the runner command `config.json` gives it. `untrusted[]` lists every binding and key the token covers (before,
+  only those not allowed yet). A line shows the target the run uses: the preview resource Wrangler's dev paths and the
+  Vitest pool's remote bindings use when the config sets `preview_id`, `preview_database_id` or `preview_bucket_name`
+  (the other in brackets), an R2 bucket's jurisdiction, a service's or Durable Object's `environment`, and a service's
+  `entrypoint`; the config reader now keeps those fields, only when the config writes them, so other configs keep
+  their digests. One that holds a home path is not read, as for a binding's other fields (decision 21): the line shows
+  it as `not read`, as any value FlarePlan does not read, its field (`kv_namespaces.preview_id`,
+  `services.entrypoint`) is listed as unresolved, `config.coverage` reports the environment as `unknown`, and while it
+  is not read the code scan is incomplete, so `attest` records no strong proof, whether or not the test reaches the
+  binding. An entry whose line does not show it in full gets an error item with `got: not_shown_in_full`: read it in
+  the config before saying yes. That is a line output clips, cleans or redacts; one whose parts spell a home path once
+  joined (a home directory with a dot in it), which `untrusted[]` leaves out; a target the config leaves out or
+  FlarePlan does not read (`not read`); a key FlarePlan does not know; and every `other` binding (a Vectorize index,
+  say), whose resource FlarePlan does not keep. The `attest_code_changed` Action passes the same token. Any edit to
+  the Wrangler config after the person's OK, another test or runner command registered for the obligation, or a change
+  to its level, makes the token stop matching: when no token given is the current one, `attest` refuses with
+  `got: token_changed` and an Action with the new token, so the person is asked again. The runner reads the config
+  only after it starts, so an edit made during the run is found after the run, and that run is not recorded.
+  `--allow-remote` still takes the binding names and `OBL-…` a person types, and an item of the token's form is never
+  read as a name. Names allow whatever the config names at run time and never ask again after a config edit: only the
+  token tracks changes. Before, a binding whose name is not identifier-shaped showed as `<binding>` in the Action, so
+  following it could never pass. The binding names a run record keeps (`last_run.remote_allowed`, unchanged) are
+  listed in `untrusted[]` where `attest`'s summary, `explain` and `obligation waive` show them. As decision 16 has it
+  for the other commands, `untrusted[]` lists each text once, and a refusal for a part of the config attest cannot
+  read lists the environment names its errors' paths show; when a line is left out for a home path its parts spell
+  once joined, the binding, key and environment names its errors show are listed on their own. The rules whose results
+  a home path in one of the new fields changes go up a version (`config.coverage` 3, `binding.remote-to-prod` 14,
+  `binding.declared-vs-used` 43, `evidence.integrity` 17, `kv.atomic-requirement` 29, `d1.check-then-act` 61,
+  `kv.flag-propagation` 54, `queues.batch-redelivery` 52, `queues.idempotency` 44;
+  `docs/superpowers/specs/2026-12-10-trust-decisions.md`, decision 20; issue #15).
 
 ### Fixed
 
@@ -118,7 +154,8 @@ All notable changes to FlarePlan are recorded here. The format follows
   `n` of `\n`) as part of a 40-character token and left `\<redacted>`, which no parser takes; a config string such as
   an environment name could trigger it. Every key and string is redacted before it is serialized, each value also with
   its key in front as the serialized text showed them (so `"CLOUDFLARE_API_KEY": "<hex>"` is still caught), and that
-  pass now runs on text output only.
+  pass now runs on text output only, on each line apart: over the joined text, a line ending in `bearer` was read
+  with the next line as a token, and both lines changed.
 - The report (JSON, Markdown and HTML) and the ADR no longer present a strong pass as passed once the code or the test
   changed after its run, or the code scan cannot confirm it: the report counts it under `stale`, and the ADR line and
   the HTML proof table mark it `stale`. A strong pass on code no claim of the decision cites, which the rules do not

@@ -35,7 +35,7 @@ FlarePlan は自分では決めません。エージェントの提案を確か�
 - 拒否された（403）一覧や途中で止まった一覧を、「無い」ことの証拠にしません。
 - 7 日より古いアカウントの一覧を、いまのアカウントの中身の証拠にしません。それに頼る結果は、`inspect --account` で取り直すまで `unknown` です。
 - 静的な型だけでは pass にしません。推測の規則が pass になるのは、出所が `tested` のとき（登録したテストが通り、陰性対照が落ちたとき）だけです。
-- 文書のページ、アカウントの資源名、設定の文字列から来た文は、必ず `untrusted[]` に載せ（1 件 300 字まで）、Action には入れません（残る穴が一つあります: `attest` の `--allow-remote` の Action は、テストが触れるバインディングの名前を持ちます。issue #15）。結果がその文を必要とする所（事実の引用など）ではデータとして持ちます。そこにある指示には従いません。
+- 文書のページ、アカウントの資源名、設定の文字列から来た文は、必ず `untrusted[]` に載せ（1 件 300 字まで）、Action には入れません（`attest` の `--allow-remote` の Action も、テストが触れるバインディングの名前ではなく、FlarePlan が作った印を渡します）。結果がその文を必要とする所（事実の引用など）ではデータとして持ちます。そこにある指示には従いません。
 - アカウントは `cf` CLI 経由でだけ読みます: 許可リストにある読み取りの操作だけを、空の作業フォルダーと最小の環境変数で実行します。アカウントはハッシュで保存し、生の ID は非公開のファイル（モード 0600）にだけ置きます。
 - プロジェクトのコードと設定は解析するだけで、実行しません。
 
@@ -120,7 +120,7 @@ flareplan attest OBL-… --json                                      # 登録し
 
 `attest` が走らせるのは、人が `$FLAREPLAN_HOME` の `config.json` の `runners` に書いたテストの実行器（起動するコマンドを、引数の配列で）だけです。無ければ、`attest` は人に尋ねます。
 
-レベル 2 とレベル 3 の義務は、実在の資源に触れる試験です。`attest` は `--allow-remote OBL-…` を付けたときだけ走らせ、エージェントは利用者のはっきりした了承があるときだけ、それを付けます。
+実在の資源に触れうる試験（remote のバインディング、remote かもしれないもの、FlarePlan の知らない鍵、レベル 2 とレベル 3 の義務）は、`--allow-remote` を付けたときだけ走ります。`attest` はまず `E_REMOTE_BINDING` で断ります。その Action の `do.argv` は印（`sha256:` と 64 桁の 16 進数）を渡します。印は、`untrusted[]` に並ぶバインディングと鍵の一つずつ、レベル 2 とレベル 3 の義務（`why.params.level`）ではその義務、Wrangler の設定のファイル、登録したテスト、そしてその実行器のコマンドをまとめたものです。行は、実行が使う対象を示します（設定が preview の資源を書いていれば、それ）。`got: not_shown_in_full` の誤りは、行が全部は見せていない項目を示します（FlarePlan の知らない鍵、`other` のバインディングのすべて、設定が書いていない対象、FlarePlan が読まない対象（文字どおりに書いていないものと、ホームのパスを含むもの。行は `not read` と見せます）、そしてつなぐとホームのパスになる行。この行は `untrusted[]` に載せません）。設定で読んでください。エージェントは、利用者のはっきりした了承があるときだけ、その argv をそのまま実行します。了承の後に設定のファイルをどこか変えるか、その義務に別のテストや実行器のコマンドを使うか、義務のレベルが変わると、印は合わなくなり（`got: token_changed`）、`attest` はもう一度尋ねます。実行器は、走り始めてから設定を読みます。実行の間の書き換えは実行の後に見つかり、その実行は記録しません。人は代わりに、バインディングの名前と `OBL-…` を書いて渡せます。ただし名前は、実行のときに設定が名指すものを何でも許し、設定を変えても尋ね直しません。変更を追うのは印だけです。
 
 後日:
 
@@ -150,7 +150,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 28,
+      "rule_version": 29,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -179,7 +179,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:b3f69d0db683c76f5b4d53aaa685fe41e4c8925c0fbc8bfdbff3a5bcff93f5a7",
+      "inputs_digest": "sha256:6ae4868a5b550a4dc19413d51908df4096db6c66981a2610c4ebdcb8f69ba7b0",
       "reused": false
     }
   ],
@@ -212,7 +212,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
   フォルダから、同じ `--state-dir` を付けて実行します。`done_when` は Action が済む条件で、コマンドの前の書き直し（提案）や、
   後の作業（テストを書いて登録する）が要ることもあります。`user` ならエージェントが人に尋ねます。`errors[].fix` も Action です。
 - `untrusted[]`: 設定の文字列です。どれも、`inspect --json` が見せる設定の中の位置を添えます。ここでは、上で省いた 2 件の結果が
-  扱うバインディング（`default.BOOKINGS` と `default.API_TOKEN`）の設定の値です。Action はこうした文字列を持たず、設定の中の位置で示します（`attest` の `--allow-remote` だけが、まだ残る例外です。issue #15）。
+  扱うバインディング（`default.BOOKINGS` と `default.API_TOKEN`）の設定の値です。Action はこうした文字列を持たず、設定の中の位置で示します（`attest` の `--allow-remote` は、FlarePlan が作った印を渡します）。
 - 終了コード: 0 完了、1 数えた `fail` がある（`--strict` では draft のルールの `fail` を数えない。人が記録した `fail`（成り立つと判定した手動の条件）は必ず数える。それを評価するのは `check --full` なので、`check --strict --full` で数える）、2 使い方か入力の誤り（`errors[]` に `did_you_mean` と `fix`。状態の置き場所や私的な置き場所に書き込めないときの `E_NOT_WRITABLE` もここ）、3 版の衝突、またはほかの FlarePlan が持つロック（読み直すか待ってからやり直す）、4 Action が残る（`--allow-needs` で 0 にする）、5 内部の誤り。
 - `decision review`、`decision judge`、`obligation waive`、`suppress add`、`suppress migrate`、`trust`、`facts resolve`、`facts review`、`inspect --account --confirm-label` は、人が端末からだけ実行できます。端末が無いと拒みます。
 - 文で書いた見直しの条件（`manual`）は、人が判定します。`check --full` は、`decision judge DEC-… --candidate <key> --condition <n> (--holds | --does-not-hold)` で判定が記録されるまで、その条件を `unknown` にします。判定は、決めた日まで（最長 90 日）か、条件の文が変わるまで有効です。成り立つと判定した条件は `fail` になり、`changes` が、仕分ける影響として記録します。仕分けても `fail` は消えません。判定が有効な間は、人が条件をもう一度判定して成り立たないとするまで残ります。判定の期限が過ぎると、条件はまた `unknown` になります。

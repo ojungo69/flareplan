@@ -34,7 +34,7 @@ export const HELP = {
       "flareplan review --adr DEC-…",
     ],
   },
-  attest: { summary: "Runs a registered test and its negative control; records the run.", usage: ["flareplan attest OBL-… [--allow-remote <binding|OBL-…>[,…]]"] },
+  attest: { summary: "Runs a registered test and its negative control; records the run.", usage: ["flareplan attest OBL-… [--allow-remote <binding|OBL-…|token>[,…]]"] },
   check: {
     summary: "Runs the rules, reusing results whose inputs did not change; --full also reviews decisions and manual conditions.",
     usage: ["flareplan check [--strict] [--changed] [--full]"],
