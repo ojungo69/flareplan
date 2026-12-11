@@ -53,8 +53,12 @@ async function realpathLoose(p: string): Promise<string> {
       return join(await realpath(cur), ...tail);
     } catch (e) {
       if (errno(e) !== "ENOENT") throw e;
-      // Only a dangling symlink exists for lstat but not for realpath; following it later could write anywhere.
-      if (await lstat(cur).then(() => true, () => false)) {
+      // A concurrent init can create a directory after realpath misses it. Only a symlink needs refusal here.
+      const entry = await lstat(cur).catch((cause: unknown) => {
+        if (errno(cause) !== "ENOENT") throw cause;
+        return null;
+      });
+      if (entry?.isSymbolicLink()) {
         throw new FlareplanError("E_SYMLINK", { path: cur, got: "dangling_symlink" });
       }
       const parent = dirname(cur);

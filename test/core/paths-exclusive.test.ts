@@ -1,13 +1,13 @@
-import { link, open, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { link, lstat, open, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createFileExclusive, readFileCapped } from "../../src/core/paths.ts";
+import { createFileExclusive, readFileCapped, resolveStateRoot } from "../../src/core/paths.ts";
 
 // Its own file: the mock of node:fs/promises applies to every module the test file loads.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...real, link: vi.fn(real.link), open: vi.fn(real.open) };
+  return { ...real, link: vi.fn(real.link), lstat: vi.fn(real.lstat), open: vi.fn(real.open) };
 });
 
 let dir: string;
@@ -17,8 +17,23 @@ beforeEach(async () => {
 afterEach(async () => {
   // Back to the real link, with no queued failure left for the next test.
   vi.mocked(link).mockReset();
+  vi.mocked(lstat).mockReset();
+  vi.unstubAllEnvs();
   vi.mocked(open).mockReset();
   await rm(dir, { recursive: true, force: true });
+});
+
+it("resolves a shared home created by another init between realpath and lstat", async () => {
+  const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const home = join(dir, "home");
+  vi.stubEnv("FLAREPLAN_HOME", home);
+  vi.mocked(lstat).mockImplementationOnce(async (...args) => {
+    expect(args[0]).toBe(home);
+    await real.mkdir(home);
+    return real.lstat(...args);
+  });
+  const root = await resolveStateRoot({ repo: dir });
+  expect(root.home).toBe(await real.realpath(home));
 });
 
 describe("createFileExclusive on a volume without hard links (exFAT, some network mounts)", () => {
