@@ -631,7 +631,11 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       expect(en.fix).toContain("got --remote: no token is issued, because the config names no binding it would reach; remove --remote as above.");
       expect(en.fix).toContain("a refusal that lists bindings, a key that FlarePlan's copy of Wrangler's config schema does not know, or a level-2 or level-3 obligation");
       // A local run removes --remote; an intended remote run changes nothing, since the token covers the arguments.
-      expect(en.fix).toContain("To run the test locally, set remote to false for the test's environment and remove --remote (or --remote=...) from whichever source supplies it: the registered test's arguments or the configured runner command.");
+      expect(en.fix).toContain("To run the test locally, remove --remote (or --remote=...) from whichever source supplies it: the registered test's arguments or the configured runner command.");
+      // reachOfRun reads every environment, and some items can never be local.
+      expect(en.fix).toContain("in every environment of the config, not only the test's");
+      expect(en.fix).toContain("cannot be made local");
+      expect(en.fix).not.toContain("for the test's environment");
       expect(en.fix).toContain("change nothing and run the refusal's Action as it is");
       expect(en.fix).toContain("a change to the test's arguments or the runner command changes the token");
       expect(en.fix).not.toContain("Whatever got shows");
@@ -640,7 +644,10 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       expect(ja.fix).toContain("config_unresolved");
       expect(ja.fix).toContain("got が --remote のときは、その実行が触れるバインディングを設定が名指していないので、印は出ません。上のとおり --remote を外してください。");
       expect(ja.fix).toContain("FlarePlan が持つ Wrangler の設定スキーマの写しが知らない鍵");
-      expect(ja.fix).toContain("テストを手元で動かすなら、テスト用の環境で remote を false にし、--remote（--remote=… も）を、与えている方（登録したテストの引数か、設定した実行器のコマンド）から外してください。");
+      expect(ja.fix).toContain("テストを手元で動かすなら、--remote（--remote=… も）を、与えている方（登録したテストの引数か、設定した実行器のコマンド）から外してください。");
+      expect(ja.fix).toContain("テストの環境だけでなく、設定のすべての環境で直してください");
+      expect(ja.fix).toContain("手元で動くようにはできません");
+      expect(ja.fix).toContain("その --allow-remote の印は、untrusted[] に並ぶものすべてを許し、レベル 2 か 3 の証明義務ではその義務も許します。");
       expect(ja.fix).toContain("何も変えずに、断ったときの Action をそのまま実行してください");
       expect(ja.fix).toContain("テストの引数か実行器のコマンドを変えると、印も変わります");
       expect(ja.fix).not.toContain("got が何であっても");
