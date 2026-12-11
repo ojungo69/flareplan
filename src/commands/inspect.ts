@@ -28,7 +28,7 @@ import { Key } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Registry } from "../core/schema/user.ts";
 import { requireTty } from "../protocol/human.ts";
-import { configStringsUntrusted, pushUnlisted } from "../rules/config-untrusted.ts";
+import { configScopeUntrusted, configStringsUntrusted, pushUnlisted } from "../rules/config-untrusted.ts";
 import { type CommandContext, type Command, type Known, runCommand, stateRootFor } from "./context.ts";
 
 /** `confirmed`: whether --confirm-label wrote registry.json, and whether it re-pointed a label mapped to another account. */
@@ -118,8 +118,9 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   const pushUntrustedText = (key: string, raw: string) => {
     // "" is a value not read (decision 21): there is no text to show.
     if (raw === "" || showsHomePath(raw, configDir)) return;
-    const source = `${config.file}#${key}`.slice(0, 200);
-    const text = raw.slice(0, 300);
+    // Whole: buildEnvelope cuts each after it redacts it, so a cut cannot leave part of a redacted run.
+    const source = `${config.file}#${key}`;
+    const text = raw;
     const id = `${source}\0${text}`;
     if (!seen.has(id)) {
       seen.add(id);
@@ -150,11 +151,13 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   const environments = config.environments.map((env, i) => {
     const envPrefix = i === 0 && env.name === "default" ? "" : `environments[${i}].`;
     let d1NormIndex = 0;
-    const bindings = env.bindings.map((b) => {
+    const bindings = env.bindings.map((b, bi) => {
       if (b.type !== "d1") return b;
       const normalizedIndex = d1NormIndex++;
       const { migrations_pattern, ...rest } = b;
       const shown = { ...rest, migrations_dir: visibleDir(b.migrations_dir) };
+      // Listed as shown (decision 16), never in another form, and not at all when shown as "".
+      if (shown.migrations_dir) pushUntrustedText(`environments[${i}].bindings[${bi}].migrations_dir`, shown.migrations_dir);
       if (migrations_pattern === undefined) return shown;
       const patternKey = `${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
       pushUntrustedText(patternKey, migrations_pattern);
@@ -164,8 +167,9 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
     const key = i === 0 || env.main_inherited ? "main" : `environments[${i}].main`;
     return { ...env, bindings, main: visibleMain(env.main, key) };
   });
-  // Every other string of the config the result shows (decision 16): names, resource IDs, queues, classes, keys.
-  pushUnlisted(untrusted, configStringsUntrusted(config));
+  // Every other string of the config the result shows (decision 16): names, resource IDs, queues, classes, keys, and
+  // what the scope names of the config, a missing migrations directory as the scan resolves it.
+  pushUnlisted(untrusted, [...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))]);
   return { result: { ...code, config: { ...config, main, environments } }, untrusted };
 }
 

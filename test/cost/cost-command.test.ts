@@ -237,18 +237,26 @@ describe("cost command: retry text", () => {
     expect(retryArgs(line)).toEqual(["cost", ...scope(repoName, stateName)]);
   });
 
-  // The person's own flag values, but a home path never reaches output: the retry text asks to reuse them.
+  // The person's own flag values, but a home path never reaches output: in text and JSON alike, the retry asks for the
+  // original value in its place, and keeps a value that holds none.
   it("never repeats a scope flag that holds a home path", async () => {
     await repo(base, "home-repo", null);
     const stateName = "home-state";
     await mkdir(join(flareplanHome(), stateName, "inputs"), { recursive: true });
     const abs = join(base, "home-repo");
+    const stateDir = `--state-dir=${join(relative(base, flareplanHome()), stateName)}`;
     setHome(base);
     try {
-      const { exit, text } = await runText(base, [`--repo=${abs}`, `--state-dir=${join(relative(base, flareplanHome()), stateName)}`]);
+      const { exit, text } = await runText(base, [`--repo=${abs}`, stateDir]);
       expect(exit).toBe(4);
       expect(text).not.toContain(abs);
-      expect(text).toContain("rerun the original cost command with the same scope flags");
+      expect(text).toContain("--repo=<the original --repo value>");
+      const json = await runText(base, [`--repo=${abs}`, stateDir, "--json"]);
+      expect(json.exit).toBe(4);
+      expect(json.text).not.toContain(abs);
+      const argvs = (JSON.parse(json.text) as { actions: { do: { argv: string[] } }[] }).actions.map((a) => a.do.argv);
+      expect(argvs.length).toBeGreaterThan(0);
+      for (const argv of argvs) expect(argv).toEqual(["flareplan", "cost", "--repo=<the original --repo value>", stateDir]);
     } finally {
       setHome(null);
     }

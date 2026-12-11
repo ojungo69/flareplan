@@ -1,6 +1,6 @@
 import { makeAction } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { containsHomePath } from "../core/home-path.ts";
+import { containsHomePath } from "../core/paths.ts";
 import { redactOutput } from "../core/redact.ts";
 import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
@@ -63,7 +63,13 @@ export const cost: Command = (argv, ctx) =>
     // Without a usage.yaml nothing states the plan; paid is a default, and the result says so.
     const planAssumed = plans.length === 0;
 
-    const scope = ["repo", "state-dir"].flatMap((flag) => typeof flags[flag] === "string" ? [`--${flag}=${flags[flag]}`] : []);
+    // A value that holds a home path never reaches output, in JSON as in text: the retry asks for the original value.
+    const scope = ["repo", "state-dir"].flatMap((flag) => {
+      const value = flags[flag];
+      if (typeof value !== "string") return [];
+      const arg = `--${flag}=${value}`;
+      return [containsHomePath(arg) ? `--${flag}=<the original --${flag} value>` : arg];
+    });
     const retry = ["cost", ...(account ? ["--account"] : []), ...scope];
     const actions: Action[] = missing.map((index) =>
       makeAction(`cost.usage-missing:${index}`, {

@@ -100,15 +100,13 @@ describe("Codex round-14 findings: DO untrusted isolation & migration dotfile gl
       expect(actionText).not.toContain(hostileBinding);
       expect(actionText).not.toContain(hostileClass);
 
+      // The environment's name once, at the first place found (decision 16): the main Actions may point at it too.
+      expect(env.untrusted.filter((u) => u.text === hostileEnv)).toHaveLength(1);
       expect(env.untrusted).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             source: "config cloudflare.config.ts#environments[1].durable_objects.bindings[0].wrangler_path",
             text: `env[${JSON.stringify(hostileEnv)}].durable_objects.bindings[0]`,
-          }),
-          expect.objectContaining({
-            source: "config cloudflare.config.ts#environments[1].durable_objects.bindings[0].env",
-            text: hostileEnv,
           }),
           expect.objectContaining({
             source: "config cloudflare.config.ts#environments[1].durable_objects.bindings[0].binding",

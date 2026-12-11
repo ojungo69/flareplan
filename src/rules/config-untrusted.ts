@@ -1,6 +1,6 @@
 import { posix } from "node:path";
-import { codeSnapshotUntrusted, shownScopeItem } from "../collect/code/snapshot.ts";
-import { containsHomePath, resolveConfigPath, showsHomePath } from "../core/paths.ts";
+import { codeSnapshotUntrusted, migrationsDirOf, shownScopeItem } from "../collect/code/snapshot.ts";
+import { containsHomePath, showsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
 import type { ProjectConfig } from "../core/schema/config.ts";
@@ -19,14 +19,14 @@ const OWN_FIELDS = new Set(["format", "file", "file_digest", "candidates", "acco
 // Values the reader writes itself: the defaults it fills in, and "*" for a whole environment it could not read.
 const OWN_VALUES: Record<string, string> = { jurisdiction: "default", state: "unspecified", key: "*" };
 // Path fields: the reader reads one that spells a home path only on its way into the repository
-// (./Users/<name>/../../migrations), and output shows it only as the repository path it resolves to (decision 21), as
-// the code snapshot's scope does: that path is listed in its place, never the text as written.
+// (./Users/<name>/../../migrations), but output never shows it as written (decision 21). A migrations_dir is listed as
+// the directory the scan resolves it to, from the repository's root, the form a result's scope shows (inspect lists
+// the form it shows itself); any other such path is not listed.
 const PATH_FIELDS = new Set(["main", "migrations_dir", "migrations_pattern"]);
-const listedPath = (file: string, raw: string): string | null => {
+const listedPath = (file: string, key: string, raw: string): string | null => {
   const dir = posix.dirname(file);
   if (!showsHomePath(raw, dir)) return raw;
-  // Resolved from the repository's root, as the code snapshot's scope shows it.
-  const resolved = resolveConfigPath(dir, raw);
+  const resolved = key === "migrations_dir" ? migrationsDirOf(dir, raw) : null;
   return resolved === null || showsHomePath(resolved, ".") ? null : resolved;
 };
 
@@ -44,18 +44,18 @@ export function pushUnlisted(out: Untrusted[], entries: readonly Untrusted[]): U
 /**
  * Every config string under `value`, each with its position in the config inspect shows (`<config file>#<path>`). The
  * reader does not read a name or a value that holds a home path (decision 21 of
- * docs/superpowers/specs/2026-12-11-home-path-decisions.md), and a path field that spells one is listed as the path it
- * resolves to (listedPath). The text is whole: buildEnvelope cleans it before it cuts it to 300 characters, so a long
- * run it redacts or strips cannot push the rest out of the entry.
+ * docs/superpowers/specs/2026-12-11-home-path-decisions.md), and a path field that spells one is listed as listedPath
+ * says. The source and the text are whole: buildEnvelope cleans each before it cuts it (to 200 and 300 characters), so
+ * a long run it redacts or strips cannot push the rest out of the entry, nor leave part of a redacted run in it.
  */
 function strings(file: string, value: unknown, path: string, skip: ReadonlySet<string> = new Set()): Untrusted[] {
   if (typeof value === "string") {
-    return value === "" ? [] : [{ source: `${file}#${path}`.slice(0, 200), provenance: "observed", text: value }];
+    return value === "" ? [] : [{ source: `${file}#${path}`, provenance: "observed", text: value }];
   }
   if (Array.isArray(value)) return value.flatMap((v, i) => strings(file, v, `${path}[${i}]`, skip));
   if (value === null || typeof value !== "object") return [];
   return Object.entries(value).flatMap(([k, v]) =>
-    OWN_FIELDS.has(k) || skip.has(k) || OWN_VALUES[k] === v ? [] : strings(file, PATH_FIELDS.has(k) && typeof v === "string" ? listedPath(file, v) : v, path === "" ? k : `${path}.${k}`, skip),
+    OWN_FIELDS.has(k) || skip.has(k) || OWN_VALUES[k] === v ? [] : strings(file, PATH_FIELDS.has(k) && typeof v === "string" ? listedPath(file, k, v) : v, path === "" ? k : `${path}.${k}`, skip),
   );
 }
 
@@ -77,12 +77,28 @@ function codeBinding(code: CodeSnapshot, fi: number): Untrusted[] {
   return [{ source: `code snapshot ${code.id}#facts[${fi}].binding`.slice(0, 200), provenance: "observed", text: fact.binding }];
 }
 
+/** Each D1 binding's migrations directory as the scan resolves it: the form its scope shows a missing one in. */
+const migrationsDirs = (config: ProjectConfig) =>
+  config.environments.flatMap((e, ei) =>
+    e.bindings.flatMap((b, bi) => {
+      const dir = b.type === "d1" && b.migrations_dir ? migrationsDirOf(posix.dirname(config.file), b.migrations_dir) : null;
+      return dir === null ? [] : [{ dir, ei, bi }];
+    }),
+  );
+
+/** For inspect: the config strings of the D1 bindings whose missing migrations directory the code snapshot's scope shows. */
+export function configScopeUntrusted(config: ProjectConfig, items: readonly string[]): Untrusted[] {
+  const shown = new Set(items);
+  return migrationsDirs(config).flatMap(({ dir, ei, bi }) => (shown.has(shownScopeItem(dir)) ? bindingStrings(config, ei, bi) : []));
+}
+
 /**
- * Every string the config reader keeps, for inspect, which shows the whole config. `main` and `migrations_pattern`
- * are left to inspect, which shows them its own way; FlarePlan's "default" for the top level is not config text.
+ * Every string the config reader keeps, for inspect, which shows the whole config. The path fields `main`,
+ * `migrations_dir` and `migrations_pattern` are left to inspect, which shows them its own way; FlarePlan's "default"
+ * for the top level is not config text.
  */
 export function configStringsUntrusted(config: ProjectConfig): Untrusted[] {
-  const skip = new Set(["main", "migrations_pattern"]);
+  const skip = new Set(["main", "migrations_dir", "migrations_pattern"]);
   return [
     ...strings(config.file, config, "", new Set([...skip, "environments"])),
     ...config.environments.flatMap((e, ei) => [...envName(config, ei), ...strings(config.file, { ...e, name: null }, `environments[${ei}]`, skip)]),
@@ -139,6 +155,8 @@ function subjectLookup(model: Model, config: ProjectConfig, resourceMapping: boo
       }),
     );
   }
+  // A missing migrations directory shows in every result's scope as the scan resolves it (review C2).
+  for (const { dir, ei, bi } of migrationsDirs(config)) put(dir, bindingStrings(config, ei, bi));
   for (const [i, d] of config.dynamic.entries()) {
     const path = strings(config.file, d.path, `dynamic[${i}].path`);
     put(d.path, path);
@@ -217,14 +235,15 @@ export function configSubjectsUntrusted<T extends { rule: string; subject: strin
  * results the command shows.
  */
 export function configUntrusted(model: Model | null, results: readonly CheckResult[], actions: readonly Action[]): Untrusted[] {
-  const out = [
+  // Each text once, at its first place, the helpers' own entries too.
+  const out = pushUnlisted([], [
     ...configQueueUntrusted(model, actions),
     ...configMainUntrusted(model, actions),
     ...doClassUntrusted(model, actions),
     ...scanGapUntrusted(model, actions),
     ...staleDepsUntrusted(model, actions),
     ...codeSnapshotUntrusted(model?.code),
-  ];
+  ]);
   const config = model?.config;
   if (!model || !config) return out;
   return pushUnlisted(out, [

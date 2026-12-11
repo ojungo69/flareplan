@@ -231,6 +231,35 @@ describe("configuration strings that start with a home path", () => {
     expect(r.out).not.toContain(HOME);
   });
 
+  // From a config in deploy/, inspect shows a migrations_dir that spells a home path as the directory relative to
+  // deploy/, or as "" when that spells one too; when the directory is missing, the scan's scope shows it from the
+  // repository's root. untrusted[] lists exactly those forms (review C5, C7).
+  it.each([
+    ["./Users/a/../../migrations", "deploy/migrations", "migrations", true],
+    ["./Users/a/../../migrations", "deploy/migrations", "migrations", false],
+    ["../Users/x/migrations", "Users/x/migrations", "", true],
+    ["../Users/x/migrations", "Users/x/migrations", "", false],
+  ] as const)("inspect lists the migrations_dir %s from deploy/ as it shows it (resolved %s, shown %j, present: %s)", async (dir, resolved, shown, present) => {
+    const settings = join(sb.repo, ".flareplan/flareplan.yaml");
+    await writeFile(settings, (await readFile(settings, "utf8")).replace("config: wrangler.jsonc", "config: deploy/wrangler.jsonc"));
+    await rm(join(sb.repo, "wrangler.jsonc"));
+    await mkdir(join(sb.repo, "deploy"));
+    if (present) {
+      await mkdir(join(sb.repo, resolved), { recursive: true });
+      await writeFile(join(sb.repo, resolved, "0001_init.sql"), "CREATE TABLE t (id INTEGER PRIMARY KEY);\n");
+    }
+    await writeFile(join(sb.repo, "deploy/wrangler.jsonc"), JSON.stringify({ name: "booking-api", main: "../src/index.ts", compatibility_date: "2026-11-01", d1_databases: [{ ...D1, migrations_dir: dir }] }));
+    const r = await sb.run(["inspect", "--json"]);
+    const snap = r.env!.results[0] as { config: { environments: { bindings: { type: string; migrations_dir?: string | null }[] }[] }; scope: { not_examined: { item: string }[] } };
+    const scoped = snap.scope.not_examined.some((n) => n.item === resolved);
+    // Control: the binding was read and shown in that form, and the scope names the directory only when it is missing.
+    expect(snap.config.environments[0]!.bindings.find((b) => b.type === "d1")?.migrations_dir).toBe(shown);
+    expect(scoped).toBe(!present);
+    const listed = r.env!.untrusted.filter((u) => u.source.endsWith(".migrations_dir")).map((u) => u.text).sort();
+    expect(listed).toEqual([...(shown === "" ? [] : [shown]), ...(scoped ? [resolved] : [])].sort());
+    expect(r.out).not.toContain(dir);
+  });
+
   it.each(COMMANDS)("%s reads none of them: it shows, lists and acts on none, and prints no home path", async (name, argv) => {
     const home = await sandbox(BOOKING_KV);
     try {
@@ -296,6 +325,15 @@ describe("what a command lists when it shows only part of the results", () => {
     expect(audit(e)).toEqual({ unlisted: [], inActions: [] });
   });
 
+  // binding.declared-vs-used names an environment's main by position (default.main, environments[N].main): no config text.
+  it.each(["default.main", "environments[1].main"])("changes does not list the subject %s, which FlarePlan builds by position", async (subject) => {
+    const impact = await recordImpact(subject);
+    const e = (await sb.run(["changes", "--json"])).env!;
+    // Control: the impact is shown.
+    expect(e.results).toContainEqual(expect.objectContaining({ trigger: impact.trigger }));
+    expect(e.untrusted.filter((u) => u.source.endsWith("#trigger"))).toEqual([]);
+  });
+
   it("changes does not list the IDs and code a decision's impacts follow", async () => {
     const impact = await recordImpact("REQ-no-double-booking");
     const e = (await sb.run(["changes", "--json"])).env!;
@@ -357,6 +395,28 @@ describe("one binding, by its strings and by its Actions", () => {
     expect(r.env!.results).toContainEqual(expect.objectContaining({ subject: "default.DB" }));
     expect(r.env!.actions.some((a) => a.why.template === "config_home_path_unread")).toBe(false);
     expect(r.out).not.toContain("/Users/alice");
+  });
+
+  // A missing main stops binding.declared-vs-used before its results about bindings, and without an account snapshot no
+  // other rule's result is about the D1 binding; every result's scope still shows its missing migrations directory.
+  it("check lists a missing migrations directory that only the scan's scope shows", async () => {
+    await booking({ main: "src/missing.ts", d1_databases: [{ binding: "DB", database_name: "db", database_id: "00000000-0000-0000-0000-000000000001", migrations_dir: hostile(8) }] });
+    const r = await sb.run(["check", "--json"]);
+    const e = r.env!;
+    // Control: the entrypoint was not examined, no result is about the binding, and a scope shows the directory.
+    expect(e.actions.some((a) => a.why.template === "config_unexamined_main")).toBe(true);
+    expect(e.results.some((x) => (x as { subject?: string }).subject === "default.DB")).toBe(false);
+    expect(r.out).toContain("ZQ08");
+    expect(audit(e)).toEqual({ unlisted: [], inActions: [] });
+  });
+
+  // A text is listed once, at the first place found, also when one helper finds it at two places (decision 16).
+  it("check lists an environment's name once, though two of its Actions point at it", async () => {
+    await booking({ env: { ZQENV: { durable_objects: { bindings: [{ name: "ONE", class_name: "MissingOne" }, { name: "TWO", class_name: "MissingTwo" }] } } } });
+    const e = (await sb.run(["check", "--json"])).env!;
+    // Control: two Actions point at the environment.
+    expect(e.actions.filter((a) => a.why.template === "do_class_undeclared" && a.why.params.env_index === 1)).toHaveLength(2);
+    expect(e.untrusted.filter((u) => u.text === "ZQENV")).toHaveLength(1);
   });
 
   // A var's value is kept only when it is digits; no result shows it, and digits carry no instruction.

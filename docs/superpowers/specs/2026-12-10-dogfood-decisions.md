@@ -351,9 +351,11 @@ Action は、エージェントが従う FlarePlan の指示である（判断 1
   （`redactOutput`）でホームのパスを伏せたが、判断 21 がそれに代わったので外した（判断 21 の「いまの動き」と案 A）。
   ただし、パスの欄（`main`、`migrations_dir`、`migrations_pattern`）のうち、リポジトリの中へ向かう途中でだけホームの
   パスを綴るもの（`./Users/<名前>/../../migrations`）は、判断 21 が読むが、書いたとおりには見せず（`showsHomePath`）、
-  解いたリポジトリの中のパスだけを見せる（`inspect` と、コードのスナップショットの範囲）。`strings()` は、書いたとおりの
-  文字列の代わりに、その解いたパスを載せる。書いたとおりに載せると、`inspect` が見せないホームのパスを `untrusted[]`
-  が見せ、何も載せないと、解いたパスに書かれた文が一覧を抜ける。
+  解いたパスだけを見せる。書いたとおりに載せると、`inspect` が見せないホームのパスを `untrusted[]` が見せ、何も
+  載せないと、解いたパスに書かれた文が一覧を抜ける。そこで、見せる形のとおりに載せる: `inspect` は D1 の
+  `migrations_dir` を、設定のディレクトリからの形（`visibleDir`。`""` を見せるときは何も載せない）で載せ、ディレクトリが
+  無いときにコードのスナップショットの範囲が見せる、リポジトリの根からの形（`migrationsDirOf`）は、範囲の照合
+  （`subjectLookup` と `configScopeUntrusted`）が、そのバインディングの文字列に結ぶ。
 - `untrusted[]` には、同じ文を一度だけ、最初に見つけた位置で載せる。同じ文の別の位置を指す Action には、その位置の
   項目は無いが、文そのものは載っている。正規化が
   自分で埋める決まった値（`default`、`unspecified`、`*`）は、指示を運べないので載せない。結果が扱うバインディングの
@@ -400,3 +402,7 @@ Action は、エージェントが従う FlarePlan の指示である（判断 1
   （`do_class_unresolved` と `do_class_undeclared`）を扱う。
 - `config.coverage` の結果は、位置の subject と FlarePlan の鍵の名前だけを見せるので、`untrusted[]` に載せる設定の
   文字列を足さない。Action の `env_index` が指す環境の名前は、ほかの Action と同じく載る。
+- PR #22 のレビューの後で: 無い `migrations_dir` は、どの結果の範囲にも出るので、そのバインディングを扱う結果が無くても
+  （`main` が無く、アカウントのスナップショットも無いとき）載せる。ルールごとの関数が見つけた文も、文で一度だけ載せる。
+  `source` も、封筒が伏せた後で切る（伏せる前に切ると、秘密に見える並びの一部が残りうる）。`changes` は、FlarePlan が
+  位置で作る subject（`default.main`、`environments[N].main`）を、保存された文として載せない。

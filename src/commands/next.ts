@@ -1,8 +1,7 @@
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
-import type { StateRoot } from "../core/paths.ts";
-import { containsHomePath } from "../core/home-path.ts";
+import { containsHomePath, type StateRoot } from "../core/paths.ts";
 import { redactOutput } from "../core/redact.ts";
 import type { Action } from "../core/schema/actions.ts";
 import { AnyId, UNSAFE_CHARS } from "../core/schema/common.ts";

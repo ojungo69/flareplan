@@ -101,6 +101,11 @@ export function envDeployed(m: Model, env: EnvConfig): boolean | null {
 
 const MAX_REFS = 5;
 
+/** The subject of a result about an environment's main: by position, never by its name (the top level is default.main). */
+const mainSubject = (envIndex: number, isDefault: boolean) => (isDefault ? "default.main" : `environments[${envIndex}].main`);
+/** Whether a subject is one mainSubject builds: FlarePlan's own text, no config string. */
+export const isMainSubject = (subject: string) => subject === "default.main" || /^environments\[\d+\]\.main$/.test(subject);
+
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
   summary:
@@ -153,7 +158,7 @@ export const bindingDeclaredVsUsed: Rule = {
       if ((!legacyUses || explicitUnresolvedMain) && mainUnresolved) {
         const isDefault = envIndex === 0 && env.name === "default";
         const isOwnMain = !isDefault && env.main_inherited !== true;
-        const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
+        const subject = mainSubject(envIndex, isDefault);
         const configPath = isOwnMain ? `environments[${envIndex}].main` : "main";
         const unresolvedEntries = env.unresolved.filter((u) => u.key === "*" || u.key === "main");
         const homeMain = unresolvedEntries.some((u) => u.key === "main" && u.reason === HOME_PATH_REASON);
@@ -205,7 +210,7 @@ export const bindingDeclaredVsUsed: Rule = {
       if (!legacyUses && entryPath !== null && !m.code.scope.examined.includes(entryPath)) {
         const isDefault = envIndex === 0 && env.name === "default";
         const isOwnMain = !isDefault && typeof env.main === "string" && env.main_inherited !== true;
-        const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
+        const subject = mainSubject(envIndex, isDefault);
         const configPath = isOwnMain ? `environments[${envIndex}].main` : "main";
         const gapItem = `${config.file}#${configPath}`;
         const extraGap =

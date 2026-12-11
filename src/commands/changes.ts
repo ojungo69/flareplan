@@ -1,6 +1,7 @@
 import { makeAction } from "../core/actions.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { ALL_RULES } from "../rules/index.ts";
+import { isMainSubject } from "../rules/binding-declared-vs-used.ts";
 import { configSubjectsUntrusted, pushUnlisted } from "../rules/config-untrusted.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { printEnvelope } from "../core/output.ts";
@@ -85,6 +86,8 @@ export const changes: Command = (argv, ctx) =>
     pushUnlisted(
       untrusted,
       configSubjectsUntrusted(model, triggers, ({ impact, subject }) => {
+        // A subject FlarePlan builds by position holds no config string.
+        if (isMainSubject(subject)) return [];
         const d = decisions.get(impact.decision);
         return d && statusSubjects(d, model).has(subject) ? [] : [{ source: `${impact.id}#trigger`, provenance: "inferred", text: subject }];
       }),

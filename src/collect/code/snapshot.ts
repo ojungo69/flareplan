@@ -75,6 +75,15 @@ type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolea
 const DEFAULT_MIGRATIONS_DIR = "migrations";
 const MAX_MIGRATION_FILES = 500;
 
+/**
+ * The directory Wrangler reads a D1 binding's migrations from, from the repository's root, as the scan lists it in its
+ * scope when it is missing; null for a migrations_dir that is not read ("").
+ */
+export function migrationsDirOf(configDir: string, migrationsDir: string | null): string | null {
+  const dir = resolveConfigPath(configDir, migrationsDir ?? DEFAULT_MIGRATIONS_DIR);
+  return dir === null ? null : dir === "/" ? "/" : dir.replace(/\/+$/, "") || ".";
+}
+
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const bindingsOf = (config: ProjectConfig | null): Binding[] => config?.environments.flatMap((e) => e.bindings) ?? [];
 
@@ -136,8 +145,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       if (b.migrations_dir === "" && rawPattern === undefined) {
         notExamined.push({ item: `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_dir`.slice(0, 300), reason: "other" });
       }
-      const rawDir = hidden || rawPattern !== undefined ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
-      const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
+      const dir = hidden || rawPattern !== undefined ? null : migrationsDirOf(configDir, b.migrations_dir);
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
       dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
     }

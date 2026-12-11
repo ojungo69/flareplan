@@ -8,7 +8,8 @@ import { type CheckCache, runChecks } from "../../src/core/engine.ts";
 import { ProjectConfig } from "../../src/core/schema/config.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import type { Model } from "../../src/core/schema/model.ts";
-import { configSubjectsUntrusted, configUntrusted } from "../../src/rules/config-untrusted.ts";
+import { buildEnvelope } from "../../src/core/output.ts";
+import { configStringsUntrusted, configSubjectsUntrusted, configUntrusted } from "../../src/rules/config-untrusted.ts";
 import { ALL_RULES } from "../../src/rules/index.ts";
 import { cut } from "../../src/rules/types.ts";
 import { codeUsing, config, model, settings } from "./deterministic-model.ts";
@@ -49,6 +50,18 @@ async function audit(m: Model) {
 }
 
 describe("configUntrusted", () => {
+  // An entry's source is cut after the envelope redacts it (review U3): cut before, the part of a secret-shaped segment
+  // of the config file's path that fits would print.
+  it("cuts a long source only after the envelope redacts it", () => {
+    const file = `${"d/".repeat(90)}${"Ab".repeat(20)}/wrangler.jsonc`;
+    const { envelope } = buildEnvelope("inspect", { results: [], actions: [], errors: [], untrusted: configStringsUntrusted({ ...config, file }), summary: "" });
+    const sources = envelope.untrusted.map((u) => u.source);
+    // Control: entries were listed, each source cut to 200 characters.
+    expect(sources.length).toBeGreaterThan(0);
+    expect(sources.every((src) => src.length <= 200)).toBe(true);
+    expect(sources.filter((src) => src.includes("AbAbAbAbAb"))).toEqual([]);
+  });
+
   it("lists the strings of account.resource-exists subjects, skipped bindings and scope items", async () => {
     const [top, staging, production] = config.environments;
     const cfg = ProjectConfig.parse({
