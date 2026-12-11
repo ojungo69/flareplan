@@ -31,9 +31,8 @@ function clip(s: string, max: number): string {
 }
 
 function clean(s: string, max: number, redact: Redact): string {
-  // Redact as the JSON printer does: the original, and anything that becomes contiguous once hidden characters or line
-  // breaks go (a secret split by a tab, say). Then line breaks show as spaces, which would keep its parts apart.
-  const stripped = redactJsonString(s, redact).replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
+  // Redact what is present in the original and anything that becomes contiguous after removing hidden characters.
+  const stripped = redact(s).replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
   return clip(redact(stripped), max);
 }
 
@@ -50,6 +49,15 @@ const redactPatterns = (s: string) => redactOutput(s, NO_KNOWN_SECRETS);
  * cleaned, redacted again, then cut, as the envelope does. A caller that cuts a text itself cuts this.
  */
 export const shownText = (s: string): string => clean(s, UNTRUSTED_TEXT_MAX, redactPatterns);
+
+/**
+ * What an error's `path` shows, as the JSON printer prints a raw path. One of 300 characters or fewer goes out as it is,
+ * for the printers to redact. A longer one is redacted whole, as the JSON printer redacts a field, and only then cut to
+ * the 300 characters text output shows, so the cut leaves no part of a secret only the whole path shows (one a tab or a
+ * line break splits, say). Unlike shownText, it never shows a line break as a space; the JSON printer's redaction drops
+ * one only where that joins a secret.
+ */
+export const shownErrorPath = (s: string): string => (s.length <= 300 ? s : clip(redactJsonString(s, redactPatterns), 300));
 
 /**
  * Whether an untrusted[] entry shows `s` in full: nothing clipped, no line break or hidden character replaced, nothing

@@ -15,7 +15,7 @@ import type { ExecFn } from "../core/io.ts";
 import { openLedger } from "../core/ledger.ts";
 import { holdsHomePath, isSecretsFile, readFileCapped, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
 import { redactOutput } from "../core/redact.ts";
-import { shownInFull, shownText } from "../core/output.ts";
+import { shownErrorPath, shownInFull, shownText } from "../core/output.ts";
 import { loadUserConfig } from "../core/registry.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import type { Binding, EnvConfig, ProjectConfig } from "../core/schema/config.ts";
@@ -427,11 +427,11 @@ const envPath = (name: string, i: number) => (i === 0 ? "" : `env.${name}.`);
 
 // Decision 21 reads no config string that holds a home path, but it reads each one alone. An unknown key's path joins
 // the environment's name and the key with dots, and joined they can spell one (a home directory with a dot in it), and
-// output cleans and cuts a path, which can leave one at its end (`/root` from `/rooted`). Either way the path is
-// located by the file alone, and its not_shown_in_full item says to read it there.
+// output cuts a long path (shownErrorPath), which can leave one at its end (`/root` from `/rooted`). Either way the path
+// is located by the file alone, and its not_shown_in_full item says to read it there.
 const keyPlace = (file: string, path: string) => {
   const place = `${file}#${path}`;
-  return holdsHomePath(path) || holdsHomePath(shownText(place)) ? file : place;
+  return holdsHomePath(path) || holdsHomePath(shownErrorPath(place)) ? file : place;
 };
 
 /**
@@ -589,7 +589,7 @@ function hiddenRefusal(config: ProjectConfig, hidden: readonly HiddenKey[], obli
     doneWhen: `${asked.join(", and ")}, so every binding a test can reach is known`,
   });
   // A key each environment takes from the top level is one place. Deduplicated in full, then cut to fit an error.
-  const paths = [...new Set(hidden.map((h) => hiddenPath(config.file, h)))].map(shownText);
+  const paths = [...new Set(hidden.map((h) => hiddenPath(config.file, h)))].map(shownErrorPath);
   const infos = paths.map((path, i): ErrorInfo => ({ code: "E_REMOTE_BINDING", path, expected, got: "config_unresolved", ...(i === 0 ? { fix } : {}) }));
   // A path names an environment of its own by its name, a config string: listed, once (decision 16).
   const shownEnvs = hidden.filter((h) => !h.isTop && !h.inherited && h.key !== HOME_UNKNOWN_KEY);
@@ -652,8 +652,8 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   });
   const problems: ErrorInfo[] = [
     ...(changed ? [{ code: "E_REMOTE_BINDING" as const, path: "argv", expected: TOKEN_CHANGED, got: "token_changed" }] : []),
-    ...missing.map((t): ErrorInfo => ({ code: "E_REMOTE_BINDING", path: shownText(t.path), expected: REACH_EXPECTED[t.reach], got: reachName(t) })),
-    ...unshown.map((t): ErrorInfo => ({ code: "E_REMOTE_BINDING", path: shownText(t.path), expected: NOT_SHOWN_IN_FULL, got: "not_shown_in_full" })),
+    ...missing.map((t): ErrorInfo => ({ code: "E_REMOTE_BINDING", path: shownErrorPath(t.path), expected: REACH_EXPECTED[t.reach], got: reachName(t) })),
+    ...unshown.map((t): ErrorInfo => ({ code: "E_REMOTE_BINDING", path: shownErrorPath(t.path), expected: NOT_SHOWN_IN_FULL, got: "not_shown_in_full" })),
   ];
   const infos = problems.map((p, i): ErrorInfo => (i === 0 ? { ...p, fix } : p));
   // Everything the token covers, also what a name allowed already: the user's OK is for all of it. The level entry is

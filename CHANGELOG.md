@@ -137,21 +137,21 @@ All notable changes to FlarePlan are recorded here. The format follows
   what the Wrangler config `flareplan.yaml` names and the registered test file show: a level-1 test that reaches a
   real resource without a binding (through `fetch`, say) is not found, the runner must use that config, and the token
   does not cover files the test imports (issue #25). A named environment called `default` shows as `env default`,
-  apart from the top level. Error paths are cleaned as output cleans them before they are cut to 300 characters, an
-  error path whose shown form holds a home path (`/root`, cut from `/rooted`) gives the config file alone, and the
-  summary and the scan-gap and cited-file paths `attest` lists are left for output to cut. The refusal's summary
-  counts its error items, and an allowed run's summary gives the names it reached as
-  `allowed by --allow-remote (reached: …)`, not as a command to copy. `explain-code E_REMOTE_BINDING` says what each
-  refusal needs. As decision 16 has it for the other commands, `untrusted[]` lists each text once, and a refusal for a
-  part of the config attest cannot read lists the environment names its errors' paths show; when a line is left out
-  for a home path its parts spell once joined, what its errors show is listed on its own, as it is for a line output
-  cannot show in full: each text whole (the key path, and the name `got` shows, which for a key FlarePlan does not
-  know is its last dotted part when that is shaped like a name), no other piece of a longer string, and never one
-  whose shown form holds a home path; `explain` lists each name once. The rules whose results a home path in one of
-  the new fields changes go up a version (`config.coverage` 3, `binding.remote-to-prod` 14, `binding.declared-vs-used`
-  43, `evidence.integrity` 17, `kv.atomic-requirement` 29, `d1.check-then-act` 61, `kv.flag-propagation` 54,
-  `queues.batch-redelivery` 52, `queues.idempotency` 44; `docs/superpowers/specs/2026-12-10-trust-decisions.md`,
-  decision 20; issue #15).
+  apart from the top level. An error path longer than 300 characters is redacted whole, as JSON output redacts it,
+  before it is cut to 300 (a shorter one goes out as it is, for output to redact), one whose shown form holds a home
+  path (`/root`, cut from `/rooted`) gives the config file alone, and the summary and the scan-gap and cited-file
+  paths `attest` lists are left for output to cut. The refusal's summary counts its error items, and an allowed run's
+  summary gives the names it reached as `allowed by --allow-remote (reached: …)`, not as a command to copy.
+  `explain-code E_REMOTE_BINDING` says what each refusal needs. As decision 16 has it for the other commands,
+  `untrusted[]` lists each text once, and a refusal for a part of the config attest cannot read lists the environment
+  names its errors' paths show; when a line is left out for a home path its parts spell once joined, what its errors
+  show is listed on its own, as it is for a line output cannot show in full: each text whole (the key path, and the
+  name `got` shows, which for a key FlarePlan does not know is its last dotted part when that is shaped like a name),
+  no other piece of a longer string, and never one whose shown form holds a home path; `explain` lists each name once.
+  The rules whose results a home path in one of the new fields changes go up a version (`config.coverage` 3,
+  `binding.remote-to-prod` 14, `binding.declared-vs-used` 43, `evidence.integrity` 17, `kv.atomic-requirement` 29,
+  `d1.check-then-act` 61, `kv.flag-propagation` 54, `queues.batch-redelivery` 52, `queues.idempotency` 44;
+  `docs/superpowers/specs/2026-12-10-trust-decisions.md`, decision 20; issue #15).
 
 ### Fixed
 
@@ -169,10 +169,6 @@ All notable changes to FlarePlan are recorded here. The format follows
   its key in front as the serialized text showed them (so `"CLOUDFLARE_API_KEY": "<hex>"` is still caught), and that
   pass now runs on text output only, on each line apart: over the joined text, a line ending in `bearer` was read
   with the next line as a token, and both lines changed.
-- Text output, the summary and each `untrusted[]` entry redact a secret that a tab or a line break splits, as JSON
-  output already did. They showed the line break as a space before redacting, which kept the parts apart, and the JSON
-  printer, given that space, could no longer join them; output now redacts as the JSON printer does (the original, and
-  the text with hidden characters and line breaks removed) before it shows line breaks as spaces.
 - The report (JSON, Markdown and HTML) and the ADR no longer present a strong pass as passed once the code or the test
   changed after its run, or the code scan cannot confirm it: the report counts it under `stale`, and the ADR line and
   the HTML proof table mark it `stale`. A strong pass on code no claim of the decision cites, which the rules do not

@@ -152,6 +152,23 @@ describe("printEnvelope text mode", () => {
 });
 
 // What a person copies from the output must be the string FlarePlan compares: an answer is offered only for those.
+describe("line breaks in text that holds no secret", () => {
+  // Output shows a line break as a space. A pass that also redacted the text with its line breaks removed joined
+  // "Wrangler-config-option" and "Second_line-start1" into 40 characters of mixed case, one token, and dropped every
+  // line break (review of 72b860d on PR #24; issue #28 tracks redacting a secret a line break splits).
+  const text = "Set Wrangler-config-option\nSecond_line-start1 and\nthen deploy";
+  const shown = "Set Wrangler-config-option Second_line-start1 and then deploy";
+
+  it("an untrusted[] entry and text output show each line break as a space, and redact nothing", () => {
+    const { envelope } = buildEnvelope("c", parts({ untrusted: [{ source: "s", provenance: "observed", text }] }));
+    expect(envelope.untrusted[0]!.text).toBe(shown);
+    expect((JSON.parse(printEnvelope(envelope, "json")) as Envelope).untrusted[0]!.text).toBe(shown);
+    const out = printEnvelope(envelope, "text");
+    expect(out).toContain(`untrusted [s] ${shown}`);
+    expect(out).not.toContain("<redacted>");
+  });
+});
+
 describe("shownAsIs and jsonShowsAsIs", () => {
   const TOKEN40 = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd";
   it("takes a plain name, and one of exactly 300 characters in untrusted[]", () => {
