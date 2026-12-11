@@ -164,11 +164,11 @@ FlarePlan does not read, which the line shows as `not read` (one not stated lite
 and a line whose parts spell a home path once joined, which `untrusted[]` leaves out): read it in the config. An agent
 runs that argv as it is, and only with the user's explicit OK. Any edit to the config after that OK, another test or
 runner command for the obligation, or a change to its level, makes the token stop matching (`got: token_changed`), and
-`attest` asks again, or, when the run no longer reaches anything that needs the OK, its Action runs the test without
-`--allow-remote`. The runner reads the config only after it starts: an edit during the run is found after the run,
-when the run may already have read or written what the edited config names, and that run is not recorded. A person may
-type the binding names and the `OBL-…` instead, but names allow whatever the config names at run time and never ask
-again after a config edit; only the token tracks changes.
+`attest` asks again, or, when `attest` no longer finds anything the run reaches that needs the OK, its Action runs the
+test without `--allow-remote`. The runner reads the config only after it starts: an edit during the run is found after
+the run, when the run may already have read or written what the edited config names, and that run is not recorded. A
+person may type the binding names and the `OBL-…` instead, but names allow whatever the config names at run time and
+never ask again after a config edit; only the token tracks changes.
 
 Later:
 

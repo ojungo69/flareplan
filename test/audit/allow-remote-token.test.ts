@@ -13,8 +13,9 @@ import { type ExecCall, fakeRunner, NOW, RUNNERS, run, type Sandbox, sandbox, se
 import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { normalizeConfig } from "../../src/collect/config/normalize.ts";
 import { readJsonc } from "../../src/collect/config/read.ts";
-import { setHome } from "../../src/core/home-path.ts";
-import { errorText, remoteRefusal } from "../../src/protocol/attest.ts";
+import { holdsHomePath, setHome } from "../../src/core/home-path.ts";
+import { shownText } from "../../src/core/output.ts";
+import { remoteRefusal } from "../../src/protocol/attest.ts";
 import { model } from "../rules/deterministic-model.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -585,8 +586,6 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       expect(env.errors.map((e) => e.path)).toContainEqual(expect.stringContaining("e".repeat(270)));
       expect(JSON.stringify(env)).not.toContain(key.slice(0, 8));
       expect(await text(["attest", obligation.id])).not.toContain(key.slice(0, 8));
-      // The paths attest's results list (scan gaps, cited files) go through the same helper.
-      expect(errorText(`${"p".repeat(290)}/${key}`)).toBe(`${"p".repeat(290)}/<redacted>`.slice(0, 300));
     });
 
     it("C6: a line output cannot show in full lists the names its errors show on their own", async () => {
@@ -598,7 +597,8 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       // Control: the line is longer than an entry shows, and an error's path shows the whole environment name.
       expect(`kv ${binding} (${envName}): 0000000000000000000000000000000b`.length).toBeGreaterThan(300);
       expect(env.errors.map((e) => e.path)).toContainEqual(expect.stringContaining(envName));
-      expect(env.untrusted.map((u) => u.text)).toEqual(expect.arrayContaining([envName, binding]));
+      // Each listed whole, as the errors show it: the binding's name (in got) and the key path (in path).
+      expect(env.untrusted.map((u) => u.text)).toEqual(expect.arrayContaining([binding, `env.${envName}.kv_namespaces`]));
     });
 
     it("C7: a named environment called default is labeled apart from the top level", async () => {
@@ -628,11 +628,13 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
     it("C10, U2: explain-code says what each E_REMOTE_BINDING refusal needs", () => {
       const { en, ja } = EXPLANATIONS.E_REMOTE_BINDING;
       expect(en.fix).toContain("got config_unresolved: resolve the config first");
-      expect(en.fix).toContain("got --remote: drop --remote");
+      expect(en.fix).toContain("got --remote: remove --remote from whichever source supplies it: the registered test's arguments or the configured runner command");
+      expect(en.fix).toContain("a refusal that lists bindings, an unknown Wrangler key or a level-2 or level-3 obligation");
       expect(en.fix).toContain("split on commas and trimmed");
       expect(en.fix).toContain("names do not check the config again");
       expect(ja.fix).toContain("config_unresolved");
-      expect(ja.fix).toContain("--remote を外して");
+      expect(ja.fix).toContain("登録したテストの引数か、設定した実行器のコマンドの、--remote を与えている方から外して");
+      expect(ja.fix).toContain("Wrangler の知らない鍵");
       expect(ja.fix).toContain("コンマ");
     });
 
@@ -659,12 +661,94 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       expect(env.errors).toEqual([
         expect.objectContaining({ code: "E_REMOTE_BINDING", path: "argv", got: "token_changed", expected: expect.stringContaining("without --allow-remote") }),
       ]);
+      expect(env.errors[0]!.expected).toContain("attest finds nothing in the Wrangler config that this run reaches and that needs the user's OK");
+      expect(env.errors[0]!.expected).toContain("a level-1 test that reaches a real resource without a binding");
       const fix = env.errors[0]!.fix!;
+      expect(fix.done_when).toBe("attest ran the test without --allow-remote");
       expect(fix).toMatchObject({ actor: "agent", why: { template: "attest_remote_not_needed" }, do: { argv: ["flareplan", "attest", obligation.id] } });
       expect(env.errors[0]!.expected!.length).toBeLessThanOrEqual(300);
       // Its done_when becomes true: the run without --allow-remote passes the guard.
       expect((await run(s, fix.do.argv.slice(1), passing(calls))).exit).toBe(0);
       expect(calls).toHaveLength(2);
+    });
+  });
+
+  // The review of bf667f8, the fixes for the review above.
+  describe("delta review of PR #24", () => {
+    it("C1: an error's path is cleaned as output cleans it before it is cut, so a secret a hidden character splits shows nowhere", async () => {
+      // Built at run time from a digest, then split by U+200B, which output strips: joined again, a pattern redacts it.
+      const key = createHash("sha256").update("flareplan attest hidden-character redaction").digest("base64url").slice(0, 40);
+      const split = `${key.slice(0, 15)}\u200B${key.slice(15)}`;
+      expect(redactOutput(`x ${key}`, { accountIds: [] })).toBe("x <redacted>");
+      expect(redactOutput(`x ${split}`, { accountIds: [] })).toBe(`x ${split}`);
+      // The key starts at character 290 of its path, so the cut at 300 falls inside it.
+      await config(beforeVars(`"env": { "${"e".repeat(270)}": { "${split}": true } },`));
+      const { obligation } = await seedDecision(s);
+      const { env } = await refused(obligation.id);
+      expect(env.errors.map((e) => e.path)).toContainEqual(expect.stringContaining("e".repeat(270)));
+      expect(JSON.stringify(env)).not.toContain(key.slice(0, 8));
+      expect(await text(["attest", obligation.id])).not.toContain(key.slice(0, 8));
+      // What attest's errors use: redacted, cleaned, redacted again, then cut.
+      expect(shownText(`${"p".repeat(290)}/${split}`)).toBe(`${"p".repeat(290)}/<redacted>`.slice(0, 300));
+    });
+
+    it("C2: an unknown key shaped like a JWT shows its signature nowhere", async () => {
+      // Built at run time: two JSON parts and a digest, joined by dots. The key's last dot-separated part is the signature.
+      const part = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+      const signature = createHash("sha512").update("flareplan attest jwt-shaped key").digest("base64url");
+      const jwt = `${part({ alg: "HS512" })}.${part({ sub: "1" })}.${signature}`;
+      expect(redactOutput(`x ${jwt}`, { accountIds: [] })).toBe("x <redacted>");
+      expect(redactOutput(`x ${signature}`, { accountIds: [] })).toBe(`x ${signature}`);
+      await config(beforeVars(`"${jwt}": true,`));
+      const { obligation } = await seedDecision(s);
+      const { env } = await refused(obligation.id);
+      // Control: attest found the key and refused for it.
+      expect(env.errors.map((e) => e.got)).toEqual(expect.arrayContaining(["<binding>", "not_shown_in_full"]));
+      const raw = JSON.stringify(env);
+      for (const piece of [signature.slice(0, 16), signature.slice(35, 51), signature.slice(-16)]) expect(raw).not.toContain(piece);
+      expect(await text(["attest", obligation.id])).not.toContain(signature.slice(0, 16));
+    });
+
+    it("C2: an unknown key's path is listed whole, also when it is the key's own last part", () => {
+      // No dot, so the key is its own last part; not identifier-shaped, so got shows <binding>, while path shows the key.
+      const key = `${"k".repeat(300)} future`;
+      const c = normalizeConfig(readJsonc(JSON.stringify({ name: "w", [key]: true })), "wrangler.jsonc", "wrangler-jsonc", loadInheritanceTable(), digestText("x"));
+      const refusal = remoteRefusal(model({ config: c }), [], new Set(), "OBL-single-winner-0001");
+      expect(refusal?.infos.map((i) => i.got)).toEqual(["<binding>", "not_shown_in_full"]);
+      expect(refusal?.untrusted.map((u) => u.text)).toContain(key);
+    });
+
+    it("C3: a name whose shown form holds a home path is not listed", async () => {
+      // No home path whole; cut to the 300 characters output shows, it ends in "/root", one.
+      const key = `${"a".repeat(294)} /rooted`;
+      expect(holdsHomePath(key)).toBe(false);
+      expect(holdsHomePath(key.slice(0, 300))).toBe(true);
+      await config(beforeVars(`"${key}": true,`));
+      const { obligation } = await seedDecision(s);
+      const { env } = await refused(obligation.id);
+      // Control: attest found the key and refused for it.
+      expect(env.errors.map((e) => e.got)).toEqual(expect.arrayContaining(["<binding>", "not_shown_in_full"]));
+      expect(env.untrusted.filter((u) => holdsHomePath(u.text))).toEqual([]);
+    });
+
+    it("C7: an allowed run's summary is redacted before it is cut", async () => {
+      // Built at run time: 40 characters of mixed case, identifier-shaped, so the run record keeps them as they are.
+      const tokenName = (seed: string) => `T${createHash("sha512").update(seed).digest("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 39)}`;
+      const names = ["a", "b", "c", "d", "e"].map((x) => tokenName(`flareplan summary ${x}`));
+      for (const n of names) expect(redactOutput(`x ${n}`, { accountIds: [] })).toBe("x <redacted>");
+      const kv = (n: string, i: number) => `{ "binding": "${n}", "id": "${String(i + 1).padStart(32, "0")}", "remote": true }`;
+      await config((t) => t.replace(KV_A, names.map(kv).join(", ")));
+      const { obligation } = await seedDecision(s);
+      const { argv } = await refused(obligation.id);
+      const ran = await run(s, argv, passing(calls));
+      expect(ran.exit).toBe(0);
+      // Control: in the whole summary, a name crosses character 300 with at least 8 of its characters before it.
+      const at = ran.env.summary.indexOf("(reached: ") + "(reached: ".length;
+      const full = `${ran.env.summary.slice(0, at)}${names.join(",")})`;
+      const crossing = names.find((n) => full.indexOf(n) < 300 && full.indexOf(n) + n.length > 300);
+      expect(crossing).toBeDefined();
+      expect(300 - full.indexOf(crossing!)).toBeGreaterThanOrEqual(8);
+      for (const n of names) expect(ran.env.summary).not.toContain(n.slice(0, 8));
     });
   });
 });
@@ -684,8 +768,8 @@ describe("audit: attest checks the text it joins for a home path", () => {
     const refusal = remoteRefusal(model({ config: c }), ["--remote"], new Set(), "OBL-single-winner-0001");
     const path = "wrangler.jsonc#env.staging.durable_objects.bindings";
     expect(refusal?.infos.map((i) => [i.path, i.got])).toEqual([[path, "COUNTER"], [path, "not_shown_in_full"]]);
-    // The names its errors still show, the binding's and the environment's, are listed on their own (decision 16).
-    expect(refusal?.untrusted.map((u) => u.text)).toEqual(["COUNTER", "staging"]);
+    // What its errors still show, the binding's name and the key path, is listed on its own (decision 16), each whole.
+    expect(refusal?.untrusted.map((u) => u.text)).toEqual(["COUNTER", "env.staging.durable_objects.bindings"]);
     expect(JSON.stringify({ infos: refusal?.infos, untrusted: refusal?.untrusted })).not.toContain(HOME_DIR);
   });
 

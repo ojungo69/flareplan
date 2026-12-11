@@ -45,11 +45,17 @@ const mayBeHidden = (s: string) => containsHomePath(s) || /[0-9a-f]{32}/i.test(s
 const redactPatterns = (s: string) => redactOutput(s, NO_KNOWN_SECRETS);
 
 /**
+ * What an untrusted[] entry, or a field in text output, shows of `s`: redacted, hidden characters and line breaks
+ * cleaned, redacted again, then cut, as the envelope does. A caller that cuts a text itself cuts this.
+ */
+export const shownText = (s: string): string => clean(s, UNTRUSTED_TEXT_MAX, redactPatterns);
+
+/**
  * Whether an untrusted[] entry shows `s` in full: nothing clipped, no line break or hidden character replaced, nothing
  * a pattern redacts. Unlike shownAsIs, a home path or a run of 32 hex digits (a KV namespace ID, say) passes.
  */
 export function shownInFull(s: string): boolean {
-  return clean(s, UNTRUSTED_TEXT_MAX, redactPatterns) === s;
+  return shownText(s) === s;
 }
 
 /**
