@@ -104,7 +104,7 @@ const BODY: Record<ObligationKind, string[]> = {
     'describe("obligation: " + SUBJECT, () => {',
     '  it("measures how long a flag change takes to be seen from another location", async () => {',
     "    // TODO: write the flag, then poll from a second location until the new value shows. Run it against the real service, not a mock.",
-    "    // It reaches the real service, so it is level 2: attest runs it only with --allow-remote OBL-…, which needs the user's explicit OK.",
+    "    // It reaches the real service, so it is level 2: attest runs it only with --allow-remote (use the token from the refusal's Action), which needs the user's explicit OK.",
     "    const seconds: number = notFilledIn();",
     "    if (MAX_SECONDS !== null && !(typeof seconds === 'number' && seconds >= 0 && seconds <= MAX_SECONDS)) throw new Error('propagation exceeded the limit or the measurement was invalid');",
     "  });",

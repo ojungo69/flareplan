@@ -341,6 +341,8 @@ Action は、エージェントが従う FlarePlan の指示である（判断 1
 - この判断が扱うのは、上のルールの Action と、`inspect`、`check`、`next`、`review`、`report`、`changes` の
   `untrusted[]` まで。`attest` の `--allow-remote` の Action（`attest_remote_binding`、`attest_remote_unknown`）は、
   まだバインディングの名前を `why.params` と `do.argv` に持つ。`--allow-remote` が名前を要るので、別に決める（#15）。
+  → 判断 20（`docs/superpowers/specs/2026-12-10-trust-decisions.md`）で決めた: その Action は、名前の代わりに FlarePlan
+  が作った印を渡す。設定の文字列を持つ Action は、もう残っていない。
 
 ### 変更全体のレビューで見つかったこと
 

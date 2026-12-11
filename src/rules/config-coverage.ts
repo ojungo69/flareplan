@@ -17,7 +17,7 @@ export const configCoverage: Rule = {
   id: "config.coverage",
   summary:
     "The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass.",
-  version: 2,
+  version: 3,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],

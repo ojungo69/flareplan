@@ -17,6 +17,9 @@ import { type ExecCall, fakeRunner, NOW, readDecision, run, runnerOutput, type S
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
 
+/** The --allow-remote token a refusal's Action passes, never the names from the config (decision 20). */
+const TOKEN = expect.stringMatching(/^sha256:[0-9a-f]{64}$/);
+
 it.each([undefined, "native_comparison"] as const)("does not use an older attestation (%s) to verify a numeric propagation requirement", (boundCheck) => {
   const m = heuristicModel("clean-flag");
   const code = { ...m.code, files: [...m.code.files, { path: "src/flags.ts", digest: `sha256:${"7".repeat(64)}` as const }] };
@@ -751,7 +754,7 @@ describe("flareplan attest", () => {
       code: "E_REMOTE_BINDING",
       got: "BOOKINGS",
       path: "wrangler.jsonc#kv_namespaces",
-      fix: { actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", "BOOKINGS"] } },
+      fix: { actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", TOKEN] } },
     });
     expect(refused.env.untrusted).toEqual([{ source: "config wrangler.jsonc", provenance: "observed", text: "kv BOOKINGS (default): 0000000000000000000000000000000a" }]);
     expect(calls).toHaveLength(0);
@@ -769,7 +772,7 @@ describe("flareplan attest", () => {
       const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
       expect(refused.exit).toBe(2);
       expect(refused.env.errors).toEqual([
-        expect.objectContaining({ code: "E_REMOTE_BINDING", got: obligation.id, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", obligation.id] } }) }),
+        expect.objectContaining({ code: "E_REMOTE_BINDING", got: obligation.id, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", TOKEN] } }) }),
       ]);
       // FlarePlan wrote that text itself: nothing from the repository to mark as untrusted.
       expect(refused.env.untrusted).toEqual([]);
@@ -777,7 +780,7 @@ describe("flareplan attest", () => {
       const allowed = await run(s, ["attest", obligation.id, "--allow-remote", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
       expect(allowed.exit).toBe(0);
       expect(allowed.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: [obligation.id] } } });
-      expect(allowed.env.summary).toContain(`ran with --allow-remote ${obligation.id}`);
+      expect(allowed.env.summary).toContain(`allowed by --allow-remote (reached: ${obligation.id})`);
     }
     // Level 1 needs no permission, and its run says none was given.
     const { obligation } = await seedDecision(s, { key: "level-1" });
@@ -786,14 +789,14 @@ describe("flareplan attest", () => {
     expect(ran.env.results[0]).toMatchObject({ obligation: { last_run: { remote_allowed: [] } } });
   });
 
-  it("a level-2 obligation with a remote binding gets one Action naming both", async () => {
+  it("a level-2 obligation with a remote binding gets one Action covering both", async () => {
     await writeUserConfig(s);
     const config = join(s.repo, "wrangler.jsonc");
     await writeFile(config, (await readFile(config, "utf8")).replace('"id": "0000000000000000000000000000000a" }', '"id": "0000000000000000000000000000000a", "remote": true }'));
     const { obligation } = await seedDecision(s, { obligation: { level: 2 } });
     const refused = await run(s, ["attest", obligation.id, "--allow-remote", "BOOKINGS"], fakeRunner({ main: "vitest-pass" }, calls));
     expect(refused.exit).toBe(2);
-    expect(refused.env.errors).toEqual([expect.objectContaining({ got: obligation.id, fix: expect.objectContaining({ do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", `BOOKINGS,${obligation.id}`] } }) })]);
+    expect(refused.env.errors).toEqual([expect.objectContaining({ got: obligation.id, fix: expect.objectContaining({ do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", TOKEN] } }) })]);
     expect(calls).toHaveLength(0);
     const allowed = await run(s, ["attest", obligation.id, "--allow-remote", `BOOKINGS,${obligation.id}`], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
     expect(allowed.exit).toBe(0);
@@ -816,7 +819,7 @@ describe("flareplan attest", () => {
         const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
         expect(refused.exit).toBe(2);
         expect(refused.env.errors).toEqual([
-          expect.objectContaining({ code: "E_REMOTE_BINDING", got: k.name, path: k.path, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", k.name] } }) }),
+          expect.objectContaining({ code: "E_REMOTE_BINDING", got: k.name, path: k.path, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", TOKEN] } }) }),
         ]);
         expect(refused.env.untrusted).toEqual([{ source: "config wrangler.jsonc", provenance: "observed", text: k.text }]);
         expect(calls).toHaveLength(0);
@@ -856,7 +859,9 @@ describe("flareplan attest", () => {
       const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
       expect(refused.exit).toBe(2);
       expect(refused.env.errors).toEqual([
-        expect.objectContaining({ code: "E_REMOTE_BINDING", got: k.name, path: k.path, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", k.name] } }) }),
+        expect.objectContaining({ code: "E_REMOTE_BINDING", got: k.name, path: k.path, fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", TOKEN] } }) }),
+        // The model keeps no resource of an `other` kind, so the line never shows the whole target (decision 20).
+        expect.objectContaining({ code: "E_REMOTE_BINDING", got: "not_shown_in_full", path: k.path }),
       ]);
       expect(calls).toHaveLength(0);
       expect((await run(s, ["attest", obligation.id, "--allow-remote", k.name], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }))).exit).toBe(0);
@@ -895,24 +900,29 @@ describe("flareplan attest", () => {
           code: "E_REMOTE_BINDING",
           got: "example_future_bindings",
           path: `wrangler.jsonc#${path}`,
-          fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", "example_future_bindings"] } }),
+          fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", TOKEN] } }),
         }),
+        // The model keeps only the key's path, never what it declares (decision 20).
+        expect.objectContaining({ code: "E_REMOTE_BINDING", got: "not_shown_in_full", path: `wrangler.jsonc#${path}` }),
       ]);
       expect(calls).toHaveLength(0);
       expect((await run(s, ["attest", obligation.id, "--allow-remote", "example_future_bindings"], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }))).exit).toBe(0);
     }
   });
 
-  it("the Action names every binding the run needs, so following it never drops one allowed before", async () => {
+  it("the Action's token covers every binding the run needs, so following it never drops one allowed before", async () => {
     await writeUserConfig(s);
     const config = join(s.repo, "wrangler.jsonc");
     const original = await readFile(config, "utf8");
     await writeFile(config, original.replace('"id": "0000000000000000000000000000000a" }', '"id": "0000000000000000000000000000000a", "remote": true }').replace('"vars": {', '"ai": { "binding": "AI" },\n  "vars": {'));
     const { obligation } = await seedDecision(s);
     const partly = await run(s, ["attest", obligation.id, "--allow-remote", "BOOKINGS"], fakeRunner({ main: "vitest-pass" }, calls));
-    expect(partly.env.errors).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", got: "AI" })]);
+    expect(partly.env.errors).toEqual([
+      expect.objectContaining({ code: "E_REMOTE_BINDING", got: "AI" }),
+      expect.objectContaining({ code: "E_REMOTE_BINDING", got: "not_shown_in_full", path: "wrangler.jsonc#ai" }),
+    ]);
     const argv = partly.env.errors[0]!.fix!.do.argv;
-    expect(argv).toEqual(["flareplan", "attest", obligation.id, "--allow-remote", "BOOKINGS,AI"]);
+    expect(argv).toEqual(["flareplan", "attest", obligation.id, "--allow-remote", TOKEN]);
     expect((await run(s, argv.slice(1), fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls))).exit).toBe(0);
   });
 

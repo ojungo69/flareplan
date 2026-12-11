@@ -3,7 +3,7 @@ import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
 import { redactOutput } from "../core/redact.ts";
 import type { Obligation } from "../core/schema/records.ts";
-import { findObligation } from "../protocol/attest.ts";
+import { findObligation, remoteAllowedUntrusted, shownRemoteAllowed } from "../protocol/attest.ts";
 import { requireTty } from "../protocol/human.ts";
 import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -36,11 +36,16 @@ export const obligation: Command = (argv, ctx) =>
       { expectRevision: revision, actor: "human", now: ctx.now },
     );
     const adr = await refreshAdr(root, written, ctx.now);
+    // The stored record keeps its names; the result shows one that holds a home path as `<binding>`.
+    const allowed = waived.last_run?.remote_allowed;
+    const shown: Obligation = allowed && waived.last_run ? { ...waived, last_run: { ...waived.last_run, remote_allowed: shownRemoteAllowed(allowed) } } : waived;
     return {
       parts: {
-        results: [{ obligation: waived, decision: { id: d.id, revision: written.revision }, adr }],
+        results: [{ obligation: shown, decision: { id: d.id, revision: written.revision }, adr }],
         actions: [],
         errors: [],
+        // The obligation's run record shows the binding names its last run was allowed to reach.
+        untrusted: remoteAllowedUntrusted(waived.id, waived.last_run?.remote_allowed),
         summary: `${id}: waived by a person; a waiver is not a proof, so the findings that need this test stay unproven`,
       },
     };
