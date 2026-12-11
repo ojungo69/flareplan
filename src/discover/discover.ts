@@ -19,8 +19,12 @@ const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) =
   });
 const provides = (p: Product, capability: string, facts: Model["facts"]) => p.capabilities.some((c) => c.capability === capability && currentEvidence(c, facts));
 
+/** A known preview or an unverified GA claim leaves production suitability open. An unknown stage makes no GA claim. */
+const stageLimitsClaim = (p: Product, facts: Model["facts"]) =>
+  PRE_GA.has(p.status.value) || (p.status.value === "generally-available" && !currentEvidence(p.status, facts));
+
 // Wrangler config keys for products that have no typed Binding variant; the config reader reports them as "other".
-const OTHER_KEY_PRODUCT: Record<string, string> = { hyperdrive: "hyperdrive", vectorize: "vectorize", ai: "workers-ai", workflows: "workflows" };
+const OTHER_KEY_PRODUCT: Record<string, string> = { hyperdrive: "hyperdrive", vectorize: "vectorize", ai: "workers-ai", workflows: "workflows", artifacts: "artifacts" };
 
 function envProducts(env: NonNullable<Model["config"]>["environments"][number]): Set<string> {
   const used = new Set<string>();
@@ -109,31 +113,34 @@ interface Mode {
   configured?: ReadonlySet<string>;
 }
 
+function recordClaims(out: Candidate, chosen: Product[], capability: string, claims: Product["capabilities"], mode: Mode): void {
+  // Capability evidence and an explicitly claimed GA stage must both still hold.
+  const providers = chosen.filter((p) => !stageLimitsClaim(p, mode.facts) && provides(p, capability, mode.facts));
+  const established = providers.some((p) => !mode.unconfirmed?.has(p.id));
+  const statusFacts = providers.length > 0 ? [] : claims.flatMap((c) => chosen.find((p) => p.id === c.product)?.status.fact_ids ?? []);
+  (established ? out.satisfies : out.unverified).push(capability);
+  out.facts.push({ capability, fact_ids: uniq([...claims.flatMap((c) => c.fact_ids), ...statusFacts]) });
+  const notedConfigured = new Set<string>();
+  for (const c of claims) {
+    if (c.condition !== null) out.conditions!.push({ product: c.product, capability, condition: c.condition });
+    if (mode.configured?.has(c.product) && !notedConfigured.has(c.product)) {
+      notedConfigured.add(c.product);
+      out.conditions!.push({
+        product: c.product,
+        capability,
+        condition: `Configure ${c.product} explicitly in every environment where its binding is missing or unresolved.`,
+      });
+    }
+  }
+}
+
 function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: string[], needed: string[], mode: Mode): Candidate {
   const chosen = catalog.products.filter((p) => ids.includes(p.id));
   const out: Candidate = { key, kind, products: chosen.map((p) => p.id), satisfies: [], missing: [], unverified: [], facts: [], conditions: [] };
   for (const capability of needed) {
     const claims = chosen.flatMap((p) => p.capabilities.filter((c) => c.capability === capability));
     if (claims.length > 0) {
-      // A claim whose facts went stale, into conflict or away is no longer established; a claim without facts has none to lose.
-      // A claim that rests only on a product still in beta is not confirmed for production use.
-      const preGa = !chosen.some((p) => !PRE_GA.has(p.status.value) && provides(p, capability, mode.facts));
-      const established = chosen.some((p) => !PRE_GA.has(p.status.value) && !mode.unconfirmed?.has(p.id) && provides(p, capability, mode.facts));
-      const statusFacts = preGa ? claims.flatMap((c) => chosen.find((p) => p.id === c.product)?.status.fact_ids ?? []) : [];
-      (established ? out.satisfies : out.unverified).push(capability);
-      out.facts.push({ capability, fact_ids: uniq([...claims.flatMap((c) => c.fact_ids), ...statusFacts]) });
-      const notedConfigured = new Set<string>();
-      for (const c of claims) {
-        if (c.condition !== null) out.conditions!.push({ product: c.product, capability, condition: c.condition });
-        if (mode.configured?.has(c.product) && !notedConfigured.has(c.product)) {
-          notedConfigured.add(c.product);
-          out.conditions!.push({
-            product: c.product,
-            capability,
-            condition: `Configure ${c.product} explicitly in every environment where its binding is missing or unresolved.`,
-          });
-        }
-      }
+      recordClaims(out, chosen, capability, claims, mode);
     } else {
       const gaps = chosen.flatMap((p) => (p.gaps ?? []).filter((g) => g.capability === capability));
       const gapFacts = uniq(gaps.flatMap((g) => g.fact_ids));
@@ -174,10 +181,10 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
 
   // A beta product is still worth showing when no current GA claim exists. Its candidate stays unverified.
   const lacking = capabilities.filter((c) => !statusQuo.satisfies.includes(c));
-  const gaCoverage = new Set(lacking.filter((c) => catalog.products.some((p) => !PRE_GA.has(p.status.value) && provides(p, c, m.facts))));
-  const covers = (p: Product, c: string) => (!PRE_GA.has(p.status.value) || !gaCoverage.has(c)) && provides(p, c, m.facts);
+  const establishedCoverage = new Set(lacking.filter((c) => catalog.products.some((p) => !stageLimitsClaim(p, m.facts) && provides(p, c, m.facts))));
+  const covers = (p: Product, c: string) => (!stageLimitsClaim(p, m.facts) || !establishedCoverage.has(c)) && provides(p, c, m.facts);
 
-  const rank = (p: Product) => (PRE_GA.has(p.status.value) ? 1 : 0);
+  const rank = (p: Product) => (stageLimitsClaim(p, m.facts) ? 1 : 0);
   const partialRank = (p: Product) => (unconfirmed.has(p.id) ? 0 : 1);
   // Greedy cover of what the status quo lacks: include unconfirmed products so minimal-change can explicitly configure them across all environments.
   const unused = catalog.products.filter((p) => !inUse.includes(p.id) || unconfirmed.has(p.id));
@@ -216,5 +223,14 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
     candidates.push(candidate(catalog, "keep-external", "keep-external", [...inUse, ...extra], capabilities, { external: true, facts: m.facts, unconfirmed }));
   }
 
-  return DiscoverResult.parse({ capabilities, capabilities_source: declared ? "declared" : "guessed", candidates, unclassified_products: unclassifiedProducts(directory, catalog) });
+  const included = new Set(candidates.flatMap((c) => c.products));
+  const product_availability = catalog.products.filter((p) => included.has(p.id)).map((p) => ({
+    product: p.id,
+    recorded_stage: p.status.value,
+    facts: p.status.fact_ids.map((id) => {
+      const fact = m.facts.get(id);
+      return { id, freshness: fact?.freshness ?? "unavailable", active: !!fact && !fact.retired && !fact.set_aside };
+    }),
+  }));
+  return DiscoverResult.parse({ capabilities, capabilities_source: declared ? "declared" : "guessed", candidates, product_availability, unclassified_products: unclassifiedProducts(directory, catalog) });
 }

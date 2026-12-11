@@ -8,6 +8,9 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Added
 
+- A requirement for Git-compatible repositories can select Cloudflare Artifacts using its documented Git
+  operations and its GA announcement as separate facts. The seed builder now loads dated research batches.
+
 - `discover REQ-… --updates` and `changes --updates` read recent entries from the official Cloudflare Changelog,
   Cloudflare Blog and Wrangler release notes. `--grep <term>` searches those windows locally. Discovery also links
   to matching uncatalogued products and reports the size of the catalog and Directory listing. Publication leads

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { buildSeedFacts, readRawPages, type Research, seedId, serializeSeed } from "../../scripts/seed-facts.ts";
+import { buildSeedFacts, readRawPages, readResearch, type Research, seedId, serializeSeed } from "../../scripts/seed-facts.ts";
 import { refreshFact } from "../../src/collect/sources/facts.ts";
 import { digest, digestText } from "../../src/core/canonical.ts";
 import { SourceFact } from "../../src/core/schema/records.ts";
@@ -12,6 +12,22 @@ const pages = readRawPages(fileURLToPath(new URL("../../fixtures/docs/raw/", imp
 
 describe("seed facts", () => {
   const facts = buildSeedFacts(research, pages);
+
+  it("rejects colliding verified ids across research batches", () => {
+    const base = research.topics.flatMap((t) => t.facts).find((f) => f.verified)!;
+    const topics = ["sample-fact", "sample_fact"].map((id) => ({ facts: [{ ...base, id }] }));
+    expect(() => buildSeedFacts({ topics }, pages)).toThrow(/duplicate.*SF-sample-fact/i);
+  });
+
+  it("rejects a seed whose reconstructed context differs from the verified context digest", () => {
+    const base = research.topics.flatMap((t) => t.facts).find((f) => f.verified)!;
+    const changed = { ...base, context_sha256: "invalid" };
+    expect(() => buildSeedFacts({ topics: [{ facts: [changed] }] }, pages)).toThrow(/context/i);
+  });
+
+  it("refuses to replace the seed from a directory without research batches", () => {
+    expect(() => readResearch(fileURLToPath(new URL("../../fixtures/attest/", import.meta.url)))).toThrow(/no dated research batches/);
+  });
 
   it("keeps exactly the verified research facts, as valid SourceFact records sorted by id", () => {
     expect(facts).toHaveLength(research.topics.flatMap((t) => t.facts).filter((f) => f.verified).length);
@@ -76,6 +92,8 @@ describe("seed facts", () => {
   });
 
   it("matches the committed catalog/facts.seed.json byte for byte", () => {
-    expect(read("catalog/facts.seed.json")).toBe(serializeSeed(facts));
+    const all = buildSeedFacts(readResearch(fileURLToPath(new URL("../../docs/research/", import.meta.url))), pages);
+    expect(all.map((f) => f.id)).toEqual(expect.arrayContaining(["SF-artifacts-git-client", "SF-status-artifacts"]));
+    expect(read("catalog/facts.seed.json")).toBe(serializeSeed(all));
   });
 });

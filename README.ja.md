@@ -17,11 +17,13 @@ FlarePlan は、コーディングエージェントのためのコマンドラ�
 
 ## 何に使うか
 
-新しくサービスを選ぶときは `flareplan discover REQ-… --updates --json` を使います。たとえば `--grep Artifacts` を付けると、最近の発表の見出し・抜粋と、Directory の未分類項目を検索できます。検索語を外部には送りません。
+新しくサービスを選ぶときは `flareplan discover REQ-… --updates --json` を使います。`--grep <語>` を付けると、最近の発表の見出し・抜粋と、Directory の未分類項目を検索できます。検索語を外部には送りません。
 
 `selection_scope` はカタログの製品数と Directory で読めた項目数を示します。`updates.sources` には窓口別の取得結果・未読・上限が出ます。各項目の `ref` から `untrusted[]` の見出し、リンク、抜粋、提供されていれば公開日を引けます。対象は Changelog の最新ページ、Blog の現在のフィード、Wrangler の直近最大 500 バージョンで、各窓口から最大 5 件を表示します。
 
 見つけた製品の提供段階・制限・料金を一次情報で調べ、根拠を `sources add` で引用して提案の候補に加えます。カタログ外の製品もこの形で検討できます。必須要件の `supports` 判定を受理するには、各能力についてカタログでその製品に結び付いた現行の事実が必要です。[公式 Changelog](https://developers.cloudflare.com/changelog/)、[Cloudflare Blog](https://blog.cloudflare.com/)、[Wrangler のリリースノート](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md)
+
+たとえば「標準の Git クライアントで複製できるリポジトリが必要」という要件なら、製品名を指定しなくても Artifacts が候補になります。clone・fetch・pull・push の対応と GA の提供段階には別々の根拠があり、いずれかが古くなれば、この能力を確認済みとする判定も外れます。
 
 - 後まで持ちこたえる必要のある判断:「2 人の客が同じ枠を取れてしまわないか」「このキルスイッチは十分に速く効くか」「staging が本番のデータを読まないか」。
 - Worker の設定、コード、アカウントを、業務の決まりに照らしたレビュー。
@@ -278,7 +280,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 - コードの解析は静的で、JavaScript と TypeScript が対象です。同じファイルの中と、同じファイルの関数への呼び出しを追います。追えなかったものは「調べていない」と記録し、それに依る結果は unknown のままにします。
 - アカウントの確かめには `cf` が要り、読み取りだけです。いまの `cf` では Workers の設定を一覧にできません。
-- 文書の事実は、確かめた種（2026-12-06 に引用を確かめた）と、`sources add` で足したページから始まります。`sources sync` で取り直します。
+- 文書の事実は、日付ごとに検証した調査データと、`sources add` で足したページから始まります。`sources sync` で取り直します。
 - MCP サーバーはありません（設計で任意としたもの）。
 - 判断はリポジトリに入ります。アカウントの対応、信頼したリポジトリ、テストの実行記録はマシンごとです。
 - FlarePlan は確かめるだけでも状態の置き場所にロックを取るので、読み取り専用のチェックアウトでは、台帳を読むコマンドがすべて `E_NOT_WRITABLE`（終了コード 2）で止まります。

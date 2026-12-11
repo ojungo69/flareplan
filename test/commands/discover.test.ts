@@ -81,6 +81,21 @@ describe("flareplan discover", () => {
   }
   const md = () => readFile(root("fixtures/docs/directory.md"), "utf8");
 
+  it("treats Artifacts as the current setup when the selected Wrangler config binds it", async () => {
+    await withCapabilities("capabilities: [git-compatible-repositories]", async () => {
+      const file = join(repo, "wrangler.jsonc");
+      const original = await readFile(file, "utf8");
+      try {
+        await writeFile(file, JSON.stringify({ name: "example-worker", main: "src/index.ts", artifacts: [{ binding: "REPOS", namespace: "example" }] }));
+        const { env } = await run(["REQ-no-double-booking"], page(await md()));
+        expect(env.errors).toEqual([]);
+        expect(env.results[0].candidates[0]).toMatchObject({ kind: "status-quo", products: ["artifacts"], satisfies: ["git-compatible-repositories"] });
+      } finally {
+        await writeFile(file, original);
+      }
+    });
+  });
+
   it("asks the agent to confirm capabilities the lexicon guessed, and not ones it declared", async () => {
     const declared = await run(["REQ-no-double-booking"], page(await md()));
     expect(declared.env.results[0].capabilities_source).toBe("declared");

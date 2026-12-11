@@ -256,5 +256,22 @@
       }
     ],
     "checked_at": "2026-12-06"
+  },
+  {
+    "id": "artifacts",
+    "name": "Artifacts",
+    "docs_url": "https://developers.cloudflare.com/artifacts/",
+    "llms_url": "https://developers.cloudflare.com/artifacts/llms.txt",
+    "rss_url": "https://developers.cloudflare.com/changelog/rss/artifacts.xml",
+    "status": { "value": "generally-available", "fact_ids": ["SF-status-artifacts"] },
+    "capabilities": [
+      {
+        "product": "artifacts",
+        "capability": "git-compatible-repositories",
+        "condition": "Use an Artifacts repository remote for Git clone, fetch, pull and push. Check limits and costs for the intended workload separately.",
+        "fact_ids": ["SF-artifacts-git-client"]
+      }
+    ],
+    "checked_at": "2026-12-11"
   }
 ]

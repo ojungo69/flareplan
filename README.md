@@ -23,8 +23,8 @@ those findings to the project's requirements, code and alternatives so the agent
 - Reviews of a Worker's configuration, code and account against its business rules.
 - Knowing when a past decision needs another look, and why.
 
-For a new selection, run `flareplan discover REQ-… --updates --json`. Add `--grep Artifacts`, for example, to
-search recent titles and excerpts and find matching uncatalogued Directory entries. The search term stays local.
+For a new selection, run `flareplan discover REQ-… --updates --json`. Add `--grep <term>` to search recent titles
+and excerpts and find matching uncatalogued Directory entries. The search term stays local.
 `selection_scope` reports the catalog size and how many Directory entries were read. `updates.sources` reports
 each publication window separately, including failures and limits. Follow an item's `ref` into `untrusted[]` for
 its title, link, excerpt and publication date where supplied. The windows cover the latest Changelog page, the
@@ -35,6 +35,10 @@ and record the option as a proposal candidate. A service outside the built-in ca
 way. Accepting a `supports` judgment on a must requirement still requires a current catalog-linked fact for each
 required capability. [Cloudflare Changelog](https://developers.cloudflare.com/changelog/),
 [Cloudflare Blog](https://blog.cloudflare.com/), [Wrangler release notes](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md).
+
+For example, a requirement for repositories that standard Git clients can clone brings up Artifacts without naming
+the product. Its capability covers clone, fetch, pull and push. Its availability has a separate GA source. If either
+fact goes stale, the comparison stops crediting that capability.
 
 The rules it runs, and the facts behind each, are listed in [docs/rules.md](https://github.com/ojungo69/flareplan/blob/main/docs/rules.md).
 
@@ -361,7 +365,7 @@ shortened to one of its six results and one of its four Actions:
   same-file functions; what it cannot follow it lists as not examined, and the findings that depend on it stay
   unknown.
 - Account checks need `cf` and read only. Workers settings cannot be listed with the current `cf`.
-- The documentation facts start from a verified seed (quotes checked on 2026-12-06) plus the pages you add with
+- The documentation facts start from dated, verified research batches plus the pages you add with
   `sources add`; `sources sync` re-fetches them.
 - There is no MCP server; the design leaves it optional.
 - Decisions live in the repository; the account map, the trusted repositories and test runs are per machine.
