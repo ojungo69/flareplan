@@ -20,6 +20,35 @@ const scan = (text: string, kinds: BindingKinds = {}, path = "src/index.ts") => 
 const ofKind = <K extends CodeFact["kind"]>(facts: CodeFact[], kind: K) => facts.filter((f): f is Extract<CodeFact, { kind: K }> => f.kind === kind);
 
 describe("env.use", () => {
+  it("reads the source keys of an assignment pattern without inferring the target's later value", () => {
+    const code = `export default { fetch(req, env) {
+      let value;
+      ({ KV: value } = env);
+      ({ OTHER: value } = req);
+      return value.get("k");
+    } };`;
+    const r = scan(code, { KV: "kv" });
+    expect(ofKind(r.facts, "env.use").map((f) => f.binding)).toEqual(["KV"]);
+    expect(ofKind(r.facts, "kv.op")).toEqual([]);
+  });
+
+  it("keeps the location of a computed read distinct from a write", () => {
+    const r = scan("export function f(env: Env, k) {\n env[k] = 0;\n return env[k];\n}");
+    expect(r.notExamined?.filter((n) => n.reason === "unresolved_binding_read")).toEqual([
+      { item: "src/index.ts:3", reason: "unresolved_binding_read" },
+    ]);
+  });
+
+  it.each([
+    ["a nested helper", "function get(e) { return e.K; }", "get(env)"],
+    ["a nested helper shadowing a typed one", "const get = (e) => e.K;", "get(env)"],
+    ["a rewritten typed helper", "get = e => e.K;", "get(env)"],
+    ["a shifted parameter after a spread", "", "get(...rest, env)"],
+  ])("reports the env handed to %s without trusting an unrelated parameter", (_, setup, call) => {
+    const r = scan(`function get(e: Env, second: Env) { return e; }
+      export default { fetch(r, env) { ${setup} return ${call}; } };`);
+    expect(r.notExamined).toContainEqual({ item: "src/index.ts:2", reason: "unresolved_binding_read" });
+  });
   it("finds env.X, destructuring, a handler's env under any name, this.env and c.env; one fact per binding and file", () => {
     const { facts } = scan(`
       export default {
@@ -109,16 +138,16 @@ describe("env.use", () => {
     ["this.env", 'import { book } from "@acme/booking";', "return book(this.env, req);"],
   ])("reports the env handed to a package through %s", (_, imports, body) => {
     const r = scan(`${imports}\nexport default {\n  async fetch(req, env) {\n    ${body}\n  },\n};\n`);
-    expect(r.notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:4", reason: "unresolved_binding_read" }]);
   });
 
   // The callee's binding calls on `e` are not seen (ast.ts envTyped shortcut), so the hand-off is reported instead.
   it("reports the env handed to a same-file function whose parameter is not seen as the env", () => {
     const text = (params: string) => `async function claim(${params}) {\n  return null;\n}\nexport default { async fetch(req, env) { return claim(env, "a"); } };\n`;
-    expect(scan(text("e, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
-    expect(scan(text("env, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
+    expect(scan(text("e, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "unresolved_binding_read" }]);
+    expect(scan(text("env, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "unresolved_binding_read" }]);
     expect(scan(text("e: Env, slot")).notExamined).toEqual([]);
-    expect(scan(text("{ KV }, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "other" }]);
+    expect(scan(text("{ KV }, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "unresolved_binding_read" }]);
   });
 
   it("does not report the env handed to same-file or relative code, or to the platform", () => {
@@ -145,7 +174,7 @@ describe("env.use", () => {
   it("reports env[name] with a computed name instead of guessing", () => {
     const r = scan("export function f(env: Env, name) { return env[name]; }\n");
     expect(ofKind(r.facts, "env.use")).toEqual([]);
-    expect(r.notExamined).toEqual([{ item: "src/index.ts:1", reason: "other" }]);
+    expect(r.notExamined).toEqual([{ item: "src/index.ts:1", reason: "unresolved_binding_read" }]);
   });
 });
 

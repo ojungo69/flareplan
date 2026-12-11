@@ -63,6 +63,7 @@ describe("code that reads a binding by a name that holds a home path", () => {
   const READS: [string, string][] = [
     ["a member", `export default { fetch(r, env) { return new Response(String(env["${H}/K"])); } };\n`],
     ["a destructured name", `export default { fetch(r, env) { const { "${H}/K": k } = env; return new Response(String(k)); } };\n`],
+    ["a destructuring assignment", `export default { fetch(r, env) { let k; ({ "${H}/K": k } = env); return new Response(String(k)); } };\n`],
     ["a handler's parameter", `export default { fetch(r, { "${H}/K": k }) { return new Response(String(k)); } };\n`],
     ["an alias of env", `export default { fetch(r, env) { const e = env; return new Response(String(e["${H}/K"])); } };\n`],
     ["a receiver that may be env", `export default { fetch(r, env) { const e = r.url ? env : {}; return new Response(String(e["${H}/K"])); } };\n`],
@@ -81,17 +82,28 @@ describe("code that reads a binding by a name that holds a home path", () => {
     }
   });
 
-  // Known gaps: no rule reports a computed env[x] (issue #18), and a read through an untyped helper's parameter is not
-  // seen as a read off the env at all, whatever its name (`e.K` is not either). The run ends complete; these start
-  // passing once each is fixed.
   const open = async (code: string) => {
     const c = await runAll({ config: TOP, code });
-    for (const command of ["check", "next", "report"] as const) expect.soft(c[command]!.env.state, command).not.toBe("complete");
+    for (const command of ["check", "next", "report"] as const) {
+      const { env, raw } = c[command]!;
+      expect.soft(env.errors, command).toEqual([]);
+      expect.soft(["needs_input", "blocked_on_human"], command).toContain(env.state);
+      expect.soft(env.actions.filter((a) => a.why.template === "code_binding_read_unresolved"), command).toHaveLength(1);
+      expect.soft(raw, command).not.toContain(H);
+    }
   };
-  it.fails("a computed name leaves the run open (#18)", async () => {
+  it("a computed name leaves the run open (#18)", async () => {
     await open("export default { fetch(r, env) { const k = r.url; return new Response(String(env[k])); } };\n");
   });
-  it.fails("a name read through an untyped helper's parameter leaves the run open (#20)", async () => {
+  it("a name read through an untyped helper's parameter leaves the run open (#20)", async () => {
     await open(`function get(e) { return e["${H}/K"]; }\nexport default { fetch(r, env) { return new Response(String(get(env))); } };\n`);
+  });
+  it("passing a declared binding to a helper by a literal name resolves the question", async () => {
+    const code = "function get(value) { return value; } export default { fetch(r, env) { return new Response(get(env.K)); } };";
+    const c = await runAll({ config: { ...TOP, vars: { K: "ok" } }, code });
+    for (const command of ["check", "next", "report"] as const) {
+      expect(c[command]!.env.errors).toEqual([]);
+      expect(c[command]!.env.state).toBe("complete");
+    }
   });
 });

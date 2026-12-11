@@ -299,6 +299,17 @@ function heldBy(ref: N, fn: Fn): Name | null | undefined {
   return d;
 }
 
+/** The direct local callee, null for a local of unknown value, undefined for an import, global or member call. */
+export function localFunctionAt(callee: N, fn: Fn): N | null | undefined {
+  if (callee.type !== "Identifier") return isFunction(callee) ? callee : undefined;
+  const decl = heldBy(callee, fn);
+  if (!decl) return decl;
+  const site = decl.site;
+  if (site.type.startsWith("Import") || site.type === "TSImportEqualsDeclaration") return undefined;
+  const value = site.type === "VariableDeclarator" ? site.init && unwrap(site.init) : site;
+  return isFunction(value) ? value : null;
+}
+
 export function isBuildEnv(expr: N, fn: Fn): boolean {
   const e = unwrap(expr);
   if (memberName(e) !== "env") return false;

@@ -8,6 +8,10 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Fixed
 
+- `binding.declared-vs-used` (version 44) keeps the run open for a computed binding name or an env handoff the
+  scanner cannot follow in a direct local or package call. Its scope lists the source locations. Destructuring
+  assignments from the Worker env now contribute their literal binding names (#18, #20).
+
 - The Release workflow staged nothing: `npm stage publish` read the packed tarball's path,
   `package/flareplan-<version>.tgz`, as a GitHub repository. It now passes `./package/…`. 0.2.0 was published by hand
   (CONTRIBUTING.md, "Releasing") from the tarball the workflow had packed: its SHA-256 matched the run's record, and it

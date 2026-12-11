@@ -20,6 +20,19 @@ const mappedWithout = (env: string) => ProjectSettings.parse({ ...settings, envi
 const noKv = withBindings("staging", []);
 
 describe("binding.declared-vs-used (spec §9.2)", () => {
+  it("asks once about unresolved binding reads without a config, keeping unrelated gaps out of that question", () => {
+    const m = model({ code: codeUsing([]), config: null });
+    const gap = { item: "src/index.ts:4", reason: "unresolved_binding_read" as const };
+    m.code.scope.not_examined = [{ item: "src/index.ts:3", reason: "other" }];
+    expect(run(m, "binding reads")).toBeUndefined();
+    m.code.scope.not_examined.push(gap);
+    expect(run(m, "binding reads")).toMatchObject({
+      status: "unknown",
+      scope: { not_examined: [gap] },
+      actions: [{ why: { template: "code_binding_read_unresolved", params: {} }, do: { argv: ["flareplan", "check"] } }],
+    });
+  });
+
   it("1: passes a binding that the environment declares itself", () => {
     expect(run(model({ code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS")).toMatchObject({ status: "pass", severity: "info" });
   });
