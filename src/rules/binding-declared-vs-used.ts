@@ -6,7 +6,7 @@ import { BINDING_KEYS, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/con
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import { HOME_NAME_OMITTED } from "../core/home-path.ts";
-import { containsHomePath, showsHomePath } from "../core/paths.ts";
+import { showsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { AccountSnapshot } from "../core/schema/account.ts";
@@ -101,11 +101,16 @@ export function envDeployed(m: Model, env: EnvConfig): boolean | null {
 
 const MAX_REFS = 5;
 
+/** The subject of a result about an environment's main: by position, never by its name (the top level is default.main). */
+const mainSubject = (envIndex: number, isDefault: boolean) => (isDefault ? "default.main" : `environments[${envIndex}].main`);
+/** Whether a subject is one mainSubject builds: FlarePlan's own text, no config string. */
+export const isMainSubject = (subject: string) => subject === "default.main" || /^environments\[\d+\]\.main$/.test(subject);
+
 export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
   summary:
     "Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.",
-  version: 41,
+  version: 42,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -119,6 +124,8 @@ export const bindingDeclaredVsUsed: Rule = {
   evaluate(m: Model): CheckResult[] {
     const rule = bindingDeclaredVsUsed;
     const uses = m.code.facts.filter((f) => f.kind === "env.use");
+    // A fact's position, for the Actions that name a binding by the fact that reads it (decision 16).
+    const factIndex = new Map(m.code.facts.map((f, i) => [f, i]));
     const scope = { examined: [...(m.config ? [m.config.file] : []), `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
     const config = m.config;
     if (!config) {
@@ -151,7 +158,7 @@ export const bindingDeclaredVsUsed: Rule = {
       if ((!legacyUses || explicitUnresolvedMain) && mainUnresolved) {
         const isDefault = envIndex === 0 && env.name === "default";
         const isOwnMain = !isDefault && env.main_inherited !== true;
-        const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
+        const subject = mainSubject(envIndex, isDefault);
         const configPath = isOwnMain ? `environments[${envIndex}].main` : "main";
         const unresolvedEntries = env.unresolved.filter((u) => u.key === "*" || u.key === "main");
         const homeMain = unresolvedEntries.some((u) => u.key === "main" && u.reason === HOME_PATH_REASON);
@@ -203,7 +210,7 @@ export const bindingDeclaredVsUsed: Rule = {
       if (!legacyUses && entryPath !== null && !m.code.scope.examined.includes(entryPath)) {
         const isDefault = envIndex === 0 && env.name === "default";
         const isOwnMain = !isDefault && typeof env.main === "string" && env.main_inherited !== true;
-        const subject = isDefault ? "default.main" : `environments[${envIndex}].main`;
+        const subject = mainSubject(envIndex, isDefault);
         const configPath = isOwnMain ? `environments[${envIndex}].main` : "main";
         const gapItem = `${config.file}#${configPath}`;
         const extraGap =
@@ -263,12 +270,16 @@ export const bindingDeclaredVsUsed: Rule = {
       for (const [name, facts] of used) {
         const subject = `${env.name}.${name}`;
         const codeRefs = facts.slice(0, MAX_REFS).map((f): EvidenceRef => ({ type: "code", key: f.key }));
+        // Positions only (decision 16): the binding and environment names are config strings, named by the subject. The
+        // ID is seeded with the positions after "#", never with the subject: staging + eu.KEY and staging.eu + KEY give
+        // one subject, as do the top level and an environment called default.
+        const fact = factIndex.get(facts[0]!) ?? -1;
         const ask = (template: string, doneWhen: string, options?: string[]) =>
-          makeAction(`binding.declared-vs-used:${subject}`, {
+          makeAction(`binding.declared-vs-used#${envIndex}:${fact}`, {
             kind: "ask_user",
             actor: "user",
             template,
-            params: { binding: name, env: env.name },
+            params: { env_index: envIndex, fact_index: fact },
             argv: ["check"],
             doneWhen,
             ...(options ? { options } : {}),
@@ -294,7 +305,7 @@ export const bindingDeclaredVsUsed: Rule = {
                 ...unreadable.slice(0, 20).map((item) => ({ item: item.slice(0, 300), reason: home.has(item) ? ("outside_root" as const) : ("unsupported_syntax" as const) })),
               ],
             },
-            actions: [ask("config_unresolved", `${name} is declared in a literal part of the config${anyHome ? " that holds no home-directory path" : ""}`)],
+            actions: [ask("config_unresolved", `the binding in this result's subject is declared in a literal part of the config${anyHome ? " that holds no home-directory path" : ""}`)],
           });
         };
         // ① Declared in the environment. The config reader gives an environment the top-level bindings it inherits for
@@ -361,14 +372,14 @@ export const bindingDeclaredVsUsed: Rule = {
                   known
                     ? ask(
                         "env_deployment_unknown",
-                        `environments.${env.name}.deployed is set in flareplan.yaml` +
+                        "environments.<name>.deployed is set in flareplan.yaml for the environment in this result's subject" +
                           (env.worker_name && env.worker_name_provenance === "documented"
                             ? ", or a complete workers.list of its account, under 7 days old, shows whether the named Worker exists"
                             : ", or the config gives this environment an explicit Worker name and a complete workers.list of its account, under 7 days old, shows whether it exists"),
                         ["deployed", "not-deployed"],
                       )
                     : // Whether it is deployed does not settle this: only a declaration of its own, or a table that knows the key.
-                      ask("inheritance_unknown", `${name} is declared in the ${env.name} environment itself, or FlarePlan's inheritance table classifies ${configKeyOf(fromTop).split(".")[0]}`),
+                      ask("inheritance_unknown", `the binding in this result's subject is declared in its environment itself, or FlarePlan's inheritance table classifies ${configKeyOf(fromTop).split(".")[0]}`),
                 ],
               }),
             );
@@ -393,7 +404,7 @@ export const bindingDeclaredVsUsed: Rule = {
             severity: "high",
             message: `${name} is used in code but not declared in the ${env.name} environment; it may be a secret set outside the config${candidate ? " (it is named in an example secrets file)" : ""}.`.slice(0, 500),
             evidence: codeRefs,
-            actions: [ask(candidate ? "binding_secret_candidate" : "binding_undeclared", `${name} is declared in the config or listed as a required secret`, ["secret", "missing-binding"])],
+            actions: [ask(candidate ? "binding_secret_candidate" : "binding_undeclared", "the binding in this result's subject is declared in the config or listed as a required secret", ["secret", "missing-binding"])],
           }),
         );
       }
@@ -454,8 +465,7 @@ export const bindingDeclaredVsUsed: Rule = {
         const isDefault = envIndex === 0 && env.name === "default";
         const envRef = isDefault ? "default" : `environments[${envIndex}]`;
         const configPath = isDefault ? "tsconfig" : `environments[${envIndex}].tsconfig`;
-        const actionSubject = `${envRef}.${name}`;
-        const factIndex = m.code.facts.indexOf(facts[0]!);
+        const fact = factIndex.get(facts[0]!) ?? -1;
         out.push(
           result(rule, {
             ...base,
@@ -464,11 +474,13 @@ export const bindingDeclaredVsUsed: Rule = {
             message: `An import or re-export used in types may bring in code that uses a binding whose declaration for ${envRef} could not be confirmed.`.slice(0, 500),
             evidence: [...codeRefs, ...(fromTop ? [{ type: "config" as const, file: config.file, path: configKeyOf(fromTop) }] : [])],
             actions: [
-              makeAction(`binding.declared-vs-used:${actionSubject}`, {
+              // By position, as ask above: a fact is a use or a possible use of an environment, never both, so the
+              // two never meet.
+              makeAction(`binding.declared-vs-used#${envIndex}:${fact}`, {
                 kind: "ask_user",
                 actor: "user",
                 template: "inline_type_import_unknown",
-                params: { env_index: envIndex, config_path: configPath, fact_index: factIndex },
+                params: { env_index: envIndex, config_path: configPath, fact_index: fact },
                 argv: ["check"],
                 doneWhen: `check establishes whether the import is retained at runtime or confirms the binding is declared or listed as a required secret in ${envRef}`.slice(0, 300),
               }),
@@ -569,14 +581,13 @@ export function configMainUntrusted(model: Model | null, actions: readonly Actio
   if (!cfg) return [];
   const seen = new Set<string>();
   const out: Untrusted[] = [];
+  // Whole: buildEnvelope cleans each entry before it cuts it, so a long run it redacts cannot push the rest out.
   const push = (source: string, text: string | null) => {
-    if (!text || containsHomePath(text)) return;
-    const clippedSource = source.slice(0, 200);
-    const clippedText = text.slice(0, 300);
-    const key = `${clippedSource}\0${clippedText}`;
+    if (!text) return;
+    const key = `${source}\0${text}`;
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ source: clippedSource, provenance: "observed", text: clippedText });
+    out.push({ source, provenance: "observed", text });
   };
   for (const a of actions) {
     if (a.why.template !== "config_unresolved_main" && a.why.template !== "config_unexamined_main" && a.why.template !== "inline_type_import_unknown") continue;

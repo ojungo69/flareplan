@@ -15,9 +15,9 @@
 
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
-| `binding.declared-vs-used` | deterministic | reviewed | 41 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
-| `binding.remote-to-prod` | deterministic | reviewed | 12 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
-| `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
+| `binding.declared-vs-used` | deterministic | reviewed | 42 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
+| `binding.remote-to-prod` | deterministic | reviewed | 13 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
+| `account.resource-exists` | deterministic | reviewed | 12 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
 | `evidence.integrity` | deterministic | reviewed | 16 | Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown. |
@@ -27,15 +27,15 @@
 | `queues.idempotency` | heuristic | reviewed | 43 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
 | `d1.check-then-act` | heuristic | reviewed | 60 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
 | `kv.flag-propagation` | heuristic | reviewed | 53 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
-| `do.class-declaration` | heuristic | draft | 39 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
-| `config.plaintext-secret` | heuristic | draft | 7 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
-| `queues.consumer-dlq` | heuristic | draft | 23 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
+| `do.class-declaration` | heuristic | draft | 40 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
+| `config.plaintext-secret` | heuristic | draft | 9 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
+| `queues.consumer-dlq` | heuristic | draft | 24 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
 
 ## `binding.declared-vs-used`
 
 Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.
 
-- deterministic, reviewed, version 41.
+- deterministic, reviewed, version 42.
 - Products: workers.
 - Reads: config, code, account, settings, inheritance.
 
@@ -55,7 +55,7 @@ Facts it rests on:
 
 A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.
 
-- deterministic, reviewed, version 12.
+- deterministic, reviewed, version 13.
 - Products: workers.
 - Reads: config, settings.
 
@@ -75,7 +75,7 @@ Facts it rests on:
 
 Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account.
 
-- deterministic, reviewed, version 10.
+- deterministic, reviewed, version 12.
 - Products: workers, kv, d1, r2, queues, durable-objects.
 - Reads: config, account, settings.
 
@@ -277,7 +277,7 @@ Facts it rests on:
 
 Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.
 
-- heuristic, draft, version 39.
+- heuristic, draft, version 40.
 - Products: durable-objects.
 - Reads: config, code.
 
@@ -300,7 +300,7 @@ Facts it rests on:
 
 No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.
 
-- heuristic, draft, version 7.
+- heuristic, draft, version 9.
 - Products: workers.
 - Reads: config, settings.
 
@@ -321,7 +321,7 @@ Facts it rests on:
 
 A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.
 
-- heuristic, draft, version 23.
+- heuristic, draft, version 24.
 - Products: queues.
 - Reads: config, requirements, settings.
 

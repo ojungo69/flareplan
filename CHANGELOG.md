@@ -50,6 +50,49 @@ All notable changes to FlarePlan are recorded here. The format follows
 - `evidence.integrity` (version 15): a cited fact a person set aside for another asks to cite the kept fact, or a
   current fact once the kept one can no longer be cited; before, it asked for a `sources sync` that could never make
   it current.
+- The Actions of the rules below no longer carry configuration strings (environment, binding, var and Durable Object
+  class names), as the honesty rules require (decision 16). Their `why.params` keys changed: `binding.declared-vs-used`
+  (version 42) gives `env_index` and `fact_index` (the code fact that uses the binding) instead of `binding` and `env`;
+  `binding.remote-to-prod` (version 13) `env_index` instead of `env`, with `env_binding_index` and `config_path` (the
+  binding's place in the config that `inspect --json` shows) in an Action about one binding and `config_path` in
+  `remote_binding_unread`; `do.class-declaration` (version 40) gives `env_index`, `binding_index` and `config_path`
+  for `do_class_undeclared` instead of `binding` and `env`; `config.plaintext-secret` (version 9) `env_index`,
+  `env_binding_index` and `config_path` (the var's place in the config that `inspect --json` shows) instead of `var`
+  and `env`; `account.resource-exists` (version 12) `env_index` instead of `env`. Their `done_when` names "this
+  result's subject" or a position instead of a name; the result's `subject` is unchanged. An Action whose `why.params`
+  carry a position has an ID seeded with its rule's ID and either its subject after `:`, where the subject names one
+  entry, or its position after `#`. The Actions of `binding.remote-to-prod`, `do_class_undeclared`,
+  `account.resource-exists` and the `binding.declared-vs-used` questions about one binding are seeded by position, as
+  is a `config.plaintext-secret` Action whose subject names more than its var (now by the var's place), so
+  the top level and an environment called `default`, names that join with a dot (`staging` with `eu.KEY` and
+  `staging.eu` with `KEY`) and two entries of one name in one environment keep an Action each. The text of `check`,
+  `review` and `doctor` starts each Next line with the Action's ID and gives each result's Action IDs in a new Actions
+  column of its table, so two Actions that read alike can be told apart and tied to their results. Not covered yet: the
+  `--allow-remote` Actions of `attest` still carry binding names in `why.params` and `do.argv` (#15).
+- `untrusted[]` now lists the configuration strings that the results of `inspect`, `check`, `next`, `review`, `report`
+  and `changes` show: `inspect` lists every string of the config it shows (it listed only `main` and D1
+  `migrations_pattern`); `check`, `next`, `review` and `report` list the config strings of what results' subjects and
+  scope items name (such as the binding of `default.BOOKINGS`) and of what Actions point at by position, and
+  `check --changed` only those of the results it shows; `changes` lists those of the rule result subjects its impacts'
+  triggers copy (#14), and a stored subject the config no longer builds (an environment removed since, say) as it is,
+  under `<impact ID>#trigger`, unless it is an ID or code key the decision follows or a subject FlarePlan builds by
+  position (`default.main`, `environments[N].main`). The new entries' `source` is the string's place in the config
+  that `inspect --json` shows, such as `wrangler.jsonc#environments[0].bindings[0].name`. A scope item is matched as
+  results show it, an invisible character escaped as `\u{XXXX}`, a missing D1 migrations directory included, which
+  every result's scope shows as the scan resolves it, from the repository's root: it is listed as shown, with the
+  strings of each binding whose migrations the scan reads there, whatever results are about the binding. Only a scope
+  item is looked up so, never a result's subject or a stored trigger that spells a directory. An entry's source and
+  text are cleaned before they are cut (to 200 and 300 characters), so a long run that output redacts or strips no
+  longer leaves the rest of a string unlisted, nor part of a redacted run in the entry. A text is listed once, at the
+  first place found, also when several Actions point at it. Not listed: the values the reader fills in itself
+  (`default`, `unspecified`, `*`), which carry no instruction; for a binding a result is about, a D1
+  `migrations_pattern` (no rule's result shows it; `inspect` lists it) and a var's kept value (digits only, shown by
+  no result). A path field that spells a home path on its way into the repository (`./Users/<name>/../../migrations`)
+  is read, but output never shows it as written (decision 21): `inspect` lists a D1 `migrations_dir` as it shows it,
+  relative to the config's directory (nothing when it shows `""`), and a scope that shows such a directory missing
+  lists it as shown there. A config string that decision 21 leaves unread for its home path (under Security) is shown
+  by no result, so nothing lists it. `queues.consumer-dlq` moves to version 24 with this listing; its results do not
+  change.
 
 ### Changed
 
@@ -99,6 +142,12 @@ All notable changes to FlarePlan are recorded here. The format follows
   could not fix it: the new `obligation_code_uncited` Action asks to cite the code in the decision.
 - A weak pass whose obligation registers no negative control is sent to `review` to add one, as `next` already did,
   instead of back to `attest`, which never runs a control that is not registered.
+- `next --brief` and `cost` no longer repeat a flag value that spells a home-directory path as output shows it, also
+  through a parent directory (`/tmp/../Users/<name>/p`, `../home/<name>`), in the command they print (`--repo`,
+  `--state-dir`, `--for`, `--limit`); a relative path such as `../state` is still repeated: `next --brief` asks to
+  reuse the original value, as it already did for a value output would redact, and `cost` puts
+  `<the original --repo value>` (or `--state-dir`) in its place, in the Actions of `--json` as in the text. Only the
+  output-side redaction that decision 21 replaced had hidden it.
 
 ### Security
 

@@ -1,7 +1,6 @@
 import { mkdir, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
 import { confirmedAbsentPaths, keptConditionReviews } from "../changes/predicates.ts";
-import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, readObligationTests, runChecks } from "../core/engine.ts";
@@ -17,10 +16,7 @@ import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/schema/records.ts";
 import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
-import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
-import { doClassUntrusted } from "../rules/do-class-declaration.ts";
-import { scanGapUntrusted, staleDepsUntrusted } from "../rules/heuristic-support.ts";
-import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
+import { configUntrusted } from "../rules/config-untrusted.ts";
 import { isSecretsFile } from "./attest.ts";
 import { CODE_GLOBS_VERSION, codeWatchDigest, isLegacyIncompatibleCodeGlob, matchesCodeGlob, normalizeCodePath } from "./code-watch.ts";
 import { assertProposalDigestLocked, codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBaseLocked } from "./proposal.ts";
@@ -498,14 +494,7 @@ export async function checkAndWriteAdr(
   return {
     results,
     actions,
-    untrusted: [
-      ...configQueueUntrusted(m, actions),
-      ...configMainUntrusted(m, actions),
-      ...doClassUntrusted(m, actions),
-      ...scanGapUntrusted(m, actions),
-      ...staleDepsUntrusted(m, actions),
-      ...codeSnapshotUntrusted(m.code),
-    ],
+    untrusted: configUntrusted(m, results, actions),
     adr: await writeAdr(root, decision, m, lang, results, opts),
   };
 }

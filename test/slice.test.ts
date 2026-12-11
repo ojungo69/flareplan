@@ -192,7 +192,7 @@ describe("vertical slice on booking-kv", () => {
     const text = await run(["check"], "2026-12-06T10:01:00.000Z");
     // Needs outrank a fail in the exit code (precedence in src/core/output.ts).
     expect(text.exit).toBe(4);
-    expect(text.out).toContain("| Rule | Subject | Status | Freshness | Provenance | Severity | Reused | Message |");
+    expect(text.out).toContain("| Rule | Subject | Status | Freshness | Provenance | Severity | Reused | Message | Actions |");
     expect(text.out).toMatch(/^\| snapshot\.coverage \| kv\.namespaces\.list \| unknown \|/m);
     expect(text.out).toMatch(/^\| kv\.atomic-requirement \| kv\.read-then-write:src\/booking\.ts#claimSlot \| fail \|/m);
     expect(text.out).toContain("flareplan inspect --account");

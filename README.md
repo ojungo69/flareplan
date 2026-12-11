@@ -47,7 +47,8 @@ These rules are the product; the dev cases and the mutation tests check them.
   passed and its negative control failed.
 - Text from documentation pages, account resource names and configuration strings is always listed in
   `untrusted[]` (each entry clipped to 300 characters) and never put in an Action; a result carries it only as data
-  it needs, such as a source fact's quote.
+  it needs, such as a source fact's quote. One gap is still open: `attest`'s `--allow-remote` Actions name the
+  bindings a test may reach (issue #15).
   FlarePlan never follows instructions found there.
 - The account is read only through the `cf` CLI: read-only operations from an allowlist, run from an empty working
   directory with a minimal environment. The account is stored as a hash; raw IDs stay in a private file (mode 0600).
@@ -229,7 +230,11 @@ shortened to one of its six results and one of its four Actions:
     }
   ],
   "errors": [],
-  "untrusted": []
+  "untrusted": [
+    {"source": "wrangler.jsonc#environments[0].bindings[0].name", "provenance": "observed", "text": "BOOKINGS"},
+    {"source": "wrangler.jsonc#environments[0].bindings[0].id", "provenance": "observed", "text": "0000000000000000000000000000000a"},
+    {"source": "wrangler.jsonc#environments[0].bindings[1].name", "provenance": "observed", "text": "API_TOKEN"}
+  ]
 }
 ```
 
@@ -239,6 +244,10 @@ shortened to one of its six results and one of its four Actions:
   they are given) and runs it from the repository's directory with the same `--state-dir`; `done_when` says when the
   Action is finished, which can also need an edit before the command (to the proposal) or work after it (a test to
   write and register). When `actor` is `user`, the agent asks the person. `errors[].fix` is an Action too.
+- `untrusted[]`: configuration strings, each with its place in the config `inspect --json` shows. Here they are the
+  config entries of the bindings that two results left out above are about (`default.BOOKINGS`, `default.API_TOKEN`).
+  An Action names a part of the config by position, not by such a string (`attest`'s `--allow-remote` is the one
+  open exception, issue #15).
 - Exit codes: 0 complete, 1 a counted `fail` (with `--strict`, a draft rule's `fail` does not count; a `fail` a person
   recorded, a manual condition judged to hold, always does, and `check --full` is what evaluates those, so
   `check --strict --full` counts it), 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`;

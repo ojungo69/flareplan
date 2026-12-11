@@ -2,7 +2,6 @@ import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import { shownAsIs } from "../core/output.ts";
-import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
 import { QUEUE_ANSWER_KEY } from "../core/schema/inputs.ts";
@@ -21,7 +20,7 @@ export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
   summary:
     "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
-  version: 23,
+  version: 24,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -233,7 +232,7 @@ export function configQueueUntrusted(model: Model | null, actions: readonly Acti
   const seen = new Set<string>();
   const out: Untrusted[] = [];
   const push = (source: string, text: string | null) => {
-    if (!text || containsHomePath(text)) return;
+    if (!text) return;
     const key = `${source}\0${text}`;
     if (seen.has(key)) return;
     seen.add(key);

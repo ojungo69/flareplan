@@ -132,7 +132,11 @@ describe("account.resource-exists (spec §9.2, §8.2)", () => {
     const bare = ProjectSettings.parse({ project: "example-app" });
     const [a] = find({ settings: bare }, "staging.account")?.actions ?? [];
     expect(a).toMatchObject({ actor: "user", why: { template: "account_unresolved" }, do: { argv: ["flareplan", "check"] } });
-    expect(a?.done_when).toContain("environments.staging.account: main");
+    // The environment's name is a config string: the Action points at the result's subject (decision 16), whose
+    // environment (staging) names the mapping to write.
+    expect(a?.done_when).toContain("maps the environment in this result's subject to the snapshot's account label (environments.<name>.account: main");
+    expect(a?.done_when).not.toContain("staging");
+    expect(a?.why.params).toEqual({ env_index: 1, account: "main" });
     const mapped = ProjectSettings.parse({ project: "example-app", environments: { staging: { account: "main", deployed: false } } });
     expect(find({ settings: mapped }, "staging.account")).toBeUndefined();
     // A snapshot of an account no label names: a label with a cf_profile, and a person confirming it, come first.

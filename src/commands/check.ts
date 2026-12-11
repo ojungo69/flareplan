@@ -1,4 +1,3 @@
-import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
@@ -10,10 +9,7 @@ import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records
 import { evaluateCondition, manualHoldsDigest, type PredicateStatus } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
-import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
-import { doClassUntrusted } from "../rules/do-class-declaration.ts";
-import { scanGapUntrusted, staleDepsUntrusted } from "../rules/heuristic-support.ts";
-import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
+import { configUntrusted } from "../rules/config-untrusted.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
 
@@ -156,15 +152,8 @@ export const check: Command = (argv, ctx) =>
     const all = [...found, ...checks, ...(full?.results ?? [])];
     const shown = flags.changed === true ? all.filter((r) => !r.reused) : all;
     const actions = actionsOf(all);
-    const untrusted = [
-      ...(full?.untrusted ?? []),
-      ...configQueueUntrusted(model, actions),
-      ...configMainUntrusted(model, actions),
-      ...doClassUntrusted(model, actions),
-      ...scanGapUntrusted(model, actions),
-      ...staleDepsUntrusted(model, actions),
-      ...codeSnapshotUntrusted(model?.code),
-    ];
+    // The strings of the results shown (reused ones are not with --changed) and of every Action.
+    const untrusted = [...(full?.untrusted ?? []), ...configUntrusted(model, shown, actions)];
     const overview = full ? [full.overview] : [];
     const note = flags.changed === true ? `; showing ${shown.length} changed of ${all.length}` : "";
     const stopped = model ? "" : "ledger unreadable, no rule ran: ";

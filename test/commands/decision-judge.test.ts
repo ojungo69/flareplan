@@ -77,8 +77,9 @@ describe("decision judge", () => {
       done_when: expect.stringContaining("valid today"),
     });
     expect(r.env?.state).toBe("blocked_on_human");
-    // The condition text is the agent's: it stays in untrusted[], never in an action or a message.
-    expect(r.env?.untrusted.map((u) => u.text)).toEqual([FIRST, SECOND]);
+    // The condition text is the agent's: it stays in untrusted[], never in an action or a message. The config strings
+    // that the binding results' subjects (default.BOOKINGS, default.API_TOKEN) show follow (decision 16).
+    expect(r.env?.untrusted.map((u) => u.text)).toEqual([FIRST, SECOND, "BOOKINGS", "0000000000000000000000000000000a", "API_TOKEN"]);
     expect(JSON.stringify([r.env?.actions, found.map((c) => c.message)])).not.toContain("one million");
   });
 

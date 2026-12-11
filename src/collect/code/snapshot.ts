@@ -20,6 +20,15 @@ type UnresolvedReexport = { entry: string; file: string; line: number | null; sp
 const snapshotUntrusted = new WeakMap<CodeSnapshot, Untrusted[]>();
 const snapshotReexports = new WeakMap<CodeSnapshot, UnresolvedReexport[]>();
 
+const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+/**
+ * A scope item as the snapshot shows it. An unsafe character of an external name is shown as \u{XXXX}, so scope text
+ * never holds an invisible one. The schema caps an item at 300 characters: a long path is cut here, once, so it can never
+ * fail the snapshot.
+ */
+export const shownScopeItem = (item: string): string =>
+  item.replace(UNSAFE, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`).slice(0, 300);
+
 /** Untrusted configuration and scan diagnostic values for `Envelope.untrusted[]` (spec §13.2). */
 export function codeSnapshotUntrusted(code: CodeSnapshot | null | undefined): Untrusted[] {
   return code ? [...(snapshotUntrusted.get(code) ?? [])] : [];
@@ -66,6 +75,27 @@ type MigrationTables = { tables: Map<string, TableInfo>; unknownTriggers: boolea
 const DEFAULT_MIGRATIONS_DIR = "migrations";
 const MAX_MIGRATION_FILES = 500;
 
+/**
+ * The directory Wrangler reads a D1 binding's migrations from, from the repository's root, as the scan lists it in its
+ * scope when it is missing; null for a migrations_dir that is not read ("").
+ */
+export function migrationsDirOf(configDir: string, migrationsDir: string | null): string | null {
+  const dir = resolveConfigPath(configDir, migrationsDir ?? DEFAULT_MIGRATIONS_DIR);
+  if (dir === null || dir === "/") return dir;
+  // resolveConfigPath normalizes the path, so at most one slash ends it.
+  return (dir.endsWith("/") ? dir.slice(0, -1) : dir) || ".";
+}
+
+/**
+ * The directory the scan reads a D1 binding's migrations from (migrationsDirOf), or null where it reads none: a spread
+ * or computed part in d1_databases may set migrations_dir or migrations_pattern (one around the whole config, "*",
+ * cannot: a d1_databases written after it is kept whole, and one written before it is cleared), and a
+ * migrations_pattern glob is not matched.
+ */
+export function scannedMigrationsDir(configDir: string, env: EnvConfig, b: Extract<Binding, { type: "d1" }>): string | null {
+  return d1MigrationsHidden(env) || b.migrations_pattern !== undefined ? null : migrationsDirOf(configDir, b.migrations_dir);
+}
+
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const bindingsOf = (config: ProjectConfig | null): Binding[] => config?.environments.flatMap((e) => e.bindings) ?? [];
 
@@ -108,9 +138,6 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   for (const [envIndex, e] of (config?.environments ?? []).entries()) {
     const envPrefix = envIndex === 0 && e.name === "default" ? "" : `environments[${envIndex}].`;
     let d1NormIndex = 0;
-    // A spread or computed part in d1_databases may set migrations_dir or migrations_pattern. One around the whole config
-    // ("*") cannot: a d1_databases written after it is kept whole, and one written before it is cleared.
-    const hidden = d1MigrationsHidden(e);
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
       const normalizedIndex = d1NormIndex++;
@@ -120,15 +147,15 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       if (rawPattern !== undefined) {
         const label = `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
         notExamined.push({ item: label.slice(0, 300), reason: "other" });
-        if (rawPattern !== "" && !showsHomePath(rawPattern, configDir)) untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
+        // Whole, as inspect lists it: buildEnvelope cuts each entry after it redacts it.
+        if (rawPattern !== "" && !showsHomePath(rawPattern, configDir)) untrusted.push({ source: label, provenance: "observed", text: rawPattern });
       }
       if (b.migrations_dir === "" || rawPattern === "") unreadDirs.add(b.name);
       // A migrations_dir that is not read is a gap in the scan, as a pattern is: a passing test cannot stand in for it.
       if (b.migrations_dir === "" && rawPattern === undefined) {
         notExamined.push({ item: `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_dir`.slice(0, 300), reason: "other" });
       }
-      const rawDir = hidden || rawPattern !== undefined ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
-      const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
+      const dir = scannedMigrationsDir(configDir, e, b);
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
       dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
     }
@@ -1082,10 +1109,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`
   // that names a declaration file is read twice; it is listed once.
   const read = [...new Map(files.map((f) => [f.path, f])).values()].sort((a, b) => byText(a.path, b.path));
-  // The schema caps a scope item at 300 characters: a long path is cut here, once, so it can never fail the snapshot.
-  // An unsafe character of an external name is shown as \u{XXXX}, so scope text never holds an invisible one.
-  const visible = (t: string) => t.replace(new RegExp(`[${UNSAFE_CHARS}]`, "gu"), (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
-  const skipped = notExamined.map((n) => ({ item: visible(n.item).slice(0, 300), reason: n.reason }));
+  const skipped = notExamined.map((n) => ({ item: shownScopeItem(n.item), reason: n.reason }));
   const scope = {
     examined: read.flatMap((f) => (unparsed.has(f.path) ? [] : [f.path])),
     not_examined: [...new Map(skipped.map((n) => [`${n.item}\0${n.reason}`, n])).values()].sort((a, b) => byText(`${a.item}\0${a.reason}`, `${b.item}\0${b.reason}`)),

@@ -269,12 +269,8 @@ describe("Codex round-43 code and rule findings", () => {
         expect(JSON.stringify(checked.env.actions)).not.toContain(hostileMainMissing);
         expect(JSON.stringify(checked.env.actions)).not.toContain("example-user");
 
-        expect(checked.env.untrusted).toContainEqual(
-          expect.objectContaining({ source: "wrangler.jsonc#environments[1].main", provenance: "observed", text: hostileMainSpaced }),
-        );
-        expect(checked.env.untrusted).toContainEqual(
-          expect.objectContaining({ source: "wrangler.jsonc#environments[2].main", provenance: "observed", text: hostileMainMissing }),
-        );
+        // Each text once, at the first place found (decision 16): the snapshot and the main Actions both point at them.
+        for (const text of [hostileMainSpaced, hostileMainMissing]) expect(checked.env.untrusted.filter((u) => u.text === text)).toHaveLength(1);
         expect(checked.env.untrusted).toContainEqual(
           expect.objectContaining({ source: "config wrangler.jsonc#environments[1].main.env", provenance: "observed", text: hostileEnv }),
         );

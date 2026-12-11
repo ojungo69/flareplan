@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { mergedIdOf } from "../core/actions.ts";
 import type { Envelope } from "../core/schema/actions.ts";
 import { CheckResult } from "../core/schema/records.ts";
 
@@ -21,9 +22,12 @@ export function renderSummary(env: Envelope): string {
     return parsed.success ? [parsed.data] : [];
   });
   if (checks.length > 0) {
-    lines.push("| Rule | Subject | Status | Freshness | Provenance | Severity | Reused | Message |", "|---|---|---|---|---|---|---|---|");
+    lines.push("| Rule | Subject | Status | Freshness | Provenance | Severity | Reused | Message | Actions |", "|---|---|---|---|---|---|---|---|---|");
+    // Each Action by the ID that Next lists: one that asks for the same work as another is folded into it there.
+    const listed = mergedIdOf(env.actions);
     for (const r of checks) {
-      const row = [r.rule, r.subject, r.status, r.freshness, r.provenance, r.severity, r.reused ? "yes" : "no", r.message];
+      const ids = [...new Set(r.actions.map(listed))];
+      const row = [r.rule, r.subject, r.status, r.freshness, r.provenance, r.severity, r.reused ? "yes" : "no", r.message, ids.join(", ")];
       lines.push(`| ${row.map(cell).join(" | ")} |`);
     }
     lines.push("");
@@ -46,7 +50,9 @@ export function renderSummary(env: Envelope): string {
   }
   if (env.actions.length > 0) {
     lines.push("## Next", "");
-    for (const a of env.actions) lines.push(`- ${a.actor}: ${cell(a.do.argv.join(" "))} (done when ${cell(a.done_when)})`);
+    // The ID tells apart two Actions that read alike, and the table's Actions column ties each to its result: an Action
+    // names its config entry by position only (decision 16).
+    for (const a of env.actions) lines.push(`- ${a.id} ${a.actor}: ${cell(a.do.argv.join(" "))} (done when ${cell(a.done_when)})`);
     lines.push("");
   }
   return lines.join("\n");

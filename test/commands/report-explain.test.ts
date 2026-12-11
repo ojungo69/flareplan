@@ -102,7 +102,12 @@ describe("report", { timeout: 30_000 }, () => {
     expect(r.env?.untrusted.length).toBeGreaterThan(0);
     const texts = r.env!.untrusted.map((u) => u.text);
     expect(texts.every((t) => t.length < 20 || !content.includes(t.slice(0, 40)))).toBe(true);
-    expect(r.env!.untrusted.every((u) => u.provenance === "documented" && u.source.startsWith("SF-"))).toBe(true);
+    // The quotes and headings are the facts' documented text; the other entries are the config strings that the check
+    // results in the report show (decision 16), listed from the config.
+    const documented = r.env!.untrusted.filter((u) => u.provenance === "documented");
+    expect(documented.length).toBeGreaterThan(0);
+    expect(documented.every((u) => u.source.startsWith("SF-"))).toBe(true);
+    expect(r.env!.untrusted.filter((u) => u.provenance !== "documented").every((u) => u.provenance === "observed" && u.source.startsWith("wrangler.jsonc#"))).toBe(true);
   });
 
   it("lists a hand-edited ledger record as a result, and names an unreadable one instead of failing", async () => {

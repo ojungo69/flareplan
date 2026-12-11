@@ -1,12 +1,14 @@
 import { makeAction } from "../core/actions.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { ALL_RULES } from "../rules/index.ts";
+import { isMainSubject } from "../rules/binding-declared-vs-used.ts";
+import { configSubjectsUntrusted, pushUnlisted } from "../rules/config-untrusted.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { printEnvelope } from "../core/output.ts";
 import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { ChangeImpact } from "../core/schema/records.ts";
-import { computeImpacts, notifyingImpacts } from "../changes/impact.ts";
+import { computeImpacts, notifyingImpacts, statusSubjects } from "../changes/impact.ts";
 import { suppressionRecovery } from "../changes/suppress.ts";
 import { AccountRegistryUnreadableError, loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
@@ -72,6 +74,24 @@ export const changes: Command = (argv, ctx) =>
     const untrusted: Untrusted[] = fresh.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
     // A manual condition's text is the agent's own words, shown in the impact's trigger: mark it as check --full does.
     for (const i of open) if ("manual" in i.trigger) untrusted.push({ source: `${i.id}#trigger`, provenance: "inferred", text: i.trigger.manual.slice(0, 300) });
+    // A rule status trigger copies the result's subject, which may be made of config strings (decision 16, issue #14).
+    // One the config no longer builds is listed as it is stored, unless its decision follows it (an ID, a code key or a
+    // repository path, which results show as identifiers).
+    const decisions = new Map(model.decisions.map((d) => [d.id, d]));
+    const triggers = open.flatMap((impact) =>
+      "rule_status_changed" in impact.trigger && impact.trigger.rule_status_changed.subject !== undefined
+        ? [{ impact, rule: impact.trigger.rule_status_changed.rule, subject: impact.trigger.rule_status_changed.subject }]
+        : [],
+    );
+    pushUnlisted(
+      untrusted,
+      configSubjectsUntrusted(model, triggers, ({ impact, subject }) => {
+        // A subject FlarePlan builds by position holds no config string.
+        if (isMainSubject(subject)) return [];
+        const d = decisions.get(impact.decision);
+        return d && statusSubjects(d, model).has(subject) ? [] : [{ source: `${impact.id}#trigger`, provenance: "inferred", text: subject }];
+      }),
+    );
     return {
       parts: {
         results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug) }],

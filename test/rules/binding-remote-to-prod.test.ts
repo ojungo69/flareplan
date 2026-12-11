@@ -3,11 +3,13 @@ import { analyzeConfig } from "../../src/collect/code/config-literal.ts";
 import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { normalizeConfig } from "../../src/collect/config/normalize.ts";
 import { digestText } from "../../src/core/canonical.ts";
+import { actionsOf } from "../../src/core/actions.ts";
 import { runChecks, type CheckCache } from "../../src/core/engine.ts";
 import type { CheckResult } from "../../src/core/schema/records.ts";
 import { ProjectSettings } from "../../src/core/schema/inputs.ts";
 import { remoteRefusal } from "../../src/protocol/attest.ts";
 import { bindingRemoteToProd } from "../../src/rules/binding-remote-to-prod.ts";
+import { configUntrusted } from "../../src/rules/config-untrusted.ts";
 import { type Binding, ProjectConfig } from "../../src/core/schema/config.ts";
 import { config, model, settings, withEnv } from "./deterministic-model.ts";
 
@@ -102,6 +104,33 @@ describe("binding.remote-to-prod (spec §9.2)", () => {
     const rs = run(model({ config: both }));
     expect(rs).toMatchObject([{ subject: "staging.VEC", status: "unknown", severity: "critical", actions: [{ kind: "ask_user", actor: "user", why: { template: "remote_binding_kind_not_compared" } }] }]);
     expect(rs[0]?.message).not.toContain("no environment marked production uses the same resource");
+  });
+
+  // Decision 16: an Action names its binding by position, not by name. Two remote bindings of one environment give two
+  // Actions that each say which binding they are about, and untrusted[] lists the names they point at.
+  const unsetStaging = ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: false } } });
+  it.each([
+    ["remote_binding_flag_unknown", (name: string, id: string) => ({ type: "kv" as const, name, id, remote: null }), settings],
+    ["remote_binding_kind_not_compared", (name: string) => ({ type: "other" as const, name, config_key: "vectorize", remote: true }), settings],
+    ["remote_binding_resource_unknown", (name: string) => ({ type: "kv" as const, name, id: null, remote: true }), settings],
+    ["remote_binding_production_unknown", (name: string, id: string) => ({ type: "kv" as const, name, id, remote: true }), unsetStaging],
+  ] as const)("%s names which of two remote bindings it is about", (template, binding, s) => {
+    const m = model({ settings: s, config: withEnv("staging", { bindings: [binding("REMOTE_ONE", "00000000000000000000000000000002"), binding("REMOTE_TWO", "00000000000000000000000000000004")] }) });
+    const ei = m.config!.environments.findIndex((e) => e.name === "staging");
+    const actions = run(m).flatMap((r) => r.actions);
+    expect(actions.map((a) => [a.why.template, a.why.params])).toEqual([0, 1].map((bi) => [template, { env_index: ei, env_binding_index: bi, config_path: `environments[${ei}].bindings[${bi}]` }]));
+    expect(configUntrusted(m, [], actions)).toEqual(
+      expect.arrayContaining([0, 1].map((bi) => ({ source: `wrangler.jsonc#environments[${ei}].bindings[${bi}].name`, provenance: "observed", text: ["REMOTE_ONE", "REMOTE_TWO"][bi] }))),
+    );
+  });
+
+  // Two entries of one name in one environment (a readable, if invalid, config) share a subject: each keeps its Action.
+  it("keeps one Action for each of two remote bindings of one name in one environment", () => {
+    const flagUnknown = { type: "kv" as const, name: "TWICE", id: "00000000000000000000000000000002", remote: null };
+    const m = model({ config: withEnv("staging", { bindings: [flagUnknown, flagUnknown] }) });
+    const ei = m.config!.environments.findIndex((e) => e.name === "staging");
+    const merged = actionsOf(run(m));
+    expect(merged.map((a) => a.why.params)).toEqual([0, 1].map((bi) => ({ env_index: ei, env_binding_index: bi, config_path: `environments[${ei}].bindings[${bi}]` })));
   });
 
   /** staging with one remote binding, production with one local binding. */
@@ -301,6 +330,20 @@ export default {
     ]);
     expect(remoteRefusal(m, [], new Set(), "OBL-single-winner-0001")?.infos).toEqual([expect.objectContaining({ code: "E_REMOTE_BINDING", got: "config_unresolved" })]);
   });
+});
+
+// The env map is read in each environment: an unread one gets its own Action there, not one shared by every environment.
+it("gives the unread env maps of two environments an Action each", () => {
+  const c = fromConfigTs(`const extra = { dev: { kv_namespaces: [] } };
+export default {
+  name: "example-app",
+  env: {
+    ...extra,
+    staging: { env: { ...extra } },
+  },
+};`);
+  const unread = actionsOf(run(model({ config: c }))).filter((a) => a.why.template === "remote_binding_unread");
+  expect(unread.map((a) => a.why.params.config_path).sort()).toEqual(["env", "environments[1].env"]);
 });
 
 it("does not reuse a version 6 pass for a remote D1 name that could match a production ID", async () => {

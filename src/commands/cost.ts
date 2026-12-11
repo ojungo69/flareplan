@@ -1,5 +1,6 @@
 import { makeAction } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { containsHomePath, showsHomePath } from "../core/paths.ts";
 import { redactOutput } from "../core/redact.ts";
 import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
@@ -27,7 +28,7 @@ function shellArg(arg: string): string {
 function retryText(argv: readonly string[], known: Known): string {
   const hidden = argv.some((arg) => {
     const cleaned = arg.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
-    return redactOutput(arg, known) !== arg || redactOutput(cleaned, known) !== cleaned;
+    return containsHomePath(arg) || redactOutput(arg, known) !== arg || redactOutput(cleaned, known) !== cleaned;
   });
   return hidden ? "rerun the original cost command with the same scope flags" : argv.map(shellArg).join(" ");
 }
@@ -62,7 +63,14 @@ export const cost: Command = (argv, ctx) =>
     // Without a usage.yaml nothing states the plan; paid is a default, and the result says so.
     const planAssumed = plans.length === 0;
 
-    const scope = ["repo", "state-dir"].flatMap((flag) => typeof flags[flag] === "string" ? [`--${flag}=${flags[flag]}`] : []);
+    // A value that spells a home path as output shows it, through a parent directory too (/tmp/../Users/x/p, ../home/x),
+    // never reaches output, in JSON as in text: the retry asks for the original value. Checked as written, never
+    // against the working directory, where a repository under the home would withhold every relative path.
+    const scope = ["repo", "state-dir"].flatMap((flag) => {
+      const value = flags[flag];
+      if (typeof value !== "string") return [];
+      return [showsHomePath(value, ".") ? `--${flag}=<the original --${flag} value>` : `--${flag}=${value}`];
+    });
     const retry = ["cost", ...(account ? ["--account"] : []), ...scope];
     const actions: Action[] = missing.map((index) =>
       makeAction(`cost.usage-missing:${index}`, {

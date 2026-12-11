@@ -68,7 +68,9 @@ describe("binding.declared-vs-used (slice)", () => {
   it("calls a used but undeclared binding unknown and asks the user, never fail", () => {
     const [r] = bindingDeclaredVsUsed.evaluate(model({ code: codeUsing(["SESSION_SECRET"]) }));
     expect(r).toMatchObject({ subject: "default.SESSION_SECRET", status: "unknown", severity: "high" });
-    expect(r?.actions).toMatchObject([{ kind: "ask_user", actor: "user", why: { params: { binding: "SESSION_SECRET" } } }]);
+    // The Action names the binding by the code fact that uses it, never by name (decision 16); the subject names it.
+    expect(r?.actions).toMatchObject([{ kind: "ask_user", actor: "user", why: { params: { env_index: 0, fact_index: 0 } } }]);
+    expect(JSON.stringify(r?.actions)).not.toContain("SESSION_SECRET");
   });
 
   it("notes a declared but unused binding as info", () => {

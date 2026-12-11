@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { cost } from "../../src/commands/cost.ts";
+import { setHome } from "../../src/core/home-path.ts";
 import { flareplanHome } from "../../src/core/paths.ts";
 import { MetricId } from "../../src/core/schema/inputs.ts";
 
@@ -234,6 +235,51 @@ describe("cost command: retry text", () => {
     expect(text.includes("\u202e")).toBe(false);
     expect(text.split("\n").some((entry) => entry.startsWith("next (user): forged"))).toBe(false);
     expect(retryArgs(line)).toEqual(["cost", ...scope(repoName, stateName)]);
+  });
+
+  // The person's own flag values, but a home path never reaches output: in text and JSON alike, the retry asks for the
+  // original value in its place, and keeps a value that holds none.
+  it("never repeats a scope flag that holds a home path", async () => {
+    await repo(base, "home-repo", null);
+    const stateName = "home-state";
+    await mkdir(join(flareplanHome(), stateName, "inputs"), { recursive: true });
+    const abs = join(base, "home-repo");
+    const stateDir = `--state-dir=${join(relative(base, flareplanHome()), stateName)}`;
+    setHome(base);
+    try {
+      const { exit, text } = await runText(base, [`--repo=${abs}`, stateDir]);
+      expect(exit).toBe(4);
+      expect(text).not.toContain(abs);
+      expect(text).toContain("--repo=<the original --repo value>");
+      const json = await runText(base, [`--repo=${abs}`, stateDir, "--json"]);
+      expect(json.exit).toBe(4);
+      expect(json.text).not.toContain(abs);
+      const argvs = (JSON.parse(json.text) as { actions: { do: { argv: string[] } }[] }).actions.map((a) => a.do.argv);
+      expect(argvs.length).toBeGreaterThan(0);
+      for (const argv of argvs) expect(argv).toEqual(["flareplan", "cost", "--repo=<the original --repo value>", stateDir]);
+    } finally {
+      setHome(null);
+    }
+  });
+
+  // A value that reaches the home through a parent directory spells a home path as output would show it
+  // (/tmp/../Users/x/p): it is withheld too. Here the home is <base>/Users/x, so the value ends in /tmp/../Users/x/p.
+  it("never repeats a scope flag that reaches a home path through a parent directory", async () => {
+    const home = join(base, "Users", "x");
+    await repo(home, "p", null);
+    await mkdir(join(base, "tmp"));
+    const spelled = `${base}/tmp/../Users/x/p`;
+    setHome(home);
+    try {
+      for (const argv of [[`--repo=${spelled}`], [`--repo=${spelled}`, "--json"]]) {
+        const { exit, text } = await runText(base, argv);
+        expect(exit).toBe(4);
+        expect(text).not.toContain(spelled);
+        expect(text).toContain("--repo=<the original --repo value>");
+      }
+    } finally {
+      setHome(null);
+    }
   });
 
   it("prints registry names only in cleaned untrusted text", async () => {

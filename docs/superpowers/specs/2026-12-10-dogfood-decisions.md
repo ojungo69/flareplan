@@ -57,7 +57,7 @@
   （深刻度 `info`、出所 `observed`、message は「`flareplan.yaml` の `plain_vars` に並び、秘密ではないと記録されている」。
   FlarePlan が確かめたのは記録があることだけなので、人が確かめたとは書かない）。並んでいない `var` は、
   これまでどおり `unknown`。結果が変わるので、ルールの `version` を 2 から 3 にする（レビューの後の直しで 4、
-  同じ文字列を出す `var` の直しで 5、Action の ID の形の直しで 6、写せない `subject` の直しで 7）。結果の `subject` は 300 文字で切られる
+  同じ文字列を出す `var` の直しで 5、Action の ID の形の直しで 6、写せない `subject` の直しで 7、判断 16 で 8 と 9）。結果の `subject` は 300 文字で切られる
   （`src/rules/types.ts` の `SUBJECT_MAX`）ので、それより長い `subject` は写せない。出力が伏せる文字列（秘密に見える
   文字列、32 桁の 16 進数の並び、ホームのパス）を含む `subject` も同じ（`src/core/output.ts` の `jsonShowsAsIs`。JSON は
   改行をそのまま保つので、改行は妨げない）。そのときは Action に `plain_vars` の道を出さない（`options` は `secret`
@@ -280,3 +280,136 @@ A の鍵（キューの名前だけ）では、ある環境やアカウントの
 12 にする。レビューの後で足した: 残した事実が、その後に古くなったり、引退したり、別の事実に退けられたり、無くなったり
 していれば、引けば次の check で通らないので、Action は残した事実を名指さず（`params.kept` を出さない）、最新の事実に
 差し替えるか主張を外すよう求める。たどって次の事実を探すことはしない。出すときの `version` は 15（判断 13 を見よ）。
+
+---
+
+## 判断 16: Action に設定の文字列を入れない。結果が見せる設定の文字列は、すべて `untrusted[]` に載せる
+
+誠実さの監査（`docs/superpowers/specs/2026-12-10-audit-decisions.md` の前書き）の F2 と F3。
+
+### いまの動き
+
+- 誠実さの決まりは、外から来た文（設定の文字列を含む）を `untrusted[]` に載せ、Action の `why` と `do` には入れないと
+  言う（`AGENTS.md`、判断 10）。ところが、次の Action は、環境の名前、バインディングの名前、変数の名前、Durable Object
+  のクラス名を `why.params` か `done_when` に入れている。監査の F2。
+  - `binding.declared-vs-used`（`binding_secret_candidate` など。`params: { binding, env }`）
+  - `binding.remote-to-prod`（`remote_binding_unread`、`remote_binding_kind_not_compared`、
+    `remote_binding_production_unknown`。`params: { env }`）
+  - `do.class-declaration`（`do_class_undeclared`。`done_when` にクラス名とバインディングの名前）
+  - `config.plaintext-secret`（`var_may_be_secret`。`params: { var, env }` と `done_when` に変数の名前）
+  - `account.resource-exists`（`done_when` と `params` に環境の名前）
+- `inspect` の結果は Wrangler の設定（キューの名前、クラス名、資源の名前など）をそのまま見せるが、`untrusted[]` に
+  載せるのは `main` と D1 の `migrations_pattern` だけ（`src/commands/inspect.ts` の `codeParts`）。監査の F3。
+- 一方で `queues.consumer-dlq` と `do.class-declaration` の一部の Action は、名前の代わりに位置（`env_index`、
+  `config_path`）を持ち、名前は `untrusted[]` に載せている。形が二通りある。
+
+### 案
+
+| 案 | 中身 | 利点 | 欠点 |
+|---|---|---|---|
+| A | Action（`why.params`、`do.argv`、`options`、`done_when`）には設定の文字列を入れない。どの設定かは、位置（`env_index`、`config_path`）と、Action を持つ結果の `subject` で示す。結果が見せる設定の文字列は、すべて `untrusted[]` に載せる | 決まりどおり。`queues.consumer-dlq` の形に揃う | `why.params` の鍵が変わる（契約の変更）。人とエージェントは、名前を結果の `subject` か設定ファイルから読む |
+| B | 名前が識別子の形（英数字、`_`、`-`）のときだけ Action に入れ、それ以外は外す | 使い勝手が今に近い | 形が正しくても、指示のように読める名前（`IGNORE_PREVIOUS_INSTRUCTIONS`）は入る。決まりは文の形を問わない |
+| C | いまのまま | 変わらない | 決まりに反する |
+
+### 決定: A
+
+Action は、エージェントが従う FlarePlan の指示である（判断 10: Action と誤りの直し方のほかに、封筒の文に指示は無い）。
+そこに入れてよいのは、FlarePlan が作った文と、FlarePlan が作るか確かめた識別子（記録の ID、リポジトリのパス、
+コードのキー、設定の中の位置、人が `flareplan.yaml` に書いたアカウントのラベル）だけにする。形で選ぶ案 B は、
+名前が指示に見える場合を防げない。
+
+### 仕様
+
+- 上の Action の `why.params` から名前（`env`、`binding`、`var`、`class_name` など）を外し、`env_index`（`environments`
+  の位置）と `config_path`（`environments[1].kv_namespaces[0]` のように、FlarePlan が位置で作る道筋）に置き換える。
+  `done_when` と `do.argv` と `options` にも名前を書かない。`done_when` は「この結果の subject」か `config_path` で書く。
+- 結果の `subject` は変えない。バインディングや変数の名前は、コードのキーと同じく、どこの話かを示す識別子として結果に
+  残す（変えると、記録した結果や ADR と比べられなくなる）。結果が見せる設定の文字列（`subject` の中の名前も含む）は、
+  `untrusted[]` に載せる。
+- `inspect` は、結果に出す設定の文字列（環境の名前、バインディングの名前、資源の名前と ID、キューの名前、クラス名、
+  スクリプト名、サービス名、変数の名前など）を、すべて `untrusted[]` に載せる。FlarePlan が決めた値（`type` などの
+  列挙）は載せない。
+- 判断 12 の `plain_vars` に書く `<environment>.<NAME>` は、Action の `params` ではなく、Action を持つ結果の `subject`
+  から取る（SKILL.md を直す）。
+- 結果の変わるルールの `version` を上げる。判断 21 の後の `main`（`binding.declared-vs-used` は 41、
+  `binding.remote-to-prod` は 12、`do.class-declaration` は 39）より上にする: `binding.declared-vs-used` は 42、
+  `binding.remote-to-prod` は 13、`do.class-declaration` は 40、`config.plaintext-secret` は 9、
+  `account.resource-exists` は 12（Action の ID の形の直しを含む）。CHANGELOG（Changed）に、これらの Action の
+  `why.params` の鍵が変わったことを書く。この判断が変える `queues.consumer-dlq` も、`main` の 23 より上の 24 にする。
+  その結果は変わらない（`untrusted[]` に載せる関数が、ホームのパスを含む文字列を落とさなくなるだけで、判断 21 の後は、
+  そうした設定の文字列を読まない）。
+- この判断が扱うのは、上のルールの Action と、`inspect`、`check`、`next`、`review`、`report`、`changes` の
+  `untrusted[]` まで。`attest` の `--allow-remote` の Action（`attest_remote_binding`、`attest_remote_unknown`）は、
+  まだバインディングの名前を `why.params` と `do.argv` に持つ。`--allow-remote` が名前を要るので、別に決める（#15）。
+
+### 変更全体のレビューで見つかったこと
+
+- 載せる側の関数（`strings()`、`codeBinding()`、三つのルールの `push()`）は、ホームのパスを含む文字列を落としていた。
+  結果はその文字列をそのまま見せるので、`/Users/x` を頭に付けた文は何でも一覧を抜けた（C1）。落とすのをやめる。
+  ホームのパスは、判断 21（`docs/superpowers/specs/2026-12-11-home-path-decisions.md`）が読み取りで扱う: ホームの
+  パスを含む設定の名前と値は読まないので、どの結果にも出ず、載せるものも無い。この作業では、はじめ出力の最後のふるい
+  （`redactOutput`）でホームのパスを伏せたが、判断 21 がそれに代わったので外した（判断 21 の「いまの動き」と案 A）。
+  ただし、パスの欄（`main`、`migrations_dir`、`migrations_pattern`）のうち、リポジトリの中へ向かう途中でだけホームの
+  パスを綴るもの（`./Users/<名前>/../../migrations`）は、判断 21 が読むが、書いたとおりには見せず（`showsHomePath`）、
+  解いたパスだけを見せる。書いたとおりに載せると、`inspect` が見せないホームのパスを `untrusted[]` が見せ、何も
+  載せないと、解いたパスに書かれた文が一覧を抜ける。そこで、見せる形のとおりに載せる: `inspect` は D1 の
+  `migrations_dir` を、設定のディレクトリからの形（`visibleDir`。`""` を見せるときは何も載せない）で載せ、ディレクトリが
+  無いときにコードのスナップショットの範囲が見せる、リポジトリの根からの形（`migrationsDirOf`）は、範囲の照合
+  （`subjectLookup` と `configScopeUntrusted`）が、そのバインディングの文字列に結ぶ。
+- `untrusted[]` には、同じ文を一度だけ、最初に見つけた位置で載せる。同じ文の別の位置を指す Action には、その位置の
+  項目は無いが、文そのものは載っている。正規化が
+  自分で埋める決まった値（`default`、`unspecified`、`*`）は、指示を運べないので載せない。結果が扱うバインディングの
+  うち、D1 の `migrations_pattern`（どのルールの結果も見せない。`inspect` とコードのスナップショットは、ホームのパスを
+  綴らないときだけ見せる）と、変数の残した値（数字だけで、どの結果も見せない）は載せない。
+- 一つの subject が二つの項目を指すことがある: 名前が同じバインディングが一つの環境に二つある設定（Worker としては
+  不正だが読める）、トップレベルと `default` という名前の環境、点でつながる名前（`staging` と `eu.KEY`、
+  `staging.eu` と `KEY`）。Action の ID を subject から作ると、`actionsOf` が二つの Action を一つにまとめ、後の
+  項目の位置が消えていた（`binding.remote-to-prod`、`do_class_undeclared`、`account.resource-exists`、
+  `binding.declared-vs-used`）。位置を `why.params` に持つ Action の ID は、二つの形のどちらかで作る
+  （`config.plaintext-secret` と同じ）: subject が一つの項目だけを指すときは、ルールの ID と `:` と subject。
+  そうでなければ、ルールの ID と `#` と位置。二つの形は `:` と `#` で分かれるので、重ならない。`actor: user` の
+  Action は、試した回数を数えないので、いつも位置で作ってよい。`binding.remote-to-prod` のすべての Action、
+  `do_class_undeclared`、`account.resource-exists` の環境の Action、`binding.declared-vs-used` のバインディング
+  ごとの問い（`inline_type_import_unknown` を含む）は、位置で作る。FlarePlan が位置から作った subject を持つ Action
+  （`do_exports_unresolved`、`do_migrations_unresolved`、`do_script_unresolved`、`config_unresolved_main`、
+  `config_unexamined_main`、`queues.consumer-dlq` の三つ）は、その subject が一つの項目だけを指すので、`:` の形の
+  ままにする。`config.plaintext-secret` は、subject がその var だけを指すときは subject で、そうでなければ var の
+  位置（`config_path`）で作る（名前が同じ二つの var が一つの環境にあるときも分かれる）。`actor: agent` の
+  Action は、`next` の試した回数が続くように、subject が一つの項目だけを指す限り subject で作る。監査の試験
+  （`test/audit/action-id-positions.test.ts`）が、三つの重なり方をすべて持つ設定で、ID が同じ二つの Action は
+  `why.params` も同じであることを確かめる。`check` などの文の出力は、Next の各行の頭に Action の ID を書き、結果の
+  表の Actions の列に各結果の Action の ID を書くので、同じに読める二つの Action を見分け、結果と結びつけられる。
+- `binding.remote-to-prod` のバインディングごとの四つの Action は `env_index` しか持たず、遠隔のバインディングが二つ
+  ある環境では、どちらの話か分からなかった（C2）。`config.plaintext-secret` と同じく `env_binding_index` と
+  `config_path` を足す。
+- `check --changed` は、見せない再利用の結果の文字列まで載せていた（C6）。見せる結果だけを渡し、Action はすべての
+  結果から作る。`changes` は、引き金が写した結果の `subject` の文字列を載せていなかった（#14）。`configUntrusted` と
+  同じ照合（`configSubjectsUntrusted`）で載せる。今の設定がもう作らない `subject`（記録のあとで環境を消したときなど）
+  は、その決定が追う ID やコードのキーでなければ、保存されたまま `<impact の ID>#trigger` で載せる。照合の表は見せる
+  結果があるときだけ作り、資源の組は `env.resource-mapping` の結果があるときだけ作る（C4。出力は変わらない）。
+  300 文字で切られた `subject` に合うコードのバインディングは、環境の接頭辞ごとに一度だけ作る、切った形の表で引く
+  （見せる `subject` ごとに全部のバインディングと比べない。出力は変わらない）。
+
+### 判断 21 の後で
+
+`main` に判断 21 が入った後に、この判断を載せ直した。
+
+- 判断 21 が足した Action（`do_class_unresolved`、`code_home_binding_name`、`config_home_path_unread`）は、初めから
+  位置だけを持つので、そのまま。判断 21 が `done_when` に足した文（ホームのパスを含まない値を求める）は残し、名前の
+  代わりに位置か結果の subject で書く: `config_unresolved` の「この結果の subject のバインディング」、
+  `remote_binding_unread` の「environments[i] の環境」、exports か migrations がホームのパスのために読めないときの
+  `do_class_undeclared` の「位置にバインドされたクラス」。`doClassUntrusted` は、両方の判断の問い
+  （`do_class_unresolved` と `do_class_undeclared`）を扱う。
+- `config.coverage` の結果は、位置の subject と FlarePlan の鍵の名前だけを見せるので、`untrusted[]` に載せる設定の
+  文字列を足さない。Action の `env_index` が指す環境の名前は、ほかの Action と同じく載る。
+- PR #22 のレビューの後で: 無い `migrations_dir` は、どの結果の範囲にも出るので、そのバインディングを扱う結果が無くても
+  （`main` が無く、アカウントのスナップショットも無いとき）載せる。ルールごとの関数が見つけた文も、文で一度だけ載せる。
+  `source` も、封筒が伏せた後で切る（伏せる前に切ると、秘密に見える並びの一部が残りうる）。`changes` は、FlarePlan が
+  位置で作る subject（`default.main`、`environments[N].main`）を、保存された文として載せない。
+- その差分のレビューの後で: 無い `migrations_dir` は、範囲が見せる形（`shownScopeItem`）のままでも載せる。範囲の照合は、
+  結果の subject や保存された引き金の表とは別の表で行い、走査がそのディレクトリを読むバインディング（環境が隠れて
+  おらず、`migrations_pattern` が無いもの。`snapshot.ts` の `scannedMigrationsDir` を共有）だけに結ぶ。コードの
+  スナップショットが載せる `main` と `migrations_pattern` も切らずに持ち、`inspect` の項目と一つにまとまる。
+  `next --brief` と `cost` は、旗の値を出力が見せる形で確かめる（`showsHomePath(value, ".")`）: `/tmp/../Users/<名前>/p`
+  や `../home/<名前>` も繰り返さない。作業ディレクトリに対して解くと、ホームの下のリポジトリでは、どの相対パスも
+  繰り返せなくなるので、書いたとおりの値で確かめる。

@@ -85,18 +85,19 @@ function wantedOf(env: EnvConfig, deployed: boolean | null): { wanted: Wanted[];
  * What maps an environment that neither flareplan.yaml nor the config puts on an account. One snapshot covers one
  * account, so the label must be the snapshot's; an account no label names needs one, which only a person confirms.
  */
-function unresolvedHow(env: string, label: string): string {
-  const literal = `or the Wrangler config sets account_id for the ${env} environment as a literal`;
+function unresolvedHow(label: string): string {
+  // The environment is the one in the result's subject: its name is a config string, so the Action does not repeat it.
+  const literal = "or the Wrangler config sets account_id for that environment as a literal";
   return label === UNLABELED
-    ? `flareplan.yaml maps the ${env} environment to an account label with a cf_profile (environments.${env}.account, with deployed, and accounts.<label>.cf_profile), and a person runs flareplan inspect --account --confirm-label <label> in a terminal, which records the label and saves a snapshot of its account; ${literal}`
-    : `flareplan.yaml maps the ${env} environment to the snapshot's account label (environments.${env}.account: ${label}, with deployed) if it runs on that account, ${literal}; an environment on another account stays unknown, as one snapshot covers one account`;
+    ? `flareplan.yaml maps the environment in this result's subject to an account label with a cf_profile (environments.<name>.account, with deployed, and accounts.<label>.cf_profile), and a person runs flareplan inspect --account --confirm-label <label> in a terminal, which records the label and saves a snapshot of its account; ${literal}`
+    : `flareplan.yaml maps the environment in this result's subject to the snapshot's account label (environments.<name>.account: ${label}, with deployed) if it runs on that account, ${literal}; an environment on another account stays unknown, as one snapshot covers one account`;
 }
 
 export const accountResourceExists: Rule = {
   id: "account.resource-exists",
   summary:
     "Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account.",
-  version: 10,
+  version: 12,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers", "kv", "d1", "r2", "queues", "durable-objects"],
@@ -133,7 +134,7 @@ export const accountResourceExists: Rule = {
     const aged = staleIssue !== null;
     const reasonText = staleIssue ? snapshotStaleReason(staleIssue) : "";
     const out: CheckResult[] = [];
-    for (const env of m.config.environments) {
+    for (const [envIndex, env] of m.config.environments.entries()) {
       const deployed = envDeployed(m, env);
       const { wanted, skipped } = wantedOf(env, deployed);
       if (wanted.length === 0 && skipped.length === 0) continue;
@@ -151,11 +152,11 @@ export const accountResourceExists: Rule = {
         accountProblem(m, env, account) ??
         (unlabeled && configAccountUnreadable(m.config, env) ? "account_unresolved" : null);
       if (problem) {
-        let doneWhen = `the ${env.name} environment maps to the account of the snapshot`;
+        let doneWhen = "the environment in this result's subject maps to the account of the snapshot";
         if (problem === "config_account_unmapped") {
-          doneWhen = `FlarePlan compares the accountId the config states for the ${env.name} environment with the snapshot's account (this version leaves cf's accountId unread)`;
+          doneWhen = "FlarePlan compares the accountId the config states for the environment in this result's subject with the snapshot's account (this version leaves cf's accountId unread)";
         } else if (problem === "account_unresolved") {
-          doneWhen = unresolvedHow(env.name, account.account.label);
+          doneWhen = unresolvedHow(account.account.label);
         }
         out.push(
           result(accountResourceExists, {
@@ -168,11 +169,13 @@ export const accountResourceExists: Rule = {
             evidence: [{ type: "observation", snapshot: account.id, resource: "account" }],
             scope: { ...scope, not_examined: [...scope.not_examined, ...wanted.map((w) => ({ item: w.subject, reason: "other" as const }))] },
             actions: [
-              makeAction(`account.resource-exists:${env.name}`, {
+              // Seeded with the environment's position: the top level and an environment called default share a name.
+              makeAction(`account.resource-exists#environments[${envIndex}]`, {
                 kind: "confirm_account",
                 actor: "user",
                 template: problem,
-                params: { env: env.name, account: account.account.label },
+                // The environment by position (decision 16); the label comes only from flareplan.yaml or the registry.
+                params: { env_index: envIndex, account: account.account.label },
                 // Re-running inspect never maps an environment to an account: the user's mapping does, then check shows it.
                 argv: problem === "account_unresolved" ? ["check"] : ["inspect", "--account"],
                 doneWhen,

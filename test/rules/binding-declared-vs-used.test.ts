@@ -159,7 +159,9 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     const [a] = run(model({ config: noKv, inheritance, settings: deployed, code: codeUsing(["BOOKINGS"]) }), "staging.BOOKINGS")?.actions ?? [];
     expect(a).toMatchObject({ why: { template: "inheritance_unknown" } });
     expect(a).not.toHaveProperty("options");
-    expect(a?.done_when).toContain("BOOKINGS is declared in the staging environment");
+    // The binding and environment names are config strings: done_when points at the result's subject (decision 16).
+    expect(a?.done_when).toContain("the binding in this result's subject is declared in its environment itself");
+    expect(a?.done_when).not.toMatch(/BOOKINGS|staging/);
     expect(a?.done_when).not.toContain("deployed");
   });
 
