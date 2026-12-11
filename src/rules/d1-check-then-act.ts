@@ -1,6 +1,6 @@
 import { makeAction } from "../core/actions.ts";
 import type { Action } from "../core/schema/actions.ts";
-import type { MigrationsUnread } from "../core/schema/code.ts";
+import type { CodeFact, MigrationsUnread } from "../core/schema/code.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { ATOMIC_CAPS, codeScope, factRefs, linkedButNotExamined, withProof } from "./heuristic-support.ts";
@@ -38,6 +38,53 @@ function unreadActions(unread: readonly MigrationsUnread[], reqIds: readonly str
   ];
 }
 
+type D1Fact = Extract<CodeFact, { kind: "d1.check-then-act" }>;
+
+/** The requirements linked to this code that need a single winner or an atomic conditional write (ATOMIC_CAPS). */
+function atomicRequirements(m: Model, key: string): Model["requirements"] {
+  return m.requirements.filter((r) => r.input.capabilities.some((c) => ATOMIC_CAPS.has(c)) && r.input.links?.code?.includes(key));
+}
+
+/** Whether static analysis cannot settle the race: migrations not read may hold a UNIQUE or trigger whatever the write is (decision 22), or a conflict, trigger or intervening write it cannot rule out. */
+function isUnresolved(f: D1Fact): boolean {
+  return (f.migrations_unread ?? []).length > 0 || Boolean(f.conflict_default_unknown || f.conflict_trigger_unknown || f.intervening_clear_unknown);
+}
+
+/** What the finding says: why static analysis cannot settle it, or what it finds missing. */
+function messageOf(f: D1Fact, linked: boolean): string {
+  if ((f.migrations_unread ?? []).length > 0) {
+    return "FlarePlan did not read all the migrations of this D1 binding, so it cannot establish whether a UNIQUE constraint or trigger there keeps two concurrent writes from both succeeding.";
+  }
+  if (f.conflict_default_unknown) {
+    return "The checked D1 write can skip a duplicate only if a unique key or default value produces a conflict, which static analysis cannot establish here.";
+  }
+  if (f.conflict_trigger_unknown) {
+    return "Static analysis could not rule out an INSERT trigger or unparsed constraint change affecting this table, so it cannot establish whether concurrent writes can both succeed.";
+  }
+  if (f.intervening_clear_unknown) {
+    return "An intervening D1 DELETE or key UPDATE on this table could not be statically ruled out from overlapping the checked row, so static analysis cannot establish whether concurrent writes can both succeed.";
+  }
+  return linked
+    ? "A requirement that needs a single winner is linked to a D1 check-then-act with no conditional write, changes() check, RETURNING or UNIQUE constraint, so two requests can both pass the check."
+    : "A D1 read is followed by a write on the same table with no conditional write, changes() check, RETURNING or UNIQUE constraint. If this needs a single winner, two requests can both pass the check.";
+}
+
+/** The finding's own Actions: link the code when no requirement does, and resolve each place its migrations were not read. */
+function findingActions(f: D1Fact, reqIds: readonly string[]): Action[] {
+  const link = reqIds.length > 0
+    ? []
+    : [
+        makeAction(`${d1CheckThenAct.id}:${f.key}`, {
+          kind: "link_code",
+          actor: "agent",
+          template: "code_unlinked",
+          argv: ["req", "link", "<requirement>", "--code", f.key],
+          doneWhen: "a requirement that needs a single winner links to this code, or none does",
+        }),
+      ];
+  return [...link, ...unreadActions(f.migrations_unread ?? [], reqIds)];
+}
+
 export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
   summary:
@@ -61,45 +108,19 @@ export const d1CheckThenAct: Rule = {
       // A UNIQUE constraint counts only through the fact's own `unique_constraint`: the scanner adds it when the
       // constraint of the same database covers what the SELECT tested. Any UNIQUE column of the table is not enough.
       if (f.mitigations.length > 0) continue;
-      const reqs = m.requirements.filter((r) => r.input.capabilities.some((c) => ATOMIC_CAPS.has(c)) && r.input.links?.code?.includes(f.key));
+      const reqs = atomicRequirements(m, f.key);
       const req = reqs[0];
-      // Migrations not read may hold a UNIQUE or trigger whatever the write is: never fail on them (decision 22).
-      const unread = f.migrations_unread ?? [];
-      const unresolved = unread.length > 0 || Boolean(f.conflict_default_unknown || f.conflict_trigger_unknown || f.intervening_clear_unknown);
       out.push(
         withProof(d1CheckThenAct, m, {
           kind: "concurrent-claims",
           subject: f.key,
           ...(req ? { forReq: req.id } : {}),
-          status: req && !unresolved ? "fail" : "unknown",
+          status: req && !isUnresolved(f) ? "fail" : "unknown",
           severity: "high",
-          message: unread.length > 0
-            ? "FlarePlan did not read all the migrations of this D1 binding, so it cannot establish whether a UNIQUE constraint or trigger there keeps two concurrent writes from both succeeding."
-            : f.conflict_default_unknown
-              ? "The checked D1 write can skip a duplicate only if a unique key or default value produces a conflict, which static analysis cannot establish here."
-              : f.conflict_trigger_unknown
-                ? "Static analysis could not rule out an INSERT trigger or unparsed constraint change affecting this table, so it cannot establish whether concurrent writes can both succeed."
-                : f.intervening_clear_unknown
-                  ? "An intervening D1 DELETE or key UPDATE on this table could not be statically ruled out from overlapping the checked row, so static analysis cannot establish whether concurrent writes can both succeed."
-                  : req
-                    ? "A requirement that needs a single winner is linked to a D1 check-then-act with no conditional write, changes() check, RETURNING or UNIQUE constraint, so two requests can both pass the check."
-                    : "A D1 read is followed by a write on the same table with no conditional write, changes() check, RETURNING or UNIQUE constraint. If this needs a single winner, two requests can both pass the check.",
+          message: messageOf(f, req !== undefined),
           evidence: [{ type: "code", key: f.key }, ...factRefs("SF-d1-conditional-update", "SF-d1-batch-atomic")],
           scope,
-          actions: [
-            ...(req
-              ? []
-              : [
-                  makeAction(`${d1CheckThenAct.id}:${f.key}`, {
-                    kind: "link_code",
-                    actor: "agent",
-                    template: "code_unlinked",
-                    argv: ["req", "link", "<requirement>", "--code", f.key],
-                    doneWhen: "a requirement that needs a single winner links to this code, or none does",
-                  }),
-                ]),
-            ...unreadActions(unread, reqs.map((r) => r.id)),
-          ],
+          actions: findingActions(f, reqs.map((r) => r.id)),
         }),
       );
     }
