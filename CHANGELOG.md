@@ -31,6 +31,7 @@ All notable changes to FlarePlan are recorded here. The format follows
   check. A hidden environment or D1 list prevents `d1.check-then-act` (version 63) from treating another
   environment's UNIQUE constraint as proof. The shared test coverage check also changes `kv.atomic-requirement`
   (31), `kv.flag-propagation` (56), `queues.batch-redelivery` (54) and `queues.idempotency` (46) (#17).
+- Concurrent `init` commands using repository-local state can share a new home, including one with missing parent directories.
 
 ## [0.2.0] - 2026-12-11
 

@@ -72,7 +72,6 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
   } catch {
     throw new FlareplanError("E_NOT_FOUND", { path: opts.repo, expected: "an existing repository directory" });
   }
-  const home = await realpathLoose(flareplanHome());
   const inRepo = join(repo, ".flareplan");
   // The configured root itself must not be a link: resolving it first would let a planted link pick where we write (spec §14).
   const configured = opts.stateDir ?? inRepo;
@@ -80,6 +79,17 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
     throw new FlareplanError("E_SYMLINK", { path: configured, got: "symlink" });
   }
   const root = await realpathLoose(configured);
+  const homePath = flareplanHome();
+  if (root === inRepo) {
+    // The allowed repo state root is established. Concurrent initializers can now create the user-selected home atomically.
+    try {
+      await mkdir(homePath, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      // A dangling link or a file at the chosen location still goes through the path checks below.
+      if (!["EEXIST", "ENOENT", "ENOTDIR"].includes(errno(error) ?? "")) throw error;
+    }
+  }
+  const home = await realpathLoose(homePath);
   if (root !== inRepo && !root.startsWith(home + sep)) {
     throw new FlareplanError("E_STATE_ROOT", { path: root, expected: "the repository's .flareplan, or a directory under the FlarePlan home (FLAREPLAN_HOME)" });
   }
