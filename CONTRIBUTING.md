@@ -69,6 +69,19 @@ where they quote it.
 - Both READMEs show a real `check --json` envelope. When a change alters it (a `kv.atomic-requirement` version bump,
   for example), `test/readme-example.test.ts` fails with the difference: copy the new output into both READMEs.
 
+### Adding a service to the comparison
+
+Start with the requirement a service can satisfy. Check the capability and the product's availability in primary
+sources. In a dated `docs/research/YYYY-MM-DD-source-facts.json` batch, record the quote, source URL, section,
+retrieval time and digest of the full response. For a quote that is a complete source unit, record its
+`context_sha256` from the live match. `pnpm seed:facts` rebuilds the seed, checks that digest and rejects duplicate
+fact IDs across batches. New batches add new facts. To recheck an existing fact in a decision, run `sources sync`.
+For a shorter quotation, retain the recorded page so the builder can recover its context.
+
+Add the product, its conditions and fact IDs to `catalog/products.json`. Reuse a capability where it fits. For a
+new one, add its labels and narrow English and Japanese phrases to the capability catalog and lexicon. Test a
+requirement that names no product, an existing binding where supported, and what happens when its evidence goes stale.
+
 ### Fixtures
 
 - Use obviously fake values: no real account IDs, resource names, URLs, email addresses, tokens or home paths.

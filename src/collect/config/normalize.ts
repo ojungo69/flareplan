@@ -63,6 +63,8 @@ export const REMOTE_KEYS: ReadonlySet<string> = new Set([
 
 /** The reason a key cleared by a non-literal part is unresolved; exported so a rule can tell it from the others. */
 export const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
+export const MISSING_BINDING_NAME = "an entry has no literal binding name";
+const NOT_OBJECT = "this environment is not an object, so none of its keys are known";
 
 /**
  * The reason a key is unresolved when a string in it, a key or a value, holds a home path, which is never read and so
@@ -100,7 +102,8 @@ export const HOME_CHECKED: readonly string[] = [
  * so it hides nothing of the others; a migrations path that holds one is "" on its own binding, which hides only that
  * binding's migrations.
  */
-export const d1MigrationsHidden = (env: EnvConfig): boolean => env.unresolved.some((u) => u.key === "d1_databases" && u.reason !== HOME_PATH_REASON);
+export const d1MigrationsHidden = (env: EnvConfig): boolean =>
+  env.unresolved.some((u) => (u.key === "d1_databases" && u.reason !== HOME_PATH_REASON) || (u.key === "*" && u.reason === NOT_OBJECT));
 
 /** Whether the environment leaves one of `keys`, or a field of one (`kv_namespaces.id`), unread because a string there holds a home path. */
 export const homeUnread = (env: EnvConfig, keys: readonly string[]): boolean =>
@@ -155,7 +158,7 @@ function each(r: BindingReader, key: string, list: Obj[], nameKey: string, make:
     const b = unhome(r, key, raw, fields);
     const name = str(b[nameKey]);
     if (name) r.out.push(make(b, name));
-    else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) r.unresolved.push({ key, reason: "an entry has no literal binding name" });
+    else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) r.unresolved.push({ key, reason: MISSING_BINDING_NAME });
   }
 }
 
@@ -231,7 +234,7 @@ function d1Bindings(r: BindingReader, d1: unknown): void {
     const b = unhome(r, "d1_databases", raw, ["database_id", "database_name", "preview_database_id"]);
     const name = str(b.binding);
     if (!name) {
-      r.unresolved.push({ key: "d1_databases", reason: "an entry has no literal binding name" });
+      r.unresolved.push({ key: "d1_databases", reason: MISSING_BINDING_NAME });
       continue;
     }
     // "" when a migrations path holds a home path: not read, so this binding's migration files are not known.
@@ -262,7 +265,7 @@ function doBindings(r: BindingReader, durable: Obj): void {
     const entry = unhome(r, "durable_objects", raw, ["class_name", "script_name", "environment"]);
     const name = str(entry.name);
     if (!name) {
-      r.unresolved.push({ key: "durable_objects", reason: "an entry has no literal binding name" });
+      r.unresolved.push({ key: "durable_objects", reason: MISSING_BINDING_NAME });
       continue;
     }
     r.out.push({
@@ -429,14 +432,16 @@ function valueAt(root: Obj, path: (string | number)[]): unknown {
 
 /**
  * Clears what a non-literal part leaves unknown, and returns the container's path. Convention for `dynamic` paths
- * (Task 8 pins it): a path that resolves to an object or array in the literal value is the container holding a spread
+ * (Task 8 pins it): a path that resolves to an object in the literal value is the container holding a spread
  * or computed part (`""` is the root, `kv_namespaces[0]` an entry); its `kept` keys, written after the last such part,
  * stay, since later properties win in JavaScript, and every other key goes. Otherwise the path is a non-literal value
  * and its parent is the container, emptied whole: spec §8.1 makes every key of it unknown.
  */
 function clearContainer(root: Obj, path: (string | number)[], kept: string[] | undefined, configDir: string): { container: (string | number)[]; dropped: string[] } {
   const here = valueAt(root, path);
-  const holder = isObj(here) || Array.isArray(here);
+  // A spread array carries discarded literals only for the home-path check. It is still a non-literal value that
+  // leaves its parent unread, including a queues object whose producers an attestation might reach.
+  const holder = isObj(here);
   const container = holder ? path : path.slice(0, -1);
   const target = holder ? here : valueAt(root, container);
   const keep = new Set(holder ? (kept ?? []) : []);
@@ -593,6 +598,14 @@ function lostKeyOf(rel: (string | number)[], kept: string[] | undefined): string
 /** Whether `path` sits under an environment whose name holds a home path: that environment is not read. */
 const underHomeEnv = (path: (string | number)[]) => path[0] === "env" && typeof path[1] === "string" && home(path[1]);
 
+/** A var's length describes its entire value. Preserve its literal siblings and omit a partially read value. */
+function dropPartialVar(root: Obj, path: (string | number)[]): void {
+  const { scope, rel } = scopeOf(path);
+  if (rel[0] !== "vars" || typeof rel[1] !== "string") return;
+  const vars = scope === null ? root.vars : valueAt(root, ["env", scope, "vars"]);
+  if (isObj(vars)) delete vars[rel[1]];
+}
+
 /** Clears what each non-literal part leaves unknown in `root`, and lists the keys it leaves unread. */
 function clearDynamic(root: Obj, dynamic: RawConfigRead["dynamic"], known: (key: string) => boolean, configDir: string): Lost {
   const out: Lost = { lost: new Map(), homeLost: new Map(), cleared: new WeakSet() };
@@ -622,6 +635,8 @@ function clearDynamic(root: Obj, dynamic: RawConfigRead["dynamic"], known: (key:
     add(out.lost, scope, lostKey);
     for (const k of homeLostKeys(path, rel, dropped, lostKey, homeKey)) add(out.homeLost, scope, k);
   }
+  // All diagnostics must see their original containers before any whole var is removed.
+  for (const part of dynamic) dropPartialVar(root, parsePathKey(part.path));
   return out;
 }
 
@@ -632,6 +647,7 @@ const envShapeHolds = (env: unknown) => (isObj(env) ? Object.values(env).some((e
 function topEnvOf(root: Obj, dyn: Lost, envsUnread: boolean, configDir: string): EnvConfig {
   const top = envOf("default", root, root, [], dyn.cleared, configDir);
   for (const k of dyn.lost.get(null) ?? []) top.unresolved.push({ key: k, reason: DYNAMIC_REASON });
+  if (dyn.lost.get(null)?.has("*") && !Object.hasOwn(root, "d1_databases")) addUnresolved(top.unresolved, "d1_databases", DYNAMIC_REASON);
   for (const k of dyn.homeLost.get(null) ?? []) addUnresolved(top.unresolved, k, HOME_PATH_REASON);
   if (root.env !== undefined && !isObj(root.env)) top.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
   // A spread over the whole top level may set `env` too: unless one is written after it, the environments are not known.
@@ -762,7 +778,7 @@ function markInherited(env: EnvConfig, copied: ReadonlySet<string>): void {
 function namedEnvOf(name: string, raw: unknown, ctx: EnvContext): { env: EnvConfig; ts: EnvTsconfig } {
   const own: Obj = isObj(raw) ? raw : {};
   const unresolved: Unresolved = [];
-  if (!isObj(raw)) unresolved.push({ key: "*", reason: "this environment is not an object, so none of its keys are known" });
+  if (!isObj(raw)) unresolved.push({ key: "*", reason: NOT_OBJECT });
   if (Object.keys(own).some(home)) addUnresolved(unresolved, HOME_UNKNOWN_KEY, HOME_PATH_REASON);
   const envLost = ctx.dyn.lost.get(name) ?? new Set<string>();
   // An environment whose own keys are not all known (a spread over it) may override what it would inherit.
@@ -771,6 +787,7 @@ function namedEnvOf(name: string, raw: unknown, ctx: EnvContext): { env: EnvConf
   const { effective, copied, inheritedKeys } = copyFromTop(name, own, open, unresolved, ctx);
   if (ctx.lostTop.has("*")) unresolved.push({ key: "*", reason: DYNAMIC_REASON });
   for (const k of envLost) unresolved.push({ key: k, reason: DYNAMIC_REASON });
+  if (envLost.has("*") && !Object.hasOwn(own, "d1_databases")) addUnresolved(unresolved, "d1_databases", DYNAMIC_REASON);
   for (const k of ctx.dyn.homeLost.get(name) ?? []) addUnresolved(unresolved, k, HOME_PATH_REASON);
   if (home(effective.compatibility_date)) addUnresolved(unresolved, "compatibility_date", HOME_PATH_REASON);
   const topNameHome = home(ctx.root.name) || (ctx.dyn.homeLost.get(null)?.has("name") ?? false);

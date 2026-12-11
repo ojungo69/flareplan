@@ -389,7 +389,7 @@ describe("cloudflare.config.ts through the parser child", () => {
     expect(env(c, "default").bindings).toEqual([]);
     expect(env(c, "default").worker_name).toBeNull();
     // The spread may set env as well, so which environments there are is not known either (review of PR #19, C4).
-    expect(env(c, "default").unresolved).toEqual([{ key: "*", reason: expect.any(String) }, { key: "env", reason: expect.any(String) }]);
+    expect(env(c, "default").unresolved).toEqual([{ key: "*", reason: expect.any(String) }, { key: "d1_databases", reason: expect.any(String) }, { key: "env", reason: expect.any(String) }]);
     expect(c.dynamic).toEqual([{ path: "", line: 3 }]);
   });
 
@@ -425,7 +425,7 @@ describe("cloudflare.config.ts through the parser child", () => {
     expect(env(c, "default").bindings.map((b) => b.name)).toEqual(["B"]);
     expect(env(c, "default").unresolved).toEqual([{ key: "kv_namespaces", reason: expect.any(String) }, { key: "kv_namespaces", reason: expect.any(String) }]);
     expect(env(c, "staging").bindings).toEqual([]);
-    expect(env(c, "staging").unresolved).toEqual([{ key: "*", reason: expect.any(String) }]);
+    expect(env(c, "staging").unresolved).toEqual([{ key: "*", reason: expect.any(String) }, { key: "d1_databases", reason: expect.any(String) }]);
     expect(env(c, "production").bindings).toHaveLength(1);
     expect(c.environments.map((e) => e.name)).toEqual(["default", "staging", "production"]);
   });
@@ -440,7 +440,7 @@ describe("cloudflare.config.ts through the parser child", () => {
     );
     const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
     expect(env(c, "default").bindings).toEqual([{ type: "kv", name: "A", id: "1", remote: false }]);
-    expect(env(c, "default").unresolved).toEqual([{ key: "*", reason: expect.any(String) }]);
+    expect(env(c, "default").unresolved).toEqual([{ key: "*", reason: expect.any(String) }, { key: "d1_databases", reason: expect.any(String) }]);
     // `name` and `main` came before the spread: unknown, so no worker name is guessed from them.
     expect(c.main).toBeNull();
     expect(env(c, "default").worker_name).toBeNull();
@@ -530,7 +530,7 @@ describe("cloudflare.config.ts through the parser child", () => {
     vi.mocked(runConfigParser).mockResolvedValue(parsed({ value: { name: "w", env: { staging: { kv_namespaces: [] } } }, dynamic: [{ path: "env.staging.name", line: 5 }] }));
     const c = norm(await readConfigTs("x"), "cloudflare-config-ts");
     expect(env(c, "staging").worker_name).toBeNull();
-    expect(env(c, "staging").unresolved).toEqual([{ key: "*", reason: expect.any(String) }]);
+    expect(env(c, "staging").unresolved).toEqual([{ key: "*", reason: expect.any(String) }, { key: "d1_databases", reason: expect.any(String) }]);
   });
 
   it("a spread among the environments makes the environment list unknown", async () => {

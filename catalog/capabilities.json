@@ -16,5 +16,6 @@
   { "id": "managed-retrieval", "label_en": "Managed retrieval over your content", "label_ja": "自分の文書を対象にした管理された検索" },
   { "id": "ai-inference", "label_en": "AI model inference", "label_ja": "AI モデルの推論" },
   { "id": "external-db-acceleration", "label_en": "Faster access to an external database", "label_ja": "外部のデータベースへの接続の高速化" },
-  { "id": "agent-memory", "label_en": "Memory for agents", "label_ja": "エージェントの記憶" }
+  { "id": "agent-memory", "label_en": "Memory for agents", "label_ja": "エージェントの記憶" },
+  { "id": "git-compatible-repositories", "label_en": "Versioned repositories for standard Git clients", "label_ja": "標準の Git クライアントで操作できるリポジトリ" }
 ]

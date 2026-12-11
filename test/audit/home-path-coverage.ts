@@ -235,7 +235,7 @@ export const FIELD_ROWS: Row[] = [
   { key: "exports", what: "an export's class name", home: { config: { ...TOP, exports: { [`${H}/C`]: { type: "durable-object" } } }, code: DO_CODE }, plain: { config: { ...TOP, exports: { Counter: { type: "durable-object" } } }, code: DO_CODE } },
   { key: "migrations", what: "a migration tag", home: { config: { ...TOP, migrations: [{ tag: H, new_classes: ["Counter"] }] }, code: DO_CODE }, plain: { config: { ...TOP, migrations: [{ tag: "v1", new_classes: ["Counter"] }] }, code: DO_CODE } },
   // A key that holds a home path, written over a value that is not a literal (C14 of the review) or a spread (C5).
-  { key: "vars", what: "a var name over a computed value", home: { config: ts(`vars: { "${H}/k": String(1) }`) }, plain: { config: ts("vars: { k: String(1) }") } },
+  { key: "vars", what: "a var name over a computed value", home: { config: ts(`vars: { "${H}/k": String(1) }`) }, plain: { config: ts('vars: { k: "1" }') } },
   { key: "unknown_keys", what: "a key over a spread", home: { config: ts(`"${H}/ignored": { ...extra }`, "const extra = {};\n") }, plain: { config: ts("ignored: { ...extra }", "const extra = {};\n") } },
   { key: "unknown_keys", what: "a key under an unknown key, over a computed value", home: { config: ts(`custom: { "${H}/k": String(1) }`) }, plain: { config: ts("custom: { k: String(1) }") }, absent: "custom" },
 ];

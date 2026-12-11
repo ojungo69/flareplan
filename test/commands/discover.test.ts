@@ -81,6 +81,21 @@ describe("flareplan discover", () => {
   }
   const md = () => readFile(root("fixtures/docs/directory.md"), "utf8");
 
+  it("treats Artifacts as the current setup when the selected Wrangler config binds it", async () => {
+    await withCapabilities("capabilities: [git-compatible-repositories]", async () => {
+      const file = join(repo, "wrangler.jsonc");
+      const original = await readFile(file, "utf8");
+      try {
+        await writeFile(file, JSON.stringify({ name: "example-worker", main: "src/index.ts", artifacts: [{ binding: "REPOS", namespace: "example" }] }));
+        const { env } = await run(["REQ-no-double-booking"], page(await md()));
+        expect(env.errors).toEqual([]);
+        expect(env.results[0].candidates[0]).toMatchObject({ kind: "status-quo", products: ["artifacts"], satisfies: ["git-compatible-repositories"] });
+      } finally {
+        await writeFile(file, original);
+      }
+    });
+  });
+
   it("asks the agent to confirm capabilities the lexicon guessed, and not ones it declared", async () => {
     const declared = await run(["REQ-no-double-booking"], page(await md()));
     expect(declared.env.results[0].capabilities_source).toBe("declared");
@@ -102,11 +117,24 @@ describe("flareplan discover", () => {
     });
   });
 
+  it.each(["git-compatible-repositories", "scheduled-execution"])("keeps the alternative unverified when another candidate has evidence for %s", async (capability) => {
+    await withCapabilities(`capabilities: [${capability}]`, async () => {
+      const { env } = await run(["REQ-no-double-booking"], page(await md()));
+      const candidates = env.results[0].candidates;
+      expect(candidates[0].unverified).toContain(capability);
+      expect(candidates[1].satisfies).toContain(capability);
+      expect(env.actions.map((a: { why: { template: string } }) => a.why.template)).not.toContain("discover.seed-fact-needed");
+      expect(env.actions).toContainEqual(expect.objectContaining({ kind: "review_decision", do: { argv: ["flareplan", "review", "<proposal.json>"] } }));
+    });
+  });
+
   it("asks for a seed fact when a capability has no basis, instead of calling it missing", async () => {
-    await withCapabilities("capabilities: [scheduled-execution]", async () => {
+    await withCapabilities("capabilities: [agent-memory]", async () => {
       const { env } = await run(["REQ-no-double-booking"], page(await md()));
       expect(env.results[0].candidates[0].missing).toEqual([]);
-      expect(env.actions).toContainEqual(expect.objectContaining({ kind: "fetch_source", why: { template: "discover.seed-fact-needed", params: { capability: "scheduled-execution" } } }));
+      expect(env.results[0].candidates[0].unverified).toContain("agent-memory");
+      expect(env.results[0].candidates.every((c: { satisfies: string[] }) => !c.satisfies.includes("agent-memory"))).toBe(true);
+      expect(env.actions).toContainEqual(expect.objectContaining({ kind: "fetch_source", why: { template: "discover.seed-fact-needed", params: { capability: "agent-memory" } } }));
     });
   });
 });

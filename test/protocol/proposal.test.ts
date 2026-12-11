@@ -45,6 +45,19 @@ describe("proposal new", () => {
     expect(JSON.stringify(s)).not.toMatch(/sha256:|revision|"id"/);
   });
 
+  it("carries a chosen service's capability and stage references into the proposal and its base", async () => {
+    const original = m.requirements[0]!;
+    const req = { ...original, input: { ...original.input, capabilities: ["git-compatible-repositories"] } };
+    const rel = await writeScaffold(t.root, m, req, discover(req, m), "git-service", T1);
+    const proposal = JSON.parse(await readFile(join(t.root.root, rel), "utf8"));
+    const planned = proposal.candidates.find((c: { kind: string }) => c.kind === "minimal-change");
+    const current = proposal.candidates.find((c: { kind: string }) => c.kind === "status-quo");
+    expect(planned.claims[0].evidence).toEqual(expect.arrayContaining([{ fact: "SF-artifacts-git-client" }, { fact: "SF-status-artifacts" }]));
+    expect(current.claims[0].evidence).not.toContainEqual({ fact: "SF-status-artifacts" });
+    const base = await readBase(t.root, "git-service");
+    expect(base?.facts).toHaveProperty("SF-status-artifacts");
+  });
+
   it("records the digests of exactly what it pre-filled in privateDir", async () => {
     await newProposal(t.root, "REQ-no-double-booking", "booking-path", T1);
     const s = JSON.parse(await readFile(join(t.root.root, "inputs/proposals/booking-path.json"), "utf8"));

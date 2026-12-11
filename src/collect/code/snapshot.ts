@@ -178,6 +178,10 @@ function placeOf(s: MigrationsScan, e: EnvConfig, envIndex: number, entry: strin
 function d1Places(config: ProjectConfig | null, s: MigrationsScan): { places: Place[]; hidden: MigrationsUnread[] } {
   const places: Place[] = [];
   const hidden: MigrationsUnread[] = [];
+  if (config?.environments[0]?.unresolved.some((u) => u.key === "env")) {
+    hidden.push({ cause: "environments_unread", env_index: 0, config_path: "env" });
+    s.notExamined.push({ item: `${s.file}#env`.slice(0, 300), reason: "other" });
+  }
   for (const [envIndex, e] of (config?.environments ?? []).entries()) {
     const envPrefix = envIndex === 0 && e.name === "default" ? "" : `environments[${envIndex}].`;
     const hides = d1MigrationsHidden(e);

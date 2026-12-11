@@ -5,6 +5,7 @@ import type { CodeSnapshot } from "../../src/core/schema/code.ts";
 import { type Binding, ProjectConfig } from "../../src/core/schema/config.ts";
 import { DiscoverResult, type Model } from "../../src/core/schema/model.ts";
 import { Requirement, type SourceFact } from "../../src/core/schema/records.ts";
+import { tiedFacts } from "../../src/protocol/packet.ts";
 import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { HOME_PATH_REASON, normalizeConfig } from "../../src/collect/config/normalize.ts";
 import type { RawConfigRead } from "../../src/collect/config/read.ts";
@@ -49,6 +50,29 @@ function req(input: Record<string, unknown> = {}): Requirement {
 const by = (r: DiscoverResult, key: string) => r.candidates.find((c) => c.key === key)!;
 
 describe("discover", () => {
+  it.each(["Separate repositories that standard Git clients can clone", "Git 互換のリポジトリをプロジェクトごとに用意したい"])("finds a verified service from the need without naming a product: %s", (statement) => {
+    const r = discover(req({ title: "", statement, capabilities: [] }), model());
+    expect(r.capabilities).toContain("git-compatible-repositories");
+    const minimal = by(r, "minimal-change");
+    expect(minimal.products).toContain("artifacts");
+    expect(minimal.satisfies).toContain("git-compatible-repositories");
+    expect(minimal.facts).toContainEqual({ capability: "git-compatible-repositories", fact_ids: ["SF-artifacts-git-client"] });
+    expect(r).toMatchObject({ product_availability: [{ product: "artifacts", recorded_stage: "generally-available", facts: [{ id: "SF-status-artifacts", freshness: "current", active: true }] }] });
+  });
+
+  it.each(["SF-artifacts-git-client", "SF-status-artifacts"])("recognizes an existing Artifacts binding and withholds the capability when %s goes stale", (id) => {
+    const need = req({ capabilities: ["git-compatible-repositories"] });
+    const m = model({ config: configWith([{ type: "other", name: "REPOS", config_key: "artifacts", remote: false }]) });
+    expect(by(discover(need, m), "status-quo").satisfies).toContain("git-compatible-repositories");
+    expect([...tiedFacts(m, ["artifacts"], "git-compatible-repositories")]).toEqual(["SF-artifacts-git-client"]);
+    m.facts.set(id, { ...m.facts.get(id)!, freshness: "stale" });
+    const changed = discover(need, m);
+    const sq = by(changed, "status-quo");
+    expect(sq.unverified).toContain("git-compatible-repositories");
+    expect(sq.satisfies).not.toContain("git-compatible-repositories");
+    const stageFreshness = id === "SF-status-artifacts" ? "stale" : "current";
+    expect(changed).toMatchObject({ product_availability: [{ product: "artifacts", facts: [{ id: "SF-status-artifacts", freshness: stageFreshness }] }] });
+  });
   it("always returns status-quo and minimal-change, even with no capability", () => {
     const r = discover(req({ capabilities: [], title: "x", statement: "y" }), model());
     expect(r.capabilities).toEqual([]);

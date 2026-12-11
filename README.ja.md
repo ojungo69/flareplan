@@ -17,11 +17,13 @@ FlarePlan は、コーディングエージェントのためのコマンドラ�
 
 ## 何に使うか
 
-新しくサービスを選ぶときは `flareplan discover REQ-… --updates --json` を使います。たとえば `--grep Artifacts` を付けると、最近の発表の見出し・抜粋と、Directory の未分類項目を検索できます。検索語を外部には送りません。
+新しくサービスを選ぶときは `flareplan discover REQ-… --updates --json` を使います。`--grep <語>` を付けると、最近の発表の見出し・抜粋と、Directory の未分類項目を検索できます。検索語を外部には送りません。
 
 `selection_scope` はカタログの製品数と Directory で読めた項目数を示します。`updates.sources` には窓口別の取得結果・未読・上限が出ます。各項目の `ref` から `untrusted[]` の見出し、リンク、抜粋、提供されていれば公開日を引けます。対象は Changelog の最新ページ、Blog の現在のフィード、Wrangler の直近最大 500 バージョンで、各窓口から最大 5 件を表示します。
 
 見つけた製品の提供段階・制限・料金を一次情報で調べ、根拠を `sources add` で引用して提案の候補に加えます。カタログ外の製品もこの形で検討できます。必須要件の `supports` 判定を受理するには、各能力についてカタログでその製品に結び付いた現行の事実が必要です。[公式 Changelog](https://developers.cloudflare.com/changelog/)、[Cloudflare Blog](https://blog.cloudflare.com/)、[Wrangler のリリースノート](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md)
+
+たとえば「標準の Git クライアントで複製できるリポジトリが必要」という要件なら、製品名を指定しなくても Artifacts が候補になります。clone・fetch・pull・push の対応と GA の提供段階には別々の根拠があり、いずれかが古くなれば、この能力を確認済みとする判定も外れます。
 
 - 後まで持ちこたえる必要のある判断:「2 人の客が同じ枠を取れてしまわないか」「このキルスイッチは十分に速く効くか」「staging が本番のデータを読まないか」。
 - Worker の設定、コード、アカウントを、業務の決まりに照らしたレビュー。
@@ -50,7 +52,6 @@ FlarePlan は、コーディングエージェントのためのコマンドラ�
 
 次の穴は未解決です。どれも issue で追っていて、まだ直していません。`complete` の実行を、書かれている以上のものと読まないでください。
 
-- FlarePlan が読まない設定の部分があっても、実行が `complete` のままになることがあります: 計算で決まる Durable Object のバインディング名、`queues.consumers` のスプレッド、計算で決まる `vars`、環境ごとスプレッドになっているもの（#17）。
 - 相対 import の先はファイルごとに解析します。別ファイルの型のないヘルパーに Worker の env を丸ごと渡すと、どのバインディングを読むかを見落とすことがあります（#20）。
 - `attest` が読むのは `flareplan.yaml` が指す Wrangler 設定だけで、Vitest の workers プールが自分の設定で指す別の設定は読みません。また、その印は、登録したテストが import するファイルを含みません（#25）。
 - 条件付きの UPDATE は、そのテーブルの UPDATE トリガーが確かめる列を戻すかもしれなくても、軽減済みのままです（#27）。
@@ -122,6 +123,8 @@ flareplan inspect --account --json        # 任意: cf でアカウントを読�
 
 ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。秘密に見える普通の `var` を、人が秘密ではないと答えたときも、ここに `plain_vars: [default.API_TOKEN]` と書きます。Queues の問いへの人の答えは、`queue_answers` に、環境とキューの名前を鍵にして、たとえば `default.booking-notices: accept-loss` と書きます。
 
+`check` の Action に `config_dynamic_unread` が出たときは、結果の `scope` に読めなかった設定箇所があります。その設定をリテラルで書くか、同じデプロイに使う解決済みの設定を指定して、`flareplan check` をもう一度実行します。
+
 判断して記録する:
 
 ```sh
@@ -168,7 +171,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 30,
+      "rule_version": 31,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -197,7 +200,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:0f1ab87f2272ec3778747a94c77455fed77d5eb5999571010558df62f13efc18",
+      "inputs_digest": "sha256:f0c4e6ba35da0a68f7d93860537cb9cb67f0f940ed1b38c1c0ae788bbf1b00a3",
       "reused": false
     }
   ],
@@ -278,7 +281,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 - コードの解析は静的で、JavaScript と TypeScript が対象です。同じファイルの中と、同じファイルの関数への呼び出しを追います。追えなかったものは「調べていない」と記録し、それに依る結果は unknown のままにします。
 - アカウントの確かめには `cf` が要り、読み取りだけです。いまの `cf` では Workers の設定を一覧にできません。
-- 文書の事実は、確かめた種（2026-12-06 に引用を確かめた）と、`sources add` で足したページから始まります。`sources sync` で取り直します。
+- 文書の事実は、日付ごとに検証した調査データと、`sources add` で足したページから始まります。`sources sync` で取り直します。
 - MCP サーバーはありません（設計で任意としたもの）。
 - 判断はリポジトリに入ります。アカウントの対応、信頼したリポジトリ、テストの実行記録はマシンごとです。
 - FlarePlan は確かめるだけでも状態の置き場所にロックを取るので、読み取り専用のチェックアウトでは、台帳を読むコマンドがすべて `E_NOT_WRITABLE`（終了コード 2）で止まります。

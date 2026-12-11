@@ -21,16 +21,16 @@ describe("config.coverage", () => {
     expect(result!.actions[0]!.done_when).toBe("the top-level main this environment inherits holds no home-directory path");
   });
 
-  it("says nothing when every part was read, or when a part is unread for another reason", () => {
+  it("says nothing about literal settings or dynamic fields outside the checked sections", () => {
     expect(evaluate(withEnvs(env("default", [])))).toEqual([]);
-    expect(evaluate(withEnvs(env("default", [{ key: "vars", reason: DYNAMIC_REASON }])))).toEqual([]);
+    expect(evaluate(withEnvs(env("default", [{ key: "custom_setting", reason: DYNAMIC_REASON }])))).toEqual([]);
     expect(evaluate(null)).toEqual([]);
   });
 
   it("one unknown per environment that leaves a part unread for a home path, with an Action that can become true", () => {
     const results = evaluate(withEnvs(env("default", [{ key: "vars", ...HOME }, { key: "kv_namespaces.id", ...HOME }, { key: "vars", reason: DYNAMIC_REASON }]), env("staging", []), env("prod", [{ key: "env", ...HOME }])));
     // By position, never by name: no config text in the subject, and no two subjects alike (round 3, C3 and C7).
-    expect(results.map((r) => [r.subject, r.status])).toEqual([["environments[0]", "unknown"], ["environments[2]", "unknown"]]);
+    expect(results.map((r) => [r.subject, r.status])).toEqual([["environments[0]", "unknown"], ["environments[2]", "unknown"], ["dynamic settings", "unknown"]]);
     expect(JSON.stringify(results)).not.toContain("prod");
     const [top, prod] = results;
     expect(top!.actions).toEqual([expect.objectContaining({ kind: "ask_user", actor: "user", do: { argv: ["flareplan", "check"] } })]);

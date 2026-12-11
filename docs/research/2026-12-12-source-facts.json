@@ -1,0 +1,38 @@
+{
+  "schema": "flareplan.research-facts/v1",
+  "collected": "2026-12-12 JST",
+  "method": "Fetched each official Markdown page with FlarePlan's public-source reader. The exact quote was found in the recorded section and equals the projected source unit. raw_sha256 identifies the full response; context_sha256 identifies the verified unit.",
+  "topics": [
+    {
+      "topic": "Artifacts Git interface and availability",
+      "facts": [
+        {
+          "id": "artifacts-git-client",
+          "url": "https://developers.cloudflare.com/artifacts/api/git-protocol/",
+          "quote": "Use the returned repo remote with a regular Git client for clone, fetch, pull, and push.",
+          "claim": "A standard Git client can clone, fetch, pull and push through an Artifacts repository remote.",
+          "applies_to": "the remote for a deployed Artifacts repository",
+          "product": "Artifacts",
+          "section": "Git protocol",
+          "verified": true,
+          "fetched_at": "2026-12-11T17:08:36.525Z",
+          "raw_sha256": "a491836485820aa8afcf47f8e36424e0e76d497c278694e2524ecb19e4452a56",
+          "context_sha256": "0c42e5687aabd24eb7e2dea5c1c0ea9683c75e49bdaa0e49e46feec7d607cffc"
+        },
+        {
+          "id": "status-artifacts",
+          "url": "https://developers.cloudflare.com/changelog/post/2026-12-10-artifacts-ga/",
+          "quote": "Cloudflare Artifacts, Cloudflare's versioned storage that speaks Git, is now generally available (GA) to all Cloudflare customers — including those on the Workers Free plan.",
+          "claim": "Cloudflare announced general availability of Artifacts, including access on the Workers Free plan.",
+          "applies_to": "availability only; this statement does not establish workload limits or prices",
+          "product": "Artifacts",
+          "section": "Artifacts is now generally available and on the Workers Free tier",
+          "verified": true,
+          "fetched_at": "2026-12-11T17:08:36.567Z",
+          "raw_sha256": "8a1047a7ae12d88eb740fd79a2c6170b5565807440ef30721653a128868c3763",
+          "context_sha256": "a527e79d10358280d5debaf9d7afbf8cc3f160c0fb5735153ed6bf228a9d350e"
+        }
+      ]
+    }
+  ]
+}
