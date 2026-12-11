@@ -15,7 +15,7 @@
 
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
-| `binding.declared-vs-used` | deterministic | reviewed | 40 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
+| `binding.declared-vs-used` | deterministic | reviewed | 41 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
 | `binding.remote-to-prod` | deterministic | reviewed | 12 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
@@ -35,7 +35,7 @@
 
 Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.
 
-- deterministic, reviewed, version 40.
+- deterministic, reviewed, version 41.
 - Products: workers.
 - Reads: config, code, account, settings, inheritance.
 

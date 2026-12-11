@@ -22,6 +22,18 @@ function unreadName(ctx: Ctx, n: N, home: boolean): NotExamined[number] {
   return { item: `${spot(ctx, n).slice(0, 300 - tail.length)}${tail}`, reason: "outside_root" };
 }
 
+/** Whether `n` is the target of a plain `=`, which writes it and reads nothing (`+=` reads it too). */
+function isPlainWrite(ctx: Ctx, n: N): boolean {
+  const parent = ctx.parent.get(n);
+  return parent?.type === "AssignmentExpression" && parent.left === n && parent.operator === "=";
+}
+
+/** Notes a binding read whose name is not read. A plain `=` to a name that holds a home path writes it and reads nothing. */
+function noteUnread(ctx: Ctx, notes: NotExamined, n: N, home: boolean): void {
+  if (home && isPlainWrite(ctx, n)) return;
+  notes.push(unreadName(ctx, n, home));
+}
+
 /** Every read of a binding off the env, in source order: `env.X`, `this.env.X`, `const { X } = env`, a handler's `{ X }` parameter. */
 export function envUses(ctx: Ctx, notes: NotExamined): EnvUse[] {
   const out: EnvUse[] = [];
@@ -32,12 +44,10 @@ export function envUses(ctx: Ctx, notes: NotExamined): EnvUse[] {
         const raw = memberName(n);
         const name = envBindingName(raw);
         // env[name] with a computed name, or one that holds a home path: which binding it reads is not visible.
-        if (name === null) notes.push(unreadName(ctx, n, raw !== null));
+        if (name === null) noteUnread(ctx, notes, n, raw !== null);
         else out.push({ binding: name, at: n.property, fn });
       } else if (isUncertainEnv(n.object, fn)) {
-        const parent = ctx.parent.get(n);
-        const written = parent?.type === "AssignmentExpression" && parent.left === n && parent.operator === "=";
-        if (!written) notes.push(unreadName(ctx, n, isHomeName(memberName(n))));
+        if (!isPlainWrite(ctx, n)) notes.push(unreadName(ctx, n, isHomeName(memberName(n))));
       }
     } else if (n.type === "ObjectPattern") {
       if (ctx.envPatterns.has(n)) {

@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { digestText } from "../../../src/core/canonical.ts";
+import { setHome } from "../../../src/core/home-path.ts";
 import { loadInheritanceTable } from "../../../src/collect/config/inheritance.ts";
 import { DYNAMIC_REASON, type EnvTsconfig, HOME_PATH_REASON, HOME_UNKNOWN_KEY, normalizeConfig } from "../../../src/collect/config/normalize.ts";
 import { readJsonc, type RawConfigRead } from "../../../src/collect/config/read.ts";
@@ -156,7 +157,9 @@ describe("the config reader does not read a string that holds a home path", () =
     const c = normalizeConfig(raw, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
     expect(JSON.stringify(c)).not.toContain("/Users/x");
     expect(c.dynamic).toEqual([{ path: "vars", line: 2 }, { path: "env", line: 3 }]);
-    expect(unresolvedOf(c)).toEqual(expect.arrayContaining([{ key: "vars", reason: DYNAMIC_REASON }, { key: "env", reason: DYNAMIC_REASON }, { key: "env", ...HOME }]));
+    expect(unresolvedOf(c)).toEqual(expect.arrayContaining([{ key: "vars", reason: DYNAMIC_REASON }, { key: "env", ...HOME }]));
+    // The part sits in an environment that is not read: the other environments are read (CodeRabbit on PR #19, 4).
+    expect(unresolvedOf(c)).not.toContainEqual({ key: "env", reason: DYNAMIC_REASON });
   });
 
   it("a key that holds a home path over a computed value lists the home path as well (C14)", () => {
@@ -308,3 +311,76 @@ describe("final delta review of PR #19: the reader", () => {
     expect(unresolvedOf(c)).toContainEqual({ key: "vars", ...HOME });
   });
 });
+
+describe("CodeRabbit on PR #19, second pass: the reader", () => {
+  const ts = (value: object, dynamic: RawConfigRead["dynamic"]) =>
+    normalizeConfig({ value, lineOf: () => 1, errors: [], dynamic }, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+  afterEach(() => setHome(null));
+
+  it("an environment that builds its Worker name from a top-level name that holds a home path lists that name (2)", () => {
+    expect(unresolvedOf(read({ name: "/Users/x", env: { prod: {} } }), "prod")).toContainEqual({ key: "name", ...HOME, inherited: true });
+    expect(unresolvedOf(read({ name: "/Users/x", env: { prod: { name: "p" } } }), "prod")).toEqual([]);
+    // One whose own keys are not all read may name itself: not asserted to take the top level's.
+    const open = ts({ name: "/Users/x", env: { prod: {} } }, [{ path: "env.prod", line: 2, kept: [] }]);
+    expect(unresolvedOf(open, "prod")).not.toContainEqual({ key: "name", ...HOME, inherited: true });
+  });
+
+  it("a path field cleared by a later spread is checked as the reader checks it, against the config's directory (3)", () => {
+    setHome("/srv/profiles/alice");
+    const spread = (main: string) => ts({ name: "w", main }, [{ path: "", line: 2, kept: ["name"] }]);
+    expect(unresolvedOf(spread("../Users/x/index.ts"))).toContainEqual({ key: "main", ...HOME });
+    expect(unresolvedOf(spread("../srv/profiles/x/../alice/index.ts"))).toContainEqual({ key: "main", ...HOME });
+    // A path that stays inside the repository is read, so it is not unread for a home path when it is cleared either.
+    expect(unresolvedOf(spread("./Users/a/../../src/x.ts"))).not.toContainEqual({ key: "main", ...HOME });
+    // A D1 binding's migrations path is one too, by its position.
+    const d1 = (dir: string) =>
+      ts({ name: "w", d1_databases: [{ binding: "DB", database_name: "d", database_id: "i", migrations_dir: dir }] }, [{ path: "d1_databases[0]", line: 2, kept: ["binding"] }]);
+    expect(unresolvedOf(d1("../srv/profiles/x/../alice/m"))).toContainEqual({ key: "d1_databases", ...HOME });
+    expect(unresolvedOf(d1("./Users/a/../../m"))).not.toContainEqual({ key: "d1_databases", ...HOME });
+    // Anywhere else a key named main is a plain string, checked as written.
+    const nested = ts({ name: "w", build: { main: "./Users/a/../../src/x.ts" } }, [{ path: "", line: 2, kept: ["name"] }]);
+    expect(unresolvedOf(nested).filter((u) => u.reason === HOME.reason)).toHaveLength(1);
+  });
+
+  it("a non-literal value under an environment whose name holds a home path keeps the other environments (4)", () => {
+    const c = ts({ name: "w", env: { prod: {} } }, [{ path: 'env["/Users/x"]', line: 2 }]);
+    expect(c.environments.map((e) => e.name)).toEqual(["default", "prod"]);
+    expect(unresolvedOf(c)).toEqual([{ key: "env", ...HOME }]);
+    // A part that is not literal over the whole env map still clears it.
+    const spread = ts({ name: "w", env: { prod: {} } }, [{ path: "env", line: 2, kept: [] }]);
+    expect(spread.environments.map((e) => e.name)).toEqual(["default"]);
+  });
+
+  it("an env, or an environment, written as a string that holds a home path is listed for it, and never kept (5)", () => {
+    const top = read({ name: "w", env: "/Users/x" });
+    expect(unresolvedOf(top)).toContainEqual({ key: "env", ...HOME });
+    const named = read({ name: "w", env: { prod: "/Users/x" } });
+    expect(unresolvedOf(named)).toContainEqual({ key: "env", ...HOME });
+    const list = read({ name: "w", env: { prod: ["/Users/x"] } });
+    expect(unresolvedOf(list)).toContainEqual({ key: "env", ...HOME });
+    expect(JSON.stringify([top, named, list])).not.toContain("/Users/x");
+    // An environment that is read reports its own parts: one with no home path leaves env read.
+    expect(unresolvedOf(read({ name: "w", env: { prod: "p" } }))).not.toContainEqual({ key: "env", ...HOME });
+  });
+});
+
+describe("last delta review of PR #19: the reader", () => {
+  const ts = (value: object, dynamic: RawConfigRead["dynamic"]) =>
+    normalizeConfig({ value, lineOf: () => 1, errors: [], dynamic }, "cloudflare.config.ts", "cloudflare-config-ts", table, digestText("x"));
+
+  it("an environment that is no object and holds a home path is listed though a spread clears it", () => {
+    const c = ts({ name: "w", env: { prod: ["/Users/alice"] } }, [{ path: "env.prod[1]", line: 2 }, { path: "env", line: 3, kept: [] }]);
+    expect(unresolvedOf(c)).toContainEqual({ key: "env", ...HOME });
+  });
+
+  it("a top-level name that holds a home path, cleared by a spread, is still the name an environment builds on", () => {
+    const c = ts({ name: "/Users/alice", env: { prod: {} } }, [{ path: "", line: 2, kept: ["env"] }]);
+    expect(unresolvedOf(c, "prod")).toContainEqual({ key: "name", ...HOME, inherited: true });
+  });
+
+  it("an environment's name that is no string is not its own: the top-level name it builds on is listed", () => {
+    const c = ts({ name: "/Users/alice", env: { prod: { name: null } } }, []);
+    expect(unresolvedOf(c, "prod")).toContainEqual({ key: "name", ...HOME, inherited: true });
+  });
+});
+

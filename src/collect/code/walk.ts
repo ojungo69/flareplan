@@ -131,17 +131,20 @@ export function isFileNotExamined(
     if (item === "." || norm === item || norm.startsWith(`${item}/`)) return true;
     if (includeInFile && (gapFile(item) === norm || item.startsWith(`${norm}: `))) return true;
     if (!scanned && !skipUnresolvedEntrypoint && (UNRESOLVED_ENTRYPOINT.test(item) || UNEXAMINED_CONFIG_MAIN.test(item))) return true;
-    if (!scanned && !skipWalkCap) {
-      const cap = WALK_CAP.exec(item);
-      if (cap) {
-        const [, firstSkipped, under] = cap;
-        if (under !== undefined && norm !== under && !norm.startsWith(`${under}/`)) return false;
-        return atOrAfter(norm, firstSkipped!);
-      }
-      if (reason === "too_large" && item.includes(" and later files")) return true;
-    }
+    if (!scanned && !skipWalkCap) return walkCapSkips(item, reason, norm);
     return false;
   });
+}
+
+/** Whether a walk cap (an entry, file or omission limit) leaves `norm`, which the walk did not read, unexamined. */
+function walkCapSkips(item: string, reason: string, norm: string): boolean {
+  const cap = WALK_CAP.exec(item);
+  if (cap) {
+    const [, firstSkipped, under] = cap;
+    if (under !== undefined && norm !== under && !norm.startsWith(`${under}/`)) return false;
+    return atOrAfter(norm, firstSkipped!);
+  }
+  return reason === "too_large" && item.includes(" and later files");
 }
 
 export interface ListFilesOptions {

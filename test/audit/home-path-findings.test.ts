@@ -549,3 +549,14 @@ describe("second delta review of PR #19", () => {
     expect(JSON.stringify(codeSnapshotUntrusted(snap))).not.toContain("Users/alice");
   });
 });
+
+describe("CodeRabbit on PR #19, second pass (1): a plain assignment is a write, not a read", () => {
+  const gaps = (snap: CodeSnapshot) => snap.scope.not_examined.filter((n) => n.item.endsWith(": home-path binding name omitted"));
+  const code = (statement: string) => `export default { fetch(r: Request, env: any) { ${statement} return new Response("ok"); } };\n`;
+  it("env[<home name>] = v records no gap; += reads it, so it does", async () => {
+    const write = await scan({ "wrangler.jsonc": JSON.stringify({ name: "w", main: "src/index.ts" }), "src/index.ts": code('env["/Users/x/K"] = 1;') });
+    expect(gaps(write)).toEqual([]);
+    const compound = await scan({ "wrangler.jsonc": JSON.stringify({ name: "w", main: "src/index.ts" }), "src/index.ts": code('env["/Users/x/K"] += 1;') });
+    expect(gaps(compound)).toHaveLength(1);
+  });
+});

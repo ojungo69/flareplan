@@ -419,14 +419,14 @@ function valueAt(root: Obj, path: (string | number)[]): unknown {
  * stay, since later properties win in JavaScript, and every other key goes. Otherwise the path is a non-literal value
  * and its parent is the container, emptied whole: spec §8.1 makes every key of it unknown.
  */
-function clearContainer(root: Obj, path: (string | number)[], kept: string[] | undefined): { container: (string | number)[]; dropped: string[] } {
+function clearContainer(root: Obj, path: (string | number)[], kept: string[] | undefined, configDir: string): { container: (string | number)[]; dropped: string[] } {
   const here = valueAt(root, path);
   const holder = isObj(here) || Array.isArray(here);
   const container = holder ? path : path.slice(0, -1);
   const target = holder ? here : valueAt(root, container);
   const keep = new Set(holder ? (kept ?? []) : []);
   const { scope, rel } = scopeOf(container);
-  const dropped = homeDropped(target, keep, rel, scope === null);
+  const dropped = homeDropped(target, keep, rel, scope === null, configDir);
   if (Array.isArray(target)) target.length = 0;
   else if (isObj(target)) for (const k of Object.keys(target)) if (!keep.has(k)) delete target[k];
   return { container, dropped };
@@ -437,11 +437,11 @@ function clearContainer(root: Obj, path: (string | number)[], kept: string[] | u
  * listed though it is gone (decision 21): each key whose value holds one by its name, HOME_UNKNOWN_KEY for a key whose
  * own name does, and "*" when an entry of a list does. Of a scope's `vars`, only the names count (see scopeKeyHolds).
  */
-function homeDropped(target: unknown, keep: ReadonlySet<string>, rel: readonly (string | number)[], top: boolean): string[] {
+function homeDropped(target: unknown, keep: ReadonlySet<string>, rel: readonly (string | number)[], top: boolean, configDir: string): string[] {
   if (rel[0] === "vars") return varNamesDropped(target, keep, rel);
-  if (Array.isArray(target)) return target.some(holdsHomeDeep) ? ["*"] : [];
+  if (Array.isArray(target)) return target.some(entryHolds(rel, configDir)) ? ["*"] : [];
   if (!isObj(target)) return [];
-  const holds = droppedKeyHolds(rel, top);
+  const holds = droppedKeyHolds(rel, top, configDir);
   return Object.keys(target)
     .filter((k) => !keep.has(k) && holds(k, target[k]))
     .map((k) => (home(k) ? HOME_UNKNOWN_KEY : k));
@@ -449,29 +449,53 @@ function homeDropped(target: unknown, keep: ReadonlySet<string>, rel: readonly (
 
 /**
  * How a key of a cleared container holds a home path: as a key of a scope, as an environment of `env` (only the top
- * level's `env` maps environments), or plainly.
+ * level's `env` maps environments), as a key of a D1 binding, or as written.
  */
-function droppedKeyHolds(rel: readonly (string | number)[], top: boolean): (k: string, x: unknown) => boolean {
-  if (rel.length === 0) return (k, x) => scopeKeyHolds(k, x, top);
-  if (top && rel.length === 1 && rel[0] === "env") return (name, e) => home(name) || envScopeHolds(e);
-  return (k, x) => home(k) || holdsHomeDeep(x);
+function droppedKeyHolds(rel: readonly (string | number)[], top: boolean, configDir: string): (k: string, x: unknown) => boolean {
+  if (rel.length === 0) return (k, x) => scopeKeyHolds(k, x, top, configDir);
+  if (top && rel.length === 1 && rel[0] === "env") return (name, e) => home(name) || envScopeHolds(e, configDir);
+  const paths = rel.length === 2 && rel[0] === "d1_databases" ? D1_PATHS : NO_PATHS;
+  return (k, x) => keyHolds(k, x, paths, configDir);
 }
+
+// The keys the reader reads as paths, resolved against the config's directory, by their position: a scope's main and
+// tsconfig, a D1 binding's migrations paths. Any other string is checked as written.
+const SCOPE_PATHS: ReadonlySet<string> = new Set(["main", "tsconfig"]);
+const D1_PATHS: ReadonlySet<string> = new Set(["migrations_dir", "migrations_pattern"]);
+const NO_PATHS: ReadonlySet<string> = new Set();
+
+/** Whether key `k` holds a home path, where `paths` are the keys the reader reads as paths at its position. */
+function keyHolds(k: string, x: unknown, paths: ReadonlySet<string>, configDir: string): boolean {
+  if (home(k)) return true;
+  return paths.has(k) && typeof x === "string" ? holdsHomePath(x, configDir) : holdsHomeDeep(x);
+}
+
+/** Whether an entry of `d1_databases` holds a home path, with its migrations paths read as paths. */
+const d1EntryHolds = (configDir: string) => (entry: unknown): boolean =>
+  isObj(entry) ? Object.entries(entry).some(([k, x]) => keyHolds(k, x, D1_PATHS, configDir)) : holdsHomeDeep(entry);
+
+/** How an entry of a cleared list holds a home path: a D1 binding as above, any other as written. */
+const entryHolds = (rel: readonly (string | number)[], configDir: string) =>
+  rel.length === 1 && rel[0] === "d1_databases" ? d1EntryHolds(configDir) : holdsHomeDeep;
 
 /**
  * Whether a key of a scope (the top level or an environment) holds a home path in what the reader reads. Of the scope's
  * `vars`, only the names: a var's value is kept as its type and length only, so a home path in it is read (decision 21).
  * The rule goes by position: a key named `vars` anywhere else, or an environment named `vars`, is read as any other;
  * so is a key named `env` inside an environment (`top` is false there): only the top level's `env` maps environments.
+ * Its main and tsconfig, and its D1 bindings' migrations paths, are checked as the reader reads them (SCOPE_PATHS).
  */
-function scopeKeyHolds(k: string, x: unknown, top: boolean): boolean {
+function scopeKeyHolds(k: string, x: unknown, top: boolean, configDir: string): boolean {
   if (home(k)) return true;
   if (k === "vars") return isObj(x) && Object.keys(x).some(home);
-  if (top && k === "env") return isObj(x) ? Object.entries(x).some(([name, e]) => home(name) || envScopeHolds(e)) : holdsHomeDeep(x);
-  return holdsHomeDeep(x);
+  if (top && k === "env") return isObj(x) ? Object.entries(x).some(([name, e]) => home(name) || envScopeHolds(e, configDir)) : holdsHomeDeep(x);
+  if (k === "d1_databases" && Array.isArray(x)) return x.some(d1EntryHolds(configDir));
+  return keyHolds(k, x, SCOPE_PATHS, configDir);
 }
 
 /** Whether an environment's own keys hold a home path in what the reader reads. */
-const envScopeHolds = (scope: unknown) => (isObj(scope) ? Object.entries(scope).some(([k, x]) => scopeKeyHolds(k, x, false)) : holdsHomeDeep(scope));
+const envScopeHolds = (scope: unknown, configDir: string) =>
+  isObj(scope) ? Object.entries(scope).some(([k, x]) => scopeKeyHolds(k, x, false, configDir)) : holdsHomeDeep(scope);
 
 /** Of a cleared `vars`, only a var's name counts, and inside a var's value nothing does (decision 21). */
 function varNamesDropped(target: unknown, keep: ReadonlySet<string>, rel: readonly (string | number)[]): string[] {
@@ -551,8 +575,11 @@ function lostKeyOf(rel: (string | number)[], kept: string[] | undefined): string
   return "queues";
 }
 
+/** Whether `path` sits under an environment whose name holds a home path: that environment is not read. */
+const underHomeEnv = (path: (string | number)[]) => path[0] === "env" && typeof path[1] === "string" && home(path[1]);
+
 /** Clears what each non-literal part leaves unknown in `root`, and lists the keys it leaves unread. */
-function clearDynamic(root: Obj, dynamic: RawConfigRead["dynamic"], known: (key: string) => boolean): Lost {
+function clearDynamic(root: Obj, dynamic: RawConfigRead["dynamic"], known: (key: string) => boolean, configDir: string): Lost {
   const out: Lost = { lost: new Map(), homeLost: new Map(), cleared: new WeakSet() };
   const add = (map: Map<string | null, Set<string>>, scope: string | null, key: string) => map.set(scope, (map.get(scope) ?? new Set()).add(key));
   // A key FlarePlan lists, or a section it knows, keeps its name (one that declares no binding hides none); any other
@@ -560,7 +587,12 @@ function clearDynamic(root: Obj, dynamic: RawConfigRead["dynamic"], known: (key:
   const homeKey = (key: string) => (HOME_CHECKED.includes(key) || known(key) ? key : HOME_UNKNOWN_KEY);
   for (const d of dynamic) {
     const path = parsePathKey(d.path);
-    const { container, dropped } = clearContainer(root, path, d.kept);
+    // The environment is not read (the top level lists `env` for the home path), and none of its siblings is lost to it.
+    if (underHomeEnv(path)) {
+      add(out.homeLost, null, "env");
+      continue;
+    }
+    const { container, dropped } = clearContainer(root, path, d.kept, configDir);
     const held = valueAt(root, container);
     if (isObj(held)) out.cleared.add(held);
     const parent = upToHome(container);
@@ -578,6 +610,9 @@ function clearDynamic(root: Obj, dynamic: RawConfigRead["dynamic"], known: (key:
   return out;
 }
 
+/** Whether `env`, or one of its environments, is not an object and holds a home path: it is not read, nor kept. */
+const envShapeHolds = (env: unknown) => (isObj(env) ? Object.values(env).some((e) => !isObj(e) && holdsHomeDeep(e)) : holdsHomeDeep(env));
+
 /** The top level, with what is unread there: a non-literal part, a home path, an `env` that is not read. */
 function topEnvOf(root: Obj, dyn: Lost, envsUnread: boolean, configDir: string): EnvConfig {
   const top = envOf("default", root, root, [], dyn.cleared, configDir);
@@ -586,7 +621,9 @@ function topEnvOf(root: Obj, dyn: Lost, envsUnread: boolean, configDir: string):
   if (root.env !== undefined && !isObj(root.env)) top.unresolved.push({ key: "env", reason: "env is not an object, so its environments are not known" });
   // A spread over the whole top level may set `env` too: unless one is written after it, the environments are not known.
   if (root.env === undefined && dyn.lost.get(null)?.has("*")) addUnresolved(top.unresolved, "env", DYNAMIC_REASON);
-  // An environment whose name holds a home path is not read: its key, `env`, is unresolved as a computed one is.
+  // An environment whose name holds a home path is not read: its key, `env`, is unresolved as a computed one is. So is
+  // an `env`, or an environment, that is not an object and holds one (a string, a list): the caller decides that
+  // before the clear, which may empty what it holds.
   if (envsUnread) addUnresolved(top.unresolved, "env", HOME_PATH_REASON);
   if (Object.keys(root).some(home)) addUnresolved(top.unresolved, HOME_UNKNOWN_KEY, HOME_PATH_REASON);
   if (home(root.compatibility_date)) addUnresolved(top.unresolved, "compatibility_date", HOME_PATH_REASON);
@@ -686,6 +723,12 @@ function copyFromTop(name: string, own: Obj, open: boolean, unresolved: Unresolv
   return { effective, copied, inheritedKeys };
 }
 
+/**
+ * Whether a named environment builds its Worker name from the top level's (<top name>-<env>): it has no name of its
+ * own, written as a string (as envOf reads one) or set by a part that is not literal.
+ */
+const namesFromTop = (own: Obj, open: boolean, envLost: ReadonlySet<string>) => !open && typeof own.name !== "string" && !envLost.has("name");
+
 /** Whether a named environment takes its main from the top level, or may take one a non-literal part sets there. */
 function inheritsMain(own: Obj, effective: Obj, open: boolean, envLost: ReadonlySet<string>, lostTop: ReadonlySet<string>): boolean {
   if (Object.hasOwn(own, "main")) return false;
@@ -715,6 +758,8 @@ function namedEnvOf(name: string, raw: unknown, ctx: EnvContext): { env: EnvConf
   for (const k of envLost) unresolved.push({ key: k, reason: DYNAMIC_REASON });
   for (const k of ctx.dyn.homeLost.get(name) ?? []) addUnresolved(unresolved, k, HOME_PATH_REASON);
   if (home(effective.compatibility_date)) addUnresolved(unresolved, "compatibility_date", HOME_PATH_REASON);
+  const topNameHome = home(ctx.root.name) || (ctx.dyn.homeLost.get(null)?.has("name") ?? false);
+  if (namesFromTop(own, open, envLost) && topNameHome) unresolved.push({ key: "name", reason: HOME_PATH_REASON, inherited: true });
   const mainInherited = inheritsMain(own, effective, open, envLost, ctx.lostTop);
   // An environment whose own keys are not all known may set its own name: none is guessed for it.
   const env = envOf(name, effective, ctx.root, unresolved, ctx.dyn.cleared, ctx.configDir, open, mainInherited, inheritedKeys);
@@ -743,11 +788,13 @@ export function normalizeConfig(
   // Own keys only: a config key named `constructor` must not find Object.prototype's.
   const known = (key: string) => Object.hasOwn(table.keys, key);
   const status = (key: string) => (known(key) ? table.keys[key]!.status : "unknown");
-  const dyn = clearDynamic(root, read.dynamic, known);
+  // Before the clear, which may empty an environment that is no object and holds a home path.
+  const envShapeHome = envShapeHolds(root.env);
+  const dyn = clearDynamic(root, read.dynamic, known, configDir);
   // An environment whose name holds a home path is not read.
   const envs = Object.entries(isObj(root.env) ? root.env : {});
   const envsRead = envs.filter(([name]) => !home(name));
-  const topEnv = topEnvOf(root, dyn, envsRead.length < envs.length, configDir);
+  const topEnv = topEnvOf(root, dyn, envsRead.length < envs.length || envShapeHome, configDir);
   const lostTop = dyn.lost.get(null) ?? new Set<string>();
   const topTs = topTsOf(root, topEnv.unresolved, lostTop, configDir, status("tsconfig"));
   const ctx: EnvContext = { root, dyn, lostTop, topTs, known, status, configDir };

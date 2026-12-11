@@ -154,10 +154,19 @@ function resolvedHolds(value: string, resolved: string | null): boolean {
 // A path that starts with a dot segment, as written or as output shows it.
 const DOT_START = /^\.{1,2}[\\/]/;
 
+// One separator for each run, so a leading `..//..` is stripped whole when the path is rooted (`..//../Users/a`).
+const oneSeparator = (p: string) => p.replace(/[\\/]{2,}/g, "/");
+/** rootedHolds, for display: separator runs collapsed first, as written and as output shows it. */
+const rootedShows = (p: string) => rootedHolds(oneSeparator(p)) || rootedHolds(oneSeparator(shownForm(p)));
+
+const showsAsWritten = (value: string, configDir: string): boolean =>
+  holdsHomePath(value, configDir) || ((DOT_START.test(value) || DOT_START.test(shownForm(value))) && rootedShows(value));
+
 /**
  * Whether a config path, shown as text, would spell a home path: as holdsHomePath, and also, for a path that starts
  * with a dot segment, rooted, so `./Users/a/../../src/x.ts` is read (it is `src/x.ts`) but its text is never shown.
- * Any other path inside the repository shows as written: `home/index.ts` names the repository's home/ directory.
+ * Any other path inside the repository shows as written: `home/index.ts` names the repository's home/ directory. Also
+ * checked with every control character dropped, as JSON output's last redaction pass may print it (core/output.ts).
  */
 export const showsHomePath = (value: string, configDir: string): boolean =>
-  holdsHomePath(value, configDir) || ((DOT_START.test(value) || DOT_START.test(shownForm(value))) && rootedHolds(value));
+  showsAsWritten(value, configDir) || showsAsWritten(value.replace(UNSAFE, ""), configDir);

@@ -153,3 +153,21 @@ describe("delta review of PR #19", () => {
     expect(holdsHomePath("/Us\ners/alice/file sk-abcdefghij\nklmnopqrst")).toBe(true);
   });
 });
+
+describe("CodeRabbit on PR #19, second pass", () => {
+  it("a path with a run of separators among its leading dot segments is not shown when it spells a home path, and is still read", () => {
+    expect(showsHomePath("..//../Users/x/migrations", "deploy/nested")).toBe(true);
+    expect(holdsHomePath("..//../Users/x/migrations", "deploy/nested")).toBe(false);
+  });
+});
+
+// JSON output's last redaction pass may drop every control character before it prints a value (core/output.ts): a path
+// split by a tab or a newline must not show as a home path that way.
+describe("the display check, as JSON's last redaction pass prints a value", () => {
+  it("also checks the form with every control character dropped", () => {
+    expect(showsHomePath(".\t./Users/a/sk-abcdefghij\tklmnopqrst", ".")).toBe(true);
+    expect(showsHomePath("src/..\t/../Users/a/sk-abcdefghij\tklmnopqrst", ".")).toBe(true);
+    expect(showsHomePath("home/index.ts", ".")).toBe(false);
+  });
+});
+
