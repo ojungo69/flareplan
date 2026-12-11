@@ -6,6 +6,13 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `discover REQ-… --updates` and `changes --updates` read recent entries from the official Cloudflare Changelog,
+  Cloudflare Blog and Wrangler release notes. `--grep <term>` searches those windows locally. Discovery also links
+  to matching uncatalogued products and reports the size of the catalog and Directory listing. Publication leads
+  carry separate source coverage and leave existing capability judgments intact.
+
 ### Fixed
 
 - `binding.declared-vs-used` (version 44) keeps the run open for a computed binding name or an env handoff the

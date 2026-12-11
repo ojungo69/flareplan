@@ -1,7 +1,7 @@
 {
   "name": "flareplan",
   "version": "0.2.0",
-  "description": "Evidence-carrying, re-verifiable design decisions for Cloudflare Workers projects",
+  "description": "Compare Cloudflare services against project requirements using current evidence and track changes to the decision",
   "author": {
     "name": "The FlarePlan authors"
   },

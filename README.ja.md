@@ -3,18 +3,25 @@
 [![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Cloudflare Workers のプロジェクトの設計判断を、根拠と一緒に記録し、前提が変わったら確かめ直すための道具。
+FlarePlan は、エージェントがプロジェクトの要件に合う Cloudflare サービスを選び、サービスの追加や仕様変更に合わせて選び直すためのツールです。
 
 FlarePlan は、コーディングエージェントのためのコマンドラインツールと Claude Code の Skill です。エージェントは、これを使って次のことをします。
 
-- 業務の決まりを要件にし、候補の設計を見る（いまの設計を続ける案も必ず入る）。
+- 業務の決まりを要件にし、現状維持を含む各案について、必要な能力と適用条件を比較する。
+- Cloudflare の Changelog、Blog、Wrangler のリリースノートから、新サービスや既存サービスの更新を見つける。
 - 判断を、Cloudflare の公式文書からの引用と、プロジェクトのコードのキーと一緒に記録する。
 - 危うい部分を、登録したテストで証明する（陰性対照でも走らせる）。
 - コード、アカウント、文書が変わったら、まとめて確かめ直す。
 
-FlarePlan は自分では決めません。エージェントの提案を確かめ、確かめられたこと、推測にとどまること、分からないことを分けて示し、それぞれの次の一手を Action として返します。
+個々の製品を調べる際には Cloudflare 公式の MCP・スキル・プラグインを使えます。FlarePlan はそこで得た情報をプロジェクトの要件・コード・代替案と結び付け、エージェントが選定理由を説明できるようにします。
 
 ## 何に使うか
+
+新しくサービスを選ぶときは `flareplan discover REQ-… --updates --json` を使います。たとえば `--grep Artifacts` を付けると、最近の発表の見出し・抜粋と、Directory の未分類項目を検索できます。検索語を外部には送りません。
+
+`selection_scope` はカタログの製品数と Directory で読めた項目数を示します。`updates.sources` には窓口別の取得結果・未読・上限が出ます。各項目の `ref` から `untrusted[]` の見出し、リンク、抜粋、提供されていれば公開日を引けます。対象は Changelog の最新ページ、Blog の現在のフィード、Wrangler の直近最大 500 バージョンで、各窓口から最大 5 件を表示します。
+
+見つけた製品の提供段階・制限・料金を一次情報で調べ、根拠を `sources add` で引用して提案の候補に加えます。カタログ外の製品もこの形で検討できます。必須要件の `supports` 判定を受理するには、各能力についてカタログでその製品に結び付いた現行の事実が必要です。[公式 Changelog](https://developers.cloudflare.com/changelog/)、[Cloudflare Blog](https://blog.cloudflare.com/)、[Wrangler のリリースノート](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md)
 
 - 後まで持ちこたえる必要のある判断:「2 人の客が同じ枠を取れてしまわないか」「このキルスイッチは十分に速く効くか」「staging が本番のデータを読まないか」。
 - Worker の設定、コード、アカウントを、業務の決まりに照らしたレビュー。
@@ -118,7 +125,7 @@ flareplan inspect --account --json        # 任意: cf でアカウントを読�
 判断して記録する:
 
 ```sh
-flareplan discover REQ-… --json
+flareplan discover REQ-… --updates --json
 flareplan proposal new REQ-… --key booking-write-path --json      # 雛形の TODO をすべて埋める
 flareplan review .flareplan/inputs/proposals/booking-write-path.json --json   # 判断を記録し、ADR を書く
 flareplan next --for REQ-… --json                                  # 証明の義務のテストの雛形
@@ -138,7 +145,7 @@ flareplan attest OBL-… --json                                      # 登録し
 ```sh
 flareplan check --json                                   # 変わった部分だけを確かめ直す
 flareplan check --full --json                            # すべての判断と、人が判定する手動の条件も
-flareplan sources sync --json && flareplan changes --json  # 判断に関わる文書の変更
+flareplan sources sync --json && flareplan changes --updates --json  # 判断の根拠を再確認し、最近の発表を調べる
 flareplan report --format html > report.html             # JavaScript の無い 1 ファイル。終了コードが 4（Action が残る）
                                                          # や 1（数えた fail がある）でも書かれる
 ```

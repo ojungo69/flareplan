@@ -2,7 +2,7 @@
   "name": "flareplan",
   "owner": { "name": "The FlarePlan authors" },
   "metadata": {
-    "description": "FlarePlan for Claude Code: evidence-carrying, re-verifiable design decisions for Cloudflare Workers projects."
+    "description": "FlarePlan helps Claude Code compare Cloudflare services and revisit the choice as capabilities and requirements change."
   },
   "plugins": [
     {

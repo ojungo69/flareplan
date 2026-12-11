@@ -3,17 +3,18 @@
 [![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Design decisions for Cloudflare Workers projects, with the evidence behind them, re-checked when a premise changes.
+FlarePlan helps coding agents choose Cloudflare services that fit a project's requirements and revisit the choice as Cloudflare changes.
 
 FlarePlan is a command-line tool and a Claude Code skill for coding agents. An agent uses it to:
 
-- turn a business rule into a requirement and see the candidate designs, always including keeping the current one;
+- compare keeping the current design with alternatives on required capabilities, conditions and evidence;
+- find recently announced services and changes in the Cloudflare Changelog, Blog and Wrangler release notes;
 - record the decision with quotes from Cloudflare's documentation and keys into the project's own code;
 - prove the risky parts with registered tests that also run against a negative control;
 - re-check all of it later, when the code, the account or the documentation changes.
 
-FlarePlan decides nothing itself. It checks what the agent proposes, says what is verified, what is only inferred and
-what is unknown, and gives the next step for each as an Action.
+Use Cloudflare's official MCP servers, skills and plugins to investigate individual products. FlarePlan connects
+those findings to the project's requirements, code and alternatives so the agent can explain its choice.
 
 ## What it is for
 
@@ -21,6 +22,19 @@ what is unknown, and gives the next step for each as an Action.
   "does staging read production data?".
 - Reviews of a Worker's configuration, code and account against its business rules.
 - Knowing when a past decision needs another look, and why.
+
+For a new selection, run `flareplan discover REQ-… --updates --json`. Add `--grep Artifacts`, for example, to
+search recent titles and excerpts and find matching uncatalogued Directory entries. The search term stays local.
+`selection_scope` reports the catalog size and how many Directory entries were read. `updates.sources` reports
+each publication window separately, including failures and limits. Follow an item's `ref` into `untrusted[]` for
+its title, link, excerpt and publication date where supplied. The windows cover the latest Changelog page, the
+current Blog feed and up to 500 Wrangler versions, with up to five matches per source.
+
+Check a lead's availability, limits and price in primary sources. Register the relevant quote with `sources add`
+and record the option as a proposal candidate. A service outside the built-in catalog can be investigated this
+way. Accepting a `supports` judgment on a must requirement still requires a current catalog-linked fact for each
+required capability. [Cloudflare Changelog](https://developers.cloudflare.com/changelog/),
+[Cloudflare Blog](https://blog.cloudflare.com/), [Wrangler release notes](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md).
 
 The rules it runs, and the facts behind each, are listed in [docs/rules.md](https://github.com/ojungo69/flareplan/blob/main/docs/rules.md).
 
@@ -151,7 +165,7 @@ Queues question goes under `queue_answers`, keyed by environment and queue, for 
 Decide and record:
 
 ```sh
-flareplan discover REQ-… --json
+flareplan discover REQ-… --updates --json
 flareplan proposal new REQ-… --key booking-write-path --json      # then fill in every TODO
 flareplan review .flareplan/inputs/proposals/booking-write-path.json --json   # records the decision, writes an ADR
 flareplan next --for REQ-… --json                                  # test templates for the proof obligations
@@ -191,7 +205,7 @@ Later:
 ```sh
 flareplan check --json                                   # re-checks only what changed
 flareplan check --full --json                            # also every decision, and the manual conditions a person judges
-flareplan sources sync --json && flareplan changes --json  # documentation changes that touch a decision
+flareplan sources sync --json && flareplan changes --updates --json  # recheck decision evidence and inspect recent releases
 flareplan report --format html > report.html             # one static file, no JavaScript; written even when
                                                          # it exits 4 (Actions remain) or 1 (a counted fail)
 ```

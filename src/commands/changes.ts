@@ -14,6 +14,7 @@ import { AccountRegistryUnreadableError, loadLatestAccountSnapshot } from "../co
 import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
 import { unclassifiedProducts } from "../discover/discover.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
+import { publicationFlags, publicationQuery, publicationResults } from "./publications.ts";
 import { VERDICTS } from "./change.ts";
 
 type DirectoryState = { status: "ok" } | { status: "unavailable"; reason: "fetch_failed" | "http_status" | "no_entries" };
@@ -36,8 +37,9 @@ async function readDirectory(fetcher: Parameters<Command>[1]["fetcher"]): Promis
  * decisions, and lists Directory products the catalog does not know. No semantic judgement; it runs unattended.
  */
 export const changes: Command = (argv, ctx) =>
-  runCommand(ctx, "changes", argv, {}, async ({ flags, positionals }) => {
+  runCommand(ctx, "changes", argv, publicationFlags, async ({ flags, positionals }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ").slice(0, 80) });
+    const query = publicationQuery(flags);
     const root = await stateRootFor(flags, ctx);
     const { account, repair } = await loadLatestAccountSnapshot(root).then((account) => ({ account, repair: null })).catch((error: unknown) => {
       if (!(error instanceof AccountRegistryUnreadableError)) throw error;
@@ -50,7 +52,7 @@ export const changes: Command = (argv, ctx) =>
     const results = await runChecks(model, rulesToRun, fileCheckCache(root));
     const created = await computeImpacts(root, model, ctx.now, results, deferredRules);
     const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
-    const { state, entries } = await readDirectory(ctx.fetcher);
+    const [{ state, entries }, publications] = await Promise.all([readDirectory(ctx.fetcher), publicationResults(ctx, query, ["changes"])]);
     const fresh = unclassifiedProducts(entries, model.catalog);
 
     const actions: Action[] = open.map((i) =>
@@ -94,11 +96,11 @@ export const changes: Command = (argv, ctx) =>
     );
     return {
       parts: {
-        results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug) }],
-        actions,
+        results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug), ...publications.fields }],
+        actions: [...actions, ...publications.actions],
         errors: [],
-        untrusted,
-        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length}.${repair ? " Account registry unreadable; account-dependent rule status comparison deferred." : ""} Directory diff is against the catalog.`,
+        untrusted: [...untrusted, ...publications.untrusted],
+        summary: `new impacts ${created.length}, open ${open.length}, directory ${state.status}, unclassified ${fresh.length}, actions ${actions.length + publications.actions.length}.${repair ? " Account registry unreadable; account-dependent rule status comparison deferred." : ""} Directory diff is against the catalog.${publications.summary}`,
       },
       render: renderChanges,
     };

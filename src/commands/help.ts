@@ -20,7 +20,7 @@ export const HELP = {
     summary: "Answers a requirement's question; links code to it, or removes a link.",
     usage: ["flareplan req answer REQ-… Q-… --value <v>", "flareplan req link REQ-… --code <key>", "flareplan req unlink REQ-… --code <key>"],
   },
-  discover: { summary: "Candidate designs, the status quo included, with the facts behind each capability.", usage: ["flareplan discover REQ-…"] },
+  discover: { summary: "Compare Cloudflare designs against a requirement and find recent official announcements to investigate.", usage: ["flareplan discover REQ-… [--updates] [--grep <term>]"] },
   proposal: {
     summary: "Scaffolds a proposal; checks one.",
     usage: ["flareplan proposal new REQ-… --key <key>", "flareplan proposal validate <proposal.json>"],
@@ -65,7 +65,7 @@ export const HELP = {
       "flareplan sources show <url> [--grep <word>]",
     ],
   },
-  changes: { summary: "Impacts of changes on recorded decisions.", usage: ["flareplan changes"] },
+  changes: { summary: "Impacts on recorded decisions, with optional recent Cloudflare announcements and Wrangler release notes.", usage: ["flareplan changes [--updates] [--grep <term>]"] },
   change: { summary: "The agent's verdict on one impact.", usage: ["flareplan change triage IMP-… --verdict <verdict>"] },
   cost: { summary: "A price-list estimate from usage.yaml, never an invoice.", usage: ["flareplan cost [--account]"] },
   report: { summary: "The records as Markdown, JSON or HTML; Actions and exit code as for check without --full.", usage: ["flareplan report [--format md|json|html]"] },
