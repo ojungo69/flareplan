@@ -6,6 +6,12 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The Release workflow staged nothing: `npm stage publish` read the packed tarball's path,
+  `package/flareplan-<version>.tgz`, as a GitHub repository. It now passes `./package/…`. 0.2.0 was published by hand
+  from the tarball the workflow had tested and packed (CONTRIBUTING.md, "Releasing").
+
 ## [0.2.0] - 2026-12-11
 
 **Rule versions in 0.2.0** (the final `version` of each rule whose version differs from v0.1.0's, which is in
