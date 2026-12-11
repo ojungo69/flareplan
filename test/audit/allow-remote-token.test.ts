@@ -628,15 +628,22 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
     it("C10, U2: explain-code says what each E_REMOTE_BINDING refusal needs", () => {
       const { en, ja } = EXPLANATIONS.E_REMOTE_BINDING;
       expect(en.fix).toContain("got config_unresolved: resolve the config first");
-      expect(en.fix).toContain("got --remote: remove --remote from whichever source supplies it: the registered test's arguments or the configured runner command");
+      expect(en.fix).toContain("got --remote: no token is issued, because the config names no binding it would reach; remove --remote as above.");
       expect(en.fix).toContain("a refusal that lists bindings, a key that FlarePlan's copy of Wrangler's config schema does not know, or a level-2 or level-3 obligation");
-      expect(en.fix).toContain("Whatever got shows, if --remote is in the test's arguments or the configured runner command, remove it from whichever source supplies it");
+      // A local run removes --remote; an intended remote run changes nothing, since the token covers the arguments.
+      expect(en.fix).toContain("To run the test locally, set remote to false for the test's environment and remove --remote (or --remote=...) from whichever source supplies it: the registered test's arguments or the configured runner command.");
+      expect(en.fix).toContain("change nothing and run the refusal's Action as it is");
+      expect(en.fix).toContain("a change to the test's arguments or the runner command changes the token");
+      expect(en.fix).not.toContain("Whatever got shows");
       expect(en.fix).toContain("split on commas and trimmed");
       expect(en.fix).toContain("names do not check the config again");
       expect(ja.fix).toContain("config_unresolved");
-      expect(ja.fix).toContain("登録したテストの引数か、設定した実行器のコマンドの、--remote を与えている方から外して");
+      expect(ja.fix).toContain("got が --remote のときは、その実行が触れるバインディングを設定が名指していないので、印は出ません。上のとおり --remote を外してください。");
       expect(ja.fix).toContain("FlarePlan が持つ Wrangler の設定スキーマの写しが知らない鍵");
-      expect(ja.fix).toContain("got が何であっても、テストの引数か設定した実行器のコマンドに --remote があれば、与えている方から外して");
+      expect(ja.fix).toContain("テストを手元で動かすなら、テスト用の環境で remote を false にし、--remote（--remote=… も）を、与えている方（登録したテストの引数か、設定した実行器のコマンド）から外してください。");
+      expect(ja.fix).toContain("何も変えずに、断ったときの Action をそのまま実行してください");
+      expect(ja.fix).toContain("テストの引数か実行器のコマンドを変えると、印も変わります");
+      expect(ja.fix).not.toContain("got が何であっても");
       expect(ja.fix).toContain("コンマ");
     });
 
