@@ -30,20 +30,30 @@ async function createOnMiss(target: string): Promise<void> {
     try {
       return await real.realpath(...args);
     } catch (error) {
-      if (args[0] === target && (error as NodeJS.ErrnoException).code === "ENOENT") await real.mkdir(target);
+      if (args[0] === target && (error as NodeJS.ErrnoException).code === "ENOENT") await real.mkdir(target, { recursive: true, mode: 0o700 });
       throw error;
     }
   });
 }
 
-it("initializes the shared home while another initializer may create the same directory", async () => {
+it.each(["home", "nested/home"])("initializes the shared %s while another initializer may create the same directory", async (location) => {
   const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-  const home = join(dir, "home");
+  const home = join(dir, location);
   vi.stubEnv("FLAREPLAN_HOME", home);
   await createOnMiss(home);
   const root = await resolveStateRoot({ repo: dir });
   expect(root.home).toBe(await real.realpath(home));
   expect((await real.stat(root.privateDir)).isDirectory()).toBe(true);
+});
+
+it("retains the dangling-link refusal for a user-selected home with a missing parent target", async () => {
+  const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const missing = join(dir, "missing");
+  const parent = join(dir, "linked-parent");
+  await real.symlink(missing, parent, "dir");
+  vi.stubEnv("FLAREPLAN_HOME", join(parent, "home"));
+  await expect(resolveStateRoot({ repo: dir })).rejects.toMatchObject({ code: "E_SYMLINK" });
+  await expect(real.lstat(missing)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("keeps refusing a project-controlled state path that appears during validation", async () => {

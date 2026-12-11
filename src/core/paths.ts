@@ -83,10 +83,10 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
   if (root === inRepo) {
     // The allowed repo state root is established. Concurrent initializers can now create the user-selected home atomically.
     try {
-      await mkdir(homePath, { mode: 0o700 });
+      await mkdir(homePath, { recursive: true, mode: 0o700 });
     } catch (error) {
-      // An existing leaf still gets the normal path checks. A missing parent uses the original nested-home path.
-      if (errno(error) !== "EEXIST" && errno(error) !== "ENOENT") throw error;
+      // A dangling link or a file at the chosen location still goes through the path checks below.
+      if (!["EEXIST", "ENOENT", "ENOTDIR"].includes(errno(error) ?? "")) throw error;
     }
   }
   const home = await realpathLoose(homePath);
