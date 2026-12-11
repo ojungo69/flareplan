@@ -144,12 +144,13 @@ All notable changes to FlarePlan are recorded here. The format follows
   `explain-code E_REMOTE_BINDING` says what each refusal needs. As decision 16 has it for the other commands,
   `untrusted[]` lists each text once, and a refusal for a part of the config attest cannot read lists the environment
   names its errors' paths show; when a line is left out for a home path its parts spell once joined, what its errors
-  show is listed on its own, as it is for a line output cannot show in full: each text whole (a binding's or key's
-  name when `got` shows it, and the key path), never a piece of a longer string, and never one whose shown form holds
-  a home path; `explain` lists each name once. The rules whose results a home path in one of the new fields changes go
-  up a version (`config.coverage` 3, `binding.remote-to-prod` 14, `binding.declared-vs-used` 43, `evidence.integrity`
-  17, `kv.atomic-requirement` 29, `d1.check-then-act` 61, `kv.flag-propagation` 54, `queues.batch-redelivery` 52,
-  `queues.idempotency` 44; `docs/superpowers/specs/2026-12-10-trust-decisions.md`, decision 20; issue #15).
+  show is listed on its own, as it is for a line output cannot show in full: each text whole (the key path, and the
+  name `got` shows, which for a key FlarePlan does not know is its last dotted part when that is shaped like a name),
+  no other piece of a longer string, and never one whose shown form holds a home path; `explain` lists each name once.
+  The rules whose results a home path in one of the new fields changes go up a version (`config.coverage` 3,
+  `binding.remote-to-prod` 14, `binding.declared-vs-used` 43, `evidence.integrity` 17, `kv.atomic-requirement` 29,
+  `d1.check-then-act` 61, `kv.flag-propagation` 54, `queues.batch-redelivery` 52, `queues.idempotency` 44;
+  `docs/superpowers/specs/2026-12-10-trust-decisions.md`, decision 20; issue #15).
 
 ### Fixed
 
