@@ -370,7 +370,8 @@ export async function walkSources(
           for (const { label, raw } of labels) {
             notExamined.push({ item: label.slice(0, 300), reason });
             if (raw !== null && !containsHomePath(path)) {
-              untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: raw.slice(0, 300) });
+              // Whole, as inspect lists it: buildEnvelope cuts each entry after it redacts it.
+              untrusted.push({ source: label, provenance: "observed", text: raw });
             }
           }
         }

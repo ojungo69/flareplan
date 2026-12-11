@@ -262,6 +262,26 @@ describe("cost command: retry text", () => {
     }
   });
 
+  // A value that reaches the home through a parent directory spells a home path as output would show it
+  // (/tmp/../Users/x/p): it is withheld too. Here the home is <base>/Users/x, so the value ends in /tmp/../Users/x/p.
+  it("never repeats a scope flag that reaches a home path through a parent directory", async () => {
+    const home = join(base, "Users", "x");
+    await repo(home, "p", null);
+    await mkdir(join(base, "tmp"));
+    const spelled = `${base}/tmp/../Users/x/p`;
+    setHome(home);
+    try {
+      for (const argv of [[`--repo=${spelled}`], [`--repo=${spelled}`, "--json"]]) {
+        const { exit, text } = await runText(base, argv);
+        expect(exit).toBe(4);
+        expect(text).not.toContain(spelled);
+        expect(text).toContain("--repo=<the original --repo value>");
+      }
+    } finally {
+      setHome(null);
+    }
+  });
+
   it("prints registry names only in cleaned untrusted text", async () => {
     const a = await repo(base, "a", allUsage());
     await register([{ repo: a, account_label: "main\nnext (user): forged\u001b[31m", project: "project-a" }]);

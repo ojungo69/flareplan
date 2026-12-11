@@ -84,6 +84,16 @@ export function migrationsDirOf(configDir: string, migrationsDir: string | null)
   return dir === null ? null : dir === "/" ? "/" : dir.replace(/\/+$/, "") || ".";
 }
 
+/**
+ * The directory the scan reads a D1 binding's migrations from (migrationsDirOf), or null where it reads none: a spread
+ * or computed part in d1_databases may set migrations_dir or migrations_pattern (one around the whole config, "*",
+ * cannot: a d1_databases written after it is kept whole, and one written before it is cleared), and a
+ * migrations_pattern glob is not matched.
+ */
+export function scannedMigrationsDir(configDir: string, env: EnvConfig, b: Extract<Binding, { type: "d1" }>): string | null {
+  return d1MigrationsHidden(env) || b.migrations_pattern !== undefined ? null : migrationsDirOf(configDir, b.migrations_dir);
+}
+
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const bindingsOf = (config: ProjectConfig | null): Binding[] => config?.environments.flatMap((e) => e.bindings) ?? [];
 
@@ -126,9 +136,6 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   for (const [envIndex, e] of (config?.environments ?? []).entries()) {
     const envPrefix = envIndex === 0 && e.name === "default" ? "" : `environments[${envIndex}].`;
     let d1NormIndex = 0;
-    // A spread or computed part in d1_databases may set migrations_dir or migrations_pattern. One around the whole config
-    // ("*") cannot: a d1_databases written after it is kept whole, and one written before it is cleared.
-    const hidden = d1MigrationsHidden(e);
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
       const normalizedIndex = d1NormIndex++;
@@ -138,14 +145,15 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       if (rawPattern !== undefined) {
         const label = `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
         notExamined.push({ item: label.slice(0, 300), reason: "other" });
-        if (rawPattern !== "" && !showsHomePath(rawPattern, configDir)) untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
+        // Whole, as inspect lists it: buildEnvelope cuts each entry after it redacts it.
+        if (rawPattern !== "" && !showsHomePath(rawPattern, configDir)) untrusted.push({ source: label, provenance: "observed", text: rawPattern });
       }
       if (b.migrations_dir === "" || rawPattern === "") unreadDirs.add(b.name);
       // A migrations_dir that is not read is a gap in the scan, as a pattern is: a passing test cannot stand in for it.
       if (b.migrations_dir === "" && rawPattern === undefined) {
         notExamined.push({ item: `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_dir`.slice(0, 300), reason: "other" });
       }
-      const dir = hidden || rawPattern !== undefined ? null : migrationsDirOf(configDir, b.migrations_dir);
+      const dir = scannedMigrationsDir(configDir, e, b);
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
       dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
     }

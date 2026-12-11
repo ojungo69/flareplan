@@ -89,6 +89,15 @@ function audit(e: Envelope) {
   return { unlisted, inActions };
 }
 
+/** Moves the project's Wrangler config to deploy/wrangler.jsonc, written as `config`. */
+async function writeDeployConfig(box: Sandbox, config: object) {
+  const settings = join(box.repo, ".flareplan/flareplan.yaml");
+  await writeFile(settings, (await readFile(settings, "utf8")).replace("config: wrangler.jsonc", "config: deploy/wrangler.jsonc"));
+  await rm(join(box.repo, "wrangler.jsonc"));
+  await mkdir(join(box.repo, "deploy"));
+  await writeFile(join(box.repo, "deploy/wrangler.jsonc"), JSON.stringify(config));
+}
+
 let sb: Sandbox;
 beforeEach(async () => {
   sb = await sandbox(BOOKING_KV);
@@ -240,15 +249,11 @@ describe("configuration strings that start with a home path", () => {
     ["../Users/x/migrations", "Users/x/migrations", "", true],
     ["../Users/x/migrations", "Users/x/migrations", "", false],
   ] as const)("inspect lists the migrations_dir %s from deploy/ as it shows it (resolved %s, shown %j, present: %s)", async (dir, resolved, shown, present) => {
-    const settings = join(sb.repo, ".flareplan/flareplan.yaml");
-    await writeFile(settings, (await readFile(settings, "utf8")).replace("config: wrangler.jsonc", "config: deploy/wrangler.jsonc"));
-    await rm(join(sb.repo, "wrangler.jsonc"));
-    await mkdir(join(sb.repo, "deploy"));
+    await writeDeployConfig(sb, { name: "booking-api", main: "../src/index.ts", compatibility_date: "2026-11-01", d1_databases: [{ ...D1, migrations_dir: dir }] });
     if (present) {
       await mkdir(join(sb.repo, resolved), { recursive: true });
       await writeFile(join(sb.repo, resolved, "0001_init.sql"), "CREATE TABLE t (id INTEGER PRIMARY KEY);\n");
     }
-    await writeFile(join(sb.repo, "deploy/wrangler.jsonc"), JSON.stringify({ name: "booking-api", main: "../src/index.ts", compatibility_date: "2026-11-01", d1_databases: [{ ...D1, migrations_dir: dir }] }));
     const r = await sb.run(["inspect", "--json"]);
     const snap = r.env!.results[0] as { config: { environments: { bindings: { type: string; migrations_dir?: string | null }[] }[] }; scope: { not_examined: { item: string }[] } };
     const scoped = snap.scope.not_examined.some((n) => n.item === resolved);
@@ -454,5 +459,67 @@ describe("one binding, by its strings and by its Actions", () => {
     expect(e.actions.filter((a) => a.why.template === "do_class_undeclared").map((a) => a.why.params)).toEqual(
       [0, 1].map((bi) => ({ env_index: 0, binding_index: bi, config_path: `durable_objects.bindings[${bi}]` })),
     );
+  });
+});
+
+describe("a D1 binding's migrations directory", () => {
+  const D1 = { binding: "DB", database_name: "db", database_id: "00000000-0000-0000-0000-000000000001" };
+  const write = (more: object) =>
+    writeFile(join(sb.repo, "wrangler.jsonc"), JSON.stringify({ name: "booking-api", main: "src/index.ts", compatibility_date: "2026-11-01", kv_namespaces: [{ binding: "BOOKINGS", id: KV_ID }], ...more }));
+  const scopeShows = (e: Envelope, item: string) => JSON.stringify(e.results).includes(`"item":${JSON.stringify(item)}`);
+
+  // The scan's scope shows a missing directory from the repository's root: that text is listed as shown, not only the
+  // config's spelling, which may be only part of it (review C2, U1).
+  it.each([["inspect"], ["check"]])("%s lists a missing directory as its scope shows it", async (command) => {
+    await writeDeployConfig(sb, { name: "booking-api", main: "../src/index.ts", compatibility_date: "2026-11-01", d1_databases: [{ ...D1, migrations_dir: "db" }] });
+    const e = (await sb.run([command, "--json"])).env!;
+    // Control: the scope shows the directory from the repository's root.
+    expect(scopeShows(e, "deploy/db")).toBe(true);
+    expect(e.untrusted.map((u) => u.text)).toContain("deploy/db");
+  });
+
+  // The snapshot keeps a long main or migrations_pattern whole, as inspect and the main Actions do, so each is one
+  // entry, cut to 300 characters when printed (review C3).
+  const LONG = `${"a".repeat(100)}/${"b".repeat(100)}/${"c".repeat(100)}`;
+  it.each([
+    ["inspect", "main", { main: `src/${LONG}/x.ts` }],
+    ["check", "main", { main: `src/${LONG}/x.ts` }],
+    ["inspect", "migrations_pattern", { d1_databases: [{ ...D1, migrations_pattern: `m/${LONG}/*.sql` }] }],
+  ] as const)("%s lists a %s over 300 characters once", async (command, _key, more) => {
+    await write(more);
+    const e = (await sb.run([command, "--json"])).env!;
+    expect(e.untrusted.filter((u) => u.text.includes("aaaaaaaaaa"))).toHaveLength(1);
+  });
+
+  // Two bindings that share a directory: inspect lists it once, at the first binding (review C4).
+  it("inspect lists a directory two bindings share once", async () => {
+    await mkdir(join(sb.repo, "shared"));
+    await write({ d1_databases: [{ ...D1, migrations_dir: "shared" }, { ...D1, binding: "DB2", migrations_dir: "shared" }] });
+    const e = (await sb.run(["inspect", "--json"])).env!;
+    expect(e.untrusted.filter((u) => u.text === "shared")).toHaveLength(1);
+  });
+
+  // A missing main stops binding.declared-vs-used before its results about bindings, so below only the scope lookup can
+  // list a D1 binding's strings.
+  // The scan reads no directory for a binding with a migrations_pattern: the missing directory another binding names is
+  // not that binding's, and its strings are not listed for it (review C5).
+  it("check lists a missing directory's strings only for the binding the scan reads it for", async () => {
+    await write({ main: "src/missing.ts", d1_databases: [{ ...D1, binding: "ZQA", database_name: "ZQADB", migrations_dir: "gone" }, { ...D1, binding: "ZQB", database_name: "ZQBDB", migrations_dir: "gone", migrations_pattern: "x/*.sql" }] });
+    const e = (await sb.run(["check", "--json"])).env!;
+    // Control: the scope shows the directory, and the binding the scan reads it for is listed.
+    expect(scopeShows(e, "gone")).toBe(true);
+    expect(e.untrusted.map((u) => u.text)).toContain("ZQADB");
+    expect(e.untrusted.map((u) => u.text)).not.toContain("ZQBDB");
+  });
+
+  // A directory is looked up for a scope item only, never for a result's subject that spells it (review C6).
+  it("check does not list a D1 binding for a subject that spells its directory", async () => {
+    await mkdir(join(sb.repo, "default.main"));
+    await write({ main: "src/missing.ts", d1_databases: [{ ...D1, binding: "ZQD", database_name: "ZQDDB", migrations_dir: "default.main" }] });
+    const e = (await sb.run(["check", "--json"])).env!;
+    // Control: a result's subject spells the directory, which the scan found.
+    expect(e.results).toContainEqual(expect.objectContaining({ subject: "default.main" }));
+    expect(scopeShows(e, "default.main")).toBe(false);
+    expect(e.untrusted.map((u) => u.text)).not.toContain("ZQDDB");
   });
 });

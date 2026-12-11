@@ -47,13 +47,20 @@ describe("flareplan next --brief", () => {
   });
 
   it("points to the same alternate state directory with a shell-quoted argument", async () => {
-    const stateDir = "../home/alternate space's";
-    await cp(join(s.repo, ".flareplan"), join(s.repo, stateDir), { recursive: true });
-    let out = "";
-    await COMMANDS.next!(["--brief", "--state-dir", stateDir], {
-      cwd: s.repo, now: NOW, exec: noExec, fetcher: async () => { throw new Error("offline"); }, stdout: (t) => { out += t; },
-    });
-    expect(out).toContain("flareplan next --json --state-dir='../home/alternate space'\\''s'");
+    // Under a FlarePlan home whose path spells no home path (../home does: decision 21's display check).
+    const saved = process.env.FLAREPLAN_HOME;
+    process.env.FLAREPLAN_HOME = join(s.repo, "..", "state");
+    try {
+      const stateDir = "../state/alternate space's";
+      await cp(join(s.repo, ".flareplan"), join(s.repo, stateDir), { recursive: true });
+      let out = "";
+      await COMMANDS.next!(["--brief", "--state-dir", stateDir], {
+        cwd: s.repo, now: NOW, exec: noExec, fetcher: async () => { throw new Error("offline"); }, stdout: (t) => { out += t; },
+      });
+      expect(out).toContain("flareplan next --json --state-dir='../state/alternate space'\\''s'");
+    } finally {
+      process.env.FLAREPLAN_HOME = saved;
+    }
   });
 
   // A flag value is the person's own text, but a home path never reaches output: the brief asks to reuse the value.
@@ -69,6 +76,25 @@ describe("flareplan next --brief", () => {
       });
       expect(out).not.toContain(stateDir);
       expect(out).toContain("reuse the original --state-dir");
+    } finally {
+      setHome(null);
+    }
+  });
+
+  // A value that reaches the home through a parent directory spells a home path as output would show it
+  // (/tmp/../Users/x/p, ../home/x): never repeated either. Here the home is the FlarePlan home, <base>/home.
+  it("never repeats a flag value that reaches a home path through a parent directory", async () => {
+    await cp(join(s.repo, ".flareplan"), join(s.repo, "..", "home", "alternate"), { recursive: true });
+    setHome(join(s.repo, "..", "home"));
+    try {
+      for (const stateDir of [`${s.repo}/../home/alternate`, "../home/alternate"]) {
+        let out = "";
+        await COMMANDS.next!(["--brief", "--state-dir", stateDir], {
+          cwd: s.repo, now: NOW, exec: noExec, fetcher: async () => { throw new Error("offline"); }, stdout: (t) => { out += t; },
+        });
+        expect(out).not.toContain(stateDir);
+        expect(out).toContain("reuse the original --state-dir");
+      }
     } finally {
       setHome(null);
     }

@@ -1,7 +1,7 @@
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
-import { containsHomePath, type StateRoot } from "../core/paths.ts";
+import { showsHomePath, type StateRoot } from "../core/paths.ts";
 import { redactOutput } from "../core/redact.ts";
 import type { Action } from "../core/schema/actions.ts";
 import { AnyId, UNSAFE_CHARS } from "../core/schema/common.ts";
@@ -99,8 +99,9 @@ export const next: Command = (argv, ctx) =>
       const value = flags[name];
       if (typeof value !== "string") continue;
       const arg = ` --${name}='${value.replaceAll("'", "'\\''")}'`;
-      // A value output would hide, or one that holds a home path, is never repeated: the person reuses their own.
-      if (UNSAFE.test(value) || containsHomePath(value) || redactOutput(value, known) !== value || redactOutput(arg, known) !== arg) {
+      // A value output would hide, or one that spells a home path as output shows it (through a parent directory too,
+      // and checked as written, never against the working directory), is never repeated: the person reuses their own.
+      if (UNSAFE.test(value) || showsHomePath(value, ".") || redactOutput(value, known) !== value || redactOutput(arg, known) !== arg) {
         repeatFlags.push(`--${name}`);
       } else repoArg += arg;
     }

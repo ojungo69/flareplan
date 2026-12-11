@@ -406,3 +406,10 @@ Action は、エージェントが従う FlarePlan の指示である（判断 1
   （`main` が無く、アカウントのスナップショットも無いとき）載せる。ルールごとの関数が見つけた文も、文で一度だけ載せる。
   `source` も、封筒が伏せた後で切る（伏せる前に切ると、秘密に見える並びの一部が残りうる）。`changes` は、FlarePlan が
   位置で作る subject（`default.main`、`environments[N].main`）を、保存された文として載せない。
+- その差分のレビューの後で: 無い `migrations_dir` は、範囲が見せる形（`shownScopeItem`）のままでも載せる。範囲の照合は、
+  結果の subject や保存された引き金の表とは別の表で行い、走査がそのディレクトリを読むバインディング（環境が隠れて
+  おらず、`migrations_pattern` が無いもの。`snapshot.ts` の `scannedMigrationsDir` を共有）だけに結ぶ。コードの
+  スナップショットが載せる `main` と `migrations_pattern` も切らずに持ち、`inspect` の項目と一つにまとまる。
+  `next --brief` と `cost` は、旗の値を出力が見せる形で確かめる（`showsHomePath(value, ".")`）: `/tmp/../Users/<名前>/p`
+  や `../home/<名前>` も繰り返さない。作業ディレクトリに対して解くと、ホームの下のリポジトリでは、どの相対パスも
+  繰り返せなくなるので、書いたとおりの値で確かめる。

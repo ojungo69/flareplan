@@ -148,6 +148,8 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
     return relative === "" || showsHomePath(relative, configDir) ? "" : relative;
   };
   const main = visibleMain(config.main, "main");
+  // Each migrations_dir as shown (decision 16), never in another form, and not at all when shown as "".
+  const shownDirs: Untrusted[] = [];
   const environments = config.environments.map((env, i) => {
     const envPrefix = i === 0 && env.name === "default" ? "" : `environments[${i}].`;
     let d1NormIndex = 0;
@@ -156,8 +158,7 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
       const normalizedIndex = d1NormIndex++;
       const { migrations_pattern, ...rest } = b;
       const shown = { ...rest, migrations_dir: visibleDir(b.migrations_dir) };
-      // Listed as shown (decision 16), never in another form, and not at all when shown as "".
-      if (shown.migrations_dir) pushUntrustedText(`environments[${i}].bindings[${bi}].migrations_dir`, shown.migrations_dir);
+      if (shown.migrations_dir) shownDirs.push({ source: `${config.file}#environments[${i}].bindings[${bi}].migrations_dir`, provenance: "observed", text: shown.migrations_dir });
       if (migrations_pattern === undefined) return shown;
       const patternKey = `${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
       pushUntrustedText(patternKey, migrations_pattern);
@@ -168,8 +169,9 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
     return { ...env, bindings, main: visibleMain(env.main, key) };
   });
   // Every other string of the config the result shows (decision 16): names, resource IDs, queues, classes, keys, and
-  // what the scope names of the config, a missing migrations directory as the scan resolves it.
-  pushUnlisted(untrusted, [...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))]);
+  // what the scope names of the config, a missing migrations directory as the scan resolves it. Each text once, at its
+  // first place: a directory two bindings share is listed for the first.
+  pushUnlisted(untrusted, [...shownDirs, ...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))]);
   return { result: { ...code, config: { ...config, main, environments } }, untrusted };
 }
 

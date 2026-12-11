@@ -79,7 +79,9 @@ All notable changes to FlarePlan are recorded here. The format follows
   position (`default.main`, `environments[N].main`). The new entries' `source` is the string's place in the config
   that `inspect --json` shows, such as `wrangler.jsonc#environments[0].bindings[0].name`. A scope item is matched as
   results show it, an invisible character escaped as `\u{XXXX}`, a missing D1 migrations directory included, which
-  every result's scope shows as the scan resolves it, whatever results are about its binding. An entry's source and
+  every result's scope shows as the scan resolves it, from the repository's root: it is listed as shown, with the
+  strings of each binding whose migrations the scan reads there, whatever results are about the binding. Only a scope
+  item is looked up so, never a result's subject or a stored trigger that spells a directory. An entry's source and
   text are cleaned before they are cut (to 200 and 300 characters), so a long run that output redacts or strips no
   longer leaves the rest of a string unlisted, nor part of a redacted run in the entry. A text is listed once, at the
   first place found, also when several Actions point at it. Not listed: the values the reader fills in itself
@@ -88,9 +90,9 @@ All notable changes to FlarePlan are recorded here. The format follows
   no result). A path field that spells a home path on its way into the repository (`./Users/<name>/../../migrations`)
   is read, but output never shows it as written (decision 21): `inspect` lists a D1 `migrations_dir` as it shows it,
   relative to the config's directory (nothing when it shows `""`), and a scope that shows such a directory missing
-  lists it as the scan resolves it, from the repository's root. A config string that decision 21 leaves unread for its
-  home path (under Security) is shown by no result, so nothing lists it. `queues.consumer-dlq` moves to version 24
-  with this listing; its results do not change.
+  lists it as shown there. A config string that decision 21 leaves unread for its home path (under Security) is shown
+  by no result, so nothing lists it. `queues.consumer-dlq` moves to version 24 with this listing; its results do not
+  change.
 
 ### Changed
 
@@ -140,10 +142,12 @@ All notable changes to FlarePlan are recorded here. The format follows
   could not fix it: the new `obligation_code_uncited` Action asks to cite the code in the decision.
 - A weak pass whose obligation registers no negative control is sent to `review` to add one, as `next` already did,
   instead of back to `attest`, which never runs a control that is not registered.
-- `next --brief` and `cost` no longer repeat a flag value that holds a home-directory path (`--repo`, `--state-dir`,
-  `--for`, `--limit`) in the command they print: `next --brief` asks to reuse the original value, as it already did
-  for a value output would redact, and `cost` puts `<the original --repo value>` (or `--state-dir`) in its place, in
-  the Actions of `--json` as in the text. Only the output-side redaction that decision 21 replaced had hidden it.
+- `next --brief` and `cost` no longer repeat a flag value that spells a home-directory path as output shows it, also
+  through a parent directory (`/tmp/../Users/<name>/p`, `../home/<name>`), in the command they print (`--repo`,
+  `--state-dir`, `--for`, `--limit`); a relative path such as `../state` is still repeated: `next --brief` asks to
+  reuse the original value, as it already did for a value output would redact, and `cost` puts
+  `<the original --repo value>` (or `--state-dir`) in its place, in the Actions of `--json` as in the text. Only the
+  output-side redaction that decision 21 replaced had hidden it.
 
 ### Security
 

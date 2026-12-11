@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { codeSnapshotUntrusted, migrationsDirOf, shownScopeItem } from "../collect/code/snapshot.ts";
+import { codeSnapshotUntrusted, migrationsDirOf, scannedMigrationsDir, shownScopeItem } from "../collect/code/snapshot.ts";
 import { containsHomePath, showsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
@@ -77,19 +77,30 @@ function codeBinding(code: CodeSnapshot, fi: number): Untrusted[] {
   return [{ source: `code snapshot ${code.id}#facts[${fi}].binding`.slice(0, 200), provenance: "observed", text: fact.binding }];
 }
 
-/** Each D1 binding's migrations directory as the scan resolves it: the form its scope shows a missing one in. */
-const migrationsDirs = (config: ProjectConfig) =>
-  config.environments.flatMap((e, ei) =>
-    e.bindings.flatMap((b, bi) => {
-      const dir = b.type === "d1" && b.migrations_dir ? migrationsDirOf(posix.dirname(config.file), b.migrations_dir) : null;
-      return dir === null ? [] : [{ dir, ei, bi }];
-    }),
-  );
+/**
+ * What to list for a scope item that shows a missing migrations directory, as the scan resolves a D1 binding's
+ * migrations_dir: the item as the scope shows it, and the config strings of each binding that names the directory and
+ * whose migrations the scan reads there (scannedMigrationsDir). Kept apart from the subjects' table: a result's subject
+ * or a stored trigger that spells a directory is not one (review C6).
+ */
+function migrationsScope(config: ProjectConfig): Map<string, Untrusted[]> {
+  const scope = new Map<string, Untrusted[]>();
+  for (const [ei, e] of config.environments.entries()) {
+    for (const [bi, b] of e.bindings.entries()) {
+      const dir = b.type === "d1" && b.migrations_dir !== null ? scannedMigrationsDir(posix.dirname(config.file), e, b) : null;
+      if (dir === null) continue;
+      const item = shownScopeItem(dir);
+      const shown: Untrusted = { source: `${config.file}#environments[${ei}].bindings[${bi}].migrations_dir`, provenance: "observed", text: item };
+      scope.set(item, [...(scope.get(item) ?? []), shown, ...bindingStrings(config, ei, bi)]);
+    }
+  }
+  return scope;
+}
 
-/** For inspect: the config strings of the D1 bindings whose missing migrations directory the code snapshot's scope shows. */
+/** The config strings of the scope items shown (inspect's, or the results' of a command) that name a missing migrations directory. */
 export function configScopeUntrusted(config: ProjectConfig, items: readonly string[]): Untrusted[] {
-  const shown = new Set(items);
-  return migrationsDirs(config).flatMap(({ dir, ei, bi }) => (shown.has(shownScopeItem(dir)) ? bindingStrings(config, ei, bi) : []));
+  const scope = migrationsScope(config);
+  return [...new Set(items)].flatMap((item) => scope.get(item) ?? []);
 }
 
 /**
@@ -155,8 +166,6 @@ function subjectLookup(model: Model, config: ProjectConfig, resourceMapping: boo
       }),
     );
   }
-  // A missing migrations directory shows in every result's scope as the scan resolves it (review C2).
-  for (const { dir, ei, bi } of migrationsDirs(config)) put(dir, bindingStrings(config, ei, bi));
   for (const [i, d] of config.dynamic.entries()) {
     const path = strings(config.file, d.path, `dynamic[${i}].path`);
     put(d.path, path);
@@ -248,6 +257,7 @@ export function configUntrusted(model: Model | null, results: readonly CheckResu
   if (!model || !config) return out;
   return pushUnlisted(out, [
     ...configSubjectsUntrusted(model, results.flatMap((r) => [r.subject, ...r.scope.not_examined.map((n) => n.item)].map((subject) => ({ rule: r.rule, subject })))),
+    ...configScopeUntrusted(config, results.flatMap((r) => r.scope.not_examined.map((n) => n.item))),
     ...actions.flatMap((a) => {
       const { env_index: ei, env_binding_index: bi, fact_index: fi } = a.why.params;
       return [
