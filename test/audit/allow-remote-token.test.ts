@@ -635,7 +635,12 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       // reachOfRun reads every environment. reachOf lists REMOTE_BY_DEFAULT bindings and service bindings (whose flag
       // the normalizer does not keep) whatever they set, unknown keys while the config has them, and the level entry.
       expect(en.fix).toContain("in every environment of the config, not only the test's");
-      expect(en.fix).toContain("These stay listed while the config has them: a Workers AI, Media Transformations or K2 binding, which Wrangler always runs remotely; a service binding, since FlarePlan cannot tell whether Wrangler makes it remote; and a key that FlarePlan's copy of Wrangler's config schema does not know (correct or remove it if it is misspelled or not needed). A level-2 or level-3 obligation is always listed.");
+      expect(en.fix).toContain("These stay listed while the config has them: a Workers AI, Media Transformations or K2 binding, which Wrangler always runs remotely; a service binding, since FlarePlan cannot tell whether Wrangler makes it remote; and a key that FlarePlan's copy of Wrangler's config schema does not know (correct or remove it if it is misspelled or not needed). A run with any of them needs the user's OK, and so does every run of a level-2 or level-3 obligation.");
+      // got --remote lists no level entry, so "always listed" would be untrue there.
+      expect(en.fix).not.toContain("is always listed");
+      expect(en.fix).toContain("name each listed binding and key, and, for a level-2 or level-3 obligation, its OBL ID");
+      // reachToken digests the obligation, its level, the argv, the config and the registered test.
+      expect(en.meaning).toContain("the Wrangler config, the registered test or its arguments, the runner command, the obligation's level, or what the test can reach");
       expect(en.fix).not.toContain("expected says why");
       expect(en.fix).not.toContain("for the test's environment");
       expect(en.fix).toContain("change nothing and run the refusal's Action as it is");
@@ -648,7 +653,9 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       expect(ja.fix).toContain("FlarePlan が持つ Wrangler の設定スキーマの写しが知らない鍵");
       expect(ja.fix).toContain("テストを手元で動かすなら、--remote（--remote=… も）を、与えている方（登録したテストの引数か、設定した実行器のコマンド）から外してください。");
       expect(ja.fix).toContain("テストの環境だけでなく、設定のすべての環境で直してください");
-      expect(ja.fix).toContain("次のものは、設定にある限り並び続けます。Workers AI、Media Transformations、K2 のバインディング（Wrangler はいつも本物を使います）、サービスバインディング（本物を使うかどうかを FlarePlan は見分けられません）、FlarePlan が持つ Wrangler の設定スキーマの写しが知らない鍵（つづりの誤りや要らない鍵なら、直すか外してください）。レベル 2・3 の証明義務は、いつも並びます。");
+      expect(ja.fix).toContain("次のものは、設定にある限り並び続けます。Workers AI、Media Transformations、K2 のバインディング（Wrangler はいつも本物を使います）、サービスバインディング（本物を使うかどうかを FlarePlan は見分けられません）、FlarePlan が持つ Wrangler の設定スキーマの写しが知らない鍵（つづりの誤りや要らない鍵なら、直すか外してください）。これらが並ぶ実行と、レベル 2・3 の証明義務のどの実行にも、ユーザーの了承が要ります。");
+      expect(ja.fix).toContain("人は代わりに、並んだバインディングと鍵の名前を書いて渡せます（レベル 2・3 の証明義務では、その OBL の ID も）。");
+      expect(ja.meaning).toContain("Wrangler の設定、登録したテストとその引数、実行器のコマンド、証明義務のレベル、テストが触れうるもの");
       expect(ja.fix).not.toContain("expected にあり");
       expect(ja.fix).toContain("その --allow-remote の印は、untrusted[] に並ぶものすべてを許し、レベル 2 か 3 の証明義務ではその義務も許します。");
       expect(ja.fix).toContain("何も変えずに、断ったときの Action をそのまま実行してください");
