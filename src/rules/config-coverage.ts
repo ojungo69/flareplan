@@ -1,4 +1,4 @@
-import { DYNAMIC_REASON, HOME_CHECKED, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
+import { DYNAMIC_REASON, HOME_CHECKED, HOME_PATH_REASON, HOME_UNKNOWN_KEY, MISSING_BINDING_NAME } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
 import type { ProjectConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -9,35 +9,57 @@ const list = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.
 
 const checkedSections = new Set([...HOME_CHECKED, "queues.producers", "*"]);
 
-/** Report only FlarePlan's own key names and positions. A wildcard leaves other keys open even when some are literal. */
-function dynamicCoverage(config: ProjectConfig): CheckResult[] {
+const settingsGaps = [
+  {
+    reason: DYNAMIC_REASON,
+    subject: "dynamic settings",
+    key: "dynamic",
+    template: "config_dynamic_unread",
+    message: "Some settings in the selected Wrangler config could not be read literally. A wildcard marks additional keys that an expression may supply.",
+    doneWhen: "the affected settings are literal in the selected Wrangler config, or flareplan.yaml selects the resolved literal config used for the same deployment",
+  },
+  {
+    reason: MISSING_BINDING_NAME,
+    subject: "unnamed bindings",
+    key: "binding-name",
+    template: "config_binding_name_unread",
+    message: "A binding declaration is missing a required literal name, so which binding it declares is unknown.",
+    doneWhen: "each affected declaration has a non-empty literal string in its required binding name field, or the declaration is removed",
+  },
+] as const;
+
+/** Report only FlarePlan's own key names and positions. Ask about a masked name first when an expression or home path hides it. */
+function settingsCoverage(config: ProjectConfig, gap: typeof settingsGaps[number]): CheckResult[] {
   const paths = new Set<string>();
   for (const [i, env] of config.environments.entries()) {
     const prefix = i === 0 ? "" : `environments[${i}].`;
+    const explained = new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON || u.reason === DYNAMIC_REASON).map((u) => u.key));
     for (const u of env.unresolved) {
-      if (u.reason === DYNAMIC_REASON && checkedSections.has(u.key)) paths.add(`${prefix}${u.key}`);
+      if (u.reason !== gap.reason || !checkedSections.has(u.key)) continue;
+      if (gap.reason === MISSING_BINDING_NAME && explained.has(u.key)) continue;
+      paths.add(`${prefix}${u.key}`);
     }
   }
   if (paths.size === 0) return [];
   const positions = [...paths];
   return [result(configCoverage, {
-    subject: "dynamic settings",
+    subject: gap.subject,
     status: "unknown",
     freshness: "current",
     provenance: "observed",
     severity: "medium",
-    message: "Some settings in the selected Wrangler config could not be read literally. A wildcard marks additional keys that an expression may supply.",
+    message: gap.message,
     evidence: positions.slice(0, 20).map((path) => ({ type: "config", file: config.file, path })),
     scope: {
       examined: [config.file.slice(0, 300)],
       not_examined: positions.map((key) => ({ item: `${config.file}#${key}`.slice(0, 300), reason: "unsupported_syntax" })),
     },
-    actions: [makeAction(`${configCoverage.id}#dynamic`, {
+    actions: [makeAction(`${configCoverage.id}#${gap.key}`, {
       kind: "ask_user",
       actor: "user",
-      template: "config_dynamic_unread",
+      template: gap.template,
       argv: ["check"],
-      doneWhen: "the affected settings are literal in the selected Wrangler config, or flareplan.yaml selects the resolved literal config used for the same deployment",
+      doneWhen: gap.doneWhen,
     })],
   })];
 }
@@ -52,8 +74,8 @@ function dynamicCoverage(config: ProjectConfig): CheckResult[] {
 export const configCoverage: Rule = {
   id: "config.coverage",
   summary:
-    "Reports settings left unread because of a home-directory path or a dynamic expression that can affect a checked section of the selected Wrangler config.",
-  version: 4,
+    "Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name.",
+  version: 5,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -115,6 +137,6 @@ export const configCoverage: Rule = {
         }),
       ];
     });
-    return [...home, ...dynamicCoverage(c)];
+    return [...home, ...settingsGaps.flatMap((gap) => settingsCoverage(c, gap))];
   },
 };

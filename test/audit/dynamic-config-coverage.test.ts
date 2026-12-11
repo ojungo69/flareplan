@@ -36,6 +36,17 @@ it("resolves the question with literal settings in the selected deployment confi
   for (const command of ["check", "next", "report"] as const) expect(out[command]!.env.state).toBe("complete");
 });
 
+it("keeps a declaration with no required binding name open until the declaration is repaired or removed", async () => {
+  const bad = await runAll({ config: { ...TOP, durable_objects: { bindings: [{ class_name: "Room" }] } } });
+  for (const cmd of ["check", "next", "report"] as const) {
+    expect(bad[cmd]!.env.errors).toEqual([]);
+    expect(["needs_input", "blocked_on_human"]).toContain(bad[cmd]!.env.state);
+    expect(bad[cmd]!.env.actions.map((a) => a.why.template)).toContain("config_binding_name_unread");
+  }
+  const fixed = await runAll({ config: { ...TOP, durable_objects: { bindings: [] } } }, ["inspect", "check"]);
+  expect(fixed.check!.env.state).toBe("complete");
+});
+
 it("retains both reasons for a discarded array containing a home path without printing its binding", async () => {
   const out = await runAll({ config: config(`kv_namespaces: [...extra, { binding: "${H}/K" }]`) });
   for (const command of ["check", "next", "report"] as const) {

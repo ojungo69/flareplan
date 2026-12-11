@@ -63,6 +63,7 @@ export const REMOTE_KEYS: ReadonlySet<string> = new Set([
 
 /** The reason a key cleared by a non-literal part is unresolved; exported so a rule can tell it from the others. */
 export const DYNAMIC_REASON = "contains a value that is not a literal (spread, variable, call or template), so none of its keys are trusted";
+export const MISSING_BINDING_NAME = "an entry has no literal binding name";
 const NOT_OBJECT = "this environment is not an object, so none of its keys are known";
 
 /**
@@ -157,7 +158,7 @@ function each(r: BindingReader, key: string, list: Obj[], nameKey: string, make:
     const b = unhome(r, key, raw, fields);
     const name = str(b[nameKey]);
     if (name) r.out.push(make(b, name));
-    else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) r.unresolved.push({ key, reason: "an entry has no literal binding name" });
+    else if (!(NAME_OPTIONAL_KEYS.has(key) && b[nameKey] === undefined)) r.unresolved.push({ key, reason: MISSING_BINDING_NAME });
   }
 }
 
@@ -233,7 +234,7 @@ function d1Bindings(r: BindingReader, d1: unknown): void {
     const b = unhome(r, "d1_databases", raw, ["database_id", "database_name", "preview_database_id"]);
     const name = str(b.binding);
     if (!name) {
-      r.unresolved.push({ key: "d1_databases", reason: "an entry has no literal binding name" });
+      r.unresolved.push({ key: "d1_databases", reason: MISSING_BINDING_NAME });
       continue;
     }
     // "" when a migrations path holds a home path: not read, so this binding's migration files are not known.
@@ -264,7 +265,7 @@ function doBindings(r: BindingReader, durable: Obj): void {
     const entry = unhome(r, "durable_objects", raw, ["class_name", "script_name", "environment"]);
     const name = str(entry.name);
     if (!name) {
-      r.unresolved.push({ key: "durable_objects", reason: "an entry has no literal binding name" });
+      r.unresolved.push({ key: "durable_objects", reason: MISSING_BINDING_NAME });
       continue;
     }
     r.out.push({
