@@ -216,11 +216,15 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   // Where to fix it: the key that names the migrations, or the entry when it names none (the default directory).
   const positionOf = (p: Place, cause: MigrationsUnread["cause"]) =>
     cause === "pattern" ? `${p.entry}.migrations_pattern` : p.explicit ? `${p.entry}.migrations_dir` : p.entry;
-  // A directory read in part is a gap at each entry that reads it: a diagnostic that names a file the scan read (one
-  // it cannot key that starts with that file's name, or the directory set to a source file) may drop out of the gaps,
-  // and a passing test must never stand in for the migrations not read (decision 22).
+  // A directory read in part, or a configured one that is missing, stays a scan gap at each entry that reads it, because
+  // the gap filter drops a diagnostic that names a file the scan read or starts with such a file's name (decision 22).
+  const dirCause = (p: Place) => {
+    const read = p.dir === null ? undefined : readOf.get(p.dir);
+    return read === "partial" ? "dir_partial" : read === "missing" && p.explicit ? "dir_missing" : undefined;
+  };
   for (const p of [...placesOf.values()].flat()) {
-    if (p.dir !== null && readOf.get(p.dir) === "partial") notExamined.push({ item: `${config!.file}#${positionOf(p, "dir_partial")}`.slice(0, 300), reason: "other" });
+    const cause = dirCause(p);
+    if (cause) notExamined.push({ item: `${config!.file}#${positionOf(p, cause)}`.slice(0, 300), reason: "other" });
   }
   // Primary keys stay out of the list: nearly every table has one, and the schema field means UNIQUE (spec §8.1).
   const unique = new Map(
@@ -235,8 +239,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     const places = placesOf.get(binding) ?? [];
     const unread = [...hidden];
     for (const p of places) {
-      const read = p.dir === null ? undefined : readOf.get(p.dir);
-      const cause = p.cause ?? (read === "partial" ? "dir_partial" : read === "missing" && p.explicit ? "dir_missing" : undefined);
+      const cause = p.cause ?? dirCause(p);
       if (cause) unread.push(unreadAt(p, cause));
     }
     const dirs = new Set(places.flatMap((p) => (p.dir === null ? [] : [p.dir])));

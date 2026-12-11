@@ -1,7 +1,7 @@
 // Decision 22 (docs/superpowers/specs/2026-12-11-unread-migrations-decision.md): a D1 binding whose migrations
 // FlarePlan did not read has an unknown schema, never an empty one. d1.check-then-act is then unknown, never fail, with
 // an Action that fits why the migrations were not read, and a passing test cannot stand in for migrations not read.
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -300,6 +300,7 @@ describe("decision 22, controls: what was read keeps its meaning", () => {
     const result = claimResult(d1CheckThenAct.evaluate(linkedModel(snap)));
     expect(result?.status).toBe("fail");
     expect(migrationActions(result)).toEqual([]);
+    expect(codeScanGaps(snap)).toEqual([]);
   });
 
   it.each([
@@ -481,5 +482,43 @@ describe("decision 22, review of PR #26", () => {
     });
     const facts = snap.facts.filter((f): f is Extract<CodeFact, { kind: "d1.check-then-act" }> => f.kind === "d1.check-then-act");
     expect(facts.map((f) => [f.binding, f.mitigations, "migrations_unread" in f])).toEqual([["DB", ["unique_constraint"], false]]);
+  });
+});
+
+// The delta review of 2df5933.
+describe("decision 22, delta review of 2df5933", () => {
+  let sb: Sandbox | undefined;
+  afterEach(async () => {
+    await sb?.cleanup();
+    sb = undefined;
+  });
+
+  it("1: the Action blocks every requirement that links the claim, so next --for lists it for each", async () => {
+    sb = await bookingRepo(CASES[1]!);
+    const dir = join(sb.repo, ".flareplan/inputs/requirements");
+    const first = await readFile(join(dir, "no-double-booking.yaml"), "utf8");
+    await writeFile(join(dir, "no-double-booking-2.yaml"), first.replace("key: no-double-booking", "key: no-double-booking-2"));
+    const REQ2 = "REQ-no-double-booking-2";
+    const check = await sb.run(["check", "--json"]);
+    const own = check.env?.actions.filter((a) => a.why.template === "d1_migrations_pattern") ?? [];
+    expect(own.map((a) => [...a.blocking].sort())).toEqual([[REQ, REQ2].sort()]);
+    for (const req of [REQ, REQ2]) {
+      const next = await sb.run(["next", "--for", req, "--json"]);
+      expect(next.env?.actions.map((a) => a.why.template), req).toContain("d1_migrations_pattern");
+    }
+  });
+
+  it("2: a literal key named d1_databases[0], which the reader reports as an unknown key, is no gap", async () => {
+    const snap = await scan({ "wrangler.jsonc": jsonc({ d1_databases: [DB], "d1_databases[0]": {} }), "migrations/0001_init.sql": UNIQUE_SQL, "src/index.ts": code("insert") });
+    expect(snap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#d1_databases[0]", reason: "unknown_binding_kind" });
+    expect(codeScanGaps(snap)).toEqual([]);
+  });
+
+  it("3: a configured migrations_dir that is missing, named after a scanned file and #, is a gap at its entry", async () => {
+    const snap = await scan({ "wrangler.jsonc": jsonc({ d1_databases: [{ ...DB, migrations_dir: "src/index.ts#missing" }] }), "src/index.ts": code("insert") });
+    expect(claimFact(snap)).toMatchObject({ mitigations: [], migrations_unread: [{ cause: "dir_missing", env_index: 0, config_path: "d1_databases[0].migrations_dir" }] });
+    expect(codeScanGaps(snap)).toContain("wrangler.jsonc#d1_databases[0].migrations_dir");
+    const proved = claimResult(d1CheckThenAct.evaluate(withFakeProof(linkedModel(snap), { kind: "concurrent-claims", subject: KEY })));
+    expect(proved?.status).toBe("unknown");
   });
 });

@@ -22,12 +22,12 @@ const DONE_WHEN: Record<Exclude<MigrationsUnread["cause"], "dirs_differ">, (plac
 
 /**
  * What resolves each place where the binding's migrations were not read (decision 22). Positions only, never a config
- * string (decision 16); the ID is seeded with them, so facts of one binding share the Action. It blocks the linked
- * requirement, as linkedButNotExamined does, so `next --for` lists it.
+ * string (decision 16); the ID is seeded with them, so facts of one binding share the Action, and mergeActions unites
+ * their blocking lists. It blocks every linked requirement, as linkedButNotExamined does, so `next --for` lists it.
  */
-function unreadActions(unread: readonly MigrationsUnread[], reqId: string | undefined): Action[] {
+function unreadActions(unread: readonly MigrationsUnread[], reqIds: readonly string[]): Action[] {
   const ask = (seed: string, template: string, params: Record<string, string | number>, doneWhen: string) =>
-    makeAction(`${d1CheckThenAct.id}#${seed}`, { kind: "ask_user", actor: "user", blocking: reqId ? [reqId] : [], template, params, argv: ["check"], doneWhen });
+    makeAction(`${d1CheckThenAct.id}#${seed}`, { kind: "ask_user", actor: "user", blocking: [...reqIds], template, params, argv: ["check"], doneWhen });
   const differ = unread.filter((u) => u.cause === "dirs_differ").map((u) => u.config_path);
   return [
     ...unread.flatMap((u) =>
@@ -60,7 +60,8 @@ export const d1CheckThenAct: Rule = {
       // A UNIQUE constraint counts only through the fact's own `unique_constraint`: the scanner adds it when the
       // constraint of the same database covers what the SELECT tested. Any UNIQUE column of the table is not enough.
       if (f.mitigations.length > 0) continue;
-      const req = m.requirements.find((r) => r.input.capabilities.some((c) => ATOMIC_CAPS.has(c)) && r.input.links?.code?.includes(f.key));
+      const reqs = m.requirements.filter((r) => r.input.capabilities.some((c) => ATOMIC_CAPS.has(c)) && r.input.links?.code?.includes(f.key));
+      const req = reqs[0];
       // Migrations not read may hold a UNIQUE or trigger whatever the write is: never fail on them (decision 22).
       const unread = f.migrations_unread ?? [];
       const unresolved = unread.length > 0 || Boolean(f.conflict_default_unknown || f.conflict_trigger_unknown || f.intervening_clear_unknown);
@@ -96,7 +97,7 @@ export const d1CheckThenAct: Rule = {
                     doneWhen: "a requirement that needs a single winner links to this code, or none does",
                   }),
                 ]),
-            ...unreadActions(unread, req?.id),
+            ...unreadActions(unread, reqs.map((r) => r.id)),
           ],
         }),
       );

@@ -157,20 +157,21 @@ All notable changes to FlarePlan are recorded here. The format follows
   `migrations_dir` of `""` (decision 21) already gave an INSERT `unknown`, but not an UPDATE; and a binding that a
   `d1_databases` not read whole may declare took the constraints of another environment's directory, so the rule said
   nothing. The result is now `unknown`, whatever the write, with an Action for the cause, by position only: write
-  `d1_databases` as a list of plain objects, use `migrations_dir` instead of a pattern, give a non-empty path without a
-  home-directory path, create the configured directory or point to the one that exists, let the scan read the
+  `d1_databases` as a list of plain objects, use `migrations_dir` instead of a pattern, give a non-empty path without
+  a home-directory path, create the configured directory or point to the one that exists, let the scan read the
   directory whole, or use one directory for every environment. As for a `migrations_dir` of `""`, a trigger in the
   migrations not read may undo an INSERT's own check, so a checked `INSERT OR IGNORE` or `ON CONFLICT DO NOTHING` that
   the rule left silent is now `unknown` in these cases too; a conditional UPDATE that checks `meta.changes` keeps its
-  mitigation, as it does when the migrations are read. When a requirement links the claim, the Action blocks it, so
-  `next --for` lists it and `check` is `blocked_on_human`. The code snapshot's `d1.check-then-act` facts list these
-  places as `migrations_unread` (decision 22 of `docs/superpowers/specs/2026-12-11-unread-migrations-decision.md`).
-  A `d1_databases` the config reader could not read whole is now a gap of the code scan, as a `migrations_pattern`
-  already was, and so is each D1 entry whose migrations directory was read only in part, even when the file not read
-  shares its name's start with one the scan read: a passing test cannot stand in for the migrations not read
+  mitigation, as it does when the migrations are read. The Action blocks every requirement that links the claim, so
+  `next --for` lists it for each and `check` is `blocked_on_human`. The code snapshot's `d1.check-then-act` facts list
+  these places as `migrations_unread` (decision 22 of
+  `docs/superpowers/specs/2026-12-11-unread-migrations-decision.md`). A `d1_databases` the config reader could not
+  read whole is now a gap of the code scan, as a `migrations_pattern` already was, and so is each D1 entry whose
+  migrations directory was read only in part or is configured but missing, even when what was not read shares its
+  name's start with a file the scan read: a passing test cannot stand in for the migrations not read
   (`kv.atomic-requirement` 29, `kv.flag-propagation` 54, `queues.batch-redelivery` 52, `queues.idempotency` 44). A
-  default migrations directory that is missing or holds no `.sql` file, and a configured one that holds none, are still
-  read as empty.
+  default migrations directory that is missing or holds no `.sql` file, and a configured one that holds none, are
+  still read as empty.
 
 ### Security
 
