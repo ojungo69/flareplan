@@ -99,7 +99,8 @@ jobs:
         env:
           PACKED_SHA256: ${{ needs.package.outputs.sha256 }}
         run: |
-          # The tarball the package job tested and packed, unchanged on the way.
+          # The tarball the package job packed after its checks passed, unchanged on the way (pack-smoke tests its own
+          # pack of the same commit).
           echo "$PACKED_SHA256  $(ls package/*.tgz)" | sha256sum -c -
           # `./`: npm reads `package/<name>.tgz` as a GitHub repository (user/repo), not as a file.
           npm stage publish ./package/*.tgz --ignore-scripts
