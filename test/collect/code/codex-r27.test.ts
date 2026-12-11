@@ -358,7 +358,10 @@ describe("Codex round-27 queue Promise.all, columnless INSERT PK, POSIX backslas
       expect(fact.mitigations).toEqual([]);
       const m = heuristicModel("d1-race-linked");
       m.requirements[0]!.input.links = { code: [fact.key] };
-      expect(d1CheckThenAct.evaluate({ ...m, config: snap.config!, code: snap })).toMatchObject([{ status: "fail" }]);
+      // The configured directory is missing, so not read: unknown, never fail, and it asks for that directory (decision 22).
+      const [result] = d1CheckThenAct.evaluate({ ...m, config: snap.config!, code: snap });
+      expect(result).toMatchObject({ status: "unknown" });
+      expect(result!.actions.map((a) => [a.why.template, a.why.params])).toContainEqual(["d1_migrations_dir_missing", { env_index: 0, config_path: "d1_databases[0].migrations_dir" }]);
     });
   });
 

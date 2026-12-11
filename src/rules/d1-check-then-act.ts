@@ -1,14 +1,46 @@
 import { makeAction } from "../core/actions.ts";
+import type { Action } from "../core/schema/actions.ts";
+import type { MigrationsUnread } from "../core/schema/code.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { ATOMIC_CAPS, codeScope, factRefs, linkedButNotExamined, withProof } from "./heuristic-support.ts";
 import type { Rule } from "./types.ts";
 
+// The D1 entry a migrations key sits in: d1_databases[0].migrations_dir is in d1_databases[0].
+const entryOf = (place: string) => place.replace(/\.migrations_(?:dir|pattern)$/, "");
+
+const DONE_WHEN: Record<Exclude<MigrationsUnread["cause"], "dirs_differ">, (place: string) => string> = {
+  // By outcome: an entry with a __proto__ key, or a list in the wrong shape, is written literally and still not read.
+  config_hidden: (p) => `${p} is a list of objects, each with a non-empty literal string binding name and none with a spread, a computed value or a __proto__ key`,
+  pattern: (p) => `the D1 entry at ${entryOf(p)} sets no migrations_pattern, so FlarePlan reads the migrations from its migrations_dir`,
+  path_unread: (p) => `${p} is a directory path that is not empty and holds no home-directory path`,
+  dir_missing: (p) => `the directory that ${p} names exists in the repository`,
+  // By outcome as well: the parenthesis only says what usually stops the scan.
+  dir_partial: (p) =>
+    `the code scan reads the migrations directory of the D1 entry at ${entryOf(p)} whole and lists nothing in it as not examined (inside the repository and readable, no symbolic link, no file name with whitespace, #, a quote or a backtick, at most 500 .sql files, none over 1 MB)`,
+};
+
+/**
+ * What resolves each place where the binding's migrations were not read (decision 22). Positions only, never a config
+ * string (decision 16); the ID is seeded with them, so facts of one binding share the Action.
+ */
+function unreadActions(unread: readonly MigrationsUnread[]): Action[] {
+  const ask = (seed: string, template: string, params: Record<string, string | number>, doneWhen: string) =>
+    makeAction(`${d1CheckThenAct.id}#${seed}`, { kind: "ask_user", actor: "user", template, params, argv: ["check"], doneWhen });
+  const differ = unread.filter((u) => u.cause === "dirs_differ").map((u) => u.config_path);
+  return [
+    ...unread.flatMap((u) =>
+      u.cause === "dirs_differ" ? [] : [ask(u.config_path, `d1_migrations_${u.cause}`, { env_index: u.env_index, config_path: u.config_path }, DONE_WHEN[u.cause](u.config_path))],
+    ),
+    ...(differ.length > 0 ? [ask(differ.join(","), "d1_migrations_dirs_differ", { config_paths: differ.join(", "), count: differ.length }, `${differ.join(", ")} lead to one migrations directory`)] : []),
+  ];
+}
+
 export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
   summary:
     "A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.",
-  version: 60,
+  version: 61,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],
@@ -28,7 +60,9 @@ export const d1CheckThenAct: Rule = {
       // constraint of the same database covers what the SELECT tested. Any UNIQUE column of the table is not enough.
       if (f.mitigations.length > 0) continue;
       const req = m.requirements.find((r) => r.input.capabilities.some((c) => ATOMIC_CAPS.has(c)) && r.input.links?.code?.includes(f.key));
-      const unresolved = Boolean(f.conflict_default_unknown || f.conflict_trigger_unknown || f.intervening_clear_unknown);
+      // Migrations not read may hold a UNIQUE or trigger whatever the write is: never fail on them (decision 22).
+      const unread = f.migrations_unread ?? [];
+      const unresolved = unread.length > 0 || Boolean(f.conflict_default_unknown || f.conflict_trigger_unknown || f.intervening_clear_unknown);
       out.push(
         withProof(d1CheckThenAct, m, {
           kind: "concurrent-claims",
@@ -36,21 +70,23 @@ export const d1CheckThenAct: Rule = {
           ...(req ? { forReq: req.id } : {}),
           status: req && !unresolved ? "fail" : "unknown",
           severity: "high",
-          message: f.conflict_default_unknown
-            ? "The checked D1 write can skip a duplicate only if a unique key or default value produces a conflict, which static analysis cannot establish here."
-            : f.conflict_trigger_unknown
-              ? "Static analysis could not rule out an INSERT trigger or unparsed constraint change affecting this table, so it cannot establish whether concurrent writes can both succeed."
-              : f.intervening_clear_unknown
-                ? "An intervening D1 DELETE or key UPDATE on this table could not be statically ruled out from overlapping the checked row, so static analysis cannot establish whether concurrent writes can both succeed."
-                : req
-                  ? "A requirement that needs a single winner is linked to a D1 check-then-act with no conditional write, changes() check, RETURNING or UNIQUE constraint, so two requests can both pass the check."
-                  : "A D1 read is followed by a write on the same table with no conditional write, changes() check, RETURNING or UNIQUE constraint. If this needs a single winner, two requests can both pass the check.",
+          message: unread.length > 0
+            ? "FlarePlan did not read all the migrations of this D1 binding, so it cannot establish whether a UNIQUE constraint or trigger there keeps two concurrent writes from both succeeding."
+            : f.conflict_default_unknown
+              ? "The checked D1 write can skip a duplicate only if a unique key or default value produces a conflict, which static analysis cannot establish here."
+              : f.conflict_trigger_unknown
+                ? "Static analysis could not rule out an INSERT trigger or unparsed constraint change affecting this table, so it cannot establish whether concurrent writes can both succeed."
+                : f.intervening_clear_unknown
+                  ? "An intervening D1 DELETE or key UPDATE on this table could not be statically ruled out from overlapping the checked row, so static analysis cannot establish whether concurrent writes can both succeed."
+                  : req
+                    ? "A requirement that needs a single winner is linked to a D1 check-then-act with no conditional write, changes() check, RETURNING or UNIQUE constraint, so two requests can both pass the check."
+                    : "A D1 read is followed by a write on the same table with no conditional write, changes() check, RETURNING or UNIQUE constraint. If this needs a single winner, two requests can both pass the check.",
           evidence: [{ type: "code", key: f.key }, ...factRefs("SF-d1-conditional-update", "SF-d1-batch-atomic")],
           scope,
-          ...(req
-            ? {}
-            : {
-                actions: [
+          actions: [
+            ...(req
+              ? []
+              : [
                   makeAction(`${d1CheckThenAct.id}:${f.key}`, {
                     kind: "link_code",
                     actor: "agent",
@@ -58,8 +94,9 @@ export const d1CheckThenAct: Rule = {
                     argv: ["req", "link", "<requirement>", "--code", f.key],
                     doneWhen: "a requirement that needs a single winner links to this code, or none does",
                   }),
-                ],
-              }),
+                ]),
+            ...unreadActions(unread),
+          ],
         }),
       );
     }

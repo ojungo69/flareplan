@@ -814,10 +814,16 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
     expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
   });
 
-  // Nothing read says which constraints the table has: no claim is dropped on a guess.
+  // Nothing read says which constraints the table has: no claim is dropped on a guess. That holds for the default
+  // directory, missing and so known empty; booking-d1 configures migrations_dir, and a configured directory that is
+  // missing is not read, so the claim is unknown, not mitigated (decision 22).
   it("keeps a checked INSERT OR IGNORE's mitigations when no migration of its database was read", async () => {
     await rm(join(repo, "migrations"), { recursive: true });
     await ignoringClaim("INSERT INTO bookings (slot, user) VALUES (?, ?) ON CONFLICT DO NOTHING");
+    expect(ofKind((await buildCodeSnapshot(repo, settings, NOW)).facts, "d1.check-then-act")).toMatchObject([
+      { mitigations: [], conflict_trigger_unknown: true, migrations_unread: [{ cause: "dir_missing", env_index: 0, config_path: "d1_databases[0].migrations_dir" }] },
+    ]);
+    await put("wrangler.jsonc", JSON.stringify({ name: "booking-api", main: "src/index.ts", d1_databases: [{ binding: "DB", database_name: "bookings", database_id: "00000000-0000-4000-8000-0000000000d1" }] }));
     expect(await mitigations()).toEqual([["checks_changes", "on_conflict"]]);
   });
 

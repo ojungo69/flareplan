@@ -218,7 +218,10 @@ describe("Codex round-25 entrypoint path, queue labeled-break, and DO re-export 
       expect(fact.mitigations).toEqual([]);
       const m = heuristicModel("d1-race-linked");
       m.requirements[0]!.input.links = { code: [fact.key] };
-      expect(d1CheckThenAct.evaluate({ ...m, config: snap.config!, code: snap })).toMatchObject([{ status: "fail" }]);
+      // Not read, so not empty: unknown, never fail, and it asks for a directory the scan can read (decision 22).
+      const [result] = d1CheckThenAct.evaluate({ ...m, config: snap.config!, code: snap });
+      expect(result).toMatchObject({ status: "unknown" });
+      expect(result!.actions.map((a) => [a.why.template, a.why.params])).toContainEqual(["d1_migrations_dir_partial", { env_index: 0, config_path: "d1_databases[0].migrations_dir" }]);
     });
   });
 

@@ -3,7 +3,7 @@ import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
 import { resolveConfigPath, showsHomePath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
-import { type CodeFact, CodeSnapshot, D1Mitigation } from "../../core/schema/code.ts";
+import { type CodeFact, CodeSnapshot, D1Mitigation, type MigrationsUnread } from "../../core/schema/code.ts";
 import { RelPath, type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { Binding, EnvConfig, ProjectConfig } from "../../core/schema/config.ts";
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
@@ -121,48 +121,59 @@ function notExaminedReason(r: ParsedFile): NotExamined[number]["reason"] {
   return r.reason === undefined ? "unsupported_syntax" : "other";
 }
 
+/** A D1 binding's migrated schema, its UNIQUE and PRIMARY KEY constraints, and where its migrations were not read. */
+type BindingSchema = { tables: MigrationTables | undefined; constraints: Constraint[]; unread: MigrationsUnread[] };
+
 /**
  * Constraints from each D1 binding's migrations, the `migrations_dir/*.sql` Wrangler applies (spec §8.1): the UNIQUE
  * ones for the snapshot's list, and every UNIQUE and PRIMARY KEY by binding name for the per-fact mitigation, since a
- * table of one database says nothing about another's.
+ * table of one database says nothing about another's. A binding whose migrations were not read somewhere has an
+ * unknown schema, never an empty one (decision 22).
  */
 async function readMigrations(repo: string, config: ProjectConfig | null, configDir: string, notExamined: NotExamined) {
   const files: { path: string; digest: Digest }[] = [];
   const constraints: Constraint[] = [];
   const untrusted: Untrusted[] = [];
   const explicitDirs = new Map<string, boolean>();
-  // null: the binding's migration files are not known, so it gets no constraint.
-  const dirsOf = new Map<string, Set<string | null>>();
-  // Bindings whose migrations path is "" (one that holds a home path, or a literal ""): their schema is unknown, not empty.
-  const unreadDirs = new Set<string>();
+  // A binding's entries outside a hidden D1 list: the directory the scan reads there, or why it reads none.
+  type Place = { envIndex: number; entry: string; explicit: boolean; dir: string | null; cause?: "pattern" | "path_unread" };
+  const placesOf = new Map<string, Place[]>();
+  // A D1 list the reader could not read whole may declare any binding, with any migrations.
+  const hidden: MigrationsUnread[] = [];
   for (const [envIndex, e] of (config?.environments ?? []).entries()) {
     const envPrefix = envIndex === 0 && e.name === "default" ? "" : `environments[${envIndex}].`;
+    const hides = d1MigrationsHidden(e);
+    if (hides) hidden.push({ cause: "config_hidden", env_index: envIndex, config_path: `${envPrefix}d1_databases` });
     let d1NormIndex = 0;
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
       const normalizedIndex = d1NormIndex++;
+      const entry = `${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}]`;
       // A migrations_pattern glob is not matched, so its binding gets no constraint; nor does one whose migrations path
       // is "" (one that holds a home path is not read, and the config reader gives it that).
       const rawPattern = b.migrations_pattern;
       if (rawPattern !== undefined) {
-        const label = `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
+        const label = `${config!.file}#${entry}.migrations_pattern`;
         notExamined.push({ item: label.slice(0, 300), reason: "other" });
         // Whole, as inspect lists it: buildEnvelope cuts each entry after it redacts it.
         if (rawPattern !== "" && !showsHomePath(rawPattern, configDir)) untrusted.push({ source: label, provenance: "observed", text: rawPattern });
       }
-      if (b.migrations_dir === "" || rawPattern === "") unreadDirs.add(b.name);
       // A migrations_dir that is not read is a gap in the scan, as a pattern is: a passing test cannot stand in for it.
       if (b.migrations_dir === "" && rawPattern === undefined) {
-        notExamined.push({ item: `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_dir`.slice(0, 300), reason: "other" });
+        notExamined.push({ item: `${config!.file}#${entry}.migrations_dir`.slice(0, 300), reason: "other" });
       }
+      if (hides) continue;
       const dir = scannedMigrationsDir(configDir, e, b);
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
-      dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
+      const cause = rawPattern !== undefined ? "pattern" : b.migrations_dir === "" ? "path_unread" : undefined;
+      placesOf.set(b.name, [...(placesOf.get(b.name) ?? []), { envIndex, entry, explicit: b.migrations_dir !== null, dir, ...(cause ? { cause } : {}) }]);
     }
   }
-  const inDir = new Map<string | null, Constraint[]>();
+  const inDir = new Map<string, Constraint[]>();
   // Per-table defaults, completeness and surviving INSERT triggers for directories listed and read whole.
-  const tablesIn = new Map<string | null, MigrationTables>();
+  const tablesIn = new Map<string, MigrationTables>();
+  // How much of each directory the scan read: all of it, nothing because it is missing, or a part.
+  const readOf = new Map<string, "whole" | "missing" | "partial">();
   for (const [dir, explicit] of [...explicitDirs].sort(([a], [b]) => byText(a, b))) {
     const found: NotExamined = [];
     // Wrangler applies `migrations_dir/*.sql`: a sub-directory is never read.
@@ -172,7 +183,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
     // The default directory may simply not exist; one that cannot be read, or a configured one that is missing, is reported.
     notExamined.push(...found.filter((f) => explicit || f.item !== dir || f.reason !== "not_configured"));
     const texts: string[] = [];
-    let whole = found.length === 0 && paths.length > 0;
+    let whole = found.length === 0;
     for (const path of paths) {
       const text = await readInside(repo, path, WALK_LIMITS.maxFileBytes, notExamined);
       if (text === null) {
@@ -182,11 +193,13 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       files.push({ path, digest: digestText(text) });
       texts.push(text);
     }
+    const missing = paths.length === 0 && found.length === 1 && found[0]!.item === dir && found[0]!.reason === "not_configured";
+    readOf.set(dir, whole ? "whole" : missing ? "missing" : "partial");
     // Replayed in the order the files run, so a later file's rename or drop applies to earlier ones.
     const { tables, unknownTriggers, unknownSchema } = migratedSchema(texts);
     const here = [...tables.values()].flatMap((t) => t.constraints);
     // A file not read may drop or rebuild what the others create: a history read in part guards no claim.
-    if (whole) {
+    if (whole && paths.length > 0) {
       tablesIn.set(dir, {
         tables: new Map([...tables].map(([name, t]) => [name, { created: t.created, whole: t.whole, withoutRowid: t.withoutRowid, columns: t.columns, insertableColumns: t.insertableColumns, defaults: t.defaults, hasInsertTrigger: t.hasInsertTrigger, hasUpdateTrigger: t.hasUpdateTrigger, hasDeleteTrigger: t.hasDeleteTrigger, mayHaveExternalTrigger: t.mayHaveExternalTrigger, fkDeleteCascadeParents: t.fkDeleteCascadeParents, fkDeleteUpdateParents: t.fkDeleteUpdateParents, fkUpdateParents: t.fkUpdateParents, hasReplaceConflict: t.hasReplaceConflict, unknownSchema: t.unknownSchema }])),
         unknownTriggers,
@@ -200,18 +213,33 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   const unique = new Map(
     constraints.flatMap((c): [string, Unique][] => (c.primaryKey ? [] : [[`${sqlLower(c.table)}\0${c.columns.join(",")}`, { table: c.table, columns: c.columns }]])),
   );
-  // shortcut: a binding whose environments use different migrations dirs gets no constraint; intersect them if that hides real ones.
-  const byBinding = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (inDir.get([...dirs][0]!) ?? []) : []]));
-  // By binding, the tables read from its one migrations dir, when that directory was read whole.
+  // Known empty: the default directory missing, or any directory read whole that holds no migration (spec §8.1).
   const emptyDir: MigrationTables = { tables: new Map(), unknownTriggers: false, unknownSchema: false };
   // As migratedSchema does for a schema it cannot read: neither its constraints nor its triggers are known.
   const unreadDir: MigrationTables = { tables: new Map(), unknownTriggers: true, unknownSchema: true };
-  const tablesOf = (name: string, dirs: ReadonlySet<string | null>) => {
-    if (unreadDirs.has(name)) return unreadDir;
-    return dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir;
+  // Where to fix it: the key that names the migrations, or the entry when it names none (the default directory).
+  const unreadAt = (p: Place, cause: MigrationsUnread["cause"]): MigrationsUnread => ({
+    cause,
+    env_index: p.envIndex,
+    config_path: cause === "pattern" ? `${p.entry}.migrations_pattern` : p.explicit ? `${p.entry}.migrations_dir` : p.entry,
+  });
+  const schemaOf = (binding: string): BindingSchema => {
+    const places = placesOf.get(binding) ?? [];
+    const unread = [...hidden];
+    for (const p of places) {
+      const read = p.dir === null ? undefined : readOf.get(p.dir);
+      const cause = p.cause ?? (read === "partial" ? "dir_partial" : read === "missing" && p.explicit ? "dir_missing" : undefined);
+      if (cause) unread.push(unreadAt(p, cause));
+    }
+    const dirs = new Set(places.flatMap((p) => (p.dir === null ? [] : [p.dir])));
+    // shortcut: environments whose directories differ leave the schema unknown; intersect their constraints if that hides real ones.
+    if (dirs.size > 1) unread.push(...places.filter((p) => p.dir !== null).map((p) => unreadAt(p, "dirs_differ")));
+    if (unread.length > 0) return { tables: unreadDir, constraints: [], unread };
+    const dir = [...dirs][0];
+    // A binding no environment declares has no migrations to read.
+    return dir === undefined ? { tables: undefined, constraints: [], unread } : { tables: tablesIn.get(dir) ?? emptyDir, constraints: inDir.get(dir) ?? [], unread };
   };
-  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, tablesOf(name, dirs)]));
-  return { files, constraints: [...unique.values()], byBinding, tables, untrusted };
+  return { files, constraints: [...unique.values()], schemaOf, untrusted };
 }
 
 /** Whether a DELETE, UPDATE, or INSERT on `sourceTable` can fire a trigger, conflict-replace deletion, or cascade into `targetTable`. */
@@ -286,12 +314,15 @@ function interveningWriteRisk(dirInfo: MigrationTables | undefined, targetTable:
  * `changes` 1, so the checks that rest on a conflict go. If a surviving INSERT trigger exists (or trigger existence
  * cannot be established), conflict and unique mitigations on INSERT are withheld and the fact is marked `conflict_trigger_unknown`.
  */
-function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constraint[]>, tables: Map<string, MigrationTables>): CodeFact[] {
+function withUniqueMitigation(facts: CodeFact[], schemaOf: (binding: string) => BindingSchema): CodeFact[] {
   const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`;
   const statements = new Map(facts.flatMap((f) => (f.kind === "d1.statement" ? [[at(f.loc), f] as const] : [])));
   type D1CheckFact = Extract<CodeFact, { kind: "d1.check-then-act" }>;
   return facts.map((fact) => {
     if (fact.kind !== "d1.check-then-act") return fact;
+    const schema = schemaOf(fact.binding);
+    // Kept through every path below, whatever the write is: the rule reads it, not the shape (decision 22).
+    const marked: D1CheckFact = schema.unread.length > 0 ? { ...fact, migrations_unread: schema.unread } : fact;
     const {
       intervening_update_trigger: hasUpdateBetween,
       intervening_delete_trigger: hasDeleteBetween,
@@ -310,12 +341,12 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
       pos_same_non_null: posSameNonNullCols,
       pos_known_null: posKnownNullCols,
       ...baseFact
-    } = fact;
+    } = marked;
     let f: D1CheckFact = baseFact;
     const updatedOverlapSet = new Set(updatedOverlap ?? []);
     const updatedUnknownSet = new Set(updatedUnknown ?? []);
     const updatedAllUnknownFlag = Boolean(updatedAllUnknown);
-    const dirInfo = tables.get(f.binding);
+    const dirInfo = schema.tables;
     const tableInfo = dirInfo?.tables.get(sqlLower(f.table));
     const interveningTriggerRisk =
       (Boolean(hasUpdateBetween) && interveningWriteRisk(dirInfo, f.table, f.table, "update")) ||
@@ -343,7 +374,7 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
     }
     const shape = classifySql(write.sql);
     const supplied = insertColumns(write.sql);
-    const constraints = (byBinding.get(f.binding) ?? []).filter((c) => sqlLower(c.table) === sqlLower(f.table));
+    const constraints = schema.constraints.filter((c) => sqlLower(c.table) === sqlLower(f.table));
     const triggerRisk = shape.op === "insert" && Boolean(tableInfo?.hasInsertTrigger || dirInfo?.unknownTriggers);
     const externalTriggerRisk = shape.op === "insert" && Boolean(tableInfo?.mayHaveExternalTrigger);
     const schemaRisk = shape.op === "insert" && Boolean(tableInfo?.unknownSchema || dirInfo?.unknownSchema);
@@ -1104,7 +1135,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const examinedPaths = new Set(walked.parsed.filter((p) => p.ok).map((p) => p.path));
   const entryReachability = await withEntryUses(facts, envEntries, examinedPaths, walked.resolvedImports, walked.typeImports, tsconfigResolver.modeForEnv, hasUnresolvedMain, tsGroupKey);
   facts = withEntryExports(facts, topEntry, allEntries, walked.parsed, walked.resolvedImports, notExamined, declaredDoClassesByEntry, unresolvedReexports);
-  facts = withUniqueMitigation(facts, migrations.byBinding, migrations.tables);
+  facts = withUniqueMitigation(facts, migrations.schemaOf);
 
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`
   // that names a declaration file is read twice; it is listed once.
