@@ -118,6 +118,8 @@ The Release workflow can stage only once npm trusts that workflow file. The owne
 before the first staged release:
 `npm trust github flareplan --file release.yml --repo ojungo69/flareplan --allow-stage-publish`. It allows staging
 and nothing else, so every release still waits for a maintainer's approval. Without it, or if the workflow fails,
-first run `npm stage list flareplan`: a failed run may still have staged the version, and then you approve that
-stage instead. Only when nothing is staged, publish by hand from the merged commit with a clean working tree:
-`pnpm test:pack`, then `npm publish`, which also asks for 2FA.
+first run `npm stage list flareplan`. A failed run may still have staged the version. If it did, approve that
+stage as described above. Use the manual fallback only if the listing succeeds and is empty.
+From a clean working tree at the tagged commit on `main`, run `pnpm test:pack`. If it
+passes, get the owner's explicit approval to run `npm publish` for that package and version before running it.
+Right after `npm login`, npm may publish without asking for 2FA, as it did for FlarePlan 0.2.0.

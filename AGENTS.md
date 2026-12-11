@@ -59,8 +59,8 @@ local only), read it first: it says who leads the work and what comes next.
 ## Design decisions
 
 - The owner has delegated product decisions to the lead agent named in `HANDOFF.md` (agy from 2026-12-07, Claude Code
-  from 2026-12-10). Before implementing anything that changes the product's contract (envelope fields, error codes,
-  exit codes, Action kinds, rule semantics), write the options with their trade-offs, the decision and its reasons in
+  from 2026-12-10 and Codex from 2026-12-11). Before changing the product's contract (envelope fields, error codes,
+  exit codes, Action kinds, rule semantics), write the options, their trade-offs, the decision and its reasons in
   Japanese under `docs/superpowers/specs/`, then implement it.
 - The honesty rules and the boundaries above are not delegated: propose a change to them to the owner, in Japanese,
   and wait for the answer.
@@ -83,7 +83,8 @@ local only), read it first: it says who leads the work and what comes next.
 
 ## Merging
 
-The owner has delegated merging to the lead agent ("全部任せる", 2026-12-07; confirmed to Claude Code on 2026-12-10).
+The owner delegated merging to the lead agent ("全部任せる", 2026-12-07), confirmed it to Claude Code on 2026-12-10
+and handed that role to Codex on 2026-12-11.
 The lead agent merges its own pull request into `main` only when all of these hold at its pushed head:
 
 - every gate passes there, including `./scripts/clean-corpus.sh`, `pnpm mutation`, `pnpm build` and
