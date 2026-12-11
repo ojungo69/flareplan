@@ -75,7 +75,8 @@ Start with the requirement a service can satisfy. Check the capability and the p
 sources. In a dated `docs/research/YYYY-MM-DD-source-facts.json` batch, record the quote, source URL, section,
 retrieval time and digest of the full response. For a quote that is a complete source unit, record its
 `context_sha256` from the live match. `pnpm seed:facts` rebuilds the seed, checks that digest and rejects duplicate
-fact IDs across batches. For a shorter quotation, retain the recorded page so the builder can recover its context.
+fact IDs across batches. New batches add new facts. To recheck an existing fact in a decision, run `sources sync`.
+For a shorter quotation, retain the recorded page so the builder can recover its context.
 
 Add the product, its conditions and fact IDs to `catalog/products.json`. Reuse a capability where it fits. For a
 new one, add its labels and narrow English and Japanese phrases to the capability catalog and lexicon. Test a

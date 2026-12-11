@@ -72,9 +72,18 @@ export const discover: Command = (argv, ctx) =>
     if (result.capabilities_source === "guessed" && result.capabilities.length > 0) {
       actions.push(makeAction(id, { kind: "fill_requirement", actor: "agent", template: "discover.confirm-capabilities", params: { requirement: id, capabilities: result.capabilities.join(",") }, argv: ["next"], doneWhen: "the requirement lists the confirmed capabilities" }));
     }
-    // An unverified capability with no fact behind it is a catalog gap, not a finding: ask for a seed fact.
+    const satisfied = new Set(result.candidates.flatMap((c) => c.satisfies));
     const unbacked = [...new Set(result.candidates.flatMap((c) => c.unverified.filter((u) => (c.facts.find((f) => f.capability === u)?.fact_ids.length ?? 0) === 0)))];
     for (const capability of unbacked) {
+      if (satisfied.has(capability)) {
+        actions.push(makeAction(`${id}-${capability}`, {
+          kind: "review_decision", actor: "agent", template: "discover.compare-unverified-option", params: { requirement: id, capability },
+          argv: ["review", "<proposal.json>"],
+          options: ["In the proposal, cite evidence for the unverified option or record why the decision defers or rejects it."],
+          doneWhen: "a reviewed decision for the requirement records the evidence for the unverified option or the reason it was deferred or rejected",
+        }));
+        continue;
+      }
       actions.push(makeAction(`${id}-${capability}`, { kind: "fetch_source", actor: "agent", template: "discover.seed-fact-needed", params: { capability }, argv: ["discover", id], doneWhen: "a seed fact backs this capability" }));
     }
     // Directory names are third-party text: they stay in the data and in untrusted[], never in an Action.
