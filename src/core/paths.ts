@@ -53,12 +53,8 @@ async function realpathLoose(p: string): Promise<string> {
       return join(await realpath(cur), ...tail);
     } catch (e) {
       if (errno(e) !== "ENOENT") throw e;
-      // A concurrent init can create a directory after realpath misses it. Only a symlink needs refusal here.
-      const entry = await lstat(cur).catch((cause: unknown) => {
-        if (errno(cause) !== "ENOENT") throw cause;
-        return null;
-      });
-      if (entry?.isSymbolicLink()) {
+      // Only a dangling symlink exists for lstat but not for realpath; following it later could write anywhere.
+      if (await lstat(cur).then(() => true, () => false)) {
         throw new FlareplanError("E_SYMLINK", { path: cur, got: "dangling_symlink" });
       }
       const parent = dirname(cur);
@@ -76,7 +72,6 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
   } catch {
     throw new FlareplanError("E_NOT_FOUND", { path: opts.repo, expected: "an existing repository directory" });
   }
-  const home = await realpathLoose(flareplanHome());
   const inRepo = join(repo, ".flareplan");
   // The configured root itself must not be a link: resolving it first would let a planted link pick where we write (spec §14).
   const configured = opts.stateDir ?? inRepo;
@@ -84,6 +79,17 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
     throw new FlareplanError("E_SYMLINK", { path: configured, got: "symlink" });
   }
   const root = await realpathLoose(configured);
+  const homePath = flareplanHome();
+  if (root === inRepo) {
+    // The allowed repo state root is established. Concurrent initializers can now create the user-selected home atomically.
+    try {
+      await mkdir(homePath, { mode: 0o700 });
+    } catch (error) {
+      // An existing leaf still gets the normal path checks. A missing parent uses the original nested-home path.
+      if (errno(error) !== "EEXIST" && errno(error) !== "ENOENT") throw error;
+    }
+  }
+  const home = await realpathLoose(homePath);
   if (root !== inRepo && !root.startsWith(home + sep)) {
     throw new FlareplanError("E_STATE_ROOT", { path: root, expected: "the repository's .flareplan, or a directory under the FlarePlan home (FLAREPLAN_HOME)" });
   }

@@ -1,4 +1,4 @@
-import { link, lstat, open, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { link, realpath, open, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { createFileExclusive, readFileCapped, resolveStateRoot } from "../../src
 // Its own file: the mock of node:fs/promises applies to every module the test file loads.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...real, link: vi.fn(real.link), lstat: vi.fn(real.lstat), open: vi.fn(real.open) };
+  return { ...real, link: vi.fn(real.link), realpath: vi.fn(real.realpath), open: vi.fn(real.open) };
 });
 
 let dir: string;
@@ -17,23 +17,42 @@ beforeEach(async () => {
 afterEach(async () => {
   // Back to the real link, with no queued failure left for the next test.
   vi.mocked(link).mockReset();
-  vi.mocked(lstat).mockReset();
+  vi.mocked(realpath).mockReset();
   vi.unstubAllEnvs();
   vi.mocked(open).mockReset();
   await rm(dir, { recursive: true, force: true });
 });
 
-it("resolves a shared home created by another init between realpath and lstat", async () => {
+// Reproduce a second initializer creating a real directory after the first lookup returned ENOENT.
+async function createOnMiss(target: string): Promise<void> {
+  const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(realpath).mockImplementation(async (...args) => {
+    try {
+      return await real.realpath(...args);
+    } catch (error) {
+      if (args[0] === target && (error as NodeJS.ErrnoException).code === "ENOENT") await real.mkdir(target);
+      throw error;
+    }
+  });
+}
+
+it("initializes the shared home while another initializer may create the same directory", async () => {
   const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   const home = join(dir, "home");
   vi.stubEnv("FLAREPLAN_HOME", home);
-  vi.mocked(lstat).mockImplementationOnce(async (...args) => {
-    expect(args[0]).toBe(home);
-    await real.mkdir(home);
-    return real.lstat(...args);
-  });
+  await createOnMiss(home);
   const root = await resolveStateRoot({ repo: dir });
   expect(root.home).toBe(await real.realpath(home));
+  expect((await real.stat(root.privateDir)).isDirectory()).toBe(true);
+});
+
+it("keeps refusing a project-controlled state path that appears during validation", async () => {
+  const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const home = join(dir, "home");
+  vi.stubEnv("FLAREPLAN_HOME", home);
+  await createOnMiss(join(await real.realpath(dir), ".flareplan"));
+  await expect(resolveStateRoot({ repo: dir })).rejects.toMatchObject({ code: "E_SYMLINK" });
+  await expect(real.lstat(home)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 describe("createFileExclusive on a volume without hard links (exFAT, some network mounts)", () => {
