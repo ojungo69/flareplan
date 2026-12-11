@@ -1,5 +1,6 @@
 import { makeAction } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { containsHomePath } from "../core/home-path.ts";
 import { redactOutput } from "../core/redact.ts";
 import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
@@ -27,7 +28,7 @@ function shellArg(arg: string): string {
 function retryText(argv: readonly string[], known: Known): string {
   const hidden = argv.some((arg) => {
     const cleaned = arg.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
-    return redactOutput(arg, known) !== arg || redactOutput(cleaned, known) !== cleaned;
+    return containsHomePath(arg) || redactOutput(arg, known) !== arg || redactOutput(cleaned, known) !== cleaned;
   });
   return hidden ? "rerun the original cost command with the same scope flags" : argv.map(shellArg).join(" ");
 }

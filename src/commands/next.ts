@@ -2,6 +2,7 @@ import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
 import type { StateRoot } from "../core/paths.ts";
+import { containsHomePath } from "../core/home-path.ts";
 import { redactOutput } from "../core/redact.ts";
 import type { Action } from "../core/schema/actions.ts";
 import { AnyId, UNSAFE_CHARS } from "../core/schema/common.ts";
@@ -99,7 +100,8 @@ export const next: Command = (argv, ctx) =>
       const value = flags[name];
       if (typeof value !== "string") continue;
       const arg = ` --${name}='${value.replaceAll("'", "'\\''")}'`;
-      if (UNSAFE.test(value) || redactOutput(value, known) !== value || redactOutput(arg, known) !== arg) {
+      // A value output would hide, or one that holds a home path, is never repeated: the person reuses their own.
+      if (UNSAFE.test(value) || containsHomePath(value) || redactOutput(value, known) !== value || redactOutput(arg, known) !== arg) {
         repeatFlags.push(`--${name}`);
       } else repoArg += arg;
     }

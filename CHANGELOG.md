@@ -136,6 +136,9 @@ All notable changes to FlarePlan are recorded here. The format follows
   could not fix it: the new `obligation_code_uncited` Action asks to cite the code in the decision.
 - A weak pass whose obligation registers no negative control is sent to `review` to add one, as `next` already did,
   instead of back to `attest`, which never runs a control that is not registered.
+- `next --brief` and `cost` no longer repeat a flag value that holds a home-directory path (`--repo`, `--state-dir`,
+  `--for`, `--limit`) in the command they print: they ask to reuse the original value, as they already did for a
+  value output would redact. Only the output-side redaction that decision 21 replaced had hidden it.
 
 ### Security
 

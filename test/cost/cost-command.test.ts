@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { cost } from "../../src/commands/cost.ts";
+import { setHome } from "../../src/core/home-path.ts";
 import { flareplanHome } from "../../src/core/paths.ts";
 import { MetricId } from "../../src/core/schema/inputs.ts";
 
@@ -234,6 +235,23 @@ describe("cost command: retry text", () => {
     expect(text.includes("\u202e")).toBe(false);
     expect(text.split("\n").some((entry) => entry.startsWith("next (user): forged"))).toBe(false);
     expect(retryArgs(line)).toEqual(["cost", ...scope(repoName, stateName)]);
+  });
+
+  // The person's own flag values, but a home path never reaches output: the retry text asks to reuse them.
+  it("never repeats a scope flag that holds a home path", async () => {
+    await repo(base, "home-repo", null);
+    const stateName = "home-state";
+    await mkdir(join(flareplanHome(), stateName, "inputs"), { recursive: true });
+    const abs = join(base, "home-repo");
+    setHome(base);
+    try {
+      const { exit, text } = await runText(base, [`--repo=${abs}`, `--state-dir=${join(relative(base, flareplanHome()), stateName)}`]);
+      expect(exit).toBe(4);
+      expect(text).not.toContain(abs);
+      expect(text).toContain("rerun the original cost command with the same scope flags");
+    } finally {
+      setHome(null);
+    }
   });
 
   it("prints registry names only in cleaned untrusted text", async () => {

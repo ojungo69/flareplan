@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BRIEF_ACTIONS, briefText } from "../../src/commands/next.ts";
 import { makeAction } from "../../src/core/actions.ts";
+import { setHome } from "../../src/core/home-path.ts";
 import { briefCli, CANARY, FIXTURE_SECRETS, plantCanaries } from "../hooks/helpers.ts";
 import { COMMANDS } from "../../src/commands/index.ts";
 import { planNext } from "../../src/commands/next.ts";
@@ -53,6 +54,24 @@ describe("flareplan next --brief", () => {
       cwd: s.repo, now: NOW, exec: noExec, fetcher: async () => { throw new Error("offline"); }, stdout: (t) => { out += t; },
     });
     expect(out).toContain("flareplan next --json --state-dir='../home/alternate space'\\''s'");
+  });
+
+  // A flag value is the person's own text, but a home path never reaches output: the brief asks to reuse the value.
+  it("never repeats a flag value that holds a home path", async () => {
+    // Under the FlarePlan home (../home, as the test above), which here is also the user's home.
+    const stateDir = join(s.repo, "..", "home", "alternate");
+    await cp(join(s.repo, ".flareplan"), stateDir, { recursive: true });
+    setHome(join(s.repo, "..", "home"));
+    try {
+      let out = "";
+      await COMMANDS.next!(["--brief", "--state-dir", stateDir], {
+        cwd: s.repo, now: NOW, exec: noExec, fetcher: async () => { throw new Error("offline"); }, stdout: (t) => { out += t; },
+      });
+      expect(out).not.toContain(stateDir);
+      expect(out).toContain("reuse the original --state-dir");
+    } finally {
+      setHome(null);
+    }
   });
 
   it("points to a JSON plan with the same requirement and limit", async () => {
