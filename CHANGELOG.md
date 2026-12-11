@@ -26,6 +26,11 @@ All notable changes to FlarePlan are recorded here. The format follows
   `package/flareplan-<version>.tgz`, as a GitHub repository. It now passes `./package/…`. 0.2.0 was published by hand
   (CONTRIBUTING.md, "Releasing") from the tarball the workflow had packed: its SHA-256 matched the run's record, and it
   is byte-identical to a pack of the release commit.
+- `config.coverage` (version 6) records an unknown and the affected config positions when an expression can set a
+  checked section or a binding declaration lacks its required name. Arrays with a spread contribute no bindings. Their discarded literals still receive the home-path
+  check. A hidden environment or D1 list prevents `d1.check-then-act` (version 63) from treating another
+  environment's UNIQUE constraint as proof. The shared test coverage check also changes `kv.atomic-requirement`
+  (31), `kv.flag-propagation` (56), `queues.batch-redelivery` (54) and `queues.idempotency` (46) (#17).
 
 ## [0.2.0] - 2026-12-11
 

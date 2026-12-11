@@ -77,9 +77,6 @@ These rules are the product; the dev cases and the mutation tests check them.
 These gaps are open. Each is tracked in an issue and not yet fixed, so do not read a `complete` run as more than it
 says.
 
-- Parts of the configuration that FlarePlan does not read can still leave the run `complete`: a computed Durable
-  Object binding name, a spread in `queues.consumers`, computed `vars`, or a whole environment that is a spread
-  (#17).
 - The scanner examines relative imports one file at a time. Passing the whole Worker env to an untyped helper
   in another file can still hide which bindings it reads (#20).
 - `attest` reads only the Wrangler config that `flareplan.yaml` names, not one a Vitest workers pool may name in its
@@ -166,6 +163,9 @@ secret and the person says it is not one, list it there too: `plain_vars: [defau
 Queues question goes under `queue_answers`, keyed by environment and queue, for example
 `default.booking-notices: accept-loss`.
 
+If `check` reports `config_dynamic_unread`, its scope lists the settings the scanner could not read. Write those
+settings literally or select the resolved config that the same deployment uses, then run `flareplan check` again.
+
 Decide and record:
 
 ```sh
@@ -233,7 +233,7 @@ shortened to one of its six results and one of its four Actions:
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 30,
+      "rule_version": 31,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -262,7 +262,7 @@ shortened to one of its six results and one of its four Actions:
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:0f1ab87f2272ec3778747a94c77455fed77d5eb5999571010558df62f13efc18",
+      "inputs_digest": "sha256:f0c4e6ba35da0a68f7d93860537cb9cb67f0f940ed1b38c1c0ae788bbf1b00a3",
       "reused": false
     }
   ],

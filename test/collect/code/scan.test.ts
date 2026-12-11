@@ -126,7 +126,7 @@ describe("runConfigParser", () => {
       ].join("\n"),
     );
     expect(r.ok).toBe(true);
-    expect(r.value).toEqual({ kv_namespaces: [{ binding: "KV" }, null], compatibility_date: "2026-11-01" });
+    expect(r.value).toEqual({ kv_namespaces: [{ binding: "KV" }, null], r2_buckets: [null], compatibility_date: "2026-11-01" });
     // Only a single literal key written after the last spread or computed key is certain: here compatibility_date.
     const kept = ["compatibility_date"];
     expect(r.dynamic).toEqual([

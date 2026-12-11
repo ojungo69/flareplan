@@ -227,7 +227,7 @@ function fingerprint(code: CodeSnapshot) {
     // the reader's other notes at the same text (an unknown key named `d1_databases[0]`, a D1 list left out for a home
     // path), and its labels carry environment names, so they never match.
     const isConfigScanGap = clippedConfigGap || (configPosition !== null &&
-      (/^(?:environments\[\d+\]\.)?main$/.test(configPosition) ||
+      (/^(?:environments\[\d+\]\.)?main$/.test(configPosition) || (configPosition === "env" && reason === "other") ||
         (reason === "other" && /^(?:environments\[\d+\]\.)?d1_databases(?:\[\d+\](?:\.migrations_(?:pattern|dir))?)?$/.test(configPosition))));
     if (!isConfigScanGap && reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
     // An in-file DO export diagnostic on an already-examined entrypoint does not mean any dependency file went unread;

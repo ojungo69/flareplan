@@ -11,7 +11,7 @@ export const queuesIdempotency: Rule = {
   id: "queues.idempotency",
   summary:
     "A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once.",
-  version: 45,
+  version: 46,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["queues"],

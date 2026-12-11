@@ -52,7 +52,6 @@ FlarePlan は、コーディングエージェントのためのコマンドラ�
 
 次の穴は未解決です。どれも issue で追っていて、まだ直していません。`complete` の実行を、書かれている以上のものと読まないでください。
 
-- FlarePlan が読まない設定の部分があっても、実行が `complete` のままになることがあります: 計算で決まる Durable Object のバインディング名、`queues.consumers` のスプレッド、計算で決まる `vars`、環境ごとスプレッドになっているもの（#17）。
 - 相対 import の先はファイルごとに解析します。別ファイルの型のないヘルパーに Worker の env を丸ごと渡すと、どのバインディングを読むかを見落とすことがあります（#20）。
 - `attest` が読むのは `flareplan.yaml` が指す Wrangler 設定だけで、Vitest の workers プールが自分の設定で指す別の設定は読みません。また、その印は、登録したテストが import するファイルを含みません（#25）。
 - 条件付きの UPDATE は、そのテーブルの UPDATE トリガーが確かめる列を戻すかもしれなくても、軽減済みのままです（#27）。
@@ -124,6 +123,8 @@ flareplan inspect --account --json        # 任意: cf でアカウントを読�
 
 ビルドが `dist/` に Wrangler の設定を書く場合や、設定が 2 つ以上ある場合、`check` はどれを読むかを尋ねます。`.flareplan/flareplan.yaml` に、たとえば `config: wrangler.jsonc` と書いて指定します。秘密に見える普通の `var` を、人が秘密ではないと答えたときも、ここに `plain_vars: [default.API_TOKEN]` と書きます。Queues の問いへの人の答えは、`queue_answers` に、環境とキューの名前を鍵にして、たとえば `default.booking-notices: accept-loss` と書きます。
 
+`check` の Action に `config_dynamic_unread` が出たときは、結果の `scope` に読めなかった設定箇所があります。その設定をリテラルで書くか、同じデプロイに使う解決済みの設定を指定して、`flareplan check` をもう一度実行します。
+
 判断して記録する:
 
 ```sh
@@ -170,7 +171,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 30,
+      "rule_version": 31,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -199,7 +200,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:0f1ab87f2272ec3778747a94c77455fed77d5eb5999571010558df62f13efc18",
+      "inputs_digest": "sha256:f0c4e6ba35da0a68f7d93860537cb9cb67f0f940ed1b38c1c0ae788bbf1b00a3",
       "reused": false
     }
   ],

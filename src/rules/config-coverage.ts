@@ -1,10 +1,70 @@
-import { HOME_CHECKED, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
+import { DYNAMIC_REASON, HOME_CHECKED, HOME_PATH_REASON, HOME_UNKNOWN_KEY, MISSING_BINDING_NAME } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
+import type { ProjectConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { result, type Rule } from "./types.ts";
 
 const list = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`);
+
+const checkedSections = new Set([...HOME_CHECKED, "queues.producers", "*"]);
+
+const settingsGaps = [
+  {
+    reason: DYNAMIC_REASON,
+    subject: "dynamic settings",
+    key: "dynamic",
+    template: "config_dynamic_unread",
+    message: "Some settings in the selected Wrangler config could not be read literally. A wildcard marks additional keys that an expression may supply.",
+    doneWhen: "the affected settings are literal in the selected Wrangler config, or flareplan.yaml selects the resolved literal config used for the same deployment",
+  },
+  {
+    reason: MISSING_BINDING_NAME,
+    subject: "unnamed bindings",
+    key: "binding-name",
+    template: "config_binding_name_unread",
+    message: "A binding declaration is missing a required literal name, so which binding it declares is unknown.",
+    doneWhen: "each affected declaration has a non-empty literal string in its required binding name field, or the declaration is removed",
+  },
+] as const;
+
+/** Report only FlarePlan's own key names and positions. Ask about a masked name first when an expression or home path hides it. */
+function settingsCoverage(config: ProjectConfig, gap: typeof settingsGaps[number]): CheckResult[] {
+  const paths = new Set<string>();
+  for (const [i, env] of config.environments.entries()) {
+    const prefix = i === 0 ? "" : `environments[${i}].`;
+    const explained = new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON || u.reason === DYNAMIC_REASON).map((u) => u.key));
+    // Producer declarations report missing names under queues, while their expressions use queues.producers.
+    if (explained.has("queues.producers")) explained.add("queues");
+    for (const u of env.unresolved) {
+      if (u.reason !== gap.reason || !checkedSections.has(u.key)) continue;
+      if (gap.reason === MISSING_BINDING_NAME && explained.has(u.key)) continue;
+      paths.add(`${prefix}${u.key}`);
+    }
+  }
+  if (paths.size === 0) return [];
+  const positions = [...paths];
+  return [result(configCoverage, {
+    subject: gap.subject,
+    status: "unknown",
+    freshness: "current",
+    provenance: "observed",
+    severity: "medium",
+    message: gap.message,
+    evidence: positions.slice(0, 20).map((path) => ({ type: "config", file: config.file, path })),
+    scope: {
+      examined: [config.file.slice(0, 300)],
+      not_examined: positions.map((key) => ({ item: `${config.file}#${key}`.slice(0, 300), reason: "unsupported_syntax" })),
+    },
+    actions: [makeAction(`${configCoverage.id}#${gap.key}`, {
+      kind: "ask_user",
+      actor: "user",
+      template: gap.template,
+      argv: ["check"],
+      doneWhen: gap.doneWhen,
+    })],
+  })];
+}
 
 /**
  * The backstop of decision 21 (its addendum on the catch-all for unread parts, in
@@ -16,15 +76,15 @@ const list = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.
 export const configCoverage: Rule = {
   id: "config.coverage",
   summary:
-    "The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass.",
-  version: 3,
+    "Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name.",
+  version: 6,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
   // Bindings and vars are given per environment, so an unread part of one may declare any of them there.
   sources: ["SF-env-bindings-vars-per-env", "SF-env-non-inheritable-def"],
   limitations: [
-    "Only parts left unread because they hold a home-directory path are reported here (decision 21). One left unread because it is not written literally is not: only a rule that reads that part may report it (issue #17).",
+    "A wildcard leaves the additional keys of a scope unknown. Keys the config writes literally after its last spread can still be read.",
     "The result names the config keys by FlarePlan's names, never their text; a key FlarePlan does not list is reported as unknown_keys.",
     "An environment whose name holds a home-directory path is not read: the top level reports it under env.",
     "Each environment is named by its position (environments[i]), never by its name, which is config text.",
@@ -34,7 +94,7 @@ export const configCoverage: Rule = {
   evaluate(m: Model): CheckResult[] {
     const c = m.config;
     if (!c) return [];
-    return c.environments.flatMap((env, envIndex) => {
+    const home = c.environments.flatMap((env, envIndex) => {
       // The compare function is there for the analyzer (SonarCloud S2871 flags a bare sort()): distinct keys sort by
       // code unit either way.
       const keys = [...new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON).map((u) => (HOME_CHECKED.includes(u.key) ? u.key : HOME_UNKNOWN_KEY)))].sort((a, b) => (a < b ? -1 : 1));
@@ -79,5 +139,6 @@ export const configCoverage: Rule = {
         }),
       ];
     });
+    return [...home, ...settingsGaps.flatMap((gap) => settingsCoverage(c, gap))];
   },
 };
