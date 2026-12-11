@@ -16,7 +16,7 @@ export const configPlaintextSecret: Rule = {
   id: "config.plaintext-secret",
   summary:
     "No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed.",
-  version: 7,
+  version: 9,
   kind: "heuristic",
   maturity: "draft",
   products: ["workers"],
@@ -50,7 +50,7 @@ export const configPlaintextSecret: Rule = {
       // The top level and a named environment called default give their vars one subject, so one entry would name the
       // vars of both: plain_vars is read for neither, and no done_when offers it (as resourceIdentities reads no label).
       const sharedName = sharesEnvName(m.config.environments, env);
-      for (const b of env.bindings) {
+      for (const [bindingIndex, b] of env.bindings.entries()) {
         if (b.type !== "var" || b.value_type !== "string" || b.kept_value !== null || b.length < MIN_LENGTH) continue;
         const name = b.name.toUpperCase();
         if (!SECRET_NAME.test(name) || NOT_SECRET.test(name)) continue;
@@ -60,9 +60,11 @@ export const configPlaintextSecret: Rule = {
         // another var also gives, or a subject the schema refuses (an empty environment name). Without one, no Action
         // offers the settings file.
         const entry = !sharedName && env.name !== "" && subjects.get(subject) === 1 && PLAIN_VAR_KEY.test(subject) ? subject : null;
-        // The Action's seed: the subject, so the ID stays as environments come and go; where two vars give one subject,
-        // the environment's place and the var's name, after "#" rather than ":", so no subject can spell that form.
-        const seed = !sharedName && subjects.get(subject) === 1 ? `:${subject}` : `#${envIndex}:${b.name}`;
+        // The Action's seed: the subject, so the ID stays as environments come and go; where the subject names more than
+        // this var (two vars of one name in one environment included), the var's position, after "#" rather than ":", so
+        // no subject can spell that form.
+        const configPath = `environments[${envIndex}].bindings[${bindingIndex}]`;
+        const seed = !sharedName && subjects.get(subject) === 1 ? `:${subject}` : `#${configPath}`;
         // Offered only for a subject the result shows whole and as it is: a cut or redacted one cannot be copied into
         // plain_vars, though an entry with the whole subject still counts.
         const offered = entry !== null && subject.length <= SUBJECT_MAX && jsonShowsAsIs(subject);
@@ -97,7 +99,9 @@ export const configPlaintextSecret: Rule = {
                 kind: "ask_user",
                 actor: "user",
                 template: "var_may_be_secret",
-                params: { var: b.name, env: env.name },
+                // FlarePlan's own position of the var (decision 16): its name is the key in vars, so no Wrangler path
+                // names it without the name. config_path is where inspect --json shows it (config.environments[i].bindings[j]).
+                params: { env_index: envIndex, env_binding_index: bindingIndex, config_path: configPath },
                 argv: ["check"],
                 options: offered ? ["secret", "not-a-secret"] : ["secret"],
                 doneWhen: `the var in this result's subject is moved to a secret${offered ? ", or .flareplan/flareplan.yaml lists this result's subject under plain_vars" : ""}`,

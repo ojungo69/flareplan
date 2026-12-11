@@ -17,14 +17,17 @@ function productionDoneWhen(config: ProjectConfig): string {
   return `flareplan.yaml sets production for this environment and marks at least one environment production: true, and every environment marked production is ${present}`;
 }
 
-const askUser = (subject: string, template: string, params: Record<string, string>, doneWhen: string) =>
-  makeAction(`binding.remote-to-prod:${subject}`, { kind: "ask_user", actor: "user", template, params, argv: ["check"], doneWhen });
+// An Action names its environment and binding by position (decision 16): their names are config strings. Its ID is
+// seeded with that position after "#", never with the subject: one subject can name the top level and an environment
+// called default, names that join with a dot, or two entries of one name.
+const askUser = (template: string, params: { config_path: string } & Record<string, string | number>, doneWhen: string) =>
+  makeAction(`binding.remote-to-prod#${params.config_path}`, { kind: "ask_user", actor: "user", template, params, argv: ["check"], doneWhen });
 
 export const bindingRemoteToProd: Rule = {
   id: "binding.remote-to-prod",
   summary:
     "A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.",
-  version: 12,
+  version: 13,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -53,12 +56,14 @@ export const bindingRemoteToProd: Rule = {
     const productionDone = productionDoneWhen(config);
     const scope = { examined: [config.file, "flareplan.yaml"], not_examined: [] };
     const out: CheckResult[] = [];
-    for (const env of config.environments) {
+    for (const [envIndex, env] of config.environments.entries()) {
       // The keys of the bindings whose remote flag the config does not state, each asked about below.
       const unread = new Set<string>();
       env.bindings.forEach((b, i) => {
         if (!("remote" in b) || b.remote === false) return;
         const subject = `${env.name}.${b.name ?? `${b.type}#${i}`}`;
+        // The binding by position, where inspect --json shows it (config.environments[i].bindings[j]), as config.plaintext-secret names a var.
+        const position = { env_index: envIndex, env_binding_index: i, config_path: `environments[${envIndex}].bindings[${i}]` };
         const evidence = [{ type: "config" as const, file: config.file, path: configKeyOf(b) }];
         const base = { subject, provenance: "observed" as const, freshness: "current" as const, evidence, scope };
         if (b.remote === null) {
@@ -70,7 +75,7 @@ export const bindingRemoteToProd: Rule = {
               status: "unknown",
               severity: "critical",
               message: `${subject}'s remote flag is not written as a key of its own entry (a spread, a computed part or a __proto__ key may set it), so whether it is remote, and which resource it uses, is not known: if it is remote, a local run uses the real resource, which may be production's.`.slice(0, 500),
-              actions: [askUser(subject, "remote_binding_flag_unknown", { env: env.name }, "the config writes this binding's remote flag and resource literally")],
+              actions: [askUser("remote_binding_flag_unknown", position, "the config writes this binding's remote flag and resource literally")],
             }),
           );
           return;
@@ -109,16 +114,7 @@ export const bindingRemoteToProd: Rule = {
               status: "unknown",
               severity: "critical",
               message: `${subject} is remote, and FlarePlan does not compare resources of this kind between environments, so whether a local run uses a production resource is not known.`.slice(0, 500),
-              actions: [
-                makeAction(`binding.remote-to-prod:${subject}`, {
-                  kind: "ask_user",
-                  actor: "user",
-                  template: "remote_binding_kind_not_compared",
-                  params: { env: env.name },
-                  argv: ["check"],
-                  doneWhen: `the binding is no longer remote, or a person has checked that its resource is not one an environment marked production uses`,
-                }),
-              ],
+              actions: [askUser("remote_binding_kind_not_compared", position, "the binding is no longer remote, or a person has checked that its resource is not one an environment marked production uses")],
             }),
           );
         } else if (!resource || prodUnread || accountUnknown || databaseUnknown) {
@@ -148,7 +144,7 @@ export const bindingRemoteToProd: Rule = {
               status: "unknown",
               severity: "critical",
               message: `Whether a local run using ${subject} can write to production is unknown. ${reasons.join(" ")}`.slice(0, 500),
-              actions: [askUser(subject, "remote_binding_resource_unknown", { env: env.name }, required.join(". "))],
+              actions: [askUser("remote_binding_resource_unknown", position, required.join(". "))],
             }),
           );
         } else if (mapping?.[env.name]?.production === false && prodKnown) {
@@ -161,11 +157,11 @@ export const bindingRemoteToProd: Rule = {
               severity: "critical",
               message: `${subject} is remote. The comparison needs at least one environment marked production, with every marked environment present in the config. This binding's environment also needs a production flag.`.slice(0, 500),
               actions: [
-                makeAction(`binding.remote-to-prod:${subject}`, {
+                makeAction(`binding.remote-to-prod#${position.config_path}`, {
                   kind: "confirm_account",
                   actor: "user",
                   template: "remote_binding_production_unknown",
-                  params: { env: env.name },
+                  params: position,
                   argv: ["check"],
                   doneWhen: productionDone,
                 }),
@@ -186,6 +182,11 @@ export const bindingRemoteToProd: Rule = {
         const subject = `${env.name}.${key}`;
         const part = key === "*" ? `the ${env.name} environment` : key === "env" ? "the env map" : `${key} in the ${env.name} environment`;
         const home = env.unresolved.some((u) => u.key === key && u.reason === HOME_PATH_REASON);
+        // The same part by position, for the Action: the top level is FlarePlan's "default", a named one environments[i].
+        const at = envIndex === 0 ? "the default environment" : `the environment at environments[${envIndex}]`;
+        const partAt = key === "*" ? at : key === "env" ? "the env map" : `${key} in ${at}`;
+        // Where that part is: a named environment's keys sit under environments[i], the top level's at the root.
+        const configPath = envIndex === 0 ? (key === "*" ? "." : key) : key === "*" ? `environments[${envIndex}]` : `environments[${envIndex}].${key}`;
         out.push(
           result(bindingRemoteToProd, {
             subject,
@@ -196,7 +197,7 @@ export const bindingRemoteToProd: Rule = {
             status: "unknown",
             severity: "critical",
             message: `Part of ${part} is not written literally${home ? " or holds a home-directory path, which is not read" : ""}, so a binding there may be remote and use a production resource; whether a local run can write to production is not known.`.slice(0, 500),
-            actions: [askUser(subject, "remote_binding_unread", { env: env.name, key }, `the config writes every binding of ${part} literally${home ? ", in names and values that hold no home-directory path" : ""}`)],
+            actions: [askUser("remote_binding_unread", { env_index: envIndex, key, config_path: configPath }, `the config writes every binding of ${partAt} literally${home ? ", in names and values that hold no home-directory path" : ""}`)],
           }),
         );
       }

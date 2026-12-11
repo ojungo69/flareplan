@@ -88,6 +88,69 @@ export function resourceIdentities(config: ProjectConfig, settings: ProjectSetti
   return { resolve, key, compare, sameAccount };
 }
 
+/** Resource key -> environment -> binding names and their config entries, for the resources that environments bind. */
+type Groups = Map<string, Map<EnvConfig, Map<string, Binding>>>;
+
+function resourceGroups(config: ProjectConfig, { resolve, key: resourceKey, compare }: ReturnType<typeof resourceIdentities>): Groups {
+  const bindings = config.environments.flatMap((env) => env.bindings.flatMap((binding) => {
+    const resource = resolve(binding, env);
+    return resource && binding.name !== null ? [{ env, binding, name: binding.name, resource }] : [];
+  }));
+  type BoundResource = (typeof bindings)[number];
+  const groups: Groups = new Map();
+  const add = (key: string, { env, name, binding }: BoundResource) => {
+    const envs = groups.get(key) ?? new Map<EnvConfig, Map<string, Binding>>();
+    const entries = envs.get(env) ?? new Map<string, Binding>();
+    envs.set(env, entries.set(name, binding));
+    groups.set(key, envs);
+  };
+  for (const b of bindings) add(resourceKey(b.resource, b.env), b);
+  // A possible match belongs to its own pair. Other pairs may establish either sharing or distinct resources.
+  const envOrder = new Map(config.environments.map((env, i) => [env, i]));
+  const addPossible = (a: BoundResource, b: BoundResource) => {
+    if (a.env === b.env) return;
+    const relation = compare(a.resource, a.env, b.resource, b.env);
+    if (relation !== "account_unknown" && relation !== "database_unknown") return;
+    const pair = envOrder.get(a.env)! < envOrder.get(b.env)! ? [a, b] : [b, a];
+    const key = `?${a.resource.kind}:${relation}:${JSON.stringify(pair.map((r) => [r.env.name, resourceKey(r.resource, r.env)]))}`;
+    for (const ref of pair) add(key, ref);
+  };
+  const unresolvedD1 = bindings.filter(({ resource }) => resource.kind === "d1" && resource.id === null);
+  const identifiedD1 = bindings.filter(({ resource }) => resource.kind === "d1" && resource.id !== null);
+  for (const a of unresolvedD1) for (const b of identifiedD1) addPossible(a, b);
+  const byName = [...bindings.filter(({ resource }) => resource.kind === "r2"), ...unresolvedD1];
+  for (const [name, refs] of Map.groupBy(byName, (b) => resourceNameKey(b.resource))) {
+    if (name === null) continue;
+    for (const [i, a] of refs.entries()) {
+      for (let j = i + 1; j < refs.length; j++) addPossible(a, refs[j]!);
+    }
+  }
+  return groups;
+}
+
+/** binding name -> the environments that bind the group's resource under it. */
+function bindingEnvs(envs: Map<EnvConfig, Map<string, Binding>>): Map<string, string[]> {
+  const byBinding = new Map<string, string[]>();
+  for (const [env, bs] of envs) for (const b of bs.keys()) byBinding.set(b, [...(byBinding.get(b) ?? []), env.name]);
+  return byBinding;
+}
+
+// One subject per resource, never per set of names: two resources bound under swapped names get two.
+function groupSubject(key: string, envs: Map<EnvConfig, Map<string, Binding>>): string {
+  const maybe = key.startsWith("?");
+  const kind = key.slice(maybe ? 1 : 0, key.indexOf(":")).toUpperCase();
+  const byBinding = bindingEnvs(envs);
+  return `${kind}${maybe ? "?" : ""}:${[...byBinding.keys()].sort().map((b) => `${b}@${byBinding.get(b)!.join("+")}`).join(",")}`.slice(0, 300);
+}
+
+/** Each subject env.resource-mapping gives a resource two or more environments bind, with the bindings it names. */
+export function resourceMappingSubjects(config: ProjectConfig, settings: ProjectSettings): { subject: string; bindings: { env: EnvConfig; binding: Binding }[] }[] {
+  if (config.environments.length < 2) return [];
+  return [...resourceGroups(config, resourceIdentities(config, settings))]
+    .filter(([, envs]) => envs.size >= 2)
+    .map(([key, envs]) => ({ subject: groupSubject(key, envs), bindings: [...envs].flatMap(([env, bs]) => [...bs.values()].map((binding) => ({ env, binding }))) }));
+}
+
 export const envResourceMapping: Rule = {
   id: "env.resource-mapping",
   summary:
@@ -107,41 +170,9 @@ export const envResourceMapping: Rule = {
   evaluate(m: Model): CheckResult[] {
     const config = m.config;
     if (!config || config.environments.length < 2) return [];
-    const { resolve, key: resourceKey, compare } = resourceIdentities(config, m.settings);
-    const bindings = config.environments.flatMap((env) => env.bindings.flatMap((binding) => {
-      const resource = resolve(binding, env);
-      return resource && binding.name !== null ? [{ env, binding, name: binding.name, resource }] : [];
-    }));
-    type BoundResource = (typeof bindings)[number];
-    // Resource key -> environment -> binding names and their config entries.
-    const groups = new Map<string, Map<EnvConfig, Map<string, Binding>>>();
-    const add = (key: string, { env, name, binding }: BoundResource) => {
-      const envs = groups.get(key) ?? new Map<EnvConfig, Map<string, Binding>>();
-      const entries = envs.get(env) ?? new Map<string, Binding>();
-      envs.set(env, entries.set(name, binding));
-      groups.set(key, envs);
-    };
-    for (const b of bindings) add(resourceKey(b.resource, b.env), b);
-    // A possible match belongs to its own pair. Other pairs may establish either sharing or distinct resources.
-    const envOrder = new Map(config.environments.map((env, i) => [env, i]));
-    const addPossible = (a: BoundResource, b: BoundResource) => {
-      if (a.env === b.env) return;
-      const relation = compare(a.resource, a.env, b.resource, b.env);
-      if (relation !== "account_unknown" && relation !== "database_unknown") return;
-      const pair = envOrder.get(a.env)! < envOrder.get(b.env)! ? [a, b] : [b, a];
-      const key = `?${a.resource.kind}:${relation}:${JSON.stringify(pair.map((r) => [r.env.name, resourceKey(r.resource, r.env)]))}`;
-      for (const ref of pair) add(key, ref);
-    };
-    const unresolvedD1 = bindings.filter(({ resource }) => resource.kind === "d1" && resource.id === null);
-    const identifiedD1 = bindings.filter(({ resource }) => resource.kind === "d1" && resource.id !== null);
-    for (const a of unresolvedD1) for (const b of identifiedD1) addPossible(a, b);
-    const byName = [...bindings.filter(({ resource }) => resource.kind === "r2"), ...unresolvedD1];
-    for (const [name, refs] of Map.groupBy(byName, (b) => resourceNameKey(b.resource))) {
-      if (name === null) continue;
-      for (const [i, a] of refs.entries()) {
-        for (let j = i + 1; j < refs.length; j++) addPossible(a, refs[j]!);
-      }
-    }
+    const ids = resourceIdentities(config, m.settings);
+    const { resolve, key: resourceKey } = ids;
+    const groups = resourceGroups(config, ids);
     const mapped = Object.keys(m.settings.environments ?? {}).length > 0;
     const scope = { examined: [config.file, "flareplan.yaml"], not_examined: [] };
     const out: CheckResult[] = [];
@@ -149,12 +180,9 @@ export const envResourceMapping: Rule = {
       if (envs.size < 2) continue;
       const maybe = key.startsWith("?");
       const names = [...envs.keys()].map((env) => env.name);
-      // binding name -> the environments that bind this resource under it
-      const byBinding = new Map<string, string[]>();
-      for (const [env, bs] of envs) for (const b of bs.keys()) byBinding.set(b, [...(byBinding.get(b) ?? []), env.name]);
+      const byBinding = bindingEnvs(envs);
       const kind = key.slice(maybe ? 1 : 0, key.indexOf(":")).toUpperCase();
-      // One subject per resource, never per set of names: two resources bound under swapped names get two.
-      const subject = `${kind}${maybe ? "?" : ""}:${[...byBinding.keys()].sort().map((b) => `${b}@${byBinding.get(b)!.join("+")}`).join(",")}`.slice(0, 300);
+      const subject = groupSubject(key, envs);
       // One config entry per environment that uses the resource: the top level's own key, a named one's under env.<name>.
       const evidence = [...envs].map(([e, bs]) => {
         const b = bs.values().next().value!;

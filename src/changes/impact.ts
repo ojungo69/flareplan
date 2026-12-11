@@ -242,6 +242,15 @@ export async function notifyingImpacts(root: StateRoot, m: Model, now: string): 
 }
 
 /**
+ * The subjects whose rule results a decision follows: a result is attached to it the way the MADR does
+ * (report/madr.ts), by its own ID, its facts, requirements and code, and the code its requirements link.
+ */
+export function statusSubjects(d: Decision, m: Model): Set<string> {
+  const reqCode = d.requirements.flatMap((id) => m.requirements.find((r) => r.id === id)?.input.links?.code ?? []);
+  return new Set([d.id, ...Object.keys(d.deps.facts), ...d.requirements, ...Object.keys(d.deps.code), ...reqCode]);
+}
+
+/**
  * Compares every decision's recorded dependencies with the current ones and writes a ChangeImpact for each change
  * (spec §7 step 5, §12). A fired reconsider-when predicate notifies; a changed input that no predicate watches is
  * recorded without notifying. Predicates are re-checked on every run, whether or not a status changed. No semantic
@@ -293,10 +302,8 @@ export async function computeImpacts(root: StateRoot, m: Model, now: string, res
       if (!planned.has(key)) planned.set(key, { trigger, ...digestsOf(trigger, d.deps, cur, m, true), reasons: [d.context], notify: false });
     };
     // A rule result whose status differs from the last run notifies, even when no predicate watches it (spec §7 step 5, §12).
-    // A result is attached to a decision the way the MADR does (report/madr.ts): its own ID, its facts, requirements and
-    // code, and the code its requirements link. Keep the old key for records written before the trigger carried its subject.
-    const reqCode = d.requirements.flatMap((id) => m.requirements.find((r) => r.id === id)?.input.links?.code ?? []);
-    for (const subject of new Set([d.id, ...Object.keys(d.deps.facts), ...d.requirements, ...Object.keys(d.deps.code), ...reqCode])) {
+    // Keep the old key for records written before the trigger carried its subject.
+    for (const subject of statusSubjects(d, m)) {
       for (const c of statusChanged.get(subject) ?? []) {
         const transition = { rule: c.rule, from: c.from, to: c.to };
         const key = `${canonicalize({ rule_status_changed: transition })}\0${subject}`;

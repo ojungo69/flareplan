@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { shownAsIs } from "../../src/core/output.ts";
 import { cleanStoredReason, redactOutput } from "../../src/core/redact.ts";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
@@ -63,6 +64,16 @@ describe("redactOutput", () => {
     for (const shaText of [`commit="${hex40}"`, `v=${hex40}`]) {
       expect(redactOutput(shaText, { accountIds: [] })).toBe(shaText);
       expect(cleanStoredReason(shaText)).toBe(shaText);
+    }
+  });
+
+  // A hostile config may hold a long run of slashes, and every printed string passes through redactOutput.
+  it.each([["/"], ["\\"]])("redacts and checks a run of 100,000 %s in well under a second", (c) => {
+    const run = c.repeat(100_000);
+    for (const pass of [(s: string) => redactOutput(s, { accountIds: [] }), shownAsIs]) {
+      const start = performance.now();
+      pass(run);
+      expect(performance.now() - start).toBeLessThan(1000);
     }
   });
 });

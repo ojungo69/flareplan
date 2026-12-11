@@ -28,6 +28,7 @@ import { Key } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Registry } from "../core/schema/user.ts";
 import { requireTty } from "../protocol/human.ts";
+import { configStringsUntrusted, pushUnlisted } from "../rules/config-untrusted.ts";
 import { type CommandContext, type Command, type Known, runCommand, stateRootFor } from "./context.ts";
 
 /** `confirmed`: whether --confirm-label wrote registry.json, and whether it re-pointed a label mapped to another account. */
@@ -163,6 +164,8 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
     const key = i === 0 || env.main_inherited ? "main" : `environments[${i}].main`;
     return { ...env, bindings, main: visibleMain(env.main, key) };
   });
+  // Every other string of the config the result shows (decision 16): names, resource IDs, queues, classes, keys.
+  pushUnlisted(untrusted, configStringsUntrusted(config));
   return { result: { ...code, config: { ...config, main, environments } }, untrusted };
 }
 

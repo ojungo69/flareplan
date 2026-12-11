@@ -1,5 +1,4 @@
 import { actionsOf } from "../core/actions.ts";
-import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { fileCheckCache, loadModel, loadSettings, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { stringifyRedactedJson } from "../core/output.ts";
@@ -8,10 +7,7 @@ import { localRuns } from "../protocol/attest.ts";
 import { renderReportHtml } from "../report/html.ts";
 import { buildReport, renderReportMarkdown } from "../report/report.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
-import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
-import { doClassUntrusted } from "../rules/do-class-declaration.ts";
-import { scanGapUntrusted, staleDepsUntrusted } from "../rules/heuristic-support.ts";
-import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
+import { configUntrusted } from "../rules/config-untrusted.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import { type Command, langOf, runCommand, stateRootFor } from "./context.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
@@ -49,7 +45,7 @@ export const report: Command = (argv, ctx) =>
     // The HTML carries documentation text (quotes, headings): keep it only in untrusted[] for --json, and display it in standalone HTML.
     const htmlUntrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
     const checkActions = actionsOf(checkResults);
-    const untrusted: Untrusted[] = [...htmlUntrusted, ...configQueueUntrusted(model, checkActions), ...configMainUntrusted(model, checkActions), ...doClassUntrusted(model, checkActions), ...scanGapUntrusted(model, checkActions), ...staleDepsUntrusted(model, checkActions), ...codeSnapshotUntrusted(model?.code)];
+    const untrusted: Untrusted[] = [...htmlUntrusted, ...configUntrusted(model, checkResults, checkActions)];
     const markdown = format === "md" ? renderReportMarkdown(doc, redact) : null;
     const html = format === "html" ? renderReportHtml(doc, redact) : null;
     const htmlJson = format === "html" ? renderReportHtml(doc, redact, { omitExternalText: true }) : null;

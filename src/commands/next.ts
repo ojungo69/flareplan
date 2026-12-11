@@ -1,4 +1,3 @@
-import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
@@ -10,10 +9,7 @@ import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { countAttempts, nextActions, type ObligationTemplateOut, STUCK_AFTER, templatesFor, waivedObligations } from "../protocol/next.ts";
 import { ALL_RULES } from "../rules/index.ts";
-import { configMainUntrusted } from "../rules/binding-declared-vs-used.ts";
-import { doClassUntrusted } from "../rules/do-class-declaration.ts";
-import { scanGapUntrusted, staleDepsUntrusted } from "../rules/heuristic-support.ts";
-import { configQueueUntrusted } from "../rules/queues-consumer-dlq.ts";
+import { configUntrusted } from "../rules/config-untrusted.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
 /** At most this many actions in the brief form: `next --brief` and the SessionStart hook (spec §13.6). */
@@ -112,7 +108,8 @@ export const next: Command = (argv, ctx) =>
         results: [{ agent: agent.map((a) => a.id), waiting_on_user: user.map((a) => a.id), stuck, templates, waived }],
         actions,
         errors: [],
-        untrusted: [...configQueueUntrusted(m, actions), ...configMainUntrusted(m, actions), ...doClassUntrusted(m, actions), ...scanGapUntrusted(m, actions), ...staleDepsUntrusted(m, actions), ...codeSnapshotUntrusted(m.code)],
+        // next's results hold only Action IDs: the config strings it shows are the ones its Actions point at.
+        untrusted: configUntrusted(m, [], actions),
         summary: counts.join(", "),
       },
       ...(brief ? { render: () => briefText({ agent, user, counts, repoArg, repeatFlags }) } : {}),

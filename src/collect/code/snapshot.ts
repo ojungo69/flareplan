@@ -20,6 +20,15 @@ type UnresolvedReexport = { entry: string; file: string; line: number | null; sp
 const snapshotUntrusted = new WeakMap<CodeSnapshot, Untrusted[]>();
 const snapshotReexports = new WeakMap<CodeSnapshot, UnresolvedReexport[]>();
 
+const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+/**
+ * A scope item as the snapshot shows it. An unsafe character of an external name is shown as \u{XXXX}, so scope text
+ * never holds an invisible one. The schema caps an item at 300 characters: a long path is cut here, once, so it can never
+ * fail the snapshot.
+ */
+export const shownScopeItem = (item: string): string =>
+  item.replace(UNSAFE, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`).slice(0, 300);
+
 /** Untrusted configuration and scan diagnostic values for `Envelope.untrusted[]` (spec §13.2). */
 export function codeSnapshotUntrusted(code: CodeSnapshot | null | undefined): Untrusted[] {
   return code ? [...(snapshotUntrusted.get(code) ?? [])] : [];
@@ -1082,10 +1091,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   // Sorted and free of time and temp paths, so equal trees give equal digests and results are reused. A `main`
   // that names a declaration file is read twice; it is listed once.
   const read = [...new Map(files.map((f) => [f.path, f])).values()].sort((a, b) => byText(a.path, b.path));
-  // The schema caps a scope item at 300 characters: a long path is cut here, once, so it can never fail the snapshot.
-  // An unsafe character of an external name is shown as \u{XXXX}, so scope text never holds an invisible one.
-  const visible = (t: string) => t.replace(new RegExp(`[${UNSAFE_CHARS}]`, "gu"), (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
-  const skipped = notExamined.map((n) => ({ item: visible(n.item).slice(0, 300), reason: n.reason }));
+  const skipped = notExamined.map((n) => ({ item: shownScopeItem(n.item), reason: n.reason }));
   const scope = {
     examined: read.flatMap((f) => (unparsed.has(f.path) ? [] : [f.path])),
     not_examined: [...new Map(skipped.map((n) => [`${n.item}\0${n.reason}`, n])).values()].sort((a, b) => byText(`${a.item}\0${a.reason}`, `${b.item}\0${b.reason}`)),

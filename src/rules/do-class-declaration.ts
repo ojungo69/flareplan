@@ -3,7 +3,6 @@ import { codeSnapshotReexportUntrusted, resolveConfigPath, resolveEnvMain } from
 import { HOME_PATH_REASON, homeUnread } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
-import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -15,7 +14,7 @@ export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
   summary:
     "Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.",
-  version: 39,
+  version: 40,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -233,9 +232,10 @@ export const doClassDeclaration: Rule = {
           let message = `${b.class_name} has no declaration in exports or migrations.`;
           let resultScope = scope;
           let template = "do_class_undeclared";
-          let actionParams: Record<string, string | number> = { binding: b.name, env: env.name };
+          // Positions only (decision 16): the binding, class and environment names are config strings.
+          const actionParams = { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath };
           let argv = ["check"];
-          let doneWhen = `${b.class_name} is declared in exports and found in the code, or the binding is confirmed to belong to another Worker`;
+          let doneWhen = `the Durable Object class bound at ${bindingPath} is declared in exports and found in the code, or the binding at ${bindingPath} is confirmed to belong to another Worker`;
           if (inExports) {
             if (mainUnresolved) {
               const homeMain = env.unresolved.some((u) => u.key === "main" && u.reason === HOME_PATH_REASON);
@@ -244,7 +244,6 @@ export const doClassDeclaration: Rule = {
                 ? `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} points outside the repository, so whether it exports that class is not known.`
                 : `The Durable Object binding at ${bindingPath} is declared in exports, but the entrypoint at ${mainPath} could not be read literally, so whether it exports that class is not known.`;
               template = "do_class_export_unconfirmed";
-              actionParams = { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath };
               argv = ["check"];
               doneWhen = homeMain
                 ? `main at ${mainPath} in the config points to a file inside the repository and exports the Durable Object class bound at ${bindingPath}`
@@ -279,7 +278,6 @@ export const doClassDeclaration: Rule = {
                 };
                 resultSubject = bindingPath;
                 template = "do_class_export_unconfirmed";
-                actionParams = { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath };
                 if (nonStaticExportOnly && isAmbiguousExport) {
                   message = `The Durable Object binding at ${bindingPath} is declared in exports, and the entrypoint at ${mainPath} exports that name ambiguously, so whether it exports a Durable Object class could not be confirmed.`;
                   doneWhen = `the entrypoint at ${mainPath} exports a single unambiguous Durable Object class declaration or explicit re-export for ${bindingPath}, and check confirms it`;
@@ -298,7 +296,7 @@ export const doClassDeclaration: Rule = {
               }
             }
           } else if (notRead.length > 0) {
-            ({ message, doneWhen } = notReadQuestion(env, b.class_name, notRead, doneWhen));
+            ({ message, doneWhen } = notReadQuestion(env, b.class_name, bindingPath, notRead, doneWhen));
           }
           out.push(
             result(rule, {
@@ -311,7 +309,9 @@ export const doClassDeclaration: Rule = {
               message,
               evidence,
               actions: [
-                makeAction(`${rule.id}:${resultSubject}`, {
+                // Seeded with the binding's position after "#", which no subject spells: two entries of one name, or the
+                // top level and an environment called default, keep an Action each.
+                makeAction(`${rule.id}#${bindingPath}`, {
                   kind: "ask_user",
                   actor: "user",
                   template,
@@ -343,13 +343,14 @@ const configPathOf = (env: EnvConfig, key: string, configPath: string) => (homeI
  * could not be read. A list that holds a home path is literal but not read (decision 21): only one without it can be
  * looked in, so the Action asks for that before the class is looked up.
  */
-function notReadQuestion(env: EnvConfig, className: string, notRead: string[], doneWhen: string): { message: string; doneWhen: string } {
+function notReadQuestion(env: EnvConfig, className: string, bindingPath: string, notRead: string[], doneWhen: string): { message: string; doneWhen: string } {
   const lists = notRead.join(" and ");
   const home = homeUnread(env, notRead);
   const homeText = home ? " or holds a home-directory path" : "";
   return {
     message: `${className} is not declared in the parts of exports and migrations that were read, and ${lists} could not be read literally${homeText}, so whether it is declared there is not known.`,
-    doneWhen: home ? `the config writes ${lists} literally and each holds no home-directory path, so whether ${className} is declared there is known` : doneWhen,
+    // The binding by position, never the class by its name, which is config text (decision 16).
+    doneWhen: home ? `the config writes ${lists} literally and each holds no home-directory path, so whether the Durable Object class bound at ${bindingPath} is declared there is known` : doneWhen,
   };
 }
 
@@ -360,7 +361,7 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
   const seen = new Set<string>();
   const out: Untrusted[] = [];
   const push = (source: string, text: string | null | undefined) => {
-    if (!text || containsHomePath(text)) return;
+    if (!text) return;
     const key = `${source}\0${text}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -368,7 +369,7 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
   };
   for (const a of actions) {
     const t = a.why.template;
-    if (t !== "do_exports_unresolved" && t !== "do_migrations_unresolved" && t !== "do_class_export_unconfirmed" && t !== "do_script_unresolved" && t !== "do_class_unresolved") continue;
+    if (t !== "do_exports_unresolved" && t !== "do_migrations_unresolved" && t !== "do_class_export_unconfirmed" && t !== "do_script_unresolved" && t !== "do_class_unresolved" && t !== "do_class_undeclared") continue;
     const ei = a.why.params.env_index;
     if (typeof ei !== "number") continue;
     const env = cfg.environments[ei];
@@ -406,6 +407,8 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
       push(`config ${cfg.file}#${configPath}.binding`, binding.name);
       push(`config ${cfg.file}#${configPath}.class_name`, binding.class_name);
     }
+    // Only an unconfirmed export's result shows the entrypoint's unresolved re-exports.
+    if (t === "do_class_undeclared") continue;
     const { rawMain } = resolveEnvMain(cfg, env);
     const entryPath = resolveConfigPath(posix.dirname(cfg.file), rawMain);
     if (entryPath !== null) {

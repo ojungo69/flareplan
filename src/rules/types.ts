@@ -25,7 +25,7 @@ export interface Rule {
 const PENDING_DIGEST: Digest = `sha256:${"0".repeat(64)}`;
 
 /** Cuts text past the schema's limit, so a long name from the repo shortens a message instead of failing the check. */
-const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+export const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
 /** The most characters a result's subject keeps; a longer one is cut and marked. */
 export const SUBJECT_MAX = 300;
