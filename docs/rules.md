@@ -21,7 +21,7 @@
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
 | `evidence.integrity` | deterministic | reviewed | 17 | Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown. |
-| `config.coverage` | deterministic | reviewed | 5 | Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name. |
+| `config.coverage` | deterministic | reviewed | 6 | Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name. |
 | `kv.atomic-requirement` | heuristic | reviewed | 31 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
 | `queues.batch-redelivery` | heuristic | reviewed | 54 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
 | `queues.idempotency` | heuristic | reviewed | 46 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
@@ -158,7 +158,7 @@ Limits:
 
 Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name.
 
-- deterministic, reviewed, version 5.
+- deterministic, reviewed, version 6.
 - Products: workers.
 - Reads: config.
 

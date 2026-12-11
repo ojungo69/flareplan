@@ -34,6 +34,8 @@ function settingsCoverage(config: ProjectConfig, gap: typeof settingsGaps[number
   for (const [i, env] of config.environments.entries()) {
     const prefix = i === 0 ? "" : `environments[${i}].`;
     const explained = new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON || u.reason === DYNAMIC_REASON).map((u) => u.key));
+    // Producer declarations report missing names under queues, while their expressions use queues.producers.
+    if (explained.has("queues.producers")) explained.add("queues");
     for (const u of env.unresolved) {
       if (u.reason !== gap.reason || !checkedSections.has(u.key)) continue;
       if (gap.reason === MISSING_BINDING_NAME && explained.has(u.key)) continue;
@@ -75,7 +77,7 @@ export const configCoverage: Rule = {
   id: "config.coverage",
   summary:
     "Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name.",
-  version: 5,
+  version: 6,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],

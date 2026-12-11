@@ -36,6 +36,15 @@ it("resolves the question with literal settings in the selected deployment confi
   for (const command of ["check", "next", "report"] as const) expect(out[command]!.env.state).toBe("complete");
 });
 
+it("asks about the producer expression first and keeps a literal missing name when only the consumers are dynamic", async () => {
+  const computed = await runAll({ config: config('queues: { producers: [{ binding: pick(), queue: "jobs" }] }') }, ["check"]);
+  const missing = await runAll({ config: config('queues: { producers: [{ queue: "jobs" }], consumers: [{ queue: pick() }] }') }, ["check"]);
+  const questions = (out: typeof computed) => out.check!.env.actions.map((a) => a.why.template);
+  expect(questions(computed)).toContain(template);
+  expect(questions(computed)).not.toContain("config_binding_name_unread");
+  expect(questions(missing)).toContain("config_binding_name_unread");
+});
+
 it("keeps a declaration with no required binding name open until the declaration is repaired or removed", async () => {
   const bad = await runAll({ config: { ...TOP, durable_objects: { bindings: [{ class_name: "Room" }] } } });
   for (const cmd of ["check", "next", "report"] as const) {
