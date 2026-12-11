@@ -70,5 +70,9 @@
   "agent-memory": {
     "en": ["agent memory", "remember the user", "long-term memory", "across conversations", "remembers past conversations"],
     "ja": ["エージェントの記憶", "会話をまたいで", "ユーザーの好みを覚え", "長期記憶"]
+  },
+  "git-compatible-repositories": {
+    "en": ["git repository", "git repositories", "git client", "git-compatible storage", "git-compatible repositories", "git clone"],
+    "ja": ["Git リポジトリ", "Git 互換", "Git クライアント"]
   }
 }

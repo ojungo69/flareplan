@@ -20,9 +20,9 @@ const P1_CAPABILITIES = [
 ];
 
 describe("catalog", () => {
-  it("holds the twelve products of spec §10 and keeps every P1 capability id", () => {
+  it("holds the original twelve products and Artifacts, and keeps every P1 capability id", () => {
     expect(catalog.products.map((p) => p.id).sort()).toEqual(
-      ["agent-memory", "ai-search", "d1", "durable-objects", "hyperdrive", "kv", "queues", "r2", "vectorize", "workers", "workers-ai", "workflows"],
+      ["agent-memory", "ai-search", "artifacts", "d1", "durable-objects", "hyperdrive", "kv", "queues", "r2", "vectorize", "workers", "workers-ai", "workflows"],
     );
     const ids = catalog.capabilities.map((c) => c.id);
     for (const id of P1_CAPABILITIES) expect(ids).toContain(id);
@@ -53,11 +53,12 @@ describe("catalog", () => {
     }
   });
 
-  it("takes availability only from status facts: Vectorize is GA, Agent Memory is private beta, the rest unknown", () => {
+  it("takes availability only from status facts: Vectorize and Artifacts are GA, Agent Memory is private beta, the rest unknown", () => {
     const status = (id: string) => catalog.products.find((p) => p.id === id)!.status;
     expect(status("vectorize")).toEqual({ value: "generally-available", fact_ids: ["SF-status-vectorize"] });
+    expect(status("artifacts")).toEqual({ value: "generally-available", fact_ids: ["SF-status-artifacts"] });
     expect(status("agent-memory")).toEqual({ value: "private-beta", fact_ids: ["SF-status-agent-memory"] });
-    for (const p of catalog.products.filter((p) => !["vectorize", "agent-memory"].includes(p.id))) expect(p.status.value).toBe("unknown");
+    for (const p of catalog.products.filter((p) => !["vectorize", "artifacts", "agent-memory"].includes(p.id))) expect(p.status.value).toBe("unknown");
   });
 
   it("states the spec §10 conditions as conditions, not as unconditional claims", () => {

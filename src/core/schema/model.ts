@@ -2,10 +2,12 @@ import * as z from "zod";
 import type { Digest } from "../canonical.ts";
 import type { AccountSnapshot } from "./account.ts";
 import type { CodeSnapshot } from "./code.ts";
-import { Key, SfId } from "./common.ts";
+import { Freshness, Key, SfId } from "./common.ts";
 import type { InheritanceTable, ProjectConfig } from "./config.ts";
 import { CandidateKind, type ProjectSettings } from "./inputs.ts";
 import type { Decision, Requirement, SourceFact } from "./records.ts";
+
+const ProductStage = z.enum(["beta", "private-beta", "generally-available", "unknown"]);
 
 export const DiscoverResult = z.object({
   capabilities: z.array(z.string()),
@@ -25,6 +27,11 @@ export const DiscoverResult = z.object({
     }),
   ),
   unclassified_products: z.array(z.object({ slug: z.string(), name: z.string() })),
+  product_availability: z.array(z.object({
+    product: z.string(),
+    recorded_stage: ProductStage,
+    facts: z.array(z.object({ id: SfId, freshness: Freshness, active: z.boolean() })),
+  })).optional(),
 });
 export type DiscoverResult = z.infer<typeof DiscoverResult>;
 
@@ -44,7 +51,7 @@ export const Product = z.object({
   llms_url: z.string().nullable(),
   rss_url: z.string().nullable(),
   status: z.object({
-    value: z.enum(["beta", "private-beta", "generally-available", "unknown"]),
+    value: ProductStage,
     fact_ids: z.array(SfId),
   }),
   capabilities: z.array(CapabilityClaim),

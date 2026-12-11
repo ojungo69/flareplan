@@ -6,7 +6,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 It includes the third-party material below, which keeps its own license.
 
 1. Quotations in catalog/facts.seed.json (shipped in the npm package) and in
-   docs/research/2026-12-06-source-facts.json: short excerpts, mostly one sentence
+   the dated source-facts.json research batches in docs/research/: short excerpts, mostly one sentence
    or one line, each recorded with the URL it was taken from and quoted as the
    evidence for a fact. They remain the work of their authors:
    - The Cloudflare developer documentation (https://developers.cloudflare.com,

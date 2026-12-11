@@ -175,7 +175,10 @@ function scaffoldOf(req: Requirement, found: DiscoverResult, m: Model, key: stri
           verdict: TODO("supports | contradicts | insufficient"),
           text: TODO("why, citing the evidence below; remove evidence that does not apply"),
           evidence: [
-            ...uniq(c.facts.flatMap((f) => f.fact_ids))
+            ...uniq([
+              ...c.facts.flatMap((f) => f.fact_ids),
+              ...(found.product_availability ?? []).filter((p) => c.products.includes(p.product)).flatMap((p) => p.facts.map((f) => f.id)),
+            ])
               .filter((id) => m.facts.has(id))
               .map((fact) => ({ fact })),
             // The linked code is today's design, which only the status quo keeps as is.
