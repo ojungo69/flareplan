@@ -315,6 +315,36 @@ describe("decision 22, controls: what was read keeps its meaning", () => {
   });
 });
 
+const REQ = "REQ-no-double-booking";
+
+/** booking-d1 with the case's config and migrations, and a requirement that needs a single winner linked to the claim. */
+async function bookingRepo(c: Case): Promise<Sandbox> {
+  const sb = await sandbox(BOOKING_D1);
+  await rm(join(sb.repo, "migrations"), { recursive: true, force: true });
+  await rm(join(sb.repo, "src/booking.ts"));
+  if (c.files["cloudflare.config.ts"] !== undefined) {
+    await rm(join(sb.repo, "wrangler.jsonc"));
+    await writeFile(join(sb.repo, ".flareplan/flareplan.yaml"), "project: booking-app\nconfig: cloudflare.config.ts\nenvironments:\n  default: { account: main, deployed: true }\naccounts:\n  main: { cf_profile: default }\n");
+  }
+  const requirement = [
+    "key: no-double-booking",
+    "title: example",
+    "statement: example statement",
+    "priority: must",
+    "capabilities: [single-winner]",
+    "semantics:",
+    "  slot_model: fixed",
+    "  source_of_truth: d1",
+    "  external_writers: []",
+    "  max_propagation_seconds: null",
+    "links:",
+    `  code: ["${KEY}"]`,
+    "",
+  ].join("\n");
+  await write(sb.repo, { ...c.files, "src/index.ts": code("insert"), ".flareplan/inputs/requirements/no-double-booking.yaml": requirement }, c.links);
+  return sb;
+}
+
 describe("decision 22: check is not complete, and lists the Action for the cause", () => {
   let sb: Sandbox | undefined;
   afterEach(async () => {
@@ -323,30 +353,7 @@ describe("decision 22: check is not complete, and lists the Action for the cause
   });
 
   it.each(CASES)("$name", async (c) => {
-    sb = await sandbox(BOOKING_D1);
-    // booking-d1 with the case's config and migrations, and a requirement linked to the claim.
-    await rm(join(sb.repo, "migrations"), { recursive: true, force: true });
-    await rm(join(sb.repo, "src/booking.ts"));
-    if (c.files["cloudflare.config.ts"] !== undefined) {
-      await rm(join(sb.repo, "wrangler.jsonc"));
-      await writeFile(join(sb.repo, ".flareplan/flareplan.yaml"), "project: booking-app\nconfig: cloudflare.config.ts\nenvironments:\n  default: { account: main, deployed: true }\naccounts:\n  main: { cf_profile: default }\n");
-    }
-    const requirement = [
-      "key: no-double-booking",
-      "title: example",
-      "statement: example statement",
-      "priority: must",
-      "capabilities: [single-winner]",
-      "semantics:",
-      "  slot_model: fixed",
-      "  source_of_truth: d1",
-      "  external_writers: []",
-      "  max_propagation_seconds: null",
-      "links:",
-      `  code: ["${KEY}"]`,
-      "",
-    ].join("\n");
-    await write(sb.repo, { ...c.files, "src/index.ts": code("insert"), ".flareplan/inputs/requirements/no-double-booking.yaml": requirement }, c.links);
+    sb = await bookingRepo(c);
     const { env } = await sb.run(["check", "--json"]);
     const results = (env?.results ?? []).filter((r): r is CheckResult => typeof r === "object" && r !== null && "rule" in r);
     const result = results.find((r) => r.rule === "d1.check-then-act" && r.subject === KEY);
@@ -354,5 +361,125 @@ describe("decision 22: check is not complete, and lists the Action for the cause
     expect(migrationActions(result).map((a) => a.why.template)).toEqual([c.template]);
     expect(env?.actions.filter((a) => a.why.template === c.template).map((a) => a.why.params)).toEqual([c.action.params]);
     expect(env?.state).not.toBe("complete");
+  });
+});
+
+// The pre-merge review of PR #26: C1 to C4, and the coverage U2 asked for.
+describe("decision 22, review of PR #26", () => {
+  let sb: Sandbox | undefined;
+  afterEach(async () => {
+    await sb?.cleanup();
+    sb = undefined;
+  });
+
+  it("C1: the Action blocks the linked requirement, so next --for lists it", async () => {
+    sb = await bookingRepo(CASES[1]!);
+    const check = await sb.run(["check", "--json"]);
+    const own = check.env?.actions.find((a) => a.why.template === "d1_migrations_pattern");
+    expect(own?.blocking).toEqual([REQ]);
+    // A user Action that blocks a requirement waits on a person.
+    expect(check.env?.state).toBe("blocked_on_human");
+    const next = await sb.run(["next", "--for", REQ, "--json"]);
+    expect(next.env?.actions.map((a) => a.why.template)).toContain("d1_migrations_pattern");
+  });
+
+  it("C1: with no requirement linked, the Action blocks nothing", async () => {
+    const snap = await scan({ ...CASES[1]!.files, "src/index.ts": code("insert") });
+    const result = claimResult(d1CheckThenAct.evaluate(model({ config: snap.config!, code: snap })));
+    expect(result?.status).toBe("unknown");
+    expect(migrationActions(result).map((a) => a.blocking)).toEqual([[]]);
+  });
+
+  it.each([
+    [
+      "C2: the default directory holds a file the scan reads and one it cannot key that starts with its name",
+      { "wrangler.jsonc": jsonc({ d1_databases: [DB] }), "migrations/0001_init.sql": UNIQUE_SQL, "migrations/0001_init.sql#x.sql": UNIQUE_SQL },
+      "d1_databases[0]",
+    ],
+    ["C3: migrations_dir names the Worker's main file", { "wrangler.jsonc": jsonc({ d1_databases: [{ ...DB, migrations_dir: "src/index.ts" }] }) }, "d1_databases[0].migrations_dir"],
+  ])("%s: a scan gap at the entry, so a passing test never gives pass", async (_name, files, place) => {
+    const snap = await scan({ ...files, "src/index.ts": code("insert") });
+    expect(claimFact(snap)).toMatchObject({ mitigations: [], migrations_unread: [{ cause: "dir_partial", env_index: 0, config_path: place }] });
+    expect(codeScanGaps(snap)).toContain(`wrangler.jsonc#${place}`);
+    const proved = claimResult(d1CheckThenAct.evaluate(withFakeProof(linkedModel(snap), { kind: "concurrent-claims", subject: KEY })));
+    expect(proved?.status).toBe("unknown");
+  });
+
+  it("C4: a key that only ends in d1_databases, holding a spread, is no gap", async () => {
+    const snap = await scan({
+      "cloudflare.config.ts": [
+        "const extra = { note: 1 };",
+        "export default {",
+        '  name: "booking-api",',
+        '  main: "src/index.ts",',
+        `  d1_databases: [{ binding: "DB", database_name: "bookings", database_id: "${DB.database_id}" }],`,
+        '  "metadata.d1_databases": { ...extra },',
+        "};",
+      ].join("\n"),
+      "migrations/0001_init.sql": UNIQUE_SQL,
+      "src/index.ts": code("insert"),
+    });
+    expect(snap.scope.not_examined).toContainEqual({ item: "cloudflare.config.ts#metadata.d1_databases", reason: "other" });
+    expect(codeScanGaps(snap)).toEqual([]);
+    expect(claimFact(snap)).toMatchObject({ mitigations: ["unique_constraint"] });
+    expect(claimFact(snap).migrations_unread).toBeUndefined();
+  });
+
+  it("C4: a hidden D1 list of a named environment is a gap at its position, whatever the environment is called", async () => {
+    const snap = await scan({
+      "cloudflare.config.ts": [
+        'const extra = { binding: "DB", database_name: "other", database_id: "00000000-0000-4000-8000-0000000000d3" };',
+        "export default {",
+        '  name: "booking-api",',
+        '  main: "src/index.ts",',
+        `  d1_databases: [{ binding: "DB", database_name: "bookings", database_id: "${DB.database_id}" }],`,
+        '  env: { "eu.d1_databases": { d1_databases: [{ ...extra }] } },',
+        "};",
+      ].join("\n"),
+      "migrations/0001_init.sql": UNIQUE_SQL,
+      "src/index.ts": code("insert"),
+    });
+    expect(codeScanGaps(snap)).toEqual(["cloudflare.config.ts#environments[1].d1_databases"]);
+  });
+
+  it.each([
+    [
+      "a missing directory",
+      { "wrangler.jsonc": jsonc({ d1_databases: [{ ...DB, migrations_dir: "migrations" }], env: { staging: { d1_databases: [{ ...DB, migrations_dir: "db/migrations" }] } } }), "migrations/0001_init.sql": UNIQUE_SQL },
+      {},
+      "dir_missing",
+    ],
+    [
+      "a directory read in part",
+      {
+        "wrangler.jsonc": jsonc({ d1_databases: [{ ...DB, migrations_dir: "migrations" }], env: { staging: { d1_databases: [{ ...DB, migrations_dir: "migrations-staging" }] } } }),
+        "migrations/0001_init.sql": UNIQUE_SQL,
+        "migrations-staging/0001_init.sql": UNIQUE_SQL,
+      },
+      { "migrations-staging/0002_link.sql": "../src/index.ts" },
+      "dir_partial",
+    ],
+  ])("U2: environments with different directories, one of them %s, give both Actions", async (_name, files, links, cause) => {
+    const snap = await scan({ ...files, "src/index.ts": code("insert") }, links);
+    const staging = "environments[1].d1_databases[0].migrations_dir";
+    expect(claimFact(snap).migrations_unread).toEqual([
+      { cause, env_index: 1, config_path: staging },
+      { cause: "dirs_differ", env_index: 0, config_path: "d1_databases[0].migrations_dir" },
+      { cause: "dirs_differ", env_index: 1, config_path: staging },
+    ]);
+    const result = claimResult(d1CheckThenAct.evaluate(linkedModel(snap)));
+    expect(result?.status).toBe("unknown");
+    expect(migrationActions(result).map((a) => a.why.template)).toEqual([`d1_migrations_${cause}`, "d1_migrations_dirs_differ"]);
+  });
+
+  it("U2: a D1 binding no environment declares gets no check-then-act fact, so nothing is marked unread", async () => {
+    const claimOf = (b: string) => code("insert").split("\nexport default")[0]!.replaceAll("DB", b).replace("function claim(", `function claim${b}(`);
+    const snap = await scan({
+      "wrangler.jsonc": jsonc({ d1_databases: [DB] }),
+      "migrations/0001_init.sql": UNIQUE_SQL,
+      "src/index.ts": [claimOf("DB"), claimOf("ARCHIVE"), 'export default { async fetch(r: Request, env: any) { await claimDB(env, "s", "u"); await claimARCHIVE(env, "s", "u"); return new Response("ok"); } };'].join("\n"),
+    });
+    const facts = snap.facts.filter((f): f is Extract<CodeFact, { kind: "d1.check-then-act" }> => f.kind === "d1.check-then-act");
+    expect(facts.map((f) => [f.binding, f.mitigations, "migrations_unread" in f])).toEqual([["DB", ["unique_constraint"], false]]);
   });
 });

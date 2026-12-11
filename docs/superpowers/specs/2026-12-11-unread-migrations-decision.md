@@ -66,14 +66,20 @@
   確かめ付きの `INSERT OR IGNORE` や `ON CONFLICT DO NOTHING` も、1〜5 では `unknown` になる（読まなかった
   ディレクトリのトリガーや制約の有無で、競合の結果が変わるため）。`pattern` のように走査の穴にもなる理由では、
   原因を直すまで、登録したテストでも確かめられない。
-- `d1.check-then-act` の事実に `migrations_unread`（理由、`env_index`、`config_path` の一覧）を付ける。規則は、これが
-  あれば、書き込みが INSERT でも UPDATE でも、文が長すぎても、要件が結ばれていても `unknown` にする。メッセージは、
-  マイグレーションを読み切っていないので、UNIQUE の制約やトリガーが二つの書き込みの両方の成功を防ぐかは分からない、
-  と言う。
+- `d1.check-then-act` の事実に `migrations_unread`（理由、`env_index`、`config_path` の一覧）を付ける。規則は、緩和の
+  無い事実（`fail` になりうるもの）にこれがあれば、書き込みが INSERT でも UPDATE でも、文が長すぎても、要件が結ばれて
+  いても `unknown` にする。メッセージは、マイグレーションを読み切っていないので、UNIQUE の制約やトリガーが二つの
+  書き込みの両方の成功を防ぐかは分からない、と言う。
+- 緩和の残る事実は、これまでどおり何も言わない。`meta.changes` を確かめる条件付きの UPDATE は、マイグレーションを読んでも
+  読まなくても緩和を残す。その安全はスキーマによらず、FlarePlan は、どちらの場合も、それを取り消しうる UPDATE の
+  トリガーを扱わない（読んだマイグレーションにあるトリガーでも同じ）。UPDATE のトリガーの穴は issue #27 で扱う。
+  INSERT の緩和を残さないのは、上の項目のとおり、読まなかったトリガーや制約が、競合の結果そのものを変えるため。
 - Action は理由ごとに一つ（`ask_user`、`actor: user`、`check` を走らせる）。`params` は `env_index` と
   `config_path` だけ（`dirs_differ` は位置の一覧と、その数）。ID は位置で種をまく（`d1.check-then-act#<位置>`。
-  判断 16）。`done_when` は、成り立ちうる結果で書く。判断 21 の落とし穴のとおり、「文字通りに書く」は、`__proto__`
-  の鍵や形の誤りでは初めから真になりうるので使わない。
+  判断 16）。要件が結ばれていれば、その要件を止める（`blocking`。`linkedButNotExamined` と同じ）。そのため
+  `next --for <要件>` に出て、`check` は `blocked_on_human` になる（PR #26 のレビューの C1）。`done_when` は、
+  成り立ちうる結果で書く。判断 21 の落とし穴のとおり、「文字通りに書く」は、`__proto__` の鍵や形の誤りでは初めから
+  真になりうるので使わない。
   - `d1_migrations_config_hidden`: `<位置>` は、オブジェクトの一覧で、どの項目も展開、計算された値、`__proto__` の
     鍵を持たず、バインディングの名前を空でない文字列で書く（`binding: ""` も読めないため）。
   - `d1_migrations_pattern`: `<位置>` の項目は `migrations_pattern` を書かず、`migrations_dir` でディレクトリを示す。
@@ -85,10 +91,17 @@
     読め、シンボリックリンクが無く、ファイルの名前に空白、`#`、引用符、逆引用符が無く、`.sql` は 500 以下で、どれも
     1 MB 以下）。条件を並べるだけでは、走査が鍵にできない名前のファイルがあるとき、初めから真になるため。
   - `d1_migrations_dirs_differ`: `<位置の一覧>` が同じディレクトリを示す。
-- 走査の穴: `config_hidden` の環境の `d1_databases`（設定の読み取りが範囲に載せる項目。理由は `other`）を穴に
-  数える。これで、読まなかったマイグレーションの代わりに、登録したテストが `pass` を立てることは無い（`attest` も
-  断る）。`dirs_differ` は、どのディレクトリも全部読み、そのファイルを範囲とダイジェストに持つので、穴にしない。
-  登録したテストが通れば、ほかと同じく `pass`（静的には `unknown`）。
+- 走査の穴: 走査が、自分の位置（理由は `other`）で範囲に載せ、穴の判定はその位置だけを見る。これで、読まなかった
+  マイグレーションの代わりに、登録したテストが `pass` を立てることは無い（`attest` も断る）。
+  - `config_hidden` の環境ごとに `d1_databases`（名前付きの環境は `environments[i].d1_databases`）。設定の読み取りの
+    ラベル（`env.<名前>.d1_databases`）は環境の名前を含むので、その末尾で推し量らない。推し量ると、
+    `metadata.d1_databases` のような鍵まで穴にしていた（レビューの C4）。
+  - 一部しか読めなかったディレクトリは、それを読む項目ごとに、`…migrations_dir`（既定のディレクトリなら項目）。
+    穴の判定は、読んだファイルの名前に結べる診断を穴から外すので、診断だけでは穴が消えうる: 読んだファイルの名前で
+    始まり `#` を含む名前、ソースのファイルを指す `migrations_dir`（レビューの C2、C3）。
+  - `pattern`、`path_unread`、`dir_missing` は、もとから穴。
+  - `dirs_differ` は、どのディレクトリも全部読み、そのファイルを範囲とダイジェストに持つので、穴にしない。登録した
+    テストが通れば、ほかと同じく `pass`（静的には `unknown`）。
 - 穴を数える関数（`codeScanGaps`）は、証明を読むすべての規則が使う。`d1_databases` を読み切れない設定で、通った
   証明のある結果が変わるので、その版を上げる: `d1.check-then-act` 61、`kv.atomic-requirement` 29、
   `kv.flag-propagation` 54、`queues.batch-redelivery` 52、`queues.idempotency` 44。
@@ -113,3 +126,10 @@
   `db\migrations`（`codex-r27`。`fail` から `dir_missing` の `unknown`）、`migrations_dir` を書いた booking-d1 で
   ディレクトリを消した `ON CONFLICT DO NOTHING`（`snapshot.test.ts`。残していた緩和を、`dir_missing` の
   `conflict_trigger_unknown` に。既定のディレクトリが無いときに緩和を残すことは、同じ試験で確かめ続ける）。
+- PR #26 のレビューの後で（先に失敗するのを確かめた）: 要件が結ばれていれば Action はその要件を止め、
+  `next --for` に出る（C1）。読んだファイルの名前で始まり `#` を含む名前のファイルがある既定のディレクトリと、
+  Worker の `main` を指す `migrations_dir` も、項目の位置で走査の穴になり、通った証明があっても `pass` にならない
+  （C2、C3）。`metadata.d1_databases` のように末尾だけが同じ鍵は穴にせず、名前に `.` と `d1_databases` を含む環境の
+  読み切れない `d1_databases` は `environments[i].d1_databases` で穴になる（C4）。違うディレクトリの環境の一つが
+  無いか一部しか読めないときは両方の Action を出し、どの環境も宣言しない D1 のバインディングは事実にならないので、
+  何も読まなかったものとして印を付けない（U2。これらは書いた時から通る）。

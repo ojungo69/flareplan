@@ -22,11 +22,12 @@ const DONE_WHEN: Record<Exclude<MigrationsUnread["cause"], "dirs_differ">, (plac
 
 /**
  * What resolves each place where the binding's migrations were not read (decision 22). Positions only, never a config
- * string (decision 16); the ID is seeded with them, so facts of one binding share the Action.
+ * string (decision 16); the ID is seeded with them, so facts of one binding share the Action. It blocks the linked
+ * requirement, as linkedButNotExamined does, so `next --for` lists it.
  */
-function unreadActions(unread: readonly MigrationsUnread[]): Action[] {
+function unreadActions(unread: readonly MigrationsUnread[], reqId: string | undefined): Action[] {
   const ask = (seed: string, template: string, params: Record<string, string | number>, doneWhen: string) =>
-    makeAction(`${d1CheckThenAct.id}#${seed}`, { kind: "ask_user", actor: "user", template, params, argv: ["check"], doneWhen });
+    makeAction(`${d1CheckThenAct.id}#${seed}`, { kind: "ask_user", actor: "user", blocking: reqId ? [reqId] : [], template, params, argv: ["check"], doneWhen });
   const differ = unread.filter((u) => u.cause === "dirs_differ").map((u) => u.config_path);
   return [
     ...unread.flatMap((u) =>
@@ -95,7 +96,7 @@ export const d1CheckThenAct: Rule = {
                     doneWhen: "a requirement that needs a single winner links to this code, or none does",
                   }),
                 ]),
-            ...unreadActions(unread),
+            ...unreadActions(unread, req?.id),
           ],
         }),
       );

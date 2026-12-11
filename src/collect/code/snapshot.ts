@@ -143,7 +143,11 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   for (const [envIndex, e] of (config?.environments ?? []).entries()) {
     const envPrefix = envIndex === 0 && e.name === "default" ? "" : `environments[${envIndex}].`;
     const hides = d1MigrationsHidden(e);
-    if (hides) hidden.push({ cause: "config_hidden", env_index: envIndex, config_path: `${envPrefix}d1_databases` });
+    if (hides) {
+      hidden.push({ cause: "config_hidden", env_index: envIndex, config_path: `${envPrefix}d1_databases` });
+      // A gap at FlarePlan's own position, not at the reader's label: an environment's name is config text.
+      notExamined.push({ item: `${config!.file}#${envPrefix}d1_databases`.slice(0, 300), reason: "other" });
+    }
     let d1NormIndex = 0;
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
@@ -209,6 +213,15 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
       constraints.push(...here);
     }
   }
+  // Where to fix it: the key that names the migrations, or the entry when it names none (the default directory).
+  const positionOf = (p: Place, cause: MigrationsUnread["cause"]) =>
+    cause === "pattern" ? `${p.entry}.migrations_pattern` : p.explicit ? `${p.entry}.migrations_dir` : p.entry;
+  // A directory read in part is a gap at each entry that reads it: a diagnostic that names a file the scan read (one
+  // it cannot key that starts with that file's name, or the directory set to a source file) may drop out of the gaps,
+  // and a passing test must never stand in for the migrations not read (decision 22).
+  for (const p of [...placesOf.values()].flat()) {
+    if (p.dir !== null && readOf.get(p.dir) === "partial") notExamined.push({ item: `${config!.file}#${positionOf(p, "dir_partial")}`.slice(0, 300), reason: "other" });
+  }
   // Primary keys stay out of the list: nearly every table has one, and the schema field means UNIQUE (spec §8.1).
   const unique = new Map(
     constraints.flatMap((c): [string, Unique][] => (c.primaryKey ? [] : [[`${sqlLower(c.table)}\0${c.columns.join(",")}`, { table: c.table, columns: c.columns }]])),
@@ -217,12 +230,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   const emptyDir: MigrationTables = { tables: new Map(), unknownTriggers: false, unknownSchema: false };
   // As migratedSchema does for a schema it cannot read: neither its constraints nor its triggers are known.
   const unreadDir: MigrationTables = { tables: new Map(), unknownTriggers: true, unknownSchema: true };
-  // Where to fix it: the key that names the migrations, or the entry when it names none (the default directory).
-  const unreadAt = (p: Place, cause: MigrationsUnread["cause"]): MigrationsUnread => ({
-    cause,
-    env_index: p.envIndex,
-    config_path: cause === "pattern" ? `${p.entry}.migrations_pattern` : p.explicit ? `${p.entry}.migrations_dir` : p.entry,
-  });
+  const unreadAt = (p: Place, cause: MigrationsUnread["cause"]): MigrationsUnread => ({ cause, env_index: p.envIndex, config_path: positionOf(p, cause) });
   const schemaOf = (binding: string): BindingSchema => {
     const places = placesOf.get(binding) ?? [];
     const unread = [...hidden];
@@ -321,7 +329,9 @@ function withUniqueMitigation(facts: CodeFact[], schemaOf: (binding: string) => 
   return facts.map((fact) => {
     if (fact.kind !== "d1.check-then-act") return fact;
     const schema = schemaOf(fact.binding);
-    // Kept through every path below, whatever the write is: the rule reads it, not the shape (decision 22).
+    // Kept through every path below, whatever the write is: for a fact left with no mitigation, the rule reads it, not
+    // the write's shape (decision 22). A mitigation the write makes on its own, such as a conditional UPDATE's changes
+    // check, does not rest on the schema and stays (issue #27 tracks UPDATE triggers).
     const marked: D1CheckFact = schema.unread.length > 0 ? { ...fact, migrations_unread: schema.unread } : fact;
     const {
       intervening_update_trigger: hasUpdateBetween,
