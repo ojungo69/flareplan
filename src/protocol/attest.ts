@@ -487,7 +487,7 @@ type RegisteredTest = Pick<Obligation, "test" | "negative_control">;
  */
 function reachToken(config: NonNullable<Model["config"]>, touched: readonly Reach[], argv: readonly string[], obligation: string, level: number, registered?: RegisteredTest): Digest {
   const test = registered && { file: registered.test.file, file_digest: registered.test.file_digest, runner: registered.test.runner, args: registered.test.args, negative_control: registered.negative_control };
-  return digest({ obligation, level, argv, config: config.file_digest, test, entries: touched.map((t) => canonicalize(t)).sort() });
+  return digest({ obligation, level, argv, config: config.file_digest, test, entries: touched.map((t) => canonicalize(t)).sort((a, b) => (a < b ? -1 : 1)) });
 }
 
 // Binding names come from the repository: only identifier-shaped ones enter a record or an error's `got`, never an
@@ -658,19 +658,21 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   const infos = problems.map((p, i): ErrorInfo => (i === 0 ? { ...p, fix } : p));
   // Everything the token covers, also what a name allowed already: the user's OK is for all of it. The level entry is
   // FlarePlan's own text; only what the config names is the repository's.
-  // Decision 21 reads no config string that holds a home path, but a line joins several, and joined they can spell one:
-  // such a line is left out, as home paths never leave the machine. Its not_shown_in_full item stays, the token keeps its
+  // Decision 21 reads no config string that holds a home path, but a line joins several, and joined they can spell one,
+  // or output's cut can leave one at its end (`/root` from `/rooted`): such a line is left out, as home paths never
+  // leave the machine. Its not_shown_in_full item stays, the token keeps its
   // raw text, and what its errors still show is listed on its own (decision 16), as for a line output cannot show in
   // full. Each text whole, never a piece cut from a longer string a pattern may redact as one (a key's last dotted part
   // from a JWT, say): the name only when `got` shows it, and the key path. Never one whose shown form holds a home path.
   // Each text once, at the first place found.
   const lines = touched.filter((t) => t.reach !== "level");
   const listed = (text: string): Untrusted => ({ source: `config ${config.file}`, provenance: "observed", text });
+  const homeShown = (text: string) => holdsHomePath(text) || holdsHomePath(shownText(text));
   const shownNames = (t: Reach) =>
-    [...(reachName(t) === t.name ? [t.name] : []), ...(t.place ? [t.place] : [])].filter((n) => !holdsHomePath(n) && !holdsHomePath(shownText(n)));
+    [...(reachName(t) === t.name ? [t.name] : []), ...(t.place ? [t.place] : [])].filter((n) => !homeShown(n));
   const untrusted = pushUnlisted([], [
-    ...lines.filter((t) => !holdsHomePath(t.text)).map((t) => listed(t.text)),
-    ...lines.filter((t) => holdsHomePath(t.text) || !shownInFull(t.text)).flatMap((t) => shownNames(t).map(listed)),
+    ...lines.filter((t) => !homeShown(t.text)).map((t) => listed(t.text)),
+    ...lines.filter((t) => homeShown(t.text) || !shownInFull(t.text)).flatMap((t) => shownNames(t).map(listed)),
   ]);
   return new RemoteBindingRefusal(infos, untrusted);
 }

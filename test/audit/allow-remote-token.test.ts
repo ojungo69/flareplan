@@ -14,7 +14,7 @@ import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
 import { normalizeConfig } from "../../src/collect/config/normalize.ts";
 import { readJsonc } from "../../src/collect/config/read.ts";
 import { holdsHomePath, setHome } from "../../src/core/home-path.ts";
-import { shownErrorPath } from "../../src/core/output.ts";
+import { shownErrorPath, shownText } from "../../src/core/output.ts";
 import { remoteRefusal } from "../../src/protocol/attest.ts";
 import { model } from "../rules/deterministic-model.ts";
 
@@ -839,6 +839,18 @@ describe("audit: attest checks the text it joins for a home path", () => {
     // The key's name, which its error shows, is listed on its own (decision 16); its line, never.
     expect(refusal?.untrusted.map((u) => u.text)).toEqual(["b"]);
     expect(JSON.stringify({ infos: refusal?.infos, untrusted: refusal?.untrusted })).not.toContain(HOME_DIR);
+  });
+
+  it("a line whose shown form ends in a home path is not listed whole; what its errors show is (CodeRabbit on PR #24)", () => {
+    // "unknown key ", 282 characters and " /rooted": no home path whole; cut to the 300 characters an entry shows, it ends
+    // in "/root", one.
+    const key = `${"a".repeat(282)} /rooted`;
+    const line = `unknown key ${key}`;
+    expect(holdsHomePath(line)).toBe(false);
+    expect(holdsHomePath(shownText(line))).toBe(true);
+    const refusal = remoteRefusal(model({ config: config({ name: "w", [key]: true }) }), [], new Set(), "OBL-single-winner-0001");
+    // The key's path, which its error's path shows, is listed whole (290 characters: output shows it all).
+    expect(refusal?.untrusted.map((u) => u.text)).toEqual([key]);
   });
 
   // Review of PR #24, C4: a binding's path joins an environment's name and the binding key, as an unknown key's does.
