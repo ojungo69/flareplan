@@ -140,7 +140,7 @@ function groupSubject(key: string, envs: Map<EnvConfig, Map<string, Binding>>): 
   const maybe = key.startsWith("?");
   const kind = key.slice(maybe ? 1 : 0, key.indexOf(":")).toUpperCase();
   const byBinding = bindingEnvs(envs);
-  return `${kind}${maybe ? "?" : ""}:${[...byBinding.keys()].sort().map((b) => `${b}@${byBinding.get(b)!.join("+")}`).join(",")}`.slice(0, 300);
+  return `${kind}${maybe ? "?" : ""}:${[...byBinding.keys()].sort((a, b) => (a < b ? -1 : 1)).map((b) => `${b}@${byBinding.get(b)!.join("+")}`).join(",")}`.slice(0, 300);
 }
 
 /** Each subject env.resource-mapping gives a resource two or more environments bind, with the bindings it names. */

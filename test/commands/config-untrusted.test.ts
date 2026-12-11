@@ -141,6 +141,16 @@ describe("configuration strings with a quote, a backslash, non-ASCII and an inst
     expect(e.untrusted.every((u) => u.text.length <= 300 && u.source.length <= 200)).toBe(true);
   });
 
+  // A text is listed once, at the first place found, across all of inspect's entries (decision 16): a main that the top
+  // level and an environment both write is one entry, under one of its places (CodeRabbit on #22).
+  it("inspect lists a text that two places of the config share once", async () => {
+    await writeFile(join(sb.repo, "wrangler.jsonc"), JSON.stringify({ name: "booking-api", main: "src/missing.ts", compatibility_date: "2026-11-01", env: { staging: { main: "src/missing.ts" } } }));
+    const e = (await sb.run(["inspect", "--json"])).env!;
+    const sources = e.untrusted.filter((u) => u.text === "src/missing.ts").map((u) => u.source);
+    expect(sources).toHaveLength(1);
+    expect(["wrangler.jsonc#main", "wrangler.jsonc#environments[1].main"]).toContain(sources[0]);
+  });
+
   it("check lists the parts of a subject such as default.BOOKINGS", async () => {
     const e = (await sb.run(["check", "--json"])).env!;
     expect(e.results).toContainEqual(expect.objectContaining({ rule: "binding.declared-vs-used", subject: "default.BOOKINGS" }));

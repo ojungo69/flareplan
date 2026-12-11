@@ -81,7 +81,9 @@ const MAX_MIGRATION_FILES = 500;
  */
 export function migrationsDirOf(configDir: string, migrationsDir: string | null): string | null {
   const dir = resolveConfigPath(configDir, migrationsDir ?? DEFAULT_MIGRATIONS_DIR);
-  return dir === null ? null : dir === "/" ? "/" : dir.replace(/\/+$/, "") || ".";
+  if (dir === null || dir === "/") return dir;
+  // resolveConfigPath normalizes the path, so at most one slash ends it.
+  return (dir.endsWith("/") ? dir.slice(0, -1) : dir) || ".";
 }
 
 /**

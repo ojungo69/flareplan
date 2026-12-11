@@ -111,7 +111,7 @@ const codeSummary = (c: CodeSnapshot) => `code snapshot ${c.id}: ${c.files.lengt
 function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untrusted[] } {
   const untrusted = [...codeSnapshotUntrusted(code), ...codeSnapshotReexportUntrusted(code)];
   const config = code.config;
-  if (!config) return { result: code, untrusted };
+  if (!config) return { result: code, untrusted: pushUnlisted([], untrusted) };
   const examined = new Set(code.scope.examined);
   const seen = new Set(untrusted.map(({ source, text }) => `${source}\0${text}`));
   const configDir = posix.dirname(config.file);
@@ -170,9 +170,9 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   });
   // Every other string of the config the result shows (decision 16): names, resource IDs, queues, classes, keys, and
   // what the scope names of the config, a missing migrations directory as the scan resolves it. Each text once, at its
-  // first place: a directory two bindings share is listed for the first.
-  pushUnlisted(untrusted, [...shownDirs, ...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))]);
-  return { result: { ...code, config: { ...config, main, environments } }, untrusted };
+  // first place: a directory two bindings share is listed for the first, and so is a main two environments write.
+  const listed = pushUnlisted([], [...untrusted, ...shownDirs, ...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))]);
+  return { result: { ...code, config: { ...config, main, environments } }, untrusted: listed };
 }
 
 const RETRY = ["inspect", "--account"];
@@ -256,5 +256,5 @@ export const inspect: Command = (argv, ctx) =>
     // An unconfirmed snapshot stands for no environment yet, so only a saved one names the others.
     const elsewhere = run.unconfirmed === null ? envsElsewhere(m.settings, m.config, run.snapshot.account) : [];
     const a = accountParts(run.snapshot, run.unconfirmed, elsewhere);
-    return { parts: { results: [codeResult, a.result], actions: a.actions, errors: [], untrusted: [...untrusted, ...a.untrusted], summary: `${code}${confirmed}; ${a.summary}` } };
+    return { parts: { results: [codeResult, a.result], actions: a.actions, errors: [], untrusted: pushUnlisted([...untrusted], a.untrusted), summary: `${code}${confirmed}; ${a.summary}` } };
   });
