@@ -51,6 +51,8 @@ local only), read it first: it says who leads the work and what comes next.
 - No secrets, account IDs, email addresses or home paths in files, commits, fixtures or output. Fixtures use
   obviously fake values.
 - No new dependencies without a reason written in the pull request.
+- A test value shaped like a secret is built at runtime (from short parts or a hash), never written as one literal:
+  secret scanners check the diff of every pull request commit.
 - Commits use the repository's GitHub noreply address. Start the commit command with
   `test -n "$(git config user.email)" || { echo 'git user.email is not set' >&2; exit 1; };`.
 

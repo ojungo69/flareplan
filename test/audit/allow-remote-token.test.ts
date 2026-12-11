@@ -629,12 +629,14 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       const { en, ja } = EXPLANATIONS.E_REMOTE_BINDING;
       expect(en.fix).toContain("got config_unresolved: resolve the config first");
       expect(en.fix).toContain("got --remote: remove --remote from whichever source supplies it: the registered test's arguments or the configured runner command");
-      expect(en.fix).toContain("a refusal that lists bindings, an unknown Wrangler key or a level-2 or level-3 obligation");
+      expect(en.fix).toContain("a refusal that lists bindings, a key that FlarePlan's copy of Wrangler's config schema does not know, or a level-2 or level-3 obligation");
+      expect(en.fix).toContain("Whatever got shows, if --remote is in the test's arguments or the configured runner command, remove it from whichever source supplies it");
       expect(en.fix).toContain("split on commas and trimmed");
       expect(en.fix).toContain("names do not check the config again");
       expect(ja.fix).toContain("config_unresolved");
       expect(ja.fix).toContain("登録したテストの引数か、設定した実行器のコマンドの、--remote を与えている方から外して");
-      expect(ja.fix).toContain("Wrangler の知らない鍵");
+      expect(ja.fix).toContain("FlarePlan が持つ Wrangler の設定スキーマの写しが知らない鍵");
+      expect(ja.fix).toContain("got が何であっても、テストの引数か設定した実行器のコマンドに --remote があれば、与えている方から外して");
       expect(ja.fix).toContain("コンマ");
     });
 

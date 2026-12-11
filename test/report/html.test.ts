@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { digest } from "../../src/core/canonical.ts";
 import { redactOutput } from "../../src/core/redact.ts";
@@ -174,7 +175,7 @@ describe("renderReportHtml", () => {
   });
 
   describe("redaction runs on the whole string, before shortening and escaping", () => {
-    const TOKEN = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+    const TOKEN = createHash("sha256").update("flareplan fake token html.test.ts 0").digest("base64url").slice(0, 40);
     const redact = (t: string) => redactOutput(t, { accountIds: [] });
     const tokDoc = () => {
       const base = hostileDoc("https://developers.cloudflare.com/kv/");

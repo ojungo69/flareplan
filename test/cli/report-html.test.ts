@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BOOKING_KV, PROPOSAL, sandbox, type Sandbox } from "./helpers.ts";
 
-const TOKEN = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+const TOKEN = createHash("sha256").update("flareplan fake token report-html.test.ts 0").digest("base64url").slice(0, 40);
 let sb: Sandbox;
 beforeEach(async () => {
   sb = await sandbox(BOOKING_KV);
@@ -50,7 +51,7 @@ describe("report --format html through main()", { timeout: 60_000 }, () => {
   it("redacts both cited quotes before preparing untrusted text for JSON", async () => {
     const review = await sb.run(["review", PROPOSAL, "--json"]);
     expect(review.env?.errors).toEqual([]);
-    const bearer = "Mx7Qv2Tz9Nk4Rp6Jb1Dc8Ws3Gh5Lf0Ua2Ee4Yo6K";
+    const bearer = createHash("sha256").update("flareplan fake token report-html.test.ts 1").digest("base64url").slice(0, 40);
     const seeds = JSON.parse(await readFile(new URL("../../catalog/facts.seed.json", import.meta.url), "utf8")) as { id: string }[];
     const dir = join(sb.repo, ".flareplan/ledger/facts");
     await mkdir(dir, { recursive: true });

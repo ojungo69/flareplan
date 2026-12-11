@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { md } from "../../src/report/madr.ts";
 import { redactOutput } from "../../src/core/redact.ts";
 import { buildReport, renderReportMarkdown, type ReportDocument } from "../../src/report/report.ts";
 
 const redact = (s: string) => redactOutput(s, { accountIds: [] });
-const TOKEN = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+const TOKEN = createHash("sha256").update("flareplan fake token report-escape.test.ts 0").digest("base64url").slice(0, 40);
 
 const base = (over: Partial<ReportDocument["decisions"][number]> = {}): ReportDocument => ({
   schema_version: 1, generated_at: "t", lang: "en", project: "p", ledger_loaded: true, results: [],
