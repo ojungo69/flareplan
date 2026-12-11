@@ -1,14 +1,34 @@
 import { makeAction } from "../core/actions.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
+import { shownText } from "../core/output.ts";
+import { containsHomePath } from "../core/paths.ts";
+import { DISPLAY_LIMIT } from "../collect/sources/publications.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { ReqId } from "../core/schema/common.ts";
 import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
 import { discover as discoverCandidates } from "../discover/discover.ts";
 import { capabilitiesSource } from "../protocol/requirements.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
+import { publicationFlags, publicationQuery, publicationResults } from "./publications.ts";
 
 type DirectoryState = { status: "ok" } | { status: "unavailable"; reason: "fetch_failed" | "http_status" | "no_entries" };
+
+/** A literal search can suggest a product to investigate. It confers no capability on that product. */
+function matchedProducts(term: string | undefined, state: DirectoryState, products: { name: string; slug: string }[], entries: DirectoryEntry[], untrusted: Untrusted[]) {
+  if (!term) return {};
+  const query = term.toLowerCase();
+  const urls = new Map(entries.map((e) => [e.slug, e.url]));
+  const matches = products.flatMap((p, i) => p.name.toLowerCase().includes(query) || p.slug.includes(query) ? [i] : []);
+  const items = matches.slice(0, DISPLAY_LIMIT).map((directory_index, i) => {
+    const url = urls.get(products[directory_index]!.slug)!;
+    if (containsHomePath(url) || shownText(url) !== url) return { directory_index, docs_ref: null };
+    const docs_ref = `directory.matches[${i}].url`;
+    untrusted.push({ source: docs_ref, provenance: "documented", text: url });
+    return { directory_index, docs_ref };
+  });
+  return { directory_matches: { total: state.status === "ok" ? matches.length : null, items } };
+}
 
 /** Reads the Docs directory. Any failure is reported as unavailable, never as "no unclassified products". */
 async function readDirectory(fetcher: Parameters<Command>[1]["fetcher"]): Promise<{ state: DirectoryState; entries: DirectoryEntry[] }> {
@@ -26,10 +46,11 @@ async function readDirectory(fetcher: Parameters<Command>[1]["fetcher"]): Promis
 
 /** flareplan discover REQ-…: capabilities, candidates and the facts behind each capability (spec §10). */
 export const discover: Command = (argv, ctx) =>
-  runCommand(ctx, "discover", argv, {}, async ({ flags, positionals }) => {
+  runCommand(ctx, "discover", argv, publicationFlags, async ({ flags, positionals }) => {
     const [id, ...extra] = positionals;
     if (id === undefined || extra.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "one requirement ID, e.g. REQ-no-double-booking", got: String(positionals.length) });
     if (!ReqId.safeParse(id).success) throw new FlareplanError("E_BAD_ID", { path: "argv", expected: "REQ-<key>", got: id.slice(0, 80) });
+    const query = publicationQuery(flags);
     const root = await stateRootFor(flags, ctx);
     const model = await loadModel(root, { now: ctx.now });
     const req = model.requirements.find((r) => r.id === id);
@@ -38,10 +59,10 @@ export const discover: Command = (argv, ctx) =>
       throw new FlareplanError("E_NOT_FOUND", { path: id, expected: "an existing requirement ID", allowed: ids, did_you_mean: didYouMean(id, ids) });
     }
 
-    const { state, entries } = await readDirectory(ctx.fetcher);
+    const [{ state, entries }, publications] = await Promise.all([readDirectory(ctx.fetcher), publicationResults(ctx, query, ["discover", id])]);
     // A list start drafted is still the lexicon's guess until the agent confirms it (spec §10), though the file has it.
     const result = { ...discoverCandidates(req, model, entries), capabilities_source: await capabilitiesSource(root, req) };
-    const actions: Action[] = [];
+    const actions: Action[] = [...publications.actions];
     if (state.status === "unavailable") {
       actions.push(makeAction(id, { kind: "fetch_source", actor: "agent", template: "discover.directory-unavailable", params: { reason: state.reason }, argv: ["discover", id], doneWhen: "directory.status is ok" }));
     }
@@ -58,13 +79,15 @@ export const discover: Command = (argv, ctx) =>
     }
     // Directory names are third-party text: they stay in the data and in untrusted[], never in an Action.
     const untrusted: Untrusted[] = result.unclassified_products.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
+    const matches = matchedProducts(query, state, result.unclassified_products, entries, untrusted);
+    const selection_scope = { catalog_products: model.catalog.products.length, directory_entries: state.status === "ok" ? entries.length : null };
     return {
       parts: {
-        results: [{ requirement: id, ...result, directory: state }],
+        results: [{ requirement: id, ...result, directory: state, selection_scope, ...matches, ...publications.fields }],
         actions,
         errors: [],
-        untrusted,
-        summary: `capabilities ${result.capabilities.length}, candidates ${result.candidates.length}, unclassified ${result.unclassified_products.length}, directory ${state.status}, actions ${actions.length}`,
+        untrusted: [...untrusted, ...publications.untrusted],
+        summary: `capabilities ${result.capabilities.length}, candidates ${result.candidates.length}, unclassified ${result.unclassified_products.length}, directory ${state.status}, actions ${actions.length}${publications.summary}`,
       },
     };
   });

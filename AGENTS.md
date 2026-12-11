@@ -3,7 +3,8 @@ description: FlarePlan rules for coding agents - honesty rules, gates, boundarie
 ---
 # FlarePlan: rules for coding agents
 
-FlarePlan records Cloudflare design decisions with the evidence behind them and re-checks them when a premise changes.
+FlarePlan helps agents choose Cloudflare services against project requirements, record the evidence behind the choice
+and revisit it when services or premises change. It complements Cloudflare's official MCP servers, skills and plugins.
 Its honesty rules are the product: every change must keep them. If `HANDOFF.md` exists at the repository root (it is
 local only), read it first: it says who leads the work and what comes next.
 

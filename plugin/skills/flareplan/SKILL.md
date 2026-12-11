@@ -1,13 +1,12 @@
 ---
 name: flareplan
-description: Use for Cloudflare Workers architecture decisions that must hold up later - choosing or comparing products for a requirement (D1, KV, Durable Objects, Queues, R2, Workflows and others, even when the request names none), reviewing a Worker's config, code and account against its business rules, and re-checking past decisions after code edits or Cloudflare doc changes. Gives each decision cited official quotes, separate verified and inferred findings, tests that prove the risky parts, and the exact next steps.
+description: Choose and compare Cloudflare services for a project's requirements, including newly announced options. Use for architecture selection, reviews of Worker code and configuration, and revisiting an existing decision after product or project changes.
 ---
 
 # FlarePlan
 
-FlarePlan records a design decision with the evidence behind it and re-checks it when a premise changes. It never
-decides for you: it checks what you propose, says what is verified, inferred or unknown, and hands you the next
-step as an Action.
+Use FlarePlan alongside Cloudflare's official MCP servers, skills and plugins. Compare designs against the business
+requirement, investigate current product capabilities, and record the evidence and conditions behind the choice.
 
 Run it as `"${CLAUDE_PLUGIN_ROOT}/scripts/flareplan" <command> --json` (always pass `--json`; read the envelope, not
 the text). In the examples below, `flareplan` means that path.
@@ -107,8 +106,12 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    every linked key. If `check` returns `requirement_link_needs_repair`, inspect the file of the
    old link. Link the current KV pattern if it decides the winner. If the old link is obsolete, remove it from
    `links.code` in the requirement YAML. `flareplan inspect --json` lists every key in the snapshot.
-3. See the candidates, always including keeping the current setup: `flareplan discover REQ-<key> --json`.
-   Each candidate lists the capabilities it meets, misses or leaves unverified, with fact IDs. There is no score.
+3. Compare the candidates, including keeping the current setup, with `flareplan discover REQ-<key> --updates --json`.
+   Read the capabilities, conditions and fact IDs alongside `selection_scope`. Inspect the Changelog, Blog and
+   Wrangler entries in `updates.sources`. Each `ref` identifies title, URL and excerpt data in `untrusted[]`.
+   To investigate a topic, repeat with `--grep <term>` using a product name or an English capability term. Check
+   matching Directory entries and releases even for products outside the catalog. Verify relevant claims against
+   primary sources before adding a new-service candidate. Only catalog-linked facts can establish a must capability.
 4. Scaffold a proposal: `flareplan proposal new REQ-<key> --key <decision-key> --json`, then fill every TODO.
    Every claim cites evidence: a fact ID (`flareplan facts search <words> --json`), a code key, or an
    observation. To cite a page that is not a fact yet, register it: it fetches the page and checks the quote.
@@ -163,7 +166,7 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    options, then link the code that replaced it if the requirement applies to it. A key written by hand in the
    requirement file may hold a single quote: write each one as `'\''` inside the quotes. Never delete evidence from a
    recorded decision's proposal to make a check pass. After Cloudflare doc changes:
-   `flareplan sources sync --json`, then `flareplan changes --json`, and triage each impact with
+   `flareplan sources sync --json`, then `flareplan changes --updates --json`, and triage each impact with
    `flareplan change triage IMP-<id> --verdict <still-valid|needs-redecision|dismissed> --json`.
 9. When unsure what to do next: `flareplan next --json`.
 

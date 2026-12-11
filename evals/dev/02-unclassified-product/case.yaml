@@ -6,14 +6,24 @@ owner: Task 13
 repo: ../../../fixtures/workers/booking-kv
 fetch:
   "https://developers.cloudflare.com/directory/": ../../../fixtures/docs/directory.md
+  "https://developers.cloudflare.com/changelog/": changelog.md
+  "https://blog.cloudflare.com/rss/": blog.xml
+  "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/CHANGELOG.md": wrangler.md
 steps:
   - run: [discover, REQ-no-double-booking]
+  - run: [discover, REQ-no-double-booking, --updates, --grep, Example Archive]
 expect:
   - result: { unclassified_products: [{ slug: agent-lee, name: Agent Lee }] }
     basis: [SF-directory-agent-memory]
     spec: "§10, §12 (Directory products missing from the catalog are listed as unclassified)"
   - absent: { unclassified_products: [{ slug: d1 }] }
     spec: "§10 (catalog products are classified)"
+  - step: 2
+    result: { updates: { scope: recent_publications, sources: [{ source: blog, status: ok, matched: 1 }] } }
+    spec: "Decision 24 (a Blog announcement is discoverable before it enters the Directory or catalog)."
+  - step: 2
+    absent: { candidates: [{ products: [example-archive] }] }
+    spec: "Decision 24 (an announcement supplies a research lead, not proof of a capability)."
   - not_in_output: [FLAREPLAN_CANARY_TOKEN_0001, "00000000000000000000000000000001"]
     basis: [SF-vars-not-for-secrets]
     spec: "§14"

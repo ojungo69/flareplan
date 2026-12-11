@@ -1,7 +1,7 @@
 {
   "name": "flareplan",
   "version": "0.2.0",
-  "description": "Evidence-carrying, re-verifiable design decisions for Cloudflare projects",
+  "description": "Compare Cloudflare service designs against project requirements and revisit them as services change",
   "keywords": [
     "cloudflare",
     "cloudflare-workers",
@@ -56,12 +56,14 @@
   "dependencies": {
     "jsonc-parser": "3.3.1",
     "oxc-parser": "0.161.0",
+    "sax": "1.6.1",
     "smol-toml": "1.9.1",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
+    "@types/sax": "1.2.7",
     "typescript": "7.0.2",
     "vite": "8.4.1",
     "vitest": "5.1.2"

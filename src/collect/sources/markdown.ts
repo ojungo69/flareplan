@@ -89,17 +89,24 @@ export interface Section {
   text: string;
 }
 
-/** ATX headings outside code fences; text before the first heading is the section with heading "" and level 0. */
-export function splitSections(md: string): Section[] {
-  const out: Section[] = [{ heading: "", level: 0, text: "" }];
-  const lines: string[][] = [[]];
+/** Markdown lines with comments removed and fenced examples marked as code. */
+export function* markdownLines(md: string) {
   // An open fence is closed only by the same character, at least as long, with nothing after it (CommonMark): a
   // ```js or a shorter run inside a longer fence is code, and a `# x` line in that code is no heading.
   let fence: Fence | null = null;
   for (const line of dropComments(md).split(/\r?\n/)) {
     const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (f) fence = nextFence(fence, f[1]!, f[2]!);
-    const h = fence === null && !f ? /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(line) : null;
+    yield { line, code: fence !== null || f !== null };
+  }
+}
+
+/** ATX headings outside code fences; text before the first heading is the section with heading "" and level 0. */
+export function splitSections(md: string): Section[] {
+  const out: Section[] = [{ heading: "", level: 0, text: "" }];
+  const lines: string[][] = [[]];
+  for (const { line, code } of markdownLines(md)) {
+    const h = code ? null : /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(line);
     if (h) {
       // Closing #s are cut after the match: in one regex with a lazy title, a long run of spaces is quadratic.
       const title = line.slice(h[0].length).trimEnd().replace(/(?:^|[ \t])#+$/, "");
