@@ -12,6 +12,7 @@ const entryOf = (place: string) => place.replace(/\.migrations_(?:dir|pattern)$/
 const DONE_WHEN: Record<Exclude<MigrationsUnread["cause"], "dirs_differ">, (place: string) => string> = {
   // By outcome: an entry with a __proto__ key, or a list in the wrong shape, is written literally and still not read.
   config_hidden: (p) => `${p} is a list of objects, each with a non-empty literal string binding name and none with a spread, a computed value or a __proto__ key`,
+  environments_unread: () => "the selected Wrangler config lists its named environments as a literal map with readable names and settings, or has a fully read top level with no named environments",
   pattern: (p) => `the D1 entry at ${entryOf(p)} sets no migrations_pattern, so FlarePlan reads the migrations from its migrations_dir`,
   path_unread: (p) => `${p} is a directory path that is not empty and holds no home-directory path`,
   dir_missing: (p) => `the directory that ${p} names exists in the repository`,
@@ -89,7 +90,7 @@ export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
   summary:
     "A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.",
-  version: 62,
+  version: 63,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],

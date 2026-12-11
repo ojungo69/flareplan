@@ -1,10 +1,46 @@
-import { HOME_CHECKED, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
+import { DYNAMIC_REASON, HOME_CHECKED, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
 import { makeAction } from "../core/actions.ts";
+import type { ProjectConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { result, type Rule } from "./types.ts";
 
 const list = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`);
+
+const checkedSections = new Set([...HOME_CHECKED, "queues.producers", "*"]);
+
+/** Report only FlarePlan's own key names and positions. A wildcard leaves other keys open even when some are literal. */
+function dynamicCoverage(config: ProjectConfig): CheckResult[] {
+  const paths = new Set<string>();
+  for (const [i, env] of config.environments.entries()) {
+    const prefix = i === 0 ? "" : `environments[${i}].`;
+    for (const u of env.unresolved) {
+      if (u.reason === DYNAMIC_REASON && checkedSections.has(u.key)) paths.add(`${prefix}${u.key}`);
+    }
+  }
+  if (paths.size === 0) return [];
+  const positions = [...paths];
+  return [result(configCoverage, {
+    subject: "dynamic settings",
+    status: "unknown",
+    freshness: "current",
+    provenance: "observed",
+    severity: "medium",
+    message: "Some settings in the selected Wrangler config could not be read literally. A wildcard marks additional keys that an expression may supply.",
+    evidence: positions.slice(0, 20).map((path) => ({ type: "config", file: config.file, path })),
+    scope: {
+      examined: [config.file.slice(0, 300)],
+      not_examined: positions.map((key) => ({ item: `${config.file}#${key}`.slice(0, 300), reason: "unsupported_syntax" })),
+    },
+    actions: [makeAction(`${configCoverage.id}#dynamic`, {
+      kind: "ask_user",
+      actor: "user",
+      template: "config_dynamic_unread",
+      argv: ["check"],
+      doneWhen: "the affected settings are literal in the selected Wrangler config, or flareplan.yaml selects the resolved literal config used for the same deployment",
+    })],
+  })];
+}
 
 /**
  * The backstop of decision 21 (its addendum on the catch-all for unread parts, in
@@ -16,15 +52,15 @@ const list = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.
 export const configCoverage: Rule = {
   id: "config.coverage",
   summary:
-    "The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass.",
-  version: 3,
+    "Reports settings left unread because of a home-directory path or a dynamic expression that can affect a checked section of the selected Wrangler config.",
+  version: 4,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
   // Bindings and vars are given per environment, so an unread part of one may declare any of them there.
   sources: ["SF-env-bindings-vars-per-env", "SF-env-non-inheritable-def"],
   limitations: [
-    "Only parts left unread because they hold a home-directory path are reported here (decision 21). One left unread because it is not written literally is not: only a rule that reads that part may report it (issue #17).",
+    "A wildcard leaves the additional keys of a scope unknown. Keys the config writes literally after its last spread can still be read.",
     "The result names the config keys by FlarePlan's names, never their text; a key FlarePlan does not list is reported as unknown_keys.",
     "An environment whose name holds a home-directory path is not read: the top level reports it under env.",
     "Each environment is named by its position (environments[i]), never by its name, which is config text.",
@@ -34,7 +70,7 @@ export const configCoverage: Rule = {
   evaluate(m: Model): CheckResult[] {
     const c = m.config;
     if (!c) return [];
-    return c.environments.flatMap((env, envIndex) => {
+    const home = c.environments.flatMap((env, envIndex) => {
       // The compare function is there for the analyzer (SonarCloud S2871 flags a bare sort()): distinct keys sort by
       // code unit either way.
       const keys = [...new Set(env.unresolved.filter((u) => u.reason === HOME_PATH_REASON).map((u) => (HOME_CHECKED.includes(u.key) ? u.key : HOME_UNKNOWN_KEY)))].sort((a, b) => (a < b ? -1 : 1));
@@ -79,5 +115,6 @@ export const configCoverage: Rule = {
         }),
       ];
     });
+    return [...home, ...dynamicCoverage(c)];
   },
 };

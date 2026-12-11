@@ -54,6 +54,7 @@ export interface ParsedConfig {
    * Literals: strings, numbers (a leading minus too), booleans, null, templates without substitutions. Anything
    * else (identifier, call, member, template with substitutions, regex, bigint) is left out and listed in `dynamic`.
    * A non-literal array element stays as null so later indexes hold; its entry in `dynamic` says it is not a value.
+   * An array with a spread is itself dynamic. Its fragments are for the normalizer's home-path check only.
    */
   value: unknown;
   /**
@@ -62,7 +63,7 @@ export interface ParsedConfig {
    * object) with `kept`: the keys written after the object's last spread or computed key, which later-wins makes
    * certain. Its other literal siblings stay in `value` but are not known (spec §8.1; wave 2 keeps the later keys).
    * A duplicated key, getter, setter or method reports `<object>.<key>` and is left out. An array with a spread
-   * reports the array's path and is left out whole. `export default f(<object>)` with any `f` other than the
+   * reports the array's path and is cleared whole during normalization. `export default f(<object>)` with any `f` other than the
    * `defineConfig` imported from "cf/config", or with more arguments, reports `""` without `kept`: the call can
    * change every key (spec §8.1). An entry without `kept` leaves no key of its object known.
    */

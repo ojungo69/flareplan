@@ -14,7 +14,7 @@ export type D1Mitigation = z.infer<typeof D1Mitigation>;
  * read in part, or environments whose directories differ.
  */
 export const MigrationsUnread = z.object({
-  cause: z.enum(["config_hidden", "pattern", "path_unread", "dir_missing", "dir_partial", "dirs_differ"]),
+  cause: z.enum(["config_hidden", "environments_unread", "pattern", "path_unread", "dir_missing", "dir_partial", "dirs_differ"]),
   env_index: z.int().min(0),
   config_path: z.string(),
 });

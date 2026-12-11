@@ -289,6 +289,25 @@ describe("decision 22, case 1: a D1 list not read whole may declare any binding"
 
 describe("decision 22, controls: what was read keeps its meaning", () => {
   it.each([
+    ["env: { stage: { ...extra } }", "config_hidden", "environments[1].d1_databases"],
+    ["env: { ...extra }", "environments_unread", "env"],
+    ["...extra", "environments_unread", "env"],
+  ])("keeps another environment's UNIQUE out of the proof when %s", async (part, cause, place) => {
+    const config = `export default { ${part}, main: "src/index.ts", d1_databases: [${JSON.stringify(DB)}] };`;
+    const snap = await scan({ "cloudflare.config.ts": config, "migrations/0001_init.sql": UNIQUE_SQL, "src/index.ts": code("insert") });
+    expect(claimFact(snap).mitigations).toEqual([]);
+    expect(claimFact(snap).migrations_unread).toContainEqual(expect.objectContaining({ cause, config_path: place }));
+    expect(claimResult(d1CheckThenAct.evaluate(linkedModel(snap)))?.status).toBe("unknown");
+    expect(codeScanGaps(snap)).not.toEqual([]);
+  });
+
+  it("keeps a UNIQUE when literal env and D1 lists override the spreads", async () => {
+    const config = `export default { ...extra, env: { stage: { ...another, d1_databases: [] } }, main: "src/index.ts", d1_databases: [${JSON.stringify(DB)}] };`;
+    const snap = await scan({ "cloudflare.config.ts": config, "migrations/0001_init.sql": UNIQUE_SQL, "src/index.ts": code("insert") });
+    expect(claimFact(snap).mitigations).toEqual(["unique_constraint"]);
+    expect(claimFact(snap).migrations_unread).toBeUndefined();
+  });
+  it.each([
     ["the default directory is missing", { "wrangler.jsonc": jsonc({ d1_databases: [DB] }) }],
     ["the default directory holds no .sql file", { "wrangler.jsonc": jsonc({ d1_databases: [DB] }), "migrations/README.md": "none yet\n" }],
     ["a configured directory holds no .sql file", { "wrangler.jsonc": jsonc({ d1_databases: [{ ...DB, migrations_dir: "db/migrations" }] }), "db/migrations/README.md": "none yet\n" }],

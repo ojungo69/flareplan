@@ -40,16 +40,16 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
     dynamic.push({ path: "", line: lineOf(call.start) });
   }
   const lines: ParsedConfig["lines"] = Object.create(null);
-  const unknown = (path: string, n: N): typeof OMIT => {
-    dynamic.push({ path, line: lineOf(n.start) });
+  const unknown = (path: string | null, n: N, kept?: string[]): typeof OMIT => {
+    if (path !== null) dynamic.push({ path, line: lineOf(n.start), ...(kept ? { kept } : {}) });
     return OMIT;
   };
-  const literal = (node: N, path: string): Value | typeof OMIT => {
+  const literal = (node: N, path: string | null): Value | typeof OMIT => {
     const v = valueOf(unwrap(node), path);
-    if (v !== OMIT && path !== "") lines[path] = lineOf(unwrap(node).start);
+    if (v !== OMIT && path) lines[path] = lineOf(unwrap(node).start);
     return v;
   };
-  const valueOf = (n: N, path: string): Value | typeof OMIT => {
+  const valueOf = (n: N, path: string | null): Value | typeof OMIT => {
     if (n.type === "Literal") {
       const v: unknown = n.value;
       return n.regex || typeof v === "bigint" ? unknown(path, n) : (v as Value);
@@ -59,10 +59,13 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
       return -unwrap(n.argument).value;
     }
     if (n.type === "ArrayExpression") {
-      // After a spread, no element's index is known.
-      if (n.elements.some((e: N | null) => e?.type === "SpreadElement")) return unknown(path, n);
+      // The normalizer checks discarded literals for home paths before clearing the array. A spread gives none of
+      // its contents a usable index, so no source paths or line numbers are recorded inside it.
+      const spread = n.elements.some((e: N | null) => e?.type === "SpreadElement");
+      if (spread) unknown(path, n);
       return n.elements.map((e: N | null, i: number) => {
-        const v = e ? literal(e, `${path}[${i}]`) : unknown(`${path}[${i}]`, n);
+        const elementPath = spread || path === null ? null : `${path}[${i}]`;
+        const v = e ? literal(e, elementPath) : unknown(elementPath, n);
         // Kept as null so later elements keep their index; the dynamic entry says it is not a value.
         return v === OMIT ? null : v;
       });
@@ -87,15 +90,15 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
       for (const p of props) {
         const k = nameOf(p);
         // A prototype may supply inherited keys, but cannot replace the object's own keys.
-        if (k === null) dynamic.push({ path, line: lineOf(p.start), kept });
+        if (k === null) unknown(path, p, kept);
         else if (prototype(p)) {
           const v = unwrap(p.value);
-          if (v.type !== "Literal" || v.regex) dynamic.push({ path, line: lineOf(p.start), kept });
+          if (v.type !== "Literal" || v.regex) unknown(path, p, kept);
         }
         // A duplicated key, a getter, setter or method: that key is reported and left out.
-        else if (!plainKey(p, k)) unknown(child(path, k), p);
+        else if (!plainKey(p, k)) unknown(path === null ? null : child(path, k), p);
         else {
-          const v = literal(p.value, child(path, k));
+          const v = literal(p.value, path === null ? null : child(path, k));
           if (v !== OMIT) entries.push([k, v]);
         }
       }

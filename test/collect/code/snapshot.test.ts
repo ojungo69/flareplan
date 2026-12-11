@@ -417,7 +417,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
   });
 
   // Later keys win: a spread before a literal d1_databases cannot change it, so its migrations are read.
-  it("reads the migrations of a literal d1_databases written after a spread of the whole config", async () => {
+  it("reads the migrations of literal env and d1_databases written after a spread of the whole config", async () => {
     await rm(join(repo, "wrangler.jsonc"));
     await put(
       "cloudflare.config.ts",
@@ -425,6 +425,7 @@ describe("code snapshot: constraints, secrets, and what it cannot see", () => {
         'const base = { compatibility_date: "2026-01-01" };',
         "export default {",
         "  ...base,",
+        "  env: {},",
         '  name: "booking-api",',
         '  main: "src/index.ts",',
         '  d1_databases: [{ binding: "DB", database_id: "00000000-0000-4000-8000-0000000000d1", migrations_dir: "migrations" }],',
