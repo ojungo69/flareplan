@@ -222,8 +222,13 @@ function fingerprint(code: CodeSnapshot) {
     // A clipped config label may omit the field that leaves files unread.
     const clippedConfigGap = reason === "other" && item.length === 300 &&
       (configPosition !== null || configPrefix?.startsWith(item));
+    // Positions the code scan writes itself, always as `other` (decision 22): a D1 entry whose migrations it did not
+    // read, and a D1 list the config reader could not read whole, which may declare any binding. The reason keeps out
+    // the reader's other notes at the same text (an unknown key named `d1_databases[0]`, a D1 list left out for a home
+    // path), and its labels carry environment names, so they never match.
     const isConfigScanGap = clippedConfigGap || (configPosition !== null &&
-      /^(?:environments\[\d+\]\.)?(?:main|d1_databases\[\d+\]\.migrations_(?:pattern|dir))$/.test(configPosition));
+      (/^(?:environments\[\d+\]\.)?main$/.test(configPosition) ||
+        (reason === "other" && /^(?:environments\[\d+\]\.)?d1_databases(?:\[\d+\](?:\.migrations_(?:pattern|dir))?)?$/.test(configPosition))));
     if (!isConfigScanGap && reason !== "dynamic_import" && reason !== "outside_root" && examined.has(inFile) && files.has(inFile)) return [];
     // An in-file DO export diagnostic on an already-examined entrypoint does not mean any dependency file went unread;
     // unread re-export targets emit their own `unresolved re-export` note which remains a gap below.

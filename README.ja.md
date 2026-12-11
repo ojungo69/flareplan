@@ -150,7 +150,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 29,
+      "rule_version": 30,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -179,7 +179,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:6ae4868a5b550a4dc19413d51908df4096db6c66981a2610c4ebdcb8f69ba7b0",
+      "inputs_digest": "sha256:0f1ab87f2272ec3778747a94c77455fed77d5eb5999571010558df62f13efc18",
       "reused": false
     }
   ],

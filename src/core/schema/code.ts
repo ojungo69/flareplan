@@ -8,6 +8,17 @@ export const DedupSignal = z.enum(["dedup_key_before_effect", "on_conflict", "id
 export type DedupSignal = z.infer<typeof DedupSignal>;
 export const D1Mitigation = z.enum(["conditional_where", "checks_changes", "returning", "unique_constraint", "on_conflict"]);
 export type D1Mitigation = z.infer<typeof D1Mitigation>;
+/**
+ * Why a D1 binding's migrations were not read, and where (decision 22): a d1_databases the config reader could not read
+ * whole, a migrations_pattern, a migrations_dir of "" (decision 21), a configured directory that is missing, a directory
+ * read in part, or environments whose directories differ.
+ */
+export const MigrationsUnread = z.object({
+  cause: z.enum(["config_hidden", "pattern", "path_unread", "dir_missing", "dir_partial", "dirs_differ"]),
+  env_index: z.int().min(0),
+  config_path: z.string(),
+});
+export type MigrationsUnread = z.infer<typeof MigrationsUnread>;
 
 /** Facts the static scanner extracts. `key` is stable across line moves (spec §6.4). */
 export const CodeFact = z.discriminatedUnion("kind", [
@@ -113,6 +124,11 @@ export const CodeFact = z.discriminatedUnion("kind", [
     intervening_updated_overlap: z.array(z.string()).optional(),
     intervening_updated_unknown: z.array(z.string()).optional(),
     intervening_updated_all_unknown: z.literal(true).optional(),
+    /**
+     * Where FlarePlan did not read the binding's migrations, so its schema is unknown, never empty (decision 22). The
+     * place is a position in the config that FlarePlan builds, never a config string.
+     */
+    migrations_unread: z.array(MigrationsUnread).optional(),
     /**
      * Columns, lower case, that the check pins with `=` and the write, an INSERT, sets to that same value: one variable
      * never set again (or a member of it) or one number. Only on these does a UNIQUE constraint fail the second INSERT.

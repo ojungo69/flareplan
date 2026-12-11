@@ -198,6 +198,30 @@ All notable changes to FlarePlan are recorded here. The format follows
   reuse the original value, as it already did for a value output would redact, and `cost` puts
   `<the original --repo value>` (or `--state-dir`) in its place, in the Actions of `--json` as in the text. Only the
   output-side redaction that decision 21 replaced had hidden it.
+- `d1.check-then-act` (62) no longer fails a check-then-act whose D1 binding's migrations FlarePlan did not read: a
+  `d1_databases` the config reader could not read whole (a spread or computed part, a binding name that is not a
+  string, a `__proto__` key, a shape Wrangler does not read), a `migrations_pattern`, a `migrations_dir` of `""`, a
+  configured `migrations_dir` that is missing, a directory read only in part, or environments that use different
+  directories. Before, the scan gave such a binding an empty schema, so a linked requirement that needs a single
+  winner made the claim `fail` although a UNIQUE constraint in the migrations not read could prevent the race. A
+  `migrations_dir` of `""` (decision 21) already gave an INSERT `unknown`, but not an UPDATE; and a binding that a
+  `d1_databases` not read whole may declare took the constraints of another environment's directory, so the rule said
+  nothing. The result is now `unknown`, whatever the write, with an Action for the cause, by position only: write
+  `d1_databases` as a list of plain objects, use `migrations_dir` instead of a pattern, give a non-empty path without
+  a home-directory path, create the configured directory or point to the one that exists, let the scan read the
+  directory whole, or use one directory for every environment. As for a `migrations_dir` of `""`, a trigger in the
+  migrations not read may undo an INSERT's own check, so a checked `INSERT OR IGNORE` or `ON CONFLICT DO NOTHING` that
+  the rule left silent is now `unknown` in these cases too; a conditional UPDATE that checks `meta.changes` keeps its
+  mitigation, as it does when the migrations are read. The Action blocks every linked requirement that needs a single
+  winner (or an atomic conditional write), so `next --for` lists it for each and `check` is `blocked_on_human`. The
+  code snapshot's `d1.check-then-act` facts list these places as `migrations_unread` (decision 22 of
+  `docs/superpowers/specs/2026-12-11-unread-migrations-decision.md`). A `d1_databases` the config reader could not
+  read whole is now a gap of the code scan, as a `migrations_pattern` already was, and so is each D1 entry whose
+  migrations directory was read only in part or is configured but missing, even when what was not read shares its
+  name's start with a file the scan read: a passing test cannot stand in for the migrations not read
+  (`kv.atomic-requirement` 30, `kv.flag-propagation` 55, `queues.batch-redelivery` 53, `queues.idempotency` 45). A
+  default migrations directory that is missing or holds no `.sql` file, and a configured one that holds none, are
+  still read as empty.
 
 ### Security
 
