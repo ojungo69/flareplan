@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as z from "zod";
+import { currentHome } from "../../core/home-path.ts";
 import { CodeFact } from "../../core/schema/code.ts";
 import { NotExaminedReason, type Scope } from "../../core/schema/common.ts";
 import type { Binding } from "../../core/schema/config.ts";
@@ -146,8 +147,12 @@ type Failure = "parser_crash" | "timeout";
 /** The hook's deadline spans config parsing, source batches and retries within one scan. */
 export const parserCancellation = new AsyncLocalStorage<AbortSignal>();
 
-/** Runs one child: the env holds only PATH, stderr is dropped (it can quote the source), output is capped. */
-function runChild(worker: string, input: unknown, timeoutMs: number): Promise<{ lines: unknown[]; failure: Failure | null }> {
+/**
+ * Runs one child: the env holds only PATH, stderr is dropped (it can quote the source), output is capped. The request
+ * carries this process's home directory, which the child checks binding names against (decision 21): without HOME its
+ * own may differ, or not exist.
+ */
+function runChild(worker: string, input: Record<string, unknown>, timeoutMs: number): Promise<{ lines: unknown[]; failure: Failure | null }> {
   const signal = parserCancellation.getStore();
   signal?.throwIfAborted();
   return new Promise((resolve) => {
@@ -201,7 +206,7 @@ function runChild(worker: string, input: unknown, timeoutMs: number): Promise<{ 
     });
     // A child that dies early closes the pipe; that is reported through `close`, not here.
     child.stdin.on("error", () => {});
-    child.stdin.end(JSON.stringify(input));
+    child.stdin.end(JSON.stringify({ ...input, home: currentHome() }));
   });
 }
 

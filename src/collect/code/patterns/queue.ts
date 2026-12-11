@@ -14,6 +14,7 @@ import {
   keyName,
   locAt,
   literalString,
+  envBindingName,
   memberName,
   namesOnly,
   type N,
@@ -711,6 +712,8 @@ function reach(ctx: Ctx, root: N, effectOf: Map<N, SideEffect>, executionUnseen:
         const candidate = bindingName(unwrap(e.callee).object, fixed, depth + 1);
         if (candidate !== null && ctx.kinds.get(candidate) === "d1") name = candidate;
       }
+      // A binding name that holds a home path is not read (decision 21): which binding it is is not known.
+      name = envBindingName(name);
       memo.set(e, name);
       return name;
     };

@@ -1,6 +1,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { FlareplanError } from "../../core/errors.ts";
+import { HOME_NAME_OMITTED } from "../../core/home-path.ts";
 import { containsHomePath, isSecretsFile, readFileCapped, safePath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
@@ -94,6 +95,17 @@ function atOrAfter(file: string, firstSkipped: string): boolean {
   return a.length >= b.length;
 }
 
+// The one in-file gap with a text after its line (collect/code/patterns/env-use.ts).
+const HOME_NAME_GAP = `: ${HOME_NAME_OMITTED}`;
+
+/** The file an in-file gap names: before `#<function>`, `:<line>`, or `:<line>: home-path binding name omitted`. */
+function gapFile(item: string): string {
+  const hash = item.indexOf("#");
+  if (hash >= 0) return item.slice(0, hash);
+  const line = item.endsWith(HOME_NAME_GAP) ? item.slice(0, -HOME_NAME_GAP.length) : item;
+  return line.replace(/:\d+$/, "");
+}
+
 /**
  * Whether `code.scope.not_examined` leaves `file` unexamined: exact file, parent directory, root ".",
  * walk file/entry/omission cap when the file is absent from `code.files`, or (when `includeInFile`) an in-file gap.
@@ -117,19 +129,22 @@ export function isFileNotExamined(
       return !scanned && !skipUnresolvedEntrypoint && !directlyMissing && UNEXAMINED_CONFIG_MAIN.test(item);
     }
     if (item === "." || norm === item || norm.startsWith(`${item}/`)) return true;
-    if (includeInFile && (item.replace(/#.*$|:\d+$/, "") === norm || item.startsWith(`${norm}: `))) return true;
+    if (includeInFile && (gapFile(item) === norm || item.startsWith(`${norm}: `))) return true;
     if (!scanned && !skipUnresolvedEntrypoint && (UNRESOLVED_ENTRYPOINT.test(item) || UNEXAMINED_CONFIG_MAIN.test(item))) return true;
-    if (!scanned && !skipWalkCap) {
-      const cap = WALK_CAP.exec(item);
-      if (cap) {
-        const [, firstSkipped, under] = cap;
-        if (under !== undefined && norm !== under && !norm.startsWith(`${under}/`)) return false;
-        return atOrAfter(norm, firstSkipped!);
-      }
-      if (reason === "too_large" && item.includes(" and later files")) return true;
-    }
+    if (!scanned && !skipWalkCap) return walkCapSkips(item, reason, norm);
     return false;
   });
+}
+
+/** Whether a walk cap (an entry, file or omission limit) leaves `norm`, which the walk did not read, unexamined. */
+function walkCapSkips(item: string, reason: string, norm: string): boolean {
+  const cap = WALK_CAP.exec(item);
+  if (cap) {
+    const [, firstSkipped, under] = cap;
+    if (under !== undefined && norm !== under && !norm.startsWith(`${under}/`)) return false;
+    return atOrAfter(norm, firstSkipped!);
+  }
+  return reason === "too_large" && item.includes(" and later files");
 }
 
 export interface ListFilesOptions {
@@ -281,7 +296,8 @@ export async function walkSources(
   bindings: BindingKinds = {},
   resolveTypeImportModes?: (fromFile: string, envIndex?: number) => Promise<TypeImportModes>,
   entryEnvs?: ReadonlyMap<string, readonly number[]>,
-  entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string }[]>,
+  /** Per entrypoint, its config labels and raw text, null where the text must not be shown (showsHomePath). */
+  entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string | null }[]>,
 ): Promise<{
   files: { path: string; text: string }[];
   parsed: ParsedFile[];
@@ -353,7 +369,7 @@ export async function walkSources(
         for (const { reason } of entryNotes) {
           for (const { label, raw } of labels) {
             notExamined.push({ item: label.slice(0, 300), reason });
-            if (!containsHomePath(raw) && !containsHomePath(path)) {
+            if (raw !== null && !containsHomePath(path)) {
               untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: raw.slice(0, 300) });
             }
           }

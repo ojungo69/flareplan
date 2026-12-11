@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { UNSAFE_CHARS } from "../home-path.ts";
 import { ID_MAX, ID_RE, type IdKind, KEY_MAX, KEY_RE } from "../ids.ts";
 
 // Status axes (spec §6.5). They are separate fields and are never merged into one score.
@@ -45,12 +46,8 @@ export type RelPath = z.infer<typeof RelPath>;
 export const Loc = z.object({ file: RelPath, line: z.int().min(1), column: z.int().min(0) });
 export type Loc = z.infer<typeof Loc>;
 
-/**
- * Control (Cc), format (Cf: bidi, zero-width, soft hyphen, Unicode tag characters), unassigned (Cn), line/paragraph
- * separator and default-ignorable characters (variation selectors, Hangul fillers, U+034F: invisible, yet Mn or Lo)
- * (spec §13.2): never in output text or a code key. A class body for a RegExp with the `u` flag.
- */
-export const UNSAFE_CHARS = "\\p{Cc}\\p{Cf}\\p{Cn}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}";
+// Characters never in output text or a code key (spec §13.2); defined in home-path.ts, which the parser child loads.
+export { UNSAFE_CHARS };
 
 /**
  * `<kind>:<path>#<symbol>[~n]`, e.g. kv.read-then-write:src/booking.ts#claimSlot (spec §6.4).

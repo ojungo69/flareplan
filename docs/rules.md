@@ -15,26 +15,27 @@
 
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
-| `binding.declared-vs-used` | deterministic | reviewed | 37 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
-| `binding.remote-to-prod` | deterministic | reviewed | 10 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
+| `binding.declared-vs-used` | deterministic | reviewed | 41 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
+| `binding.remote-to-prod` | deterministic | reviewed | 12 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 10 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
-| `evidence.integrity` | deterministic | reviewed | 15 | Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown. |
-| `kv.atomic-requirement` | heuristic | reviewed | 26 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
-| `queues.batch-redelivery` | heuristic | reviewed | 49 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
-| `queues.idempotency` | heuristic | reviewed | 41 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
-| `d1.check-then-act` | heuristic | reviewed | 56 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
-| `kv.flag-propagation` | heuristic | reviewed | 51 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
-| `do.class-declaration` | heuristic | draft | 36 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
+| `evidence.integrity` | deterministic | reviewed | 16 | Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown. |
+| `config.coverage` | deterministic | reviewed | 2 | The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass. |
+| `kv.atomic-requirement` | heuristic | reviewed | 28 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
+| `queues.batch-redelivery` | heuristic | reviewed | 51 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
+| `queues.idempotency` | heuristic | reviewed | 43 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
+| `d1.check-then-act` | heuristic | reviewed | 60 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
+| `kv.flag-propagation` | heuristic | reviewed | 53 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
+| `do.class-declaration` | heuristic | draft | 39 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
 | `config.plaintext-secret` | heuristic | draft | 7 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
-| `queues.consumer-dlq` | heuristic | draft | 20 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
+| `queues.consumer-dlq` | heuristic | draft | 23 | A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted. |
 
 ## `binding.declared-vs-used`
 
 Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.
 
-- deterministic, reviewed, version 37.
+- deterministic, reviewed, version 41.
 - Products: workers.
 - Reads: config, code, account, settings, inheritance.
 
@@ -54,7 +55,7 @@ Facts it rests on:
 
 A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production.
 
-- deterministic, reviewed, version 10.
+- deterministic, reviewed, version 12.
 - Products: workers.
 - Reads: config, settings.
 
@@ -139,7 +140,7 @@ Facts it rests on:
 
 Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown.
 
-- deterministic, reviewed, version 15.
+- deterministic, reviewed, version 16.
 - Products: none (it checks FlarePlan's own records).
 - Reads: decisions, facts, code, account.
 
@@ -152,11 +153,32 @@ Limits:
 - A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.
 - A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.
 
+## `config.coverage`
+
+The Wrangler config was read with no part left unread because a string there holds a home-directory path; an environment with such a part is unknown, never a pass.
+
+- deterministic, reviewed, version 2.
+- Products: workers.
+- Reads: config.
+
+Limits:
+
+- Only parts left unread because they hold a home-directory path are reported here (decision 21). One left unread because it is not written literally is not: only a rule that reads that part may report it (issue #17).
+- The result names the config keys by FlarePlan's names, never their text; a key FlarePlan does not list is reported as unknown_keys.
+- An environment whose name holds a home-directory path is not read: the top level reports it under env.
+- Each environment is named by its position (environments[i]), never by its name, which is config text.
+- A key an environment takes from the top level is listed, and asked for, as the top-level key.
+
+Facts it rests on:
+
+- `SF-env-bindings-vars-per-env`: Non-inheritable keys and environments (https://developers.cloudflare.com/workers/wrangler/environments/)
+- `SF-env-non-inheritable-def`: Non-inheritable keys (https://developers.cloudflare.com/workers/wrangler/configuration/)
+
 ## `kv.atomic-requirement`
 
 A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic.
 
-- heuristic, reviewed, version 26.
+- heuristic, reviewed, version 28.
 - Products: kv.
 - Reads: requirements, code, decisions, obligation_tests.
 
@@ -176,7 +198,7 @@ Facts it rests on:
 
 A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch.
 
-- heuristic, reviewed, version 49.
+- heuristic, reviewed, version 51.
 - Products: queues.
 - Reads: code, decisions, obligation_tests.
 
@@ -196,7 +218,7 @@ Facts it rests on:
 
 A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once.
 
-- heuristic, reviewed, version 41.
+- heuristic, reviewed, version 43.
 - Products: queues.
 - Reads: code, decisions, obligation_tests.
 
@@ -216,7 +238,7 @@ Facts it rests on:
 
 A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.
 
-- heuristic, reviewed, version 56.
+- heuristic, reviewed, version 60.
 - Products: d1.
 - Reads: requirements, code, decisions, obligation_tests.
 
@@ -236,7 +258,7 @@ Facts it rests on:
 
 A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound.
 
-- heuristic, reviewed, version 51.
+- heuristic, reviewed, version 53.
 - Products: kv.
 - Reads: requirements, code, config, decisions, obligation_tests.
 
@@ -255,7 +277,7 @@ Facts it rests on:
 
 Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.
 
-- heuristic, draft, version 36.
+- heuristic, draft, version 39.
 - Products: durable-objects.
 - Reads: config, code.
 
@@ -264,6 +286,7 @@ Limits:
 - Draft: a fail here does not count toward --strict.
 - Bindings with a script_name point at another Worker's class and are not checked.
 - A binding whose script_name is empty or not written as a string key of its own entry (a spread, a __proto__ key, a value that is not a string) is unknown: it may name this Worker's class. Its result names the binding by its place in the config, not by its name.
+- A binding whose class_name is not written literally (a value that is not a string, or one that holds a home path, which is not read) is unknown: which class it binds is not known. Its result names the binding by its place in the config.
 - Each environment's own declaration is read as the config reader reports it, without re-applying inheritance.
 - A migrations-only declaration is reported as not_applicable with severity info: it is legacy but still works, and a heuristic rule cannot pass.
 
@@ -298,7 +321,7 @@ Facts it rests on:
 
 A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.
 
-- heuristic, draft, version 20.
+- heuristic, draft, version 23.
 - Products: queues.
 - Reads: config, requirements, settings.
 
@@ -307,6 +330,7 @@ Limits:
 - Draft: a finding here does not count toward --strict.
 - The result is always unknown, never fail: whether losing a message matters is the requirement's call, and the rule cannot tell which requirement belongs to which queue.
 - A dead letter queue's consumer is exempt unless it configures its own dead letter queue or a configured producer may also send regular messages to it.
+- A queue or dead letter queue that is not written literally or holds a home-directory path is not read: it matches no other queue, and a consumer whose dead letter queue is one is unknown.
 - Consumers in another environment are not treated as confirming a deployed subscription because environments deploy independently and FlarePlan does not inspect remote queue consumer subscriptions.
 - Severity is high when any requirement says no_message_loss, otherwise low.
 - An answer a person records under queue_answers in .flareplan/flareplan.yaml, keyed <environment>.<queue name> (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it), makes the result not_applicable. It settles only that environment's queue: a queue of the same name in another environment, maybe another account, needs its own answer.

@@ -51,6 +51,12 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
     expect(run(spread, "staging.ASSETS")).toMatchObject({ status: "unknown", actions: [{ why: { template: "config_unresolved" } }] });
   });
 
+  it.each(["queues.consumers", "kv_namespaces.id"])("2: still fails when only %s, which declares no binding, could not be read", (key) => {
+    const config = withEnv("staging", { bindings: [], unresolved: [{ key, reason: "dynamic" }] });
+    const m = model({ config, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } }), code: codeUsing(["BOOKINGS"]) });
+    expect(run(m, "staging.BOOKINGS")).toMatchObject({ status: "fail" });
+  });
+
   it("2: fails a top-level binding that a deployed environment does not inherit", () => {
     const m = model({ config: noKv, settings: ProjectSettings.parse({ ...settings, environments: { ...settings.environments, staging: { account: "main", deployed: true } } }), code: codeUsing(["BOOKINGS"]) });
     expect(run(m, "staging.BOOKINGS")).toMatchObject({ status: "fail", severity: "high", actions: [] });
@@ -121,6 +127,10 @@ describe("binding.declared-vs-used (spec §9.2)", () => {
   it.each([
     ["any key", "*"],
     ["the binding's own key", "kv_namespaces"],
+    // Any key that may declare a binding of some kind may declare this one: a var is a binding too (PR #19, C7).
+    ["vars", "vars"],
+    ["producer list", "queues.producers"],
+    ["key FlarePlan does not know", "unknown_keys"],
   ])("2: is unknown, not fail, when the environment's %s could not be read", (_, key) => {
     const config = withEnv("staging", { bindings: [], unresolved: [{ key, reason: "dynamic" }] });
     for (const deployed of [true, false]) {

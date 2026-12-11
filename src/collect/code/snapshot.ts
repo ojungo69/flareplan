@@ -1,12 +1,14 @@
 import { posix } from "node:path";
 import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
+import { resolveConfigPath, showsHomePath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type CodeFact, CodeSnapshot, D1Mitigation } from "../../core/schema/code.ts";
 import { RelPath, type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { Binding, EnvConfig, ProjectConfig } from "../../core/schema/config.ts";
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
+import { d1MigrationsHidden } from "../config/normalize.ts";
 import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
 import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertDefaultValues, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
@@ -101,27 +103,31 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   const explicitDirs = new Map<string, boolean>();
   // null: the binding's migration files are not known, so it gets no constraint.
   const dirsOf = new Map<string, Set<string | null>>();
+  // Bindings whose migrations path is "" (one that holds a home path, or a literal ""): their schema is unknown, not empty.
+  const unreadDirs = new Set<string>();
   for (const [envIndex, e] of (config?.environments ?? []).entries()) {
     const envPrefix = envIndex === 0 && e.name === "default" ? "" : `environments[${envIndex}].`;
     let d1NormIndex = 0;
     // A spread or computed part in d1_databases may set migrations_dir or migrations_pattern. One around the whole config
     // ("*") cannot: a d1_databases written after it is kept whole, and one written before it is cleared.
-    const hidden = e.unresolved.some((u) => u.key === "d1_databases");
+    const hidden = d1MigrationsHidden(e);
     for (const b of e.bindings) {
       if (b.type !== "d1") continue;
       const normalizedIndex = d1NormIndex++;
-      // A migrations_pattern glob is not matched, so its binding gets no constraint.
+      // A migrations_pattern glob is not matched, so its binding gets no constraint; nor does one whose migrations path
+      // is "" (one that holds a home path is not read, and the config reader gives it that).
       const rawPattern = b.migrations_pattern;
-      if (rawPattern) {
+      if (rawPattern !== undefined) {
         const label = `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_pattern`;
         notExamined.push({ item: label.slice(0, 300), reason: "other" });
-        const rooted = `/${rawPattern.replace(/^(?:\.{1,2}[\\/])+/, "")}`;
-        const resolved = resolveConfigPath(configDir, rawPattern);
-        if (!containsHomePath(rawPattern) && !containsHomePath(rooted) && (resolved === null || !containsHomePath(resolved))) {
-          untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
-        }
+        if (rawPattern !== "" && !showsHomePath(rawPattern, configDir)) untrusted.push({ source: label.slice(0, 200), provenance: "observed", text: rawPattern.slice(0, 300) });
       }
-      const rawDir = hidden || b.migrations_pattern ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
+      if (b.migrations_dir === "" || rawPattern === "") unreadDirs.add(b.name);
+      // A migrations_dir that is not read is a gap in the scan, as a pattern is: a passing test cannot stand in for it.
+      if (b.migrations_dir === "" && rawPattern === undefined) {
+        notExamined.push({ item: `${config!.file}#${envPrefix}d1_databases[${b.raw_index ?? normalizedIndex}].migrations_dir`.slice(0, 300), reason: "other" });
+      }
+      const rawDir = hidden || rawPattern !== undefined ? null : resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
       const dir = rawDir === null ? null : rawDir === "/" ? "/" : rawDir.replace(/\/+$/, "") || ".";
       if (dir !== null) explicitDirs.set(dir, (explicitDirs.get(dir) ?? false) || b.migrations_dir !== null);
       dirsOf.set(b.name, (dirsOf.get(b.name) ?? new Set()).add(dir));
@@ -171,7 +177,13 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   const byBinding = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (inDir.get([...dirs][0]!) ?? []) : []]));
   // By binding, the tables read from its one migrations dir, when that directory was read whole.
   const emptyDir: MigrationTables = { tables: new Map(), unknownTriggers: false, unknownSchema: false };
-  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir]));
+  // As migratedSchema does for a schema it cannot read: neither its constraints nor its triggers are known.
+  const unreadDir: MigrationTables = { tables: new Map(), unknownTriggers: true, unknownSchema: true };
+  const tablesOf = (name: string, dirs: ReadonlySet<string | null>) => {
+    if (unreadDirs.has(name)) return unreadDir;
+    return dirs.size === 1 ? (tablesIn.get([...dirs][0]!) ?? emptyDir) : emptyDir;
+  };
+  const tables = new Map([...dirsOf].map(([name, dirs]) => [name, tablesOf(name, dirs)]));
   return { files, constraints: [...unique.values()], byBinding, tables, untrusted };
 }
 
@@ -292,6 +304,14 @@ function withUniqueMitigation(facts: CodeFact[], byBinding: Map<string, Constrai
         const { same_value_columns: _s, non_null_columns: _n, ...stripped } = f;
         return { ...stripped, mitigations: [], intervening_clear_unknown: true as const };
       }
+      // As below for a statement short enough to read: a trigger the directory may hold can undo an INSERT's mitigation,
+      // and an unread schema (decision 21) may hold a UNIQUE it meets, so neither is established absent.
+      // The class of the full statement: its kept text may be cut before the verb.
+      const op = write?.op ?? "other";
+      const mayInsert = op === "insert" || op === "other";
+      if (mayInsert && dirInfo?.unknownTriggers) return { ...f, mitigations: [], conflict_trigger_unknown: true as const };
+      const unflagged = f.mitigations.length === 0 && !f.conflict_default_unknown && !f.conflict_trigger_unknown && !f.intervening_clear_unknown;
+      if (mayInsert && dirInfo?.unknownSchema && unflagged) return { ...f, conflict_trigger_unknown: true as const };
       return f;
     }
     const shape = classifySql(write.sql);
@@ -765,25 +785,8 @@ export function resolveEnvMain(config: ProjectConfig, env: EnvConfig): { rawMain
   return unreadMain ? { rawMain: null, mainUnresolved: true } : { rawMain: config.main, mainUnresolved: false };
 }
 
-/** Whether a config path is absolute (POSIX `/...`, Windows drive `C:...`, or backslash root `\...`). */
-export function isAbsoluteConfigPath(p: string): boolean {
-  return p.startsWith("/") || p.startsWith("\\") || /^[A-Za-z]:/.test(p);
-}
-
-/** Resolves a Wrangler config path against `configDir`, preserving absolute paths rather than joining them under `configDir`. */
-export function resolveConfigPath(configDir: string, raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  if (isAbsoluteConfigPath(raw)) {
-    const slash = raw.replaceAll("\\", "/");
-    if (/^[A-Za-z]:/.test(slash)) {
-      const drive = slash.slice(0, 2);
-      const rest = slash.slice(2);
-      return `${drive}${posix.normalize(rest || "/")}`;
-    }
-    return posix.normalize(slash);
-  }
-  return posix.normalize(posix.join(configDir, raw));
-}
+// Moved to core/home-path.ts, where the config reader's home-path check uses it too; kept here for the importers.
+export { resolveConfigPath };
 
 /** Normalized repo-relative Worker entrypoints resolved from top-level and environment `main` fields. */
 export function configEntrypoints(config: ProjectConfig | null): string[] {
@@ -972,7 +975,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
   const hasUnresolvedMain = config !== null && config.environments.some((env) => resolveEnvMain(config, env).mainUnresolved);
   const envEntries: { envIndex: number; entryPath: string }[] = [];
   const entryEnvs = new Map<string, number[]>();
-  const entryLabels = new Map<string, { label: string; raw: string }[]>();
+  const entryLabels = new Map<string, { label: string; raw: string | null }[]>();
   const seenEntryGroups = new Set<string>();
   const seenEntryLabels = new Set<string>();
   const tsGroupKey = (envIndex: number): string => {
@@ -993,7 +996,8 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     const lKey = `${normEntry}\0${label}\0${rawMain!}`;
     if (!seenEntryLabels.has(lKey)) {
       seenEntryLabels.add(lKey);
-      (entryLabels.get(normEntry) ?? entryLabels.set(normEntry, []).get(normEntry)!).push({ label, raw: rawMain! });
+      // The raw text is shown only when it spells no home path (./Users/a/../../src/x.ts is read, never shown).
+      (entryLabels.get(normEntry) ?? entryLabels.set(normEntry, []).get(normEntry)!).push({ label, raw: showsHomePath(rawMain!, configDir) ? null : rawMain! });
     }
     envEntries.push({ envIndex, entryPath });
     const gKey = `${entryPath}\0${tsGroupKey(envIndex)}`;

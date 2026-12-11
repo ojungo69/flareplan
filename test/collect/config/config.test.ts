@@ -388,7 +388,8 @@ describe("cloudflare.config.ts through the parser child", () => {
     const c = norm(r, "cloudflare-config-ts");
     expect(env(c, "default").bindings).toEqual([]);
     expect(env(c, "default").worker_name).toBeNull();
-    expect(env(c, "default").unresolved).toEqual([{ key: "*", reason: expect.any(String) }]);
+    // The spread may set env as well, so which environments there are is not known either (review of PR #19, C4).
+    expect(env(c, "default").unresolved).toEqual([{ key: "*", reason: expect.any(String) }, { key: "env", reason: expect.any(String) }]);
     expect(c.dynamic).toEqual([{ path: "", line: 3 }]);
   });
 

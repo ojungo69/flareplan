@@ -1,3 +1,4 @@
+import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import { shownAsIs } from "../core/output.ts";
@@ -13,12 +14,14 @@ import { result, type Rule } from "./types.ts";
 
 // Where a person's answer goes, without the config's names (decision 15).
 const ANSWER_KEY = "keyed <environment>.<queue name>";
+/** A producer left unread because it holds a home path is outside the repository's text (decision 21), not syntax. */
+const gapReason = (reason: string) => (reason === HOME_PATH_REASON ? ("outside_root" as const) : ("unsupported_syntax" as const));
 
 export const queuesConsumerDlq: Rule = {
   id: "queues.consumer-dlq",
   summary:
     "A queue consumer has a dead letter queue, so a message that exhausts its retries is kept instead of deleted.",
-  version: 20,
+  version: 23,
   kind: "heuristic",
   maturity: "draft",
   products: ["queues"],
@@ -27,6 +30,7 @@ export const queuesConsumerDlq: Rule = {
     "Draft: a finding here does not count toward --strict.",
     "The result is always unknown, never fail: whether losing a message matters is the requirement's call, and the rule cannot tell which requirement belongs to which queue.",
     "A dead letter queue's consumer is exempt unless it configures its own dead letter queue or a configured producer may also send regular messages to it.",
+    "A queue or dead letter queue that is not written literally or holds a home-directory path is not read: it matches no other queue, and a consumer whose dead letter queue is one is unknown.",
     "Consumers in another environment are not treated as confirming a deployed subscription because environments deploy independently and FlarePlan does not inspect remote queue consumer subscriptions.",
     "Severity is high when any requirement says no_message_loss, otherwise low.",
     "An answer a person records under queue_answers in .flareplan/flareplan.yaml, keyed <environment>.<queue name> (accept-loss, consumed-elsewhere or confirm-dlq-only, where the question offers it), makes the result not_applicable. It settles only that environment's queue: a queue of the same name in another environment, maybe another account, needs its own answer.",
@@ -51,14 +55,18 @@ export const queuesConsumerDlq: Rule = {
         producers.set(b.queue, envs);
       }
     }
-    const UNRESOLVED_PRODUCERS = new Set(["*", "env", "queues", "queues.producers"]);
+    // `queues.queue`: a producer whose queue holds a home path is read, but may send to any queue (decision 21).
+    const UNRESOLVED_PRODUCERS = new Set(["*", "env", "queues", "queues.producers", "queues.queue"]);
     for (const [envIndex, env] of m.config.environments.entries()) {
       // The top level and a named environment called default share a name, so one key would name the queues of both: no
       // answer is read for either, and no done_when offers one (resourceIdentities reads no account label for them either).
       const sharedName = sharesEnvName(m.config.environments, env);
-      const unresolvedProducers = m.config.environments
-        .filter((other) => sameAccount(other, env) !== false)
-        .flatMap((other) => other.unresolved.filter((u) => UNRESOLVED_PRODUCERS.has(u.key)));
+      // An environment that is not read (`env`) may set any account, so it may hold a producer in this one's.
+      const unresolvedProducers = m.config.environments.flatMap((other) =>
+        other.unresolved.filter((u) => UNRESOLVED_PRODUCERS.has(u.key) && (u.key === "env" || sameAccount(other, env) !== false)),
+      );
+      // A producer that holds a home path is literal but not read (decision 21): only config without one confirms anything.
+      const homeProducers = unresolvedProducers.some((u) => u.reason === HOME_PATH_REASON);
       // The answer flareplan.yaml records for a queue in this consumer's environment (decision 15): the same name in
       // another environment may be another queue. Queue and environment names are config strings: they stay out of the
       // result. accept-loss settles nothing while a requirement says no message may be lost.
@@ -92,7 +100,8 @@ export const queuesConsumerDlq: Rule = {
         // The consumer of a dead letter queue is the last stop for failed messages; it is not asked for a DLQ of its own,
         // unless a producer binding may also send it normal messages or producer declarations in the account could not be read.
         const producedInto = producers.get(c.queue)?.some((producer) => sameAccount(producer, env) !== false);
-        const isDlq = env.queue_consumers.some((o) => o.dead_letter_queue === c.queue);
+        // "" is a queue not read (not written literally, or one that holds a home path): it matches none.
+        const isDlq = c.queue !== "" && env.queue_consumers.some((o) => o.dead_letter_queue === c.queue);
         if (c.dead_letter_queue === null && !producedInto && isDlq && unresolvedProducers.length === 0) continue;
         const rawIndex = c.raw_index ?? consumerIndex;
         const consumerPath = envIndex === 0 && env.name === "default" ? `queues.consumers[${rawIndex}]` : `environments[${envIndex}].queues.consumers[${rawIndex}]`;
@@ -126,10 +135,10 @@ export const queuesConsumerDlq: Rule = {
                 ...scope,
                 not_examined: [
                   ...scope.not_examined,
-                  ...unresolvedProducers.slice(0, 20).map((u) => ({ item: `${u.key}: ${u.reason}`.slice(0, 300), reason: "unsupported_syntax" as const })),
+                  ...unresolvedProducers.slice(0, 20).map((u) => ({ item: `${u.key}: ${u.reason}`.slice(0, 300), reason: gapReason(u.reason) })),
                 ],
               },
-              message: `The consumer at ${consumerPath} serves a dead letter queue, but some queue producer configuration in the account could not be read literally, so FlarePlan cannot rule out normal messages being sent to it.${noLoss ? " A requirement says no message may be lost." : ""}${conflict(c.queue)}`,
+              message: `The consumer at ${consumerPath} serves a dead letter queue, but some queue producer configuration in the account could not be read literally${homeProducers ? " or holds a home-directory path" : ""}, so FlarePlan cannot rule out normal messages being sent to it.${noLoss ? " A requirement says no message may be lost." : ""}${conflict(c.queue)}`,
               evidence: [...evidence, ...factRefs("SF-queues-dlq-no-dlq-deleted", "SF-queues-max-retries-default")],
               actions: [
                 makeAction(`${rule.id}:${consumerPath}`, {
@@ -139,7 +148,7 @@ export const queuesConsumerDlq: Rule = {
                   params,
                   argv: ["check"],
                   options: offerable(c.queue) ? ["confirm-dlq-only", "add-dlq", ...(noLoss ? [] : ["accept-loss"])] : ["add-dlq"],
-                  doneWhen: `literal queues.producers config confirms no producer sends regular messages to the queue at ${consumerPath}, or that consumer has a dead letter queue${recordable(c.queue, ["confirm-dlq-only", "accept-loss"])}`,
+                  doneWhen: `literal queues.producers config${homeProducers ? " that holds no home-directory path" : ""} confirms no producer sends regular messages to the queue at ${consumerPath}, or that consumer has a dead letter queue${recordable(c.queue, ["confirm-dlq-only", "accept-loss"])}`,
                 }),
               ],
             }),
@@ -167,13 +176,33 @@ export const queuesConsumerDlq: Rule = {
               ],
             }),
           );
-        } else if (!env.queue_consumers.some((o) => o.queue === c.dead_letter_queue)) {
-          if (answered(c.dead_letter_queue, ["consumed-elsewhere"], "the dead letter queue configured by the consumer")) continue;
+        } else if (c.dead_letter_queue === "") {
           out.push(
             result(rule, {
               ...base,
               status: "unknown",
-              message: `No consumer in this environment was found for the dead letter queue configured at ${consumerPath}. Failed messages left unread are deleted when the retention time ends.`,
+              message: `The dead letter queue configured at ${consumerPath} is empty or holds a home-directory path, so it is not read: which queue keeps the failed messages, and whether anything reads it, is not known.`,
+              evidence: [...evidence, ...factRefs("SF-queues-dlq-no-dlq-deleted")],
+              actions: [
+                makeAction(`${rule.id}:${consumerPath}`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "dlq_unresolved",
+                  params,
+                  argv: ["check"],
+                  doneWhen: `the consumer at ${consumerPath} names its dead letter queue as a non-empty string that holds no home-directory path`,
+                }),
+              ],
+            }),
+          );
+        } else if (!env.queue_consumers.some((o) => o.queue === c.dead_letter_queue)) {
+          if (answered(c.dead_letter_queue, ["consumed-elsewhere"], "the dead letter queue configured by the consumer")) continue;
+          const unreadQueue = env.queue_consumers.some((o) => o.queue === "");
+          out.push(
+            result(rule, {
+              ...base,
+              status: "unknown",
+              message: `No consumer in this environment was found for the dead letter queue configured at ${consumerPath}.${unreadQueue ? " The queue of a consumer here is not written literally or holds a home-directory path, and it may be this one." : ""} Failed messages left unread are deleted when the retention time ends.`,
               evidence: [...evidence, ...factRefs("SF-queues-dlq-4day")],
               actions: [
                 makeAction(`${rule.id}:${consumerPath}`, {
@@ -195,7 +224,7 @@ export const queuesConsumerDlq: Rule = {
   },
 };
 
-const DLQ_ACTION_TEMPLATES = new Set(["dlq_producers_unresolved", "consumer_without_dlq", "dlq_without_consumer"]);
+const DLQ_ACTION_TEMPLATES = new Set(["dlq_producers_unresolved", "consumer_without_dlq", "dlq_without_consumer", "dlq_unresolved"]);
 
 /** External environment/queue names and real Wrangler config paths for `queues.consumer-dlq` actions (spec §13.2). */
 export function configQueueUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {

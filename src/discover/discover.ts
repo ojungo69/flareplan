@@ -85,7 +85,9 @@ export function productsInUse(m: Model): string[] {
 function unconfirmedProducts(m: Model, inUse: readonly string[]): Set<string> {
   const envs = m.config?.environments ?? [];
   const sets = envs.map(envProducts);
-  return new Set(inUse.filter((id) => envs.length === 0 || !sets.every((s) => s.has(id))));
+  // An environment not read (its name holds a home path, or the env map is computed) may bind other products.
+  const unreadEnv = envs[0]?.unresolved.some((u) => u.key === "env") ?? false;
+  return new Set(inUse.filter((id) => envs.length === 0 || unreadEnv || !sets.every((s) => s.has(id))));
 }
 
 /** The Directory entries that no catalog product accounts for, matched by docs URL (never by name). */

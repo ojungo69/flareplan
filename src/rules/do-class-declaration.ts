@@ -1,10 +1,11 @@
 import { posix } from "node:path";
 import { codeSnapshotReexportUntrusted, resolveConfigPath, resolveEnvMain } from "../collect/code/snapshot.ts";
-import { HOME_PATH_REASON } from "../collect/config/normalize.ts";
+import { HOME_PATH_REASON, homeUnread } from "../collect/config/normalize.ts";
 import { pathKey } from "../collect/config/read.ts";
 import { makeAction } from "../core/actions.ts";
 import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
+import type { EnvConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { configScope, factRefs } from "./heuristic-support.ts";
@@ -14,7 +15,7 @@ export const doClassDeclaration: Rule = {
   id: "do.class-declaration",
   summary:
     "Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once.",
-  version: 36,
+  version: 39,
   kind: "heuristic",
   maturity: "draft",
   products: ["durable-objects"],
@@ -23,6 +24,7 @@ export const doClassDeclaration: Rule = {
     "Draft: a fail here does not count toward --strict.",
     "Bindings with a script_name point at another Worker's class and are not checked.",
     "A binding whose script_name is empty or not written as a string key of its own entry (a spread, a __proto__ key, a value that is not a string) is unknown: it may name this Worker's class. Its result names the binding by its place in the config, not by its name.",
+    "A binding whose class_name is not written literally (a value that is not a string, or one that holds a home path, which is not read) is unknown: which class it binds is not known. Its result names the binding by its place in the config.",
     "Each environment's own declaration is read as the config reader reports it, without re-applying inheritance.",
     "A migrations-only declaration is reported as not_applicable with severity info: it is legacy but still works, and a heuristic rule cannot pass.",
   ],
@@ -39,6 +41,8 @@ export const doClassDeclaration: Rule = {
       const prefix = isTopLevel ? "" : `env.${env.name}.`;
       const envPrefix = isTopLevel ? "" : `environments[${envIndex}].`;
       const unread = (key: string) => env.unresolved.some((u) => u.key === "*" || u.key === key);
+      // A string that holds a home path is literal but not read (decision 21): only a value without one can be.
+      const homeNote = (key: string, text: string) => (homeUnread(env, [key]) ? text : "");
       const { rawMain, mainUnresolved } = resolveEnvMain(m.config!, env);
       const inheritsMain = env.main_inherited === true || (env.main === undefined && !mainUnresolved);
       const mainPath = inheritsMain ? "main" : `${envPrefix}main`;
@@ -84,19 +88,19 @@ export const doClassDeclaration: Rule = {
           scope,
           status: "unknown",
           severity: "medium",
-          message: "This environment declares Durable Object migrations, and exports could not be read literally, so whether it uses both declaration forms is not known.",
+          message: `This environment declares Durable Object migrations, and exports could not be read literally${homeNote("exports", " or holds a home-directory path")}, so whether it uses both declaration forms is not known.`,
           evidence: [
             { type: "config", file: m.config!.file, path: `${envPrefix}migrations`.slice(0, 200) },
-            { type: "config", file: m.config!.file, path: `${envPrefix}exports`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: fieldPath(env, envPrefix, "exports") },
           ],
           actions: [
             makeAction(`${rule.id}:${subject}`, {
               kind: "ask_user",
               actor: "user",
               template: "do_exports_unresolved",
-              params: { env_index: envIndex, config_path: configPath },
+              params: { env_index: envIndex, config_path: configPathOf(env, "exports", configPath) },
               argv: ["check"],
-              doneWhen: "exports in the config is written literally, so exports and migrations can be compared",
+              doneWhen: `exports in the config is written literally${homeNote("exports", " and holds no home-directory path")}, so exports and migrations can be compared`,
             }),
           ],
         }));
@@ -113,19 +117,19 @@ export const doClassDeclaration: Rule = {
           scope,
           status: "unknown",
           severity: "medium",
-          message: "This environment declares Durable Object exports, and migrations could not be read literally, so whether it uses both declaration forms is not known.",
+          message: `This environment declares Durable Object exports, and migrations could not be read literally${homeNote("migrations", " or holds a home-directory path")}, so whether it uses both declaration forms is not known.`,
           evidence: [
             { type: "config", file: m.config!.file, path: `${envPrefix}exports`.slice(0, 200) },
-            { type: "config", file: m.config!.file, path: `${envPrefix}migrations`.slice(0, 200) },
+            { type: "config", file: m.config!.file, path: fieldPath(env, envPrefix, "migrations") },
           ],
           actions: [
             makeAction(`${rule.id}:${subject}`, {
               kind: "ask_user",
               actor: "user",
               template: "do_migrations_unresolved",
-              params: { env_index: envIndex, config_path: configPath },
+              params: { env_index: envIndex, config_path: configPathOf(env, "migrations", configPath) },
               argv: ["check"],
-              doneWhen: "migrations in the config is written literally, so exports and migrations can be compared",
+              doneWhen: `migrations in the config is written literally${homeNote("migrations", " and holds no home-directory path")}, so exports and migrations can be compared`,
             }),
           ],
         }));
@@ -151,7 +155,7 @@ export const doClassDeclaration: Rule = {
               scope,
               status: "unknown",
               severity: "medium",
-              message: `The Durable Object binding at ${bindingPath} has a script_name that is empty or not written as a string key of its own entry, so whether it binds a class of this Worker, which must be declared, or another Worker's class is not known.`,
+              message: `The Durable Object binding at ${bindingPath} has a script_name that is empty or not written as a string key of its own entry${homeNote("durable_objects.script_name", ", or that holds a home-directory path")}, so whether it binds a class of this Worker, which must be declared, or another Worker's class is not known.`,
               evidence: [{ type: "config", file: m.config!.file, path: bindingPath }],
               actions: [
                 // Seeded by the binding's place: two bindings may share a name, and each needs its own Action.
@@ -161,7 +165,34 @@ export const doClassDeclaration: Rule = {
                   template: "do_script_unresolved",
                   params: { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath },
                   argv: ["check"],
-                  doneWhen: `the config writes the Durable Object binding at ${bindingPath} with its own keys only, and script_name, if any, as a non-empty string`,
+                  doneWhen: `the config writes the Durable Object binding at ${bindingPath} with its own keys only, and script_name, if any, as a non-empty string${homeNote("durable_objects.script_name", " that holds no home-directory path")}`,
+                }),
+              ],
+            }),
+          );
+          continue;
+        }
+        // "" is a class_name the config does not state literally: which class the binding names is not known, so it is
+        // never compared with exports or migrations (where "" would match another unread name).
+        if (b.class_name === "") {
+          out.push(
+            result(rule, {
+              subject: bindingPath,
+              freshness: "current",
+              provenance: "observed",
+              scope,
+              status: "unknown",
+              severity: "medium",
+              message: `The Durable Object binding at ${bindingPath} has a class_name that is not written literally${homeNote("durable_objects.class_name", " or holds a home-directory path")}, so which class it binds, and whether that class is declared, is not known.`,
+              evidence: [{ type: "config", file: m.config!.file, path: bindingPath }],
+              actions: [
+                makeAction(`${rule.id}:${bindingPath}:class`, {
+                  kind: "ask_user",
+                  actor: "user",
+                  template: "do_class_unresolved",
+                  params: { env_index: envIndex, binding_index: rawIndex, config_path: bindingPath },
+                  argv: ["check"],
+                  doneWhen: `the config writes class_name of the Durable Object binding at ${bindingPath} as a non-empty string${homeNote("durable_objects.class_name", " that holds no home-directory path")}`,
                 }),
               ],
             }),
@@ -267,7 +298,7 @@ export const doClassDeclaration: Rule = {
               }
             }
           } else if (notRead.length > 0) {
-            message = `${b.class_name} is not declared in the parts of exports and migrations that were read, and ${notRead.join(" and ")} could not be read literally, so whether it is declared there is not known.`;
+            ({ message, doneWhen } = notReadQuestion(env, b.class_name, notRead, doneWhen));
           }
           out.push(
             result(rule, {
@@ -298,6 +329,30 @@ export const doClassDeclaration: Rule = {
   },
 };
 
+/** Whether the environment's `key` is unread because the top-level one it takes holds a home path (decision 21). */
+const homeInherited = (env: EnvConfig, key: string) => env.unresolved.some((u) => u.key === key && u.reason === HOME_PATH_REASON && u.inherited === true);
+
+/** Where the environment's `key` is written: at the top level when it takes the key from there. */
+const fieldPath = (env: EnvConfig, envPrefix: string, key: string) => (homeInherited(env, key) ? key : `${envPrefix}${key}`.slice(0, 200));
+
+/** The config path an Action names for the environment's `key`: the top-level key when it takes the key from there. */
+const configPathOf = (env: EnvConfig, key: string, configPath: string) => (homeInherited(env, key) ? key : configPath);
+
+/**
+ * What is asked of a class not found in the parts of exports and migrations that were read, while `notRead` of them
+ * could not be read. A list that holds a home path is literal but not read (decision 21): only one without it can be
+ * looked in, so the Action asks for that before the class is looked up.
+ */
+function notReadQuestion(env: EnvConfig, className: string, notRead: string[], doneWhen: string): { message: string; doneWhen: string } {
+  const lists = notRead.join(" and ");
+  const home = homeUnread(env, notRead);
+  const homeText = home ? " or holds a home-directory path" : "";
+  return {
+    message: `${className} is not declared in the parts of exports and migrations that were read, and ${lists} could not be read literally${homeText}, so whether it is declared there is not known.`,
+    doneWhen: home ? `the config writes ${lists} literally and each holds no home-directory path, so whether ${className} is declared there is known` : doneWhen,
+  };
+}
+
 /** External environment, binding and class names and real Wrangler config paths for unresolved DO actions (spec §13.2). */
 export function doClassUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
   const cfg = model?.config;
@@ -313,7 +368,7 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
   };
   for (const a of actions) {
     const t = a.why.template;
-    if (t !== "do_exports_unresolved" && t !== "do_migrations_unresolved" && t !== "do_class_export_unconfirmed" && t !== "do_script_unresolved") continue;
+    if (t !== "do_exports_unresolved" && t !== "do_migrations_unresolved" && t !== "do_class_export_unconfirmed" && t !== "do_script_unresolved" && t !== "do_class_unresolved") continue;
     const ei = a.why.params.env_index;
     if (typeof ei !== "number") continue;
     const env = cfg.environments[ei];
@@ -321,8 +376,10 @@ export function doClassUntrusted(model: Model | null, actions: readonly Action[]
     const isTopLevel = ei === 0 && env.name === "default";
     if (t === "do_exports_unresolved" || t === "do_migrations_unresolved") {
       const configPath = typeof a.why.params.config_path === "string" ? a.why.params.config_path : `${isTopLevel ? "" : `environments[${ei}].`}durable_objects`;
-      if (!isTopLevel) {
-        const field = t === "do_exports_unresolved" ? "exports" : "migrations";
+      const field = t === "do_exports_unresolved" ? "exports" : "migrations";
+      // A key the environment takes from the top level is written there, under its own name.
+      if (homeInherited(env, field)) push(`config ${cfg.file}#${configPath}.wrangler_path`, field);
+      else if (!isTopLevel) {
         push(`config ${cfg.file}#${configPath}.wrangler_path`, pathKey(["env", env.name, field]));
         push(`config ${cfg.file}#${configPath}.env`, env.name);
       }
