@@ -344,8 +344,9 @@ describe("Codex round-37 code findings", () => {
         "src/index.ts": "export default { fetch() { return new Response('ok'); } };\n",
       });
       const migSnap = await buildCodeSnapshot(subMig, SETTINGS, NOW);
-      expect(migSnap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#d1_databases", reason: "outside_root" });
-      expect(codeScanGaps(migSnap)).toContain("wrangler.jsonc#d1_databases");
+      // Decision 21 lists the unread field, so the gap names it.
+      expect(migSnap.scope.not_examined).toContainEqual({ item: "wrangler.jsonc#d1_databases.migrations_dir", reason: "outside_root" });
+      expect(codeScanGaps(migSnap)).toContain("wrangler.jsonc#d1_databases.migrations_dir");
     });
   });
 

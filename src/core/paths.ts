@@ -16,24 +16,7 @@ const secretsName = (name: string) => /^\.(?:dev\.vars(?:\..*)?|env)/.test(name.
 export const isSecretsFile = (path: string): boolean =>
   secretsName(posix.basename(posix.normalize(path.replaceAll("\\", "/")))) || secretsName(posix.basename(posix.normalize(path)));
 
-const STANDARD_HOME_RE =
-  /(?:^|[\s"'=,:;({[]|file:\/\/)(?:\/+(?:Users|home)\/+[^/\s"'\\]+|\/+root(?:\/|$)|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"']+)/i;
-const HOME_NORM = homedir().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-
-/** Whether a string contains a user home directory path that must never leave the local machine. */
-export function containsHomePath(value: string): boolean {
-  const slash = value.replaceAll("\\", "/");
-  if (STANDARD_HOME_RE.test(value) || STANDARD_HOME_RE.test(slash)) return true;
-  if (HOME_NORM.length <= 1 || /^[a-z]:$/.test(HOME_NORM)) return false;
-  const norm = slash.toLowerCase();
-  for (let pos = norm.indexOf(HOME_NORM); pos >= 0; pos = norm.indexOf(HOME_NORM, pos + 1)) {
-    const end = pos + HOME_NORM.length;
-    const beforeOk = pos === 0 || /[\s"'=,:;({[/]/.test(norm[pos - 1]!);
-    const afterOk = end === norm.length || norm[end] === "/";
-    if (beforeOk && afterOk) return true;
-  }
-  return false;
-}
+export { containsHomePath, holdsHomePath, resolveConfigPath, showsHomePath } from "./home-path.ts";
 
 export interface StateRoot {
   repo: string;

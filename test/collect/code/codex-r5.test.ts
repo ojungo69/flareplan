@@ -188,3 +188,20 @@ describe("Codex round-5 findings: code scanner, walk caps and rules", () => {
     ]);
   });
 });
+
+describe("delta review of PR #19, C3: a gap with a line and a text is tied to its file", () => {
+  it("isFileNotExamined, with in-file gaps, matches `<file>:<line>: <text>`", () => {
+    const base = codeUsing([]);
+    const code = { ...base, scope: { examined: ["src/a.ts"], not_examined: [{ item: "src/a.ts:12: home-path binding name omitted", reason: "outside_root" as const }] } };
+    expect(isFileNotExamined(code, "src/a.ts", { includeInFile: true })).toBe(true);
+    expect(isFileNotExamined(code, "src/b.ts", { includeInFile: true })).toBe(false);
+  });
+});
+
+describe("second delta review of PR #19, C4: only the home-name gap has a text after its line", () => {
+  it("a skipped file named like `src/a.ts:12: backup.ts` is not a gap in src/a.ts", () => {
+    const base = codeUsing([]);
+    const code = { ...base, scope: { examined: ["src/a.ts"], not_examined: [{ item: "src/a.ts:12: backup.ts", reason: "other" as const }] } };
+    expect(isFileNotExamined(code, "src/a.ts", { includeInFile: true })).toBe(false);
+  });
+});

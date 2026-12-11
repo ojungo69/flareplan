@@ -89,7 +89,11 @@ export const EnvConfig = z.object({
   secrets_required: z.array(z.string()),
   crons: z.array(z.string()),
   do: DoDeclaration,
-  unresolved: z.array(z.object({ key: z.string(), reason: z.string() })),
+  /**
+   * `inherited`: set only on an entry for a home path in a key this environment takes from the top level (decision 21),
+   * so the key is written at the top level, not here.
+   */
+  unresolved: z.array(z.object({ key: z.string(), reason: z.string(), inherited: z.literal(true).optional() })),
 });
 export type EnvConfig = z.infer<typeof EnvConfig>;
 

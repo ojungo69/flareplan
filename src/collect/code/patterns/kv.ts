@@ -11,6 +11,7 @@ import {
   type Draft,
   literalString,
   locAt,
+  envBindingName,
   memberName,
   namesOnly,
   type N,
@@ -506,7 +507,7 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
   };
   const binding = ({ node, frame }: Value): string | undefined => {
     if (node.type !== "MemberExpression") return usesAt.get(node)?.binding;
-    const name = memberName(node);
+    const name = envBindingName(memberName(node));
     if (name === null) return undefined;
     const base = resolve({ node: node.object, frame }).node;
     return isEnvRoot(base, ctx.fnOf.get(base)!) ? name : undefined;

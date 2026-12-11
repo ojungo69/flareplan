@@ -1,5 +1,6 @@
 // AST index shared by the Worker patterns (spec §8.1). Runs inside the parser child only.
 import { visitorKeys } from "oxc-parser";
+import { holdsHomePath } from "../../core/home-path.ts";
 import type { CodeFact } from "../../core/schema/code.ts";
 import type { Loc, Scope } from "../../core/schema/common.ts";
 import type { Binding } from "../../core/schema/config.ts";
@@ -178,6 +179,9 @@ export function keyName(key: N, computed: boolean): string | null {
 }
 
 export const memberName = (m: N): string | null => (m.type === "MemberExpression" ? keyName(m.property, m.computed) : null);
+
+/** A binding name read off the env. One that holds a home path is not read, as a computed `env[x]`'s is not (decision 21). */
+export const envBindingName = (name: string | null): string | null => (name !== null && holdsHomePath(name) ? null : name);
 
 /** The value of a string literal or of a template literal without substitutions. */
 export function literalString(n: N | null | undefined): string | null {
@@ -414,7 +418,7 @@ export function bindingOf(expr: N, fn: Fn): { name: string; at: N } | null {
     const name = heldBy(e, fn)?.binding;
     return typeof name === "string" ? { name, at: e } : null;
   }
-  const name = memberName(e);
+  const name = envBindingName(memberName(e));
   return name !== null && isEnvRoot(e.object, fn) ? { name, at: e.property } : null;
 }
 
@@ -826,7 +830,7 @@ function envTyped(param: N, ctx: Ctx): boolean {
 function destructureEnv(pattern: N, names: Map<string, Name>, ctx: Ctx): void {
   ctx.envPatterns.add(pattern);
   for (const prop of pattern.properties) {
-    const key = prop.type === "Property" ? keyName(prop.key, prop.computed) : null;
+    const key = prop.type === "Property" ? envBindingName(keyName(prop.key, prop.computed)) : null;
     const local = prop.type === "Property" ? (prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value) : null;
     if (key !== null && local?.type === "Identifier") names.get(local.name)!.binding = key;
   }

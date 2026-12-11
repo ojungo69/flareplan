@@ -63,6 +63,14 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Fixed
 
+- `binding.remote-to-prod` (12) knows the production environments by name. With both the top level and
+  `env.default` in the config, a production environment missing from it went unnoticed, and a remote binding in
+  another environment could pass.
+- `binding.declared-vs-used` (41): a top-level binding an environment does not inherit is `unknown`, not `fail`, while
+  that environment leaves unread a key that may declare a binding of any kind (`vars`, a producer list, a key FlarePlan
+  does not know), not only the binding's own key.
+- `discover` no longer confirms a product in use while the config's `env` could not be read (a spread or a computed
+  environment map): an environment not read may bind other products.
 - `--json` output could be invalid JSON. A last redaction pass over the serialized text read an escape's letter (the
   `n` of `\n`) as part of a 40-character token and left `\<redacted>`, which no parser takes; a config string such as
   an environment name could trigger it. Every key and string is redacted before it is serialized, each value also with
@@ -117,6 +125,43 @@ Found by an audit of the trust boundaries; each fix comes with a test under `tes
 - A state root inside `FLAREPLAN_HOME` keeps 0700 directories and 0600 files for every file FlarePlan writes there
   (ledger, inputs, proposals, ADRs, suppressions), not only for what `init` creates; the events file is tightened on
   its next append. A file an earlier version wrote and FlarePlan never rewrites keeps its mode: `doctor` reports it.
+- A Wrangler config string that holds a home-directory path is no longer read, so it never reaches output: an
+  environment, binding or var name, a resource ID or name, a key FlarePlan does not know, a path field that climbs out
+  of the repository into a home directory (`../Users/<name>/…`), and a tsconfig `extends` target that spells one.
+  Neither is a binding name the code reads off the env (`env["…"]`) that holds one, also in the parser child, which
+  now checks against its parent's home directory: the read is a scan gap of its own (`outside_root`; a plain `=` to it
+  is a write, not a read), and `binding.declared-vs-used` reports each environment as `unknown` until the code reads
+  no such name; before, it was reported as undeclared, with the path printed. A string is checked as output would show
+  it: without the hidden characters JSON output drops, also with every control character dropped, and with the spaces
+  the Markdown and HTML reports put for them (`/U\u200Bsers/…`, with a zero-width space, also inside a leading `..`).
+  A home directory ends at a closing quote, bracket or space as at a `/`, a backslash in a path is read both as a
+  separator and as part of a name, and a key or a name is checked also after a `.` or `#`, where FlarePlan joins it
+  into labels. A path that starts with `.` or `..` and spells one only on its way into the repository
+  (`./Users/<name>/../../src/index.ts`) is read but never printed; any other path inside the repository, such as
+  `home/index.ts`, is read and shown as written. Not read is not absent: the key it sits in is listed as unresolved (a
+  key FlarePlan does not know as `unknown_keys`, a section it knows by its name), also when a part that is not literal
+  clears it, and the new rule `config.coverage` reports each environment with such a part as `unknown`, including a
+  `tsconfig`, `compatibility_date` or Worker name it takes from the top level, with an Action that asks for names and
+  values without a home path, so `check` never ends `complete` over it. A part that is not literal under such a key
+  directly in an environment no longer reads as one over the whole environment, so `inspect --account --confirm-label`
+  still compares the environment's literal `account_id` with the label's account. One inside an environment whose name
+  holds a home path no longer clears the other environments. `attest` refuses as it does for a computed part, naming a
+  key an environment takes from the top level once, there, and the rules that read such a part ask for a value without
+  a home path (`binding.declared-vs-used` 41, `binding.remote-to-prod` 12, `do.class-declaration` 39,
+  `queues.consumer-dlq` 23; decision 21 of `docs/superpowers/specs/2026-12-11-home-path-decisions.md`). A field of a
+  binding that is read otherwise is listed as the field (`kv_namespaces.id`, `queues.queue`), so it hides no binding:
+  a producer whose queue holds one no longer makes `attest` refuse a local run, a Durable Object export or migration
+  keeps its classes, and a migrations path that holds one hides only its own D1 binding's migrations, whose schema is
+  then unknown, as for a literal empty one. `d1.check-then-act` (60) then reports a check-then-act INSERT there as
+  `unknown`, never `fail`, and the rules that check a test's proof hold the scan as incomplete, as they do for a
+  binding name the code reads that holds one, and count a code key in its file as not examined, never absent
+  (`kv.atomic-requirement` 28, `kv.flag-propagation` 53, `queues.batch-redelivery` 51, `queues.idempotency` 43,
+  `evidence.integrity` 16).
+  A queue consumer whose dead letter queue holds one is read, and asked for a dead letter queue without it; an
+  environment that is not read counts as one that may hold a producer in any account, and `discover` confirms no
+  product in use while one is not read, or while a spread over the whole top level may add one. A Durable Object
+  binding whose `class_name` is not written literally is `unknown` with its own question (`do_class_unresolved`), not
+  asked to declare an empty class name.
 
 ## [0.1.0] - 2026-12-10
 

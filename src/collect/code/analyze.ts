@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, declarationOf, type Draft, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, namesOnly, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, declarationOf, type Draft, envBindingName, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, locAt, memberName, namesOnly, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -555,7 +555,8 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
       imports,
       ...(typeImports.length > 0 ? { typeImports } : {}),
       facts,
-      envMembers: envMembers(ctx),
+      // A member whose name holds a home path is not read (decision 21).
+      envMembers: envMembers(ctx).filter((name) => envBindingName(name) !== null),
       exports: exportsOf,
       notExamined,
     };

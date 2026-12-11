@@ -5,6 +5,10 @@ import type { CodeSnapshot } from "../../src/core/schema/code.ts";
 import { type Binding, ProjectConfig } from "../../src/core/schema/config.ts";
 import { DiscoverResult, type Model } from "../../src/core/schema/model.ts";
 import { Requirement, type SourceFact } from "../../src/core/schema/records.ts";
+import { loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
+import { HOME_PATH_REASON, normalizeConfig } from "../../src/collect/config/normalize.ts";
+import type { RawConfigRead } from "../../src/collect/config/read.ts";
+import { digestText } from "../../src/core/canonical.ts";
 import { loadCatalog } from "../../src/discover/catalog.ts";
 import { discover, productsInUse } from "../../src/discover/discover.ts";
 
@@ -97,6 +101,24 @@ describe("discover", () => {
     const found = (binding: Binding) => by(discover(req(), model({ config: configWith([binding]), facts })), "status-quo");
     expect(found(d1).unverified).toContain("single-winner");
     expect(found(kv).unverified).toContain("single-winner");
+  });
+
+  it("confirms no product in use while an environment is not read: it may bind other products (PR #19, C8)", () => {
+    const base = configWith([kv]);
+    const config = ProjectConfig.parse({ ...base, environments: [{ ...base.environments[0]!, unresolved: [{ key: "env", reason: HOME_PATH_REASON }] }] });
+    const sq = by(discover(req({ capabilities: ["key-value"] }), model({ config })), "status-quo");
+    expect(sq.satisfies).not.toContain("key-value");
+    expect(sq.unverified).toContain("key-value");
+    // With every environment read, the product in use is confirmed.
+    expect(by(discover(req({ capabilities: ["key-value"] }), model({ config: base })), "status-quo").satisfies).toContain("key-value");
+  });
+
+  it("confirms no product in use while a spread at the top level may set env (delta review of PR #19, C4)", () => {
+    const read: RawConfigRead = { value: { name: "w", kv_namespaces: [{ binding: "KV", id: "0000000000000000000000000000000a" }] }, lineOf: () => 1, errors: [], dynamic: [{ path: "", line: 1, kept: ["kv_namespaces"] }] };
+    const config = normalizeConfig(read, "cloudflare.config.ts", "cloudflare-config-ts", loadInheritanceTable(), digestText("x"));
+    const sq = by(discover(req({ capabilities: ["key-value"] }), model({ config })), "status-quo");
+    expect(sq.satisfies).not.toContain("key-value");
+    expect(sq.unverified).toContain("key-value");
   });
 
   it("does not call a capability missing when the configuration could not be read", () => {

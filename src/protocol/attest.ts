@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as z from "zod";
-import { BINDING_KEYS } from "../collect/config/normalize.ts";
+import { BINDING_KEYS, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
 import { parsePathKey } from "../collect/config/read.ts";
 import { buildCodeSnapshot, codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
@@ -17,7 +17,7 @@ import { isSecretsFile, readFileCapped, safePath, type StateRoot, writeFileAtomi
 import { redactOutput } from "../core/redact.ts";
 import { loadUserConfig } from "../core/registry.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
-import type { Binding } from "../core/schema/config.ts";
+import type { Binding, EnvConfig, ProjectConfig } from "../core/schema/config.ts";
 import type { Model } from "../core/schema/model.ts";
 import { type Decision, type Obligation, ObligationRun } from "../core/schema/records.ts";
 import { configKeyOf, configQuestion } from "../rules/binding-declared-vs-used.ts";
@@ -403,6 +403,72 @@ function remoteAllowed(m: Model, argv: readonly string[], obligation: string, le
   return m.config ? [...new Set(reachOfRun(m.config, argv, obligation, level).map(reachName))] : [];
 }
 
+/** A key an environment lists as unread that may hide a binding a test can reach. */
+interface HiddenKey {
+  env: string;
+  /** The top level, by position as load.ts decides it: a named environment may be called default too. */
+  isTop: boolean;
+  key: string;
+  /** Unread because a string there holds a home path (decision 21). */
+  home: boolean;
+  /** Taken from the top level, where it is written. */
+  inherited: boolean;
+}
+
+/**
+ * The keys that may hide a binding. A computed part empties the key it sits in (collect/config/normalize.ts), so only a
+ * key that can hold a binding hides one: `*` (everything), `env` (every named environment) or a binding key other than
+ * `vars`. A binding key is also listed for an entry without a name, such as `assets` without `binding`; that one hides
+ * nothing. A string that holds a home path is not read (decision 21), so a binding key it sits in hides as a computed
+ * one does, and so does a key that holds one, which may be a binding kind as any key FlarePlan does not know.
+ */
+function hiddenKeys(config: ProjectConfig): HiddenKey[] {
+  const computed = computedKeys(config.dynamic);
+  const homeHides = (u: EnvConfig["unresolved"][number]) => u.reason === HOME_PATH_REASON && (REACHING_KEYS.has(u.key) || u.key === HOME_UNKNOWN_KEY);
+  const hides = (u: EnvConfig["unresolved"][number]) =>
+    u.key === "*" || u.key === "env" || (REACHING_KEYS.has(u.key) && computed.has(u.key)) || homeHides(u);
+  return config.environments.flatMap((env, envIndex) =>
+    env.unresolved.filter(hides).map((u) => ({ env: env.name, isTop: envIndex === 0, key: u.key, home: u.reason === HOME_PATH_REASON, inherited: u.inherited === true })),
+  );
+}
+
+/**
+ * Where a hidden key is written. A key name that holds a home path has no key to point at, so the config as a whole;
+ * a key an environment takes from the top level is written at the top level.
+ */
+function hiddenPath(file: string, h: HiddenKey): string {
+  if (h.key === HOME_UNKNOWN_KEY) return file;
+  const scope = h.isTop || h.inherited ? "" : `env.${h.env}.`;
+  return `${file}#${scope}${h.key}`;
+}
+
+/** The refusal for keys that may hide a binding a test can reach: one error per place, the first with the Action. */
+function hiddenRefusal(config: ProjectConfig, hidden: readonly HiddenKey[], obligation: string, expected: string): RemoteBindingRefusal {
+  const keys = [...new Set(hidden.map((h) => h.key))];
+  // A home path is literal too, in a name (an environment's, a key) as in a value: only one without it can be read.
+  const literal = hidden.some((h) => h.home) ? "literal names and values that hold no home-directory path" : "literal values";
+  // A key that holds a home path has no name to give back: it is asked for in fixed words, never as unknown_keys.
+  const named = keys.filter((k) => k !== HOME_UNKNOWN_KEY);
+  const homeName = keys.includes(HOME_UNKNOWN_KEY);
+  const asked = [
+    ...(named.length > 0 ? [`the Wrangler config gives ${named.join(", ")} as ${literal}`] : []),
+    ...(homeName ? ["every key name in the Wrangler config holds no home-directory path (rename or remove the one that does)"] : []),
+  ];
+  const fix = makeAction(`attest:${obligation}:config`, {
+    kind: "ask_user",
+    actor: "user",
+    blocking: [obligation],
+    template: "attest_config_dynamic",
+    params: { keys: named.join(","), ...(homeName ? { home_key_name: true } : {}) },
+    argv: ["attest", obligation],
+    doneWhen: `${asked.join(", and ")}, so every binding a test can reach is known`,
+  });
+  // A key each environment takes from the top level is one place. Deduplicated in full, then cut to fit an error.
+  const paths = [...new Set(hidden.map((h) => hiddenPath(config.file, h)))].map((p) => p.slice(0, 300));
+  const infos = paths.map((path, i): ErrorInfo => ({ code: "E_REMOTE_BINDING", path, expected, got: "config_unresolved", ...(i === 0 ? { fix } : {}) }));
+  return new RemoteBindingRefusal(infos, []);
+}
+
 /**
  * The bindings a run would reach on real resources: every remote one, every one that may be remote, every key
  * FlarePlan does not know, and with `--remote` every binding (spec §9.5); and a level-2 or level-3 obligation, whose
@@ -414,32 +480,8 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   if (!config) {
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected, got: "config_unresolved", fix: configQuestion(m.settings, m) }], []);
   }
-  // A computed part empties the key it sits in (collect/config/normalize.ts), so only a key that can hold a binding
-  // hides one: `*` (everything), `env` (every named environment) or a binding key other than `vars`. A binding key is
-  // also listed for an entry without a name, such as `assets` without `binding`; that one hides nothing.
-  const computed = computedKeys(config.dynamic);
-  const hides = (key: string) => key === "*" || key === "env" || (REACHING_KEYS.has(key) && computed.has(key));
-  const hidden = config.environments.flatMap((env) => env.unresolved.filter((u) => hides(u.key)).map((u) => ({ env: env.name, key: u.key })));
-  if (hidden.length > 0) {
-    const keys = [...new Set(hidden.map((h) => h.key))];
-    const fix = makeAction(`attest:${obligation}:config`, {
-      kind: "ask_user",
-      actor: "user",
-      blocking: [obligation],
-      template: "attest_config_dynamic",
-      params: { keys: keys.join(",") },
-      argv: ["attest", obligation],
-      doneWhen: `the Wrangler config gives ${keys.join(", ")} as literal values, so every binding a test can reach is known`,
-    });
-    const infos = hidden.map((h, i): ErrorInfo => ({
-      code: "E_REMOTE_BINDING",
-      path: `${config.file}#${h.env === "default" ? "" : `env.${h.env}.`}${h.key}`.slice(0, 300),
-      expected,
-      got: "config_unresolved",
-      ...(i === 0 ? { fix } : {}),
-    }));
-    return new RemoteBindingRefusal(infos, []);
-  }
+  const hidden = hiddenKeys(config);
+  if (hidden.length > 0) return hiddenRefusal(config, hidden, obligation, expected);
   const touched = reachOfRun(config, argv, obligation, level);
   if (argv.some((a) => a === "--remote" || a.startsWith("--remote=")) && touched.every((t) => t.reach === "level")) {
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "test.args", expected: "no --remote: the config names no binding it would reach", got: "--remote" }], []);
