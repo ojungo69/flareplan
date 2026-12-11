@@ -751,6 +751,48 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       for (const n of names) expect(ran.env.summary).not.toContain(n.slice(0, 8));
     });
   });
+
+  // Codex's review of bf667f8..4231abf.
+  describe("Codex review of the delta fixes", () => {
+    it.each([
+      ["a tab", "\t", "staging"],
+      ["a line break", "\n", "staging"],
+      ["a tab, across character 300", "\t", "e".repeat(270)],
+      ["a line break, across character 300", "\n", "e".repeat(270)],
+    ])("P2: a secret split by %s, in a key an error's path shows, shows nowhere", async (_, separator, envName) => {
+      // Built at run time from a digest: 40 characters of mixed case. Split, no pattern matches either part; the JSON
+      // printer drops control characters, joining it again, so whatever cleans a path first must not keep it apart.
+      const key = createHash("sha256").update("flareplan attest control-character redaction").digest("base64url").slice(0, 40);
+      const split = `${key.slice(0, 20)}${separator}${key.slice(20)}`;
+      expect(redactOutput(`x ${key}`, { accountIds: [] })).toBe("x <redacted>");
+      expect(redactOutput(`x ${split}`, { accountIds: [] })).toBe(`x ${split}`);
+      await config(beforeVars(`"env": { ${JSON.stringify(envName)}: { ${JSON.stringify(split)}: true } },`));
+      const { obligation } = await seedDecision(s);
+      const { env } = await refused(obligation.id);
+      // Control: the key reaches an error's path, which is under 300 characters or crosses it inside the key.
+      expect(env.errors.map((e) => e.path)).toContainEqual(expect.stringContaining(`env.${envName}.`));
+      const printed = await text(["attest", obligation.id]);
+      for (const piece of [key.slice(0, 8), key.slice(-8)]) {
+        expect(JSON.stringify(env)).not.toContain(piece);
+        expect(printed).not.toContain(piece);
+      }
+    });
+
+    it.each([
+      // "wrangler.jsonc#" and 279 characters and " /rooted": cut to 300 characters, the path ends in "/root".
+      ["an unknown key", { [`${"a".repeat(279)} /rooted`]: true }],
+      // "wrangler.jsonc#env." and 275 characters and " /rooted", then the binding key: the cut ends in "/root" again.
+      ["a binding in a named environment", { env: { [`${"a".repeat(275)} /rooted`]: { kv_namespaces: [{ binding: "KV", id: "0000000000000000000000000000000a", remote: true }] } } }],
+    ])("P2: %s whose path output cuts to end in a home path is located by the config file alone", (_, entries) => {
+      const c = normalizeConfig(readJsonc(JSON.stringify({ name: "w", ...entries })), "wrangler.jsonc", "wrangler-jsonc", loadInheritanceTable(), digestText("x"));
+      const refusal = remoteRefusal(model({ config: c }), [], new Set(), "OBL-single-winner-0001");
+      // Control: the whole path holds no home path; the form output shows of it does.
+      const whole = `wrangler.jsonc#${c.unknown_keys[0]?.path ?? `env.${Object.keys((entries as { env: object }).env)[0]}.kv_namespaces`}`;
+      expect(holdsHomePath(whole)).toBe(false);
+      expect(holdsHomePath(shownText(whole))).toBe(true);
+      expect(refusal?.infos.map((i) => i.path)).toEqual(["wrangler.jsonc", "wrangler.jsonc"]);
+    });
+  });
 });
 
 // Decision 21 reads each config string alone. attest joins strings into a line and a key into a path, and checks what

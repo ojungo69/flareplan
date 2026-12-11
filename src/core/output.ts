@@ -31,8 +31,9 @@ function clip(s: string, max: number): string {
 }
 
 function clean(s: string, max: number, redact: Redact): string {
-  // Redact what is present in the original and anything that becomes contiguous after removing hidden characters.
-  const stripped = redact(s).replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
+  // Redact as the JSON printer does: the original, and anything that becomes contiguous once hidden characters or line
+  // breaks go (a secret split by a tab, say). Then line breaks show as spaces, which would keep its parts apart.
+  const stripped = redactJsonString(s, redact).replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
   return clip(redact(stripped), max);
 }
 

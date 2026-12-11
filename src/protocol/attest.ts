@@ -426,9 +426,13 @@ const remoteFlag = (argv: readonly string[]) => argv.some((a) => a === "--remote
 const envPath = (name: string, i: number) => (i === 0 ? "" : `env.${name}.`);
 
 // Decision 21 reads no config string that holds a home path, but it reads each one alone. An unknown key's path joins
-// the environment's name and the key with dots, and joined they can spell one (a home directory with a dot in it): the
-// path is then located by the file alone, and its not_shown_in_full item says to read it there.
-const keyPlace = (file: string, path: string) => (holdsHomePath(path) ? file : `${file}#${path}`);
+// the environment's name and the key with dots, and joined they can spell one (a home directory with a dot in it), and
+// output cleans and cuts a path, which can leave one at its end (`/root` from `/rooted`). Either way the path is
+// located by the file alone, and its not_shown_in_full item says to read it there.
+const keyPlace = (file: string, path: string) => {
+  const place = `${file}#${path}`;
+  return holdsHomePath(path) || holdsHomePath(shownText(place)) ? file : place;
+};
 
 /**
  * What a run can reach that needs the user's --allow-remote: remote bindings (every binding with `--remote`), keys
