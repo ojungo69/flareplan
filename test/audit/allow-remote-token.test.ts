@@ -632,9 +632,11 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       expect(en.fix).toContain("a refusal that lists bindings, a key that FlarePlan's copy of Wrangler's config schema does not know, or a level-2 or level-3 obligation");
       // A local run removes --remote; an intended remote run changes nothing, since the token covers the arguments.
       expect(en.fix).toContain("To run the test locally, remove --remote (or --remote=...) from whichever source supplies it: the registered test's arguments or the configured runner command.");
-      // reachOfRun reads every environment, and some items can never be local.
+      // reachOfRun reads every environment. reachOf lists REMOTE_BY_DEFAULT bindings and service bindings (whose flag
+      // the normalizer does not keep) whatever they set, unknown keys while the config has them, and the level entry.
       expect(en.fix).toContain("in every environment of the config, not only the test's");
-      expect(en.fix).toContain("cannot be made local");
+      expect(en.fix).toContain("These stay listed while the config has them: a Workers AI, Media Transformations or K2 binding, which Wrangler always runs remotely; a service binding, since FlarePlan cannot tell whether Wrangler makes it remote; and a key that FlarePlan's copy of Wrangler's config schema does not know (correct or remove it if it is misspelled or not needed). A level-2 or level-3 obligation is always listed.");
+      expect(en.fix).not.toContain("expected says why");
       expect(en.fix).not.toContain("for the test's environment");
       expect(en.fix).toContain("change nothing and run the refusal's Action as it is");
       expect(en.fix).toContain("a change to the test's arguments or the runner command changes the token");
@@ -646,7 +648,8 @@ describe("audit: attest --allow-remote takes a token FlarePlan computed, never a
       expect(ja.fix).toContain("FlarePlan が持つ Wrangler の設定スキーマの写しが知らない鍵");
       expect(ja.fix).toContain("テストを手元で動かすなら、--remote（--remote=… も）を、与えている方（登録したテストの引数か、設定した実行器のコマンド）から外してください。");
       expect(ja.fix).toContain("テストの環境だけでなく、設定のすべての環境で直してください");
-      expect(ja.fix).toContain("手元で動くようにはできません");
+      expect(ja.fix).toContain("次のものは、設定にある限り並び続けます。Workers AI、Media Transformations、K2 のバインディング（Wrangler はいつも本物を使います）、サービスバインディング（本物を使うかどうかを FlarePlan は見分けられません）、FlarePlan が持つ Wrangler の設定スキーマの写しが知らない鍵（つづりの誤りや要らない鍵なら、直すか外してください）。レベル 2・3 の証明義務は、いつも並びます。");
+      expect(ja.fix).not.toContain("expected にあり");
       expect(ja.fix).toContain("その --allow-remote の印は、untrusted[] に並ぶものすべてを許し、レベル 2 か 3 の証明義務ではその義務も許します。");
       expect(ja.fix).toContain("何も変えずに、断ったときの Action をそのまま実行してください");
       expect(ja.fix).toContain("テストの引数か実行器のコマンドを変えると、印も変わります");
