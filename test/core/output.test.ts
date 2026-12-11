@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildEnvelope, jsonShowsAsIs, printEnvelope, shownAsIs, VERSION } from "../../src/core/output.ts";
 import { type Action, Envelope, type ErrorInfo } from "../../src/core/schema/actions.ts";
@@ -67,7 +68,7 @@ describe("buildEnvelope sanitizing", () => {
   });
 
   it("redacts untrusted text, source and summary before their length limits", () => {
-    const token = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+    const token = createHash("sha256").update("flareplan fake token output.test.ts 0").digest("base64url").slice(0, 40);
     const canary = "example-private-value";
     const p = parts({
       summary: `${"a".repeat(287)} ${canary}`,
@@ -87,7 +88,7 @@ describe("buildEnvelope sanitizing", () => {
   });
 
   it("redacts a token split by a hidden character before clipping the summary", () => {
-    const token = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+    const token = createHash("sha256").update("flareplan fake token output.test.ts 1").digest("base64url").slice(0, 40);
     const summary = `${"a".repeat(269)} ${token.slice(0, 15)}\u200b${token.slice(15)}`;
     const { envelope } = buildEnvelope("check", parts({ summary }));
     expect(envelope.summary).toBe(`${"a".repeat(269)} <redacted>`);
@@ -142,7 +143,7 @@ describe("printEnvelope text mode", () => {
   });
 
   it("redacts error details and action arguments before shortening text lines", () => {
-    const token = "Zq7Xw2Lp9Rk4Tn6Vb1Hc8Md3Fs5Gj0Ya2Ue4Wo6K";
+    const token = createHash("sha256").update("flareplan fake token output.test.ts 2").digest("base64url").slice(0, 40);
     const { envelope } = buildEnvelope("x", parts({
       errors: [{ code: "E_VALIDATION", got: `${"a".repeat(269)} ${token}` }],
       actions: [{ ...action("agent"), do: { argv: ["flareplan", "next", "a".repeat(454), token] } }],
@@ -170,7 +171,7 @@ describe("line breaks in text that holds no secret", () => {
 });
 
 describe("shownAsIs and jsonShowsAsIs", () => {
-  const TOKEN40 = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCd";
+  const TOKEN40 = createHash("sha256").update("flareplan fake token output.test.ts 3").digest("base64url").slice(0, 40);
   it("takes a plain name, and one of exactly 300 characters in untrusted[]", () => {
     for (const s of ["prod", "x".repeat(300)]) expect([shownAsIs(s), jsonShowsAsIs(s)], s).toEqual([true, true]);
   });

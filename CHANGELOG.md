@@ -6,6 +6,16 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
+**Rule versions in 0.2.0** (the final `version` of each rule whose version differs from v0.1.0's, which is in
+brackets; `config.coverage` is new in this release): `account.resource-exists` 12 (10), `binding.declared-vs-used` 43
+(37), `binding.remote-to-prod` 14 (9), `config.coverage` 3 (new), `config.plaintext-secret` 9 (2),
+`d1.check-then-act` 62 (52), `do.class-declaration` 40 (34), `evidence.integrity` 17 (10), `kv.atomic-requirement` 30
+(22), `kv.flag-propagation` 55 (47), `queues.batch-redelivery` 53 (45), `queues.consumer-dlq` 24 (14),
+`queues.idempotency` 45 (37). `env.resource-mapping` (8) and `snapshot.coverage` (9) are unchanged. The entries below
+cite the version each change gave a rule, so a rule can appear with several numbers.
+
 ### Added
 
 - CI installs the npm package with Bun and runs `init` and `check` on Bun's runtime (`scripts/bun-smoke.sh`); the
@@ -317,5 +327,6 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ojungo69/flareplan/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ojungo69/flareplan/releases/tag/v0.1.0

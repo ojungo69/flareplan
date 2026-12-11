@@ -54,6 +54,24 @@ These rules are the product; the dev cases and the mutation tests check them.
   directory with a minimal environment. The account is stored as a hash; raw IDs stay in a private file (mode 0600).
 - Project code and configuration are parsed, never executed.
 
+### Known limits
+
+These gaps are open. Each is tracked in an issue and not yet fixed, so do not read a `complete` run as more than it
+says.
+
+- Parts of the configuration that FlarePlan does not read can still leave the run `complete`: a computed Durable
+  Object binding name, a spread in `queues.consumers`, computed `vars`, or a whole environment that is a spread
+  (#17).
+- A binding the code reads by a computed name (`env[k]`) is recorded as a scan gap, but the gap does not open the
+  run, so whether that binding is declared is never established (#18).
+- A binding read through the parameter of an untyped helper, or through a destructuring assignment from `env`, is
+  not seen as an env read and is not recorded as a gap (#20).
+- `attest` reads only the Wrangler config that `flareplan.yaml` names, not one a Vitest workers pool may name in its
+  own config, and its token does not cover files the registered test imports (#25).
+- A conditional UPDATE stays mitigated when an UPDATE trigger on its table may reset the checked column (#27).
+- Output redaction misses some secrets that a tab or a line break splits into two parts (#28).
+- A crafted spelling of a home-directory path may still reach output, for example inside a code key (#16).
+
 ## Install
 
 You need Node.js 22.18 or later and, for account checks, the `cf` CLI signed in by you. CI tests Node 22, 24 and 26
@@ -189,7 +207,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```json
 {
-  "flareplan": "0.1.0",
+  "flareplan": "0.2.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,
