@@ -49,6 +49,56 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
     if (v !== OMIT && path) lines[path] = lineOf(unwrap(node).start);
     return v;
   };
+  const arrayValue = (n: N, path: string | null): Value[] => {
+    // The normalizer checks discarded literals for home paths before clearing the array. A spread gives none of
+    // its contents a usable index, so no source paths or line numbers are recorded inside it.
+    const spread = n.elements.some((e: N | null) => e?.type === "SpreadElement");
+    if (spread) unknown(path, n);
+    return n.elements.map((e: N | null, i: number) => {
+      const elementPath = spread || path === null ? null : `${path}[${i}]`;
+      const v = e ? literal(e, elementPath) : unknown(elementPath, n);
+      // Kept as null so later elements keep their index; the dynamic entry says it is not a value.
+      return v === OMIT ? null : v;
+    });
+  };
+  const objectValue = (n: N, path: string | null): Value => {
+    const props: N[] = n.properties;
+    const nameOf = (p: N) => p.type === "Property" ? keyName(p.key, p.computed) : null;
+    const prototype = (p: N) => nameOf(p) === "__proto__" && !p.computed && !p.shorthand && !p.method && p.kind === "init";
+    const counts = new Map<string, number>();
+    for (const p of props) {
+      const k = nameOf(p);
+      if (k !== null && !prototype(p)) counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const plainKey = (p: N, k: string | null): k is string => k !== null && counts.get(k) === 1 && p.kind === "init" && !p.method && !prototype(p);
+    // Later properties win in JavaScript: a key written after the last spread or computed key is certain whatever
+    // those hold, so it is kept; every other key of this object stays unknown.
+    const kept = props.slice(props.findLastIndex((p) => nameOf(p) === null) + 1).flatMap((p) => {
+      const k = nameOf(p);
+      return plainKey(p, k) ? [k] : [];
+    });
+    const entries = props.flatMap((p): [string, Value][] => {
+      const k = nameOf(p);
+      if (k === null) {
+        unknown(path, p, kept);
+        return [];
+      }
+      // A prototype may supply inherited keys but cannot replace own keys.
+      if (prototype(p)) {
+        const v = unwrap(p.value);
+        if (v.type !== "Literal" || v.regex) unknown(path, p, kept);
+        return [];
+      }
+      const keyPath = path === null ? null : child(path, k);
+      if (!plainKey(p, k)) {
+        unknown(keyPath, p);
+        return [];
+      }
+      const v = literal(p.value, keyPath);
+      return v === OMIT ? [] : [[k, v]];
+    });
+    return Object.fromEntries(entries);
+  };
   const valueOf = (n: N, path: string | null): Value | typeof OMIT => {
     if (n.type === "Literal") {
       const v: unknown = n.value;
@@ -58,52 +108,8 @@ function read(program: N, lineOf: (offset: number) => number): ParsedConfig {
     if (n.type === "UnaryExpression" && n.operator === "-" && unwrap(n.argument).type === "Literal" && typeof unwrap(n.argument).value === "number") {
       return -unwrap(n.argument).value;
     }
-    if (n.type === "ArrayExpression") {
-      // The normalizer checks discarded literals for home paths before clearing the array. A spread gives none of
-      // its contents a usable index, so no source paths or line numbers are recorded inside it.
-      const spread = n.elements.some((e: N | null) => e?.type === "SpreadElement");
-      if (spread) unknown(path, n);
-      return n.elements.map((e: N | null, i: number) => {
-        const elementPath = spread || path === null ? null : `${path}[${i}]`;
-        const v = e ? literal(e, elementPath) : unknown(elementPath, n);
-        // Kept as null so later elements keep their index; the dynamic entry says it is not a value.
-        return v === OMIT ? null : v;
-      });
-    }
-    if (n.type === "ObjectExpression") {
-      const props: N[] = n.properties;
-      const nameOf = (p: N) => p.type === "Property" ? keyName(p.key, p.computed) : null;
-      const prototype = (p: N) => nameOf(p) === "__proto__" && !p.computed && !p.shorthand && !p.method && p.kind === "init";
-      const counts = new Map<string, number>();
-      for (const p of props) {
-        const k = nameOf(p);
-        if (k !== null && !prototype(p)) counts.set(k, (counts.get(k) ?? 0) + 1);
-      }
-      const plainKey = (p: N, k: string | null): k is string => k !== null && counts.get(k) === 1 && p.kind === "init" && !p.method && !prototype(p);
-      // Later properties win in JavaScript: a key written after the last spread or computed key is certain whatever
-      // those hold, so it is kept; every other key of this object stays unknown.
-      const kept = props.slice(props.findLastIndex((p) => nameOf(p) === null) + 1).flatMap((p) => {
-        const k = nameOf(p);
-        return plainKey(p, k) ? [k] : [];
-      });
-      const entries: [string, Value][] = [];
-      for (const p of props) {
-        const k = nameOf(p);
-        // A prototype may supply inherited keys, but cannot replace the object's own keys.
-        if (k === null) unknown(path, p, kept);
-        else if (prototype(p)) {
-          const v = unwrap(p.value);
-          if (v.type !== "Literal" || v.regex) unknown(path, p, kept);
-        }
-        // A duplicated key, a getter, setter or method: that key is reported and left out.
-        else if (!plainKey(p, k)) unknown(path === null ? null : child(path, k), p);
-        else {
-          const v = literal(p.value, path === null ? null : child(path, k));
-          if (v !== OMIT) entries.push([k, v]);
-        }
-      }
-      return Object.fromEntries(entries);
-    }
+    if (n.type === "ArrayExpression") return arrayValue(n, path);
+    if (n.type === "ObjectExpression") return objectValue(n, path);
     return unknown(path, n);
   };
   const value = literal(root, "");
