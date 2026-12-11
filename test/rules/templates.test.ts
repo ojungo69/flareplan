@@ -50,6 +50,13 @@ describe("obligationTemplate", () => {
     if (kind === "propagation-measure") expect(content).toContain("--allow-remote");
   });
 
+  // The refusal's Action passes a token (decision 20); a person may still type the obligation ID.
+  it("says the propagation test runs only with --allow-remote, pointing at the token from attest's refusal", () => {
+    const { content } = obligationTemplate("propagation-measure", { subject: SUBJECT });
+    expect(content).toContain("attest runs it only with --allow-remote (use the token from the refusal's Action), which needs the user's explicit OK");
+    expect(content).not.toContain("--allow-remote OBL-");
+  });
+
   it("puts the limit into the propagation template, null when there is none", () => {
     expect(obligationTemplate("propagation-measure", { subject: SUBJECT, maxSeconds: 30 }).content).toContain("MAX_SECONDS: number | null = 30;");
     expect(obligationTemplate("propagation-measure", { subject: SUBJECT }).content).toContain("MAX_SECONDS: number | null = null;");

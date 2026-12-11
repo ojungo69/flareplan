@@ -114,8 +114,9 @@ stays until a person runs `flareplan decision review DEC-…` in a terminal.
    bindings. This test reaches D1 through `cf`, not a binding, so attest ran it without `--allow-remote`, and the run
    record did not say that it touched a real resource. The user had approved this test in advance, so nothing ran
    without consent here, but FlarePlan would not have stopped an agent. Fixed after this run: attest now refuses a
-   level-2 or level-3 obligation unless `--allow-remote` names it (the Action asks the user), and the run records what
-   was allowed in `remote_allowed`. `last_run.local` is documented as "ran on this machine", which says nothing about
+   level-2 or level-3 obligation unless it runs with `--allow-remote` (use the token from the refusal's Action; a
+   person may type the `OBL-…` instead), which needs the user's explicit OK, and the run records what was allowed in
+   `remote_allowed`. `last_run.local` is documented as "ran on this machine", which says nothing about
    what the test touched (brief §6.2 warns against reading "local" as safe).
 3. **Process:** the plan said to tell the user right before creating the database. The database was created
    without that message; the user was told afterwards. It held one table and one row and was deleted a few

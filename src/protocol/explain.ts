@@ -8,7 +8,7 @@ import type { Model } from "../core/schema/model.ts";
 import type { Decision, DecisionDeps, DecisionJudgment, Obligation } from "../core/schema/records.ts";
 import { obligationCurrent } from "../rules/heuristic-support.ts";
 import { ALL_RULES } from "../rules/index.ts";
-import { isSecretsFile, runLocation, testLabel } from "./attest.ts";
+import { isSecretsFile, runLocation, shownRemoteAllowed, testLabel } from "./attest.ts";
 import { normalizeCodeGlob, normalizeCodePath } from "./code-watch.ts";
 import { acceptance } from "./packet.ts";
 
@@ -162,7 +162,7 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
         negative_control: o.last_run.negative_control,
         reason: opts.localRuns?.has(o.last_run.run) ? (opts.localRuns.get(o.last_run.run) ?? null) : "not recorded here",
         where: where(o.last_run.run),
-        remote_allowed: o.last_run.remote_allowed ?? null,
+        remote_allowed: o.last_run.remote_allowed ? shownRemoteAllowed(o.last_run.remote_allowed) : null,
       },
     })),
   };

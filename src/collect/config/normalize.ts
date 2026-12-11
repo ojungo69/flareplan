@@ -88,6 +88,9 @@ export const HOME_CHECKED: readonly string[] = [
   "kv_namespaces.id", "d1_databases.database_id", "d1_databases.database_name", "d1_databases.migrations_dir",
   "d1_databases.migrations_pattern", "r2_buckets.bucket_name", "r2_buckets.jurisdiction", "queues.queue",
   "durable_objects.class_name", "durable_objects.script_name", "services.service",
+  // Decision 20's fields, kept only when the config writes them (writtenOnly).
+  "kv_namespaces.preview_id", "d1_databases.preview_database_id", "r2_buckets.preview_bucket_name",
+  "durable_objects.environment", "services.environment", "services.entrypoint",
   "queues.consumers", "secrets", "triggers", "exports", "migrations",
 ];
 
@@ -194,6 +197,16 @@ function jurisdiction(r: BindingReader, b: Obj): string | null {
   return unsure(r, b) ? null : "default";
 }
 
+/**
+ * A preview resource, an environment or an entrypoint (decision 20), kept only when the config writes it so other
+ * configs keep their digests: "" when it is not a string (one that holds a home path is read as null, see unhome) or a
+ * `__proto__` key may set it. (A spread leaves its collection unresolved.)
+ */
+function writtenOnly(b: Obj, key: string): Record<string, string> {
+  if (Object.hasOwn(b, key)) return { [key]: str(b[key]) ?? "" };
+  return Object.hasOwn(b, "__proto__") ? { [key]: "" } : {};
+}
+
 /** A path field as read: "" when it holds a home path, which is not read, so what it names is not known (never a default). */
 function readPath(r: BindingReader, key: string, p: string): string {
   if (!holdsHomePath(p, r.configDir)) return p;
@@ -215,7 +228,7 @@ function d1Bindings(r: BindingReader, d1: unknown): void {
   let d1NormIndex = 0;
   for (const [rawIndex, raw] of (Array.isArray(d1) ? d1 : []).entries()) {
     if (!isObj(raw) || homeName(r, "d1_databases", raw.binding)) continue;
-    const b = unhome(r, "d1_databases", raw, ["database_id", "database_name"]);
+    const b = unhome(r, "d1_databases", raw, ["database_id", "database_name", "preview_database_id"]);
     const name = str(b.binding);
     if (!name) {
       r.unresolved.push({ key: "d1_databases", reason: "an entry has no literal binding name" });
@@ -230,6 +243,7 @@ function d1Bindings(r: BindingReader, d1: unknown): void {
       name,
       database_id: optional(r, b, "database_id"),
       database_name: str(b.database_name),
+      ...writtenOnly(b, "preview_database_id"),
       ...migrations,
       ...(rawIndex !== d1NormIndex ? { raw_index: rawIndex } : {}),
       remote: remote(r, b, "d1_databases"),
@@ -245,7 +259,7 @@ function doBindings(r: BindingReader, durable: Obj): void {
   let doNormIndex = 0;
   for (const [rawIndex, raw] of (Array.isArray(durable.bindings) ? durable.bindings : []).entries()) {
     if (!isObj(raw) || homeName(r, "durable_objects", raw.name)) continue;
-    const entry = unhome(r, "durable_objects", raw, ["class_name", "script_name"]);
+    const entry = unhome(r, "durable_objects", raw, ["class_name", "script_name", "environment"]);
     const name = str(entry.name);
     if (!name) {
       r.unresolved.push({ key: "durable_objects", reason: "an entry has no literal binding name" });
@@ -256,6 +270,7 @@ function doBindings(r: BindingReader, durable: Obj): void {
       name,
       class_name: str(entry.class_name) ?? "",
       script_name: optional(r, entry, "script_name"),
+      ...writtenOnly(entry, "environment"),
       ...(rawIndex !== doNormIndex ? { raw_index: rawIndex } : {}),
     });
     doNormIndex++;
@@ -283,14 +298,14 @@ function otherBindings(r: BindingReader, v: Obj): void {
  */
 function bindingsOf(v: Obj, unresolved: Unresolved, cleared: WeakSet<Obj>, configDir: string): Binding[] {
   const r: BindingReader = { out: [], unresolved, cleared, configDir };
-  each(r, "kv_namespaces", list(r, "kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), remote: remote(r, b, "kv_namespaces") }), ["id"]);
+  each(r, "kv_namespaces", list(r, "kv_namespaces", v.kv_namespaces), "binding", (b, name) => ({ type: "kv", name, id: str(b.id), ...writtenOnly(b, "preview_id"), remote: remote(r, b, "kv_namespaces") }), ["id", "preview_id"]);
   d1Bindings(r, v.d1_databases);
-  each(r, "r2_buckets", list(r, "r2_buckets", v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), jurisdiction: jurisdiction(r, b), remote: remote(r, b, "r2_buckets") }), ["bucket_name", "jurisdiction"]);
+  each(r, "r2_buckets", list(r, "r2_buckets", v.r2_buckets), "binding", (b, name) => ({ type: "r2", name, bucket_name: str(b.bucket_name), ...writtenOnly(b, "preview_bucket_name"), jurisdiction: jurisdiction(r, b), remote: remote(r, b, "r2_buckets") }), ["bucket_name", "jurisdiction", "preview_bucket_name"]);
   const queues = table(r, "queues", v.queues);
   // "" (here, for class_name and for a consumer's queue) is a name the config does not state literally: never looked up.
   each(r, "queues", list(r, "queues", queues.producers), "binding", (b, name) => ({ type: "queue_producer", name, queue: str(b.queue) ?? "" }), ["queue"]);
   doBindings(r, table(r, "durable_objects", v.durable_objects));
-  each(r, "services", list(r, "services", v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "" }), ["service"]);
+  each(r, "services", list(r, "services", v.services), "binding", (b, name) => ({ type: "service", name, service: str(b.service) ?? "", ...writtenOnly(b, "environment"), ...writtenOnly(b, "entrypoint") }), ["service", "environment", "entrypoint"]);
   otherBindings(r, v);
   return r.out;
 }

@@ -23,7 +23,8 @@ const DONE_WHEN: Record<Exclude<MigrationsUnread["cause"], "dirs_differ">, (plac
 /**
  * What resolves each place where the binding's migrations were not read (decision 22). Positions only, never a config
  * string (decision 16); the ID is seeded with them, so facts of one binding share the Action, and mergeActions unites
- * their blocking lists. It blocks every linked requirement, as linkedButNotExamined does, so `next --for` lists it.
+ * their blocking lists. It blocks every linked requirement that needs a single winner (ATOMIC_CAPS), as
+ * linkedButNotExamined does, so `next --for` lists it.
  */
 function unreadActions(unread: readonly MigrationsUnread[], reqIds: readonly string[]): Action[] {
   const ask = (seed: string, template: string, params: Record<string, string | number>, doneWhen: string) =>
@@ -41,7 +42,7 @@ export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
   summary:
     "A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.",
-  version: 61,
+  version: 62,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],

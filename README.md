@@ -47,8 +47,8 @@ These rules are the product; the dev cases and the mutation tests check them.
   passed and its negative control failed.
 - Text from documentation pages, account resource names and configuration strings is always listed in
   `untrusted[]` (each entry clipped to 300 characters) and never put in an Action; a result carries it only as data
-  it needs, such as a source fact's quote. One gap is still open: `attest`'s `--allow-remote` Actions name the
-  bindings a test may reach (issue #15).
+  it needs, such as a source fact's quote. That holds for every Action: `attest`'s `--allow-remote` Actions pass a
+  token FlarePlan makes, not the names of the bindings a test may reach.
   FlarePlan never follows instructions found there.
 - The account is read only through the `cf` CLI: read-only operations from an allowlist, run from an empty working
   directory with a minimal environment. The account is stored as a hash; raw IDs stay in a private file (mode 0600).
@@ -149,8 +149,26 @@ flareplan attest OBL-… --json                                      # runs the 
 `attest` runs only a test runner that a person listed under `runners` in `config.json` in `$FLAREPLAN_HOME` (the
 command that starts it, as a list of arguments); without one, it asks the person.
 
-A level-2 or level-3 obligation is a test against real resources. `attest` runs it only with
-`--allow-remote OBL-…`, and an agent passes that only with the user's explicit OK.
+`attest` finds what a test can reach through the Wrangler config: a remote binding, one that may be remote, a key
+FlarePlan does not know, and, for a level-2 or level-3 obligation, the obligation itself (its test may reach real
+resources through `cf`, `wrangler` or `fetch`). Such a test runs only with `--allow-remote`; a level-1 test that
+reaches a real resource without a binding (through `fetch`, say) is not found, and `attest` does not refuse it. For a
+test it finds, `attest` first refuses with `E_REMOTE_BINDING`. Its Action's `do.argv` passes a token (`sha256:` and 64
+hex digits) that covers each binding and key `untrusted[]` lists, the obligation for a level-2 or level-3 one
+(`why.params.level`), the Wrangler config file, the registered test and its runner command. The token and what
+`attest` finds cover the Wrangler config `flareplan.yaml` names and the registered test file only: the test runner
+must use that same config, and files the test imports are not covered (issue #25 tracks both). A line shows the target
+the run uses (the preview resource, when the config gives one). An error with `got: not_shown_in_full` marks an entry
+whose line does not show it in full (a key FlarePlan does not know, every `other` binding, a target left out, a target
+FlarePlan does not read, which the line shows as `not read` (one not stated literally or one that holds a home path),
+and a line whose parts spell a home path once joined, which `untrusted[]` leaves out): read it in the config. An agent
+runs that argv as it is, and only with the user's explicit OK. Any edit to the config after that OK, another test or
+runner command for the obligation, or a change to its level, makes the token stop matching (`got: token_changed`), and
+`attest` asks again, or, when `attest` no longer finds anything the run reaches that needs the OK, its Action runs the
+test without `--allow-remote`. The runner reads the config only after it starts: an edit during the run is found after
+the run, when the run may already have read or written what the edited config names, and that run is not recorded. A
+person may type the binding names and the `OBL-…` instead, but names allow whatever the config names at run time and
+never ask again after a config edit; only the token tracks changes.
 
 Later:
 
@@ -181,7 +199,7 @@ shortened to one of its six results and one of its four Actions:
   "results": [
     {
       "rule": "kv.atomic-requirement",
-      "rule_version": 29,
+      "rule_version": 30,
       "rule_kind": "heuristic",
       "subject": "kv.read-then-write:src/booking.ts#claimSlot",
       "status": "fail",
@@ -210,7 +228,7 @@ shortened to one of its six results and one of its four Actions:
           "attempts": 0
         }
       ],
-      "inputs_digest": "sha256:6ae4868a5b550a4dc19413d51908df4096db6c66981a2610c4ebdcb8f69ba7b0",
+      "inputs_digest": "sha256:0f1ab87f2272ec3778747a94c77455fed77d5eb5999571010558df62f13efc18",
       "reused": false
     }
   ],
@@ -246,8 +264,8 @@ shortened to one of its six results and one of its four Actions:
   write and register). When `actor` is `user`, the agent asks the person. `errors[].fix` is an Action too.
 - `untrusted[]`: configuration strings, each with its place in the config `inspect --json` shows. Here they are the
   config entries of the bindings that two results left out above are about (`default.BOOKINGS`, `default.API_TOKEN`).
-  An Action names a part of the config by position, not by such a string (`attest`'s `--allow-remote` is the one
-  open exception, issue #15).
+  An Action names a part of the config by position, not by such a string (`attest`'s `--allow-remote` passes a token
+  FlarePlan makes).
 - Exit codes: 0 complete, 1 a counted `fail` (with `--strict`, a draft rule's `fail` does not count; a `fail` a person
   recorded, a manual condition judged to hold, always does, and `check --full` is what evaluates those, so
   `check --strict --full` counts it), 2 usage or input error (`errors[]` gives `did_you_mean` and `fix`;

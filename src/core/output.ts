@@ -45,11 +45,34 @@ const mayBeHidden = (s: string) => containsHomePath(s) || /[0-9a-f]{32}/i.test(s
 const redactPatterns = (s: string) => redactOutput(s, NO_KNOWN_SECRETS);
 
 /**
+ * What an untrusted[] entry, or a field in text output, shows of `s`: redacted, hidden characters and line breaks
+ * cleaned, redacted again, then cut, as the envelope does. A caller that cuts a text itself cuts this.
+ */
+export const shownText = (s: string): string => clean(s, UNTRUSTED_TEXT_MAX, redactPatterns);
+
+/**
+ * What an error's `path` shows, as the JSON printer prints a raw path. One of 300 characters or fewer goes out as it is,
+ * for the printers to redact. A longer one is redacted whole, as the JSON printer redacts a field, and only then cut to
+ * the 300 characters text output shows, so the cut leaves no part of a secret only the whole path shows (one a tab or a
+ * line break splits, say). Unlike shownText, it never shows a line break as a space; the JSON printer's redaction drops
+ * one only where that joins a secret.
+ */
+export const shownErrorPath = (s: string): string => (s.length <= 300 ? s : clip(redactJsonString(s, redactPatterns), 300));
+
+/**
+ * Whether an untrusted[] entry shows `s` in full: nothing clipped, no line break or hidden character replaced, nothing
+ * a pattern redacts. Unlike shownAsIs, a home path or a run of 32 hex digits (a KV namespace ID, say) passes.
+ */
+export function shownInFull(s: string): boolean {
+  return shownText(s) === s;
+}
+
+/**
  * Whether an untrusted[] entry shows `s` exactly as it is: nothing redacted or hidden, no line break or hidden
  * character replaced, nothing clipped. An answer a person copies from it is then the string FlarePlan compares.
  */
 export function shownAsIs(s: string): boolean {
-  return !mayBeHidden(s) && clean(s, UNTRUSTED_TEXT_MAX, redactPatterns) === s;
+  return !mayBeHidden(s) && shownInFull(s);
 }
 
 /** Whether a JSON field (a result's subject, say) shows `s` exactly as it is; JSON keeps line breaks, escaped. */
@@ -183,5 +206,6 @@ export function printEnvelope(
   // JSON redacts every key and string before it is serialized. A pass over the serialized text would read an escape's
   // letter (the n of \n) as part of the next word, redact across it and leave JSON no parser takes.
   if (format === "json") return `${stringifyRedactedJson(env, redact)}\n`;
-  return redact(`${textLines(env, redact).join("\n")}\n`);
+  // Each line apart: a pattern that read across the line break would change the next line (an untrusted[] entry).
+  return `${textLines(env, redact).map(redact).join("\n")}\n`;
 }

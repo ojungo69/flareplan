@@ -493,7 +493,7 @@ describe("decision 22, delta review of 2df5933", () => {
     sb = undefined;
   });
 
-  it("1: the Action blocks every requirement that links the claim, so next --for lists it for each", async () => {
+  it("1: the Action blocks every linked requirement that needs a single winner, so next --for lists it for each", async () => {
     sb = await bookingRepo(CASES[1]!);
     const dir = join(sb.repo, ".flareplan/inputs/requirements");
     const first = await readFile(join(dir, "no-double-booking.yaml"), "utf8");

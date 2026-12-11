@@ -47,6 +47,39 @@ describe("the config reader does not read a string that holds a home path", () =
     expect(unresolvedOf(c)).toEqual([{ key: "kv_namespaces.id", ...HOME }]);
   });
 
+  // Decision 20 reads these, and keeps one only when the config writes it, so other configs keep their digests.
+  const decision20 = (v: string) => ({
+    name: "w",
+    kv_namespaces: [{ binding: "KV", id: ID, preview_id: v }],
+    d1_databases: [{ binding: "DB", database_id: ID, preview_database_id: v }],
+    r2_buckets: [{ binding: "R2", bucket_name: "b", preview_bucket_name: v }],
+    durable_objects: { bindings: [{ name: "DO", class_name: "C", environment: v }] },
+    services: [{ binding: "SVC", service: "s", environment: v, entrypoint: v }],
+  });
+  const decision20Bindings = (v: string) => [
+    { type: "kv", name: "KV", id: ID, preview_id: v, remote: false },
+    { type: "d1", name: "DB", database_id: ID, database_name: null, preview_database_id: v, migrations_dir: null, remote: false },
+    { type: "r2", name: "R2", bucket_name: "b", preview_bucket_name: v, jurisdiction: "default", remote: false },
+    { type: "durable_object", name: "DO", class_name: "C", script_name: null, environment: v },
+    { type: "service", name: "SVC", service: "s", environment: v, entrypoint: v },
+  ];
+
+  it("a preview resource, an environment or an entrypoint: the binding stays, the field is not read (\"\") and is listed under it", () => {
+    const c = read(decision20("/Users/x"));
+    expect(JSON.stringify(c)).not.toContain("/Users/x");
+    // Written, so kept, as "": not read, never left out as if the config did not write it.
+    expect(c.environments[0]!.bindings).toEqual(decision20Bindings(""));
+    const keys = ["kv_namespaces.preview_id", "d1_databases.preview_database_id", "r2_buckets.preview_bucket_name", "durable_objects.environment", "services.environment", "services.entrypoint"];
+    expect(unresolvedOf(c).map((u) => u.key).sort()).toEqual(keys.sort());
+    expect(unresolvedOf(c).every((u) => u.reason === HOME_PATH_REASON)).toBe(true);
+  });
+
+  it("the same fields without a home path are read as written, and nothing is unresolved", () => {
+    const c = read(decision20("example-value"));
+    expect(c.environments[0]!.bindings).toEqual(decision20Bindings("example-value"));
+    expect(unresolvedOf(c)).toEqual([]);
+  });
+
   it("a migrations_pattern that climbs out of the repository into a home directory", () => {
     const c = read({ name: "w", d1_databases: [{ binding: "DB", database_id: ID, migrations_pattern: "../Users/x/*.sql" }] });
     expect(JSON.stringify(c)).not.toContain("/Users/x");

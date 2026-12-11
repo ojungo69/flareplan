@@ -76,9 +76,10 @@
   INSERT の緩和を残さないのは、上の項目のとおり、読まなかったトリガーや制約が、競合の結果そのものを変えるため。
 - Action は理由ごとに一つ（`ask_user`、`actor: user`、`check` を走らせる）。`params` は `env_index` と
   `config_path` だけ（`dirs_differ` は位置の一覧と、その数）。ID は位置で種をまく（`d1.check-then-act#<位置>`。
-  判断 16）。要件が結ばれていれば、結んだすべての要件を止める（`blocking`。`linkedButNotExamined` と同じ。同じ ID の
-  Action は、事実をまたいで `blocking` を合わせる）。そのため、どの要件の `next --for <要件>` にも出て、`check` は
-  `blocked_on_human` になる（PR #26 のレビューの C1 と、その後のレビュー）。`done_when` は、
+  判断 16）。単一の勝者（または不可分な条件付きの書き込み）を求める要件（`ATOMIC_CAPS`）が結ばれていれば、その
+  すべてを止める（`blocking`。`linkedButNotExamined` と同じ。同じ ID の Action は、事実をまたいで `blocking` を
+  合わせる）。そのため、そうした要件のどの `next --for <要件>` にも出て、`check` は `blocked_on_human` になる
+  （PR #26 のレビューの C1 と、その後のレビュー）。`done_when` は、
   成り立ちうる結果で書く。判断 21 の落とし穴のとおり、「文字通りに書く」は、`__proto__` の鍵や形の誤りでは初めから
   真になりうるので使わない。
   - `d1_migrations_config_hidden`: `<位置>` は、オブジェクトの一覧で、どの項目も展開、計算された値、`__proto__` の
@@ -108,8 +109,9 @@
   - `dirs_differ` は、どのディレクトリも全部読み、そのファイルを範囲とダイジェストに持つので、穴にしない。登録した
     テストが通れば、ほかと同じく `pass`（静的には `unknown`）。
 - 穴を数える関数（`codeScanGaps`）は、証明を読むすべての規則が使う。`d1_databases` を読み切れない設定で、通った
-  証明のある結果が変わるので、その版を上げる: `d1.check-then-act` 61、`kv.atomic-requirement` 29、
-  `kv.flag-propagation` 54、`queues.batch-redelivery` 52、`queues.idempotency` 44。
+  証明のある結果が変わるので、その版を上げる: `d1.check-then-act` 62、`kv.atomic-requirement` 30、
+  `kv.flag-propagation` 55、`queues.batch-redelivery` 53、`queues.idempotency` 45。判断 20（PR #24）が `main` で
+  一つずつ上げた番号（61、29、54、52、44）の、さらに次にする（結果が判断 20 のものと違うため）。
 - この判断の外（issue #17 の残り）: 計算された Durable Object の名前、`queues.consumers` の展開、計算された `vars`。
   環境全体が読めない（`*`）ときと、展開が `env` を決めうるときの、名前の書かれていないバインディングの
   マイグレーションも、ここでは扱わない。
@@ -138,7 +140,8 @@
   読み切れない `d1_databases` は `environments[i].d1_databases` で穴になる（C4）。違うディレクトリの環境の一つが
   無いか一部しか読めないときは両方の Action を出し、どの環境も宣言しない D1 のバインディングは事実にならないので、
   何も読まなかったものとして印を付けない（U2。これらは書いた時から通る）。
-- 2df5933 のレビューの後で（先に失敗するのを確かめた）: 同じコードを二つの要件が結ぶとき、Action は両方を止め、
+- 2df5933 のレビューの後で（先に失敗するのを確かめた）: 単一の勝者を求める二つの要件が同じコードを結ぶとき、
+  Action は両方を止め、
   どちらの `next --for` にも出る。`d1_databases[0]` という名前の知らない鍵は穴にしない。`src/index.ts#missing`
   という無い `migrations_dir` も項目の位置で穴になり、通った証明があっても `pass` にならない。空と分かった三つの
   対照は、穴も作らないことを確かめる。

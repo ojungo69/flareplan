@@ -3,15 +3,23 @@ import { Digest, RelPath } from "./common.ts";
 
 /** null when the config does not state it: a spread or computed part in the entry, with no `remote` written after it. */
 const Remote = z.boolean().nullable();
+/**
+ * Set only when the config writes it, so other configs keep their digests. "" when FlarePlan does not read it: not
+ * stated literally (not a string, or an entry with a `__proto__` key may set it), or holding a home path, which alone
+ * also lists the field as unresolved (decision 21). Wrangler's dev paths, the Vitest pool's remote bindings among them,
+ * use a preview resource in place of the other; an environment picks another Worker's script.
+ */
+const WrittenOnly = z.string().optional();
 
 export const Binding = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("kv"), name: z.string(), id: z.string().nullable(), remote: Remote }),
+  z.object({ type: z.literal("kv"), name: z.string(), id: z.string().nullable(), preview_id: WrittenOnly, remote: Remote }),
   z.object({
     type: z.literal("d1"),
     name: z.string(),
     /** null when the config leaves it out (Wrangler finds the database by name); "" when it is not stated literally. */
     database_id: z.string().nullable(),
     database_name: z.string().nullable(),
+    preview_database_id: WrittenOnly,
     migrations_dir: z.string().nullable(),
     /** Set only when the config writes one: a glob Wrangler reads migration files from instead of `migrations_dir/*.sql`. */
     migrations_pattern: z.string().optional(),
@@ -23,6 +31,7 @@ export const Binding = z.discriminatedUnion("type", [
     type: z.literal("r2"),
     name: z.string(),
     bucket_name: z.string().nullable(),
+    preview_bucket_name: WrittenOnly,
     /** "default" when the config leaves it out (Wrangler's default); null when a spread or computed part may set it. */
     jurisdiction: z.string().nullable(),
     remote: Remote,
@@ -34,10 +43,12 @@ export const Binding = z.discriminatedUnion("type", [
     class_name: z.string(),
     /** null when the config leaves it out (the class is this Worker's); "" when it is not stated literally. */
     script_name: z.string().nullable(),
+    environment: WrittenOnly,
     /** Original 0-based index in `durable_objects.bindings` when earlier skipped entries shift normalized positions. */
     raw_index: z.int().min(0).optional(),
   }),
-  z.object({ type: z.literal("service"), name: z.string(), service: z.string() }),
+  /** `entrypoint`: the named export of the service the binding calls. */
+  z.object({ type: z.literal("service"), name: z.string(), service: z.string(), environment: WrittenOnly, entrypoint: WrittenOnly }),
   z.object({
     type: z.literal("var"),
     name: z.string(),

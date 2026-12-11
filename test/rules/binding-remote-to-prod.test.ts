@@ -300,6 +300,8 @@ export default { name: "example-app", env: { staging: { services: [{ ...s, bindi
     const bare = { ...c, dynamic: [], environments: c.environments.map((e) => ({ ...e, unresolved: [] })) };
     expect(remoteRefusal(model({ config: bare }), [], new Set(), OBL)?.infos).toEqual([
       expect.objectContaining({ code: "E_REMOTE_BINDING", path: "cloudflare.config.ts#env.staging.kv_namespaces", expected: expect.stringContaining("cannot tell"), got: "BOOKINGS" }),
+      // The spread may set the namespace ID too: the line cannot show the target (decision 20).
+      expect.objectContaining({ code: "E_REMOTE_BINDING", path: "cloudflare.config.ts#env.staging.kv_namespaces", got: "not_shown_in_full" }),
     ]);
   });
 });

@@ -109,6 +109,8 @@ export interface Row {
   absent?: string;
   /** For a path read but never shown: its target is not there, so neither run ends complete. */
   missing?: true;
+  /** A value the plain config writes: read, so inspect shows it (a field only some configs write, say). */
+  shown?: string;
 }
 
 /** No command prints the text, and none lists an empty untrusted entry (a value not read has no text to show). */
@@ -143,6 +145,8 @@ export async function expectUnread(row: Row): Promise<void> {
   expect.soft(plain.check!.env.state, "check without the home path").toBe("complete");
   expect.soft(plain.check!.exit, "check's exit without the home path").toBe(0);
   expect.soft(checkResults(plain.check).filter((r) => r.rule === "config.coverage"), "config.coverage without the home path").toEqual([]);
+  // The value must appear in the config result inspect returns, not only in its untrusted[] (review of PR #24, C12).
+  if (row.shown) expect.soft(JSON.stringify(plain.inspect!.env.results[0]), "inspect shows the value without the home path").toContain(row.shown);
 }
 
 /**
@@ -217,6 +221,13 @@ export const FIELD_ROWS: Row[] = [
   { key: "durable_objects.class_name", what: "a Durable Object class_name", home: { config: { ...TOP, durable_objects: { bindings: [{ name: "D", ...DO, class_name: `${H}/C` }] } } }, plain: { config: bindingConfig("durable_objects", "D") } },
   { key: "durable_objects.script_name", what: "a Durable Object script_name", home: { config: { ...TOP, durable_objects: { bindings: [{ name: "D", ...DO, script_name: `${H}/s` }] } } }, plain: { config: bindingConfig("durable_objects", "D") } },
   { key: "services.service", what: "a service binding's service", home: { config: { ...TOP, services: [{ binding: "S", service: `${H}/svc` }] } }, plain: { config: bindingConfig("services", "S") } },
+  // Decision 20's fields: the resource Wrangler's dev paths use in place of the other, and what picks another Worker.
+  { key: "kv_namespaces.preview_id", what: "a KV preview_id", home: { config: { ...TOP, kv_namespaces: [{ binding: "KV", id: KV_ID, preview_id: `${H}/ns` }] } }, plain: { config: { ...TOP, kv_namespaces: [{ binding: "KV", id: KV_ID, preview_id: "0000000000000000000000000000000d" }] } }, shown: "0000000000000000000000000000000d" },
+  { key: "d1_databases.preview_database_id", what: "a D1 preview_database_id", home: { config: d1({ preview_database_id: `${H}/db` }) }, plain: { config: d1({ preview_database_id: "00000000-0000-4000-8000-0000000000d2" }) }, shown: "00000000-0000-4000-8000-0000000000d2" },
+  { key: "r2_buckets.preview_bucket_name", what: "an R2 preview_bucket_name", home: { config: { ...TOP, r2_buckets: [{ binding: "R2", bucket_name: R2, preview_bucket_name: `${H}/b` }] } }, plain: { config: { ...TOP, r2_buckets: [{ binding: "R2", bucket_name: R2, preview_bucket_name: "example-preview-bucket" }] } }, shown: "example-preview-bucket" },
+  { key: "durable_objects.environment", what: "a Durable Object's environment", home: { config: { ...TOP, durable_objects: { bindings: [{ name: "D", ...DO, environment: `${H}/e` }] } } }, plain: { config: { ...TOP, durable_objects: { bindings: [{ name: "D", ...DO, environment: "example-do-env" }] } } }, shown: "example-do-env" },
+  { key: "services.environment", what: "a service binding's environment", home: { config: { ...TOP, services: [{ binding: "S", service: SVC, environment: `${H}/e` }] } }, plain: { config: { ...TOP, services: [{ binding: "S", service: SVC, environment: "example-svc-env" }] } }, shown: "example-svc-env" },
+  { key: "services.entrypoint", what: "a service binding's entrypoint", home: { config: { ...TOP, services: [{ binding: "S", service: SVC, entrypoint: `${H}/E` }] } }, plain: { config: { ...TOP, services: [{ binding: "S", service: SVC, entrypoint: "ExampleEntrypoint" }] } }, shown: "ExampleEntrypoint" },
   { key: "queues.consumers", what: "a consumer's queue", home: { config: consumers([{ queue: `${H}/q`, dead_letter_queue: DLQ }, { queue: DLQ }]) }, plain: { config: consumers([{ queue: Q, dead_letter_queue: DLQ }, { queue: DLQ }]) } },
   { key: "queues.consumers", what: "a consumer's dead letter queue", home: { config: consumers([{ queue: Q, dead_letter_queue: `${H}/dlq` }, { queue: DLQ }]) }, plain: { config: consumers([{ queue: Q, dead_letter_queue: DLQ }, { queue: DLQ }]) } },
   { key: "secrets", what: "a required secret", home: { config: { ...TOP, secrets: { required: [`${H}/S`] } } }, plain: { config: { ...TOP, secrets: { required: ["S"] } } } },
