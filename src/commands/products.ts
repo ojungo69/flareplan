@@ -1,8 +1,10 @@
+import { isShareableSourceUrl } from "../collect/sources/public-text.ts";
 import { makeAction } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
 import type { Fetcher } from "../core/io.ts";
 import { type EnvelopeParts, shownAsIs } from "../core/output.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
+import { loadSeedFacts } from "../discover/catalog.ts";
 import { indexHealth } from "../discover/listing-changes.ts";
 import { isProductId, productHomeUrl } from "../discover/product-id.ts";
 import { INDEX_SOURCES, type IndexedProduct, type ProductIndex, readProductIndex } from "../discover/product-index.ts";
@@ -35,9 +37,26 @@ function sourceActions(index: ProductIndex): Action[] {
   }));
 }
 
-function reference(untrusted: Untrusted[], source: string, text: string): string {
-  untrusted.push({ source, text, provenance: "documented" });
+function reference(untrusted: Untrusted[], source: string, text: string, provenance: Untrusted["provenance"] = "documented"): string {
+  untrusted.push({ source, text, provenance });
   return source;
+}
+
+function catalogHint(query: LocalQuery, url: string, prefix: string, untrusted: Untrusted[]) {
+  const hint = query.hints.get(url);
+  if (!hint) return undefined;
+  const claims = hint.capabilities.map(({ capability, condition, fact_ids }, i) => {
+    const key = `${prefix}.catalog_hint.claims[${i}]`;
+    const condition_ref = condition === null ? null : reference(untrusted, key + ".condition", condition, "inferred");
+    const facts = fact_ids.map((id, j) => {
+      const fact = loadSeedFacts().find(f => f.id === id);
+      const url_ref = fact && isShareableSourceUrl(fact.url) && shownAsIs(fact.url)
+        ? reference(untrusted, `${key}.facts[${j}].url`, fact.url) : null;
+      return { id, fetched_at: fact?.fetched_at ?? null, url_ref };
+    });
+    return { capability, condition_ref, facts };
+  });
+  return { source: "packaged_catalog", provenance: "inferred", checked_at: hint.checked_at, claims };
 }
 
 function productItem(p: IndexedProduct, row: number, untrusted: Untrusted[], query: LocalQuery) {
@@ -64,7 +83,8 @@ function productItem(p: IndexedProduct, row: number, untrusted: Untrusted[], que
   }));
   const page_ref = ref("url", p.url);
   const page = p.kind === "commercial" ? { commercial_page_ref: page_ref } : { docs_ref: page_ref };
-  return { slug: p.slug, kind: p.kind, name_ref, description_ref, category_ref, page_ref, ...page, listing_count: p.listings.length, listing_matches, listings };
+  const catalog_hint = catalogHint(query, p.url, prefix, untrusted);
+  return { slug: p.slug, kind: p.kind, name_ref, description_ref, category_ref, page_ref, ...page, listing_count: p.listings.length, listing_matches, listings, catalog_hint };
 }
 
 function scopeSummary(index: ProductIndex): string {

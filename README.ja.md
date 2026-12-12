@@ -12,7 +12,7 @@ FlarePlan は、プロジェクトの要件から Cloudflare のサービスを�
 
 ## インストール
 
-このタグは Node.js 22.18 以降と pnpm 12.28.0 で使えます。公開タグから直接使うには、エージェントを起動するターミナルで次を実行します。
+GitHub の公開タグから4つのプラグインを使えます。必要なのは Node.js 22.18 以降と pnpm 12.28.0 です。npm へのログインや FlarePlan のグローバルインストールは不要です。エージェントを起動するターミナルで次を実行します。
 
 ```sh
 git clone --depth 1 --branch v0.4.0 https://github.com/ojungo69/flareplan.git
@@ -60,7 +60,13 @@ flareplan products search --query "Workers" --archive --archive-page 2 --publica
 
 2026年12月12日の点検では、文書149項目と販売68項目を合わせた**217の掲載ID**のうち、213件から直接引用でき、4件は関連資料のみでした。能力と根拠をあらかじめ整理したカタログは13製品・19能力です。他の製品にも、プロジェクトで確認した引用と `project-*` の能力を結び付けられます。[全件点検の記録](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md)・[公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
-## 何に使うか
+## 公式ツールとどう使い分けるか
+
+一度の相談で候補を絞り、最新の仕様を調べて実装するなら、[Cloudflare 公式スキル](https://github.com/cloudflare/skills/tree/main/skills/cloudflare)と[公式 MCP](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/)から始められます。FlarePlan は、その判断をプロジェクトのコードや要件と照らし合わせ、後から検証するときに役立ちます。
+
+たとえば、二重予約を防ぐために D1 への条件付き書き込みを採用し、KV 単独の案を見送ったとします。見送った根拠の引用が消えたら、`sources sync` と `changes` で当時の理由をたどれます。[予約の検証例](https://github.com/ojungo69/flareplan/blob/main/evals/dev/10-rejection-reason-changed/case.yaml)
+
+標準のプラグインは公開情報の検索と比較に使えます。要件の記録と再検証には CLI か、[対象プロジェクトを `--repo` で指定した MCP](docs/mcp-clients.md#search-and-compare-products) を使います。
 
 プロジェクトでは、`start` で要件を記録し、`discover` で候補を比較し、`review` で選んだ構成と根拠を残します。たとえば「標準の Git クライアントで複製できるリポジトリが必要」という要件なら、製品名を指定しなくても Cloudflare Artifacts が候補になります。対応する Git 操作と GA の発表にはそれぞれ別の根拠があります。
 
@@ -268,7 +274,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 50 件中 0 件、critical も 50 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |
-| 別担当の課題での B/C 比較 | 6 件とも引き分け、n = 6 | `docs/eval/bc-comparison.md`、手順 `docs/eval/bc-protocol.md` |
+| 公式スキル、Docs MCP、チェックリストなどに当時の FlarePlan を追加した単発レビューの比較 | 6件とも同点。複数回の作業にまたがる再検証は評価の対象外 | [結果](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md)・[手順](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## 限界
 

@@ -32,6 +32,25 @@ a follow-up Action for every listing-only result.
 [global documentation index](https://developers.cloudflare.com/llms.txt),
 [commercial portfolio](https://www.cloudflare.com/products/).
 
+## Finding a product from a requirement
+
+On December 12 we searched the same 217-entry snapshot with the v0.4.0 search and the updated search.
+For each capability, we combined its English and Japanese lexicon entries, removed duplicates within that
+capability and looked for at least one corresponding product URL in the first five results. We used the
+updated set of 205 expressions for both runs, including two new Japanese variants. The tagged version found
+a match for 77 expressions and the updated version for 205. The regression runs in
+[`test/discover/catalog.test.ts`](../../test/discover/catalog.test.ts).
+
+This checks whether the search can retrieve its own catalog entries. It does not measure how often an agent
+chooses a suitable architecture for a new project. The [single-session comparison](bc-comparison.md) tested
+that earlier review workflow with a different protocol.
+
+In a live search for `同じ予約枠の二重予約を防ぐ`, the tag returned 29 listings without D1 or Durable Objects.
+The updated search returned D1, Durable Objects and R2 with different conditions. The R2 hint concerns
+creating a key only if it does not already exist. The live comparison of D1, KV and Durable Objects found no
+matching excerpts for that query. All three results kept `fit: "not_assessed"` and an action to inspect the
+documentation.
+
 ## Blog and release announcements
 
 The 0.4.0 public CLI also checked for announcements on December 12. The recent Blog RSS held 20 items. Searching their titles and summaries for `packfiles` found zero matches. Searching the visible article text in the same feed found one. The result identified a body match in Cloudflare's December 10 article about scaling Git storage. [Cloudflare Blog article](https://blog.cloudflare.com/scaling-artifacts-to-40-million-repos/)

@@ -17,6 +17,9 @@ locally. The default plugin connection has no project directory.
 1. Pass the project's requirement as `query` to `flareplan_products`. To browse the inventory, omit `query`.
    Follow `next_offset` for more rows. Read each index's origin, date and status to tell whether the Developers
    Directory, docs index and commercial product portfolio were read live or supplied by a packaged snapshot.
+   A `catalog_hint` links an inferred need to a dated catalog entry. Check each claim's `condition_ref` and
+   its facts' `url_ref` in `untrusted[]`. Confirm the conditions in the project and the current source before
+   recommending the product. The hint alone leaves project fit open.
 2. When selecting a service for a new design, checking a recent launch or changed capability, or looking
    for a missing candidate, give `flareplan_products` a short topic as `query` and set `archive: true`. Inspect the returned source coverage, including the Blog archive and
    additional Changelog pages. For a quick check of recent feeds and Wrangler releases, use `updates: true`.

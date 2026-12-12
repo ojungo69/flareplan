@@ -63,6 +63,16 @@ async function refused(client: Client, name: string, args: Record<string, unknow
 }
 
 describe("local MCP stdio", () => {
+  it("shows the inferred storage lead in Japanese before opening a project", async () => {
+    const client = await connect();
+    const { e } = await call(client, "products", { query: "画像を保存したい", limit: 1 });
+    expect(e.results[0]).toMatchObject({
+      items: [{ slug: "r2", catalog_hint: { provenance: "inferred", claims: [{ capability: "object-storage", condition_ref: null }] } }],
+    });
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    expect(await readdir(tmp)).not.toContain("state");
+  });
+
   it.each([false, true])("lists and calls a catalog without a workspace (modern = %s)", async (modern) => {
     const client = await connect([], modern);
     const { tools } = await client.listTools();

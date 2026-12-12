@@ -6,6 +6,10 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Product search can find candidates for requirements such as preventing double bookings, even when a product's short description omits the requirement. Search and comparison report inferred catalog hints with conditions and dated source links. Japanese phrases keep their English translations together, and product IDs next to Japanese particles remain searchable.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

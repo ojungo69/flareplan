@@ -12,7 +12,7 @@ FlarePlan runs locally as a **plugin for Codex, Claude Code, Grok Build or Antig
 
 ## Install
 
-Use Node.js 22.18 or later. To run the plugins directly from this release, clone the public tag and expose its two launchers in the terminal that will start your agent. This tag uses pnpm 12.28.0, as pinned in `package.json`.
+All four plugins run from the public GitHub tag with Node.js 22.18 or later and pnpm 12.28.0. You can skip npm login and a global FlarePlan install. Run these commands in the terminal that will start your agent.
 
 ```sh
 git clone --depth 1 --branch v0.4.0 https://github.com/ojungo69/flareplan.git
@@ -60,7 +60,13 @@ A dated Blog or Changelog entry can establish when Cloudflare announced a produc
 
 The December 12, 2026 audit found **217 listing IDs** across 149 documentation roots and 68 commercial listings. Of these, 213 yielded direct quotations and four yielded related material only. The bundled capability catalog covers 13 products and 19 capabilities. You can register a quotation and approve a `project-*` capability for another product. [Coverage report](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md) · [Live source checks](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
-## What it is for
+## When to use FlarePlan alongside Cloudflare's tools
+
+For a one-off product recommendation, a current specification or implementation help, start with [Cloudflare's skill](https://github.com/cloudflare/skills/tree/main/skills/cloudflare) and [official MCP servers](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/). FlarePlan helps you check that choice against your project and revisit it later.
+
+Suppose you choose a conditional D1 write to prevent double bookings and rule out KV alone. If the quoted passage behind that rejection disappears, `sources sync` and `changes` can surface the original reason for review. [Booking example](https://github.com/ojungo69/flareplan/blob/main/evals/dev/10-rejection-reason-changed/case.yaml)
+
+The default plugin searches and compares public information. To record and recheck requirements, use the CLI or [pin the MCP server to a project with `--repo`](docs/mcp-clients.md#search-and-compare-products).
 
 For a project decision, `start` records the requirement, `discover` compares options, and `review` ties the selected design to its evidence. For example, a need for repositories that standard Git clients can clone brings up Cloudflare Artifacts. The catalog records the supported Git operations separately from the GA announcement.
 
@@ -328,7 +334,7 @@ shortened to one of its six results and one of its four Actions:
 | False positives on 12 official Cloudflare templates | fail 0 of 50, critical 0 of 50 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |
-| Held-out B/C comparison | 6 of 6 ties, n = 6 | `docs/eval/bc-comparison.md`, protocol `docs/eval/bc-protocol.md` |
+| Adding the then-current FlarePlan to official skills, Docs MCP, a checklist and other aids in single-session reviews | All six tasks tied. The study excluded multi-session rechecks. | [Results](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md) and [protocol](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## Limits
 
