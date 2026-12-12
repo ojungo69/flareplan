@@ -387,6 +387,91 @@ describe("verify", () => {
   });
 });
 
+describe("verifyAndLoad", () => {
+  const decisionFixture = JSON.parse(readFileSync(fileURLToPath(new URL("../../fixtures/schema/Decision.json", import.meta.url)), "utf8"));
+  const { kind: _dk, schema_version: _ds, revision: _dr, parent_revision: _dp, updated_at: _du, updated_by: _db, ...decisionContent } = decisionFixture;
+  const impactFixture = JSON.parse(readFileSync(fileURLToPath(new URL("../../fixtures/schema/ChangeImpact.json", import.meta.url)), "utf8"));
+  const { kind: _ik, schema_version: _is, revision: _ir, parent_revision: _ip, updated_at: _iu, updated_by: _ib, ...impactContent } = impactFixture;
+
+  it("returns empty problems and empty records on an uninitialized ledger", async () => {
+    const ledger = await openLedger(root);
+    expect(await ledger.verifyAndLoad()).toEqual({
+      problems: [],
+      records: { SourceFact: [], Decision: [], ChangeImpact: [] },
+    });
+  });
+
+  it("returns identical problems and sorted records as verify() + list() across >16 records and all kinds", async () => {
+    const ledger = await openLedger(root);
+    // Write 24 facts in reverse order to exercise bounded concurrency (cap 16) and deterministic sorting.
+    for (let i = 23; i >= 0; i--) {
+      const id = `SF-batch-${String(i).padStart(2, "0")}`;
+      await ledger.write("SourceFact", fact({ id }), { expectRevision: null, actor: "flareplan", now: NOW });
+    }
+    await ledger.write("Decision", { ...decisionContent, id: "DEC-z-second" }, { expectRevision: null, actor: "flareplan", now: NOW });
+    await ledger.write("Decision", { ...decisionContent, id: "DEC-a-first" }, { expectRevision: null, actor: "flareplan", now: NOW });
+    await ledger.write("ChangeImpact", { ...impactContent, id: "IMP-b-second" }, { expectRevision: null, actor: "flareplan", now: NOW });
+    await ledger.write("ChangeImpact", { ...impactContent, id: "IMP-a-first" }, { expectRevision: null, actor: "flareplan", now: NOW });
+
+    const loaded = await ledger.verifyAndLoad();
+    expect(loaded.problems).toEqual(await ledger.verify());
+    expect(loaded.problems).toEqual([]);
+    expect(loaded.records.SourceFact).toEqual(await ledger.list("SourceFact"));
+    expect(loaded.records.Decision).toEqual(await ledger.list("Decision"));
+    expect(loaded.records.ChangeImpact).toEqual(await ledger.list("ChangeImpact"));
+    expect(loaded.records.SourceFact.map((f) => f.id)).toEqual(
+      Array.from({ length: 24 }, (_, i) => `SF-batch-${String(i).padStart(2, "0")}`),
+    );
+    expect(loaded.records.Decision.map((d) => d.id)).toEqual(["DEC-a-first", "DEC-z-second"]);
+    expect(loaded.records.ChangeImpact.map((c) => c.id)).toEqual(["IMP-a-first", "IMP-b-second"]);
+  });
+
+  it("retains schema-valid out_of_band_edit records while reporting the problem", async () => {
+    const ledger = await openLedger(root);
+    await ledger.write("SourceFact", fact({ id: "SF-a-edited" }), { expectRevision: null, actor: "flareplan", now: NOW });
+    await ledger.write("SourceFact", fact({ id: "SF-b-extra-key" }), { expectRevision: null, actor: "flareplan", now: NOW });
+    const editedFile = join(root.ledger, "facts", "SF-a-edited.json");
+    await writeFile(editedFile, (await readFile(editedFile, "utf8")).replace("all plans", "paid plans only"));
+    const extraFile = join(root.ledger, "facts", "SF-b-extra-key.json");
+    await writeFile(extraFile, JSON.stringify({ ...JSON.parse(await readFile(extraFile, "utf8")), extra: "hand-added" }));
+
+    const loaded = await ledger.verifyAndLoad();
+    expect(loaded.problems).toEqual(await ledger.verify());
+    expect(loaded.problems).toEqual([
+      { id: "SF-a-edited", file: "ledger/facts/SF-a-edited.json", problem: "out_of_band_edit" },
+      { id: "SF-b-extra-key", file: "ledger/facts/SF-b-extra-key.json", problem: "out_of_band_edit" },
+    ]);
+    expect(loaded.records.SourceFact).toEqual(await ledger.list("SourceFact"));
+  });
+
+  it("reports bad_schema, bad_id, symlink, and missing_event identically to verify() and excludes invalid files from records", async () => {
+    const ledger = await openLedger(root);
+    const intact = await ledger.write("SourceFact", fact({ id: "SF-a-intact" }), { expectRevision: null, actor: "flareplan", now: NOW });
+    const missingEvt = await ledger.write("SourceFact", fact({ id: "SF-m-missing-evt" }), { expectRevision: null, actor: "flareplan", now: NOW });
+    // Drop the last event line so SF-m-missing-evt has missing_event.
+    const eventsPath = join(root.ledger, "events.jsonl");
+    const lines = (await readFile(eventsPath, "utf8")).trimEnd().split("\n");
+    await writeFile(eventsPath, `${lines.slice(0, -1).join("\n")}\n`);
+
+    const factsDir = join(root.ledger, "facts");
+    await writeFile(join(factsDir, "SF-b-broken.json"), "{ not json");
+    await writeFile(join(factsDir, "SF-c-renamed.json"), JSON.stringify(intact));
+    await symlink("SF-a-intact.json", join(factsDir, "SF-d-link.json"));
+    await writeFile(join(factsDir, "notes.txt"), "stray");
+
+    const loaded = await ledger.verifyAndLoad();
+    expect(loaded.problems).toEqual(await ledger.verify());
+    expect(loaded.problems).toEqual([
+      { id: "SF-b-broken", file: "ledger/facts/SF-b-broken.json", problem: "bad_schema" },
+      { id: "SF-c-renamed", file: "ledger/facts/SF-c-renamed.json", problem: "bad_id" },
+      { id: "SF-d-link", file: "ledger/facts/SF-d-link.json", problem: "bad_schema" },
+      { id: "notes.txt", file: "ledger/facts/notes.txt", problem: "bad_id" },
+      { id: "SF-m-missing-evt", file: "ledger/facts/SF-m-missing-evt.json", problem: "missing_event" },
+    ]);
+    expect(loaded.records.SourceFact).toEqual([intact, missingEvt]);
+  });
+});
+
 describe("confinement", () => {
   it("refuses to write through a symlinked ledger directory", async () => {
     const outside = join(base, "outside");
