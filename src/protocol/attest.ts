@@ -263,8 +263,45 @@ const FORBIDDEN_ARG = /^(?:-c|-e|--eval)(?:=|$)/;
 // Names the negative control may not set: credentials, and what changes the runner rather than the code under test,
 // since failing the runner itself would fake a "failed as expected".
 const CREDENTIAL_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|AUTH|PRIVATE|^CLOUDFLARE_|^CF_/i;
-const RUNNER_NAME =
-  /^(?:PATH|HOME|TMPDIR|TMP|TEMP|CI|UPDATE_SNAPSHOT|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|(?:NODE|V8|UV|SSL|OPENSSL|XDG|FLAREPLAN|NPM|PNPM|LD|DYLD|WRANGLER|MINIFLARE|WORKERD|TSX|ESBUILD|BUN|DENO)_.*|VITEST.*)$/i;
+const RUNNER_EXACT_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "CI",
+  "UPDATE_SNAPSHOT",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+]);
+const RUNNER_NAME_PREFIXES = [
+  "NODE_",
+  "V8_",
+  "UV_",
+  "SSL_",
+  "OPENSSL_",
+  "XDG_",
+  "FLAREPLAN_",
+  "NPM_",
+  "PNPM_",
+  "LD_",
+  "DYLD_",
+  "WRANGLER_",
+  "MINIFLARE_",
+  "WORKERD_",
+  "TSX_",
+  "ESBUILD_",
+  "BUN_",
+  "DENO_",
+  "VITEST",
+] as const;
+
+function isRunnerEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return RUNNER_EXACT_NAMES.has(upper) || RUNNER_NAME_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 /** An --allow-remote item of this form is a token (decision 20), never a name. */
@@ -307,7 +344,7 @@ export function checkControlEnv(env: Record<string, string>, path = "negative_co
     if (name === NEGATIVE_CONTROL_VAR) {
       throw notAllowed(name, `nothing for ${NEGATIVE_CONTROL_VAR}: attest sets ${NEGATIVE_CONTROL_VAR}=1 itself on the negative-control run, so remove it from negative_control.env`, path);
     }
-    if (!ENV_NAME.test(name) || CREDENTIAL_NAME.test(name) || RUNNER_NAME.test(name)) {
+    if (!ENV_NAME.test(name) || CREDENTIAL_NAME.test(name) || isRunnerEnvName(name)) {
       throw notAllowed(name, "a negative-control variable for the code under test: no credentials and no runner settings", path);
     }
   }
