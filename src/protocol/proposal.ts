@@ -15,7 +15,7 @@ import type { DiscoverResult, Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
 import type { Requirement, SourceFact } from "../core/schema/records.ts";
 import { discover } from "../discover/discover.ts";
-import { hasGlob } from "./attest.ts";
+import { checkControlEnv, hasGlob } from "./attest.ts";
 import { allowedCodeGlob, normalizeCodeGlob } from "./code-watch.ts";
 import { withEditLock } from "./requirements.ts";
 
@@ -287,6 +287,14 @@ export function validateProposal(p: unknown, m: Model): ErrorInfo[] {
     for (const [j, o] of (c.obligations ?? []).entries()) {
       if (hasGlob(o.test.file)) {
         problems.push({ code: "E_VALIDATION", path: `/candidates/${i}/obligations/${j}/test/file`, expected: "a test file path without glob characters: node --test reads it as a glob and runs other files", got: o.test.file });
+      }
+      if (o.negative_control) {
+        try {
+          checkControlEnv(o.negative_control.env, `/candidates/${i}/obligations/${j}/negative_control/env`);
+        } catch (e) {
+          if (e instanceof FlareplanError) problems.push(...e.infos);
+          else throw e;
+        }
       }
     }
     for (const [j, cl] of c.claims.entries()) {
