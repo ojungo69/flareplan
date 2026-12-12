@@ -149,6 +149,28 @@ describe("inspect", () => {
     expect(calls).toEqual([]);
   });
 
+  it("compares the final visible strings after an account lookup shortens a common prefix", async () => {
+    const shared = [ACCOUNT_ID, "x".repeat(133), "y".repeat(133)].join("/");
+    const config = {
+      name: "booking-api", main: "src/index.ts", account_id: ACCOUNT_ID,
+      d1_databases: ["one", "two"].map((name, i) => ({
+        binding: "DB" + i, database_name: "slots" + i, database_id: "placeholder-" + i,
+        migrations_pattern: shared + "/" + name + "/*.sql",
+      })),
+    };
+    await writeFile(join(repo, "wrangler.jsonc"), JSON.stringify(config));
+    const fake = replayExec(FIXTURE("account/basic"));
+    const before = await run("inspect", [], fake);
+    expect(before.env.untrusted.filter(u => u.text === shared)).toHaveLength(1);
+    const after = await run("inspect", ["--account"], fake);
+    expect(after.env.errors).toEqual([]);
+    const displayed = shared.replace(ACCOUNT_ID, "<account>");
+    expect(after.env.untrusted.filter(u => u.text.startsWith(displayed)).map(u => u.text)).toEqual([
+      displayed + "/one/*.sql", displayed + "/two/*.sql",
+    ]);
+    expect(after.out).not.toContain(ACCOUNT_ID);
+  });
+
   it("saves the snapshot that check then reads", async () => {
     const inspect = await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")));
     expect(inspect.exit).toBe(0);

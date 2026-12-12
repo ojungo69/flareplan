@@ -1,4 +1,4 @@
-import { makeAction } from "../core/actions.ts";
+import { makeAction, reviewSourceAction } from "../core/actions.ts";
 import { ID_MAX } from "../core/ids.ts";
 import type { EvidenceRef } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -112,7 +112,7 @@ export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
   summary:
     "Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected.",
-  version: 18,
+  version: 19,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -123,6 +123,7 @@ export const evidenceIntegrity: Rule = {
     "A Worker settings listing covers its named Worker. An unmatched R2 observation is unknown because the reference does not specify a jurisdiction.",
     "A code key whose file the code scan could not examine is unknown, never fail.",
     "A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.",
+    "A quotation whose context changed stays unknown until a person reviews it, even when the page still contains the quotation.",
     "A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.",
     "A selected option supporting a must requirement with a project-specific capability needs a cited fact linked to that capability for one of its products. Losing the last such link makes its evidence unknown.",
   ],
@@ -139,6 +140,7 @@ export const evidenceIntegrity: Rule = {
       const missingCode: string[] = [];
       const missingObs: string[] = [];
       const notCurrent: string[] = [];
+      const review = new Set<string>();
       const retired: string[] = [];
       const setAside: string[] = [];
       let otherSnapshot = 0; // cites a snapshot that is not the one loaded, or none is
@@ -158,6 +160,8 @@ export const evidenceIntegrity: Rule = {
             setAside.push(ref.fact);
           } else if (f.freshness !== "current") {
             notCurrent.push(ref.fact);
+          } else if (f.needs_review) {
+            review.add(ref.fact);
           }
         } else if ("code" in ref) {
           if (!codeKeys.has(ref.code)) {
@@ -255,6 +259,7 @@ export const evidenceIntegrity: Rule = {
       }
       const actions = [
         ...projectActions,
+        ...[...review].map(id => reviewSourceAction(id, [d.id])),
         ...notCurrent.map((id) =>
           makeAction(`evidence.integrity:${id}`, {
             kind: "fetch_source",
@@ -281,7 +286,7 @@ export const evidenceIntegrity: Rule = {
           const kept = m.facts.get(id)!.set_aside!.kept;
           // The kept fact may have gone stale, been retired or been set aside since: citing it would fail the next check.
           const k = m.facts.get(kept);
-          const citable = k !== undefined && k.freshness === "current" && !k.retired && !k.set_aside;
+          const citable = k !== undefined && k.freshness === "current" && !k.needs_review && !k.retired && !k.set_aside;
           return makeAction(`evidence.integrity:${d.id}:set-aside:${id}`, {
             kind: "resolve_conflict",
             actor: "agent",
@@ -330,6 +335,7 @@ export const evidenceIntegrity: Rule = {
       if (actions.length > 0) {
         const factSummary = [
           `${notCurrent.length} cited facts are not current`,
+          ...(review.size ? [`${review.size} cited facts need review`] : []),
           ...(retired.length > 0 ? [`${retired.length} cited facts are retired`] : []),
           ...(setAside.length > 0 ? [`${setAside.length} cited facts were set aside for another`] : []),
         ].join(", ");

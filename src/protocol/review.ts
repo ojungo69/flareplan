@@ -17,7 +17,7 @@ import type { CheckResult, Decision, DecisionDeps, Obligation } from "../core/sc
 import { type MadrLang, madrLangOf, renderMadr } from "../report/madr.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { configUntrusted } from "../rules/config-untrusted.ts";
-import { isSecretsFile } from "./attest.ts";
+import { checkControlEnv, isSecretsFile } from "./attest.ts";
 import { CODE_GLOBS_VERSION, codeWatchDigest, isLegacyIncompatibleCodeGlob, matchesCodeGlob, normalizeCodePath } from "./code-watch.ts";
 import { assertProposalDigestLocked, codeFile, currentBase, factDigest, notExamined, type ProposalBase, proposalFile, readBase, validateProposal, writeBaseLocked } from "./proposal.ts";
 import { withEditLock } from "./requirements.ts";
@@ -67,6 +67,7 @@ async function obligationsOf(root: StateRoot, p: ProposalInput, decisionId: stri
   const out: Obligation[] = [];
   for (const [i, c] of p.candidates.entries()) {
     for (const [j, o] of (c.obligations ?? []).entries()) {
+      if (o.negative_control) checkControlEnv(o.negative_control.env, `/candidates/${i}/obligations/${j}/negative_control/env`);
       const at = `/candidates/${i}/obligations/${j}/test/file`;
       const secrets = () => new FlareplanError("E_NOT_ALLOWED", { path: at, expected: "a test file, never .dev.vars or .env*", got: "secrets_file" });
       // An obligation names a test the agent has already written (spec §5 step 4); its digest is recorded.

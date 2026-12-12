@@ -3,6 +3,9 @@ Copyright 2026 The FlarePlan authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
+The announcement reader uses Marked, installed as a separate npm dependency. Its license file includes the MIT license and the upstream Markdown attribution and terms:
+https://github.com/markedjs/marked/blob/v18.4.1/LICENSE
+
 It includes the third-party material below, which keeps its own license.
 
 1. Quotations in catalog/facts.seed.json (shipped in the npm package) and in
