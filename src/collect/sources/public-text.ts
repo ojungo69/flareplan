@@ -1,4 +1,4 @@
-import { containsHomePath } from "../../core/home-path.ts";
+import { containsHomePath, UNSAFE_CHARS } from "../../core/home-path.ts";
 import { cleanStoredReason, redactOutput } from "../../core/redact.ts";
 import type { SourceFact } from "../../core/schema/records.ts";
 
@@ -14,9 +14,16 @@ export function redactSourceText(text: string): string {
   });
 }
 
-/** Decide on the complete source field before shortening it for a record or the display. */
+const hidden = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+const publicForm = (text: string) => !/[a-f0-9]{32}/i.test(text) && redactSourceText(text) === text;
+
+/** Check the original and the two forms the output printer builds when it drops control characters. */
 export function isShareableSourceText(text: string): boolean {
-  return !containsHomePath(text) && !/[a-f0-9]{32}/i.test(text) && redactSourceText(text) === text;
+  if (containsHomePath(text) || !publicForm(text)) return false;
+  const collapsed = text.replace(hidden, "");
+  if (collapsed === text) return true;
+  const shown = text.replace(/[\t\n\r]+/g, " ").replace(hidden, "");
+  return publicForm(collapsed) && (shown === collapsed || publicForm(shown));
 }
 
 export function isShareableSourceUrl(url: string): boolean {

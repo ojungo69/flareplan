@@ -1,3 +1,4 @@
+import { storedPath } from "../core/pinned-repo.ts";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import * as z from "zod";
@@ -66,7 +67,7 @@ function parseStore(text: string): Suppression[] {
 }
 
 async function withStore<T>(root: StateRoot, use: (store: { path: string; sealPath: string; text: string | null; current: Digest | null }) => Promise<T>): Promise<T> {
-  const name = `suppressions-${sha256Hex(root.root)}`;
+  const name = `suppressions-${sha256Hex(storedPath(root.root))}`;
   const lock = `${name}.lock`;
   const release = await acquireLock(await safePath(root.privateDir, lock), 5_000, lock);
   try {

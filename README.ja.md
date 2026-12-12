@@ -37,6 +37,7 @@ flareplan products search --query "Git repositories" --updates --json
 同梱済みの能力に加え、`project-isolated-execution` のようなプロジェクト固有の能力も使えます。
 `sources add` で製品固有の公式ドキュメントまたは販売ページの引用を登録し、確認した人が端末で `catalog link <slug> --capability <id> --fact <SF-id>` を実行します。
 承認はそのチェックアウトと確認時の根拠に結び付きます。`catalog links` で状態を確認し、`catalog unlink` で取り消せます。
+選んだ製品が必須能力を満たす根拠として承認された最後の引用を失うと、`check` と `next` に再確認が出ます。
 
 ## 何に使うか
 

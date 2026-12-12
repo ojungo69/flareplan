@@ -4,6 +4,7 @@ import { targetLabel } from "../collect/account/identity.ts";
 import { assertKey, KEY_RE } from "../core/ids.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { cleanOrphanPublishLink, createFileExclusive, isPrivateRoot, readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
+import { storedPath } from "../core/pinned-repo.ts";
 import { updateRegistry } from "../core/registry.ts";
 import { ProjectSettings } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
@@ -58,7 +59,7 @@ async function initInputs(root: StateRoot, requested: string | undefined): Promi
   await createFileExclusive(await safePath(root.root, ".gitattributes"), "ledger/events.jsonl merge=union\n", priv ? 0o600 : undefined, journalDir);
   let created = false;
   if (existing === null) {
-    const text = template(requested ?? projectKeyFrom(basename(root.repo)));
+    const text = template(requested ?? projectKeyFrom(basename(storedPath(root.repo))));
     // A user may have created the settings since the read. Preserve their file too.
     created = await createFileExclusive(yamlPath, text, priv ? 0o600 : undefined, journalDir);
     existing = created ? text : await readFileCapped(yamlPath, MAX_SETTINGS_BYTES, { retryTransientHardLink: true });
@@ -76,7 +77,7 @@ async function initInputs(root: StateRoot, requested: string | undefined): Promi
 const validLabel = (l: string | null) => (l !== null && KEY_RE.test(l) ? l : "");
 
 async function register(root: StateRoot, settings: ProjectSettings): Promise<void> {
-  const entry = { repo: root.repo, project: settings.project, account_label: validLabel(targetLabel(settings)) };
+  const entry = { repo: storedPath(root.repo), project: settings.project, account_label: validLabel(targetLabel(settings)) };
   // Read, change and save under one lock: parallel inits in different repos must not drop each other's entry.
   await updateRegistry((registry) => {
     const old = registry.projects.find((p) => p.repo === entry.repo);

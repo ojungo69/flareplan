@@ -7,13 +7,8 @@ import { type Command, type CommandContext, type CommandOutput, runCommand } fro
 import { FlareplanError } from "../core/errors.ts";
 import { buildEnvelope, printEnvelope } from "../core/output.ts";
 import { resolveStateRoot, type StateRoot } from "../core/paths.ts";
+import { inPinnedRepo, type PinnedRepo } from "../core/pinned-repo.ts";
 import type { Envelope } from "../core/schema/actions.ts";
-
-interface PinnedRepo {
-  path: string;
-  dev: bigint;
-  ino: bigint;
-}
 
 export interface McpOptions {
   repo?: PinnedRepo;
@@ -69,22 +64,25 @@ export async function invoke(
   body?: Command,
 ): Promise<CallToolResult> {
   const pinned = options.repo;
-  if (local) {
-    if (!pinned) return failure(command, new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --repo" }));
-    const current = await stat(pinned.path, { bigint: true }).catch(() => null);
-    if (current?.dev !== pinned.dev || current.ino !== pinned.ino || await realpath(pinned.path).catch(() => "") !== pinned.path) {
-      return failure(command, new FlareplanError("E_OUT_OF_ROOT", { expected: "the repository selected at startup", got: "directory_changed" }));
-    }
-  }
+  if (local && !pinned) return failure(command, new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --repo" }));
   let printed = "";
   const ctx: CommandContext = {
     cwd: pinned?.path ?? process.cwd(), now: new Date().toISOString(), exec: denied,
     fetcher: options.allowNetwork ? httpFetcher() : denied, stdout: (chunk) => { printed += chunk; },
   };
   const argv = ["--json", ...args];
-  if (body) await body(argv, ctx);
-  else await main([command, ...argv], ctx);
-  return result(printed);
+  const run = async () => {
+    if (body) await body(argv, ctx);
+    else await main([command, ...argv], ctx);
+    return result(printed);
+  };
+  if (!local || !pinned) return run();
+  try {
+    return await inPinnedRepo(pinned, run);
+  } catch (error) {
+    if (error instanceof FlareplanError) return failure(command, error);
+    throw error;
+  }
 }
 
 /** Gives new fixed-key draft operations the CLI's normal error handling and JSON redaction. */

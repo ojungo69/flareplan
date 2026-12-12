@@ -170,25 +170,31 @@ const SECTION_MAX = 200; // A heading is page text of any length; the record kee
 const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, /[\ud800-\udbff]/.test(s[max - 1]!) ? max - 1 : max));
 
 function matchingContext(u: Unit, quote: string, at: number, shareable?: (text: string) => boolean): string | null {
-  if (shareable && !shareable(u.heading)) return null;
   const cuts = u.row ? [] : ends(u.text);
   let first = 0;
   let last = 0;
+  let checkedStart = -1;
+  let checkedEnd = -1;
   while (at !== -1) {
     while (first < cuts.length && cuts[first]! <= at) first++;
     last = Math.max(first, last);
     while (last < cuts.length && cuts[last]! < at + quote.length) last++;
     const start = cuts[first - 1] ?? 0;
     const end = cuts[last] ?? u.text.length;
-    // Check the complete sentence(s) before either storage limit can split private text.
-    if (!shareable || shareable(u.text.slice(start, end))) {
+    // A later copy in the same sentence can move the retained window. Check the whole sentence only once.
+    let next = cuts[first] ?? u.text.length;
+    if (!shareable || (start === checkedStart && end === checkedEnd) || shareable(u.text.slice(start, end))) {
+      checkedStart = start;
+      checkedEnd = end;
       const lo = Math.max(start, Math.min(at, end - CONTEXT_MAX));
-      return u.text.slice(lo, Math.min(end, lo + CONTEXT_MAX)).trim();
+      const context = u.text.slice(lo, Math.min(end, lo + CONTEXT_MAX)).trim();
+      if (!shareable || context.length === end - start || shareable(context)) return context;
+      // Once pinned to the end of the sentence, the window changes only at a new start or end sentence.
+      next = lo < end - CONTEXT_MAX ? at + 1 : Math.min(next, end - quote.length + 1);
     }
     // A later copy starting in this same sentence still includes the rejected context.
     // Advance both the search and the sentence cursors without rescanning the paragraph.
-    if (first === cuts.length) break;
-    at = u.text.indexOf(quote, cuts[first]!);
+    at = u.text.indexOf(quote, next);
   }
   return null;
 }
@@ -242,11 +248,24 @@ export function findQuote(md: string, quote: string): QuoteMatch {
 export function matchQuote(all: readonly Unit[], q: string, withNearest = false, shareable?: (text: string) => boolean): QuoteMatch {
   if (q === "") return { found: false, section: null, context: null, nearest: [] };
   let withheld = false;
+  let previousHeading: string | undefined;
+  let section: string | null = null;
   for (const u of all) {
     const at = u.text.indexOf(q);
     if (at < 0) continue;
-    const context = matchingContext(u, q, at, shareable);
-    if (context !== null) return { found: true, section: clip(u.heading, SECTION_MAX), context, nearest: [] };
+    if (shareable && !shareable(q)) {
+      withheld = true;
+      break;
+    }
+    if (u.heading !== previousHeading) {
+      previousHeading = u.heading;
+      const clipped = clip(u.heading, SECTION_MAX);
+      section = !shareable || (shareable(u.heading) && (clipped === u.heading || shareable(clipped))) ? clipped : null;
+    }
+    if (section !== null) {
+      const context = matchingContext(u, q, at, shareable);
+      if (context !== null) return { found: true, section, context, nearest: [] };
+    }
     withheld = true;
   }
   if (withheld) return { found: false, section: null, context: null, nearest: [], withheld: true };

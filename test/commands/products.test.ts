@@ -186,6 +186,19 @@ it("reads the explicit Markdown overview within the detail budget when content n
   expect(env.untrusted.map((u) => u.text)).toContain("A turbine record stores data from wind turbines.");
 });
 
+it("keeps a quotation with its whole qualifying heading or withholds the passage", async () => {
+  const privateHeading = ["fixture", "example.invalid"].join("@");
+  const hidden = "Archive replicas are available only for these accounts.";
+  const visible = "Archive records are readable by all members.";
+  const { env, result } = await run(["compare", "research/vault", "--query", "archive"], fixtureFetcher({
+    ...pages, [guide]: "# Guides",
+    [vault]: `# Vault\n\n## Preview for ${privateHeading}\n\n${hidden}\n\n## General availability\n\n${visible}`,
+  }));
+  expect(result.items[0]?.excerpts).toHaveLength(1);
+  expect(env.untrusted.map(u => u.text)).toEqual(expect.arrayContaining(["General availability", visible]));
+  expect(env.untrusted.map(u => u.text)).not.toContain(hidden);
+});
+
 it("identifies which dated listing fields matched in an offline comparison", async () => {
   const { result, env } = await run(["compare", "sandbox", "1.1.1.1", "--query", "isolated execution", "--offline"]);
   const [sandbox, resolver] = result.items;
@@ -228,7 +241,7 @@ it("keeps private contacts out of names, descriptions, headings, publication fie
     [marketIndex]: portfolioExample,
     [dir]: `[**Cold Lab ${contact}** Store archive records with ${contact}](${product})`,
     [llms]: `## Storage ${contact}\n- [Cold Lab](${product}llms.txt): Archive analysis by ${contact}`,
-    [product]: `# Cold Lab ${contact}\n\nArchive records ${"require careful handling ".repeat(16)}and refer to ${contact}.\n\nArchive replicas are stored in different locations.`,
+    [product]: `# Cold Lab ${contact}\n\nArchive records ${"require careful handling ".repeat(16)}and refer to ${contact}.\n\n# Replication\n\nArchive replicas are stored in different locations.`,
     [product + "llms.txt"]: `# Cold Lab\n- [Archive contact](${product}${contact}/index.md): Read more`,
     ["https://blog.cloudflare.com/rss/"]: `<rss><channel><item><title>Archive launch ${contact}</title><description>Archive contact: ${contact}</description><pubDate>${contact}</pubDate><link>https://blog.cloudflare.com/cold-lab/</link><guid>cold-lab</guid></item></channel></rss>`,
   };

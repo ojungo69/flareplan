@@ -11,6 +11,7 @@ import { buildPacket } from "../../../src/protocol/packet.ts";
 import { buildReport } from "../../../src/report/report.ts";
 import { BOOKING_KV, NOW, sandbox, type Sandbox } from "../../cli/helpers.ts";
 import { matchQuote } from "../../../src/collect/sources/markdown.ts";
+import { isShareableSourceText } from "../../../src/collect/sources/public-text.ts";
 
 const url = "https://developers.cloudflare.com/example/preview/";
 const contact = ["fixture", "example.invalid"].join("@");
@@ -43,6 +44,42 @@ it.each([
   expect(privateTextShown).toBe(false);
   expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", got: "private_source_text", fix: { kind: "retry_with_quote" } });
   expect((await ledger.list("SourceFact")).some(f => f.url === url)).toBe(false);
+});
+
+const mixedWord = ["Qv".repeat(10), "Qv".repeat(10)].join("");
+const publicLongWord = mixedWord + "Z";
+it.each([
+  ["heading", `# ${"a ".repeat(80)}${publicLongWord}\n\n${quote}.`],
+  ["context", `# Public\n\n${quote} ${"x".repeat(1460 - quote.length - 2)} ${publicLongWord}.`],
+])("refuses an otherwise public %s whose retained slice would be withheld", async (_, page) => {
+  const { env } = await run(args, page);
+  expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", got: "private_source_text" });
+  expect((await ledger.list("SourceFact")).some(f => f.url === url)).toBe(false);
+  const later = await run(args, page + "\n\n# Open\n\n" + quote + " for this release.");
+  expect(later.env.errors).toEqual([]);
+  expect(later.env.results[0]).toMatchObject({ section: "Open", quote, context: quote + " for this release." });
+});
+
+it("uses a later safe storage window when an earlier window in the same public sentence cannot be shown", async () => {
+  const padding = "x".repeat(1460 - quote.length - 2);
+  const page = `# Public\n\n${quote} ${padding} ${publicLongWord} and ${quote} for everyone.`;
+  const added = await run(args, page);
+  expect(added.env.errors).toEqual([]);
+  expect(added.env.results[0]).toMatchObject({ quote, context: expect.stringContaining(quote + " for everyone.") });
+});
+
+it("checks characters that can become contiguous in the output while allowing ordinary public text", async () => {
+  const pieces = ["a1".repeat(8), "b2".repeat(8)];
+  const joined = pieces.join("");
+  const normalizedOnly = pieces.join(String.fromCodePoint(0x034f));
+  const mixedPieces = mixedWord.slice(0, 20) + String.fromCodePoint(0x034f) + mixedWord.slice(20);
+  expect(isShareableSourceText("X\n" + mixedPieces)).toBe(false);
+  expect(isShareableSourceText("Workers\nuses the runtime.")).toBe(true);
+  const result = await run(args, `# Public\n\n${quote} for ${normalizedOnly}.`);
+  expect(JSON.stringify(result.env)).not.toContain(joined);
+  expect(result.env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", got: "private_source_text" });
+  const publicPage = `# Public\n\n${quote} for Workers and R2.`;
+  expect((await run(args, publicPage)).env.results[0]).toMatchObject({ section: "Public", quote });
 });
 
 it.each([

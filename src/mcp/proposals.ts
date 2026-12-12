@@ -3,7 +3,7 @@ import { reviewedOutput } from "../commands/review.ts";
 import { digestText } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
+import { cleanOrphanPublishLink, readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { CodeKey, DecId, Digest, Key, ReqId, SfId } from "../core/schema/common.ts";
 import { isProductId } from "../discover/product-id.ts";
 import { CandidateKind, Verdict } from "../core/schema/inputs.ts";
@@ -52,6 +52,7 @@ const draftSchema = McpProposal.extend({
 async function readDraft(root: StateRoot, key: string) {
   const rel = proposalFile(key);
   const path = await safePath(root.root, rel);
+  await cleanOrphanPublishLink(path, await safePath(root.privateDir, "publish").catch(() => undefined));
   const raw = await readFileCapped(path, MAX_PROPOSAL_BYTES, { retryTransientHardLink: true }).catch((err) => {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new FlareplanError("E_NOT_FOUND", { path: rel, expected: "a proposal scaffold created by start or proposal new" });
     throw err;

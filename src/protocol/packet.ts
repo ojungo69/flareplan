@@ -1,5 +1,6 @@
 import * as z from "zod";
 import { publicFactCitation } from "../collect/sources/public-text.ts";
+import { tiedFacts } from "../discover/catalog.ts";
 import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -26,12 +27,7 @@ const RULES = [
   "quote_used must be copied from the fact's quote.",
 ];
 
-/** Facts the catalog ties to this capability for these products: what a supports on a must requirement must cite (spec §9.4). */
-export function tiedFacts(m: Model, products: readonly string[], capability: string): Set<string> {
-  return new Set(
-    m.catalog.products.filter((p) => products.includes(p.id)).flatMap((p) => p.capabilities.filter((c) => c.capability === capability).flatMap((c) => c.fact_ids)),
-  );
-}
+export { tiedFacts };
 
 // Only stable content: no clock, so a packet built today still matches tomorrow unless what it shows changed.
 function packetContent(d: Decision, c: DecisionCandidate, m: Model) {

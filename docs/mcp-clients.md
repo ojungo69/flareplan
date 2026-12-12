@@ -109,8 +109,11 @@ entry with access to that project's FlarePlan state and to public Cloudflare sou
 claude mcp add --transport stdio --scope local flareplan-project -- flareplan-mcp --repo "$PWD" --allow-network
 ```
 
-The server keeps that directory for its lifetime. Account snapshots and person-only approvals
-use the FlarePlan CLI.
+The server resolves `--repo` once and opens project files relative to that directory. If the
+resolved path changes directories, the next project call reports an error. Changing a symlink
+used at startup leaves the server attached to the selected checkout. Restart the server to
+select the symlink's new destination or to use a checkout that moved. The shared CLI home still uses the host's `FLAREPLAN_HOME` setting.
+Account snapshots and person-only approvals use the FlarePlan CLI.
 
 ## Verified client versions
 

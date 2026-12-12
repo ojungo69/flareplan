@@ -16,8 +16,8 @@ All notable changes to FlarePlan are recorded here. The format follows
 - `flareplan-mcp` provides local stdio access for Codex, Claude Code, Grok Build and Antigravity. It supports
   workspace-free product research and a repository-pinned workflow for requirements, proposals and decision review.
 - A project reviewer can link product-page evidence to a `project-*` capability, reuse it in comparisons and
-  withdraw it. A changed or unreadable source keeps the capability unverified.
-
+  withdraw it. A changed or unreadable source keeps the capability unverified. When a selected service loses the
+  last approved citation supporting a required project capability, `check` and `next` request another review.
 
 - A requirement for Git-compatible repositories can select Cloudflare Artifacts using its documented Git
   operations and its GA announcement as separate facts. The seed builder now loads dated research batches.

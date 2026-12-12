@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { cp, link, lstat, mkdtemp, mkdir, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "../../src/core/canonical.ts";
 import { Envelope } from "../../src/core/schema/actions.ts";
 import { startupOptions } from "../../src/mcp/context.ts";
 
@@ -175,6 +176,79 @@ describe("local MCP stdio", () => {
     expect(added.e.results[0]).toMatchObject({ url, freshness: "current" });
     const blocked = await call(client, "record_source", { ...input, claim: "Contact " + ["example", "example.invalid"].join("@") });
     expect(blocked.e.errors[0]?.code).toBe("E_VALIDATION");
+  });
+
+  it("uses cwd-relative project paths and canonical IDs in a bound state root", () => {
+    const pathsModule = new URL("../../src/core/paths.ts", import.meta.url).href;
+    const pinModule = new URL("../../src/core/pinned-repo.ts", import.meta.url).href;
+    const script = `
+      import assert from "node:assert/strict";
+      import { realpath, stat } from "node:fs/promises";
+      import { join } from "node:path";
+      const { resolveStateRoot } = await import(process.argv[1]);
+      const { assertPinnedRepo, inPinnedRepo, storedPath } = await import(process.argv[2]);
+      const path = await realpath(".");
+      const { dev, ino } = await stat(".", { bigint: true });
+      const pin = { path, dev, ino };
+      await inPinnedRepo(pin, async () => {
+        const root = await resolveStateRoot({ repo: path });
+        assert.equal(root.repo, ".");
+        assert.equal(root.root, ".flareplan");
+        assert.equal(root.inputs, join(".flareplan", "inputs"));
+        assert.equal(storedPath(root.root), join(path, ".flareplan"));
+        await assert.rejects(resolveStateRoot({ repo: path, stateDir: root.root }), { code: "E_OUT_OF_ROOT" });
+      });
+      await assert.rejects(assertPinnedRepo({ ...pin, ino: ino + 1n }), { code: "E_OUT_OF_ROOT" });
+    `;
+    const child = spawnSync(process.execPath, ["--input-type=module", "--eval", script, pathsModule, pinModule], {
+      cwd: repo, env: { FLAREPLAN_HOME: home }, encoding: "utf8", timeout: 10000,
+    });
+    expect(child.stderr).toBe("");
+    expect(child.status).toBe(0);
+  });
+
+  it("checks code in a repository selected by alias", async () => {
+    await cp(new URL("../../fixtures/workers/booking-kv/", import.meta.url), repo, { recursive: true });
+    const alias = join(tmp, "workspace-alias");
+    await symlink(repo, alias, "dir");
+    const client = await connect(["--repo", alias]);
+    const checked = await call(client, "status");
+    expect(checked.e.errors).toEqual([]);
+    expect(checked.e.results).toContainEqual(expect.objectContaining({ rule: "kv.atomic-requirement" }));
+  });
+
+  it("uses a workspace alias for the same repository and recovers a journaled proposal publication", async () => {
+    const alias = join(tmp, "selected-workspace");
+    await symlink(repo, alias, "dir");
+    const client = await connect(["--repo", alias]);
+    const start = await call(client, "start", { requirement: "Compare object storage" });
+    const scaffold = (start.e.results[0] as { scaffold: string }).scaffold;
+    const canonicalRepo = await realpath(repo);
+    const file = join(canonicalRepo, scaffold);
+    const key = basename(file, ".json");
+    const journalDir = join(home, "state", sha256Hex(canonicalRepo).slice(0, 16), "publish");
+    await mkdir(journalDir, { recursive: true });
+    const pid = 99999999;
+    const tempName = "." + basename(file) + "." + pid + ".abcdef12.tmp";
+    const tempFile = join(dirname(file), tempName);
+    await link(file, tempFile);
+    const st = await lstat(file);
+    const pidns = await readlink("/proc/self/ns/pid").catch(() => null);
+    const pathHash = sha256Hex(file);
+    const journal = join(journalDir, pathHash.slice(0, 16) + ".12345678.json");
+    await writeFile(journal, JSON.stringify({ path_hash: pathHash, tmp_name: tempName, pid, host: hostname(), pidns, dev: st.dev, ino: st.ino }));
+    const draft = await call(client, "draft", { key });
+    expect(draft.e.errors).toEqual([]);
+    expect((draft.e.results[0] as { key: string }).key).toBe(key);
+    expect((await lstat(file)).nlink).toBe(1);
+    expect(await readdir(journalDir)).not.toContain(basename(journal));
+    const registry = JSON.parse(await readFile(join(home, "registry.json"), "utf8"));
+    expect(registry.projects).toContainEqual(expect.objectContaining({ repo: canonicalRepo, project: basename(repo) }));
+
+    await link(file, tempFile);
+    const unjournaled = await call(client, "draft", { key });
+    expect(unjournaled.e.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", got: "hard_link" });
+    expect((await lstat(file)).nlink).toBe(2);
   });
 
   it("refuses operations when another directory replaces the workspace selected at startup", async () => {

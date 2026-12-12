@@ -124,13 +124,20 @@ function excerpts(page: PageRead, query: LocalQuery): Excerpt[] {
   const out: Excerpt[] = [];
   const marketed = page.role === "commercial_page" || page.role === "commercial_redirect";
   const content = marketed ? commercialArticle(page.body) : article(page.body);
+  let previousHeading: string | undefined;
+  let publicHeading = false;
   for (const { text, heading } of pageSentences(content)) {
     if (marketed && /^(?:category\s*:|this is the markdown version of\b)/i.test(text)) continue;
     if (text.length < 12 || text === heading) continue;
     const score = relevance(text, query);
     if (query.phrase && !score) continue;
+    if (heading !== previousHeading) {
+      previousHeading = heading;
+      publicHeading = shownAsIs(heading) && isShareableSourceText(heading);
+    }
+    if (!publicHeading) continue;
     const quote = quoteWindow(text, query);
-    if (quote) out.push({ requested: page.requested, text: quote, heading: listingText(heading), url: page.url, fetched_at: page.fetched_at, score });
+    if (quote) out.push({ requested: page.requested, text: quote, heading, url: page.url, fetched_at: page.fetched_at, score });
   }
   return out;
 }

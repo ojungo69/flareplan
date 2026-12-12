@@ -21,7 +21,7 @@ export const HELP = {
     usage: ["flareplan req answer REQ-… Q-… --value <v>", "flareplan req link REQ-… --code <key>", "flareplan req unlink REQ-… --code <key>"],
   },
   products: { summary: "Find and compare products from the official Cloudflare indexes with cited material for each option.", usage: ["flareplan products list [--offset N] [--limit N] [--offline]", "flareplan products search --query <requirement> [--offset N] [--limit N] [--offline | --updates]", "flareplan products compare <slug>... [--query <requirement>] [--offline]"] },
-  catalog: { summary: "Manage this project's reviewed links between products, capabilities and source facts.", usage: ["flareplan catalog links", "flareplan catalog link <product-slug> --capability <id> --fact <SF-id>", "flareplan catalog unlink <product-slug> --capability <id> --fact <SF-id>"] },
+  catalog: { summary: "Manage this project's reviewed links between products, capabilities and source facts.", usage: ["flareplan catalog links", "flareplan catalog link <product-slug> --capability <id> --fact <SF-id> (person-only)", "flareplan catalog unlink <product-slug> --capability <id> --fact <SF-id> (person-only)"] },
   discover: { summary: "Compare Cloudflare designs against a requirement and find recent official announcements to investigate.", usage: ["flareplan discover REQ-… [--query <local keywords>] [--offline | --updates] [--grep <term>]"] },
   proposal: {
     summary: "Scaffolds a proposal; checks one.",

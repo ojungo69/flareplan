@@ -4,7 +4,8 @@ import type { EvidenceRef } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { Action } from "../core/schema/actions.ts";
 import type { OpName } from "../core/schema/account.ts";
-import type { CheckResult, Decision } from "../core/schema/records.ts";
+import type { CheckResult, Decision, DecisionCandidate } from "../core/schema/records.ts";
+import { isProjectCapability, tiedFacts } from "../discover/catalog.ts";
 import { goneNotSelectedCode, notExaminedFile } from "./heuristic-support.ts";
 import { coverageAction } from "./snapshot-coverage.ts";
 import { result, type Rule } from "./types.ts";
@@ -16,6 +17,35 @@ const OBSERVATION = /^(SNAP-[a-z0-9]+(?:-[a-z0-9]+){0,7}):([a-z0-9_]+)\/(.+)$/;
 
 function refsOf(d: Decision): Ref[] {
   return [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)];
+}
+
+function supportFacts(d: Decision, candidate: DecisionCandidate, requirement: string): Set<string> | undefined {
+  const claims = candidate.claims.filter(c => c.about === requirement && c.verdict === "supports");
+  const judgments = d.judgments.filter(j => j.about.candidate === candidate.key && j.about.requirement === requirement && j.accepted && j.verdict === "supports");
+  const supports = [...claims, ...judgments];
+  if (supports.length === 0) return undefined;
+  return new Set(supports.flatMap(s => s.evidence.flatMap(e => "fact" in e ? [e.fact] : [])));
+}
+
+/** A citation can remain current after the reviewer withdraws its relationship to the selected product. */
+function uncoveredProjectCapabilities(m: Model, d: Decision): Action[] {
+  const selected = d.candidates.find(c => c.key === d.selected);
+  if (!selected) return [];
+  return m.requirements.flatMap(req => {
+    if (req.input.priority !== "must" || !d.requirements.includes(req.id)) return [];
+    const capabilities = [...new Set(req.input.capabilities.filter(isProjectCapability))];
+    if (!capabilities.length) return [];
+    const cited = supportFacts(d, selected, req.id);
+    if (!cited) return [];
+    const uncovered = capabilities.filter(cap => ![...tiedFacts(m, selected.products, cap)].some(f => cited.has(f)));
+    return uncovered.map(capability => makeAction(`evidence.integrity:${d.id}:${req.id}:${capability}`, {
+      kind: "review_decision", actor: "either", blocking: [d.id, req.id], template: "selected_project_capability_unverified",
+      params: { decision: d.id, requirement: req.id, capability },
+      argv: ["discover", req.id, "--offline"],
+      options: ["Have a reviewer link a verified fact with catalog link, then cite it in the selected option. Alternatively, update the proposal and review the revised decision."],
+      doneWhen: "The selected option cites a current product link for this required capability or the revised decision withdraws its support claim.",
+    }));
+  });
 }
 
 /** The listing that fills each resource type, and the fields that identify one (what `inspect` prints for it). */
@@ -81,8 +111,8 @@ function toEvidence(ref: Ref): EvidenceRef[] {
 export const evidenceIntegrity: Rule = {
   id: "evidence.integrity",
   summary:
-    "Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown.",
-  version: 17,
+    "Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected.",
+  version: 18,
   kind: "deterministic",
   maturity: "reviewed",
   products: [],
@@ -94,12 +124,14 @@ export const evidenceIntegrity: Rule = {
     "A code key whose file the code scan could not examine is unknown, never fail.",
     "A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.",
     "A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.",
+    "A selected option supporting a must requirement with a project-specific capability needs a cited fact linked to that capability for one of its products. Losing the last such link makes its evidence unknown.",
   ],
-  reads: ["decisions", "facts", "code", "account"],
+  reads: ["decisions", "facts", "code", "account", "requirements", "catalog"],
   evaluate(m: Model): CheckResult[] {
     const codeKeys = new Set(m.code.facts.map((f) => f.key));
     return m.decisions.map((d) => {
       const refs = refsOf(d);
+      const projectActions = uncoveredProjectCapabilities(m, d);
       const gone = goneNotSelectedCode(m, d);
       const goneCited: string[] = [];
       let missing = 0;
@@ -176,7 +208,7 @@ export const evidenceIntegrity: Rule = {
           status: "fail",
           severity: "high",
           message: parts.join(" "),
-          actions: [],
+          actions: projectActions,
         });
       }
       // Nothing cited means nothing was checked, which is not the same as every reference resolving.
@@ -187,6 +219,7 @@ export const evidenceIntegrity: Rule = {
           severity: "medium",
           message: "The decision cites no evidence, so there is nothing to check.",
           actions: [
+            ...projectActions,
             makeAction(`evidence.integrity:${d.id}:none`, {
               kind: "ask_user",
               actor: "user",
@@ -207,6 +240,7 @@ export const evidenceIntegrity: Rule = {
           severity: "medium",
           message: `0 of ${refs.length} evidence references resolve.${goneNote}`,
           actions: [
+            ...projectActions,
             makeAction(`evidence.integrity:${d.id}:no-live-evidence`, {
               kind: "ask_user",
               actor: "user",
@@ -220,6 +254,7 @@ export const evidenceIntegrity: Rule = {
         });
       }
       const actions = [
+        ...projectActions,
         ...notCurrent.map((id) =>
           makeAction(`evidence.integrity:${id}`, {
             kind: "fetch_source",
@@ -298,11 +333,14 @@ export const evidenceIntegrity: Rule = {
           ...(retired.length > 0 ? [`${retired.length} cited facts are retired`] : []),
           ...(setAside.length > 0 ? [`${setAside.length} cited facts were set aside for another`] : []),
         ].join(", ");
+        const issues = [];
+        if (projectActions.length) issues.push("The selected candidate lacks a current, cited product link for at least one required project capability.");
+        if (actions.length > projectActions.length) issues.push(`${factSummary}, ${otherSnapshot + partial.length} observations cannot be checked against the account snapshot and ${notScanned.length} code keys are in files the scan did not examine.${goneNote}`);
         return result(evidenceIntegrity, {
           ...base,
           status: "unknown",
           severity: "high",
-          message: `${factSummary}, ${otherSnapshot + partial.length} observations cannot be checked against the account snapshot and ${notScanned.length} code keys are in files the scan did not examine.${goneNote}`,
+          message: issues.join(" "),
           actions,
         });
       }

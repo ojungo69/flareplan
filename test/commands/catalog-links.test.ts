@@ -120,6 +120,46 @@ it("refuses redirected or differently owned pages, an altered quote, and automat
   expect((await call(bind(slug, fact))).errors[0]?.code).toBe("E_VALIDATION");
 });
 
+it("reopens check and next only after the selected must has lost its last cited project capability link", async () => {
+  expect((await call(["req", "answer", req, "Q-capabilities", "--value", cap])).errors).toEqual([]);
+  vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+  const first = await addExample();
+  const extraFact = async (key: string) => {
+    const added = await call(["sources", "add", page, "--key", key, "--quote", quote, "--claim", "Jobs have separate runtimes."]);
+    expect(added.errors).toEqual([]);
+    return (added.results[0] as { id: string }).id;
+  };
+  const second = await extraFact("second-runtime");
+  const other = await extraFact("other-option");
+  for (const fact of [first, second, other]) expect((await call(bind(slug, fact))).errors).toEqual([]);
+  const reviewFile = join(sb.repo, PROPOSAL);
+  const proposal = JSON.parse(await readFile(reviewFile, "utf8"));
+  const selected = proposal.candidates.find((c: { key: string }) => c.key === proposal.selected);
+  selected.products = [slug];
+  selected.claims[0].evidence = [{ fact: first }, { fact: second }, { fact: "SF-kv-no-atomic" }];
+  proposal.candidates[0].claims[0].evidence.push({ fact: other });
+  await writeFile(reviewFile, JSON.stringify(proposal));
+  const reviewed = await call(["review", reviewFile]);
+  expect(reviewed.errors).toEqual([]);
+  const decision = (reviewed.results[0] as { decision: { id: string } }).decision.id;
+  const unlink = async (fact: string) => {
+    expect((await call(["catalog", "unlink", slug, "--capability", cap, "--fact", fact])).errors).toEqual([]);
+  };
+  const check = { rule: "evidence.integrity", subject: decision, freshness: "current", provenance: "observed" };
+  expect((await call(["check"])).results).toContainEqual(expect.objectContaining({ ...check, status: "pass" }));
+  await unlink(first);
+  expect((await call(["check"])).results).toContainEqual(expect.objectContaining({ ...check, status: "pass" }));
+  await unlink(second);
+  const open = await call(["check"]);
+  expect(open.results).toContainEqual(expect.objectContaining({ ...check, status: "unknown" }));
+  const action = open.actions.find(a => a.why.template === "selected_project_capability_unverified");
+  expect(action?.blocking).toEqual(expect.arrayContaining([decision, req]));
+  expect((await call(["next", "--for", req])).actions).toContainEqual(expect.objectContaining({ id: action!.id }));
+  expect((await call(bind(slug, second))).errors).toEqual([]);
+  expect((await call(["check"])).results).toContainEqual(expect.objectContaining({ ...check, status: "pass" }));
+  expect((await call(["next", "--for", req])).actions.some(a => a.id === action!.id)).toBe(false);
+});
+
 it("links a commercial offering to its own sale-page quote and preserves the separate product identity", async () => {
   vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
   const added = await call(["sources", "add", salesPage, "--key", "training-isolation", "--quote", quote, "--claim", "The training runtime is isolated."]);

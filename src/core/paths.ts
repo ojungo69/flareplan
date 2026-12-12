@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { makeAction } from "./actions.ts";
 import { sha256Hex } from "./canonical.ts";
 import { FlareplanError } from "./errors.ts";
+import { assertPinnedRepo, currentRepoPin, repoChanged, storedPath } from "./pinned-repo.ts";
 
 const secretsName = (name: string) => /^\.(?:dev\.vars(?:\..*)?|env)/.test(name.normalize("NFKC").toLowerCase());
 /**
@@ -29,7 +30,7 @@ export interface StateRoot {
 }
 
 /** A state root inside FLAREPLAN_HOME follows the home's modes (spec §6.1): 0700 directories, 0600 files. */
-export const isPrivateRoot = (root: StateRoot): boolean => root.root.startsWith(root.home + sep);
+export const isPrivateRoot = (root: StateRoot): boolean => storedPath(root.root).startsWith(root.home + sep);
 
 /** The mode of a new file and the options of a new directory under this state root. */
 export const rootModes = (root: StateRoot): { file: number; dir: { mode?: number } } =>
@@ -65,20 +66,31 @@ async function realpathLoose(p: string): Promise<string> {
   }
 }
 
-export async function resolveStateRoot(opts: { repo: string; stateDir?: string }): Promise<StateRoot> {
-  let repo: string;
-  try {
-    repo = await realpath(opts.repo);
-  } catch {
-    throw new FlareplanError("E_NOT_FOUND", { path: opts.repo, expected: "an existing repository directory" });
+async function repositoryDir(repo: string, stateDir?: string): Promise<string> {
+  const pin = currentRepoPin();
+  if (pin) {
+    if (repo !== pin.path || stateDir !== undefined) throw repoChanged();
+    await assertPinnedRepo(pin);
+    return ".";
   }
+  try {
+    return await realpath(repo);
+  } catch {
+    throw new FlareplanError("E_NOT_FOUND", { path: repo, expected: "an existing repository directory" });
+  }
+}
+
+export async function resolveStateRoot(opts: { repo: string; stateDir?: string }): Promise<StateRoot> {
+  const repo = await repositoryDir(opts.repo, opts.stateDir);
   const inRepo = join(repo, ".flareplan");
   // The configured root itself must not be a link: resolving it first would let a planted link pick where we write (spec §14).
   const configured = opts.stateDir ?? inRepo;
   if ((await lstat(configured).catch(() => null))?.isSymbolicLink()) {
     throw new FlareplanError("E_SYMLINK", { path: configured, got: "symlink" });
   }
-  const root = await realpathLoose(configured);
+  // A pinned process has already entered the actual repository. Keep its paths relative through project I/O.
+  const pin = currentRepoPin();
+  const root = pin ? inRepo : await realpathLoose(configured);
   const homePath = flareplanHome();
   if (root === inRepo) {
     // The allowed repo state root is established. Concurrent initializers can now create the user-selected home atomically.
@@ -93,10 +105,11 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
   if (root !== inRepo && !root.startsWith(home + sep)) {
     throw new FlareplanError("E_STATE_ROOT", { path: root, expected: "the repository's .flareplan, or a directory under the FlarePlan home (FLAREPLAN_HOME)" });
   }
-  const privateDir = await safePath(home, join("state", sha256Hex(repo).slice(0, 16)));
+  const privateDir = await safePath(home, join("state", sha256Hex(storedPath(repo)).slice(0, 16)));
   await mkdir(privateDir, { recursive: true, mode: 0o700 });
   // A pre-existing directory may have looser permissions; snapshots there hold raw account IDs.
   await chmod(privateDir, 0o700);
+  if (pin) await assertPinnedRepo(pin);
   return { repo, root, ledger: join(root, "ledger"), inputs: join(root, "inputs"), adr: join(root, "adr"), privateDir, home };
 }
 
@@ -219,8 +232,9 @@ async function unlinkAndClearJournal(tmpPath: string, journalPath: string | null
 export async function cleanOrphanPublishLink(path: string, journalDir?: string, ownTmp?: string): Promise<void> {
   if (!journalDir) return;
   const st = await lstat(path).catch(() => null);
-  const targetHash = sha256Hex(path);
-  const prefix = publishJournalPrefix(path);
+  const canonical = storedPath(path);
+  const targetHash = sha256Hex(canonical);
+  const prefix = publishJournalPrefix(canonical);
   const pattern = new RegExp(`^${prefix}(?:\\.[0-9a-f]{8})?\\.json$`);
   const entries = (await readdir(journalDir).catch(() => [] as string[])).filter((name) => pattern.test(name));
   if (entries.length === 0) return;
@@ -242,8 +256,8 @@ export async function cleanOrphanPublishLink(path: string, journalDir?: string, 
       if (rec.tmp_name === basename(rec.tmp_name) && !rec.tmp_name.includes("/") && !rec.tmp_name.includes("\\")) {
         tmpPath = join(dirname(path), rec.tmp_name);
       }
-    } else if (rec.path === path && typeof rec.tmp === "string") {
-      tmpPath = rec.tmp;
+    } else if (rec.path === canonical && typeof rec.tmp === "string" && rec.tmp === join(dirname(canonical), basename(rec.tmp))) {
+      tmpPath = join(dirname(path), basename(rec.tmp));
     }
     if (
       tmpPath === null ||
@@ -282,11 +296,12 @@ export async function createFileExclusive(path: string, data: string, mode = 0o6
       await mkdir(journalDir, { recursive: true, mode: 0o700 });
       const st = await lstat(tmp);
       const pidns = await currentPidNs();
-      journalPath = join(journalDir, `${publishJournalPrefix(path)}.${randomUUID().slice(0, 8)}.json`);
+      const canonical = storedPath(path);
+      journalPath = join(journalDir, `${publishJournalPrefix(canonical)}.${randomUUID().slice(0, 8)}.json`);
       await writeFileAtomic(
         journalPath,
         JSON.stringify({
-          path_hash: sha256Hex(path),
+          path_hash: sha256Hex(canonical),
           tmp_name: basename(tmp),
           pid: process.pid,
           host: hostname(),

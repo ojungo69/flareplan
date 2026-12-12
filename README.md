@@ -43,8 +43,8 @@ Comparison returns citations and source coverage per product. A text match is a 
 The packaged capability catalog has independently curated definitions. For a project-specific capability such as
 `project-isolated-execution`, record an exact quote from the product’s own documentation or commercial page with `sources add`. A reviewer can then run
 `catalog link <slug> --capability <id> --fact <SF-id>` in a terminal. The approval is local to the checkout and
-the reviewed evidence. `catalog links` shows its state and `catalog unlink` withdraws it. Rechecks retain a
-requirement when its evidence changes and reopen the affected comparison.
+the reviewed evidence. `catalog links` shows its state and `catalog unlink` withdraws it. If a selected service
+loses its last approved citation for a required project capability, `check` and `next` flag the decision for review.
 
 ## What it is for
 

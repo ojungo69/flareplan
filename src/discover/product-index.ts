@@ -86,15 +86,24 @@ function llmsListing(line: string, category: string): Listing | undefined {
   return { slug, name, description: listingText(description), category };
 }
 
+function plainDirectoryCard(line: string): boolean {
+  const text = line.trimStart();
+  const separator = text.indexOf("](");
+  if (!text.startsWith("[") || separator < 2 || text.slice(0, separator).includes("**")) return false;
+  const target = text.slice(separator + 2);
+  return target.startsWith(DOCS) || /^\/(?!\/)/.test(target);
+}
+
 function directoryRows(body: string) {
   const lines: string[] = [];
-  let count = 0;
   for (const { line, code } of markdownLines(body)) {
-    if (code) continue;
-    lines.push(line);
-    for (const _ of line.matchAll(/\[[^\]*]{0,3}\*\*/g)) count++;
+    if (!code) lines.push(line);
   }
   const prose = lines.join("\n");
+  // Count possible cards independently of the strict reader. A changed prefix makes the source partial.
+  // A new opening bracket ends a candidate, so an unmatched prefix is scanned only once.
+  let count = lines.reduce((n, line) => n + Number(plainDirectoryCard(line)), 0);
+  for (const _ of prose.matchAll(/\[[^*[\]]*\*\*/g)) count++;
   const rows = parseDirectoryDetails(prose).flatMap(({ slug, name, description }) => {
     const root = slug.replace(/\/index\.md$/, "");
     const safeName = listingText(name);

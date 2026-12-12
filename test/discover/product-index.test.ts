@@ -80,6 +80,27 @@ it("treats malformed Directory entries as an incomplete read and excludes fenced
   expect(index.products.map((p) => p.slug)).not.toContain("inside-code");
 });
 
+it("marks the Directory partial when recognizable cards use a new prefix layout", async () => {
+  const directory = [
+    `[**Example** Documented overview](${docs}/example/)`,
+    `[    **Access** Updated spacing](${docs}/access/)`,
+    `[\n    **Other** Updated spacing](${docs}/other/)`,
+  ].join("\n");
+  const index = await readProductIndex(fixtureFetcher({ ...pages, [DIRECTORY_URL]: directory }), { now });
+  expect(index.sources[0]).toMatchObject({ status: "partial", entries: 1, skipped: 2 });
+});
+
+it("keeps an unparsed plain product card from certifying a complete Directory", async () => {
+  const directory = [
+    `[**Existing** Product overview](${docs}/existing/)`,
+    `[Future Offering — Process event records](${docs}/future-offering/)`,
+    "[*Future Engine* Product overview](/future-engine/)",
+    "[Skip to content](#main-content)",
+  ].join("\n");
+  const index = await readProductIndex(fixtureFetcher({ ...pages, [DIRECTORY_URL]: directory }), { now });
+  expect(index.sources[0]).toMatchObject({ status: "partial", entries: 1, skipped: 2 });
+});
+
 it("distinguishes an HTTP status from an unreadable layout and transport failure", async () => {
   const partial = await readProductIndex(async (url) => {
     if (url.href === DIRECTORY_URL) return { status: 403, contentType: "text/plain", body: "", finalUrl: url.href };
