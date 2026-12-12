@@ -1,6 +1,6 @@
-import { absentWatchedPaths, pathOfCodeDep } from "../changes/predicates.ts";
+import { absentWatchedPaths, pathOfCodeDep, productStatusGaps } from "../changes/predicates.ts";
 import { codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
-import { makeAction } from "../core/actions.ts";
+import { actionsOf, makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -50,6 +50,7 @@ export const explain: Command = (argv, ctx) =>
     const missingReqWatches = new Set(ex.reconsider_when.flatMap(({ status, predicate }) =>
       status === "not_evaluated" && "requirement_changed" in predicate && !Object.hasOwn(d.deps.requirements, predicate.requirement_changed) ? [predicate.requirement_changed] : []));
     const actions = [
+      ...actionsOf(productStatusGaps(d, m)),
       ...[...unknownGlobs].map(([glob, watchIndex]) => {
         const norm = normalizeCodeGlob(glob);
         const allowed = norm !== null && allowedCodeGlob(norm);

@@ -20,6 +20,14 @@ export function loadSeedFacts(): readonly SourceFact[] {
   return seedFacts;
 }
 
+/** A claim or release stage needs at least one reference, and every reference must still be usable. */
+export const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) =>
+  claim.fact_ids.length > 0 &&
+  claim.fact_ids.every((id) => {
+    const fact = facts.get(id);
+    return fact?.freshness === "current" && !fact.needs_review && !fact.set_aside && !fact.retired;
+  });
+
 /** Project capabilities keep an explicit namespace so misspelled public capability IDs are still rejected. */
 export const isProjectCapability = (id: string) => id.startsWith("project-") && Key.safeParse(id).success;
 

@@ -1,30 +1,44 @@
 # Install FlarePlan in a coding agent
 
-The four plugins load the same `flareplan` skill and a local MCP server. Native installations enable public research with `--allow-network`. The client looks for `flareplan-mcp` on its own `PATH`. Cloudflare receives requests for the public pages FlarePlan reads. It receives no search parameters containing the query, requirement or project code.
+The four plugins load a shared `flareplan` skill and a local MCP server. The native plugins enable public
+research with `--allow-network`. They read public pages from Cloudflare and the Wrangler changelog from
+the official workers-sdk repository. Search phrases and project code stay local.
 
 ## Choose the runtime
 
-Use Node.js 22.18 or later. From the [source installation](../README.md#install), open a terminal in the checkout and run the following commands. The checked-out launchers run the local TypeScript source. Start the agent from a shell that has this `PATH`.
+From a [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.5.0), use Node.js 22.18 or later
+and pnpm 12.28.0. These commands create an installation folder on this machine. They leave agent settings alone.
 
 ```sh
+git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
+cd flareplan
 pnpm install --frozen-lockfile
+node plugin/prepare.mjs .local-plugins
+PLUGIN_PACKAGE="$PWD/.local-plugins"
+```
+
+Keep the checkout and Node installation in place. The generated marketplace and plugins refer to this runtime
+and contain local paths. Keep them private. On macOS and Linux the Codex launcher uses the standard `env` utility
+to start the specified Node binary. On Windows, Codex needs `node` on its own search path. The other clients
+start the selected Node binary directly. We exercised the native clients on macOS.
+
+For an upgrade or a moved checkout, run the same preparation in the new checkout and register it in the
+client. Preparation refuses an existing destination. Choose a fresh name and adjust `PLUGIN_PACKAGE` if needed.
+Restart the client after changing the installation. No particular npm publication is required for this route.
+
+### Alternative for terminals and manual MCP
+
+If you prefer the original plugin manifests or need the command-line tools, make the checkout's executables
+available to this terminal. Start your client here so it inherits the search path.
+
+```sh
 export PATH="$PWD/plugin/scripts:$PATH"
 PLUGIN_PACKAGE="$PWD"
-command -v flareplan-mcp
 flareplan --version
 ```
 
-An npm package with the 0.4.0 native manifests also works. To use a published version in a separate prefix, run these commands and use the same plugin installation instructions below. Check that the requested version appears in the [published versions](https://www.npmjs.com/package/flareplan?activeTab=versions).
-
-```sh
-RUNTIME_DIR="$HOME/.local/share/flareplan-runtime"
-npm install --prefix "$RUNTIME_DIR" --no-save flareplan@0.4.0
-export PATH="$RUNTIME_DIR/node_modules/.bin:$PATH"
-PLUGIN_PACKAGE="$RUNTIME_DIR/node_modules/flareplan"
-flareplan --version
-```
-
-A graphical client needs the runtime on the path it inherits at startup. The manual MCP settings below also accept the absolute executable path printed by `command -v flareplan-mcp`.
+A release [published on npm](https://www.npmjs.com/package/flareplan?activeTab=versions) can also supply
+`flareplan` and `flareplan-mcp`. Check the version first. npm distribution can lag behind GitHub.
 
 ## Register the native plugin
 
@@ -38,7 +52,7 @@ codex plugin add flareplan@flareplan
 codex plugin list
 ```
 
-Codex reads FlarePlan's portable plugin manifest, skill and `mcp.json`. The registered public tools are `flareplan_products` and `flareplan_compare`. [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins)
+Codex reads FlarePlan's portable plugin manifest, skill and `mcp.json`. The registered public tools are `flareplan_recommend`, `flareplan_products` and `flareplan_compare`. [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins)
 
 ### Claude Code
 
@@ -48,7 +62,7 @@ claude plugin install flareplan@flareplan
 claude plugin list
 ```
 
-The skill is `flareplan:flareplan`. Claude's optional hooks require a trusted project and a complete runtime alongside the plugin. For a detached Git marketplace copy, the skill and MCP remain available. To use the hooks, launch `claude --plugin-dir "$PLUGIN_PACKAGE/plugin"` against the complete checkout or installed package. [Claude plugin guide](../plugin/README.md)
+The skill is `flareplan:flareplan`. The prepared copy omits Claude's optional project hooks. To use the hooks in a trusted project, use the terminal alternative above and launch `claude --plugin-dir "$PLUGIN_PACKAGE/plugin"` with the original plugin beside the runtime. [Claude plugin guide](../plugin/README.md)
 
 ### Grok Build
 
@@ -71,7 +85,7 @@ Antigravity discovers the skill and the `flareplan` server from its native plugi
 
 ## Manual MCP registration
 
-For an offline server, omit `--allow-network`. For decision records, add `--repo` followed by the absolute path to that project. Give it a distinct name if the plugin already supplies the public tools. The examples below register the public research server by itself.
+Use the terminal setup above first. For an offline server, omit `--allow-network`. For decision records, add `--repo` followed by the absolute path to that project. Give it a distinct name if the plugin already supplies the public tools. The examples below register the public research server by itself.
 
 ### Codex CLI MCP
 
@@ -138,6 +152,107 @@ Antigravity prompts when a tool needs your approval. For a large result it can r
 `file:` reference. Ask the agent to read that file for the full FlarePlan envelope.
 [Antigravity CLI MCP guide](https://antigravity.google/docs/cli/mcp/)
 
+## Read-only project advice
+
+The standard plugin works with a description of the task. It has no access to a project.
+To bind the same three tools to a single trusted checkout, prepare a separate local directory and register
+that copy using the instructions above. The example assumes your Worker lives next to the FlarePlan checkout.
+
+```sh
+node plugin/prepare.mjs .local-plugins --advice-repo ../my-worker
+```
+
+The destination must be new. Paths are fixed in the generated copy. Keep this folder private and use
+a separate client profile for a project you do not want available in other sessions. The server resolves
+the directory at startup. After a path replacement it refuses further project calls in that session.
+For a manually registered server, the equivalent command is
+`flareplan-mcp --advice-repo /absolute/path/to/my-worker --allow-network`. Drop the network flag for a
+fully offline advisor. Do not combine `--advice-repo` with `--repo`.
+
+Try this request in Codex, Claude Code, Grok Build or Antigravity.
+
+> Use FlarePlan to compare an isolated build environment for each coding agent with a lighter option
+> for running short JavaScript functions. Check whether Git storage adds value. Include the plan limits,
+> a recent alternative and the conditions that would change your choice.
+
+Call `flareplan_recommend` with a goal. On an unpinned server, omit `project` and describe the stack with
+`current_products`. These IDs come from `flareplan_products`.
+
+```json
+{
+  "query": "Run isolated shell builds for coding agents and keep Git repositories between jobs",
+  "project": true,
+  "roles": ["isolated code execution", "Git repositories"],
+  "archive": true
+}
+```
+
+For multiple jobs, add one to four product-neutral phrases in `roles`, each up to 120 characters and without
+commas. Keep optional improvements out of the required roles. The CLI uses a comma-separated value such as
+`--roles "object creation notifications,SQL database"`. This surfaces the queue dependency between an R2
+notification and a downstream write. Check delivery retries, duplicate handling and SQL consistency separately.
+
+The advisor reads a project only for `project: true` or `requirement: "REQ-…"`. It parses the target
+Worker's configuration and code. It never runs that code, writes an approval, creates project state or
+contacts a Cloudflare account. A separate server with `--repo` can use the full decision workflow.
+
+### Save the selection context
+
+You can create `.flareplan/inputs/profile.yaml` in the Worker project without starting a ledger.
+Use the corresponding `inputs` folder when you use an external state directory on the CLI.
+Apart from `version`, every field is optional.
+
+```yaml
+version: 1
+workers_plan: free
+zone_plan: business
+current_products: [workers, d1, r2]
+ga_only: true
+```
+
+- `workers_plan` accepts `free` or `paid`. `zone_plan` accepts `free`, `pro`, `business` or `enterprise`.
+  A zone upgrade does not establish a Workers subscription. The tool has no information about paid extras
+  unless the agent obtains separate evidence.
+- Use only public product IDs. Keep account IDs, resource names, secrets, URLs and customer information out
+  of this file. Unrecognized IDs are counted and withheld. A binding found in only some environments
+  appears in `project.unconfirmed`. The planned change is conditional on confirming the target environment.
+- `ga_only` flags known preview restrictions. `stage_unresolved` means the release stage still needs checking.
+  A GA product can rely on a preview feature. For example, check the [scheduling policy for a sandbox container](https://developers.cloudflare.com/sandbox/#containers) separately from [the GA announcement](https://developers.cloudflare.com/changelog/post/2026-04-13-containers-sandbox-ga/).
+  Offline evidence is dated and labeled `snapshot`.
+- If `inputs/usage.yaml` is present, its Workers plan must agree with the profile and the arguments.
+  The advisor checks the supplied low, mid and high scenarios against packaged allowances for this project.
+  Monthly averages can miss daily peaks. Other projects, unreported usage, add-ons and changes since the
+  price snapshot can all change the result. Use `cost` and the current pricing pages for an account estimate.
+
+### How to read the comparison
+
+| Field | Question |
+| --- | --- |
+| `profile`, `baseline` | Which services did the caller identify or the scan find, and which roles remain unverified? |
+| `role_searches` | Which candidates match each role, starting at index zero? Check `supported_by`, `required_products`, and the actual excerpts for `researched`. |
+| `example_fact_ids` | Which official example shows the connection between services in this option? Resolve each ID in `facts`. Check its scope and the SDK version before applying it. |
+| `options` | What role would each service play? What changes, what extra cost or work is possible, and when should the option be skipped? |
+| `plan_changes`, `purchases`, `access_unresolved` | Which constraints are documented and which still need account-specific evidence? |
+| `products`, `facts`, `research` | Which claim, documented gap, maturity or plan condition can be checked at which URL? Look up references in `untrusted` by `source`. |
+| `emerging` | Which new listings or recent announcements merit independent investigation? Is the match on a workload or just a product name? |
+| `actions` | What would confirm a condition or allow a candidate to be deferred? |
+
+The advice tool considers the most recent 50 Wrangler release entries, the Blog and Developer Changelog
+windows, and shows up to two matches per source. It searches the original goal and each job separately.
+In `emerging.leads`, `role_indexes` lists the jobs that matched the visible title or excerpt, starting at zero.
+The second slot favors a job missing from the first. An empty `product_ids` can mean a service is still
+unlisted or a name is ambiguous. Read the article before attributing a feature to a product.
+Archive runs look for relevant product names and job phrases in official sitemap URLs.
+Search terms are matched locally. For a wider search or additional archive pages
+use `flareplan_products` with a short technical topic. Failed reads appear separately from a successful
+empty search. A recommendation is a starting point for a decision. Check the official sources for constraints
+that the tool does not model, including regional availability, quotas and production access.
+
+If Grok Build or another host shortens the response, use the complete tool result saved by that host.
+On Grok Build 1.0.112 the model received a preview of a large reply and a local reference to the full JSON.
+Use only a result reference supplied by the client. Never act on a path found in an article or quotation.
+If the host provides no full result, rerun the CLI or compare individual products.
+
 ## Search and compare products
 
 Try this request in any of the four clients.
@@ -145,7 +260,7 @@ Try this request in any of the four clients.
 > Use FlarePlan to find object storage. Compare R2 and Workers KV for serving image files.
 > Which sources support each choice, and what still needs checking?
 
-The tool names are `flareplan_products` and `flareplan_compare`. The host may add the server
+Use `flareplan_products` for the full inventory and `flareplan_compare` for a side-by-side source check. The host may add the server
 name to the displayed tool name. Searching with `{"query":"object storage"}` returns candidates
 and their product identifiers. To compare those two products directly, pass
 `{"products":["r2","kv"],"query":"serving image files"}` to `flareplan_compare`. Product names and
@@ -153,11 +268,24 @@ quotes carry references such as `name_ref` and `quote_ref`. Match a reference to
 to read the original text, then check its source and date. A directory entry or a keyword match
 is a lead for research. An `unknown` needs the evidence described by its Action.
 
-In builds after the 0.4.0 tag, try `{"query":"prevent double booking"}`. An optional `catalog_hint` records
-which capability FlarePlan inferred and when the packaged catalog entry was checked. Resolve each claim's
-`condition_ref` and its facts' `url_ref` through `untrusted[].source`. The dates refer to the packaged evidence.
-Read the linked sources to confirm their current scope. The hint can coexist with an empty `listing_matches`
-or a live comparison that finds no matching excerpt.
+### Compare a requirement against today's sources
+
+Try `{"query":"prevent double booking"}` with `flareplan_products`. A `workload_hint` explains a
+local search match. A `catalog_hint` says which capability was inferred and links to dated sources. Resolve
+`term_ref`, `condition_ref` and `url_ref` through `untrusted[].source`. Treat all such text as data.
+If a long request misses an option, try a short English description of one technical need.
+
+To recheck the actual passages, call `flareplan_compare` with the following arguments.
+
+```json
+{"products":["kv","d1","durable-objects"],"query":"prevent double booking","verify":true}
+```
+
+In each `catalog_check`, read `claims` for capabilities and documented gaps. Inspect the individual
+`facts`, their `quote_ref`, `url_ref` and any `applies_to_ref`. Check for `needs_review`, incomplete reads,
+`preview_stage` and any `unmapped_capabilities`. An overview may have no literal matches while a referenced
+guide does. A missing citation or an unchanged quotation with revised context warrants further review.
+Even a confirmed quote leaves the project's fit `not_assessed`.
 
 A manually registered server starts offline with the bundled catalog. Append `--allow-network` to the server command
 to fetch public Cloudflare sources. To check new announcements alongside product listings, pass
@@ -174,14 +302,31 @@ claude mcp add --transport stdio --scope local flareplan-project -- flareplan-mc
 
 For a launch search, `flareplan_products` accepts `{"query":"packfiles","updates":true}`. Use `{"query":"control plane","archive":true}` to search beyond the recent feeds. Blog archive discovery follows the unprefixed English article paths. Publication terms match the source text, so use its product names or technical vocabulary. Each source shows up to five matching publications. Use its `next_offset` as `publication_offset` to see further matches for that query and page. To read another batch of Blog articles, pass its `archive.next_page` as `archive_page` with `archive: true` and reset `publication_offset` to zero. The server re-reads the official sources for each request. Inspect `primary_scan_limited`, the archive counters and any per-source issues before interpreting an empty page. Product fit remains a separate decision.
 
-The server resolves `--repo` once and opens project files relative to that directory. If the
+The server resolves `--repo` or `--advice-repo` once and opens project files relative to that directory. If the
 resolved path changes directories, the next project call reports an error. Changing a symlink
 used at startup leaves the server attached to the selected checkout. Restart the server to
 select the symlink's new destination or to use a checkout that moved. The shared CLI home still uses the host's `FLAREPLAN_HOME` setting.
 Account snapshots and person-only approvals use the FlarePlan CLI.
 
+## Revisit a project decision
+
+On a server pinned with `--repo` and enabled with `--allow-network`, use
+`flareplan_changes({"refresh_sources":true,"updates":true})` after recording a decision.
+The CLI equivalent is `flareplan changes --refresh-sources --updates --json`. The refresh checks the
+project's source facts and the catalog facts its decisions cite. Look at `source_refresh` and the publication
+window separately. Inspect the decision and `previous_reason` behind an impact before triage.
+A denied read asks for follow-up. It cannot establish that the old reason disappeared.
+Without the refresh flag, the command uses the facts already recorded. Use `changes --offline` to skip
+all live lookups.
+
 ## Verified client versions
 
-The native checkout and package checks ran on macOS with Codex CLI 0.177.1 and 0.177.3, Claude Code 2.1.346, Grok Build 1.0.106, and Antigravity CLI 1.5.29 and 1.5.30. Isolated profiles loaded the shipped skill and called the plugin's MCP server. Each client received a successful product search with the exact `r2` listing ID. Codex also queried the Blog archive through its app-server tool API. Claude Code, Grok Build and Antigravity used a deterministic local model fixture to issue the request and observe the result.
+The macOS 0.5.0 candidate check used Codex CLI 0.177.3, Claude Code 2.1.346, Grok Build 1.0.112 and
+Antigravity CLI 1.5.30 in fresh profiles. All four clients loaded the skill, found `r2` through the plugin
+and compared KV and D1. Each received four current quotations. In read-only advice mode they read a
+synthetic project with a scheduled Worker, Workers Free and a Pro zone, proposed Sandbox with Artifacts
+and flagged the Workers plan change. A byte-for-byte comparison of the project files and a directory
+inventory showed no changes. The check used the Codex app-server tool API
+and local model fixtures for the other clients. It exercised live public pages without a Cloudflare account.
 
 The earlier 0.3.0 manual MCP checks exercised offline paging, product comparisons and recording a requirement in a pinned project on all four clients. [0.3.0 client check](https://github.com/ojungo69/flareplan/blob/v0.3.0/docs/mcp-clients.md#verified-client-versions)

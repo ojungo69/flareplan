@@ -10,7 +10,7 @@ import { obligationCurrent } from "../rules/heuristic-support.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { isSecretsFile, runLocation, shownRemoteAllowed, testLabel } from "./attest.ts";
 import { normalizeCodeGlob, normalizeCodePath } from "./code-watch.ts";
-import { acceptance } from "./packet.ts";
+import { currentAcceptance } from "./acceptance.ts";
 
 // flareplan explain DEC: why the decision was made, whether its reconsider-when conditions fired, and what is
 // still unproven. It reads only; nothing here is a new judgement.
@@ -98,7 +98,7 @@ export interface ObligationView {
 }
 
 export interface Explanation {
-  decision: { id: string; title: string; status: Decision["status"]; review: Decision["review"]; selected: string };
+  decision: { id: string; revision: Decision["revision"]; title: string; status: Decision["status"]; review: Decision["review"]; selected: string };
   why: string[];
   reconsider_when: { candidate: string; predicate: Predicate; status: PredicateStatus }[];
   /** Obligations of the selected candidate that are neither strongly passed nor waived by a person. */
@@ -118,7 +118,7 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
   // FlarePlan's acceptance was judged against the facts as they were then; a cited fact may have gone stale since.
   const accepted = (j: DecisionJudgment) => {
     if (!j.accepted) return `not accepted${j.reason ? `: ${j.reason}` : ""}`;
-    const now = selected ? acceptance(j, selected, m) : { accepted: false, reason: "candidate_not_found" };
+    const now = currentAcceptance(j, d, m);
     return now.accepted ? "accepted" : `accepted when recorded, not accepted now: ${now.reason}`;
   };
   // Claims and judgments are the agent's reasoning (provenance inferred), quoted as recorded, never re-judged here.
@@ -141,7 +141,7 @@ export function explainDecision(d: Decision, m: Model, opts: { files?: ReadonlyM
   const isDead = DEAD.has(d.status);
   const where = (run: Digest) => runLocation(opts.localRuns, run);
   return {
-    decision: { id: d.id, title: d.title, status: d.status, review: d.review, selected: d.selected },
+    decision: { id: d.id, revision: d.revision, title: d.title, status: d.status, review: d.review, selected: d.selected },
     why,
     reconsider_when: reconsider,
     open_obligations: mine.filter((o) =>

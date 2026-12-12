@@ -4,44 +4,88 @@
 
 [![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml) [![公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml) [Apache-2.0](LICENSE)
 
-FlarePlan は、プロジェクトの要件から Cloudflare のサービスを選ぶための OSS です。エージェントが候補を探し、公式資料を引用して比較し、採用理由をコードと一緒に残せます。Cloudflare 公式の MCP やスキルで調べたことを、自分のプロジェクトの判断に結び付けます。
+**FlarePlan は、今のプロジェクトと契約プランに合う Cloudflare のサービスや組み合わせを、エージェントが根拠付きで提案するための OSS です。** Codex、Claude Code、Grok Build、Antigravity（agy）のプラグイン、ローカル MCP サーバー、CLI として使えます。
 
-> ユーザーのコードを隔離環境で実行したい。Cloudflare Sandboxes と Containers を比べて。最近の発表も確認して、まだ裏付けが取れていない制限を教えて。
+> コーディングエージェントごとに隔離した Linux 環境でビルドしたい。作業の履歴は Git に残したい。今は Workers Free。何を残し、何を足せばよい？ 最近のサービスも調べて。
 
-**Codex、Claude Code、Grok Build、Antigravity（agy）のプラグイン**として使えます。単体の CLI とローカルの MCP サーバーもあります。公開情報を調べるだけなら Cloudflare のアカウントは不要です。
+この場合は、一時的な [Sandbox](https://developers.cloudflare.com/sandbox/) で既存リポジトリを使う案と、[Artifacts](https://developers.cloudflare.com/artifacts/) に Git の履歴を残す案を比べます。コンテナでの実行には Workers Paid が必要です。生成した短い JavaScript の実行に絞れるなら、[Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/) も検討できます。採用条件、増える負担、追加を見送る理由を案ごとに確認できます。
+
+[Sandboxes と Containers は一般提供済み](https://developers.cloudflare.com/changelog/post/2026-04-13-containers-sandbox-ga/)です。ただし、Sandbox コンテナが使う[スケジューリング方式は公開ベータ](https://developers.cloudflare.com/sandbox/#containers)です。一般提供済みの機能だけを使いたい場合は、この依存関係が判断を左右します。[Artifacts との公式連携例](https://developers.cloudflare.com/artifacts/examples/sandbox-sdk-artifacts/)で、Git の使い方も確認できます。
+
+[インストール](#インストール) · [検索と比較](#要件からサービスを探す) · [公式ツールとの使い分け](#公式ツールとどう使い分けるか) · [評価](docs/eval/service-selection.md) · [リリース](https://github.com/ojungo69/flareplan/releases)
 
 ## インストール
 
-GitHub の公開タグから4つのプラグインを使えます。必要なのは Node.js 22.18 以降と pnpm 12.28.0 です。npm へのログインや FlarePlan のグローバルインストールは不要です。エージェントを起動するターミナルで次を実行します。
+[GitHub の公開リリース](https://github.com/ojungo69/flareplan/releases/tag/v0.5.0)から導入できます。必要なのは Node.js 22.18 以降と pnpm 12.28.0 です。公開情報の調査には Cloudflare のアカウント、npm へのログイン、FlarePlan のグローバルインストールは不要です。
 
 ```sh
-git clone --depth 1 --branch v0.4.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
-export PATH="$PWD/plugin/scripts:$PATH"
-flareplan --version
+node plugin/prepare.mjs .local-plugins
 ```
 
-続いて、同じフォルダーで使いたいエージェントの行を実行し、新しいセッションを開きます。チェックアウトはその場所に残してください。次回以降も使う場合は、この `plugin/scripts` の絶対パスをシェルの `PATH` に追加します。
+標準設定では公開情報だけを調べます。指定したプロジェクトを読み取り専用で参照できるようにする場合は、上の最後の行を次のコマンドに置き換えます。パスは信頼できる対象プロジェクトの絶対パスに変えてください。すでに生成済みの場合は出力先に新しいフォルダ名を使います。
 
-| エージェント | 専用プラグインの登録 |
+```sh
+node plugin/prepare.mjs .local-plugins --advice-repo /absolute/path/to/project
+```
+
+この場合も使えるツールは3つです。プロジェクトの書き換え、対象コードの実行、アカウントへの接続はできません。生成したフォルダには指定した場所が記録されるので、公開しないでください。
+
+同じディレクトリで、使うクライアントの行を実行し、新しいセッションを開いてください。
+
+| クライアント | プラグインの登録 |
 | --- | --- |
-| Codex CLI | `codex plugin marketplace add "$PWD"` の後に `codex plugin add flareplan@flareplan` |
-| Claude Code | `claude plugin marketplace add "$PWD"` の後に `claude plugin install flareplan@flareplan` |
-| Grok Build | `grok plugin install "$PWD/plugin" --trust` |
-| Antigravity CLI | `agy plugin install "$PWD/plugin"` |
+| Codex CLI | `codex plugin marketplace add "$PWD/.local-plugins"` の後に `codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin marketplace add "$PWD/.local-plugins"` の後に `claude plugin install flareplan@flareplan` |
+| Grok Build | `grok plugin install "$PWD/.local-plugins/plugin" --trust` |
+| Antigravity CLI | `agy plugin install "$PWD/.local-plugins/plugin"` |
 
-Grok の `--trust` は指定したプラグインを信頼する操作です。4つのプラグインに、共通の調査スキルと公開情報を検索・比較する MCP ツールが入っています。npm からの導入、Claude の任意フック、オフライン利用、特定のプロジェクトに判断を記録する設定は[接続ガイド](docs/mcp-clients.md)にあります。npm に公開済みの版は[バージョン一覧](https://www.npmjs.com/package/flareplan?activeTab=versions)で確認できます。
+Grok のコマンドは指定したディレクトリを信頼します。生成ファイルには、このマシンで使うパスが入ります。元のチェックアウトと Node をその場所に残してください。移動した場合は新しいディレクトリに生成し直して再登録します。Windows、デスクトップ版、Claude の任意のフック、オフライン利用、プロジェクトへの接続は[クライアント別ガイド](docs/mcp-clients.md)にまとめています。
 
 ## 要件からサービスを探す
 
+エージェントに上の例をそのまま頼めます。CLI で試す場合は、最初の行でこのターミナルから FlarePlan を呼べるようにします。
+
 ```sh
-flareplan products search --query "隔離環境でコードを実行" --json
-flareplan products compare sandbox containers --query "isolated execution" --json
+export PATH="$PWD/plugin/scripts:$PATH"
+flareplan recommend --query "コーディングエージェントを隔離したシェルでビルドし、Gitリポジトリを保持したい" --workers-plan free --current workers --archive --allow-needs --json
+flareplan products search --query "二重予約を防ぐ" --json
+flareplan products compare kv d1 durable-objects --query "二重予約を防ぐ" --verify --json
 flareplan products search --query "packfiles" --updates --json
 flareplan products search --query "control plane" --archive --json
-flareplan products search --query "Workers" --archive --archive-page 2 --publication-offset 5 --json
 ```
+
+`--verify` は、候補の機能や制約の根拠にした引用を公式ページで再確認します。成立条件、鮮度（`freshness`）、人の確認待ち（`needs_review`）をそれぞれ確認してください。引用が現在も有効でも、自分の契約や実装で使えるかは別途確認が必要です。
+
+候補が少ないときは、やりたいことを短い英語でもう一度検索してください。[独立に作った日英28件の評価](docs/eval/product-coverage.md#shortlist-quality)では、想定した製品が上位5件に入ったのは20件でした。短い英語でも検索すると、どちらかの上位5件に入ったのは24件です。この数字は候補を探す性能を表します。
+
+### 自分のプロジェクトとプランで比較する
+
+エージェントからは `flareplan_recommend` に目的と分かっている契約、利用中の製品 ID を渡します。通常の製品検索とは別に、公式ブログ本文や更新履歴からも代替案を探します。発表日が新しくても、利用条件が確認できるまでは調査候補です。
+
+```json
+{
+  "query": "保存済みの原本を配信時にリサイズしてサムネイルを作りたい",
+  "workers_plan": "free",
+  "current_products": ["workers", "r2"],
+  "roles": ["object storage", "image transformation"],
+  "archive": true
+}
+```
+
+複数の要望がある場合は、原文に加えて、必須の役割を最大4件まで `roles` に渡します。製品名を入れず、短い技術用語で表すのがコツです。各役割について、新規掲載を含む全製品と公式の発表を別々に探します。製品一覧への掲載前でも、ブログなどに一致する内容があれば調査候補に残ります。`emerging.leads` の `role_indexes` は、見出しや抜粋と一致した役割の番号（0始まり）です。採用前に提供条件と連携方法を確認してください。CLI は `--roles "object storage,image transformation"` のように指定します。
+
+この例では、R2 と Images の組み合わせと、決まったサイズを事前に生成する案を比べます。変換パターン数と Images 固有の契約条件を確認します。保存だけが目的なら R2 をそのまま使う案が残ります。
+
+対象を固定した MCP では `"project": true` を加えるか、記録済みの要件 ID を `requirement` に渡します。CLI は `--project --repo /absolute/path/to/project` を指定します。静的な調査は初期化前でも可能です。[プラン・利用中の製品・使用量を保存する方法](docs/mcp-clients.md#read-only-project-advice)もあります。指定のないプランは不明のまま扱います。
+
+現状の `baseline`、構成案の `options`、最近の発表や新規掲載をまとめた `emerging` を見比べてください。各製品の役割、未確認の要件、プラン変更、追加購入、試用段階を別々に表示します。一部の環境だけで検出した製品は `check_existing` に残します。構成案が空なら、製品候補と公式ツールで不足点を調べます。最終判断はエージェントと利用者が行います。
+
+確認事項が残る場合、通常の終了コードは4です。`--allow-needs` は確認事項と状態を残して終了コードを0にします。
+
+### 情報源と限界
 
 | 知りたいこと | 調べる範囲 |
 | --- | --- |
@@ -58,15 +102,15 @@ flareplan products search --query "Workers" --archive --archive-page 2 --publica
 
 公式ブログや Changelog の日付付き記事は、Cloudflare がいつ何を発表したかの一次資料になります。製品の制限やプロジェクトで使えるかどうかは、その条件に合う根拠で確かめます。
 
-2026年12月12日の点検では、文書149項目と販売68項目を合わせた**217の掲載ID**のうち、213件から直接引用でき、4件は関連資料のみでした。能力と根拠をあらかじめ整理したカタログは13製品・19能力です。他の製品にも、プロジェクトで確認した引用と `project-*` の能力を結び付けられます。[全件点検の記録](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md)・[公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
+2026年12月12日の点検では、文書149項目と販売68項目を合わせた**217の掲載ID**のうち、213件から直接引用でき、4件は関連資料のみでした。全217件に日英の検索語を用意しています。機能と根拠を結び付けた同梱カタログは**31製品・44機能**です。契約条件は別途**29製品**を整理し、公式の連携例も含めて95ページの引用150件を照合しました。それ以外も、プロジェクトで引用を登録し、人が確認した `project-*` の機能に結び付けられます。[調査結果](docs/eval/product-coverage.md)・[公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
 ## 公式ツールとどう使い分けるか
 
-一度の相談で候補を絞り、最新の仕様を調べて実装するなら、[Cloudflare 公式スキル](https://github.com/cloudflare/skills/tree/main/skills/cloudflare)と[公式 MCP](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/)から始められます。FlarePlan は、その判断をプロジェクトのコードや要件と照らし合わせ、後から検証するときに役立ちます。
+[Cloudflare 公式スキル](https://github.com/cloudflare/skills/tree/main/skills/cloudflare)は製品の扱い方、[公式の Docs MCP](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/)は現行仕様の確認に使えます。公式 CLI で操作の有無を調べ、許可があればアカウントの実際の設定も確認できます。FlarePlan は、要望・既存構成・契約条件と最新の発表を照らし合わせ、見送った候補と理由も記録します。
 
-たとえば、二重予約を防ぐために D1 への条件付き書き込みを採用し、KV 単独の案を見送ったとします。見送った根拠の引用が消えたら、`sources sync` と `changes` で当時の理由をたどれます。[予約の検証例](https://github.com/ojungo69/flareplan/blob/main/evals/dev/10-rejection-reason-changed/case.yaml)
+たとえば、二重予約を防ぐために D1 への条件付き書き込みを採用し、KV 単独の案を見送ったとします。見送った根拠の引用が消えたら、`changes --refresh-sources` で当時の理由をたどれます。[予約の検証例](https://github.com/ojungo69/flareplan/blob/main/evals/dev/10-rejection-reason-changed/case.yaml)
 
-標準のプラグインは公開情報の検索と比較に使えます。要件の記録と再検証には CLI か、[対象プロジェクトを `--repo` で指定した MCP](docs/mcp-clients.md#search-and-compare-products) を使います。
+公開情報だけを調べる設定と、指定したプロジェクトを読み取れる設定があります。要件の記録と再検証には CLI か、[対象プロジェクトを `--repo` で指定した MCP](docs/mcp-clients.md#search-and-compare-products) を使います。
 
 プロジェクトでは、`start` で要件を記録し、`discover` で候補を比較し、`review` で選んだ構成と根拠を残します。たとえば「標準の Git クライアントで複製できるリポジトリが必要」という要件なら、製品名を指定しなくても Cloudflare Artifacts が候補になります。対応する Git 操作と GA の発表にはそれぞれ別の根拠があります。
 
@@ -139,7 +183,7 @@ flareplan attest OBL-… --json                                      # 登録し
 ```sh
 flareplan check --json                                   # 変わった部分だけを確かめ直す
 flareplan check --full --json                            # すべての判断と、人が判定する手動の条件も
-flareplan sources sync --json && flareplan changes --updates --json  # 判断の根拠を再確認し、最近の発表を調べる
+flareplan changes --refresh-sources --updates --json  # 判断の根拠を再確認し、最近の発表を調べる
 flareplan report --format html > report.html             # JavaScript の無い 1 ファイル。終了コードが 4（Action が残る）
                                                          # や 1（数えた fail がある）でも書かれる
 ```
@@ -155,7 +199,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 ```json
 {
-  "flareplan": "0.4.0",
+  "flareplan": "0.5.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,
@@ -243,6 +287,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 | コマンド | すること |
 |---|---|
+| `recommend --query <目的>` | `--roles`、`--current`、`--workers-plan`、`--zone-plan`、`--ga-only`、`--project`、`--requirement` で条件を指定して比較する。過去の記事も調べる場合は `--archive` を使う。 |
 | `products list` / `search` / `compare` | 製品を検索・比較する。`--updates` は最近の発表、`--archive` は過去の記事も検索する。 |
 | `catalog links` / `link` / `unlink` | プロジェクトで使う根拠を一覧にする。結び付きの承認・取り消しは端末で人が行う。 |
 | `init` | リポジトリに `.flareplan/` を作る。 |
@@ -258,7 +303,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | `explain` / `explain-code` | 判断が成り立つ理由。誤りのコードの意味。 |
 | `facts` | 文書の事実の一覧、表示、検索。`resolve` で食い違いを決め、`review` で変わった事実の印を消す（どちらも人だけ）。 |
 | `sources add` / `sync` / `show` | 引用を確かめて文書のページを登録する。ページを取り直す。 |
-| `changes` / `change triage` | 記録した判断への変更の影響。1 件へのエージェントの判定。 |
+| `changes` / `change triage` | 判断への影響を確認し、1件ずつ判定します。`--refresh-sources` は先に引用元を再取得します。 |
 | `cost` | `usage.yaml` からの料金表の見積もり（請求書ではない）。 |
 | `report` | 記録を Markdown、JSON、HTML で出す。Action と終了コードは、`--full` を付けない `check` と同じ。 |
 | `doctor` | 状態の置き場所、非公開のホーム、台帳の壊れや手での書き換えを確かめる。 |
@@ -273,6 +318,8 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 50 件中 0 件、critical も 50 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |
+| 公式スキル・Docs MCP・公開 CLI 検索と、開発中の FlarePlan を追加した場合の比較 | 主製品の選択は両方とも12件中12件一致。説明の差は保持上限の記載1件で、公式ツールに対する優位性は未確認 | [比較結果](docs/eval/service-selection.md) |
+| 別の16件で要望をどう渡すかを比較 | 必須製品が一案にそろったのは、原文のみで4件、短い役割を添えると11件 | [候補選定の結果](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
 | 公式スキル、Docs MCP、チェックリストなどに当時の FlarePlan を追加した単発レビューの比較 | 6件とも同点。複数回の作業にまたがる再検証は評価の対象外 | [結果](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md)・[手順](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## 限界

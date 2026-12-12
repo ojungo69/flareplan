@@ -1,0 +1,196 @@
+[
+  {
+    "id": "en-01",
+    "query": "Two hosts can both click “go live” in our virtual gallery. Each tour needs one authoritative current exhibit, and everyone watching should see the same sequence of changes.",
+    "expected": [
+      "durable-objects"
+    ],
+    "reason": "A stateful coordinator per tour can order competing updates and share the result."
+  },
+  {
+    "id": "en-02",
+    "query": "Our edge API opens a fresh connection to the same Postgres server in Frankfurt on every request. How can we reuse connections without moving the database?",
+    "expected": [
+      "hyperdrive"
+    ],
+    "reason": "Connection pooling for an existing regional database addresses the repeated setup cost."
+  },
+  {
+    "id": "en-03",
+    "query": "Students upload shell scripts for grading. Each submission needs its own disposable Linux environment with our compiler and test files already installed.",
+    "expected": [
+      "sandbox",
+      "containers"
+    ],
+    "reason": "A Linux sandbox or a container built from the course image is a lead for running submissions."
+  },
+  {
+    "id": "en-04",
+    "query": "Each festival has its own address on our domain. Can we forward incoming mail for each event to its organizer’s existing inbox without buying more mailboxes?",
+    "expected": [
+      "email-service"
+    ],
+    "reason": "Inbound mail forwarding can route event addresses to existing recipients."
+  },
+  {
+    "id": "en-05",
+    "query": "When the pottery sale opens, thousands of people hit checkout together. Can we let buyers in a few at a time and show the rest an estimated wait?",
+    "expected": [
+      "waiting-room"
+    ],
+    "reason": "Admission controls and wait estimates address a surge of legitimate visitors."
+  },
+  {
+    "id": "en-06",
+    "query": "Our museum keeps a single large scan of each print on its own server. I want the website to request smaller versions at different widths on demand.",
+    "expected": [
+      "images"
+    ],
+    "reason": "On-demand resizing can work with an existing source for the scans."
+  },
+  {
+    "id": "en-07",
+    "query": "Readers say the crossword loads slowly. Can we compare real visitor page performance by browser and page path without building individual reader profiles?",
+    "expected": [
+      "web-analytics"
+    ],
+    "reason": "Visitor performance metrics and browser and path filters can help isolate slow pages."
+  },
+  {
+    "id": "en-08",
+    "query": "Our caption writer calls two different language model providers. We need a single place to see token usage and try the second model if the first request fails.",
+    "expected": [
+      "ai-gateway"
+    ],
+    "reason": "A shared inference proxy offers usage metrics and model fallback."
+  },
+  {
+    "id": "en-09",
+    "query": "The town wants its public timetable site to stay on a machine behind the depot router. We can make outbound connections but have no public IP or inbound port forwarding.",
+    "expected": [
+      "tunnel"
+    ],
+    "reason": "An outbound connector can publish an HTTP origin that lacks a public address."
+  },
+  {
+    "id": "en-10",
+    "query": "Our spreadsheet assistant writes a new JavaScript function for each question. It should run at the edge, see only the supplied rows and be unable to make outbound requests.",
+    "expected": [
+      "dynamic-workers",
+      "sandbox"
+    ],
+    "reason": "A runtime for isolated snippets with configurable network access is a lead for generated functions."
+  },
+  {
+    "id": "en-11",
+    "query": "Marketing keeps adding ad pixels and vendor scripts to our shop. Can we move the work off shoppers’ phones while still sending conversion events?",
+    "expected": [
+      "zaraz"
+    ],
+    "reason": "Third-party tag offloading is relevant to limiting client-side marketing scripts."
+  },
+  {
+    "id": "en-12",
+    "query": "Our invoice page draws charts in JavaScript. We want to email a PDF of the finished page each month without maintaining a fleet of Chrome instances.",
+    "expected": [
+      "browser-run"
+    ],
+    "reason": "Managed headless rendering can produce PDFs of dynamic pages."
+  },
+  {
+    "id": "ja-01",
+    "query": "小さな図書館の貸出アプリを作っています。蔵書と貸出履歴をSQLで結合したいです。今のSQLite向けのクエリを生かせて、サーバーの管理も任せられる保存先はありますか？",
+    "expected": [
+      "d1"
+    ],
+    "reason": "A managed database with SQLite semantics is a candidate for the existing relational queries."
+  },
+  {
+    "id": "ja-02",
+    "query": "観測機器が毎晩吐き出す圧縮ファイルをまとめて保管したい。今使っているS3用のツールでアップロードと取り出しができると助かります。",
+    "expected": [
+      "r2"
+    ],
+    "reason": "Object storage with an S3 API is worth checking against the uploader’s operations."
+  },
+  {
+    "id": "ja-03",
+    "query": "倉庫からの出荷通知にはすぐに受領の返事をして、伝票は後でまとめて作りたいです。何度やっても失敗する通知だけ別に取り分けられますか？",
+    "expected": [
+      "queues"
+    ],
+    "reason": "Asynchronous message delivery with retries and a dead letter destination can separate failed jobs."
+  },
+  {
+    "id": "ja-04",
+    "query": "ダンス教室の発表会を生中継して、後から録画も見られるようにしたい。視聴者の回線に合わせた画質の切り替えも任せたいです。",
+    "expected": [
+      "stream"
+    ],
+    "reason": "Live and on-demand video delivery with adaptive bitrate is the relevant capability."
+  },
+  {
+    "id": "ja-05",
+    "query": "整備士が症状を普段の言葉で入力すると、表現が違っても該当する修理手順書を探せるようにしたい。改訂のたびに検索用データを手で作り直すのは避けたい。",
+    "expected": [
+      "ai-search"
+    ],
+    "reason": "Managed semantic retrieval and automatic indexing fit a changing collection of manuals."
+  },
+  {
+    "id": "ja-06",
+    "query": "見積もりフォームに自動送信のいたずらが増えました。利用者に写真を選ぶパズルを解かせずに、フォーム上で人の操作かどうかを確かめたいです。",
+    "expected": [
+      "turnstile"
+    ],
+    "reason": "An embedded visitor challenge is a candidate for reducing automated submissions without image puzzles."
+  },
+  {
+    "id": "ja-07",
+    "query": "翻訳の依頼を受けたら原稿を整え、数日後に編集者が承認したところで入稿処理を再開したい。途中で止まっても終わった工程はやり直したくない。",
+    "expected": [
+      "workflows"
+    ],
+    "reason": "A persistent multi-step process can pause for external approval and resume."
+  },
+  {
+    "id": "ja-08",
+    "query": "大阪と福岡に同じ通販サイトがあります。普段は両方にアクセスを振り分け、片方が応答しなくなったら自動で正常なほうに寄せたいです。",
+    "expected": [
+      "load-balancing"
+    ],
+    "reason": "Health-based traffic distribution and failover fit the two-site setup."
+  },
+  {
+    "id": "ja-09",
+    "query": "教材のひな型から受講生ごとにGitリポジトリを自動で作りたい。各自の変更履歴を残して、講師がいつものGitクライアントで確認できるようにしたいです。",
+    "expected": [
+      "artifacts"
+    ],
+    "reason": "Programmatic repository creation and standard Git access fit per-student version histories."
+  },
+  {
+    "id": "ja-10",
+    "query": "利用者ごとに専属の対話型アシスタントを動かしたい。翌日も前の会話から再開できて、必要なときに社内のMCPサーバーの道具を呼べる仕組みを探しています。",
+    "expected": [
+      "agents"
+    ],
+    "reason": "A persistent assistant runtime with an MCP client is a lead for per-user conversations and tools."
+  },
+  {
+    "id": "ja-11",
+    "query": "自社ドメイン名義でメールを送っている配信元を洗い出したいです。各社のSPFやDKIMの認証結果を集計して、一覧で確認できませんか？",
+    "expected": [
+      "dmarc-management"
+    ],
+    "reason": "Domain authentication reports can identify sending sources and show their SPF and DKIM results."
+  },
+  {
+    "id": "ja-12",
+    "query": "海外拠点向けの業務サイトで、HTTPS通信の復号と検査を行うデータセンターの地域を会社が指定できるようにしたいです。",
+    "expected": [
+      "data-localization"
+    ],
+    "reason": "Regional processing controls are relevant to choosing where HTTPS traffic is decrypted."
+  }
+]

@@ -1,0 +1,68 @@
+# Reproduce the selection checks
+
+Use the repository's pinned pnpm version and Node.js 22.18 or newer. Run from the repository root after
+`pnpm install --frozen-lockfile`.
+
+```sh
+pnpm eval:selection
+pnpm eval:discovery
+pnpm eval:discovery --roles
+pnpm eval:discovery --transfer
+pnpm eval:discovery --transfer --roles
+```
+
+These commands run without network access or Cloudflare credentials. The first checks the saved answer spans
+and recomputes points. The other four run the current CLI on public synthetic requests against the packaged
+snapshot. See the [results and limits](../../docs/eval/service-selection.md).
+
+## Paired agent pilot
+
+A separate author created [scenarios.json](scenarios.json) and [rubric.json](rubric.json) before running
+either condition. The SHA-256 digests of those UTF-8 files at that point were
+`b90400f94aa51f5a4fc2c586d30dfd9d5a3f416a4aab9ba8a4e9ffb432a01119` and
+`309a64961f0da510c713b98cab3b407c5a23033cfe5769acdd4fce8f202ecd6c`.
+Neither the scenarios nor the rubric came from a private project.
+
+Each fresh session received one original request and the same task. Give one leading product, a decision
+to keep, add, qualify or only partially satisfy the request, the component roles, alternatives, prerequisites,
+risks, plan constraints and direct official links. Consider recent releases and combinations. Prefer a
+small design that meets the constraints. State what could change the choice. Do not provision anything.
+Aim for at most 220 words plus links. Do not name the research tools in the response.
+
+Both conditions used Cloudflare's official skill, Docs MCP and an isolated invocation of the official public
+CLI documentation search. No project directories or credentials were supplied. The assisted condition also
+received a FlarePlan report. The release candidate ran once per case with the original `query`, `--archive`,
+`--current` when the input identified a service, and `--workers-plan` only for known plans.
+This pre-release implementation preceded the multi-role improvements. We do not distribute the fetched
+web archives or claim that a fresh agent run will reproduce these answers.
+
+[pairs.json](pairs.json) contains the recorded answers and the assignment. The first and second readings
+used separate agents and the same randomly assigned A/B labels, balanced across the twelve requests.
+The reviewers saw the request, the criteria, citations and answers without the assignment. The three primary
+reviewers each extracted four pairs. Two further reviewers independently read six pairs each. See
+[judgments.json](judgments.json) and [second-reading.json](second-reading.json).
+
+- The primary choice earns three points for a member of the frozen accepted set, using only the listed aliases.
+- The decision earns one point. A conditional answer identifies an entitlement that needs verifying.
+  A partial answer states an unmet requirement.
+- Fit and risk earn two points each. Plan and evidence earn one each. Each requires all elements of its criterion.
+  Evidence must cover the choice and a material constraint. One direct source can support both.
+- A listed unsupported claim caps the result at four points. Discussing an option to reject it does not
+  trigger the cap. Optional components add no points. An unanswered request would receive zero.
+- Each nonempty array of answer spans records a positive judgment or an unsupported claim. The script checks
+  that those words or URLs occur in the corresponding answer. Reviewing their meaning requires judgment.
+
+## Offline discovery
+
+[discovery.json](discovery.json) was the first additional set. [transfer.json](transfer.json) was collected
+after the first set informed improvements. Each question has required groups of canonical documentation
+slugs. Any one ID in a group suffices, and all groups must be represented. The selector sees only the
+query, existing stack and supplied plans. The `--roles` runs additionally include the short phrases in
+[roles.json](roles.json) or [transfer-roles.json](transfer-roles.json). A separate agent produced each set
+of phrases without reading the target lists. The report shows the exact IDs and evidence gaps per case.
+
+The original file digests were
+`3ed18bddee84c1f09f895a88468290192b357eec482e7601254b9a9c1ec52044` and
+`e078d14e94b0a91e55c2e4636914879edd734cf5122e530b5a0b945cb5f53bdb`.
+See [initial-discovery.json](initial-discovery.json) for the archived first run. The earlier outputs remain
+historical. The rerun uses the current implementation and may change when coverage changes.

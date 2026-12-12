@@ -5,6 +5,7 @@ import { parse as parseYaml } from "yaml";
 import { digest } from "../../src/core/canonical.ts";
 import { GENERATED } from "../../src/core/ledger.ts";
 import type { Model } from "../../src/core/schema/model.ts";
+import { CodeSnapshot } from "../../src/core/schema/code.ts";
 import { CheckResult, Decision, SourceFact } from "../../src/core/schema/records.ts";
 import { madrLangOf, renderMadr } from "../../src/report/madr.ts";
 
@@ -15,7 +16,8 @@ const requirementInput = json("schema/RequirementInput.json");
 
 function model(d: Decision): Model {
   const req = { id: d.requirements[0]!, digest: digest(requirementInput), input: { ...requirementInput, assumptions: ["slots are 15 minutes"] }, file: "inputs/requirements/x.yaml" };
-  return { requirements: [req], facts: new Map([[fact.id, fact]]) } as unknown as Model;
+  const code = CodeSnapshot.parse({ ...json("schema/CodeSnapshot.json"), facts: [] });
+  return { requirements: [req], code, facts: new Map([[fact.id, fact]]) } as unknown as Model;
 }
 
 /** Splits a rendered ADR into its front matter (parsed) and its Markdown body. */
@@ -40,6 +42,14 @@ const MADR = [
 ];
 
 describe("renderMadr", () => {
+  it("preserves historical acceptance and names a code reference absent from the current scan", () => {
+    const d = decision();
+    const text = renderMadr(d, model(d), "en", []);
+    expect(text).toContain("accepted when recorded, now insufficient");
+    expect(text).toContain("code_not_verified");
+    expect(d.judgments[0]?.accepted).toBe(true);
+  });
+
   it("protects context, assumptions and legacy code keys in the Markdown and YAML (#16)", () => {
     const token = createHash("sha256").update("fixture-madr").digest("base64url").slice(0, 40);
     const divided = token.slice(0, 20) + "\t" + token.slice(20);

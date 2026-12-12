@@ -58,3 +58,10 @@ describe("guessCapabilities", () => {
     expect(guessCapabilities("make it nicer")).toEqual([]);
   });
 });
+
+it("keeps transactional email separate from database transactions even in a mixed request", () => {
+  const caps = (q: string) => guessCapabilities(q).map(x => x.capability);
+  expect(caps("トランザクションメールを送信したい")).toEqual(["transactional-email"]);
+  expect(caps("トランザクション メールを送り、DB のトランザクションを使う")).toEqual(
+    expect.arrayContaining(["transactional-email", "multi-statement-transaction"]));
+});

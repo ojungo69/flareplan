@@ -4,46 +4,101 @@
 
 [![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml) [![Source coverage](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml) [Apache-2.0](LICENSE)
 
-Choose Cloudflare services from your coding agent. Describe what the project needs, compare candidates against official sources, and keep the evidence for the next time the decision comes up. FlarePlan complements Cloudflare's official tools by connecting their material to the requirements, alternatives and code in a particular project.
+**Choose Cloudflare services for the project and plan you actually have.** FlarePlan gives Codex, Claude Code, Grok Build and Antigravity an evidence-backed way to compare the current design, a different approach and recent releases. It also works as a local CLI and stdio MCP server.
 
-> Find ways to run customer code in isolation. Compare Cloudflare Sandboxes and Containers. Check recent announcements and show which limits I still need to verify.
+> Our coding agents need isolated Linux builds. We want Git history between jobs and we have Workers Free. What can we keep, what would we need to add, and is there a newer option?
 
-FlarePlan runs locally as a **plugin for Codex, Claude Code, Grok Build or Antigravity**, a standalone CLI, or a stdio MCP server. Public product research works without a Cloudflare account.
+FlarePlan compares a disposable [Sandbox](https://developers.cloudflare.com/sandbox/) with one backed by [Artifacts](https://developers.cloudflare.com/artifacts/). It flags the Workers Paid requirement for container execution. If the job only runs short pieces of generated JavaScript, [Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/) is a different design to check. Each proposal includes conditions, trade-offs and a reason to skip it.
+
+This example also shows why release stage and plan are separate checks. Cloudflare [announced general availability for Sandboxes and Containers](https://developers.cloudflare.com/changelog/post/2026-04-13-containers-sandbox-ga/). A sandbox container uses a [scheduling policy in public beta](https://developers.cloudflare.com/sandbox/#containers). A team requiring GA throughout the stack needs to check that dependency. The [Sandbox SDK and Artifacts example](https://developers.cloudflare.com/artifacts/examples/sandbox-sdk-artifacts/) shows how Git operations can work across the two services.
+
+[Quick install](#install) · [What it checks](#find-a-service) · [Using official tools](#when-to-use-flareplan-alongside-cloudflares-tools) · [Evaluation](docs/eval/service-selection.md) · [Releases](https://github.com/ojungo69/flareplan/releases)
 
 ## Install
 
-All four plugins run from the public GitHub tag with Node.js 22.18 or later and pnpm 12.28.0. You can skip npm login and a global FlarePlan install. Run these commands in the terminal that will start your agent.
+Start with the [public GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.5.0). You need Node.js 22.18 or later and pnpm 12.28.0. Public research works without a Cloudflare account, npm login or globally installed FlarePlan.
 
 ```sh
-git clone --depth 1 --branch v0.4.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
-export PATH="$PWD/plugin/scripts:$PATH"
-flareplan --version
+node plugin/prepare.mjs .local-plugins
 ```
 
-From that checkout, run the row for your agent, then start a new session. Keep the checkout where you installed it. To use the same runtime in future terminals, add its absolute `plugin/scripts` directory to your shell's `PATH`.
+The default plugin researches public information. To let the agent read one project when explicitly requested,
+use this last step in place of the one above, with your own trusted project path. Choose a new output folder if you already ran it.
 
-| Agent | Register the native plugin |
+```sh
+node plugin/prepare.mjs .local-plugins --advice-repo /absolute/path/to/project
+```
+
+This mode exposes the same three tools. It cannot edit the project, run its code or open an account. The generated copy stores the chosen path locally. Keep it private.
+
+Run the command for your client in the same directory, then open a fresh session.
+
+| Client | Register the native plugin |
 | --- | --- |
-| Codex CLI | `codex plugin marketplace add "$PWD"` then `codex plugin add flareplan@flareplan` |
-| Claude Code | `claude plugin marketplace add "$PWD"` then `claude plugin install flareplan@flareplan` |
-| Grok Build | `grok plugin install "$PWD/plugin" --trust` |
-| Antigravity CLI | `agy plugin install "$PWD/plugin"` |
+| Codex CLI | `codex plugin marketplace add "$PWD/.local-plugins"` then `codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin marketplace add "$PWD/.local-plugins"` then `claude plugin install flareplan@flareplan` |
+| Grok Build | `grok plugin install "$PWD/.local-plugins/plugin" --trust` |
+| Antigravity CLI | `agy plugin install "$PWD/.local-plugins/plugin"` |
 
-The Grok command trusts that plugin directory. All four plugins supply the research skill and the public research MCP tools. For npm installation, optional Claude hooks, desktop launch paths, offline use, or a server pinned to one project, see the [client setup guide](docs/mcp-clients.md). Published package versions are listed on [npm](https://www.npmjs.com/package/flareplan?activeTab=versions).
+The Grok command trusts that directory. Keep the checkout and Node installation in place. The generated files contain machine-specific paths. Prepare a new directory and register it again if you move the runtime. For Windows, desktop clients, optional Claude hooks, offline use, or a project-specific server, see the [client guide](docs/mcp-clients.md).
 
 ## Find a service
 
+Ask the agent the question above, or use the CLI. The first command puts the checkout's launchers on this terminal's search path.
+
 ```sh
-flareplan products search --query "isolated code execution" --json
-flareplan products compare sandbox containers --query "isolated execution" --json
+export PATH="$PWD/plugin/scripts:$PATH"
+flareplan recommend --query "Run isolated shell builds for coding agents and keep Git repositories" --workers-plan free --current workers --archive --allow-needs --json
+flareplan products search --query "prevent double booking" --json
+flareplan products compare kv d1 durable-objects --query "prevent double booking" --verify --json
 flareplan products search --query "packfiles" --updates --json
 flareplan products search --query "control plane" --archive --json
-flareplan products search --query "Workers" --archive --archive-page 2 --publication-offset 5 --json
 ```
 
-**Where the results come from**
+`--verify` checks the relevant catalog quotations against the current official pages, including documented limitations. Read each claim's conditions, `freshness` and `needs_review`. A verified quotation leaves project fit open. A product can still require an account-specific limit check or a test against your implementation.
+
+If a full request gives few useful results, try a short English description of the job. On [28 independent sample requests](docs/eval/product-coverage.md#shortlist-quality), a target product appeared in the first five results 20 times. A second search using a short English topic brought that to 24 across the two lists. This measures retrieval only.
+
+### Compare a project and its plan
+
+Use `flareplan_recommend` with a goal, the Workers plan, the zone plan if relevant, and existing product IDs.
+An online run checks the three product indexes, citations and announcement windows. It looks for recent alternatives
+separately from the familiar product list. A new release is a reason to investigate. Its date says nothing about your eligibility.
+
+```json
+{
+  "query": "Resize stored originals on demand and serve thumbnails",
+  "workers_plan": "free",
+  "current_products": ["workers", "r2"],
+  "roles": ["object storage", "image transformation"],
+  "archive": true
+}
+```
+
+For a complex request, keep the original wording and give up to four required jobs in `roles`.
+Use short, product-neutral phrases. FlarePlan searches all listings for each role independently, including
+entries added since the release. It also looks for each job in announcements, including articles about
+services with no listing yet. The `role_indexes` in each lead point to the matching jobs, starting at zero.
+These are leads to investigate. Check the official terms and integration before adding a service.
+The CLI equivalent is `--roles "object storage,image transformation"`.
+
+For the example above, compare R2 plus Images against keeping pre-generated variants. Check the expected number of distinct
+transformations and the separate Images subscription before choosing. For storage alone, FlarePlan can leave R2 on its own.
+
+In a pinned project, add `"project": true` or use a recorded `requirement` ID. From the CLI, add `--project` and
+`--repo /absolute/path/to/project`. No initialization is needed for a static scan. Optional local inputs persist your
+[plan, existing products and usage](docs/mcp-clients.md#read-only-project-advice). A missing plan stays unknown.
+
+Read `baseline`, `options` and `emerging` together. For each option, inspect roles, uncovered requirements, additional purchases,
+plan changes, preview restrictions and unresolved checks. A service detected in only some environments appears in
+`check_existing`. If no design is ready, use the product leads and official tools to investigate the missing role.
+The agent still makes the project decision. Open Actions normally yield exit 4. `--allow-needs` lets a script read the
+response with exit 0 while keeping every Action and its state.
+
+### Sources and limits
 
 | Question | Sources and limits |
 | --- | --- |
@@ -58,15 +113,15 @@ For example, `packfiles` found a December 10 Git storage article from its body e
 
 A dated Blog or Changelog entry can establish when Cloudflare announced a product. The actual service limits and project fit need their own evidence.
 
-The December 12, 2026 audit found **217 listing IDs** across 149 documentation roots and 68 commercial listings. Of these, 213 yielded direct quotations and four yielded related material only. The bundled capability catalog covers 13 products and 19 capabilities. You can register a quotation and approve a `project-*` capability for another product. [Coverage report](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md) · [Live source checks](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
+The December 12, 2026 audit found **217 listing IDs** across 149 documentation roots and 68 commercial listings. Of these, 213 yielded direct quotations and four yielded related material only. The packaged English and Japanese search terms cover all 217 IDs. The reviewed capability catalog covers **31 products and 44 capabilities**. Separate plan checks cover **29 products**. Including a documented integration example, the audit confirmed 150 citations across 95 source pages. You can register a quotation and approve a `project-*` capability for another product. [Coverage report](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md) · [Live source checks](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
 ## When to use FlarePlan alongside Cloudflare's tools
 
-For a one-off product recommendation, a current specification or implementation help, start with [Cloudflare's skill](https://github.com/cloudflare/skills/tree/main/skills/cloudflare) and [official MCP servers](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/). FlarePlan helps you check that choice against your project and revisit it later.
+Use [Cloudflare's official skill](https://github.com/cloudflare/skills/tree/main/skills/cloudflare) for product guidance and [Docs MCP](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/) for current specifications. The official CLI can check whether a command exists. With user permission it can also check actual account settings. FlarePlan brings the evidence together with the current stack, searches recent announcements independently and records why a different approach was set aside.
 
-Suppose you choose a conditional D1 write to prevent double bookings and rule out KV alone. If the quoted passage behind that rejection disappears, `sources sync` and `changes` can surface the original reason for review. [Booking example](https://github.com/ojungo69/flareplan/blob/main/evals/dev/10-rejection-reason-changed/case.yaml)
+Suppose you choose a conditional D1 write to prevent double bookings and rule out KV alone. If the quoted passage behind that rejection disappears, `changes --refresh-sources` can surface the original reason for review. [Booking example](https://github.com/ojungo69/flareplan/blob/main/evals/dev/10-rejection-reason-changed/case.yaml)
 
-The default plugin searches and compares public information. To record and recheck requirements, use the CLI or [pin the MCP server to a project with `--repo`](docs/mcp-clients.md#search-and-compare-products).
+Use the default plugin for public research or the read-only advisor for an existing project. To record and recheck requirements, use the CLI or [pin the MCP server to a project with `--repo`](docs/mcp-clients.md#search-and-compare-products).
 
 For a project decision, `start` records the requirement, `discover` compares options, and `review` ties the selected design to its evidence. For example, a need for repositories that standard Git clients can clone brings up Cloudflare Artifacts. The catalog records the supported Git operations separately from the GA announcement.
 
@@ -179,7 +234,7 @@ Later:
 ```sh
 flareplan check --json                                   # re-checks only what changed
 flareplan check --full --json                            # also every decision, and the manual conditions a person judges
-flareplan sources sync --json && flareplan changes --updates --json  # recheck decision evidence and inspect recent releases
+flareplan changes --refresh-sources --updates --json  # recheck decision evidence and inspect recent releases
 flareplan report --format html > report.html             # one static file, no JavaScript; written even when
                                                          # it exits 4 (Actions remain) or 1 (a counted fail)
 ```
@@ -196,7 +251,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```json
 {
-  "flareplan": "0.4.0",
+  "flareplan": "0.5.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,
@@ -304,6 +359,7 @@ shortened to one of its six results and one of its four Actions:
 
 | Command | Does |
 |---|---|
+| `recommend --query <goal>` | Compare designs with optional `--roles`, `--current`, `--workers-plan`, `--zone-plan`, `--ga-only`, `--project` or `--requirement`. Use `--archive` for older articles. |
 | `products list` / `search` / `compare` | Lists and compares Cloudflare offerings. Search with `--updates` for recent publications or `--archive` to include older sources. |
 | `catalog links` / `link` / `unlink` | Lists project evidence. A person approves or withdraws a relationship in a terminal. |
 | `init` | Creates `.flareplan/` for the repository. |
@@ -319,7 +375,7 @@ shortened to one of its six results and one of its four Actions:
 | `explain` / `explain-code` | Why a decision stands; what an error code means. |
 | `facts` | Lists, shows and searches documentation facts; `resolve` settles a conflict and `review` clears a changed fact's flag (both person-only). |
 | `sources add` / `sync` / `show` | Registers a documentation page with a checked quote; re-fetches the pages. |
-| `changes` / `change triage` | Impacts of changes on recorded decisions; the agent's verdict on one. |
+| `changes` / `change triage` | Inspect impacts. Add `--refresh-sources` to recheck the cited pages first. Triage one impact at a time. |
 | `cost` | A price-list estimate from `usage.yaml`, never an invoice. |
 | `report` | The records as Markdown, JSON or HTML; Actions and exit code as for `check` without `--full`. |
 | `doctor` | Checks the state root, the private home and the ledger for damage or hand edits. |
@@ -334,6 +390,8 @@ shortened to one of its six results and one of its four Actions:
 | False positives on 12 official Cloudflare templates | fail 0 of 50, critical 0 of 50 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |
+| Official skill, Docs MCP and public CLI search with and without an early FlarePlan report | Both selected the expected primary service in 12/12 cases. The difference in completeness was one retention limit. | [Paired results](docs/eval/service-selection.md) |
+| Additional 16 requests, with the same release selector offline | All required products appeared in a single design 4/16 times with the request alone and 11/16 with role phrases. | [Discovery results](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
 | Adding the then-current FlarePlan to official skills, Docs MCP, a checklist and other aids in single-session reviews | All six tasks tied. The study excluded multi-session rechecks. | [Results](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md) and [protocol](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## Limits

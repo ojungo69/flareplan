@@ -74,5 +74,105 @@
   "git-compatible-repositories": {
     "en": ["git repository", "git repositories", "git client", "git-compatible storage", "git-compatible repositories", "git clone"],
     "ja": ["Git リポジトリ", "Git 互換", "Git クライアント"]
+  },
+  "isolated-code-execution": {
+    "en": ["run untrusted code", "execute untrusted code", "run user code", "isolated execution", "isolated code execution", "code sandbox", "sandboxed code", "user-supplied code", "run generated code", "code isolation", "isolated environment", "execute generated code", "run arbitrary code"],
+    "ja": ["コードを隔離", "隔離環境で実行", "隔離して実行", "サンドボックス", "外部コードの実行", "信頼できないコード", "生成コードを実行", "ユーザーのコードを安全に実行"]
+  },
+  "isolated-linux-commands": {
+    "en": ["isolated shell", "isolated Linux environment", "Linux sandbox", "Linux shell", "isolated build environment"],
+    "ja": ["隔離したシェル", "隔離されたシェル", "隔離したビルド環境", "Linuxサンドボックス"]
+  },
+  "container-image-runtime": {
+    "en": ["container image", "Docker image", "run containers", "deploy containers", "existing container", "Dockerfile"],
+    "ja": ["コンテナイメージ", "コンテナを動か", "コンテナを実行", "Docker イメージ", "コンテナで稼働"]
+  },
+  "runtime-worker-loading": {
+    "en": ["dynamic workers", "dynamic worker loading", "workers at runtime", "load workers dynamically", "worker loaders"],
+    "ja": ["動的な Worker", "動的に Worker", "Worker を動的", "実行時に Worker"]
+  },
+  "browser-page-export": {
+    "en": ["screenshot", "headless browser", "headless Chrome", "browser rendering", "PDF from a web page", "HTML to PDF", "page to PDF", "PDF from HTML", "capture a web page", "render a page", "webpage to PDF"],
+    "ja": ["スクリーンショット", "スクショ", "ページを PDF", "ページの PDF", "HTML を PDF", "ヘッドレスブラウザ", "画面キャプチャ", "ブラウザ自動化"]
+  },
+  "image-transformation": {
+    "en": ["image resizing", "resize images", "resize photos", "crop images", "compress images", "image transformation", "image optimization", "thumbnail", "photo resizing", "image compression"],
+    "ja": ["画像の変換", "画像を変換", "画像をリサイズ", "画像のリサイズ", "画像を圧縮", "サムネイル", "画像の最適化", "写真を縮小", "画像を切り抜"]
+  },
+  "video-streaming": {
+    "en": ["live video", "stream video", "video streaming", "video on demand", "on-demand video", "video hosting", "live streaming", "encode video", "video playback", "video delivery", "VOD"],
+    "ja": ["動画配信", "動画を配信", "動画の配信", "ライブ配信", "動画のエンコード", "動画を再生", "映像配信", "オンデマンド配信"]
+  },
+  "form-bot-check": {
+    "en": ["CAPTCHA", "form spam", "signup spam", "automated signups", "automated submissions", "bot protection for forms", "form bots", "bot signups", "verify human visitors", "registration bots"],
+    "ja": ["フォームを bot", "フォームの bot", "フォームに bot", "自動登録を防", "自動送信を防", "フォームのスパム", "スパム投稿", "人間かどうか", "ボットによる登録", "画像認証"]
+  },
+  "transactional-email": {
+    "en": ["transactional email", "send emails", "send email", "outbound mail", "order confirmation email", "password reset email", "confirmation emails", "email receipts", "send mail"],
+    "ja": ["メールを送", "メール送信", "確認メール", "通知メール", "トランザクションメール", "メールで通知", "自動返信メール"]
+  },
+  "inbound-email": {
+    "en": ["incoming email", "inbound email", "receive email", "email forwarding", "forward mail", "process email", "email routing", "incoming mail"],
+    "ja": ["メール受信", "メールを受信", "受信メール", "メール転送", "メールを転送", "届いたメール", "受信したメール"]
+  },
+  "durable-event-replay": {
+    "en": ["event replay", "replay events", "replay retained events", "replay historical events", "replay an event stream", "replay an event log", "replay old events"],
+    "ja": ["イベントを再生", "イベントの再生", "イベントをリプレイ", "イベントのリプレイ", "イベントログを再生", "イベントを再読込", "イベントを読み直"]
+  },
+  "streaming-ingestion": {
+    "en": ["streaming ingestion", "stream ingestion", "streaming data ingestion", "ingest streaming data", "ingest event streams", "streaming ETL", "stream events into R2", "ingest events into Iceberg"],
+    "ja": ["ストリーミングデータを取り込", "ストリーミングデータの取り込み", "イベントストリームを取り込", "イベントストリームの取り込み", "ストリーミング ETL", "イベントを R2 に取り込"]
+  },
+  "iceberg-catalog": {
+    "en": ["Iceberg catalog", "Iceberg REST catalog", "Iceberg data catalog", "Iceberg metadata", "Iceberg table catalog", "Iceberg table metadata"],
+    "ja": ["Iceberg カタログ", "Iceberg のカタログ", "Iceberg のメタデータ", "Iceberg テーブルのメタデータ", "Iceberg メタデータ", "Iceberg テーブルを管理"]
+  },
+  "iceberg-analytics": {
+    "en": ["query Iceberg tables", "query Apache Iceberg", "query Iceberg data", "SQL over Iceberg", "SQL on Iceberg", "Iceberg analytics", "analyze Iceberg tables", "Iceberg SQL"],
+    "ja": ["Iceberg テーブルを SQL", "Iceberg を SQL", "Iceberg テーブルを分析", "Iceberg の分析", "Iceberg をクエリ", "Iceberg テーブルをクエリ", "Iceberg に SQL"]
+  },
+  "model-gateway": {
+    "en": ["AI gateway", "LLM gateway", "model gateway", "route model requests", "route AI requests", "LLM routing", "AI model routing", "route LLM requests", "AI request logging", "LLM request logging"],
+    "ja": ["AI ゲートウェイ", "LLM ゲートウェイ", "AI モデルのルーティング", "AI モデルへのリクエストを振り分け", "LLM のリクエストを振り分け", "LLM のルーティング", "LLM のリクエストを記録"]
+  },
+  "feature-rollout": {
+    "en": ["feature flag", "feature toggle", "feature rollout", "percentage rollout", "roll out a feature", "roll out new features", "gradual feature release", "release a feature gradually"],
+    "ja": ["機能フラグ", "フィーチャーフラグ", "機能トグル", "機能を段階的に公開", "機能を段階的にリリース", "機能の段階的な公開", "機能の段階的リリース", "一部のユーザーに新機能"]
+  },
+  "visitor-admission": {
+    "en": ["virtual waiting room", "queue visitors", "queue website visitors", "website visitor queue", "website visitor admission", "virtual queue for visitors", "traffic waiting room", "queue excess visitors"],
+    "ja": ["仮想待合室", "バーチャル待合室", "オンライン待合室", "訪問者を順番待ち", "アクセス集中時の入場制御", "アクセス集中時に入場制限", "サイトの入場制限", "訪問者を待機させ"]
+  },
+  "database-time-travel": {
+    "en": ["point-in-time recovery", "point in time recovery", "point-in-time database recovery", "point-in-time restore", "restore a database to a point in time", "restore a database to a timestamp", "D1 Time Travel", "database time travel", "PITR"],
+    "ja": ["ポイントインタイムリカバリ", "ポイントインタイム復元", "データベースを指定時刻に復元", "データベースを指定時点に復元", "データベースを過去の時点に戻", "DB を指定時刻に復元", "DB を指定時点に復元", "D1 のタイムトラベル"]
+  },
+  "object-event-notifications": {
+    "en": ["object event notifications", "bucket event notifications", "object creation notifications", "multipart upload notifications", "multipart upload completion event", "notify on object creation", "R2 event notifications", "object upload events"],
+    "ja": ["オブジェクトの変更通知", "オブジェクトの作成通知", "オブジェクト作成イベント", "バケットのイベント通知", "バケットの変更を通知", "マルチパートアップロードの完了通知", "マルチパートアップロード完了イベント", "R2 のイベント通知", "R2 へのアップロードを検知"]
+  },
+  "signed-object-upload": {
+    "en": ["presigned upload URL", "presigned PUT", "pre-signed PUT", "presigned upload", "pre-signed upload", "signed upload URL", "upload with a presigned URL", "upload via a presigned URL", "direct uploads to R2"],
+    "ja": ["署名付き URL でアップロード", "署名付き URL で直接アップロード", "署名付きアップロード URL", "アップロード用の署名付き URL", "署名付き PUT", "事前署名 URL でアップロード", "R2 に直接アップロード"]
+  },
+  "search-for-agents": {
+    "en": ["search for agents", "site search for AI agents", "website search for AI agents", "search endpoint for agents", "search endpoint for AI agents", "agent-discoverable search", "agent-discoverable search endpoint"],
+    "ja": ["AI エージェント向けのサイト内検索", "AI エージェント向けに検索を公開", "エージェント向けの検索エンドポイント", "エージェントに検索エンドポイントを公開", "エージェントが検索エンドポイントを発見", "AI エージェント向けの検索 API", "エージェントからサイト内検索"]
+  },
+  "preview-deployments": {
+    "en": ["preview deployment", "branch preview", "pull request preview", "PR preview", "preview URL for each branch", "preview URL per pull request", "preview environment per branch"],
+    "ja": ["プレビューデプロイ", "ブランチごとにプレビュー", "ブランチごとのプレビュー", "プルリクエストのプレビュー", "プルリクエストごとにプレビュー", "PR ごとのプレビュー", "PR ごとにプレビュー"]
+  },
+  "origin-failover": {
+    "en": ["origin failover", "origin pool failover", "failover to a healthy origin", "fail over to a backup origin", "active-passive load balancing", "automatic origin failover", "fail over between origins"],
+    "ja": ["オリジンのフェイルオーバー", "オリジンのフェールオーバー", "オリジン障害時に切り替え", "オリジンを自動で切り替え", "正常なオリジンに切り替え", "待機系オリジンに切り替え", "オリジンプールの切り替え"]
+  },
+  "identity-aware-access": {
+    "en": ["identity-aware proxy", "identity aware proxy", "SSO for internal apps", "SSO for self-hosted apps", "protect internal apps with SSO", "identity-based access to internal apps", "identity-aware access"],
+    "ja": ["認証プロキシで社内", "社内アプリを SSO で保護", "社内アプリに SSO", "社内サイトを SSO で保護", "社内アプリへのアクセス制御", "社内アプリに認証を追加", "セルフホストアプリに SSO"]
+  },
+  "object-lifecycle": {
+    "en": ["object lifecycle", "bucket lifecycle", "object expiration", "expire objects", "expire old objects", "expire bucket objects", "automatic object deletion"],
+    "ja": ["オブジェクトのライフサイクル", "オブジェクトの有効期限", "オブジェクトを自動削除", "オブジェクトを期限切れ", "バケットのライフサイクル", "R2 の自動削除", "古いオブジェクトを削除"]
   }
 }

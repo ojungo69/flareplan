@@ -1,10 +1,11 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { changes } from "../../src/commands/changes.ts";
 import { discover } from "../../src/commands/discover.ts";
 import type { Fetcher } from "../../src/core/io.ts";
 import { Envelope } from "../../src/core/schema/actions.ts";
 import { loadCatalog } from "../../src/discover/catalog.ts";
-import { BOOKING_KV, NOW, sandbox } from "../cli/helpers.ts";
+import { BOOKING_KV, NOW, PROPOSAL, sandbox } from "../cli/helpers.ts";
 
 const DIR = "https://developers.cloudflare.com/directory/";
 const IDX = "https://developers.cloudflare.com/llms.txt";
@@ -27,12 +28,12 @@ let box: Awaited<ReturnType<typeof sandbox>>;
 beforeEach(async () => { box = await sandbox(BOOKING_KV); });
 afterEach(async () => { await box.cleanup(); });
 
-async function run(cmd: "discover" | "changes", args: string[], listing: Record<string, string> = pages) {
+async function run(cmd: "discover" | "changes", args: string[], listing: Record<string, string> = pages, redirects: Record<string, string> = {}) {
   let raw = "";
   const requests: string[] = [];
   const fetcher: Fetcher = async (url) => {
     requests.push(url.href);
-    return { status: Object.hasOwn(listing, url.href) ? 200 : 404, finalUrl: url.href, body: listing[url.href] ?? "", contentType: url.href === BLOG ? "application/rss+xml" : "text/markdown" };
+    return { status: Object.hasOwn(listing, url.href) ? 200 : 404, finalUrl: redirects[url.href] ?? url.href, body: listing[url.href] ?? "", contentType: url.href === BLOG ? "application/rss+xml" : "text/markdown" };
   };
   const call = cmd === "discover" ? discover : changes;
   await call([...(cmd === "discover" ? [req] : []), ...args, "--json"], {
@@ -43,6 +44,80 @@ async function run(cmd: "discover" | "changes", args: string[], listing: Record<
   expect(env.errors).toEqual([]);
   return { raw, env, result: env.results.at(-1) as { updates?: { sources: { source: string; status: string; examined: number; matched: number; items: { id: string; ref: string }[] }[] }; candidates?: unknown[] }, requests };
 }
+
+const kvHow = "https://developers.cloudflare.com/kv/concepts/how-kv-works/";
+const readDoc = (name: string) => readFileSync(new URL(`../../fixtures/docs/raw/consistency-semantics--${name}.md`, import.meta.url), "utf8");
+const originals = {
+  ...pages,
+  [kvHow]: readDoc("kv-how"),
+  "https://developers.cloudflare.com/kv/api/write-key-value-pairs/": readDoc("kv-write"),
+  "https://developers.cloudflare.com/d1/best-practices/query-d1/": readDoc("d1-query"),
+};
+
+it("reopens a rejected option after the quote disappears and keeps one impact across retries", async () => {
+  expect((await box.run(["review", PROPOSAL, "--json"])).env?.ok).toBe(true);
+  const original = await run("changes", ["--refresh-sources"], originals);
+  expect(original.requests.filter(url => url === kvHow)).toHaveLength(1);
+  expect(original.result).toMatchObject({ source_refresh: { checked_at: NOW, facts: expect.arrayContaining([
+    expect.objectContaining({ id: "SF-kv-no-atomic", freshness: "current" }),
+  ]) } });
+  const changed = { ...originals, [kvHow]: "# Revised page\n\nA different claim." };
+  const recheck = async () => {
+    const update = await run("changes", ["--refresh-sources", "--updates", "--grep", "Vault"], changed);
+    expect(update.result.updates!.sources[1]!.matched).toBe(1);
+    const impacts = (update.env.results as { id?: string; trigger?: { fact_changed?: string } }[])
+      .filter(r => r.trigger?.fact_changed === "SF-kv-no-atomic");
+    expect(impacts).toHaveLength(1);
+    expect(impacts[0]).toMatchObject({ previous_reason: "単一の勝者を保証できない。", triage: "open" });
+    const id = impacts[0]!.id;
+    expect(id).toBeTruthy();
+    return id;
+  };
+  const originalImpact = await recheck();
+  expect(await recheck()).toBe(originalImpact);
+});
+
+it("keeps an unreachable source distinct from a changed cause and asks for a retry", async () => {
+  await box.run(["review", PROPOSAL, "--json"]);
+  const { result, env } = await run("changes", ["--refresh-sources"], pages);
+  expect(result).toMatchObject({ source_refresh: { facts: expect.arrayContaining([
+    expect.objectContaining({ id: "SF-kv-no-atomic", freshness: "unavailable" }),
+  ]) } });
+  expect(env.actions.some(a => a.kind === "fetch_source" && a.blocking.includes("SF-kv-no-atomic"))).toBe(true);
+  expect(env.results).not.toContainEqual(expect.objectContaining({ trigger: { fact_changed: "SF-kv-no-atomic" } }));
+});
+
+it("does not let another page renew a cited catalog passage even if it repeats the text", async () => {
+  await box.run(["review", PROPOSAL, "--json"]);
+  const refresh = (url: string) => run("changes", ["--refresh-sources"], originals, { [kvHow]: url });
+  const { env, result } = await refresh("https://developers.cloudflare.com/d1/");
+  expect(result).toMatchObject({ source_refresh: { facts: expect.arrayContaining([
+    expect.objectContaining({ id: "SF-kv-no-atomic", freshness: "unavailable", reason: "source_moved" }),
+  ]) } });
+  expect(env.results).not.toContainEqual(expect.objectContaining({ trigger: { fact_changed: "SF-kv-no-atomic" } }));
+  const recovery = await refresh(kvHow + "#consistency");
+  expect(recovery.result).toMatchObject({ source_refresh: { facts: expect.arrayContaining([
+    expect.objectContaining({ id: "SF-kv-no-atomic", freshness: "current" }),
+  ]) } });
+});
+
+it("requests review of a changed context even if the quotation still matches", async () => {
+  await box.run(["review", PROPOSAL, "--json"]);
+  const shifted = { ...originals, [kvHow]: originals[kvHow].replace("KV is not ideal", "Except for a revised scope, KV is not ideal") };
+  const { result, env } = await run("changes", ["--refresh-sources"], shifted);
+  expect(result).toMatchObject({ source_refresh: { facts: expect.arrayContaining([
+    expect.objectContaining({ id: "SF-kv-no-atomic", freshness: "current", needs_review: true }),
+  ]) } });
+  expect(env.actions).toContainEqual(expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "facts", "review", "SF-kv-no-atomic"] } }));
+  const later = await run("discover", []);
+  expect(later.env.actions.some(a => a.why.template === "fact_needs_review")).toBe(true);
+});
+
+it("rejects a refresh with --offline before touching a project", async () => {
+  const { exit, env } = await box.run(["changes", "--refresh-sources", "--offline", "--json"]);
+  expect(exit).toBe(2);
+  expect(env?.errors[0]).toMatchObject({ code: "E_VALIDATION", path: "--offline" });
+});
 
 it.each(["discover", "changes"] as const)("%s reads independent publication channels and keeps their text out of findings and Actions", async (cmd) => {
   const { env, result, requests } = await run(cmd, ["--updates", "--grep", "VaUlT"]);

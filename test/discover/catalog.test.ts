@@ -22,9 +22,14 @@ const P1_CAPABILITIES = [
 ];
 
 describe("catalog", () => {
-  it("holds the original twelve products and Artifacts, and keeps every P1 capability id", () => {
+  it("keeps the original products and P1 capability IDs as the reviewed catalog grows", () => {
     expect(catalog.products.map((p) => p.id).sort()).toEqual(
-      ["agent-memory", "ai-search", "artifacts", "d1", "durable-objects", "hyperdrive", "kv", "queues", "r2", "vectorize", "workers", "workers-ai", "workflows"],
+      [
+        "agent-memory", "ai-gateway", "ai-search", "artifacts", "basin-catalog", "basin-pipelines", "basin-sql",
+        "browser-run", "cloudflare-one/access-controls/policies", "containers", "d1", "durable-objects", "dynamic-workers",
+        "email-service", "flagship", "hyperdrive", "images", "k2", "kv", "load-balancing", "pages", "queues", "r2", "sandbox", "stream", "turnstile",
+        "vectorize", "waiting-room", "workers", "workers-ai", "workflows",
+      ],
     );
     const ids = catalog.capabilities.map((c) => c.id);
     for (const id of P1_CAPABILITIES) expect(ids).toContain(id);
@@ -55,12 +60,20 @@ describe("catalog", () => {
     }
   });
 
-  it("takes availability only from status facts: Vectorize and Artifacts are GA, Agent Memory is private beta, the rest unknown", () => {
+  it("takes availability only from explicit status facts", () => {
     const status = (id: string) => catalog.products.find((p) => p.id === id)!.status;
     expect(status("vectorize")).toEqual({ value: "generally-available", fact_ids: ["SF-status-vectorize"] });
     expect(status("artifacts")).toEqual({ value: "generally-available", fact_ids: ["SF-status-artifacts"] });
     expect(status("agent-memory")).toEqual({ value: "private-beta", fact_ids: ["SF-status-agent-memory"] });
-    for (const p of catalog.products.filter((p) => !["vectorize", "artifacts", "agent-memory"].includes(p.id))) expect(p.status.value).toBe("unknown");
+    expect(status("k2")).toEqual({ value: "beta", fact_ids: ["SF-plan-k2"] });
+    const basin = ["basin-sql", "basin-pipelines", "basin-catalog"];
+    for (const id of basin) expect(status(id)).toEqual({ value: "generally-available", fact_ids: ["SF-status-" + id] });
+    const runtimes = ["sandbox", "containers"];
+    for (const id of runtimes) expect(status(id)).toEqual({
+      value: "generally-available", fact_ids: ["SF-status-containers-sandboxes"],
+    });
+    const known = ["vectorize", "artifacts", "agent-memory", "k2", ...basin, ...runtimes];
+    for (const p of catalog.products.filter(p => !known.includes(p.id))) expect(p.status.value).toBe("unknown");
   });
 
   it("states the spec §10 conditions as conditions, not as unconditional claims", () => {
@@ -87,6 +100,21 @@ describe("catalog", () => {
     expect(claim("ai-search", "managed-retrieval")?.fact_ids).toEqual(["SF-ai-search-managed-retrieval", "SF-status-ai-search"]);
     expect(claim("agent-memory", "agent-memory")).toMatchObject({ condition: expect.stringContaining("Private beta"), fact_ids: ["SF-agent-memory-durable", "SF-status-agent-memory"] });
     for (const id of ["SF-workers-cron-triggers", "SF-ai-search-managed-retrieval", "SF-agent-memory-durable"]) expect(seed.get(id)?.review, id).toBe("reviewed");
+  });
+
+  it("cites isolated execution separately from running an existing image", () => {
+    expect(claim("containers", "isolated-code-execution")).toBeUndefined();
+    expect(claim("containers", "container-image-runtime")?.fact_ids).toContain("SF-containers-existing-image");
+    for (const id of ["sandbox", "dynamic-workers"]) {
+      expect(claim(id, "isolated-code-execution")?.fact_ids).toContain(`SF-${id}-isolation`);
+    }
+    expect(claim("email-service", "transactional-email")?.condition).toMatch(/beta/i);
+    expect(claim("email-service", "inbound-email")?.condition).not.toMatch(/beta/i);
+  });
+
+  it("requires evidence about visitor checks for form verification", () => {
+    const ids = claim("turnstile", "form-bot-check")!.fact_ids;
+    expect(ids.some(id => /automated traffic/.test(seed.get(id)!.quote))).toBe(true);
   });
 
   it("gives KV no single-winner or atomic claim and records why", () => {

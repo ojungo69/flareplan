@@ -2,10 +2,13 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CommandContext } from "../../src/commands/context.ts";
 import { discover } from "../../src/commands/discover.ts";
 import { exitCodeFor } from "../../src/core/errors.ts";
+import * as engine from "../../src/core/engine.ts";
+import { resolveStateRoot } from "../../src/core/paths.ts";
+import type { Model } from "../../src/core/schema/model.ts";
 
 const root = (rel: string) => fileURLToPath(new URL(`../../${rel}`, import.meta.url));
 let repo: string;
@@ -85,6 +88,94 @@ describe("flareplan discover", () => {
   }
   const md = () => readFile(root("fixtures/docs/directory.md"), "utf8");
 
+  async function withEvidence(edit: (m: Model) => void) {
+    const m = await engine.loadModel(await resolveStateRoot({ repo }), { now: "2026-12-12T14:00:00.000Z" });
+    edit(m);
+    const spy = vi.spyOn(engine, "loadModel").mockResolvedValue(m);
+    try {
+      return await run(["REQ-no-double-booking", "--offline"], notFound);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  async function withSender(fn: () => Promise<void>) {
+    const file = join(repo, "wrangler.jsonc");
+    const original = await readFile(file, "utf8");
+    try {
+      await writeFile(file, JSON.stringify({ name: "worker", main: "src/index.ts", send_email: [{ name: "MAIL" }] }));
+      await withCapabilities("capabilities: [transactional-email]", fn);
+    } finally {
+      await writeFile(file, original);
+    }
+  }
+
+  it("asks for a preview availability decision even when a send_email binding already exists", async () => {
+    await withSender(async () => {
+      const { env, exit } = await run(["REQ-no-double-booking", "--offline"], notFound);
+      expect(env.errors).toEqual([]);
+      expect(env.results[0].candidates).toMatchObject([
+        { kind: "status-quo", products: ["email-service"], satisfies: [], unverified: ["transactional-email"] },
+        { kind: "minimal-change", products: ["email-service"], satisfies: [], unverified: ["transactional-email"] },
+      ]);
+      expect(env.state).toBe("needs_input");
+      expect(exit).toBe(4);
+      expect(env.actions).toMatchObject([{
+        kind: "review_decision", actor: "agent",
+        why: { template: "discover.preview-availability", params: { requirement: "REQ-no-double-booking", capability: "transactional-email" } },
+        do: { argv: ["flareplan", "review", "<proposal.json>"] },
+        options: [expect.stringMatching(/availability.*limits/i)],
+        done_when: expect.stringMatching(/reviewed decision.*availability.*defer/i),
+      }]);
+    });
+  });
+
+  it.each([
+    ["stale", "fetch_source", ["sources", "sync"]],
+    ["awaiting review", "ask_user", ["facts", "review", "SF-email-service-outbound"]],
+  ] as const)("asks for the right next step when preview evidence is %s", async (state, kind, argv) => {
+    await withSender(async () => {
+      const { env } = await withEvidence(m => {
+        const id = "SF-email-service-outbound";
+        m.facts.set(id, { ...m.facts.get(id)!, freshness: state === "stale" ? "stale" : "current", needs_review: state === "awaiting review" });
+      });
+      expect(["needs_input", "blocked_on_human"]).toContain(env.state);
+      expect(env.actions).toMatchObject([{ kind, do: { argv: ["flareplan", ...argv] } }]);
+    });
+  });
+
+  it("asks for review of a preview fact even when no binding or proposal mentions the product", async () => {
+    await withCapabilities("capabilities: [transactional-email]", async () => {
+      const id = "SF-email-service-outbound";
+      const { env } = await withEvidence(m => m.facts.set(id, { ...m.facts.get(id)!, needs_review: true }));
+      expect(env.results[0].candidates.every((c: { products: string[] }) => !c.products.includes("email-service"))).toBe(true);
+      expect(env.actions).toMatchObject([{ kind: "ask_user", do: { argv: ["flareplan", "facts", "review", id] } }]);
+    });
+  });
+
+  it.each(["unavailable", "stale", "review", "retired", "missing", "set aside"] as const)(
+    "checks independent Artifacts GA evidence when it is %s", async state => {
+      await withCapabilities("capabilities: [git-compatible-repositories]", async () => {
+        const id = "SF-status-artifacts";
+        const { env } = await withEvidence(m => {
+          m.config!.environments[0]!.bindings = [{ type: "other", name: "REPOS", config_key: "artifacts[0]", remote: false }];
+          const fact = m.facts.get(id)!;
+          const reason = { at: m.now, reason: "Replaced by a newer reference." };
+          if (state === "missing") m.facts.delete(id);
+          else if (state === "review") m.facts.set(id, { ...fact, needs_review: true });
+          else if (state === "retired") m.facts.set(id, { ...fact, freshness: "stale", retired: reason });
+          else if (state === "set aside") m.facts.set(id, { ...fact, freshness: "stale", set_aside: { ...reason, kept: "SF-artifacts-git-client" } });
+          else m.facts.set(id, { ...fact, freshness: state });
+        });
+        expect(env.results[0].candidates.every((c: { satisfies: string[] }) => c.satisfies.length === 0)).toBe(true);
+        expect(env.actions).toHaveLength(1);
+        const [action] = env.actions;
+        if (state === "review") expect(action.do.argv).toEqual(["flareplan", "facts", "review", id]);
+        else if (state === "stale" || state === "unavailable") expect(action.do.argv).toEqual(["flareplan", "sources", "sync"]);
+        else expect(action).toMatchObject({ kind: "review_decision", done_when: expect.stringMatching(/defer/i) });
+      });
+    });
+
   it("treats Artifacts as the current setup when the selected Wrangler config binds it", async () => {
     await withCapabilities("capabilities: [git-compatible-repositories]", async () => {
       const file = join(repo, "wrangler.jsonc");
@@ -132,12 +223,22 @@ describe("flareplan discover", () => {
     });
   });
 
-  it("asks for a seed fact when a capability has no basis, instead of calling it missing", async () => {
+  it("requests an availability review for a known private beta, keeping every option unverified", async () => {
     await withCapabilities("capabilities: [agent-memory]", async () => {
       const { env } = await run(["REQ-no-double-booking"], page(await md()));
       expect(env.results[0].candidates[0].missing).toEqual([]);
       expect(env.results[0].candidates[0].unverified).toContain("agent-memory");
       expect(env.results[0].candidates.every((c: { satisfies: string[] }) => !c.satisfies.includes("agent-memory"))).toBe(true);
+      expect(env.actions).toMatchObject([{ kind: "review_decision", why: { template: "discover.preview-availability", params: { capability: "agent-memory" } } }]);
+    });
+  });
+
+  it("asks for a seed fact when the catalog has no basis for the capability", async () => {
+    await withCapabilities("capabilities: [agent-memory]", async () => {
+      const { env } = await withEvidence(m => {
+        m.catalog = { ...m.catalog, products: m.catalog.products.filter(p => p.id !== "agent-memory") };
+      });
+      expect(env.results[0].candidates[0]).toMatchObject({ missing: [], unverified: ["agent-memory"] });
       expect(env.actions).toContainEqual(expect.objectContaining({ kind: "fetch_source", why: { template: "discover.seed-fact-needed", params: { capability: "agent-memory" } } }));
     });
   });

@@ -1,0 +1,226 @@
+[
+  {
+    "id": "en-01",
+    "query": "Our equipment orders can sit for days until a manager approves them. How can we pick up at that step and retry a failed dispatch without repeating the approval?",
+    "expected": [
+      "workflows"
+    ],
+    "reason": "A durable sequence can pause for human input and retry a later step."
+  },
+  {
+    "id": "en-02",
+    "query": "Keep our Postgres instance where it is. How can we reuse connections from edge functions instead of paying for a new handshake on every request?",
+    "expected": [
+      "hyperdrive"
+    ],
+    "reason": "Connection pooling for a remote database addresses setup latency."
+  },
+  {
+    "id": "en-03",
+    "query": "Our online IDE needs a repository per student. We want to create them by API and let students clone and push with regular Git.",
+    "expected": [
+      "artifacts"
+    ],
+    "reason": "Git-compatible storage supports programmatic repository creation."
+  },
+  {
+    "id": "en-04",
+    "query": "The pottery shop can handle only a few buyers at once when a new batch goes on sale. Can the rest hold their place in line until a spot opens?",
+    "expected": [
+      "waiting-room"
+    ],
+    "reason": "Admission control can meter a surge of legitimate visitors."
+  },
+  {
+    "id": "en-05",
+    "query": "Can we get a private physical cross-connect from our colocation rack to the provider's network?",
+    "expected": [
+      "network-interconnect"
+    ],
+    "reason": "A dedicated physical circuit is one way to connect the two networks."
+  },
+  {
+    "id": "en-06",
+    "query": "If our usual LLM provider times out, have the same prompt go to a backup model and log which one answered.",
+    "expected": [
+      "ai-gateway"
+    ],
+    "reason": "Model fallback and request logs belong in the inference request path."
+  },
+  {
+    "id": "en-07",
+    "query": "Turn the charts on our JavaScript reports page into a printable PDF every Friday. We already have a scheduler.",
+    "expected": [
+      "browser-run"
+    ],
+    "reason": "A hosted browser can render a dynamic page and export a PDF."
+  },
+  {
+    "id": "en-08",
+    "query": "Which service can show me which newsletter senders are failing SPF or DKIM for my domain? I don't want to read aggregate XML reports by hand.",
+    "expected": [
+      "dmarc-management"
+    ],
+    "reason": "Domain authentication reports can be reviewed by sending source."
+  },
+  {
+    "id": "en-09",
+    "query": "Where can a small film archive put multi-gigabyte masters and still use its existing S3 upload client?",
+    "expected": [
+      "r2"
+    ],
+    "reason": "Object storage with an S3 API is a candidate for large media files."
+  },
+  {
+    "id": "en-10",
+    "query": "Our WebRTC tutoring calls work from home but fail behind some campus firewalls. We need a managed relay for those sessions.",
+    "expected": [
+      "realtime"
+    ],
+    "reason": "A TURN relay can carry media when peers cannot connect directly."
+  },
+  {
+    "id": "en-11",
+    "query": "Some readers can't reach our newspaper at all, so they never show up in the server logs. Can their browsers report connection failures?",
+    "expected": [
+      "network-error-logging"
+    ],
+    "reason": "Browser reports can reveal failures on the path to the site."
+  },
+  {
+    "id": "en-12",
+    "query": "We've inherited an undocumented JSON API. Can we infer the expected request fields for each endpoint from live traffic?",
+    "expected": [
+      "api-shield"
+    ],
+    "reason": "Schema learning uses observed API requests to infer their structure."
+  },
+  {
+    "id": "en-13",
+    "query": "Need an authenticated NTP source for the clocks on our Linux fleet.",
+    "expected": [
+      "time-services"
+    ],
+    "reason": "Network Time Security authenticates time synchronization."
+  },
+  {
+    "id": "en-14",
+    "query": "Let just 5% of customers try the new checkout, with a way to turn it off again without a deploy.",
+    "expected": [
+      "flagship"
+    ],
+    "reason": "A percentage rollout can control feature exposure independently of deployment."
+  },
+  {
+    "id": "ja-01",
+    "query": "共同編集のホワイトボードで、同じ部屋にいる全員の書き込み順を一か所で決めたい。部屋ごとに状態を持たせるには？",
+    "expected": [
+      "durable-objects"
+    ],
+    "reason": "Each room needs a single coordinator for shared state."
+  },
+  {
+    "id": "ja-02",
+    "query": "小さな図書室の貸出アプリを作ります。蔵書と貸出履歴をSQLiteの構文で結合できて、DBサーバーの管理がいらないものはありますか？",
+    "expected": [
+      "d1"
+    ],
+    "reason": "A managed SQL database with SQLite semantics fits the query model."
+  },
+  {
+    "id": "ja-03",
+    "query": "自宅のミニPCで動かしている展示用サイトを一般公開したい。固定のグローバルIPがなく、ルーターのポートも開けられません。",
+    "expected": [
+      "tunnel"
+    ],
+    "reason": "An outbound connection can expose a public site behind a home router."
+  },
+  {
+    "id": "ja-04",
+    "query": "商品写真は元の一枚だけ登録して、一覧では小さな正方形、詳細では横幅いっぱいにして配信したい。",
+    "expected": [
+      "images"
+    ],
+    "reason": "On-demand image transformations can derive multiple sizes from one original."
+  },
+  {
+    "id": "ja-05",
+    "query": "社内基準で、HTTPS通信を復号して検査できる地域が限られています。処理する拠点を地域単位で指定できますか？",
+    "expected": [
+      "data-localization"
+    ],
+    "reason": "Regional processing controls address where HTTPS decryption takes place."
+  },
+  {
+    "id": "ja-06",
+    "query": "東京の本番サーバーが応答しなくなったら、大阪の予備サーバーに自動で振り分けたい。",
+    "expected": [
+      "load-balancing"
+    ],
+    "reason": "Health-based failover can redirect traffic to a standby origin."
+  },
+  {
+    "id": "ja-07",
+    "query": "計算済みの埋め込みベクトルを保存して、問い合わせ文に近い過去の事例を上位5件だけ取り出したい。",
+    "expected": [
+      "vectorize"
+    ],
+    "reason": "A vector index can retrieve nearest neighbors for an existing embedding."
+  },
+  {
+    "id": "ja-08",
+    "query": "個人ブログのどの記事に、どの外部サイトから読者が来ているか知りたい。",
+    "expected": [
+      "web-analytics"
+    ],
+    "reason": "Page paths and referrers can distinguish traffic sources for individual articles."
+  },
+  {
+    "id": "ja-09",
+    "query": "料理教室の録画を会員サイトで見せたい。回線の速さに合わせて画質が切り替わるように、動画の変換から再生まで任せられる？",
+    "expected": [
+      "stream"
+    ],
+    "reason": "Hosted encoding and adaptive playback address variable viewer bandwidth."
+  },
+  {
+    "id": "ja-10",
+    "query": "複数のアプリで使う外部サービスのAPIキーを、同じアカウント内の一か所で暗号化して管理したい。",
+    "expected": [
+      "secrets-store"
+    ],
+    "reason": "Account-level secret storage lets supported applications share credentials."
+  },
+  {
+    "id": "ja-11",
+    "query": "注文の通知を受けたらすぐに応答して、伝票作成は裏で処理したい。何度やっても失敗するメッセージは別に残したい。",
+    "expected": [
+      "queues"
+    ],
+    "reason": "Asynchronous message delivery supports retries and a dead-letter destination."
+  },
+  {
+    "id": "ja-12",
+    "query": "サイト移転で古い記事のURLを一件ずつ別の行き先に301転送したい。対応表をまとめて登録できる？",
+    "expected": [
+      "rules"
+    ],
+    "reason": "Bulk redirects can map a list of old URLs to new destinations."
+  },
+  {
+    "id": "ja-13",
+    "query": "開店に合わせて独自ドメインを取得したい。毎年の更新も同じところで済ませたいです。",
+    "expected": [
+      "registrar"
+    ],
+    "reason": "Domain registration and renewal are the two requested operations."
+  },
+  {
+    "id": "ja-14",
+    "query": "取引先が接続先のIPを固定しているので、リバースプロキシを導入しても自社保有のIPアドレス帯をそのまま使いたい。",
+    "expected": [
+      "byoip"
+    ],
+    "reason": "Announcing an organization's own address range can preserve its public endpoints."
+  }
+]

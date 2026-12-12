@@ -1,0 +1,89 @@
+import type { adviceEvidence } from "./advice-evidence.ts";
+import { combineRoles, dependencies, supportsRole } from "./role-search.ts";
+import { designExamples, type designs } from "./choices.ts";
+
+type Option = ReturnType<typeof designs>[number];
+type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
+type Product = Products[number];
+
+function coverage(slugs: string[], products: Products, required: Set<string>, individual = false) {
+  const roles = slugs.map(slug => {
+    const product = products.find(p => p.slug === slug);
+    const capabilities = product?.claims.filter(c => c.basis !== "unverified" && c.kind === "capability").map(c => c.capability) ?? [];
+    return { slug, capabilities };
+  });
+  const mapped = new Set(roles.flatMap(role => role.capabilities));
+  if (!individual) for (const dep of dependencies(required)) {
+    if (!slugs.includes(dep.product) || !supportsRole(products, dep.product, dep.capability)) mapped.delete(dep.feature);
+  }
+  return { roles, unmapped: [...required].filter(cap => !mapped.has(cap)) };
+}
+
+const preview = (product: Product) => (product.stage?.basis !== "unverified" &&
+  (product.stage?.value === "beta" || product.stage?.value === "private-beta")) ||
+  product.claims.some(c => c.basis !== "unverified" && c.preview_stage !== undefined);
+const knownStage = (product: Product) => !!product.stage && product.stage.basis !== "unverified" &&
+  !product.claims.some(c => c.preview_stage !== undefined && c.basis === "unverified");
+
+// A pair is useful only if each side contributes a distinct required capability and the union names every role.
+function complementary(products: Products, required: Set<string>, current: string[]): string[] | undefined {
+  if (required.size < 2) return;
+  if (required.has("managed-retrieval") && required.has("vector-similarity-search")) return;
+  const ordered = [...products.filter(p => current.includes(p.slug)), ...products.filter(p => !current.includes(p.slug))];
+  const individual = ordered.map(p => coverage([p.slug], products, required, true));
+  if (individual.some(c => !c.unmapped.length)) return;
+  for (const [i, first] of individual.entries()) {
+    const j = individual.findIndex((second, k) => k > i && first.unmapped.every(cap => !second.unmapped.includes(cap)));
+    if (j < 0) continue;
+    return [ordered[i]!.slug, ordered[j]!.slug];
+  }
+}
+
+function chooseRoles(products: Products, current: string[], required: Set<string>, limits: { groups: string[][]; ga: boolean }, missing: string[]): Option | undefined {
+  if (!missing.length) return;
+  const roles = limits.groups.length > 1 ? combineRoles(limits.groups, current, products, limits.ga)
+    : complementary(products, required, current);
+  if (!roles || roles.length < 2) return;
+  const needed = dependencies(required);
+  if (needed.some(r => !supportsRole(products, r.product, r.capability))) return;
+  const combined = [...new Set([...roles, ...needed.map(r => r.product)])];
+  if (coverage(combined, products, required).unmapped.length) return;
+  return {
+    id: "complementary-roles", products: combined,
+    when: "These roles correspond to independent requirements and their documented conditions hold.",
+    benefit: "Each component supplies a capability that would otherwise need separate evidence.",
+    tradeoff: "Verify the integration, failure recovery, consistency boundary and total charges separately.",
+    skip_when: "A role is optional, already covered outside Cloudflare or incompatible with another.",
+  };
+}
+
+export function compareDesigns(candidates: Option[], products: Products, current: string[], required: Set<string>,
+  limits: { groups: string[][]; ga: boolean; omit: Set<string>; partial?: boolean; unconfirmed?: string[] }) {
+  const baseline = { products: current, ...coverage(current, products, required) };
+  const eligible = products.filter(p => !limits.omit.has(p.slug));
+  const pair = chooseRoles(eligible, current, required, limits, baseline.unmapped);
+  const options = [...candidates];
+  if (pair && !options.some(o => o.id === "existing-authority" || pair.products.every(slug => o.products.includes(slug)))) {
+    if (options[0]?.id === "single-service") options.unshift(pair);
+    else options.push(pair);
+  }
+  const rows = options.map(option => {
+    const selected = products.filter(row => option.products.includes(row.slug));
+    const example_fact_ids = designExamples.filter(e => e.products.every(id => option.products.includes(id))).map(e => e.id);
+    const slugs = (matches: (p: Product) => boolean) => selected.filter(matches).map(p => p.slug);
+    const previews = slugs(preview);
+    const diff = option.products.filter(id => !current.includes(id));
+    const check_existing = diff.filter(id => limits.unconfirmed?.includes(id));
+    return {
+      ...option, ...coverage(option.products, products, required),
+      ...(example_fact_ids.length ? { example_fact_ids } : {}),
+      added: diff.filter(id => !check_existing.includes(id)), check_existing,
+      added_basis: limits.partial ? "incomplete_project" : "reported_products",
+      plan_changes: slugs(p => p.access.state === "plan_change"),
+      purchases: slugs(p => p.access.state === "additional_purchase"),
+      access_unresolved: slugs(p => p.access.state === "plan_needed" || p.access.state === "unverified"),
+      previews, stage_unresolved: slugs(p => !knownStage(p)), stage_conflicts: limits.ga ? previews : [], fit: "not_assessed",
+    };
+  });
+  return { baseline, options: rows };
+}

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { fixtureFetcher } from "../../src/collect/sources/fetcher.ts";
 import { products } from "../../src/commands/products.ts";
+import { loadSeedFacts } from "../../src/discover/catalog.ts";
 import { RESEARCH_LIMITS } from "../../src/discover/product-research.ts";
 import type { Fetcher } from "../../src/core/io.ts";
 import { Envelope } from "../../src/core/schema/actions.ts";
@@ -106,6 +107,131 @@ it("keeps a dated catalog source separate from the result of a live comparison",
   });
   expect(env.actions.some(action => action.why.template === "products.inspect-documentation")).toBe(true);
 });
+
+const d1Guide = docs + "/d1/best-practices/query-d1/";
+const kvHow = docs + "/kv/concepts/how-kv-works/";
+const kvWrite = docs + "/kv/api/write-key-value-pairs/";
+const verifiedPages = {
+  ...pages,
+  [dir]: `[**D1** Managed database](${docs}/d1/)
+[**KV** Distributed key value store](${docs}/kv/)
+[**Future** A new transaction provider](${docs}/future/)`,
+  [llms]: `## Data\n- [D1](${docs}/d1/llms.txt): Database`,
+  [d1Guide]: readFileSync(new URL("../../fixtures/docs/raw/consistency-semantics--d1-query.md", import.meta.url), "utf8"),
+  [kvHow]: readFileSync(new URL("../../fixtures/docs/raw/consistency-semantics--kv-how.md", import.meta.url), "utf8"),
+  [kvWrite]: readFileSync(new URL("../../fixtures/docs/raw/consistency-semantics--kv-write.md", import.meta.url), "utf8"),
+};
+const verifyBooking = ["compare", "kv", "d1", "future", "--verify", "--query", "二重予約を防ぐ"];
+
+it("does not ask to find the same citation again when all inferred needs are documented", async () => {
+  const { result, env } = await run(["compare", "d1", "--verify", "--query", "二重予約を防ぐ"], fixtureFetcher({
+    ...verifiedPages,
+    [docs + "/d1/"]: "# D1\n\nA database for your app.",
+    [docs + "/d1/llms.txt"]: "# D1",
+  }));
+  expect(result.items[0]).toMatchObject({ fit: "not_assessed", evidence: "no_matching_excerpts", action_ids: [] });
+  expect(env.summary).toContain("2 of 2 catalog quotations");
+});
+
+it("reports the part of a mixed requirement without a catalog mapping", async () => {
+  const { result } = await run(["compare", "d1", "--verify", "--query", "double booking and object storage"], fixtureFetcher(verifiedPages));
+  expect(result.items[0]).toMatchObject({
+    fit: "not_assessed",
+    catalog_check: { unmapped_capabilities: ["object-storage"], claims: [{ capability: "single-winner" }] },
+  });
+});
+
+it("rechecks scoped capability and gap quotes once per URL, with no workspace or outbound query", async () => {
+  const { result, env, requests } = await run(verifyBooking, fixtureFetcher(verifiedPages));
+  expect(env.ok).toBe(true);
+  for (const page of [kvHow, kvWrite, d1Guide]) expect(requests.filter(url => url === page)).toHaveLength(1);
+  expect(requests.every(url => new URL(url).search === "")).toBe(true);
+  const [kv, d1, other] = result.items;
+  expect(kv).toMatchObject({ fit: "not_assessed", catalog_check: {
+    claims: [{ capability: "single-winner", kind: "gap", condition_ref: expect.any(String) }],
+    facts: expect.arrayContaining([expect.objectContaining({ id: "SF-kv-no-atomic", freshness: "current", quote_ref: expect.any(String) })]),
+  } });
+  expect(d1).toMatchObject({ fit: "not_assessed", catalog_check: {
+    claims: [{ capability: "single-winner", kind: "capability", condition_ref: expect.any(String) }],
+    facts: expect.arrayContaining([expect.objectContaining({ id: "SF-d1-conditional-update", freshness: "current", needs_review: false, fetched_at: now })]),
+  } });
+  expect(other).toMatchObject({ fit: "not_assessed", catalog_check: { claims: [], facts: [] } });
+  const ref = (d1 as unknown as { catalog_check: { facts: { quote_ref: string; url_ref: string }[] } }).catalog_check.facts[0]!;
+  expect(env.untrusted.find(u => u.source === ref.url_ref)?.text).toBe(d1Guide);
+  expect(env.untrusted.find(u => u.source === ref.quote_ref)?.text).toContain("D1 applies the check and the write together");
+  expect(JSON.stringify([env.actions, env.results])).not.toContain("D1 applies the check");
+});
+
+it("identifies the specific scope of each rechecked quotation", async () => {
+  const { result, env } = await run(verifyBooking, fixtureFetcher(verifiedPages));
+  const rows = result.items[0] as unknown as { catalog_check: { facts: { id: string; applies_to_ref: string | null }[] } };
+  const fact = rows.catalog_check.facts.find(f => f.id === "SF-kv-no-atomic")!;
+  const expected = loadSeedFacts().find(f => f.id === fact.id)!.applies_to;
+  expect(env.untrusted.find(u => u.source === fact.applies_to_ref)).toMatchObject({ text: expected, provenance: "inferred" });
+});
+
+it.each(["画像を保存せずにPDFを作る", "ファイルを保存しない", "Do not store images"])("ignores a negated storage workload in %s", async query => {
+  const { result, env } = await run(["search", "--query", query, "--offline"]);
+  const suggestions = env.untrusted.filter(r => r.source.endsWith(".workload_hint.term")).map(r => r.text);
+  expect(suggestions).not.toContain("画像を保存");
+  expect(suggestions).not.toContain("ファイル保存");
+  expect(suggestions).not.toContain("image storage");
+  if (query.includes("PDF")) expect(result.items[0]?.slug).toBe("browser-run");
+});
+
+it("separates a verified beta feature from other capabilities of the same service", async () => {
+  const url = docs + "/email-service/";
+  const page = loadSeedFacts().find(f => f.id === "SF-email-service-inbound")!.quote;
+  const beta = loadSeedFacts().find(f => f.id === "SF-email-service-outbound")!.quote;
+  const { result, env, requests } = await run(["compare", "email-service", "--verify", "--query", "transactional email and incoming mail"], fixtureFetcher({
+    ...pages, [dir]: `[**Email Service** Process email](${url})`, [url]: `# Mail\n\n${page}\n\n${beta}`,
+  }));
+  expect(env.errors).toEqual([]);
+  expect(requests.filter(href => href === url)).toHaveLength(1);
+  expect(result.items[0]).toMatchObject({
+    fit: "not_assessed",
+    catalog_check: {
+      stage: null,
+      claims: expect.arrayContaining([
+        expect.objectContaining({ capability: "transactional-email", preview_stage: "beta" }),
+        expect.objectContaining({ capability: "inbound-email" }),
+      ]),
+    },
+  });
+});
+
+it.each(["missing", "changed context", "denied", "redirected"])("withholds the old quote and asks for a recheck when a source is %s", async (kind) => {
+  const original = verifiedPages[kvHow]!;
+  let body = original;
+  if (kind === "missing") body = "# No such claim";
+  if (kind === "changed context") body = original.replace("KV is not ideal", "With the new exception, KV is not ideal");
+  const freshness = new Map([["missing", "stale"], ["changed context", "current"]]).get(kind) ?? "unavailable";
+  const fallback = fixtureFetcher(verifiedPages);
+  const { result, env } = await run(verifyBooking, async url => url.href !== kvHow ? fallback(url) : {
+    status: kind === "denied" ? 403 : 200, contentType: "text/markdown", body,
+    finalUrl: kind === "redirected" ? docs + "/other/" : kvHow,
+  });
+  expect(env.ok).toBe(true);
+  const blocked = env.actions.find(a => a.why.template === "products.review-catalog-source");
+  expect(blocked?.blocking).toContain("SF-kv-no-atomic");
+  expect(result.items[0]).toMatchObject({ fit: "not_assessed", action_ids: expect.arrayContaining([blocked?.id]), catalog_check: {
+    facts: expect.arrayContaining([expect.objectContaining({
+      id: "SF-kv-no-atomic", quote_ref: null, freshness,
+      needs_review: kind === "changed context",
+    })]),
+  } });
+  expect(result.items[1]).toMatchObject({ catalog_check: {
+    facts: expect.arrayContaining([expect.objectContaining({ id: "SF-d1-conditional-update", freshness: "current" })]),
+  } });
+});
+
+it.each([["list"], ["search", "--query", "D1"], ["compare", "kv"], ["compare", "kv", "--query", "double booking", "--offline"]])(
+  "rejects --verify outside an online comparison with a requirement before fetching %j", async (...args) => {
+    const { exit, requests } = await run([...args, "--verify"]);
+    expect(exit).toBe(2);
+    expect(requests).toEqual([]);
+  },
+);
 
 it.each([
   ["KVで二重予約を防ぐ", "kv"],
@@ -582,4 +708,42 @@ it("publishes the full matching text even late in a title or near the excerpt di
   expect(quoted).toHaveLength(2);
   expect(quoted.every(row => row.text.toLowerCase().includes(term))).toBe(true);
   expect(env.untrusted.find(row => row.source === "updates.blog[0].title")?.text).toMatch(/^ordinary /);
+});
+
+it.each([
+  ["海外の拠点と本社をつなぎたい。拠点間接続を一本化できる？", "product:wan"],
+  ["社内ツールからの情報漏えいを防ぎたい", "product:dlp"],
+  ["公開 IP なしで社内の開発環境に接続したい", "cloudflare-one/networks/connectors/cloudflare-tunnel"],
+  ["Distribute incoming requests across multiple healthy servers", "load-balancing"],
+])("finds a lead for %s without inventing a catalog claim", async (query, slug) => {
+  const { result, requests, env } = await run(["search", "--query", query, "--offline", "--limit", "5"]);
+  expect(requests).toEqual([]);
+  const row = result.items.find(p => p.slug === slug);
+  expect(row).toMatchObject({ workload_hint: { provenance: "inferred", source: "packaged_terms", term_ref: expect.any(String) } });
+  expect(row).not.toHaveProperty("catalog_hint");
+  const ref = (row as unknown as { workload_hint: { term_ref: string } }).workload_hint.term_ref;
+  expect(env.untrusted.find(u => u.source === ref)).toMatchObject({ provenance: "inferred" });
+  expect(JSON.stringify(env)).not.toContain(query);
+});
+
+it("never transfers a workload hint to a similarly named new listing", async () => {
+  const listing = {
+    [dir]: `[**Load Balancing** Distribute requests](${docs}/new-balancer/)`,
+    [llms]: `## Services\n- [Load Balancing](${docs}/new-balancer/llms.txt): Distribute requests to healthy servers`,
+    [marketIndex]: "Network\n[**Example**Distribute requests](/products/new-balancer/)",
+  };
+  const { result } = await run(["search", "--query", "distribute requests"], fixtureFetcher(listing));
+  expect(result.items.map(item => item.slug)).toContain("new-balancer");
+  expect(result.items.find(item => item.slug === "new-balancer")).not.toHaveProperty("workload_hint");
+});
+
+it("can display verified D1 citations with the official link's text-style marker", async () => {
+  const target = loadSeedFacts().find(f => f.id === "SF-d1-batch-atomic")!;
+  const { result, env } = await run(["compare", "d1", "--query", "multi-statement transaction", "--verify"], fixtureFetcher({
+    ...verifiedPages, [target.url]: "# Heading\n\n" + target.context,
+  }));
+  const facts = (result.items[0] as unknown as { catalog_check: { facts: { id: string; quote_ref: string }[] } }).catalog_check.facts;
+  const row = facts.find(f => f.id === target.id)!;
+  expect(row).toMatchObject({ freshness: "current", needs_review: false, link_marker_normalized: true });
+  expect(env.untrusted.find(u => u.source === row.quote_ref)?.text).toBe(target.context.replaceAll("↗\uFE0E", "↗"));
 });

@@ -50,6 +50,70 @@ function req(input: Record<string, unknown> = {}): Requirement {
 const by = (r: DiscoverResult, key: string) => r.candidates.find((c) => c.key === key)!;
 
 describe("discover", () => {
+  it.each([
+    ["AI が書いたコードを隔離して実行する", "sandbox", "isolated-code-execution"],
+    ["Run untrusted code in an isolated environment", "dynamic-workers", "isolated-code-execution"],
+    ["既存のコンテナイメージを使いたい", "containers", "container-image-runtime"],
+    ["Generate a PDF from a web page", "browser-run", "browser-page-export"],
+    ["画像をリサイズして小さくしたい", "images", "image-transformation"],
+    ["Deliver on-demand video", "stream", "video-streaming"],
+    ["フォームを bot から守りたい", "turnstile", "form-bot-check"],
+
+    ["受信メールを処理する", "email-service", "inbound-email"],
+  ])("finds a documented lead and a condition for %s", (statement, product, capability) => {
+    const r = discover(req({ title: "", statement, capabilities: [] }), model());
+    expect(r.capabilities).toContain(capability);
+    const option = r.candidates.find(c => c.products.includes(product) && c.satisfies.includes(capability));
+    expect(option?.facts).toContainEqual({ capability, fact_ids: expect.arrayContaining([expect.stringMatching(/^SF-/)]) });
+    expect(option?.conditions).toContainEqual(expect.objectContaining({ capability, product, condition: expect.any(String) }));
+  });
+
+  it("keeps a beta feature separate from the rest of the same service", () => {
+    const r = discover(req({ title: "", statement: "Send an order confirmation email, then process incoming email", capabilities: [] }), model());
+    const option = by(r, "minimal-change");
+    expect(option.products).toEqual(["email-service"]);
+    expect(option.satisfies).toEqual(["inbound-email"]);
+    expect(option.unverified).toEqual(["transactional-email"]);
+    expect(option.facts).toContainEqual({ capability: "transactional-email", fact_ids: ["SF-email-service-outbound"] });
+  });
+
+  it("retains a send_email binding without treating it as an inbound email route", () => {
+    const read: RawConfigRead = { value: { name: "worker", send_email: [{ name: "MAIL" }] }, lineOf: () => 1, errors: [], dynamic: [] };
+    const config = ProjectConfig.parse(normalizeConfig(read, "wrangler.jsonc", "wrangler-jsonc", loadInheritanceTable(), digestText("mail")));
+    const m = model({ config });
+    const capabilities = ["inbound-email", "transactional-email"];
+    const need = req({ capabilities, semantics: { source_of_truth: "external" } });
+    expect(productsInUse(m)).toEqual(["email-service"]);
+    const result = discover(need, m);
+    for (const key of ["status-quo", "keep-external"]) {
+      const current = by(result, key);
+      expect(current).toMatchObject({ satisfies: [], unverified: capabilities, missing: [] });
+      expect(current.conditions).toContainEqual(expect.objectContaining({ capability: "inbound-email", condition: expect.stringContaining("send_email") }));
+    }
+    const minimal = by(result, "minimal-change");
+    expect(minimal).toMatchObject({ products: ["email-service"], satisfies: ["inbound-email"], unverified: ["transactional-email"] });
+    expect(minimal.conditions).toContainEqual(expect.objectContaining({
+      capability: "inbound-email", condition: expect.stringMatching(/Email Routing.*top-level.*addresses.*email\(\)/),
+    }));
+    expect(minimal.conditions?.some(c => c.condition.includes("binding is missing"))).toBe(false);
+    expect(minimal.facts).toContainEqual({ capability: "inbound-email", fact_ids: ["SF-email-service-inbound"] });
+    m.facts.set("SF-email-service-inbound", { ...m.facts.get("SF-email-service-inbound")!, freshness: "stale" });
+    expect(discover(need, m).candidates.every(c => c.satisfies.length === 0)).toBe(true);
+  });
+
+  it("does not use send_email as proof of an unrelated project capability on the same service", () => {
+    const capability = "project-mail-archive";
+    const m = model({ config: configWith([{ type: "other", name: "MAIL", config_key: "send_email[0]", remote: false }]) });
+    m.catalog = { ...m.catalog, products: m.catalog.products.map(p => p.id !== "email-service" ? p : {
+      ...p, capabilities: [...p.capabilities, { product: p.id, capability, condition: "Enable archiving.", fact_ids: ["SF-email-service-inbound"] }],
+    }) };
+    const result = discover(req({ capabilities: [capability], semantics: { external_writers: ["archive"] } }), m);
+    for (const key of ["status-quo", "keep-external"]) {
+      expect(by(result, key)).toMatchObject({ satisfies: [], unverified: [capability] });
+    }
+    expect(by(result, "minimal-change").satisfies).toEqual([capability]);
+  });
+
   it.each(["Separate repositories that standard Git clients can clone", "Git 互換のリポジトリをプロジェクトごとに用意したい"])("finds a verified service from the need without naming a product: %s", (statement) => {
     const r = discover(req({ title: "", statement, capabilities: [] }), model());
     expect(r.capabilities).toContain("git-compatible-repositories");
@@ -231,6 +295,13 @@ describe("discover", () => {
     expect(by(r, "status-quo").missing).toEqual([]);
   });
 
+  it.each([[d1, "SF-d1-conditional-update"], [kv, "SF-kv-no-atomic"]] as const)("withholds both claims and gaps when the context of a current quote needs review", (binding, id) => {
+    const facts = new Map(seed);
+    facts.set(id, { ...facts.get(id)!, freshness: "current", needs_review: true });
+    const current = by(discover(req({ capabilities: ["single-winner"] }), model({ config: configWith([binding]), facts })), "status-quo");
+    expect(current).toMatchObject({ satisfies: [], missing: [], unverified: ["single-winner"] });
+  });
+
   it("a claim whose fact is no longer current is unverified, not satisfied", () => {
     const stale = new Map(seed);
     stale.set("SF-d1-conditional-update", { ...seed.get("SF-d1-conditional-update")!, freshness: "stale" } as SourceFact);
@@ -320,6 +391,14 @@ describe("discover", () => {
 });
 
 describe("productsInUse", () => {
+  it("recognizes directly declared service bindings without guessing the SDK behind a Durable Object", () => {
+    const bindings = ["browser", "images", "stream", "worker_loaders[0]", "send_email[0]"].map((config_key, i): Binding => ({
+      type: "other", config_key, name: "B" + i, remote: false,
+    }));
+    const config = configWith([...bindings, { type: "durable_object", name: "DO", class_name: "Room", script_name: null }]);
+    expect(productsInUse(model({ config })).sort()).toEqual(["browser-run", "durable-objects", "dynamic-workers", "email-service", "images", "stream"]);
+  });
+
   it("reads bindings, queue consumers, other config keys and code facts, in catalog order", () => {
     const base = configWith([d1, { type: "other", name: "HD", config_key: "hyperdrive[0]", remote: false }]);
     const config = ProjectConfig.parse({

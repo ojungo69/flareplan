@@ -1,6 +1,6 @@
 import { sha256Hex } from "../core/canonical.ts";
 import { Key } from "../core/schema/common.ts";
-import { isProjectCapability } from "./catalog.ts";
+import { currentEvidence, isProjectCapability } from "./catalog.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { DiscoverResult, type Model, type Product } from "../core/schema/model.ts";
 import type { Requirement } from "../core/schema/records.ts";
@@ -14,22 +14,21 @@ type Catalog = Model["catalog"];
 
 const PRE_GA = new Set(["beta", "private-beta"]);
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
-const currentEvidence = (claim: { fact_ids: string[] }, facts: Model["facts"]) =>
-  claim.fact_ids.length > 0 &&
-  claim.fact_ids.every((id) => {
-    const fact = facts.get(id);
-    return fact?.freshness === "current" && !fact.set_aside && !fact.retired;
-  });
-const provides = (p: Product, capability: string, facts: Model["facts"]) => p.capabilities.some((c) => c.capability === capability && currentEvidence(c, facts));
+const provides = (p: Product, capability: string, facts: Model["facts"], allowPreview = false) =>
+  (allowPreview || !stageLimitsClaim(p, facts)) &&
+  p.capabilities.some(c => c.capability === capability && (allowPreview || !c.preview_stage) && currentEvidence(c, facts));
 
 /** A known preview or an unverified GA claim leaves production suitability open. An unknown stage makes no GA claim. */
 const stageLimitsClaim = (p: Product, facts: Model["facts"]) =>
   PRE_GA.has(p.status.value) || (p.status.value === "generally-available" && !currentEvidence(p.status, facts));
 
 // Wrangler config keys for products that have no typed Binding variant; the config reader reports them as "other".
-const OTHER_KEY_PRODUCT: Record<string, string> = { hyperdrive: "hyperdrive", vectorize: "vectorize", ai: "workers-ai", workflows: "workflows", artifacts: "artifacts" };
+const OTHER_KEY_PRODUCT: Record<string, string> = {
+  hyperdrive: "hyperdrive", vectorize: "vectorize", ai: "workers-ai", workflows: "workflows", artifacts: "artifacts",
+  browser: "browser-run", images: "images", stream: "stream", worker_loaders: "dynamic-workers", send_email: "email-service",
+};
 
-function envProducts(env: NonNullable<Model["config"]>["environments"][number]): Set<string> {
+export function envProducts(env: NonNullable<Model["config"]>["environments"][number]): Set<string> {
   const used = new Set<string>();
   if (env.queue_consumers.length > 0) used.add("queues");
   for (const b of env.bindings) {
@@ -47,7 +46,7 @@ function envProducts(env: NonNullable<Model["config"]>["environments"][number]):
 const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 
 /** True when the environments bind different products, so "this project uses X" holds only for some of them. */
-export function environmentsDiffer(m: Model): boolean {
+export function environmentsDiffer(m: Pick<Model, "config">): boolean {
   const sets = (m.config?.environments ?? []).map(envProducts);
   return sets.some((s) => !sameSet(s, sets[0]!));
 }
@@ -78,7 +77,7 @@ function envMayHaveProduct(env: NonNullable<Model["config"]>["environments"][num
  * code that calls a binding declared in staging alone is not status quo for production, whereas an environment whose
  * bindings for that product are unresolved cannot rule it out. Without a readable config the code facts are all there is.
  */
-export function productsInUse(m: Model): string[] {
+export function productsInUse(m: Pick<Model, "config" | "catalog" | "code">): string[] {
   const envs = m.config?.environments ?? [];
   const sets = envs.map(envProducts);
   const used = new Set<string>(sets.length === 0 ? [] : [...sets[0]!].filter((x) => sets.every((s) => s.has(x))));
@@ -89,12 +88,13 @@ export function productsInUse(m: Model): string[] {
   return m.catalog.products.map((p) => p.id).filter((id) => used.has(id));
 }
 
-function unconfirmedProducts(m: Model, inUse: readonly string[]): Set<string> {
+export function unconfirmedProducts(m: Pick<Model, "config">, inUse: readonly string[]): Set<string> {
   const envs = m.config?.environments ?? [];
   const sets = envs.map(envProducts);
   // An environment not read (its name holds a home path, or the env map is computed) may bind other products.
   const unreadEnv = envs[0]?.unresolved.some((u) => u.key === "env") ?? false;
-  return new Set(inUse.filter((id) => envs.length === 0 || unreadEnv || !sets.every((s) => s.has(id))));
+  // The only email binding we read is send_email. It identifies the product but cannot establish its other features.
+  return new Set(inUse.filter((id) => id === "email-service" || envs.length === 0 || unreadEnv || !sets.every((s) => s.has(id))));
 }
 
 /** The Directory entries that no catalog product accounts for, matched by docs URL (never by name). */
@@ -116,9 +116,19 @@ interface Mode {
   configured?: ReadonlySet<string>;
 }
 
+function setupCondition(product: string, capability: string, mode: Mode): string | null {
+  if (product === "email-service" && capability === "inbound-email") {
+    return mode.unconfirmed?.has(product)
+      ? "The send_email binding covers sending only. No incoming route to this Worker has been verified."
+      : "Enable Email Routing for the receiving domain, list recipients in Wrangler's top-level addresses field and implement the Worker's email() handler.";
+  }
+  if (!mode.configured?.has(product) || (product === "email-service" && capability === "transactional-email")) return null;
+  return `Configure ${product} explicitly in every environment where its binding is missing or unresolved.`;
+}
+
 function recordClaims(out: Candidate, chosen: Product[], capability: string, claims: Product["capabilities"], mode: Mode): void {
   // Capability evidence and an explicitly claimed GA stage must both still hold.
-  const providers = chosen.filter((p) => !stageLimitsClaim(p, mode.facts) && provides(p, capability, mode.facts));
+  const providers = chosen.filter((p) => provides(p, capability, mode.facts));
   const established = providers.some((p) => !mode.unconfirmed?.has(p.id));
   const statusFacts = providers.length > 0 ? [] : claims.flatMap((c) => chosen.find((p) => p.id === c.product)?.status.fact_ids ?? []);
   (established ? out.satisfies : out.unverified).push(capability);
@@ -126,13 +136,10 @@ function recordClaims(out: Candidate, chosen: Product[], capability: string, cla
   const notedConfigured = new Set<string>();
   for (const c of claims) {
     if (c.condition !== null) out.conditions!.push({ product: c.product, capability, condition: c.condition });
-    if (mode.configured?.has(c.product) && !notedConfigured.has(c.product)) {
+    const condition = setupCondition(c.product, capability, mode);
+    if (condition && !notedConfigured.has(c.product)) {
       notedConfigured.add(c.product);
-      out.conditions!.push({
-        product: c.product,
-        capability,
-        condition: `Configure ${c.product} explicitly in every environment where its binding is missing or unresolved.`,
-      });
+      out.conditions!.push({ product: c.product, capability, condition });
     }
   }
 }
@@ -190,8 +197,8 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
 
   // A beta product is still worth showing when no current GA claim exists. Its candidate stays unverified.
   const lacking = capabilities.filter((c) => !statusQuo.satisfies.includes(c));
-  const establishedCoverage = new Set(lacking.filter((c) => catalog.products.some((p) => !stageLimitsClaim(p, m.facts) && provides(p, c, m.facts))));
-  const covers = (p: Product, c: string) => (!stageLimitsClaim(p, m.facts) || !establishedCoverage.has(c)) && provides(p, c, m.facts);
+  const establishedCoverage = new Set(lacking.filter((c) => catalog.products.some((p) => provides(p, c, m.facts))));
+  const covers = (p: Product, c: string) => provides(p, c, m.facts, !establishedCoverage.has(c));
 
   const rank = (p: Product) => (stageLimitsClaim(p, m.facts) ? 1 : 0);
   const partialRank = (p: Product) => (unconfirmed.has(p.id) ? 0 : 1);
@@ -238,7 +245,7 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
     recorded_stage: p.status.value,
     facts: p.status.fact_ids.map((id) => {
       const fact = m.facts.get(id);
-      return { id, freshness: fact?.freshness ?? "unavailable", active: !!fact && !fact.retired && !fact.set_aside };
+      return { id, freshness: fact?.freshness ?? "unavailable", active: !!fact && !fact.needs_review && !fact.retired && !fact.set_aside };
     }),
   }));
   const evidence = catalog.project_evidence?.filter(link => capabilities.includes(link.capability));

@@ -1,6 +1,7 @@
 import type { Product } from "../core/schema/model.ts";
 import { loadCatalog } from "./catalog.ts";
 import { englishKeyword, guessCapabilities, loadLexicon } from "./lexicon.ts";
+import { workloadMatches } from "./workload-terms.ts";
 import type { IndexedProduct } from "./product-index.ts";
 
 const stopWords = new Set("a an and are as at be by can cloudflare do for from how i in into is it my need of on or our product products that the their to use using want we with".split(" "));
@@ -41,13 +42,14 @@ function translatedKeywords(capabilities: ReadonlySet<string>) {
   return [...new Set(keywords)].map(englishKeyword);
 }
 
-export function localQuery(query: string | undefined) {
+export function localQuery(query: string | undefined, refine?: (capabilities: Set<string>, phrase: string) => void) {
   const phrase = fold(query ?? "");
   const terms = new Set(words(phrase));
   // Keep compound IDs intact. A Japanese particle between two English words breaks a product name.
   const tokens = phrase.match(/[a-z0-9]+(?:[-.:_/][a-z0-9]+)*|\S/gu) ?? [];
   const mentions = " " + tokens.join(" ") + " ";
   const capabilities = new Set(phrase ? guessCapabilities(phrase).map(g => g.capability) : []);
+  refine?.(capabilities, phrase);
   let translations: RegExp[] = [];
   if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(phrase)) {
     translations = translatedKeywords(capabilities);
@@ -58,7 +60,7 @@ export function localQuery(query: string | undefined) {
     const workloads = workloadTerms.filter(entry => entry.ja.test(phrase)).map(entry => entry.en);
     for (const term of words(workloads.join(" "))) terms.add(term);
   }
-  return { phrase, terms, mentions, translations, hints: catalogHints(capabilities) };
+  return { phrase, terms, mentions, translations, capabilities, hints: catalogHints(capabilities), workloads: workloadMatches(phrase) };
 }
 export type LocalQuery = ReturnType<typeof localQuery>;
 
@@ -83,7 +85,7 @@ export function searchProducts(products: IndexedProduct[], terms: LocalQuery): I
     const name = names.reduce((best, n) => Math.max(best, relevance(n, terms)), 0);
     let detail = 0;
     for (const row of product.listings) detail = Math.max(detail, 2 * relevance(row.description, terms) + relevance(row.category ?? "", terms));
-    const score = 3 * name + detail;
+    const score = 3 * name + detail + (terms.workloads.get(product.url)?.score ?? 0);
     return exact || hints || score ? [{ product, exact, hints, mentioned, score }] : [];
   });
   // The inventory is in slug order, so stable sort retains a reproducible tie break for pagination.

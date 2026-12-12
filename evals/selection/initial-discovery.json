@@ -1,0 +1,388 @@
+{
+  "total": {
+    "total": 16,
+    "listing": 12,
+    "design": 4,
+    "failed": 0,
+    "retained": 1,
+    "referrals": 8
+  },
+  "languages": {
+    "en": {
+      "total": 8,
+      "listing": 7,
+      "design": 2,
+      "failed": 0,
+      "retained": 0,
+      "referrals": 4
+    },
+    "ja": {
+      "total": 8,
+      "listing": 5,
+      "design": 2,
+      "failed": 0,
+      "retained": 1,
+      "referrals": 4
+    }
+  },
+  "categories": {
+    "keep": {
+      "total": 4,
+      "listing": 4,
+      "design": 1,
+      "failed": 0,
+      "retained": 1,
+      "referrals": 3
+    },
+    "alternative": {
+      "total": 4,
+      "listing": 3,
+      "design": 2,
+      "failed": 0,
+      "retained": 0,
+      "referrals": 1
+    },
+    "combination": {
+      "total": 4,
+      "listing": 4,
+      "design": 1,
+      "failed": 0,
+      "retained": 0,
+      "referrals": 1
+    },
+    "breadth": {
+      "total": 4,
+      "listing": 1,
+      "design": 0,
+      "failed": 0,
+      "retained": 0,
+      "referrals": 3
+    }
+  },
+  "results": [
+    {
+      "id": "p01",
+      "language": "en",
+      "category": "keep",
+      "failed": false,
+      "first": [
+        "kv",
+        "time-services",
+        "r2",
+        "billing",
+        "registrar"
+      ],
+      "designs": [],
+      "listing": true,
+      "design": false,
+      "retained": false,
+      "referral": true
+    },
+    {
+      "id": "p02",
+      "language": "ja",
+      "category": "alternative",
+      "failed": false,
+      "first": [
+        "workers",
+        "api",
+        "d1",
+        "queues",
+        "analytics/analytics-engine"
+      ],
+      "designs": [],
+      "listing": false,
+      "design": false,
+      "retained": false,
+      "referral": true
+    },
+    {
+      "id": "p03",
+      "language": "ja",
+      "category": "combination",
+      "failed": false,
+      "first": [
+        "vectorize",
+        "workers-ai",
+        "workers",
+        "kv"
+      ],
+      "designs": [
+        [
+          "vectorize",
+          "workers-ai"
+        ]
+      ],
+      "listing": true,
+      "design": true,
+      "retained": false,
+      "referral": false
+    },
+    {
+      "id": "p04",
+      "language": "en",
+      "category": "breadth",
+      "failed": false,
+      "first": [
+        "waiting-room",
+        "cloudflare-one/networks/connectors/cloudflare-tunnel",
+        "cf",
+        "cloudflare-one/reusable-components/posture-checks",
+        "agents"
+      ],
+      "designs": [],
+      "listing": true,
+      "design": false,
+      "retained": false,
+      "referral": true
+    },
+    {
+      "id": "p05",
+      "language": "en",
+      "category": "alternative",
+      "failed": false,
+      "first": [
+        "hyperdrive",
+        "workers",
+        "kv",
+        "r2",
+        "d1"
+      ],
+      "designs": [
+        [
+          "hyperdrive"
+        ],
+        [
+          "hyperdrive",
+          "d1"
+        ]
+      ],
+      "listing": true,
+      "design": true,
+      "retained": false,
+      "referral": false
+    },
+    {
+      "id": "p06",
+      "language": "ja",
+      "category": "keep",
+      "failed": false,
+      "first": [
+        "product:pages",
+        "pages",
+        "terraform",
+        "product:secure-web-gateway",
+        "artifacts"
+      ],
+      "designs": [],
+      "listing": true,
+      "design": false,
+      "retained": false,
+      "referral": true
+    },
+    {
+      "id": "p07",
+      "language": "en",
+      "category": "combination",
+      "failed": false,
+      "first": [
+        "queues",
+        "r2",
+        "product:access"
+      ],
+      "designs": [
+        [
+          "queues"
+        ]
+      ],
+      "listing": true,
+      "design": false,
+      "retained": false,
+      "referral": false
+    },
+    {
+      "id": "p08",
+      "language": "ja",
+      "category": "breadth",
+      "failed": false,
+      "first": [
+        "dns",
+        "dns/internal-dns",
+        "cloudflare-one/access-controls/policies",
+        "product:access",
+        "dns/private-origins"
+      ],
+      "designs": [],
+      "listing": false,
+      "design": false,
+      "retained": false,
+      "referral": true
+    },
+    {
+      "id": "p09",
+      "language": "ja",
+      "category": "keep",
+      "failed": false,
+      "first": [
+        "r2",
+        "workers",
+        "product:r2"
+      ],
+      "designs": [
+        [
+          "r2"
+        ],
+        [
+          "r2",
+          "workers"
+        ]
+      ],
+      "listing": true,
+      "design": true,
+      "retained": true,
+      "referral": false
+    },
+    {
+      "id": "p10",
+      "language": "en",
+      "category": "combination",
+      "failed": false,
+      "first": [
+        "durable-objects",
+        "workers",
+        "d1",
+        "bots/additional-configurations/sequence-rules",
+        "cloudflare-one/access-controls/policies"
+      ],
+      "designs": [
+        [
+          "durable-objects"
+        ]
+      ],
+      "listing": true,
+      "design": false,
+      "retained": false,
+      "referral": false
+    },
+    {
+      "id": "p11",
+      "language": "en",
+      "category": "breadth",
+      "failed": false,
+      "first": [
+        "dns",
+        "cloudflare-one/insights/dex",
+        "cloudflare-one/team-and-resources/devices/cloudflare-one-client",
+        "cloudflare-one/traffic-controls",
+        "registrar"
+      ],
+      "designs": [],
+      "listing": false,
+      "design": false,
+      "retained": false,
+      "referral": true
+    },
+    {
+      "id": "p12",
+      "language": "ja",
+      "category": "alternative",
+      "failed": false,
+      "first": [
+        "r2",
+        "pages",
+        "stream",
+        "cache"
+      ],
+      "designs": [
+        [
+          "r2"
+        ]
+      ],
+      "listing": true,
+      "design": false,
+      "retained": false,
+      "referral": false
+    },
+    {
+      "id": "p13",
+      "language": "ja",
+      "category": "combination",
+      "failed": false,
+      "first": [
+        "workers",
+        "api",
+        "images",
+        "r2",
+        "analytics/analytics-engine"
+      ],
+      "designs": [],
+      "listing": true,
+      "design": false,
+      "retained": false,
+      "referral": true
+    },
+    {
+      "id": "p14",
+      "language": "en",
+      "category": "keep",
+      "failed": false,
+      "first": [
+        "d1",
+        "cloudflare-wan/configuration/appliance",
+        "cloudflare-one/data-loss-prevention",
+        "product:d1",
+        "data-localization"
+      ],
+      "designs": [],
+      "listing": true,
+      "design": false,
+      "retained": false,
+      "referral": true
+    },
+    {
+      "id": "p15",
+      "language": "ja",
+      "category": "breadth",
+      "failed": false,
+      "first": [
+        "vectorize",
+        "workers-ai",
+        "dns",
+        "bots",
+        "product:bot-management"
+      ],
+      "designs": [
+        [
+          "vectorize",
+          "workers-ai"
+        ]
+      ],
+      "listing": false,
+      "design": false,
+      "retained": false,
+      "referral": false
+    },
+    {
+      "id": "p16",
+      "language": "en",
+      "category": "alternative",
+      "failed": false,
+      "first": [
+        "browser-run",
+        "containers",
+        "artifacts",
+        "product:browser-run",
+        "product:containers"
+      ],
+      "designs": [
+        [
+          "browser-run"
+        ]
+      ],
+      "listing": true,
+      "design": true,
+      "retained": false,
+      "referral": false
+    }
+  ]
+}

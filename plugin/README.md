@@ -2,37 +2,31 @@
 
 Ask your coding agent to compare Cloudflare services for a requirement and show its sources. Codex, Claude
 Code, Grok Build and Antigravity load the same `flareplan` skill and start a local MCP server. The plugin
-enables public network research. Project files and account resources are outside this connection.
+enables public research by default. It can read a single project when explicitly prepared with
+`--advice-repo`. Neither mode can call an account API or run the project's code.
 [Installation for each client](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md)
 
 ## Install from a checkout
 
-Use Node.js 22.18 or later. From a FlarePlan checkout containing this plugin, install its dependencies
-and put its launchers on the search path of the shell that will start the client.
+Use Node.js 22.18 or later. Run these commands at the root of the FlarePlan checkout.
 
 ```sh
 pnpm install --frozen-lockfile
-export FLAREPLAN_PLUGIN_DIR="$PWD/plugin"
-export PATH="$FLAREPLAN_PLUGIN_DIR/scripts:$PATH"
+node plugin/prepare.mjs .local-plugins
 ```
 
-For Codex, add the checkout as a marketplace and install FlarePlan.
+Register the generated copy with one of the following clients. Start a fresh session after installing.
 
-```sh
-codex plugin marketplace add "$PWD"
-codex plugin add flareplan@flareplan
-```
+| Client | Commands |
+| --- | --- |
+| Codex | `codex plugin marketplace add "$PWD/.local-plugins"` then `codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin marketplace add "$PWD/.local-plugins"` then `claude plugin install flareplan@flareplan` |
+| Grok Build | `grok plugin install "$PWD/.local-plugins/plugin" --trust` |
+| Antigravity | `agy plugin install "$PWD/.local-plugins/plugin"` |
 
-For Claude Code, run the corresponding installer, then open a new session.
-
-```sh
-claude plugin marketplace add "$PWD"
-claude plugin install flareplan@flareplan
-```
-
-You can also add the Git repository as the marketplace. The host then copies the plugin into its cache.
-Keep the installed `flareplan-mcp` executable on the client's search path. Source dependencies and CLI
-binaries are provided by the checkout or installed FlarePlan package.
+The Grok command trusts the chosen directory. Keep the checkout and Node available at the original paths.
+The local copy has machine-specific settings. Keep it private. If you use a Git marketplace directly,
+the client needs to find `flareplan-mcp` on its own search path. The generated copy omits optional hooks.
 
 ## Research a Cloudflare choice
 
@@ -42,12 +36,22 @@ candidates' documentation. For a launch or capability change, it can search the 
 Changelog pages and Wrangler releases. Each result reports the sources and dates covered.
 [FlarePlan skill](skills/flareplan/SKILL.md)
 
-The plugin exposes `flareplan_products` and `flareplan_compare`. To use a packaged snapshot offline or
+Start with `flareplan_recommend`. Give it the goal and known plans. Compare the current stack with
+an alternative and a recent announcement. For a multi-service request, keep the original question and pass short
+technical phrases in `roles`, such as `["object storage", "image transformation"]`.
+Check the additional service's role, overhead and conditions for
+skipping it. Use `flareplan_products` and `flareplan_compare` to expand the search and verify sources.
+
+Use `node plugin/prepare.mjs .local-plugins --advice-repo ../my-worker` to prepare a read-only advisor.
+It reads that project only for `project: true` or a recorded requirement ID. It supports an optional
+[`inputs/profile.yaml`](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md#read-only-project-advice).
+To use a packaged snapshot offline or
 register a server for a specific project, see the [MCP client guide](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md).
 
 ## Optional Claude Code hooks
 
-Run this command from the Worker project, using the `FLAREPLAN_PLUGIN_DIR` path set above. Loading the
+In the FlarePlan checkout, run `export FLAREPLAN_PLUGIN_DIR="$PWD/plugin"`. Then move to the trusted Worker
+project in the same terminal and run the following command. Loading the
 plugin directly from a FlarePlan checkout with dependencies installed, or from its installed npm package,
 puts the CLI and hook code beside the plugin. A detached Git marketplace copy supports the skill and MCP
 tools. The hooks in a detached copy exit quietly because their runtime is outside that copy.
