@@ -1,6 +1,6 @@
 // Home-path checks, kept free of FlarePlan's other modules: the parser child (collect/code/parse-worker.ts) loads it.
 import { homedir } from "node:os";
-import { posix } from "node:path";
+import { join, posix } from "node:path";
 
 /**
  * Control (Cc), format (Cf: bidi, zero-width, soft hyphen, Unicode tag characters), unassigned (Cn), line/paragraph
@@ -56,6 +56,13 @@ export function currentHome(): string {
     // No HOME and no passwd entry for the user (a container run with an arbitrary --user): no home to leak.
     return "";
   }
+}
+
+/** Expands a leading `~/` or `~\` against `currentHome()`; leaves `~otheruser/` and other paths untouched. */
+export function expandHomePath(file: string): string {
+  if (!file.startsWith("~/") && !file.startsWith("~\\")) return file;
+  const home = currentHome();
+  return home ? join(home, file.slice(2)) : file;
 }
 
 /**

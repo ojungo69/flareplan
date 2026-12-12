@@ -1,9 +1,13 @@
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { buildCodeSnapshot } from "../../src/collect/code/snapshot.ts";
+import { containsHomePath, expandHomePath, setHome } from "../../src/core/home-path.ts";
+import { resolveStateRoot } from "../../src/core/paths.ts";
 import { answerRequirement, capabilitiesSource } from "../../src/protocol/requirements.ts";
+import { cliPath, readAgentJson } from "../../src/protocol/review.ts";
 import { keyFromText, type StartResult, start } from "../../src/protocol/start.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
@@ -162,13 +166,175 @@ describe("start", () => {
     expect((await t.run(["req", "answer", "REQ-two-customers-try-book-same", "Q-slot-model", "--value", "fixed"])).env.results[0]).toMatchObject({ file });
   });
 
-  it("names its files by their absolute path when the state root is outside the repo", async () => {
+  it("names its files without exposing home paths when the state root is outside the repo", async () => {
     const state = join(t.base, "home", "elsewhere");
     await cp(join(t.repo, ".flareplan"), state, { recursive: true });
     const { env } = await t.run(["start", EN, "--state-dir", state]);
     const { scaffold } = env.results[0] as { scaffold: string };
+    expect(containsHomePath(scaffold)).toBe(false);
     expect(scaffold).toBe(join(state, "inputs/proposals/two-customers-try-book-same.json"));
-    expect((await t.run(["review", scaffold, "--state-dir", state])).env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "TODO" });
+    for (const argv of [["review", scaffold, "--state-dir", state], ["proposal", "validate", scaffold, "--state-dir", state]]) {
+      expect((await t.run(argv)).env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "TODO" });
+    }
+  });
+
+  it("shortens paths under $HOME with ~/ across start, req, proposal new, and review conflicts, and accepts them back without shell expansion", async () => {
+    const savedHome = process.env.HOME;
+    const savedFlareplanHome = process.env.FLAREPLAN_HOME;
+    const fakeHome = join(t.base, "user-home");
+    const state = join(fakeHome, ".flareplan", "test-state");
+    await mkdir(join(fakeHome, ".flareplan"), { recursive: true });
+    await cp(join(t.repo, ".flareplan"), state, { recursive: true });
+    process.env.HOME = fakeHome;
+    delete process.env.FLAREPLAN_HOME;
+    try {
+      const current = homedir();
+      expect(current).toBe(fakeHome);
+
+      const started = await t.run(["start", EN, "--state-dir", state]);
+      expect(started.out).not.toContain(current);
+      const { requirement, file, scaffold } = started.env.results[0] as { requirement: string; file: string; scaffold: string };
+      expect(file).toBe("~/.flareplan/test-state/inputs/requirements/two-customers-try-book-same.yaml");
+      expect(scaffold).toBe("~/.flareplan/test-state/inputs/proposals/two-customers-try-book-same.json");
+      expect(containsHomePath(file)).toBe(false);
+      expect(containsHomePath(scaffold)).toBe(false);
+
+      const answered = await t.run(["req", "answer", requirement, "Q-slot-model", "--value", "fixed", "--state-dir", state]);
+      expect(answered.out).not.toContain(current);
+      expect(answered.env.results[0]).toMatchObject({ file });
+
+      const created = await t.run(["proposal", "new", requirement, "--key", "second-path", "--state-dir", state]);
+      expect(created.out).not.toContain(current);
+      const secondScaffold = (created.env.results[0] as { scaffold: string }).scaffold;
+      expect(secondScaffold).toBe("~/.flareplan/test-state/inputs/proposals/second-path.json");
+      expect(containsHomePath(secondScaffold)).toBe(false);
+
+      // Follow-up commands accept the ~/ path directly without shell tilde expansion.
+      for (const argv of [["review", scaffold, "--state-dir", state], ["proposal", "validate", scaffold, "--state-dir", state]]) {
+        const res = await t.run(argv);
+        expect(res.out).not.toContain(current);
+        expect(res.env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "TODO" });
+      }
+
+      // Fill the scaffold with a valid proposal citing src/booking.ts, then modify src/booking.ts to trigger a conflict.
+      const scaffoldPath = join(state, "inputs/proposals/two-customers-try-book-same.json");
+      const validProposal = {
+        proposal_version: 1,
+        decision: { key: "two-customers-try-book-same", existing: null },
+        title: "Use Durable Object for booking serialization",
+        requirements: [requirement],
+        context: "Two customers must not book the same slot.",
+        drivers: ["single-winner"],
+        candidates: [
+          {
+            key: "kv-current",
+            kind: "status-quo",
+            title: "Current KV read-then-write",
+            products: ["kv"],
+            claims: [
+              {
+                about: requirement,
+                verdict: "contradicts",
+                text: "KV is eventually consistent and has no atomic conditional write.",
+                evidence: [{ fact: "SF-kv-no-atomic" }, { code: "kv.read-then-write:src/booking.ts#claimSlot" }],
+              },
+            ],
+          },
+          {
+            key: "durable-object",
+            kind: "minimal-change",
+            title: "Per-slot Durable Object",
+            products: ["durable-objects"],
+            claims: [
+              {
+                about: requirement,
+                verdict: "supports",
+                text: "Durable Objects serialize writes per slot.",
+                evidence: [{ fact: "SF-kv-no-atomic" }],
+              },
+            ],
+          },
+        ],
+        selected: "durable-object",
+        not_selected: [
+          {
+            candidate: "kv-current",
+            state: "rejected",
+            reason: "Cannot prevent double booking.",
+            reconsider_when: [{ fact_changed: "SF-kv-no-atomic" }],
+          },
+        ],
+      };
+      await writeFile(scaffoldPath, `${JSON.stringify(validProposal, null, 2)}\n`);
+      expect((await t.run(["proposal", "validate", scaffold, "--state-dir", state])).env.results[0]).toMatchObject({ valid: true });
+      const recorded = await t.run(["review", scaffold, "--state-dir", state]);
+      expect(recorded.out).not.toContain(current);
+      expect(recorded.env.errors).toEqual([]);
+
+      const bookingFile = join(t.repo, "src/booking.ts");
+      await writeFile(bookingFile, `${await readFile(bookingFile, "utf8")}\n// input changed after review\n`);
+
+      const conflict = await t.run(["review", scaffold, "--state-dir", state]);
+      expect(conflict.out).not.toContain(current);
+      expect(conflict.env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT" });
+      const fix = conflict.env.errors[0]!.fix!;
+      expect(fix.do.argv).toEqual(["flareplan", "review", scaffold, "--rebase"]);
+      expect(fix.done_when).toContain(scaffold);
+      expect(containsHomePath(fix.done_when)).toBe(false);
+
+      // Running the suggested follow-up command (without shell tilde expansion) succeeds.
+      const rebased = await t.run([...fix.do.argv.slice(1), "--state-dir", state]);
+      expect(rebased.out).not.toContain(current);
+      expect(rebased.env.errors).toEqual([]);
+      expect(rebased.env.results[0]).toMatchObject({ decision: { status: "proposed" } });
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      if (savedFlareplanHome === undefined) delete process.env.FLAREPLAN_HOME;
+      else process.env.FLAREPLAN_HOME = savedFlareplanHome;
+    }
+  });
+
+  it("expands only leading ~/ or ~\\ in expandHomePath and readAgentJson, and preserves security checks", async () => {
+    const fakeHome = join(t.base, "tilde-home");
+    const state = join(fakeHome, ".flareplan", "proj");
+    await mkdir(join(state, "inputs/proposals"), { recursive: true });
+    await cp(join(t.repo, ".flareplan"), state, { recursive: true });
+    const propPath = join(state, "inputs/proposals/sample.json");
+    await writeFile(propPath, '{"ok":true}\n');
+    const outsidePath = join(fakeHome, "outside.json");
+    await writeFile(outsidePath, '{"outside":true}\n');
+
+    const savedFlareplanHome = process.env.FLAREPLAN_HOME;
+    process.env.FLAREPLAN_HOME = join(fakeHome, ".flareplan");
+    setHome(fakeHome);
+    try {
+      expect(expandHomePath("~/.flareplan/proj/a.json")).toBe(join(fakeHome, ".flareplan/proj/a.json"));
+      expect(expandHomePath("~\\.flareplan\\proj\\a.json")).toBe(join(fakeHome, ".flareplan\\proj\\a.json"));
+      expect(expandHomePath("~otheruser/a.json")).toBe("~otheruser/a.json");
+      expect(expandHomePath("~")).toBe("~");
+
+      const root = await resolveStateRoot({ repo: t.repo, stateDir: state });
+      const read = await readAgentJson(root, "~/.flareplan/proj/inputs/proposals/sample.json", "a proposal JSON file");
+      expect(read.value).toEqual({ ok: true });
+      expect(read.arg).toBe("~/.flareplan/proj/inputs/proposals/sample.json");
+
+      // Secrets files and out-of-root files are still rejected.
+      expect(await rejects(readAgentJson(root, "~/.env", "a proposal JSON file"))).toMatchObject({ code: "E_NOT_ALLOWED", info: { got: "secrets_file" } });
+      expect(await rejects(readAgentJson(root, "~/.dev.vars", "a proposal JSON file"))).toMatchObject({ code: "E_NOT_ALLOWED", info: { got: "secrets_file" } });
+      expect(await rejects(readAgentJson(root, "~/outside.json", "a proposal JSON file"))).toMatchObject({ code: "E_OUT_OF_ROOT" });
+
+      // Custom FLAREPLAN_HOME outside $HOME whose path matches a standard home-path pattern never emits a home path.
+      setHome("/srv/custom-home");
+      const syntheticRoot = { ...root, root: "/home/shared/flareplan/proj", home: "/home/shared/flareplan" };
+      const shown = cliPath(syntheticRoot, "/home/shared/flareplan/proj/inputs/proposals/sample.json");
+      expect(shown).toBe("inputs/proposals/sample.json");
+      expect(containsHomePath(shown)).toBe(false);
+    } finally {
+      setHome(null);
+      if (savedFlareplanHome === undefined) delete process.env.FLAREPLAN_HOME;
+      else process.env.FLAREPLAN_HOME = savedFlareplanHome;
+    }
   });
 
   it("is a CLI command that prints the discover result and waits on the user", async () => {
