@@ -152,15 +152,15 @@ async function refuseNonFile(path: string): Promise<void> {
   if (!st.isFile()) throw new FlareplanError("E_SYMLINK", { path, got: st.isSymbolicLink() ? "symlink" : "not_a_regular_file" });
 }
 
-/** Write and sync an exclusively owned temporary file before publishing it. */
-async function writeTemp(path: string, data: string, mode: number): Promise<string> {
+/** Write (and by default sync) an exclusively owned temporary file before publishing it. */
+async function writeTemp(path: string, data: string, mode: number, sync = true): Promise<string> {
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
   // If open fails (including a name collision), do not unlink a file we did not create.
   const fh = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try {
     try {
       await fh.writeFile(data, "utf8");
-      await fh.sync();
+      if (sync) await fh.sync();
     } finally {
       await fh.close();
     }
@@ -172,9 +172,9 @@ async function writeTemp(path: string, data: string, mode: number): Promise<stri
 }
 
 /** Temp file in the same directory, then rename. The final path must be absent or a regular file, never a symlink. */
-export async function writeFileAtomic(path: string, data: string, mode = 0o644): Promise<void> {
+export async function writeFileAtomic(path: string, data: string, mode = 0o644, opts?: { sync?: boolean }): Promise<void> {
   await refuseNonFile(path);
-  const tmp = await writeTemp(path, data, mode);
+  const tmp = await writeTemp(path, data, mode, opts?.sync ?? true);
   try {
     await rename(tmp, path);
   } catch (e) {
