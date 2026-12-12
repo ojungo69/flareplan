@@ -17,20 +17,28 @@ const fold = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, " 
 const ASCII = /^[\x20-\x7e]+$/;
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** English keywords from the packaged lexicon match a whole word or phrase, including a plain suffix. */
+export function englishKeyword(keyword: string): RegExp {
+  return new RegExp(`(?<![a-z0-9])${escape(keyword)}(?:s|es|ed|ings?|ly)?(?![a-z0-9])`, "i");
+}
+
 /**
  * Capabilities a requirement text seems to ask for. `matched` is the lexicon keyword, never the requirement's own
  * text. ASCII keywords match whole words (with a plain suffix), so "rag" does not fire inside "storage";
  * non-ASCII keywords match with spaces ignored, because Japanese text is written with or without them.
  */
 export function guessCapabilities(text: string, lexicon: Lexicon = loadLexicon()): { capability: string; matched: string }[] {
-  const t = fold(text);
-  const tight = t.replace(/ /g, "");
+  // Mask explicit storage exclusions locally. A different file in the same request can still need storage.
+  const t = fold(text).replace(/\b(?:not|never|don't) store images?\b/g, " ");
+  const tight = t.replace(/ /g, "")
+    .replace(/(?:大きな)?(?:ファイル|画像)を保存(?:せず|しない(?!と)|しなく(?!ては)|しなかった|しません|することなく)/gu, " ")
+    .replace(/(?:大きな)?(?:ファイル|画像)を保存する必要[はがも]?(?:ない|なく|ありません)/gu, " ");
   const out: { capability: string; matched: string }[] = [];
   for (const [capability, words] of Object.entries(lexicon)) {
     const hit = [...words.en, ...words.ja].find((kw) => {
       const k = fold(kw);
       return ASCII.test(k)
-        ? new RegExp(`(?<![a-z0-9])${escape(k)}(?:s|es|ed|ing|ly)?(?![a-z0-9])`).test(t)
+        ? englishKeyword(k).test(t)
         : tight.includes(k.replace(/ /g, ""));
     });
     if (hit !== undefined) out.push({ capability, matched: hit });

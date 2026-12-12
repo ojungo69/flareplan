@@ -91,10 +91,15 @@ function quoteWindow(text: string, query: LocalQuery): string {
   if (!isShareableSourceText(text)) return "";
   if (text.length <= 300) return shownAsIs(text) ? text : "";
   // A long paragraph can match at the end. Return an exact substring the reader can pass straight to sources add.
-  let hit = 0;
+  let hit = text.length;
   for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
     if (relevance(match[0], query)) { hit = match.index; break; }
   }
+  for (const translation of query.translations) {
+    const index = text.search(translation);
+    if (index >= 0) hit = Math.min(hit, index);
+  }
+  if (hit === text.length) hit = 0;
   const start = Math.max(0, hit - 65);
   const prefix = start === 0 ? 0 : text.slice(start, hit).search(/\s/);
   const from = start > 0 && prefix >= 0 ? start + prefix + 1 : start;

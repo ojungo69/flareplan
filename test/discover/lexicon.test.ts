@@ -19,6 +19,21 @@ describe("guessCapabilities", () => {
     expect(hit).toEqual({ capability: "single-winner", matched: "exactly one" });
   });
 
+  it("distinguishes asking to save an image or file from processing it without saving", () => {
+    for (const request of ["ファイルを保存", "画像を保存したい", "画像を保存しないといけない", "画像を保存しながら変換する", "画像を保存せず、別のファイルを保存する"]) {
+      expect(ids(request), request).toContain("object-storage");
+    }
+    for (const request of ["ファイルを保存せずに処理する", "画像を保存しないで配信したい", "画像を保存する必要がない", "ファイルを保存しません", "大きなファイルを保存しない", "Do not store images"]) {
+      expect(ids(request), request).not.toContain("object-storage");
+    }
+  });
+
+  it("distinguishes an obligation to save from permission to skip it", () => {
+    expect(ids("大きなファイルを保存しなくてはならない")).toContain("object-storage");
+    expect(ids("画像を保存しなくてはいけない")).toContain("object-storage");
+    expect(ids("画像を保存しなくてもよい")).not.toContain("object-storage");
+  });
+
   it("matches ASCII keywords as whole words with a plain suffix only", () => {
     expect(ids("we keep files in storage")).not.toContain("managed-retrieval");
     expect(ids("use RAG over our docs")).toContain("managed-retrieval");

@@ -5,6 +5,8 @@ import { Catalog } from "../../src/core/schema/model.ts";
 import type { SourceFact } from "../../src/core/schema/records.ts";
 import { loadCatalog } from "../../src/discover/catalog.ts";
 import { loadLexicon } from "../../src/discover/lexicon.ts";
+import { readProductIndex } from "../../src/discover/product-index.ts";
+import { localQuery, searchProducts } from "../../src/discover/product-search.ts";
 
 const read = (rel: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../../${rel}`, import.meta.url)), "utf8"));
 const seed = new Map((read("catalog/facts.seed.json") as SourceFact[]).map((f) => [f.id, f]));
@@ -105,5 +107,16 @@ describe("lexicon", () => {
   it("has an entry for every capability and no unknown capability", () => {
     expect(Object.keys(loadLexicon()).sort()).toEqual(catalog.capabilities.map((c) => c.id).sort());
     for (const [id, w] of Object.entries(loadLexicon())) expect(w.en.length + w.ja.length, id).toBeGreaterThan(1);
+  });
+
+  it("retrieves a catalog provider in the first five listings for each packaged expression", async () => {
+    const index = await readProductIndex(async () => { throw new Error("offline"); }, { offline: true, now: "2026-12-12T00:00:00Z" });
+    for (const [id, words] of Object.entries(loadLexicon())) {
+      const providers = catalog.products.filter(p => p.capabilities.some(c => c.capability === id));
+      for (const term of new Set([...words.en, ...words.ja])) {
+        const top = searchProducts(index.products, localQuery(term)).slice(0, 5);
+        expect(providers.some(p => top.some(row => row.url === p.docs_url)), term).toBe(true);
+      }
+    }
   });
 });

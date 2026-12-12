@@ -153,6 +153,12 @@ quotes carry references such as `name_ref` and `quote_ref`. Match a reference to
 to read the original text, then check its source and date. A directory entry or a keyword match
 is a lead for research. An `unknown` needs the evidence described by its Action.
 
+In builds after the 0.4.0 tag, try `{"query":"prevent double booking"}`. An optional `catalog_hint` records
+which capability FlarePlan inferred and when the packaged catalog entry was checked. Resolve each claim's
+`condition_ref` and its facts' `url_ref` through `untrusted[].source`. The dates refer to the packaged evidence.
+Read the linked sources to confirm their current scope. The hint can coexist with an empty `listing_matches`
+or a live comparison that finds no matching excerpt.
+
 A manually registered server starts offline with the bundled catalog. Append `--allow-network` to the server command
 to fetch public Cloudflare sources. To check new announcements alongside product listings, pass
 `{"query":"object storage","updates":true}` to `flareplan_products` on that server. Search terms are
