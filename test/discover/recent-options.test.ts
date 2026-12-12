@@ -446,3 +446,22 @@ it("covers both release example roles before using the spare slot for a related 
   expect(rows).toContainEqual([site + "history/", [1]]);
   expect(rows).toContainEqual([site + "runtime/", [0]]);
 });
+
+it.each([
+  ["long-term memory", "Agent memory across conversations is now available."],
+  ["multi-step", "Workflows can resume after an approval."],
+  ["user-supplied code", "Run untrusted code in a new environment."],
+])("keeps related leads triggered by the original hyphenated keyword %s", async (role, body) => {
+  const blog = feed(item("topic", "New capability", body));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Look for options", { ...options, roles: [role] });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", role_indexes: [0], direct_role_indexes: [] }]);
+});
+
+it("handles original and spaced vocabulary in the same role without mixing their evidence", async () => {
+  const blog = feed(
+    item("related", "New capability", "Agent memory across conversations is now available."),
+    item("direct", "New capability", "Long term memory can be configured."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Find options", { ...options, roles: ["long-term memory"] });
+  expect(result.leads.map(l => l.direct_role_indexes)).toEqual([[0], []]);
+});

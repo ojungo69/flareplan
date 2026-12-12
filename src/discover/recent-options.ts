@@ -66,8 +66,15 @@ function articlePhrase(topics: Set<string>, text: string) {
   }
 }
 
+// Both forms can name catalog capabilities. Keep the original terms for direct matches.
+function lookupCapabilities(terms: ReturnType<typeof goalQuery>) {
+  const spaced = terms.phrase.replaceAll(/(?<=[a-z0-9])-(?=[a-z0-9])/gi, " ");
+  if (spaced === terms.phrase) return terms.capabilities;
+  return new Set([...terms.capabilities, ...goalQuery(spaced).capabilities]);
+}
+
 // Prefer an explicit phrase or product name over separate words scattered across a long post.
-function taskPatterns(terms: ReturnType<typeof goalQuery>) {
+function taskPhrases(terms: ReturnType<typeof goalQuery>) {
   const words = [...terms.terms].filter(w => !noise.has(w) && /^(?:[a-z][a-z0-9]{2,}|[a-z]\d|kv)$/i.test(w));
   const phrases = new Set<string>();
   if (words.length === 1 && terms.terms.size <= 3 && words[0]!.length > 3) phrases.add(words[0]!);
@@ -77,13 +84,19 @@ function taskPatterns(terms: ReturnType<typeof goalQuery>) {
     if (included(a) && included(b)) phrases.add(a + " " + b);
   }
   const lexicon = loadLexicon();
-  for (const cap of terms.capabilities) {
-    for (const name of lexicon[cap]?.en ?? []) if ((name.includes(" ") || /^(?:screenshot|thumbnail|transcode|websocket|embedding)s?$/i.test(name)) && !weak.test(name)) phrases.add(name);
+  for (const cap of lookupCapabilities(terms)) {
+    for (const name of lexicon[cap]?.en ?? []) {
+      if (name.includes(" ") || /^(?:screenshot|thumbnail|transcode|websocket|embedding)s?$/i.test(name)) phrases.add(name);
+    }
   }
-  // A lexicon phrase can be exactly what was requested, even when a stop word splits the token pairs.
+  return [...phrases].filter(p => !weak.test(p)).slice(0, 64);
+}
+
+// A lexicon phrase can be exactly what was requested, even when a stop word splits the token pairs.
+function taskPatterns(terms: ReturnType<typeof goalQuery>) {
   const direct: RegExp[] = [];
   const related: RegExp[] = [];
-  for (const phrase of [...phrases].filter(p => !weak.test(p)).slice(0, 64)) {
+  for (const phrase of taskPhrases(terms)) {
     const pattern = new RegExp(englishKeyword(phrase.replaceAll("-", " ")).source.replaceAll(" ", "[ -]"), "i");
     const group = pattern.test(terms.phrase) ? direct : related;
     group.push(pattern);
@@ -130,7 +143,7 @@ const byRelevance = (a: Relevance, b: Relevance) => Number(b.direct) - Number(a.
 function taskMatch(query: string, subjects: string[]) {
   const { t, tight } = requestedText(redactSourceText(query));
   const phrase = t.replaceAll(" ", "") === tight ? t : tight;
-  const terms = goalQuery(phrase.replaceAll(/(?<=[a-z0-9])-(?=[a-z0-9])/gi, " "));
+  const terms = goalQuery(phrase);
   const patterns = taskPatterns(terms);
   const topics = new Set([...terms.workloads].filter(([, hit]) => hit.score >= 5).map(([url]) => url));
   const roles = productPatterns(subjects);
