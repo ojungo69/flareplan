@@ -1,10 +1,10 @@
 #!/bin/sh
-# Claude Code hook entry (plugin/hooks/hooks.json, spec §13.6): runs the hook code of the checkout this plugin lives
+# Claude Code hook entry (plugin/hooks/claude.json, spec §13.6): runs the hook code of the checkout this plugin lives
 # in, by absolute path (no npx, no PATH lookup of flareplan); the source wins over dist/, as in scripts/flareplan.
 # A hook never blocks and never fails loudly: whatever happens it exits 0, and stderr is dropped, so a missing node
 # or a crash says nothing.
 exec 2>/dev/null
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 0
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd) || exit 0
 command -v node >/dev/null || exit 0
 if [ -f "$root/src/hooks/run.ts" ]; then
   node "$root/src/hooks/run.ts"

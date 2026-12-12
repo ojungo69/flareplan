@@ -10,6 +10,8 @@ an unmutated copy.
 
 | id | what it breaks | killed by | result |
 |---|---|---|---|
+| `d1-update-trigger-ignored` | a conditional D1 update keeps its mitigation even when a trigger may reset the checked column | `test/rules/d1-unread-migrations.test.ts` | killed |
+| `attest-local-inputs-unbound` | the approval digest omits the checked runner configuration and imported local files | `test/protocol/attest-inputs.test.ts` | killed |
 | `kv-atomic-silent` | kv.atomic-requirement no longer reports a single-winner requirement linked to a KV read-then-write (case 04) | `evals/dev/04-kv-only-atomic-booking`<br>`test/rules/heuristic.test.ts` | killed |
 | `account-exists-incomplete-as-complete` | account.resource-exists reads a denied or partial listing as complete, so a resource missing from it is reported absent (case 07) | `evals/dev/07-forbidden-or-partial-listing`<br>`test/rules/account-resource-exists.test.ts` | killed |
 | `coverage-denied-as-complete` | snapshot.coverage reports a denied listing as complete (case 07) | `evals/dev/07-forbidden-or-partial-listing`<br>`test/rules/snapshot-coverage.test.ts` | killed |
@@ -29,6 +31,7 @@ an unmutated copy.
 | `heuristic-pass-untested` | the CheckResult rule that a heuristic pass needs provenance tested is removed, and queues.idempotency passes on a static match (case 05) | `test/core/schema.test.ts`<br>`test/rules/heuristic.test.ts`<br>`evals/dev/05-queue-duplicate-delivery` | killed |
 | `missing-product-after-partial-list` | a product unobserved by partial or offline listings is reported as missing from live indexes | `test/commands/products.test.ts` | killed |
 | `changed-product-evidence-counts` | a previously reviewed product capability still counts after the source context changes | `test/discover/project-catalog.test.ts` | killed |
+| `partial-publication-read-as-complete` | a readable publication hides a failed feed or archive page | `test/collect/sources/publication-archives.test.ts` | killed |
 | `mcp-stale-draft-accepted` | a writer can submit a changed MCP draft with the digest of its old contents | `test/mcp/server.test.ts` | killed |
 
-Killed: 20 of 20.
+Killed: 23 of 23.

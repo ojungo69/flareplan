@@ -2,9 +2,9 @@
 # Runs the FlarePlan CLI of the checkout or npm package this plugin lives in, by absolute path (no npx, no PATH lookup).
 # The TypeScript source wins when present (Node strips the types), so a stale dist/ build is never run by accident;
 # dist/cli.js is used only by a copy that ships without src/ (the npm package).
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 2
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd) || exit 2
 if [ -f "$root/src/cli.ts" ]; then exec node "$root/src/cli.ts" "$@"; fi
 if [ -f "$root/dist/cli.js" ]; then exec node "$root/dist/cli.js" "$@"; fi
 # A plugin copied on its own (a marketplace install from a git repository copies only plugin/) has no CLI beside it.
-echo "flareplan: the FlarePlan CLI is not installed next to this plugin. Install it with \`npm install -g flareplan\`, then add the plugin from that package: \`claude plugin marketplace add \"\$(npm root -g)/flareplan\"\` and \`claude plugin install flareplan@flareplan\`." >&2
+echo 'flareplan: this cached plugin has no adjacent CLI. Run the standalone flareplan command, or start Claude with claude --plugin-dir /absolute/path/to/flareplan/plugin to use the launcher and hooks from your installed package or source checkout.' >&2
 exit 127

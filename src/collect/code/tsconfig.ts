@@ -128,12 +128,10 @@ export function createInlineTypeResolver(
   const noteUntrusted = (source: string, rawValue: string, dir?: string) => {
     if (untrustedList.length >= MAX_TSCONFIG_UNTRUSTED) return;
     if (dir === undefined ? containsHomePath(rawValue) : showsHomePath(rawValue, dir)) return;
-    const src = source.slice(0, 200);
-    const text = rawValue.slice(0, 300);
-    const key = `${src}\0${text}`;
+    const key = `${source}\0${rawValue}`;
     if (untrustedKeys.has(key)) return;
     untrustedKeys.add(key);
-    untrustedList.push({ source: src, provenance: "observed", text });
+    untrustedList.push({ source, provenance: "observed", text: rawValue });
   };
 
   const consumeStep = (item: string): boolean => {

@@ -5,9 +5,10 @@ import { parseArgs } from "node:util";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import type { ExecFn, Fetcher } from "../core/io.ts";
 import { buildEnvelope, type EnvelopeParts, printEnvelope } from "../core/output.ts";
-import { resolveStateRoot, type StateRoot } from "../core/paths.ts";
-import { redactOutput } from "../core/redact.ts";
+import { resolveStateRoot, showsHomePath, type StateRoot } from "../core/paths.ts";
+import { redactField, redactOutput } from "../core/redact.ts";
 import type { Action, Envelope, ErrorInfo } from "../core/schema/actions.ts";
+import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 
 /** Everything a command may touch besides the filesystem; tests inject fakes (spec §8.2, §8.3). */
@@ -24,6 +25,15 @@ export type Command = (argv: string[], ctx: CommandContext) => Promise<number>;
 
 type FlagType = "boolean" | "string";
 export type Flags = Record<string, string | boolean>;
+
+export function unsignedFlag(flags: Flags, name: string): number | undefined {
+  const value = flags[name];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new FlareplanError("E_VALIDATION", { path: "--" + name, expected: "an unsigned decimal safe integer" });
+  }
+  return Number(value);
+}
 
 const GLOBAL_FLAGS: Record<string, FlagType> = { json: "boolean", repo: "string", "state-dir": "string", "allow-needs": "boolean", lang: "string" };
 export const LANGS = ["en", "ja"] as const;
@@ -96,9 +106,9 @@ export const langOf = (flags: Flags): Lang => (flags.lang === "ja" ? "ja" : "en"
 
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
 
-export function stateRootFor(flags: Flags, ctx: CommandContext): Promise<StateRoot> {
+export function stateRootFor(flags: Flags, ctx: CommandContext, readOnly = false): Promise<StateRoot> {
   const stateDir = str(flags["state-dir"]);
-  return resolveStateRoot({ repo: resolve(ctx.cwd, str(flags.repo) ?? "."), stateDir: stateDir === undefined ? undefined : resolve(ctx.cwd, stateDir) });
+  return resolveStateRoot({ readOnly, repo: resolve(ctx.cwd, str(flags.repo) ?? "."), stateDir: stateDir === undefined ? undefined : resolve(ctx.cwd, stateDir) });
 }
 
 export function summaryOf(results: readonly CheckResult[], actions: readonly Action[], prefix = ""): string {
@@ -111,6 +121,14 @@ export function summaryOf(results: readonly CheckResult[], actions: readonly Act
 export interface Known {
   accountIds: string[];
   canaries: string[];
+}
+
+const unsafeFlag = new RegExp(`[${UNSAFE_CHARS}]`, "u");
+
+/** Check a scope value as entered and as it would appear in a copyable retry command. */
+export function canRepeatFlag(value: string, rendered: string, known: Known): boolean {
+  return !unsafeFlag.test(rendered) && !showsHomePath(value, ".")
+    && redactField(value, known) === value && redactField(rendered, known) === rendered;
 }
 
 export interface CommandOutput {

@@ -1,23 +1,21 @@
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { openLedger } from "../core/ledger.ts";
-import { showsHomePath, type StateRoot } from "../core/paths.ts";
-import { redactOutput } from "../core/redact.ts";
+import type { StateRoot } from "../core/paths.ts";
 import type { Action } from "../core/schema/actions.ts";
-import { AnyId, UNSAFE_CHARS } from "../core/schema/common.ts";
+import { AnyId } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { countAttempts, nextActions, type ObligationTemplateOut, STUCK_AFTER, templatesFor, waivedObligations } from "../protocol/next.ts";
 import { ALL_RULES } from "../rules/index.ts";
 import { configUntrusted } from "../rules/config-untrusted.ts";
-import { type Command, runCommand, stateRootFor } from "./context.ts";
+import { canRepeatFlag, type Command, runCommand, stateRootFor } from "./context.ts";
 
 /** At most this many actions in the brief form: `next --brief` and the SessionStart hook (spec §13.6). */
 export const BRIEF_ACTIONS = 5;
 /** Record IDs named after "blocks" in one brief line. */
 export const BRIEF_BLOCKS = 5;
 const TEMPLATE = /^[a-z0-9_.-]{1,80}$/;
-const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "u");
 
 export interface NextPlan {
   m: Model;
@@ -101,7 +99,7 @@ export const next: Command = (argv, ctx) =>
       const arg = ` --${name}='${value.replaceAll("'", "'\\''")}'`;
       // A value output would hide, or one that spells a home path as output shows it (through a parent directory too,
       // and checked as written, never against the working directory), is never repeated: the person reuses their own.
-      if (UNSAFE.test(value) || showsHomePath(value, ".") || redactOutput(value, known) !== value || redactOutput(arg, known) !== arg) {
+      if (!canRepeatFlag(value, arg, known)) {
         repeatFlags.push(`--${name}`);
       } else repoArg += arg;
     }

@@ -1,0 +1,63 @@
+{
+  "p01": [
+    "eventually consistent global key-value storage"
+  ],
+  "p02": [
+    "durable multi-step orchestration with approval waits and retries"
+  ],
+  "p03": [
+    "hosted text embedding inference",
+    "updatable vector index for nearest neighbor search"
+  ],
+  "p04": [
+    "virtual visitor queue with wait estimates",
+    "capacity-based admission control"
+  ],
+  "p05": [
+    "database connection pooling with uncached queries"
+  ],
+  "p06": [
+    "static site preview deployments for pull requests"
+  ],
+  "p07": [
+    "private object storage with standard bucket API",
+    "object creation event notifications",
+    "durable message queue with HTTP pull delivery"
+  ],
+  "p08": [
+    "single sign-on with external identity provider",
+    "group-based authorization at application proxy"
+  ],
+  "p09": [
+    "automatic age-based object expiration policies"
+  ],
+  "p10": [
+    "per-group state coordination with serialized writes",
+    "real-time WebSocket broadcasts",
+    "shared serverless relational database for reporting joins"
+  ],
+  "p11": [
+    "HTTP origin health checks with body matching",
+    "automatic traffic failover between origins"
+  ],
+  "p12": [
+    "managed video upload and transcoding",
+    "adaptive bitrate video streaming",
+    "expiring signed playback links"
+  ],
+  "p13": [
+    "private object storage with standard bucket API",
+    "image resizing watermarking and conversion from raw bytes"
+  ],
+  "p14": [
+    "in-place SQL reporting with joins and aggregation"
+  ],
+  "p15": [
+    "embedded bot protection widget",
+    "server-side challenge token verification"
+  ],
+  "p16": [
+    "hosted browser screenshots of JavaScript-rendered pages",
+    "hosted browser PDF generation after JavaScript rendering"
+  ]
+}

@@ -144,3 +144,9 @@ it("labels only the catalog operations that require a person", () => {
   expect(help.personOnly).toBeUndefined();
   expect(help.usage.filter(line => line.includes("(person-only)")).map(line => line.split(" ")[2])).toEqual(["link", "unlink"]);
 });
+
+it("shows offline changes separately from online refresh and announcement searches", () => {
+  const usage = HELP.changes!.usage;
+  expect(usage.filter(line => line.includes("--offline"))).toEqual(["flareplan changes --offline"]);
+  expect(usage.some(line => line.includes("--refresh-sources") && line.includes("--archive") && line.includes("--updates"))).toBe(true);
+});
