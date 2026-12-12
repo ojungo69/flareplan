@@ -106,9 +106,9 @@ export const langOf = (flags: Flags): Lang => (flags.lang === "ja" ? "ja" : "en"
 
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
 
-export function stateRootFor(flags: Flags, ctx: CommandContext): Promise<StateRoot> {
+export function stateRootFor(flags: Flags, ctx: CommandContext, readOnly = false): Promise<StateRoot> {
   const stateDir = str(flags["state-dir"]);
-  return resolveStateRoot({ repo: resolve(ctx.cwd, str(flags.repo) ?? "."), stateDir: stateDir === undefined ? undefined : resolve(ctx.cwd, stateDir) });
+  return resolveStateRoot({ readOnly, repo: resolve(ctx.cwd, str(flags.repo) ?? "."), stateDir: stateDir === undefined ? undefined : resolve(ctx.cwd, stateDir) });
 }
 
 export function summaryOf(results: readonly CheckResult[], actions: readonly Action[], prefix = ""): string {

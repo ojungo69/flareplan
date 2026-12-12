@@ -157,21 +157,31 @@ async function inventory(fetcher: Fetcher, counts: ReadCounts, archive: BlogArch
   return locators;
 }
 
-function articleSelection(locators: Map<string, number | null>, feedUrls: ReadonlySet<string>, term: string, page: number) {
+function articleSelection(locators: Map<string, number | null>, feedUrls: ReadonlySet<string>, term: string | string[], page: number) {
   const candidates = [...locators].filter(([url]) => !feedUrls.has(url)).sort(([a, am], [b, bm]) => (bm ?? -1) - (am ?? -1) || compareUrls(a, b));
   const recent = candidates.slice(0, RECENT_ARTICLES);
-  const phrase = term.toLowerCase().trim().replace(/[\s._-]+/g, " ");
+  const phrases = [term].flat().map(t => t.toLowerCase().trim().replace(/[\s._-]+/g, " ")).filter(Boolean);
   const rest = candidates.slice(RECENT_ARTICLES);
-  const preferred = new Set(phrase ? rest.filter(([url]) => url.slice(SITE.length, -1).toLowerCase().replace(/[._-]+/g, " ").includes(phrase)).slice(0, MATCHING_ARTICLES) : []);
-  const first = [...recent, ...preferred];
+  // Reserve one existing sitemap URL per topic before filling the rest in date order.
+  const preferred = new Set<number>();
+  const slugs = rest.map(([url]) => url.slice(SITE.length, -1).toLowerCase().replace(/[._-]+/g, " "));
+  for (const phrase of phrases) {
+    const at = slugs.findIndex(slug => slug.includes(phrase));
+    if (at >= 0) preferred.add(at);
+    if (preferred.size === MATCHING_ARTICLES) break;
+  }
+  for (let i = 0; i < slugs.length && preferred.size < MATCHING_ARTICLES; i++) {
+    if (phrases.some(phrase => slugs[i]!.includes(phrase))) preferred.add(i);
+  }
+  const first = [...recent, ...rest.filter((_, i) => preferred.has(i))];
   if (page === 1) return { candidates, selected: first, nextPage: first.length < candidates.length ? 2 : null };
-  const remaining = rest.filter(row => !preferred.has(row));
+  const remaining = rest.filter((_, i) => !preferred.has(i));
   const start = (page - 2) * CONTINUATION_ARTICLES;
   const end = start + CONTINUATION_ARTICLES;
   return { candidates, selected: remaining.slice(start, end), nextPage: end < remaining.length ? page + 1 : null };
 }
 
-export async function readBlogArchive(fetcher: Fetcher, counts: ReadCounts, feedUrls: ReadonlySet<string>, term: string, page: number) {
+export async function readBlogArchive(fetcher: Fetcher, counts: ReadCounts, feedUrls: ReadonlySet<string>, term: string | string[], page: number) {
   const archive: BlogArchive = {
     kind: "blog_sitemaps", page, next_page: null, continuation_article_limit: CONTINUATION_ARTICLES, shard_limit: SHARDS, urls_per_shard_limit: URLS_PER_SHARD, shards_listed: null, shards_read: 0, sitemaps_complete: false,
     english_urls: null, undated_urls: 0, recent_article_limit: RECENT_ARTICLES, matching_slug_limit: MATCHING_ARTICLES,

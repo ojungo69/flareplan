@@ -17,7 +17,7 @@ tar -tzf "$tgz" | sed 's#^package/##' | LC_ALL=C sort > "$T/files.txt"
 missing=0
 for f in LICENSE NOTICE README.md README.ja.md docs/mcp-clients.md package.json dist/cli.js dist/mcp.js dist/hooks/run.js dist/collect/code/parse-worker.js dist/protocol/run-inputs-worker.js \
   .agents/plugins/marketplace.json .claude-plugin/marketplace.json plugin/plugin.json plugin/.claude-plugin/plugin.json \
-  plugin/.antigravity-plugin/plugin.json plugin/.mcp.json plugin/mcp.json plugin/mcp_config.json \
+  plugin/.antigravity-plugin/plugin.json plugin/.mcp.json plugin/mcp.json plugin/mcp_config.json plugin/prepare.mjs \
   plugin/skills/flareplan/SKILL.md plugin/hooks/claude.json plugin/scripts/flareplan plugin/scripts/flareplan-hook plugin/scripts/flareplan-mcp; do
   grep -Fqx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
 done
@@ -57,6 +57,9 @@ mcp_bin="$T/app/node_modules/.bin/flareplan-mcp"
 mkdir "$T/mcp"
 node "$REPO/scripts/mcp-pack-smoke.mjs" "$mcp_bin" "$T/mcp" "$version" || die "the installed MCP stdio smoke failed"
 node "$REPO/scripts/mcp-pack-smoke.mjs" "$T/app/node_modules/flareplan/plugin/scripts/flareplan-mcp" "$T/mcp" "$version" || die "the plugin runtime launcher failed"
+node "$T/app/node_modules/flareplan/plugin/prepare.mjs" "$T/local plugins" || die "the installed plugin preparation failed"
+node "$REPO/scripts/mcp-pack-smoke.mjs" "$T/local plugins/plugin/mcp.json" "$T/mcp" "$version" \
+  "$T/app/node_modules/flareplan/dist/mcp.js" || die "the prepared plugin runtime failed"
 
 export FLAREPLAN_HOME="$T/home"
 cp -R "$REPO/fixtures/workers/booking-kv" "$T/project"

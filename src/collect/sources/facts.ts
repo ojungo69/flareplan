@@ -2,7 +2,7 @@ import { readProductLinks } from "../../discover/project-catalog.ts";
 import { productSourceChecks, productSourceFetcher } from "../../discover/product-source.ts";
 import { DIRECTORY_URL } from "../../discover/directory.ts";
 import { LLMS_URL, PORTFOLIO_URL } from "../../discover/product-index.ts";
-import { loadSeedFacts } from "../../discover/catalog.ts";
+import { loadCatalog, loadSeedFacts } from "../../discover/catalog.ts";
 import * as z from "zod";
 import { makeAction } from "../../core/actions.ts";
 import { canonicalize, type Digest, digestText } from "../../core/canonical.ts";
@@ -441,14 +441,20 @@ function refreshOn(fact: SourceFact, page: readonly Unit[], suspicious_content: 
   return { ...fact, freshness: "current", section: hit.section, context: hit.context, context_digest, needs_review: true, suspicious_content, fetched_at: now };
 }
 
-function citedFacts(decisions: readonly Decision[]): Set<string> {
+function citedFacts(decisions: readonly Decision[], catalog: ReturnType<typeof loadCatalog>): Set<string> {
   const ids = new Set<string>();
+  const stages = new Map(catalog.products.map(p => [p.id, p.status.fact_ids]));
   for (const d of decisions) {
     for (const id of Object.keys(d.deps.facts)) ids.add(id);
     for (const ev of [...d.candidates.flatMap((c) => c.claims.flatMap((cl) => cl.evidence)), ...d.judgments.flatMap((j) => j.evidence)]) {
       if ("fact" in ev) ids.add(ev.fact);
     }
-    for (const p of d.not_selected.flatMap((n) => n.reconsider_when)) if ("fact_changed" in p) ids.add(p.fact_changed);
+    const watches = d.not_selected.flatMap(n => n.reconsider_when);
+    for (const id of watches.flatMap(p => {
+      if ("fact_changed" in p) return [p.fact_changed];
+      if ("product_status" in p) return stages.get(p.product_status.product) ?? [];
+      return [];
+    })) ids.add(id);
   }
   return ids;
 }
@@ -520,6 +526,47 @@ async function readSyncPage(fetcher: Fetcher, url: string): Promise<Page> {
   }
 }
 
+type ReadFact = { fact: SourceFact; reason?: string };
+
+/** The same freshness and redirect rules apply to public comparisons and decision rechecks. */
+function readFact(fact: SourceFact, page: Page, now: string): ReadFact {
+  const unavailable = (reason: string): ReadFact => ({ fact: { ...fact, freshness: "unavailable" }, reason });
+  if ("reason" in page) return unavailable(page.reason);
+  try {
+    if (fact.origin === "seed") {
+      const requested = new URL(fact.url);
+      const final = new URL(page.finalUrl);
+      requested.hash = "";
+      final.hash = "";
+      if (final.href !== requested.href) return unavailable("source_moved");
+    }
+    const updated = refreshOn(fact, page.units, page.suspicious, now);
+    return updated.freshness === "unavailable" ? unavailable("private_source_text") : { fact: updated };
+  } catch {
+    // A passage the matcher cannot read must not block the remaining pages.
+    return unavailable("unreadable_page");
+  }
+}
+
+/** Check only the requested packaged references. A public comparison never reads or updates a project ledger. */
+export async function checkSeedFacts(ids: ReadonlySet<string>, fetcher: Fetcher, now: string) {
+  const pages = new Map<string, SourceFact[]>();
+  for (const fact of loadSeedFacts()) {
+    if (!ids.has(fact.id)) continue;
+    const group = pages.get(fact.url) ?? [];
+    group.push(fact);
+    pages.set(fact.url, group);
+  }
+  const checked = new Map<string, ReadFact>();
+  const pending = pages.entries();
+  const read = async ([url, group]: [string, SourceFact[]]) => {
+    const page = await readSyncPage(fetcher, url);
+    for (const fact of group) checked.set(fact.id, readFact(fact, page, now));
+  };
+  await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, pages.size) }, () => readInOrder(pending, read)));
+  return checked;
+}
+
 /** Cache the source page per URL, and validate the redirect independently for each fact that has a product link. */
 async function syncSourceReads(ledger: Ledger, fetcher: Fetcher, now: string) {
   const links = await readProductLinks(ledger.root);
@@ -567,7 +614,7 @@ export async function syncFacts(ledger: Ledger, fetcher: Fetcher, now: string): 
     // A retry sees the new ledger, link set, index listings and source pages.
     const reads = await syncSourceReads(ledger, fetcher, now);
     const { facts, rev } = await factState(ledger);
-    const cited = citedFacts(await ledger.list("Decision"));
+    const cited = citedFacts(await ledger.list("Decision"), loadCatalog());
     const targets = facts.filter((x) => rev.has(x.id) || cited.has(x.id));
     const fetchTargets = targets.filter((x) => !x.retired);
     // Distinct pages are fetched a few at a time (one docs host: not more), then judged in order below.
@@ -582,16 +629,9 @@ export async function syncFacts(ledger: Ledger, fetcher: Fetcher, now: string): 
         reasons.set(fact.id, "retired");
         return;
       }
-      const page = await reads.forFact(fact);
-      let after: SourceFact | undefined;
-      try {
-        if (!("reason" in page)) after = refreshOn(fact, page.units, page.suspicious, now);
-      } catch {
-        // Same for a quote the matcher cannot take: this fact is unreadable, the run goes on.
-      }
-      if (after === undefined) reasons.set(fact.id, "reason" in page ? page.reason : "unreadable_page");
-      else if (after.freshness === "unavailable") reasons.set(fact.id, "private_source_text");
-      next.set(fact.id, after ?? { ...fact, freshness: "unavailable" });
+      const result = readFact(fact, await reads.forFact(fact), now);
+      if (result.reason) reasons.set(fact.id, result.reason);
+      next.set(fact.id, result.fact);
     });
     for (const topic of new Set(targets.map(topicOf))) {
       for (const [id, freshness] of markConflicts([...next.values()], topic)) next.set(id, { ...next.get(id)!, freshness });
