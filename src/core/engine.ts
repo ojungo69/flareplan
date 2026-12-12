@@ -5,7 +5,7 @@ import * as z from "zod";
 import { snapshotStaleness } from "../collect/account/inventory.ts";
 import { loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
-import { loadInheritanceTable } from "../collect/config/inheritance.ts";
+import { inheritanceTableDigest, loadInheritanceTable } from "../collect/config/inheritance.ts";
 import { loadProjectConfig } from "../collect/config/load.ts";
 import { isProjectCapability, loadCatalog } from "../discover/catalog.ts";
 import { applyProductLinks, readProductLinks } from "../discover/project-catalog.ts";
@@ -39,15 +39,19 @@ const PARTS: Record<ModelPart, (m: Model) => Digest> = {
   obligation_tests: (m) => digest(m.obligationTests ? merkle([...m.obligationTests]) : null),
   facts: (m) => merkle([...m.facts.values()].map((f) => [f.id, f.revision] as const)),
   catalog: (m) => digest(m.catalog),
-  inheritance: (m) => digest(m.inheritance),
+  inheritance: (m) => inheritanceTableDigest(m.inheritance),
 };
+
+function ruleInputsDigestWithParts(rule: Rule, partDigest: (part: ModelPart) => Digest): Digest {
+  return merkle([["rule", digest({ id: rule.id, version: rule.version })], ...rule.reads.map((p) => [`part:${p}`, partDigest(p)] as const)]);
+}
 
 /**
  * Hashes only what the rule reads, plus its ID and version. `now` is never an input itself (only the account
  * snapshot's 7-day stale flag), so the clock alone cannot block reuse.
  */
 export function ruleInputsDigest(rule: Rule, m: Model): Digest {
-  return merkle([["rule", digest({ id: rule.id, version: rule.version })], ...rule.reads.map((p) => [`part:${p}`, PARTS[p](m)] as const)]);
+  return ruleInputsDigestWithParts(rule, (p) => PARTS[p](m));
 }
 
 export interface CheckCache {
@@ -57,9 +61,18 @@ export interface CheckCache {
 
 /** Results are reused only when a rule's inputs digest is unchanged, and are then marked reused. */
 export async function runChecks(m: Model, rules: readonly Rule[], cache: CheckCache): Promise<CheckResult[]> {
+  const partDigests = new Map<ModelPart, Digest>();
+  const partDigest = (p: ModelPart): Digest => {
+    let d = partDigests.get(p);
+    if (d === undefined) {
+      d = PARTS[p](m);
+      partDigests.set(p, d);
+    }
+    return d;
+  };
   const out: CheckResult[] = [];
   for (const rule of rules) {
-    const d = ruleInputsDigest(rule, m);
+    const d = ruleInputsDigestWithParts(rule, partDigest);
     const cached = await cache.get(rule.id, d);
     if (cached) {
       out.push(...cached.map((r) => ({ ...r, inputs_digest: d, reused: true })));
