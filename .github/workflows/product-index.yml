@@ -40,7 +40,7 @@ jobs:
           if [ -s "$report" ]; then
             jq -r '"## Cloudflare source coverage", "", "Checked at " + .checked_at, "",
               "| Source | Read status | Entries examined | Newest sampled publication (UTC) | Coverage problem |", "| --- | --- | ---: | --- | --- |",
-              (.sources[] | "| \(.source) | \(.status) | \(.entries) | — | \(.reason // "—") |"),
+              (.sources[] | "| \(.source) | \(.status) | \(.entries) | — | \(.health_problem // "—") |"),
               (.publications.sources[] | "| \(.source) | \(.status) | \(.examined) | \(.newest_sampled_publication_day // "—") | \(.health_problem // "—") |"),
               "", (.publications.sources[] | select(.source == "blog") |
                 "Blog archive: \(.archive.shards_read // 0) of \(.archive.shards_listed // "unknown") article sitemaps, \(.archive.english_urls // "unknown") English URLs, \(.archive.articles_read // 0) archive articles read in this check."),

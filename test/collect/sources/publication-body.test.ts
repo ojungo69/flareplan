@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 import { markdownBody, rssBody } from "../../../src/collect/sources/publication-body.ts";
+import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
+import { readPublicationWindows } from "../../../src/collect/sources/publications.ts";
 
 it("uses the article's own heading and excludes links and HTML examples around the prose", () => {
   const article = ["[Prior post](/previous/)", "# New service", "Available today.", "<pre><code>sample constant</code></pre>",
@@ -29,4 +31,39 @@ it("returns complete words at the search and transport limits", () => {
   expect(rssBody(prefix + "opaque-value", false)).toEqual({ text: prefix.trimEnd(), truncated: true });
   expect(rssBody("Public text. unfinished", true)).toEqual({ text: "Public text.", truncated: true });
   expect(rssBody("Public text. ", true)).toEqual({ text: "Public text.", truncated: true });
+});
+
+it("searches words split by invisible characters in both RSS and archived Markdown", () => {
+  const text = "Work\u034f\u200bers\tand\nData\u206a\ufeffbases";
+  expect(rssBody(`<p>${text}</p>`, false).text).toBe("Workers and Databases");
+  expect(markdownBody(`# Release\n\n${text}`, "Release").text).toBe("Workers and Databases");
+});
+
+it("checks private values before and after collapsing hidden separators in search results", async () => {
+  const hidden = "\u034f";
+  const id = ["12".repeat(8), "34".repeat(8)].join(hidden);
+  const token = "fixture" + "credential";
+  const row = (i: number, body: string) => `<item><title>News</title><link>https://blog.cloudflare.com/sample-${i}/</link><content:encoded><![CDATA[<p>${body}</p>]]></content:encoded></item>`;
+  const feed = `<rss><channel>${row(1, "Release for Work" + hidden + "e\u206ars. Bearer" + hidden + token)}${row(2, "Release " + id)}</channel></rss>`;
+  const fetcher = fixtureFetcher({ "https://blog.cloudflare.com/rss/": feed });
+  const sources = await readPublicationWindows(fetcher, "Workers");
+  const blog = sources.find(s => s.source === "blog")!;
+  expect(blog).toMatchObject({ matched: 1, body_search: { withheld_bodies: 1 }, items: [{ matched_in: "body" }] });
+  expect(blog.items[0]!.excerpt).toContain("Workers");
+  expect(blog.items[0]!.excerpt).not.toContain(token);
+  expect(JSON.stringify(blog.items)).not.toContain(id.replace(hidden, ""));
+});
+
+it("excludes indented block examples and retains indented paragraph continuations across CRLF", () => {
+  const article = ["    # Release", "", "# Release", "    heading-adjacent example", "\tmore code", "", "A paragraph",
+    "    wraps here,", " \tand here.", "", "   \tcode with a tab stop", "    ## Related tags", "", "    second chunk of code",
+    "# Details", "~~~js", "fenced example", "~~~", "    code after a fence", "", "Final paragraph."].join("\r\n");
+  expect(markdownBody(article, "Release").text).toBe("A paragraph wraps here, and here. Details Final paragraph.");
+});
+
+it("keeps prose inside lists and quotes while dropping genuine code at each nesting level", () => {
+  const article = ["# Release", "", "- Top", "", "    visible continuation", "", "    - nested bullet", "", "          nested code only", "",
+    "> A quoted claim", ">", ">     quoted code only", "", "    top-level code only", "", "<!-- editorial note -->", "",
+    "<aside hidden>Internal text.</aside>", "", "The [conclusion](https://example.invalid/unused-target)."].join("\r\n");
+  expect(markdownBody(article, "Release").text).toBe("Top visible continuation nested bullet A quoted claim The conclusion.");
 });

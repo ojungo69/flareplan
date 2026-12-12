@@ -48,8 +48,8 @@ flareplan products search --query "Workers" --archive --archive-page 2 --publica
 | Question | Sources and limits |
 | --- | --- |
 | What products can I compare? | Each online search reads the Docs Directory, developers' index and commercial portfolio. A newly listed entry can become a candidate before FlarePlan's next release. `--offline` uses a dated snapshot. |
-| What was just announced? | `--updates` reads the current Blog RSS, the Developer Changelog landing page and the Wrangler changelog. Blog matches can come from the article body. Queries stay local. |
-| What has fallen out of the feed? | `--archive` also reads official Blog sitemaps for English article URLs, a bounded sample of article pages and additional Developer Changelog pages. The response reports what was read, skipped or truncated. A query can miss a mention in an unread article. |
+| What was just announced? | `--updates` reads the current Blog RSS, the Developer Changelog landing page and up to 500 Wrangler releases. It searches up to 16,000 characters of visible Blog prose per article. Queries stay local. |
+| What has fallen out of the feed? | `--archive` also reads official Blog sitemaps for English article URLs, a bounded sample of article pages and the first four Developer Changelog pages. The response reports what was read, skipped or truncated. A query can miss a mention in an unread article. |
 | Does it meet my requirement? | Compare official passages, then check applicability, limits, availability and price. A missing link or an incomplete source leaves the question open. |
 
 For more than five matches in a source, pass its `next_offset` to `--publication-offset` with the same query and archive page. To search the next batch of Blog articles, use the returned `blog.archive.next_page` as `--archive-page` with `--archive` and reset the publication offset to zero. Each request takes a fresh reading, so newly added or edited entries can change the order.

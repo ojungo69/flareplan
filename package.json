@@ -60,6 +60,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",
     "jsonc-parser": "3.3.1",
+    "marked": "18.4.1",
     "oxc-parser": "0.161.0",
     "sax": "1.6.1",
     "smol-toml": "1.9.1",

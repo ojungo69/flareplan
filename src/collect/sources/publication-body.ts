@@ -1,8 +1,12 @@
+import { Lexer, type Token } from "marked";
 import sax from "sax";
-import { markdownLines, toPlainText } from "./markdown.ts";
+import { UNSAFE_CHARS } from "../../core/home-path.ts";
+import { toPlainText } from "./markdown.ts";
+import { redactSourceText } from "./public-text.ts";
 
 export const BODY_LIMIT = 16_000;
 export const BODY_INPUT_LIMIT = 128 * 1024;
+const invisible = new RegExp(`(?![\\t\\n\\r])[${UNSAFE_CHARS}]`, "gu");
 
 export interface BodyText { text: string; truncated: boolean }
 
@@ -17,7 +21,9 @@ export function wholeTokenPrefix(text: string, limit: number, truncatedAtInput =
 }
 
 function bounded(text: string, truncated: boolean): BodyText {
-  const plain = text.replace(/\s+/gu, " ").trimStart();
+  // A hidden separator can delimit a credential before removal. Search also checks the resulting visible text.
+  const visible = text.search(invisible) < 0 ? text : redactSourceText(text).replace(invisible, "");
+  const plain = visible.replace(/\s+/gu, " ").trimStart();
   return { text: wholeTokenPrefix(plain, BODY_LIMIT, truncated).trimEnd(), truncated: truncated || plain.length > BODY_LIMIT };
 }
 
@@ -50,17 +56,34 @@ export function rssBody(markup: string, truncated: boolean): BodyText {
   return bounded(htmlProse(markup), truncated);
 }
 
-const footer = /^(?:Discuss Online|## Related tags|## Subscribe to receive notifications of new posts)$/;
+const footerHeading = /^(?:Related tags|Subscribe to receive notifications of new posts)$/;
 const leadingLink = /^!?\[[^\]\n]{0,600}\]\(\S*\)$/;
 
+/** Lists and quotes own their nested block structure. The raw HTML still goes through the RSS visibility filter. */
+function* proseLines(block: Token): Generator<string> {
+  switch (block.type) {
+    case "list":
+      for (const item of block.items) for (const child of item.tokens) yield* proseLines(child);
+      break;
+    case "blockquote":
+      for (const child of block.tokens ?? []) yield* proseLines(child);
+      break;
+    case "heading": case "paragraph": case "text": case "html":
+      yield* block.text.split("\n");
+  }
+}
+
 function articleLines(input: string, title: string): { paragraphs: string[]; ended: boolean } {
-  const lines = Array.from(markdownLines(input), ({ line, code }) => code ? "" : line.trim());
-  const heading = lines.findIndex(line => line.startsWith("# ") && toPlainText(line.slice(2)).trim() === title.trim());
+  const blocks = new Lexer({ gfm: false }).blockTokens(input);
+  const heading = blocks.findIndex(t => t.type === "heading" && t.depth === 1 && toPlainText(t.text).trim() === title.trim());
   const paragraphs: string[] = [];
-  for (const line of lines.slice(heading + 1)) {
-    if (footer.test(line)) return { paragraphs, ended: true };
-    if (!line || (!paragraphs.length && leadingLink.test(line))) continue;
-    paragraphs.push(line.replace(/^#{1,6}\s+/, ""));
+  for (const block of blocks.slice(heading + 1)) {
+    if (block.type === "heading" && block.depth === 2 && footerHeading.test(block.text)) return { paragraphs, ended: true };
+    for (const raw of proseLines(block)) {
+      const line = raw.trim();
+      if (block.type === "paragraph" && line === "Discuss Online") return { paragraphs, ended: true };
+      if (line && (paragraphs.length || !leadingLink.test(line))) paragraphs.push(line);
+    }
   }
   return { paragraphs, ended: false };
 }

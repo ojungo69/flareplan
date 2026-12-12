@@ -29,6 +29,14 @@ export async function auditResearch(fetcher: Fetcher, index: ProductIndex, now: 
     without_excerpts: rows.filter(row => row.excerpts === 0 && row.related_excerpts === 0).map(row => row.slug), rows };
 }
 
+export function monitoredIndexSource(source: ReturnType<typeof indexHealth>["sources"][number]) {
+  let health_problem: string | null = null;
+  if (source.needs_review) {
+    health_problem = source.status === "ok" && source.origin === "live" ? "index_shrank" : source.reason ?? "index_needs_review";
+  }
+  return { ...source, health_problem };
+}
+
 // Dated count in docs/eval/product-coverage.md. Use the same 75% review threshold as the product indexes.
 const BLOG_URLS_ON_2026_12_12 = 3716;
 
@@ -93,6 +101,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const evidence = process.argv.includes("--evidence") ? await auditResearch(fetcher, live, now) : undefined;
   const publications = publicationHealth(windows);
   const healthy = report.healthy && publications.healthy;
-  process.stdout.write(JSON.stringify({ ...report, healthy, indexes_healthy: report.healthy, checked_at: now, publications, evidence }, null, 2) + "\n");
+  process.stdout.write(JSON.stringify({ ...report, sources: report.sources.map(monitoredIndexSource), healthy, indexes_healthy: report.healthy, checked_at: now, publications, evidence }, null, 2) + "\n");
   if (!healthy) process.exitCode = 1;
 }
