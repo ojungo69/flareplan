@@ -119,6 +119,13 @@ function commercialArticle(body: string): string {
   return kept.join("\n\n");
 }
 
+function excerptScore(text: string, heading: string, query: LocalQuery, marketed: boolean): number | null {
+  if (marketed && /^(?:category\s*:|this is the markdown version of\b)/i.test(text)) return null;
+  if (text.length < 12 || text === heading) return null;
+  const score = relevance(text, query);
+  return query.phrase && !score ? null : score;
+}
+
 function excerpts(page: PageRead, query: LocalQuery): Excerpt[] {
   if (!page.fetched_at) return [];
   const out: Excerpt[] = [];
@@ -127,10 +134,8 @@ function excerpts(page: PageRead, query: LocalQuery): Excerpt[] {
   let previousHeading: string | undefined;
   let publicHeading = false;
   for (const { text, heading } of pageSentences(content)) {
-    if (marketed && /^(?:category\s*:|this is the markdown version of\b)/i.test(text)) continue;
-    if (text.length < 12 || text === heading) continue;
-    const score = relevance(text, query);
-    if (query.phrase && !score) continue;
+    const score = excerptScore(text, heading, query, marketed);
+    if (score === null) continue;
     if (heading !== previousHeading) {
       previousHeading = heading;
       publicHeading = shownAsIs(heading) && isShareableSourceText(heading);

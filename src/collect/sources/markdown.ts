@@ -169,20 +169,27 @@ const SECTION_MAX = 200; // A heading is page text of any length; the record kee
 // Never ends on half of a surrogate pair.
 const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, /[\ud800-\udbff]/.test(s[max - 1]!) ? max - 1 : max));
 
-function matchingContext(u: Unit, quote: string, at: number, shareable?: (text: string) => boolean): string | null {
+/** The search advances through a unit. Keep both sentence cursors so each boundary is visited once. */
+function sentenceBounds(u: Unit) {
   const cuts = u.row ? [] : ends(u.text);
   let first = 0;
   let last = 0;
+  return (from: number, to: number) => {
+    while (first < cuts.length && cuts[first]! <= from) first++;
+    last = Math.max(first, last);
+    while (last < cuts.length && cuts[last]! < to) last++;
+    return { start: cuts[first - 1] ?? 0, end: cuts[last] ?? u.text.length, nextSentence: cuts[first] ?? u.text.length };
+  };
+}
+
+function matchingContext(u: Unit, quote: string, at: number, shareable?: (text: string) => boolean): string | null {
+  const bounds = sentenceBounds(u);
   let checkedStart = -1;
   let checkedEnd = -1;
   while (at !== -1) {
-    while (first < cuts.length && cuts[first]! <= at) first++;
-    last = Math.max(first, last);
-    while (last < cuts.length && cuts[last]! < at + quote.length) last++;
-    const start = cuts[first - 1] ?? 0;
-    const end = cuts[last] ?? u.text.length;
+    const { start, end, nextSentence } = bounds(at, at + quote.length);
     // A later copy in the same sentence can move the retained window. Check the whole sentence only once.
-    let next = cuts[first] ?? u.text.length;
+    let next = nextSentence;
     if (!shareable || (start === checkedStart && end === checkedEnd) || shareable(u.text.slice(start, end))) {
       checkedStart = start;
       checkedEnd = end;
@@ -241,6 +248,19 @@ export function findQuote(md: string, quote: string): QuoteMatch {
   return matchQuote(pageUnits(md), projectQuote(quote), true);
 }
 
+/** Consecutive units under one heading share the privacy check on its full and stored forms. */
+function storedSection(shareable?: (text: string) => boolean) {
+  let previousHeading: string | undefined;
+  let section: string | null = null;
+  return (heading: string) => {
+    if (heading === previousHeading) return section;
+    previousHeading = heading;
+    const clipped = clip(heading, SECTION_MAX);
+    section = !shareable || (shareable(heading) && (clipped === heading || shareable(clipped))) ? clipped : null;
+    return section;
+  };
+}
+
 /**
  * findQuote for a quote already projected, such as the text `sources add` stores: projecting it again can change it
  * (`\*all\*` → `*all*` → `all`). The nearest sentences read the whole page, so they are computed only on request.
@@ -248,8 +268,7 @@ export function findQuote(md: string, quote: string): QuoteMatch {
 export function matchQuote(all: readonly Unit[], q: string, withNearest = false, shareable?: (text: string) => boolean): QuoteMatch {
   if (q === "") return { found: false, section: null, context: null, nearest: [] };
   let withheld = false;
-  let previousHeading: string | undefined;
-  let section: string | null = null;
+  const sectionFor = storedSection(shareable);
   for (const u of all) {
     const at = u.text.indexOf(q);
     if (at < 0) continue;
@@ -257,11 +276,7 @@ export function matchQuote(all: readonly Unit[], q: string, withNearest = false,
       withheld = true;
       break;
     }
-    if (u.heading !== previousHeading) {
-      previousHeading = u.heading;
-      const clipped = clip(u.heading, SECTION_MAX);
-      section = !shareable || (shareable(u.heading) && (clipped === u.heading || shareable(clipped))) ? clipped : null;
-    }
+    const section = sectionFor(u.heading);
     if (section !== null) {
       const context = matchingContext(u, q, at, shareable);
       if (context !== null) return { found: true, section, context, nearest: [] };
