@@ -25,3 +25,14 @@ describe("the proposal path the docs give review", () => {
     expect(found.filter((x) => !/: \.flareplan\/inputs\/proposals\/[^/]+\.json$/.test(x))).toEqual([]);
   });
 });
+
+it.each(["README.md", "README.ja.md", "plugin/README.md", "docs/mcp-clients.md"])(
+  "registers the same fresh destination that was prepared in %s", file => {
+    const content = doc(file);
+    expect(content).toContain('PLUGIN_PACKAGE="$PWD/.local-plugins"');
+    expect(content).toContain('PLUGIN_PACKAGE="$PWD/.local-plugins-advice"');
+    expect(content).toContain('node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo');
+    for (const client of ["codex", "claude"]) expect(content).toContain(client + ' plugin marketplace add "$PLUGIN_PACKAGE"');
+    for (const client of ["grok", "agy"]) expect(content).toContain(client + ' plugin install "$PLUGIN_PACKAGE/plugin"');
+  },
+);

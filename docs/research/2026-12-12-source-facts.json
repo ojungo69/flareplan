@@ -33,6 +33,189 @@
           "context_sha256": "a527e79d10358280d5debaf9d7afbf8cc3f160c0fb5735153ed6bf228a9d350e"
         }
       ]
+    },
+    {
+      "topic": "Sandbox capabilities",
+      "facts": [
+        {
+          "id": "sandbox-isolation",
+          "url": "https://developers.cloudflare.com/sandbox/",
+          "quote": "A sandbox is an isolated place to run code.",
+          "claim": "A sandbox isolates code execution.",
+          "applies_to": "sandboxed code",
+          "product": "Sandbox",
+          "section": "Sandboxes on Cloudflare",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.517Z",
+          "raw_sha256": "e5c1a06c102543212a67f8e90b4936b785ca11803d5db1b58ec26c35e8395f1b",
+          "context_sha256": "3ccfa6703d75b896a1ad53bab5c43e22338b28f32239e1ecf75b189803c1da35"
+        },
+        {
+          "id": "sandbox-untrusted",
+          "url": "https://developers.cloudflare.com/sandbox/",
+          "quote": "Start a sandbox and run untrusted or generated code",
+          "claim": "A sandbox can run generated or untrusted code.",
+          "applies_to": "sandbox startup",
+          "product": "Sandbox",
+          "section": "Sandboxes on Cloudflare",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.517Z",
+          "raw_sha256": "e5c1a06c102543212a67f8e90b4936b785ca11803d5db1b58ec26c35e8395f1b",
+          "context_sha256": "e086c9153cf98c6fffa95e2020058244a1dd5cf6af39f9e30d008a562a62a78e"
+        }
+      ]
+    },
+    {
+      "topic": "Containers capabilities",
+      "facts": [
+        {
+          "id": "containers-existing-image",
+          "url": "https://developers.cloudflare.com/containers/",
+          "quote": "Existing applications and tools that have been distributed as container images",
+          "claim": "Containers can run existing applications distributed as container images.",
+          "applies_to": "compatible container images",
+          "product": "Containers",
+          "section": "Containers",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.572Z",
+          "raw_sha256": "dc8fbcb73ff2eb198eaab7e3ac678374e35ec4a793db9e5e5c200f3d2b1b62e0",
+          "context_sha256": "dfec29cedb30c678ef2d1763290802fd7443af8f664f2928e41c158c259f2a00"
+        }
+      ]
+    },
+    {
+      "topic": "Dynamic Workers capabilities",
+      "facts": [
+        {
+          "id": "dynamic-workers-isolation",
+          "url": "https://developers.cloudflare.com/dynamic-workers/",
+          "quote": "Spin up Workers at runtime to execute code on-demand in a secure, sandboxed environment.",
+          "claim": "Dynamic Workers can start sandboxed Workers at runtime.",
+          "applies_to": "code compatible with the Workers runtime",
+          "product": "Dynamic Workers",
+          "section": "Dynamic Workers",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.581Z",
+          "raw_sha256": "d6d026371cf6ecc33e95631a17213dd8891002cb64fb28d82e04270c47c53b0a",
+          "context_sha256": "2deb053a0a15998d887bd0630935b7695ddfc3ba0a7656999690c21e6bf033ef"
+        }
+      ]
+    },
+    {
+      "topic": "Browser Run capabilities",
+      "facts": [
+        {
+          "id": "browser-run-page-export",
+          "url": "https://developers.cloudflare.com/browser-run/",
+          "quote": "Quick Actions: Simple, stateless browser tasks like screenshots, PDFs, and scraping. No code deployment needed.",
+          "claim": "Quick Actions can capture screenshots or PDFs from browser sessions.",
+          "applies_to": "stateless browser tasks",
+          "product": "Browser Run",
+          "section": "Integration methods",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.604Z",
+          "raw_sha256": "cd6e031dd287d12b137440cd9823f1eb2cbf6e6e9fb66d615ded622d36754609",
+          "context_sha256": "a7a1c5c5f5d7eba1693588757c303d2651d132f938f738654662d1ff808fac8d"
+        }
+      ]
+    },
+    {
+      "topic": "Images capabilities",
+      "facts": [
+        {
+          "id": "images-transforms",
+          "url": "https://developers.cloudflare.com/images/",
+          "quote": "Browse the various features for compressing, cropping, resizing, and manipulating images.",
+          "claim": "Images supports resizing, cropping and compression.",
+          "applies_to": "supported image types",
+          "product": "Images",
+          "section": "Features",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.630Z",
+          "raw_sha256": "a2af08c3b6a6b22ea19d7e637e07106bdfed38bed07f97b8612e32031a9ddd98",
+          "context_sha256": "5772c55d22ea84d3b78db2f74cb464d65aa99b06b9a491ca4715ebb2ef4c34ac"
+        }
+      ]
+    },
+    {
+      "topic": "Stream capabilities",
+      "facts": [
+        {
+          "id": "stream-delivery",
+          "url": "https://developers.cloudflare.com/stream/",
+          "quote": "Cloudflare Stream lets you or your end users upload, store, encode, and deliver live and on-demand video with one API, without configuring or maintaining infrastructure.",
+          "claim": "Stream handles live and on-demand video encoding and delivery.",
+          "applies_to": "supported video content",
+          "product": "Stream",
+          "section": "Cloudflare Stream",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.636Z",
+          "raw_sha256": "9c492b02288698444f6c4e425700f2f55435b59836d3a4b0c55211adb1526b06",
+          "context_sha256": "691b592cfe91fd1430b98ae18e97110e201b25cff8509e30efd775e752066b51"
+        }
+      ]
+    },
+    {
+      "topic": "Turnstile capabilities",
+      "facts": [
+        {
+          "id": "turnstile-challenge",
+          "url": "https://developers.cloudflare.com/turnstile/",
+          "quote": "Turnstile performs client-side security challenges on behalf of the website operator to distinguish human visitors from automated traffic.",
+          "claim": "Turnstile uses a browser challenge to distinguish visitors from automated traffic.",
+          "applies_to": "client-side visitor checks",
+          "product": "Turnstile",
+          "section": "How Turnstile works",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.646Z",
+          "raw_sha256": "a3852bf5ca9fb6d7803c50c2955ecd8dfaf8b592ca57bf139780dbb73510bb5d",
+          "context_sha256": "2c8e41562340d8a72883f61645d7ec1acefb1be8ed6ef94345c0b11958cba65f"
+        },
+        {
+          "id": "turnstile-siteverify",
+          "url": "https://developers.cloudflare.com/turnstile/get-started/server-side-validation/",
+          "quote": "You must call the Siteverify API to complete your Turnstile implementation.",
+          "claim": "Turnstile requires server-side validation through Siteverify.",
+          "applies_to": "validation of a submitted Turnstile token",
+          "product": "Turnstile",
+          "section": "Validate the token",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:55:03.817Z",
+          "raw_sha256": "af7ba368977d70ae6c0a6d519e9bad5a79161e219d6f175328f45f957d9f33d8",
+          "context_sha256": "197d4f0654169c71ac3a986bfd502c4ce8c2c465319c90ead83128f19c193e8d"
+        }
+      ]
+    },
+    {
+      "topic": "Email Service capabilities",
+      "facts": [
+        {
+          "id": "email-service-inbound",
+          "url": "https://developers.cloudflare.com/email-service/",
+          "quote": "Cloudflare Email Service sends transactional email and handles incoming email.",
+          "claim": "Email Service handles incoming mail.",
+          "applies_to": "incoming email",
+          "product": "Email Service",
+          "section": "Cloudflare Email Service",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.672Z",
+          "raw_sha256": "575c44c287a657356f6e66b2e91a3acd0019065dd83de604582a347b58b974c0",
+          "context_sha256": "35854bc0777314cc2ecce213c3fa1f721075dd4dd21363efcfacbb555af46fd0"
+        },
+        {
+          "id": "email-service-outbound",
+          "url": "https://developers.cloudflare.com/email-service/",
+          "quote": "Email Sending Beta sends outbound transactional emails. Available on Free and Paid plans",
+          "claim": "Cloudflare describes Email Sending for transactional mail as a beta feature.",
+          "applies_to": "Email Sending",
+          "product": "Email Service",
+          "section": "Cloudflare Email Service",
+          "verified": true,
+          "fetched_at": "2026-12-12T14:04:30.672Z",
+          "raw_sha256": "575c44c287a657356f6e66b2e91a3acd0019065dd83de604582a347b58b974c0",
+          "context_sha256": "b8b6ed6fc857b7fd143d014ba726e986d7701ff9178070f1ca93bb94832a0459"
+        }
+      ]
     }
   ]
 }

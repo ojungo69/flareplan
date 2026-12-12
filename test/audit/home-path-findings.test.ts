@@ -433,13 +433,16 @@ describe("PR #19, C22: queues.consumer-dlq labels a producer left unread for a h
 });
 
 describe("PR #19, C15: a statement too long to keep is classed by its full text", () => {
-  it("a conditional UPDATE after a long comment keeps its mitigation while the schema is not read", async () => {
+  it("a conditional UPDATE after a long comment needs the schema to rule out UPDATE triggers", async () => {
     const update = `/* ${"x".repeat(520)} */ UPDATE slots SET booked_by = ? WHERE id = ? AND booked_by IS NULL`;
     const code = D1_CODE.replace('env.ARCHIVE.prepare("INSERT INTO slots (id, booked_by) VALUES (?, ?)").bind(slot, user)', `env.ARCHIVE.prepare("${update}").bind(user, slot)`);
     const snap = await scan(d1Files({ migrations_dir: "../Users/alice/migrations" }, code));
     const archive = factOf(snap, "claimArchive")!;
-    expect(archive).toMatchObject({ mitigations: expect.arrayContaining(["conditional_where"]) });
-    expect(archive).not.toHaveProperty("conflict_trigger_unknown");
+    expect(archive).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    expect(linkedStatus(snap, archive.key)).toBe("unknown");
+    const read = factOf(await scan(d1Files({}, code)), "claimArchive");
+    expect(read).toMatchObject({ mitigations: expect.arrayContaining(["conditional_where"]) });
+    expect(read).not.toHaveProperty("conflict_trigger_unknown");
   });
 });
 
