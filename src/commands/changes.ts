@@ -11,35 +11,24 @@ import type { ChangeImpact } from "../core/schema/records.ts";
 import { computeImpacts, notifyingImpacts, statusSubjects } from "../changes/impact.ts";
 import { suppressionRecovery } from "../changes/suppress.ts";
 import { AccountRegistryUnreadableError, loadLatestAccountSnapshot } from "../collect/account/store.ts";
-import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
+import { DIRECTORY_URL } from "../discover/directory.ts";
+import { directoryView, indexHealth, type DirectoryState } from "../discover/listing-changes.ts";
+import { readProductIndex } from "../discover/product-index.ts";
 import { unclassifiedProducts } from "../discover/discover.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 import { publicationFlags, publicationQuery, publicationResults } from "./publications.ts";
 import { VERDICTS } from "./change.ts";
-
-type DirectoryState = { status: "ok" } | { status: "unavailable"; reason: "fetch_failed" | "http_status" | "no_entries" };
-
-/** Reads the Docs directory. A failure is "unavailable", never "no new products". */
-async function readDirectory(fetcher: Parameters<Command>[1]["fetcher"]): Promise<{ state: DirectoryState; entries: DirectoryEntry[] }> {
-  let res;
-  try {
-    res = await fetcher(new URL(DIRECTORY_URL));
-  } catch {
-    return { state: { status: "unavailable", reason: "fetch_failed" }, entries: [] };
-  }
-  if (res.status !== 200) return { state: { status: "unavailable", reason: "http_status" }, entries: [] };
-  const entries = parseDirectory(res.body);
-  return entries.length === 0 ? { state: { status: "unavailable", reason: "no_entries" }, entries } : { state: { status: "ok" }, entries };
-}
 
 /**
  * flareplan changes (spec §12): records the impact of changed facts, requirements, code and catalog status on
  * decisions, and lists Directory products the catalog does not know. No semantic judgement; it runs unattended.
  */
 export const changes: Command = (argv, ctx) =>
-  runCommand(ctx, "changes", argv, publicationFlags, async ({ flags, positionals }) => {
+  runCommand(ctx, "changes", argv, { ...publicationFlags, offline: "boolean" }, async ({ flags, positionals }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ").slice(0, 80) });
     const query = publicationQuery(flags);
+    const offline = flags.offline === true;
+    if (offline && query !== undefined) throw new FlareplanError("E_VALIDATION", { path: "--offline", expected: "run changes online to read current announcements" });
     const root = await stateRootFor(flags, ctx);
     const { account, repair } = await loadLatestAccountSnapshot(root).then((account) => ({ account, repair: null })).catch((error: unknown) => {
       if (!(error instanceof AccountRegistryUnreadableError)) throw error;
@@ -52,7 +41,11 @@ export const changes: Command = (argv, ctx) =>
     const results = await runChecks(model, rulesToRun, fileCheckCache(root));
     const created = await computeImpacts(root, model, ctx.now, results, deferredRules);
     const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
-    const [{ state, entries }, publications] = await Promise.all([readDirectory(ctx.fetcher), publicationResults(ctx, query, ["changes"])]);
+    const [index, snapshot, publications] = await Promise.all([
+      readProductIndex(ctx.fetcher, { offline, now: ctx.now }), readProductIndex(ctx.fetcher, { offline: true, now: ctx.now }), publicationResults(ctx, query, ["changes"]),
+    ]);
+    const { state, entries } = directoryView(index);
+    const listing_changes = { baseline_at: snapshot.sources[0]!.as_of, ...indexHealth(snapshot, index) };
     const fresh = unclassifiedProducts(entries, model.catalog);
 
     const actions: Action[] = open.map((i) =>
@@ -71,6 +64,11 @@ export const changes: Command = (argv, ctx) =>
     if (suppressionsInvalid) actions.push(suppressionRecovery());
     if (state.status === "unavailable") {
       actions.push(makeAction("directory", { kind: "fetch_source", actor: "agent", template: "changes.directory-unavailable", params: { reason: state.reason }, argv: ["changes"], doneWhen: "directory.status is ok" }));
+    }
+    if (!offline && state.status !== "unavailable" && !listing_changes.healthy) {
+      actions.push(makeAction("indexes", { kind: "fetch_source", actor: "agent", template: "changes.index-coverage", params: {},
+        argv: ["products", "list"], options: ["Check the per-source counts and layout before interpreting missing entries."],
+        doneWhen: "the affected public index is readable and any change in its listing layout is verified" }));
     }
     // Directory names are third-party text: they stay in the data and in untrusted[], never in an Action.
     const untrusted: Untrusted[] = fresh.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
@@ -96,7 +94,7 @@ export const changes: Command = (argv, ctx) =>
     );
     return {
       parts: {
-        results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug), ...publications.fields }],
+        results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug), listing_changes, ...publications.fields }],
         actions: [...actions, ...publications.actions],
         errors: [],
         untrusted: [...untrusted, ...publications.untrusted],

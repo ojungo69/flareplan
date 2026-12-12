@@ -52,3 +52,14 @@ it is not part of the npm package.
    package, version 4.171.0, licensed "MIT OR Apache-2.0" (here used under the
    Apache License, Version 2.0). It is used only to generate
    catalog/wrangler-keys.json; see vendor/wrangler/NOTICE.md.
+
+5. catalog/product-index.json and the two product-index fixtures under fixtures/docs/product-index/:
+   Cloudflare Docs Directory (https://developers.cloudflare.com/directory/) and the product documentation
+   index (https://developers.cloudflare.com/llms.txt), retrieved on 2026-12-12. © Cloudflare, Inc.,
+   under the Creative Commons Attribution 4.0 International license (https://creativecommons.org/licenses/by/4.0/).
+   The generated snapshot selects and normalizes listing names, descriptions, categories and product paths.
+
+6. The portfolio section of catalog/product-index.json and fixtures/docs/product-index/portfolio-facts.json
+   record product identifiers, product names, and categories from the Cloudflare commercial product portfolio
+   (https://www.cloudflare.com/products/), retrieved on 2026-12-12. The factual record identifies the source
+   by its retrieval date and SHA-256 digest. Product names are those used by Cloudflare.

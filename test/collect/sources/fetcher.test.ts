@@ -17,12 +17,33 @@ async function failure(p: Promise<unknown> | (() => unknown)): Promise<{ code: s
 
 describe("checkUrl", () => {
   it("allows https on the three hosts, raw GitHub only under /cloudflare/", () => {
-    expect(ALLOWED_HOSTS).toEqual(["developers.cloudflare.com", "blog.cloudflare.com", "raw.githubusercontent.com"]);
+    expect(ALLOWED_HOSTS).toEqual(["developers.cloudflare.com", "blog.cloudflare.com", "raw.githubusercontent.com", "www.cloudflare.com"]);
     expect(checkUrl(KV).href).toBe(KV);
     expect(checkUrl("https://blog.cloudflare.com/x/").hostname).toBe("blog.cloudflare.com");
     expect(checkUrl("https://raw.githubusercontent.com/cloudflare/skills/main/SKILL.md").pathname).toBe("/cloudflare/skills/main/SKILL.md");
     expect(checkUrl("https://developers.cloudflare.com:443/kv/").href).toBe("https://developers.cloudflare.com/kv/");
   });
+
+  it("allows the official commercial portfolio and individual product pages", () => {
+    expect(checkUrl("https://www.cloudflare.com/products/").href).toBe("https://www.cloudflare.com/products/");
+    expect(checkUrl("https://www.cloudflare.com/products/custom-domain-protection/").pathname).toBe("/products/custom-domain-protection/");
+  });
+
+  it("follows an official department product page only from the same commercial offering", async () => {
+    const start = "https://www.cloudflare.com/products/example-routing/";
+    const canonical = "https://www.cloudflare.com/application-services/products/example-routing/";
+    const reply = (finalUrl: string): Fetcher => async () => ({ status: 200, contentType: "text/markdown", body: "Public product description.", finalUrl });
+    expect(() => checkUrl(canonical)).toThrow();
+    expect((await fetchPage(reply(canonical), start)).body).toBe("Public product description.");
+    await expect(fetchPage(reply("https://blog.cloudflare.com/example-product/"), start)).rejects.toMatchObject({ code: "E_FETCH_DENIED" });
+    await expect(fetchPage(reply(canonical.replace("example-routing", "another-offering")), start)).rejects.toMatchObject({ code: "E_FETCH_DENIED" });
+  });
+
+  it.each(["/", "/pricing/", "/products-example/", "/products/demo/admin", "/products/demo/?account=example", "/products/demo%2fadmin/"])(
+    "keeps other public website routes outside the portfolio allowance (%s)", (path) => {
+      expect(() => checkUrl("https://www.cloudflare.com" + path)).toThrow();
+    },
+  );
 
   it.each([
     ["http://developers.cloudflare.com/kv/", "not_https"],
@@ -127,6 +148,25 @@ describe("httpFetcher", () => {
     expect(await f(new URL(KV))).toEqual({ status: 200, contentType: "text/markdown", body: "# KV\n", finalUrl: "https://developers.cloudflare.com/kv/concepts/how-kv-works/index.md" });
     expect(calls).toHaveLength(2);
     expect(calls[0]!.init).toMatchObject({ redirect: "manual", headers: { accept: "text/markdown" } });
+  });
+
+  it("checks every real transport hop to a commercial product's canonical page", async () => {
+    const start = "https://www.cloudflare.com/products/example-routing/";
+    const canonical = "https://www.cloudflare.com/application-services/products/example-routing/";
+    for (const target of [canonical, canonical.replace("example-routing", "other-routing"), "https://blog.cloudflare.com/example/"]) {
+      const calls: { url: string; init?: RequestInit }[] = [];
+      const read = httpFetcher(limits, fakeFetch({
+        [start]: () => new Response(null, { status: 302, headers: { location: target } }),
+        [target]: () => new Response("Official description", { headers: { "content-type": "text/markdown" } }),
+      }, calls));
+      if (target === canonical) {
+        expect((await fetchPage(read, start)).body).toBe("Official description");
+        expect(calls.map(c => c.url)).toEqual([start, target]);
+      } else {
+        await expect(fetchPage(read, start)).rejects.toMatchObject({ code: "E_FETCH_DENIED" });
+        expect(calls.map(c => c.url)).toEqual([start]);
+      }
+    }
   });
 
   it("denies a redirect to a host off the allowlist without requesting it", async () => {

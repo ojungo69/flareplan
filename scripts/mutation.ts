@@ -179,6 +179,30 @@ export const MUTATIONS: Mutation[] = [
     also: [{ file: "src/rules/queues-idempotency.ts", find: '          status: "unknown",', replace: '          status: "pass",' }],
     killers: ["test/core/schema.test.ts", "test/rules/heuristic.test.ts", "evals/dev/05-queue-duplicate-delivery"],
   },
+  {
+    id: "missing-product-after-partial-list",
+    what: "a product unobserved by partial or offline listings is reported as missing from live indexes",
+    file: "src/commands/products.ts",
+    find: 'const missing: Evidence = INDEX_SOURCES.every((s) => listing_scope.includes(s)) ? "not_listed" : "listing_unknown";',
+    replace: 'const missing: Evidence = "not_listed";',
+    killers: ["test/commands/products.test.ts"],
+  },
+  {
+    id: "changed-product-evidence-counts",
+    what: "a previously reviewed product capability still counts after the source context changes",
+    file: "src/discover/project-catalog.ts",
+    find: 'return projectEvidenceDigest(fact) === link.evidence_digest ? "current" : "source_changed";',
+    replace: 'return "current";',
+    killers: ["test/discover/project-catalog.test.ts"],
+  },
+  {
+    id: "mcp-stale-draft-accepted",
+    what: "a writer can submit a changed MCP draft with the digest of its old contents",
+    file: "src/mcp/proposals.ts",
+    find: 'if (current !== expected) throw new FlareplanError("E_REVISION_CONFLICT", {',
+    replace: 'if (false) throw new FlareplanError("E_REVISION_CONFLICT", {',
+    killers: ["test/mcp/server.test.ts"],
+  },
 ];
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));

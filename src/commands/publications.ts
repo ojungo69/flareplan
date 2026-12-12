@@ -14,7 +14,7 @@ export function publicationQuery(flags: Flags): string | undefined {
 }
 
 /** Publications are research leads. Only references and counts enter results, and only source enums enter Actions. */
-export async function publicationResults(ctx: CommandContext, term: string | undefined, retry: string[]) {
+export async function publicationResults(ctx: Pick<CommandContext, "now" | "fetcher">, term: string | undefined, retry: string[], prefix = "updates") {
   const actions: Action[] = [];
   const untrusted: Untrusted[] = [];
   if (term === undefined) return { fields: {}, actions, untrusted, summary: "" };
@@ -25,7 +25,7 @@ export async function publicationResults(ctx: CommandContext, term: string | und
       argv: [...retry, "--updates"], doneWhen: "the named source can be read within the fetch limits after access is restored or the reader is updated for the current official publication window",
     }));
     const references = items.map((item, i) => {
-      const ref = `updates.${window.source}[${i}]`;
+      const ref = `${prefix}.${window.source}[${i}]`;
       for (const field of ["title", "url", "excerpt", "date"] as const) {
         const text = item[field];
         if (text) untrusted.push({ source: ref + "." + field, provenance: "documented", text });

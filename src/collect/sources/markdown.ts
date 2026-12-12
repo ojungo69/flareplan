@@ -169,20 +169,41 @@ const SECTION_MAX = 200; // A heading is page text of any length; the record kee
 // Never ends on half of a surrogate pair.
 const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, /[\ud800-\udbff]/.test(s[max - 1]!) ? max - 1 : max));
 
-function contextOf(u: Unit, from: number, to: number): string {
-  let start = 0;
-  let end = u.text.length;
-  // A loop, not Math.max(...ends): spreading 300k sentence ends of one paragraph overflows the call stack.
-  for (const e of u.row ? [] : ends(u.text)) {
-    if (e <= from) start = e;
-    else if (e >= to) {
-      end = e;
-      break;
+/** The search advances through a unit. Keep both sentence cursors so each boundary is visited once. */
+function sentenceBounds(u: Unit) {
+  const cuts = u.row ? [] : ends(u.text);
+  let first = 0;
+  let last = 0;
+  return (from: number, to: number) => {
+    while (first < cuts.length && cuts[first]! <= from) first++;
+    last = Math.max(first, last);
+    while (last < cuts.length && cuts[last]! < to) last++;
+    return { start: cuts[first - 1] ?? 0, end: cuts[last] ?? u.text.length, nextSentence: cuts[first] ?? u.text.length };
+  };
+}
+
+function matchingContext(u: Unit, quote: string, at: number, shareable?: (text: string) => boolean): string | null {
+  const bounds = sentenceBounds(u);
+  let checkedStart = -1;
+  let checkedEnd = -1;
+  while (at !== -1) {
+    const { start, end, nextSentence } = bounds(at, at + quote.length);
+    // A later copy in the same sentence can move the retained window. Check the whole sentence only once.
+    let next = nextSentence;
+    if (!shareable || (start === checkedStart && end === checkedEnd) || shareable(u.text.slice(start, end))) {
+      checkedStart = start;
+      checkedEnd = end;
+      const lo = Math.max(start, Math.min(at, end - CONTEXT_MAX));
+      const context = u.text.slice(lo, Math.min(end, lo + CONTEXT_MAX)).trim();
+      if (!shareable || context.length === end - start || shareable(context)) return context;
+      // Once pinned to the end of the sentence, the window changes only at a new start or end sentence.
+      next = lo < end - CONTEXT_MAX ? at + 1 : Math.min(next, end - quote.length + 1);
     }
+    // A later copy starting in this same sentence still includes the rejected context.
+    // Advance both the search and the sentence cursors without rescanning the paragraph.
+    at = u.text.indexOf(quote, next);
   }
-  // A quote is at most 600 characters, so a window of CONTEXT_MAX around it always contains it.
-  const lo = Math.max(start, Math.min(from, end - CONTEXT_MAX));
-  return u.text.slice(lo, Math.min(end, lo + CONTEXT_MAX)).trim();
+  return null;
 }
 
 function sentencesOf(u: Unit): string[] {
@@ -203,7 +224,7 @@ export interface Nearest {
 
 export type QuoteMatch =
   | { found: true; section: string; context: string; nearest: Nearest[] }
-  | { found: false; section: null; context: null; nearest: Nearest[] };
+  | { found: false; section: null; context: null; nearest: Nearest[]; withheld?: true };
 
 function trigrams(s: string): Set<string> {
   const t = ` ${s.toLowerCase()} `;
@@ -227,20 +248,47 @@ export function findQuote(md: string, quote: string): QuoteMatch {
   return matchQuote(pageUnits(md), projectQuote(quote), true);
 }
 
+/** Consecutive units under one heading share the privacy check on its full and stored forms. */
+function storedSection(shareable?: (text: string) => boolean) {
+  let previousHeading: string | undefined;
+  let section: string | null = null;
+  return (heading: string) => {
+    if (heading === previousHeading) return section;
+    previousHeading = heading;
+    const clipped = clip(heading, SECTION_MAX);
+    section = !shareable || (shareable(heading) && (clipped === heading || shareable(clipped))) ? clipped : null;
+    return section;
+  };
+}
+
 /**
  * findQuote for a quote already projected, such as the text `sources add` stores: projecting it again can change it
  * (`\*all\*` → `*all*` → `all`). The nearest sentences read the whole page, so they are computed only on request.
  */
-export function matchQuote(all: readonly Unit[], q: string, withNearest = false): QuoteMatch {
+export function matchQuote(all: readonly Unit[], q: string, withNearest = false, shareable?: (text: string) => boolean): QuoteMatch {
   if (q === "") return { found: false, section: null, context: null, nearest: [] };
+  let withheld = false;
+  const sectionFor = storedSection(shareable);
   for (const u of all) {
     const at = u.text.indexOf(q);
-    if (at >= 0) return { found: true, section: clip(u.heading, SECTION_MAX), context: contextOf(u, at, at + q.length), nearest: [] };
+    if (at < 0) continue;
+    if (shareable && !shareable(q)) {
+      withheld = true;
+      break;
+    }
+    const section = sectionFor(u.heading);
+    if (section !== null) {
+      const context = matchingContext(u, q, at, shareable);
+      if (context !== null) return { found: true, section, context, nearest: [] };
+    }
+    withheld = true;
   }
+  if (withheld) return { found: false, section: null, context: null, nearest: [], withheld: true };
   if (!withNearest) return { found: false, section: null, context: null, nearest: [] };
   const target = trigrams(q);
   const nearest = all
-    .flatMap((u) => sentencesOf(u).map((snippet) => ({ heading: u.heading, snippet })))
+    .flatMap((u) => !shareable || shareable(u.heading) ? sentencesOf(u).map((snippet) => ({ heading: u.heading, snippet })) : [])
+    .filter((n) => !shareable || shareable(n.snippet))
     .map((n, i) => ({ n, i, score: similarity(target, trigrams(n.snippet)) }))
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .slice(0, 3)

@@ -17,7 +17,11 @@ afterAll(() => rm(repo, { recursive: true, force: true }));
 
 type Fetch = CommandContext["fetcher"];
 const notFound: Fetch = async (url) => ({ status: 404, contentType: "text/plain", body: "", finalUrl: url.href });
-const page = (body: string): Fetch => async (url) => ({ status: 200, contentType: "text/markdown", body, finalUrl: url.href });
+const page = (body: string): Fetch => async (url) => ({
+  status: 200, contentType: "text/markdown", finalUrl: url.href,
+  body: url.hostname === "www.cloudflare.com" ? "Compute\n\n[**Example Edge**Sample computing](/products/example-edge/)"
+    : url.pathname === "/llms.txt" ? "## Storage\n- [D1](https://developers.cloudflare.com/d1/llms.txt): SQL storage" : body,
+});
 
 async function run(args: string[], fetcher: Fetch) {
   let out = "";

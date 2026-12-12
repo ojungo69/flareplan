@@ -1,10 +1,12 @@
+import { isPortfolioCanonicalRedirect, isPortfolioPath } from "./portfolio-url.ts";
 import { isIP } from "node:net";
 import { FlareplanError } from "../../core/errors.ts";
 import type { Fetcher } from "../../core/io.ts";
+import { isShareableSourceUrl } from "./public-text.ts";
 
 // Docs fetching (spec §8.3): only these hosts, https on the default port, no userinfo or IP literals; raw GitHub only
 // under /cloudflare/. Every gate runs on every URL, including each redirect hop and where an injected fetcher ended.
-export const ALLOWED_HOSTS: readonly string[] = ["developers.cloudflare.com", "blog.cloudflare.com", "raw.githubusercontent.com"];
+export const ALLOWED_HOSTS: readonly string[] = ["developers.cloudflare.com", "blog.cloudflare.com", "raw.githubusercontent.com", "www.cloudflare.com"];
 export const MAX_BYTES = 5 * 1024 * 1024;
 export const TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 5;
@@ -15,13 +17,20 @@ const CONTENT_TYPES = ["text/markdown", "text/x-markdown", "text/plain", "applic
 const denied = (got: string) =>
   new FlareplanError("E_FETCH_DENIED", {
     path: "url",
-    expected: "an https URL without a query on an allowed host (raw.githubusercontent.com only under /cloudflare/)",
+    expected: "an https URL without a query on an allowed host (raw.githubusercontent.com only under /cloudflare/, www.cloudflare.com only its public product pages)",
     allowed: [...ALLOWED_HOSTS],
     got,
   });
 const failed = (got: string) => new FlareplanError("E_FETCH_FAILED", { path: "url", got });
 
-export function checkUrl(raw: string, base?: URL): URL {
+function checkPortfolioScope(url: URL, requested?: URL): void {
+  if (requested?.hostname === "www.cloudflare.com" && url.hostname !== requested.hostname) throw denied("product_redirect_host");
+  if (url.hostname !== "www.cloudflare.com") return;
+  if (!isPortfolioPath(url.pathname) && !isPortfolioCanonicalRedirect(requested, url)) throw denied("path_not_allowed");
+  if (url.search) throw denied("query");
+}
+
+export function checkUrl(raw: string, base?: URL, requested?: URL): URL {
   let url: URL;
   try {
     url = new URL(raw, base);
@@ -32,6 +41,7 @@ export function checkUrl(raw: string, base?: URL): URL {
   if (url.username !== "" || url.password !== "") throw denied("userinfo");
   if (url.port !== "") throw denied("non_default_port");
   if (isIP(url.hostname.replace(/^\[|\]$/g, "")) !== 0) throw denied("ip_literal");
+  checkPortfolioScope(url, requested ?? base);
   if (!ALLOWED_HOSTS.includes(url.hostname)) throw denied("host_not_allowed");
   if (url.hostname === "raw.githubusercontent.com" && !url.pathname.startsWith("/cloudflare/")) throw denied("path_not_allowed");
   return url;
@@ -52,13 +62,23 @@ export async function fetchPage(f: Fetcher, raw: string): Promise<{ url: URL; bo
     if (e instanceof FlareplanError) throw e;
     throw failed("network");
   }
-  checkUrl(res.finalUrl);
+  checkUrl(res.finalUrl, undefined, url);
   if (res.status !== 200) throw failed(`http_${res.status}`);
   // An empty page is a failed read, not a page from which every quote vanished.
   if (res.body.trim() === "") throw failed("empty_body");
   if (Buffer.byteLength(res.body, "utf8") > MAX_BYTES) throw failed("too_large");
   if (!CONTENT_TYPES.includes(res.contentType.split(";")[0]!.trim().toLowerCase())) throw failed("unsupported_content_type");
   return { url, body: res.body };
+}
+
+/** A source address can also appear in a fact, an Action or an untrusted reference. */
+export function fetchSourcePage(fetcher: Fetcher, raw: string) {
+  return fetchPage(async url => {
+    if (!isShareableSourceUrl(url.href)) throw denied("private_source_url");
+    const response = await fetcher(url);
+    if (!isShareableSourceUrl(response.finalUrl)) throw denied("private_source_url");
+    return response;
+  }, raw);
 }
 
 async function readCapped(res: Response, maxBytes: number): Promise<string> {
@@ -97,7 +117,7 @@ export function httpFetcher(limits = { maxBytes: MAX_BYTES, timeoutMs: TIMEOUT_M
           await res.body?.cancel();
           const location = res.headers.get("location");
           if (location === null) throw failed("redirect_without_location");
-          url = checkUrl(location, url);
+          url = checkUrl(location, url, start);
           continue;
         }
         const body = await readCapped(res, limits.maxBytes);

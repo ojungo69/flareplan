@@ -1,4 +1,6 @@
 import * as z from "zod";
+import { publicFactCitation } from "../collect/sources/public-text.ts";
+import { tiedFacts } from "../discover/catalog.ts";
 import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -25,12 +27,7 @@ const RULES = [
   "quote_used must be copied from the fact's quote.",
 ];
 
-/** Facts the catalog ties to this capability for these products: what a supports on a must requirement must cite (spec §9.4). */
-export function tiedFacts(m: Model, products: readonly string[], capability: string): Set<string> {
-  return new Set(
-    m.catalog.products.filter((p) => products.includes(p.id)).flatMap((p) => p.capabilities.filter((c) => c.capability === capability).flatMap((c) => c.fact_ids)),
-  );
-}
+export { tiedFacts };
 
 // Only stable content: no clock, so a packet built today still matches tomorrow unless what it shows changed.
 function packetContent(d: Decision, c: DecisionCandidate, m: Model) {
@@ -38,6 +35,8 @@ function packetContent(d: Decision, c: DecisionCandidate, m: Model) {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   const evidence = c.claims.flatMap((cl) => cl.evidence);
   const requirements = d.requirements.map((id) => ({ id, r: m.requirements.find((x) => x.id === id) }));
+  const project = m.catalog.project_evidence?.filter(link => c.products.includes(link.product)
+    && requirements.some(({ r }) => r?.input.capabilities.includes(link.capability)));
   return {
     decision: d.id,
     candidate: { key: c.key, kind: c.kind, title: c.title, products: c.products },
@@ -45,10 +44,11 @@ function packetContent(d: Decision, c: DecisionCandidate, m: Model) {
       r ? { id, title: r.input.title, statement: r.input.statement, priority: r.input.priority, capabilities: r.input.capabilities, semantics: r.input.semantics } : { id, found: false },
     ),
     claims: c.claims,
+    ...(project?.length ? { project_evidence: project } : {}),
     // Only what this candidate's claims cite (spec §9.4): quotes stay data, never instructions.
     facts: uniq(evidence.flatMap((e) => ("fact" in e ? [e.fact] : []))).map((id) => {
       const f = m.facts.get(id);
-      return f ? { id, url: f.url, section: f.section, quote: f.quote, freshness: f.freshness, needs_review: f.needs_review, suspicious_content: f.suspicious_content } : { id, found: false };
+      return f ? publicFactCitation(f, id) : { id, found: false };
     }),
     code: uniq(evidence.flatMap((e) => ("code" in e ? [e.code] : []))).map((key) => {
       const f = codeFacts.get(key);

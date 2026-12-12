@@ -110,6 +110,10 @@ export function renderReportHtml(doc: ReportDocument, redact: (s: string) => str
       parts.push(`<h4>${esc(x.facts)}</h4><ul>${dd.facts.map((id) => {
         const f = factById.get(id);
         const marks = f ? [f.needs_review ? x.needsReview : "", f.suspicious_content ? x.suspicious : "", edited(`ledger/facts/${id}.json`) ? x.edited : ""].filter((m) => m !== "").map((m) => ` <strong>[${esc(m)}]</strong>`).join("") : "";
+        if (f?.source_text) {
+          const withheld = doc.lang === "ja" ? "非公開情報を含むため原文を省略" : "private source text withheld";
+          return `<li>${esc(id)} (${esc(f.freshness)})${marks} ${withheld}</li>`;
+        }
         return f
           ? opts?.omitExternalText
             ? `<li>${esc(id)} (${esc(f.freshness)})${marks} ${esc(x.source)}: ${link(f.url, esc, clean)} <em>(${esc(x.seeUntrusted)})</em></li>`

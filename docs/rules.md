@@ -20,7 +20,7 @@
 | `account.resource-exists` | deterministic | reviewed | 12 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
-| `evidence.integrity` | deterministic | reviewed | 17 | Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown. |
+| `evidence.integrity` | deterministic | reviewed | 18 | Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected. |
 | `config.coverage` | deterministic | reviewed | 6 | Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name. |
 | `kv.atomic-requirement` | heuristic | reviewed | 31 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
 | `queues.batch-redelivery` | heuristic | reviewed | 54 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
@@ -139,11 +139,11 @@ Facts it rests on:
 
 ## `evidence.integrity`
 
-Every fact, code key and account observation a recorded decision cites still resolves. A missing one fails, unless it is a code key only the claims of candidates not selected cite that resolved when the decision was recorded; one that is not current or cannot be checked is unknown.
+Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected.
 
-- deterministic, reviewed, version 17.
+- deterministic, reviewed, version 18.
 - Products: none (it checks FlarePlan's own records).
-- Reads: decisions, facts, code, account.
+- Reads: decisions, facts, code, account, requirements, catalog.
 
 Limits:
 
@@ -153,6 +153,7 @@ Limits:
 - A code key whose file the code scan could not examine is unknown, never fail.
 - A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.
 - A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.
+- A selected option supporting a must requirement with a project-specific capability needs a cited fact linked to that capability for one of its products. Losing the last such link makes its evidence unknown.
 
 ## `config.coverage`
 

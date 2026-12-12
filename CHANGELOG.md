@@ -6,7 +6,18 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
+
+- Search and compare all observed entries from the Cloudflare Docs Directory, documentation index and commercial product portfolio through `products list`,
+  `products search` and `products compare`. Each comparison reports its actual source coverage. Offline clients
+  use a dated snapshot. A daily workflow checks the live indexes for changes and a weekly probe measures research coverage for every listing.
+- `flareplan-mcp` provides local stdio access for Codex, Claude Code, Grok Build and Antigravity. It supports
+  workspace-free product research and a repository-pinned workflow for requirements, proposals and decision review.
+- A project reviewer can link product-page evidence to a `project-*` capability, reuse it in comparisons and
+  withdraw it. A changed or unreadable source keeps the capability unverified. When a selected service loses the
+  last approved citation supporting a required project capability, `check` and `next` request another review.
 
 - A requirement for Git-compatible repositories can select Cloudflare Artifacts using its documented Git
   operations and its GA announcement as separate facts. The seed builder now loads dated research batches.
@@ -17,6 +28,9 @@ All notable changes to FlarePlan are recorded here. The format follows
   carry separate source coverage and leave existing capability judgments intact.
 
 ### Fixed
+
+- Private text in fetched source material is withheld from new facts and public evidence output. Rechecks retain
+  the last verified quotation when a current page cannot be safely quoted. Existing record IDs and history remain available.
 
 - `binding.declared-vs-used` (version 44) keeps the run open for a computed binding name or an env handoff the
   scanner cannot follow in a direct local or package call. Its scope lists the source locations. Destructuring
@@ -354,6 +368,7 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ojungo69/flareplan/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ojungo69/flareplan/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ojungo69/flareplan/releases/tag/v0.1.0

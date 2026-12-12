@@ -346,10 +346,11 @@ export type ProposalBaseStatus = "compared" | "not_found" | "rebased";
  */
 export async function reviewProposal(
   root: StateRoot,
-  file: string,
+  file: string | Pick<Awaited<ReturnType<typeof readAgentJson>>, "value" | "arg" | "path" | "rawDigest">,
   opts: { now: string; rebase?: boolean; lang?: MadrLang },
 ): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string; base: ProposalBaseStatus }> {
-  const { value, arg, path, rawDigest } = await readAgentJson(root, file, "a proposal JSON file");
+  // MCP has already opened the fixed scaffold and checked its digest. Review those exact bytes.
+  const { value, arg, path, rawDigest } = typeof file === "string" ? await readAgentJson(root, file, "a proposal JSON file") : file;
   const model = await loadModel(root, { now: opts.now });
   const [first, ...rest] = validateProposal(value, model);
   if (first) throw new FlareplanError(first.code, first, rest);

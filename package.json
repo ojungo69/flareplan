@@ -1,6 +1,6 @@
 {
   "name": "flareplan",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Compare Cloudflare service designs against project requirements and revisit them as services change",
   "keywords": [
     "cloudflare",
@@ -12,6 +12,7 @@
     "static-analysis",
     "claude-code",
     "coding-agents",
+    "model-context-protocol",
     "cli"
   ],
   "homepage": "https://github.com/ojungo69/flareplan#readme",
@@ -30,13 +31,15 @@
   },
   "packageManager": "pnpm@12.28.0",
   "bin": {
-    "flareplan": "dist/cli.js"
+    "flareplan": "dist/cli.js",
+    "flareplan-mcp": "dist/mcp.js"
   },
   "files": [
     "dist/",
     "catalog/",
     "plugin/",
     ".claude-plugin/",
+    "docs/mcp-clients.md",
     "NOTICE",
     "README.ja.md"
   ],
@@ -54,6 +57,7 @@
     "docs:rules": "node scripts/rules-doc.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
     "jsonc-parser": "3.3.1",
     "oxc-parser": "0.161.0",
     "sax": "1.6.1",
@@ -62,6 +66,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
     "@types/node": "26.6.11",
     "@types/sax": "1.2.7",
     "typescript": "7.0.2",

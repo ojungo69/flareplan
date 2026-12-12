@@ -1,6 +1,7 @@
 import { type AddInput, addFact, disagreeing, listFacts, QuoteNotFoundError, syncFacts, topicOf } from "../collect/sources/facts.ts";
-import { fetchPage } from "../collect/sources/fetcher.ts";
+import { fetchSourcePage } from "../collect/sources/fetcher.ts";
 import { pageSentences, splitSections } from "../collect/sources/markdown.ts";
+import { isShareableSourceText } from "../collect/sources/public-text.ts";
 import { isSuspicious } from "../collect/sources/suspicious.ts";
 import { makeAction } from "../core/actions.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -8,7 +9,7 @@ import { openLedger } from "../core/ledger.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { SourceFact } from "../core/schema/records.ts";
 import { type Command, type CommandOutput, type Flags, runCommand, stateRootFor } from "./context.ts";
-import { factUntrusted } from "./facts.ts";
+import { factOutput } from "./facts.ts";
 
 // flareplan sources add <url> --key <key> --quote <text> --claim <text> [--applies-to <text>]
 //                  sources sync
@@ -65,20 +66,26 @@ export const sources: Command = (argv, ctx) =>
   runCommand(ctx, "sources", argv, OWN, async ({ flags, positionals: [sub, ...args] }): Promise<CommandOutput> => {
     usage(sub, args, flags);
     if (sub === "show") {
-      const { url, body } = await fetchPage(ctx.fetcher, args[0]!);
+      const { url, body } = await fetchSourcePage(ctx.fetcher, args[0]!);
       const grep = str(flags.grep)?.toLowerCase();
       const lines = grep === undefined
         ? splitSections(body).flatMap((s) => (s.heading ? [{ heading: s.heading, text: s.heading }] : []))
         : pageSentences(body).filter((s) => s.text.toLowerCase().includes(grep));
-      const untrusted: Untrusted[] = lines.slice(0, MAX_LINES).map((l) => ({ source: `${url.href}#${l.heading}`, provenance: "documented", text: l.text }));
+      const visible = lines.filter(l => isShareableSourceText(l.heading) && isShareableSourceText(l.text));
+      const untrusted: Untrusted[] = visible.slice(0, MAX_LINES).map((l) => ({ source: `${url.href}#${l.heading}`, provenance: "documented", text: l.text }));
       const what = grep === undefined ? "headings" : "matching sentences";
+      const summary = [`${lines.length} ${what}`];
+      if (visible.length < lines.length) summary.push(`${lines.length - visible.length} private entries withheld`);
+      if (visible.length > MAX_LINES) summary.push(`first ${MAX_LINES} in untrusted`);
       return {
         parts: {
-          results: [{ url: url.href, [grep === undefined ? "headings" : "matches"]: lines.length, suspicious_content: isSuspicious(body) }],
+          results: [{ url: url.href, [grep === undefined ? "headings" : "matches"]: lines.length, suspicious_content: isSuspicious(body),
+            ...(visible.length !== lines.length ? { withheld: lines.length - visible.length } : {}),
+          }],
           actions: [],
           errors: [],
           untrusted,
-          summary: `${lines.length} ${what}${lines.length > MAX_LINES ? `, first ${MAX_LINES} in untrusted` : ""}`,
+          summary: summary.join(", "),
         },
       };
     }
@@ -90,6 +97,20 @@ export const sources: Command = (argv, ctx) =>
       const counts = (["current", "stale", "conflict", "unavailable"] as const).map((fr) => `${fr} ${n((r) => r.freshness === fr)}`).join(", ");
       const synced = new Set(syncedRows.map((r) => r.id));
       const actions = conflictActions((await listFacts(ledger)).filter((f) => synced.has(f.id)));
+      const scopeFailures = syncedRows.filter(row => row.reason === "different_product_or_index" || row.reason === "live_index_incomplete" || row.reason === "product_redirect_host");
+      if (scopeFailures.length) actions.push(makeAction("sources.sync:product-scope", {
+        kind: "fetch_source", actor: "either", blocking: scopeFailures.map(row => row.id), template: "source.product-scope",
+        argv: ["sources", "sync"], options: ["Retry the official indexes or inspect catalog links and withdraw an obsolete association."],
+        doneWhen: "each affected source has verified product ownership or its obsolete link is removed and its source is rechecked",
+      }));
+      for (const row of syncedRows.filter(r => r.reason === "private_source_text" || r.reason === "private_source_url")) {
+        actions.push(makeAction(`sources.sync:${row.id}:private-text`, {
+          kind: "fetch_source", actor: "either", blocking: [row.id], template: "source.private-passage",
+          argv: ["sources", "sync"],
+          options: ["Retry when the source provides a public passage. A person may retire the fact if its passage stays private."],
+          doneWhen: `fact ${row.id} is verified against a public passage or retired with facts retire`,
+        }));
+      }
       return { parts: { results: rows, actions, errors: [], summary: `synced ${syncedRows.length} facts: ${counts}; needs_review ${n((r) => r.needs_review)}; changed ${n((r) => r.changed)}` } };
     }
     // Missing flags stay undefined: addFact validates its input and names each missing field.
@@ -104,10 +125,9 @@ export const sources: Command = (argv, ctx) =>
       const aside = fact.set_aside ? `; set aside for ${fact.set_aside.kept}` : fact.retired ? "; retired" : "";
       return {
         parts: {
-          results: [fact, ...peers],
+          ...factOutput([fact, ...peers]),
           actions: conflictActions(all.filter((f) => topicOf(f) === topicOf(fact))),
           errors: [],
-          untrusted: factUntrusted([fact, ...peers]),
           // The peer list goes last: the summary is clipped at 300 characters, and results name every peer.
           summary: `${fact.id}: ${fact.freshness}${aside}${suspicious}; ${NUMBERS_ONLY}${conflict}`,
         },

@@ -137,3 +137,10 @@ describe("help", () => {
     }
   });
 });
+
+
+it("labels only the catalog operations that require a person", () => {
+  const help = HELP.catalog!;
+  expect(help.personOnly).toBeUndefined();
+  expect(help.usage.filter(line => line.includes("(person-only)")).map(line => line.split(" ")[2])).toEqual(["link", "unlink"]);
+});

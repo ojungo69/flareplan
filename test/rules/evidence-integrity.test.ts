@@ -10,7 +10,7 @@ import { makeId } from "../../src/core/ids.ts";
 import { applyJudgments, buildPacket } from "../../src/protocol/packet.ts";
 import { reviewProposal } from "../../src/protocol/review.ts";
 import type { CodeSnapshot } from "../../src/core/schema/code.ts";
-import { Decision, type SourceFact } from "../../src/core/schema/records.ts";
+import { Decision, Requirement, type SourceFact } from "../../src/core/schema/records.ts";
 import { evidenceIntegrity } from "../../src/rules/evidence-integrity.ts";
 import { staleCodeDeps } from "../../src/rules/heuristic-support.ts";
 import { obligationFile, obligationKey } from "../../src/rules/templates.ts";
@@ -28,6 +28,24 @@ const run = (evidence: Ref[], over: Parameters<typeof model>[0] = {}) => evidenc
 const inSnapshot = `${account.id}:kv_namespace/00000000000000000000000000000001`;
 
 describe("evidence.integrity (spec §9.2)", () => {
+  it("rechecks accepted support for a selected project must without treating other judgments as accepted support", () => {
+    const req = Requirement.parse(JSON.parse(readFileSync(fileURLToPath(new URL("../../fixtures/schema/Requirement.json", import.meta.url)), "utf8")));
+    req.input.capabilities = ["project-isolation"];
+    const d: Decision = decision([{ fact: "SF-kv-no-atomic" }]);
+    d.candidates[0]!.claims[0]!.verdict = "insufficient";
+    const judgment: Decision["judgments"][number] = {
+      about: { requirement: req.id, candidate: d.selected }, verdict: "supports", reasoning: "The source describes isolation.",
+      evidence: [{ fact: "SF-kv-no-atomic" }], accepted: true, reason: null,
+    };
+    const evaluate = () => evidenceIntegrity.evaluate(model({ requirements: [req], decisions: [d] }))[0]!;
+    d.judgments = [{ ...judgment, accepted: false }];
+    expect(evaluate().status).toBe("pass");
+    d.judgments = [judgment];
+    expect(evaluate()).toMatchObject({ status: "unknown", freshness: "current", actions: [{ why: { template: "selected_project_capability_unverified" } }] });
+    req.input.priority = "should";
+    expect(evaluate().status).toBe("pass");
+  });
+
   it("passes when every fact, code key and observation resolves", () => {
     expect(run([{ fact: "SF-kv-no-atomic" }, { code: "env.use:src/index.ts#BOOKINGS" }, { observation: inSnapshot }])).toMatchObject([{ status: "pass", freshness: "current" }]);
   });

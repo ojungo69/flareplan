@@ -1,0 +1,346 @@
+{
+  "as_of": "2026-12-12",
+  "source_sha256": "8684d53f8fefd8ee50348f05008607fa630e4a5005c6a81d6297872f56d59cec",
+  "entries": [
+    {
+      "slug": "product:access",
+      "name": "Access",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:advanced-certificate-manager",
+      "name": "Advanced Certificate Manager",
+      "category": "Network"
+    },
+    {
+      "slug": "product:agents",
+      "name": "Agents",
+      "category": "AI"
+    },
+    {
+      "slug": "product:ai-gateway",
+      "name": "AI Gateway",
+      "category": "AI"
+    },
+    {
+      "slug": "product:ai-search",
+      "name": "AI Search",
+      "category": "AI"
+    },
+    {
+      "slug": "product:ai-security-for-apps",
+      "name": "AI Security for Apps",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:analytics",
+      "name": "Analytics",
+      "category": "Network"
+    },
+    {
+      "slug": "product:api-shield",
+      "name": "API Shield",
+      "category": "Network"
+    },
+    {
+      "slug": "product:argo-smart-routing",
+      "name": "Argo Smart Routing",
+      "category": "Network"
+    },
+    {
+      "slug": "product:artifacts",
+      "name": "Artifacts",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:bot-management",
+      "name": "Bot Management",
+      "category": "Security"
+    },
+    {
+      "slug": "product:browser-isolation",
+      "name": "Browser Isolation",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:browser-run",
+      "name": "Browser Run",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:cache-reserve",
+      "name": "Cache Reserve",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:casb",
+      "name": "CASB",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:cdn",
+      "name": "CDN",
+      "category": "Network"
+    },
+    {
+      "slug": "product:china-network",
+      "name": "China Network",
+      "category": "Network"
+    },
+    {
+      "slug": "product:client-side-security",
+      "name": "Client-Side Security",
+      "category": "Security"
+    },
+    {
+      "slug": "product:containers",
+      "name": "Containers",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:custom-domain-protection",
+      "name": "Custom Domain Protection",
+      "category": "Network"
+    },
+    {
+      "slug": "product:d1",
+      "name": "D1",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:data-platform",
+      "name": "Basin",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:ddos",
+      "name": "DDoS Protection",
+      "category": "Security"
+    },
+    {
+      "slug": "product:ddos-for-web",
+      "name": "DDoS for Web",
+      "category": "Network"
+    },
+    {
+      "slug": "product:dlp",
+      "name": "Data Loss Prevention",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:dns",
+      "name": "DNS",
+      "category": "Network"
+    },
+    {
+      "slug": "product:durable-objects",
+      "name": "Durable Objects",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:email-routing",
+      "name": "Email Routing",
+      "category": "Network"
+    },
+    {
+      "slug": "product:email-security",
+      "name": "Email Security",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:email-service",
+      "name": "Email Service",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:gateway",
+      "name": "Gateway",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:hyperdrive",
+      "name": "Hyperdrive",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:images",
+      "name": "Images",
+      "category": "Media"
+    },
+    {
+      "slug": "product:k2",
+      "name": "K2",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:keyless-ssl",
+      "name": "Keyless SSL",
+      "category": "Network"
+    },
+    {
+      "slug": "product:kv",
+      "name": "KV",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:load-balancing",
+      "name": "Load Balancing",
+      "category": "Network"
+    },
+    {
+      "slug": "product:log-explorer",
+      "name": "Log Explorer",
+      "category": "Network"
+    },
+    {
+      "slug": "product:magic-transit",
+      "name": "Magic Transit",
+      "category": "Security"
+    },
+    {
+      "slug": "product:mesh",
+      "name": "Mesh",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:network-firewall",
+      "name": "Network Firewall",
+      "category": "Security"
+    },
+    {
+      "slug": "product:network-flow",
+      "name": "Network Flow",
+      "category": "Network"
+    },
+    {
+      "slug": "product:network-interconnect",
+      "name": "Network Interconnect",
+      "category": "Network"
+    },
+    {
+      "slug": "product:page-shield",
+      "name": "Page Shield",
+      "category": "Network"
+    },
+    {
+      "slug": "product:pages",
+      "name": "Cloudflare Pages",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:queues",
+      "name": "Queues",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:r2",
+      "name": "R2",
+      "category": "Storage"
+    },
+    {
+      "slug": "product:rate-limiting",
+      "name": "Rate Limiting",
+      "category": "Security"
+    },
+    {
+      "slug": "product:rdp",
+      "name": "RDP",
+      "category": "Network"
+    },
+    {
+      "slug": "product:realtime",
+      "name": "RealtimeKit",
+      "category": "Media"
+    },
+    {
+      "slug": "product:sandboxes",
+      "name": "Sandboxes",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:secure-web-gateway",
+      "name": "Secure Web Gateway",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:spectrum",
+      "name": "Spectrum",
+      "category": "Network"
+    },
+    {
+      "slug": "product:spectrum-for-minecraft",
+      "name": "Spectrum for Minecraft",
+      "category": "Network"
+    },
+    {
+      "slug": "product:ssl",
+      "name": "SSL",
+      "category": "Security"
+    },
+    {
+      "slug": "product:stream",
+      "name": "Stream",
+      "category": "Media"
+    },
+    {
+      "slug": "product:turn-sfu",
+      "name": "TURN / SFU",
+      "category": "Network"
+    },
+    {
+      "slug": "product:turnstile",
+      "name": "Turnstile",
+      "category": "Security"
+    },
+    {
+      "slug": "product:vectorize",
+      "name": "Vectorize",
+      "category": "AI"
+    },
+    {
+      "slug": "product:waf",
+      "name": "WAF",
+      "category": "Security"
+    },
+    {
+      "slug": "product:waiting-room",
+      "name": "Waiting Room",
+      "category": "Network"
+    },
+    {
+      "slug": "product:wan",
+      "name": "WAN",
+      "category": "SASE / Zero Trust"
+    },
+    {
+      "slug": "product:web3",
+      "name": "Web3",
+      "category": "AI"
+    },
+    {
+      "slug": "product:workers",
+      "name": "Workers",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:workers-ai",
+      "name": "Workers AI",
+      "category": "AI"
+    },
+    {
+      "slug": "product:workers-for-platforms",
+      "name": "Workers for Platforms",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:workers-observability",
+      "name": "Workers Observability",
+      "category": "Compute"
+    },
+    {
+      "slug": "product:workflows",
+      "name": "Workflows",
+      "category": "Compute"
+    }
+  ]
+}

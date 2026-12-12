@@ -2,10 +2,12 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { digestText } from "../../src/core/canonical.ts";
+import { projectQuote } from "../../src/collect/sources/markdown.ts";
+import { publicFactCitation } from "../../src/collect/sources/public-text.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import type { Decision } from "../../src/core/schema/records.ts";
-import { applyJudgments, buildPacket, findPacket } from "../../src/protocol/packet.ts";
+import { acceptance, applyJudgments, buildPacket, findPacket } from "../../src/protocol/packet.ts";
 import { rejects, T1, type TempRepo, tempRepo } from "./proposal-path-fixture.ts";
 
 // Each command loads the model, which runs the code scanner in a child process: allow for a loaded machine.
@@ -110,6 +112,19 @@ describe("review --packet", () => {
 });
 
 describe("review --judgments", () => {
+  it("accepts the exact formatted quotation shown for a public seed fact", async () => {
+    const model = await loadModel(t.root, { now: T1 });
+    const fact = model.facts.get("SF-api-d1-perms")!;
+    const citation = publicFactCitation(fact, fact.id);
+    expect(citation.quote).toBe(fact.quote);
+    expect(projectQuote(fact.quote)).not.toBe(fact.quote);
+    const candidate = d.candidates.find(c => c.key === "status-quo")!;
+    expect(acceptance({
+      about: about(candidate.key), verdict: "contradicts", reasoning: "The source documents the permission.",
+      evidence: [{ fact: fact.id, quote_used: citation.quote! }],
+    }, candidate, model)).toEqual({ accepted: true, reason: null });
+  });
+
   it("accepts a supports on a must requirement that cites a fact the catalog ties to every capability", async () => {
     const file = await judge("d1-conditional-update", [{ about: about("d1-conditional-update"), verdict: "supports", reasoning: "r", evidence: [{ fact: "SF-d1-conditional-update" }] }]);
     const { decision } = await applyJudgments(t.root, file, T2);

@@ -48,7 +48,7 @@ describe("report --format html through main()", { timeout: 60_000 }, () => {
     expect(s).toContain("hand-edited");
   });
 
-  it("redacts both cited quotes before preparing untrusted text for JSON", async () => {
+  it("withholds private legacy citations from HTML and from untrusted text in JSON", async () => {
     const review = await sb.run(["review", PROPOSAL, "--json"]);
     expect(review.env?.errors).toEqual([]);
     const bearer = createHash("sha256").update("flareplan fake token report-html.test.ts 1").digest("base64url").slice(0, 40);
@@ -65,10 +65,11 @@ describe("report --format html through main()", { timeout: 60_000 }, () => {
     }
     const { exit, out, env } = await sb.run(["report", "--format", "html", "--json"]);
     expect(exit).toBe(4); // Actions remain, as check says (decision 18)
-    expect(env?.untrusted).toEqual(expect.arrayContaining([
-      expect.objectContaining({ source: "SF-kv-no-atomic", text: expect.stringContaining("a".repeat(260)) }),
-      expect.objectContaining({ source: "SF-kv-last-write-wins", text: expect.stringContaining("auth: Bearer") }),
-    ]));
+    for (const id of ["SF-kv-no-atomic", "SF-kv-last-write-wins"]) {
+      expect(env?.untrusted.some(u => u.source === id)).toBe(false);
+      expect(out).toContain(id);
+    }
+    expect(out).toContain("private source text withheld");
     for (const token of [TOKEN, bearer]) expect.soft(out.includes(token.slice(0, 30))).toBe(false);
   });
 
