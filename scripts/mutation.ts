@@ -28,6 +28,22 @@ export interface Mutation extends Edit {
 
 export const MUTATIONS: Mutation[] = [
   {
+    id: "d1-update-trigger-ignored",
+    what: "a conditional D1 update keeps its mitigation even when a trigger may reset the checked column",
+    file: "src/collect/code/snapshot.ts",
+    find: '    if (write?.op === "update" && f.mitigations.length > 0 &&',
+    replace: '    if (false && write?.op === "update" && f.mitigations.length > 0 &&',
+    killers: ["test/rules/d1-unread-migrations.test.ts"],
+  },
+  {
+    id: "attest-local-inputs-unbound",
+    what: "the approval digest omits the checked runner configuration and imported local files",
+    file: "src/protocol/run-inputs.ts",
+    find: "    digest: merkle([...hashes]),",
+    replace: "    digest: merkle([]),",
+    killers: ["test/protocol/attest-inputs.test.ts"],
+  },
+  {
     id: "kv-atomic-silent",
     what: "kv.atomic-requirement no longer reports a single-winner requirement linked to a KV read-then-write (case 04)",
     file: "src/rules/kv-atomic-requirement.ts",
@@ -194,6 +210,14 @@ export const MUTATIONS: Mutation[] = [
     find: 'return projectEvidenceDigest(fact) === link.evidence_digest ? "current" : "source_changed";',
     replace: 'return "current";',
     killers: ["test/discover/project-catalog.test.ts"],
+  },
+  {
+    id: "partial-publication-read-as-complete",
+    what: "a readable publication hides a failed feed or archive page",
+    file: "src/collect/sources/publications.ts",
+    find: '  return window.examined || primaryExamined ? "partial" : "unavailable";',
+    replace: '  return window.examined || primaryExamined ? "ok" : "unavailable";',
+    killers: ["test/collect/sources/publication-archives.test.ts"],
   },
   {
     id: "mcp-stale-draft-accepted",

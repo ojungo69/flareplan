@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,6 +100,39 @@ describe("flareplan obligation waive", () => {
     expect(adr).toMatch(/: waived, none, `/);
   });
 
+  it("protects both halves of a split credential before the waiver is stored", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const key = createHash("sha256").update("fixture waiver").digest("base64url").slice(0, 40);
+    const reason = "covered elsewhere Bearer " + key.slice(0, 20) + "\n" + key.slice(20);
+    const result = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+    expect(result.exit).toBe(0);
+    const stored = await readDecision(s, decision.id);
+    expect(stored.obligations[0]!.waived_reason).toBe("covered elsewhere Bearer <redacted>");
+    const explained = await run(s, ["explain", decision.id]);
+    expect(JSON.stringify([result.env, explained.env]).includes(key.slice(-10))).toBe(false);
+  });
+
+  it("keeps adjacent short credentials out of the waiver and its explanation", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const reason = "old Bearer " + "Ax9F".repeat(5) + "\nBearer " + "qP5b".repeat(5) + "\nNext instruction";
+    const result = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+    expect(result.exit).toBe(0);
+    const stored = await readDecision(s, decision.id);
+    const expected = "old Bearer <redacted> Bearer <redacted> Next instruction";
+    expect(stored.obligations[0]!.waived_reason).toBe(expected);
+    const explained = await run(s, ["explain", decision.id]);
+    for (const out of [result.raw, explained.raw]) {
+      expect(out).toContain(expected);
+      expect(out).not.toContain("qP5b");
+    }
+    const entry = { id: "sup-0123456789ab", decision: decision.id, reason, created_at: NOW, expires_at: "2026-12-20" };
+    await writeFile(join((await s.root()).root, "suppressions.json"), JSON.stringify({ suppressions: [entry] }));
+    const preview = await withTty(true, () => run(s, ["suppress", "migrate"]));
+    expect(preview.exit).toBe(4);
+    expect(preview.env.untrusted.map((u) => u.text).join("")).toContain(expected);
+    expect(preview.raw).not.toContain("qP5b");
+  });
+
   it("requires a reason", async () => {
     const { obligation } = await seedDecision(s);
     const { exit, env } = await withTty(true, () => run(s, ["obligation", "waive", obligation.id]));
@@ -106,62 +140,90 @@ describe("flareplan obligation waive", () => {
     expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION" });
   });
 
-  it("redacts emails, contextual and hashed account IDs, home paths, and hidden-char-split tokens before persisting", async () => {
+  it("redacts email and explicit and configured account IDs in the stored and displayed waiver", async () => {
+    const hex = (label: string) => createHash("sha256").update(label).digest("hex").slice(0, 32);
+    const configured = hex("configured"), explicit = hex("labelled"), namespace = hex("namespace");
+    const contact = ["fixture", "example.invalid"].join("@");
+    await writeFile(join(s.repo, "wrangler.jsonc"), JSON.stringify({ name: "fixture", main: "src/index.ts", account_id: configured }));
     const { decision, obligation } = await seedDecision(s);
-    const knownAcct = "fedcba9876543210fedcba9876543210";
-    const ctxAcct = "0123456789abcdef0123456789abcdef";
+    const reason = "review by " + contact + " account_id=" + explicit + " project " + configured + " KV " + namespace;
+    const result = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+    expect(result.exit).toBe(0);
+    const stored = await readDecision(s, decision.id);
+    const expected = "review by <redacted> account_id=<account> project <account> KV " + namespace;
+    expect(stored.obligations[0]!.waived_reason).toBe(expected);
+    const explained = await run(s, ["explain", decision.id]);
+    for (const output of [result.raw, explained.raw]) {
+      expect(output.includes(expected)).toBe(true);
+      for (const privateText of [contact, explicit, configured]) expect(output.includes(privateText)).toBe(false);
+    }
+  });
+
+  it("redacts registry-hashed account IDs and hidden-char-split tokens before persisting", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const hex = (label: string) => createHash("sha256").update(label).digest("hex").slice(0, 32);
+    const knownAcct = hex("registry-known");
+    const ctxAcct = hex("contextual-known");
     const email = ["ops", "example.test"].join("@");
-    const homePath = ["", "Users", "example", "repo"].join("/");
     const splitToken = ["sk", "-", "0123456789", "\u200b", "abcdefghijklmno"].join("");
     await saveRegistry({ version: 1, projects: [], accounts: [{ label: "staging", hash: digestText(knownAcct) }] });
 
-    const reason = `Approved by ${email} for account_id ${ctxAcct} and bare ${knownAcct} in ${homePath} ref ${splitToken}`;
+    const reason = `Approved by ${email} for account_id ${ctxAcct} and bare ${knownAcct} ref ${splitToken}`;
     const { exit } = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
     expect(exit).toBe(0);
 
     const root = await s.root();
     const rawDecision = await readFile(join(root.ledger, "decisions", `${decision.id}.json`), "utf8");
-    for (const secret of [email, ctxAcct, knownAcct, homePath, "sk-0123456789"]) {
+    for (const secret of [email, ctxAcct, knownAcct, "sk-0123456789"]) {
       expect(rawDecision).not.toContain(secret);
     }
     const stored = await readDecision(s, decision.id);
     expect(stored.obligations[0]!.waived_reason).toBe(
-      "Approved by <redacted> for account_id <account> and bare <account> in <redacted> ref <redacted>",
+      "Approved by <redacted> for account_id <account> and bare <account> ref <redacted>",
     );
   });
 
-  it("rejects hidden-character-only reasons with E_VALIDATION", async () => {
-    const { decision, obligation } = await seedDecision(s);
-    const { exit, env } = await withTty(true, () =>
-      run(s, ["obligation", "waive", obligation.id, "--reason", "\u200b\u200c\ufeff"]),
-    );
-    expect(exit).toBe(2);
-    expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION" });
-    expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
-  });
-
-  it("rejects a reason that expands past 500 characters after redaction with E_VALIDATION", async () => {
+  it("refuses an empty or oversized cleaned waiver without writing a revision", async () => {
     const { decision, obligation } = await seedDecision(s);
     const shortEmail = ["a", "b.co"].join("@"); // 6 chars -> "<redacted>" (10 chars), +4 chars
-    const reason = `${"x".repeat(493)} ${shortEmail}`; // 500 chars raw, 504 chars after redaction
-    expect(reason.length).toBe(500);
-    const { exit, env } = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
-    expect(exit).toBe(2);
-    expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "too_long" });
-    expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+    const expanded = `${"x".repeat(493)} ${shortEmail}`; // 500 chars raw, 504 chars after redaction
+    expect(expanded.length).toBe(500);
+    for (const [reason, got] of [
+      ["\u200b", "missing"],
+      ["\u200b\u200c\ufeff", "missing"],
+      ["r".repeat(489) + " Bearer x", "too_long"],
+      [expanded, "too_long"],
+    ] as const) {
+      const result = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+      expect(result.exit).toBe(2);
+      expect(result.env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: "--reason", got });
+      expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+    }
   });
 
-  it("rejects reasons where a home path survives redaction with E_VALIDATION", async () => {
+  it("keeps the home path guard when cleaning a waiver", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const reason = ["", "Users", "fixture-person", "private"].join("/");
+    const result = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+    expect(result.exit).toBe(0);
+    expect(result.raw).not.toContain("fixture-person");
+    expect((await readDecision(s, decision.id)).obligations[0]!.waived_reason).toBe("<redacted>");
+  });
+
+  it("redacts custom home paths configured via setHome before persisting", async () => {
     const { decision, obligation } = await seedDecision(s);
     const customHome = ["", "srv", "custom-user"].join("/");
     setHome(customHome);
     try {
-      const { exit, env } = await withTty(true, () =>
+      const result = await withTty(true, () =>
         run(s, ["obligation", "waive", obligation.id, "--reason", `verified under ${customHome}/repo`]),
       );
-      expect(exit).toBe(2);
-      expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "contains_home_path" });
-      expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+      expect(result.exit).toBe(0);
+      expect(result.raw).not.toContain("custom-user");
+      const root = await s.root();
+      const rawDecision = await readFile(join(root.ledger, "decisions", `${decision.id}.json`), "utf8");
+      expect(rawDecision).not.toContain("custom-user");
+      expect((await readDecision(s, decision.id)).obligations[0]!.waived_reason).toBe("<redacted>");
     } finally {
       setHome(null);
     }

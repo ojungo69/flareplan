@@ -24,7 +24,7 @@ it("can import the hook when argv[1] does not exist", () => {
 });
 
 const LAUNCHER = fileURLToPath(new URL("../../plugin/scripts/flareplan-hook", import.meta.url));
-const HOOKS_JSON = fileURLToPath(new URL("../../plugin/hooks/hooks.json", import.meta.url));
+const HOOKS_JSON = fileURLToPath(new URL("../../plugin/hooks/claude.json", import.meta.url));
 
 type Event = "SessionStart" | "PostToolUse";
 const input = (event: Event, cwd: string, extra: object = {}) => JSON.stringify({ session_id: "s1", transcript_path: "/nowhere/t.jsonl", cwd, hook_event_name: event, ...extra });
@@ -290,7 +290,12 @@ describe("the launcher plugin/scripts/flareplan-hook", () => {
   });
 });
 
-describe("plugin/hooks/hooks.json", () => {
+describe("the Claude-only hooks manifest", () => {
+  it("is loaded explicitly by Claude Code and stays out of other hosts' default hook location", async () => {
+    const manifest = JSON.parse(await readFile(new URL("../../plugin/.claude-plugin/plugin.json", import.meta.url), "utf8"));
+    expect(manifest.hooks).toBe("./hooks/claude.json");
+    await expect(stat(new URL("../../plugin/hooks/hooks.json", import.meta.url))).rejects.toMatchObject({ code: "ENOENT" });
+  });
   it("registers SessionStart and PostToolUse (Edit|Write) command hooks that run the launcher by absolute path, within 10 s", async () => {
     const config = JSON.parse(await readFile(HOOKS_JSON, "utf8")) as { hooks: Record<string, { matcher?: string; hooks: Record<string, unknown>[] }[]> };
     expect(Object.keys(config.hooks).sort()).toEqual(["PostToolUse", "SessionStart"]);

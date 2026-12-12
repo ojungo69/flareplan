@@ -8,11 +8,12 @@ import { KEY_MAX, KEY_RE, makeId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
 import type { StateRoot } from "../core/paths.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
-import { type Judgment, JudgmentsInput } from "../core/schema/inputs.ts";
+import { JudgmentsInput } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import { parseInput } from "../core/schema/parse.ts";
-import type { CheckResult, Decision, DecisionCandidate, DecisionJudgment, SourceFact } from "../core/schema/records.ts";
+import type { CheckResult, Decision, DecisionCandidate, DecisionJudgment } from "../core/schema/records.ts";
 import type { MadrLang } from "../report/madr.ts";
+import { acceptance, currentAcceptance } from "./acceptance.ts";
 import { codeFile } from "./proposal.ts";
 import { checkAndWriteAdr, readAgentJson } from "./review.ts";
 
@@ -27,7 +28,7 @@ const RULES = [
   "quote_used must be copied from the fact's quote.",
 ];
 
-export { tiedFacts };
+export { acceptance, tiedFacts };
 
 // Only stable content: no clock, so a packet built today still matches tomorrow unless what it shows changed.
 function packetContent(d: Decision, c: DecisionCandidate, m: Model) {
@@ -101,29 +102,6 @@ export function findPacket(m: Model, packet: string): { d: Decision; c: Decision
   return hit;
 }
 
-const norm = (s: string) => s.replace(/\s+/g, " ").trim();
-const quoted = (f: SourceFact, q: string) => norm(q) !== "" && (norm(f.quote).includes(norm(q)) || norm(f.context).includes(norm(q)));
-
-/**
- * FlarePlan's verdict on the agent's judgment, recorded beside it: the agent's own verdict is never rewritten.
- * explain computes it again against the current facts; a fact gone since then reads as not current.
- */
-export function acceptance(j: Judgment, c: DecisionCandidate, m: Model): { accepted: boolean; reason: string | null } {
-  const facts = j.evidence.flatMap((e) => ("fact" in e ? [{ id: e.fact, quote: e.quote_used }] : []));
-  const stale = facts.find((e) => m.facts.get(e.id)?.freshness !== "current");
-  if (stale) return { accepted: false, reason: `fact_not_current:${stale.id}` };
-  const misquoted = facts.find((e) => e.quote !== undefined && !quoted(m.facts.get(e.id)!, e.quote));
-  if (misquoted) return { accepted: false, reason: `quote_not_in_fact:${misquoted.id}` };
-  const r = m.requirements.find((x) => x.id === j.about.requirement);
-  if (!r) return { accepted: false, reason: "requirement_not_found" };
-  if (j.verdict === "supports" && r.input.priority === "must") {
-    // Every capability must be backed, each by a fact the catalog ties to it for one of the candidate's products.
-    const uncovered = r.input.capabilities.length === 0 ? "none" : r.input.capabilities.find((cap) => !facts.some((e) => tiedFacts(m, c.products, cap).has(e.id)));
-    if (uncovered !== undefined) return { accepted: false, reason: `no_capability_fact:${uncovered}` };
-  }
-  return { accepted: true, reason: null };
-}
-
 /**
  * flareplan review --judgments <file> (spec §9.4 steps 2-4): checks the agent's judgments against the packet they
  * answer, records them in the decision beside FlarePlan's acceptance, re-checks and rewrites the ADR. A judgment
@@ -134,7 +112,7 @@ export async function applyJudgments(
   file: string,
   now: string,
   lang: MadrLang = "en",
-): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string }> {
+): Promise<{ decision: Decision; current: DecisionJudgment[]; results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string }> {
   const { value, rel } = await readAgentJson(root, file, "a judgments JSON file");
   const input = parseInput(JudgmentsInput, value, rel);
   const m = await loadModel(root, { now });
@@ -143,6 +121,15 @@ export async function applyJudgments(
   const codeKeys = m.code.facts.map((f) => f.key);
   const problems: ErrorInfo[] = [];
   const seen = new Set<string>();
+  const earlier = new Map(d.judgments.filter(j => j.about.candidate === c.key).map(j => [j.about.requirement, j]));
+  const replay = input.judgments.map(j => {
+    const previous = earlier.get(j.about.requirement);
+    if (previous?.accepted) {
+      const { about, verdict, reasoning, evidence } = previous;
+      if (digest({ about, verdict, reasoning, evidence }) === digest(j)) return previous;
+    }
+    return undefined;
+  });
   for (const [i, j] of input.judgments.entries()) {
     const at = `/judgments/${i}`;
     if (j.about.candidate !== c.key) problems.push({ code: "E_VALIDATION", path: `${at}/about/candidate`, expected: "the candidate of this packet", got: j.about.candidate, allowed: [c.key] });
@@ -151,6 +138,8 @@ export async function applyJudgments(
     }
     if (seen.has(j.about.requirement)) problems.push({ code: "E_VALIDATION", path: `${at}/about/requirement`, expected: "one judgment per requirement", got: j.about.requirement });
     seen.add(j.about.requirement);
+    // On exact replay the historic evidence stays recorded. currentAcceptance reports any missing reference.
+    if (replay[i]) continue;
     for (const [k, e] of j.evidence.entries()) {
       if ("fact" in e && !m.facts.has(e.fact)) {
         problems.push({ code: "E_UNKNOWN_FACT", path: `${at}/evidence/${k}/fact`, expected: "a fact flareplan knows (add new evidence with flareplan sources add)", got: e.fact, did_you_mean: didYouMean(e.fact, factIds) });
@@ -163,11 +152,16 @@ export async function applyJudgments(
   const [first, ...rest] = problems;
   if (first) throw new FlareplanError(first.code, first, rest);
 
-  const judged = input.judgments.map((j) => ({ ...j, ...acceptance(j, c, m) }));
+  const judged = input.judgments.map((j, i) => replay[i] ?? { ...j, ...acceptance(j, c, m) });
   const replaced = (x: DecisionJudgment) => x.about.candidate === c.key && seen.has(x.about.requirement);
   // Keyed by requirement, so the same judgments in another order are the same.
   const byRequirement = (js: readonly DecisionJudgment[]) => digest(Object.fromEntries(js.map((j) => [j.about.requirement, j])));
-  if (byRequirement(d.judgments.filter(replaced)) === byRequirement(judged)) return { decision: d, ...(await checkAndWriteAdr(root, m, d, lang)) };
+  const finish = async (decision: Decision) => ({
+    decision,
+    current: decision.judgments.map(j => ({ ...j, ...currentAcceptance(j, decision, m) })),
+    ...(await checkAndWriteAdr(root, m, decision, lang)),
+  });
+  if (byRequirement(d.judgments.filter(replaced)) === byRequirement(judged)) return finish(d);
   const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
   // A human review did not see these judgments: the decision keeps its status, its review goes back to draft.
   const decision = await (await openLedger(root)).write(
@@ -175,5 +169,5 @@ export async function applyJudgments(
     { ...content, review: "draft", judgments: [...d.judgments.filter((x) => !replaced(x)), ...judged] },
     { expectRevision: revision, actor: "agent", now },
   );
-  return { decision, ...(await checkAndWriteAdr(root, m, decision, lang)) };
+  return finish(decision);
 }

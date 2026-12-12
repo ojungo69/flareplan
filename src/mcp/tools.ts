@@ -1,3 +1,4 @@
+import { Recommendation } from "../commands/recommend.ts";
 import { isShareableSourceUrl } from "../collect/sources/public-text.ts";
 import { ProtocolError, ProtocolErrorCode, Server, type CallToolResult, type Tool } from "@modelcontextprotocol/server";
 import * as z from "zod";
@@ -12,14 +13,25 @@ import { shareable } from "./inputs.ts";
 
 const query = z.string().trim().min(1).max(300);
 const slug = z.string().min(1).max(500).refine(isProductId).describe("A listing ID returned by flareplan_products, such as d1 or product:rdp.");
+const archiveFilters = {
+  archive: z.boolean().optional().describe("Also read the first four Changelog pages and a page of official Blog articles. Requires --allow-network."),
+  archive_page: z.int().positive().optional().describe("Blog archive page from blog.archive.next_page. Requires archive. Start each page at publication_offset 0."),
+  publication_offset: z.int().nonnegative().optional().describe("Show up to five matching publications per source from this offset, using a source's next_offset and the same query and archive page."),
+};
 const updates = {
+  ...archiveFilters,
   updates: z.boolean().optional().describe("Include recent official announcements."),
   query: z.string().trim().min(1).max(100).optional().describe("Filter the announcements locally."),
 };
-const updatesArgs = ({ query, updates }: { query?: string; updates?: boolean }) => {
-  if (query) return [`--grep=${query}`];
-  return updates ? ["--updates"] : [];
-};
+interface PublicationFilters { query?: string; updates?: boolean; archive?: boolean; archive_page?: number; publication_offset?: number }
+function updatesArgs(filters: PublicationFilters) {
+  const args = filters.query ? [`--grep=${filters.query}`] : [];
+  if (filters.archive) args.push("--archive");
+  else if (filters.updates) args.push("--updates");
+  if (filters.archive_page !== undefined) args.push(`--archive-page=${filters.archive_page}`);
+  if (filters.publication_offset !== undefined) args.push(`--publication-offset=${filters.publication_offset}`);
+  return args;
+}
 
 function schemaOf(schema: z.ZodObject): Tool["inputSchema"] {
   const json = z.toJSONSchema(schema, {
@@ -66,28 +78,44 @@ export function createServer(options: McpOptions) {
 
   const network = options.allowNetwork;
   const offline = network ? [] : ["--offline"];
+  tool("recommend", "Compare Cloudflare designs against a goal, existing products and plan. Check recent alternatives, useful combinations and blockers. No account access.",
+    Recommendation, true, network, async input => {
+      if (input.archive && !network) return failure("recommend", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network for archives" }));
+      return invoke(options, "recommend", [
+        ...offline, ...(input.ga_only ? ["--ga-only"] : []), ...(input.archive ? ["--archive"] : []), ...(input.project ? ["--project"] : []),
+        ...(input.query ? [`--query=${input.query}`] : []), ...(input.requirement ? [`--requirement=${input.requirement}`] : []),
+        ...(input.roles ? [`--roles=${input.roles.join(",")}`] : []),
+        ...(input.current_products ? [`--current=${input.current_products.join(",")}`] : []),
+        ...(input.workers_plan ? [`--workers-plan=${input.workers_plan}`] : []),
+        ...(input.zone_plan ? [`--zone-plan=${input.zone_plan}`] : []),
+      ], Boolean(input.project || input.requirement));
+    });
   tool("products", "List Cloudflare products, or search by a local requirement. Use offset to page through the listings.", z.strictObject({
-    query: query.optional(), offset: z.int().nonnegative().optional(), limit: z.int().min(1).max(100).optional(),
+    ...archiveFilters, query: query.optional(), offset: z.int().nonnegative().optional(), limit: z.int().min(1).max(100).optional(),
     updates: z.boolean().optional().describe("Also search official announcements for this query. Requires --allow-network."),
-  }), true, network, async ({ query, offset, limit, updates }) => {
-    if (updates && !network) return failure("products", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network to read current announcements" }));
-    if (updates && !query) return failure("products", new FlareplanError("E_VALIDATION", { path: "query", expected: "a search term for current announcements" }));
+  }), true, network, async ({ query, offset, limit, ...filters }) => {
+    if ((filters.updates || filters.archive) && !network) return failure("products", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network to read current announcements or refresh sources" }));
+    if ((filters.updates || filters.archive) && !query) return failure("products", new FlareplanError("E_VALIDATION", { path: "query", expected: "a search term for current announcements" }));
     return invoke(options, "products", [
-      ...(query ? ["search", `--query=${query}`] : ["list"]), ...offline, ...(updates ? ["--updates"] : []),
+      ...(query ? ["search", `--query=${query}`] : ["list"]), ...offline, ...updatesArgs(filters),
       ...(offset === undefined ? [] : [`--offset=${offset}`]), ...(limit === undefined ? [] : [`--limit=${limit}`]),
     ]);
   });
   tool("compare", "Compare evidence for up to five product slugs. A matching phrase alone does not verify a capability.", z.strictObject({
     products: z.array(slug).min(1).max(5).refine((slugs) => new Set(slugs).size === slugs.length), query: query.optional(),
-  }), true, network, ({ products, query }) => invoke(options, "products", ["compare", ...offline, ...(query ? [`--query=${query}`] : []), "--", ...products]));
+    verify: z.boolean().optional().describe("Recheck catalog quotations for the inferred capabilities and documented gaps. Requires query and network access."),
+  }), true, network, async ({ products, query, verify }) => {
+    if (verify && !network) return failure("compare", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network to verify catalog evidence" }));
+    return invoke(options, "products", ["compare", ...offline, ...(verify ? ["--verify"] : []), ...(query ? [`--query=${query}`] : []), "--", ...products]);
+  });
 
-  if (options.repo) {
+  if (options.repo && !options.adviceOnly) {
     const repo = (cmd: string, args: string[]) => invoke(options, cmd, args, true);
-    function research(command: "discover" | "changes", filters: { updates?: boolean; query?: string }, tail: string[] = []) {
-      if (!network && (filters.updates || filters.query)) return Promise.resolve(failure(command, new FlareplanError("E_NOT_ALLOWED", {
-        expected: "a server started with --allow-network to read current announcements",
+    function research(command: "discover" | "changes", filters: PublicationFilters & { refresh_sources?: boolean }, tail: string[] = []) {
+      if (!network && (filters.updates || filters.query || filters.archive || filters.refresh_sources)) return Promise.resolve(failure(command, new FlareplanError("E_NOT_ALLOWED", {
+        expected: "a server started with --allow-network to read current announcements or refresh sources",
       })));
-      return repo(command, [...offline, ...updatesArgs(filters), ...tail]);
+      return repo(command, [...offline, ...updatesArgs(filters), ...(filters.refresh_sources ? ["--refresh-sources"] : []), ...tail]);
     }
     tool("start", "Record a requirement in the selected repository and create or reuse its proposal scaffold.", z.strictObject({
       requirement: z.string().trim().min(1).max(2000),
@@ -107,7 +135,9 @@ export function createServer(options: McpOptions) {
     tool("explain", "Read a recorded decision, its evidence and its reconsideration conditions.", z.strictObject({
       decision: DecId,
     }), false, false, ({ decision }) => repo("explain", ["--", decision]));
-    tool("changes", "Re-evaluate decisions, record impacts and optionally search current Cloudflare announcements.", z.strictObject(updates), false, network,
+    tool("changes", "Re-evaluate decisions, record impacts and optionally search current Cloudflare announcements.", z.strictObject({
+      ...updates, refresh_sources: z.boolean().optional().describe("Refresh recorded sources and cited catalog facts before checking decisions. Requires network access."),
+    }), false, network,
       (filters) => research("changes", filters));
     tool("draft", "Read the data-only proposal and digest for a scaffold. Its key is the filename in start's scaffold result, without .json.", z.strictObject({
       key: Key,

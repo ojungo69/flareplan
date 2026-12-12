@@ -28,6 +28,18 @@ const run = (evidence: Ref[], over: Parameters<typeof model>[0] = {}) => evidenc
 const inSnapshot = `${account.id}:kv_namespace/00000000000000000000000000000001`;
 
 describe("evidence.integrity (spec §9.2)", () => {
+  it("keeps a current quote with a changed context open until a person reviews it", () => {
+    const id = "SF-d1-conditional-update";
+    const facts = new Map(seed);
+    facts.set(id, { ...facts.get(id)!, needs_review: true });
+    const [result] = run([{ fact: id }], { facts });
+    expect(result).toMatchObject({
+      status: "unknown", freshness: "current",
+      actions: [{ actor: "user", do: { argv: ["flareplan", "facts", "review", id] } }],
+    });
+    expect(run([{ fact: id }])[0]?.status).toBe("pass");
+  });
+
   it("rechecks accepted support for a selected project must without treating other judgments as accepted support", () => {
     const req = Requirement.parse(JSON.parse(readFileSync(fileURLToPath(new URL("../../fixtures/schema/Requirement.json", import.meta.url)), "utf8")));
     req.input.capabilities = ["project-isolation"];
@@ -138,7 +150,7 @@ describe("evidence.integrity (spec §9.2)", () => {
     expect(action({}).why.params).toMatchObject({ fact: "SF-kv-no-atomic", kept: "SF-kv-last-write-wins" });
     expect(action({}).done_when).toContain("with the fact that was kept");
     // Each unusable on its own account: stale, retired, set aside for yet another fact, or gone from the ledger.
-    const unusable = [{ freshness: "stale" as const }, { retired: { at: NOW, reason: "r" } }, { set_aside: { at: NOW, kept: "SF-d1-conditional-update", reason: "r" } }, null];
+    const unusable = [{ needs_review: true }, { freshness: "stale" as const }, { retired: { at: NOW, reason: "r" } }, { set_aside: { at: NOW, kept: "SF-d1-conditional-update", reason: "r" } }, null];
     for (const kept of unusable) {
       const a = action(kept);
       expect(a.why.params, JSON.stringify(kept)).not.toHaveProperty("kept");

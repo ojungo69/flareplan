@@ -3,7 +3,7 @@ import { FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
 import { containsHomePath } from "../core/paths.ts";
-import { cleanStoredReason } from "../core/redact.ts";
+import { cleanStoredReason, redactField } from "../core/redact.ts";
 import type { Obligation } from "../core/schema/records.ts";
 import { findObligation, remoteAllowedUntrusted, shownRemoteAllowed } from "../protocol/attest.ts";
 import { requireTty } from "../protocol/human.ts";
@@ -21,18 +21,18 @@ export const obligation: Command = (argv, ctx) =>
   runCommand(ctx, "obligation", argv, { reason: "string" }, async ({ flags, positionals, known }) => {
     const [sub, id, ...rest] = positionals;
     const reason = typeof flags.reason === "string" ? flags.reason.trim() : "";
-    if (sub !== "waive" || id === undefined || rest.length > 0 || reason === "") {
+    if (sub !== "waive" || id === undefined || rest.length > 0 || reason === "" || reason.length > MAX_REASON) {
       throw new FlareplanError("E_VALIDATION", { path: "argv", expected: `${USAGE} (a reason of 1 to ${MAX_REASON} characters)`, got: positionals.join(" ") || "missing" });
     }
     assertId(id, "OBL");
     requireTty("obligation waive");
     const root = await stateRootFor(flags, ctx);
     // Free text is sanitized and redacted before it is stored (spec §14).
-    const cleaned = cleanStoredReason(reason, { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) });
-    if (cleaned === "" || cleaned.length > MAX_REASON) {
+    const cleaned = cleanStoredReason(redactField(reason, known), { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) });
+    if (!cleaned || cleaned.length > MAX_REASON) {
       throw new FlareplanError("E_VALIDATION", {
         path: "--reason",
-        expected: `${USAGE} (a reason of 1 to ${MAX_REASON} characters)`,
+        expected: `1 to ${MAX_REASON} characters after cleaning`,
         got: cleaned === "" ? "missing" : "too_long",
       });
     }

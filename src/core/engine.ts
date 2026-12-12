@@ -129,7 +129,7 @@ function errno(e: unknown): string | undefined {
 
 async function readInput(root: StateRoot, rel: string): Promise<{ value: unknown; positions: PositionOf }> {
   const path = await safePath(root.root, rel);
-  if (rel === "flareplan.yaml") await cleanOrphanPublishLink(path, await safePath(root.privateDir, "publish").catch(() => undefined));
+  if (rel === "flareplan.yaml" && !root.readOnly) await cleanOrphanPublishLink(path, await safePath(root.privateDir, "publish").catch(() => undefined));
   const opts = rel === "flareplan.yaml" ? { retryTransientHardLink: true } : undefined;
   return readYaml(await readFileCapped(path, MAX_INPUT_BYTES, opts), rel);
 }
@@ -149,11 +149,12 @@ export async function loadSettings(root: StateRoot): Promise<ProjectSettings> {
 }
 
 /** inputs/requirements/<key>.yaml. The file name must equal the key, so two files cannot claim one ID. */
-export async function loadRequirements(root: StateRoot, catalog: Catalog): Promise<Requirement[]> {
+export async function loadRequirements(root: StateRoot, catalog: Catalog, onlyId?: string): Promise<Requirement[]> {
   const dir = "inputs/requirements";
   let names: string[];
   try {
-    names = (await readdir(await safePath(root.root, dir))).filter((n) => n.endsWith(".yaml")).sort();
+    const files = await readdir(await safePath(root.root, dir));
+    names = files.filter(n => n.endsWith(".yaml") && (!onlyId || "REQ-" + n.slice(0, -".yaml".length) === onlyId)).sort();
   } catch (e) {
     if (errno(e) === "ENOENT") return [];
     throw e;

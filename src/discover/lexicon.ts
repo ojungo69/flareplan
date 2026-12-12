@@ -17,20 +17,45 @@ const fold = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, " 
 const ASCII = /^[\x20-\x7e]+$/;
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** English keywords from the packaged lexicon match a whole word or phrase, including a plain suffix. */
+export function englishKeyword(keyword: string): RegExp {
+  return new RegExp(`(?<![a-z0-9])${escape(keyword)}(?:s|es|ed|ings?|ly)?(?![a-z0-9])`, "i");
+}
+
+/** Filter only this occurrence. The same request can ask to save a different file. */
+function storageMention(mention: string, offset: number, text: string): string {
+  const ending = text.slice(offset + mention.length);
+  // A following と also occurs in しないという and しないとき. Keep only explicit obligations.
+  if (/^(?:しないと|しなくては|しなくちゃ)(?:いけない|いけません|ならない|なりません)/u.test(ending)) return mention;
+  if (/^(?:せず|しない|しなく|しなかった|しません|することなく|するな(?:[。！、!]|$))/u.test(ending)) return " ";
+  if (/^(?:しては|しちゃ)(?:いけない|いけません|ならない|なりません)/u.test(ending)) return " ";
+  if (/^する必要[はがも]?(?:ない|なく|ありません)/u.test(ending)) return " ";
+  if (/^[はがも]?(?:不要|禁止)/u.test(ending)) return " ";
+  return mention;
+}
+
+/** Exclude the same negated storage phrases from capability guesses and local search aids. */
+export function requestedText(text: string) {
+  const t = fold(text).replace(/\b(?:not|never|don't) store images?\b/g, " ");
+  const tight = t.replaceAll(" ", "").replace(/(?:大きな)?(?:ファイル|画像)[をの]保存/gu, storageMention);
+  return { t, tight };
+}
+
 /**
  * Capabilities a requirement text seems to ask for. `matched` is the lexicon keyword, never the requirement's own
  * text. ASCII keywords match whole words (with a plain suffix), so "rag" does not fire inside "storage";
  * non-ASCII keywords match with spaces ignored, because Japanese text is written with or without them.
  */
 export function guessCapabilities(text: string, lexicon: Lexicon = loadLexicon()): { capability: string; matched: string }[] {
-  const t = fold(text);
-  const tight = t.replace(/ /g, "");
+  const { t, tight } = requestedText(text);
   const out: { capability: string; matched: string }[] = [];
   for (const [capability, words] of Object.entries(lexicon)) {
     const hit = [...words.en, ...words.ja].find((kw) => {
       const k = fold(kw);
+      // Transactional mail and database transactions can appear independently in the same request.
+      if (k === "トランザクション") return /トランザクション(?!メール)/u.test(tight);
       return ASCII.test(k)
-        ? new RegExp(`(?<![a-z0-9])${escape(k)}(?:s|es|ed|ing|ly)?(?![a-z0-9])`).test(t)
+        ? englishKeyword(k).test(t)
         : tight.includes(k.replace(/ /g, ""));
     });
     if (hit !== undefined) out.push({ capability, matched: hit });

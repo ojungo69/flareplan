@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { md } from "../../src/report/madr.ts";
+import { renderReportHtml } from "../../src/report/html.ts";
 import { redactOutput } from "../../src/core/redact.ts";
 import { buildReport, renderReportMarkdown, type ReportDocument } from "../../src/report/report.ts";
 
@@ -61,6 +62,13 @@ const result = (over: Record<string, unknown> = {}) =>
   ({ rule: "r", rule_version: 1, rule_kind: "deterministic", subject: "s", status: "fail", freshness: "current", provenance: "observed", severity: "high", message: "m", evidence: [], scope: "project", actions: [], inputs_digest: "sha256:aa", reused: false, ...over }) as unknown as ReportDocument["results"][number];
 
 describe("report.md redacts before it escapes", () => {
+  it.each([renderReportMarkdown, renderReportHtml])("protects legacy paths and split tokens before formatting", (render) => {
+    const value = "Bearer " + TOKEN.slice(0, 20) + "\t" + TOKEN.slice(20);
+    const out = render(base({ title: value, context: "env.use:src/index.ts#$u002fUsers$u002ffixture-user" }), redact);
+    expect(out.includes(TOKEN.slice(-10))).toBe(false);
+    expect(out).not.toContain("fixture-user");
+    expect(out).toContain("Bearer &lt;redacted&gt;");
+  });
   it("redacts a Bearer token that md() would otherwise split (www.)", () => {
     const out = renderReportMarkdown(base({ title: "auth Bearer abcwww.def123ghi" }), redact);
     expect(out).not.toContain("def123ghi");
