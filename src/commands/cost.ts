@@ -1,6 +1,6 @@
 import { makeAction } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { containsHomePath, showsHomePath } from "../core/paths.ts";
+import { containsHomePath } from "../core/paths.ts";
 import { redactOutput } from "../core/redact.ts";
 import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
@@ -8,7 +8,7 @@ import type { UsageInput } from "../core/schema/inputs.ts";
 import { type CostEstimate, estimateAccountCost, missingUsageMetrics, type Scenario, totalOf } from "../cost/estimate.ts";
 import { loadPrices } from "../cost/prices.ts";
 import { DEFAULT_USAGE_REL, projectsOfAccount, readUsage, UNREGISTERED_USAGE_FILE } from "../cost/usage.ts";
-import { type Command, type Known, runCommand, stateRootFor } from "./context.ts";
+import { canRepeatFlag, type Command, type Known, runCommand, stateRootFor } from "./context.ts";
 
 const SCENARIOS: Scenario[] = ["low", "mid", "high"];
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
@@ -69,7 +69,8 @@ export const cost: Command = (argv, ctx) =>
     const scope = ["repo", "state-dir"].flatMap((flag) => {
       const value = flags[flag];
       if (typeof value !== "string") return [];
-      return [showsHomePath(value, ".") ? `--${flag}=<the original --${flag} value>` : `--${flag}=${value}`];
+      const arg = `--${flag}=${value}`;
+      return [canRepeatFlag(value, shellArg(arg), known) ? arg : `--${flag}=<the original --${flag} value>`];
     });
     const retry = ["cost", ...(account ? ["--account"] : []), ...scope];
     const actions: Action[] = missing.map((index) =>

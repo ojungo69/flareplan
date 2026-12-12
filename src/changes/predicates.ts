@@ -1,12 +1,14 @@
 import { lstat } from "node:fs/promises";
 import { isFileNotExamined } from "../collect/code/walk.ts";
+import { makeAction, reviewSourceAction } from "../core/actions.ts";
 import { type Digest, digest, digestText } from "../core/canonical.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { readFileCapped, safePath, type StateRoot } from "../core/paths.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
-import type { Decision, DecisionDeps, SourceFact } from "../core/schema/records.ts";
+import type { CheckResult, Decision, DecisionDeps, SourceFact } from "../core/schema/records.ts";
+import { currentEvidence } from "../discover/catalog.ts";
 import { allowedCodeGlob, codeWatchDigest, comparableCodeGlobBaseline, entrypointLimitsWatch, inventoryLimitsWatch, matchesCodeGlob, normalizeCodeGlob, normalizeCodePath } from "../protocol/code-watch.ts";
 
 // The signature is the contract that explain and check --full call (spec §7.1).
@@ -156,11 +158,62 @@ export function evaluatePredicate(
   if ("product_status" in p) {
     const product = m.catalog.products.find((x) => x.id === p.product_status.product);
     // The catalog has no "deprecated" state and "unknown" is no evidence: neither may read as "not fired".
-    if (!product || product.status.value === "unknown" || p.product_status.is === "deprecated") return "not_evaluated";
+    if (!product || product.status.value === "unknown" || p.product_status.is === "deprecated" || !currentEvidence(product.status, m.facts)) return "not_evaluated";
     return product.status.value === p.product_status.is ? "fired" : "not_fired";
   }
   // usage_over and plan_is are accepted but never judged (spec §7.1); manual is judged by a person (evaluateCondition).
   return "not_evaluated";
+}
+
+function stageFactActions(d: Decision, f: SourceFact): CheckResult["actions"] {
+  const blocking = [d.id, f.id];
+  if (f.freshness === "conflict") {
+    return [makeAction(`stage-conflict:${f.id}`, {
+      kind: "resolve_conflict", actor: "user", blocking, template: "product_status_conflict", params: { fact: f.id },
+      argv: ["facts", "resolve", "<fact to keep>", "--reason", "<why>"],
+      doneWhen: `A person resolves the conflicting sources for ${f.id}. If the stage citation is set aside, revise the condition.`,
+    })];
+  }
+  if (f.freshness !== "current") {
+    return [makeAction(`changes.refresh:${f.id}`, {
+      kind: "fetch_source", actor: "either", blocking, template: "fact_not_current", params: { fact: f.id },
+      argv: ["changes", "--refresh-sources"],
+      doneWhen: `The stage citation ${f.id} is current or the decision replaces this watch with a manual condition.`,
+    })];
+  }
+  return f.needs_review ? [reviewSourceAction(f.id, blocking)] : [];
+}
+
+/** A condition can rely on a catalog citation that no claim in this decision cites (decision 42). */
+export function productStatusGaps(d: Decision, m: Model): CheckResult[] {
+  if (d.status === "superseded" || d.status === "deprecated") return [];
+  const gaps: CheckResult[] = [];
+  for (const [index, p] of d.not_selected.flatMap(n => n.reconsider_when).entries()) {
+    if (!("product_status" in p) || evaluatePredicate(p, d.deps, d.deps, m) !== "not_evaluated") continue;
+    const status = m.catalog.products.find(x => x.id === p.product_status.product)?.status;
+    const ids = status?.fact_ids ?? [];
+    const facts = ids.map(id => m.facts.get(id));
+    const subject = `${d.id}#reconsider_when[${index}]`;
+    const actions: CheckResult["actions"] = [];
+    if (p.product_status.is === "deprecated" || status?.value === "unknown" || !ids.length || facts.some(f => !f || f.retired || f.set_aside)) {
+      actions.push(makeAction(subject, {
+        kind: "resolve_conflict", actor: "agent", blocking: [d.id], template: "product_status_unsupported",
+        params: { existing: d.id, expect_revision: d.revision, watch_index: index },
+        argv: ["review", "<proposal.json>"],
+        doneWhen: `Update ${d.id} and review the proposal with this product_status condition replaced by a supported stage with active evidence or a manual condition.`,
+      }));
+    } else {
+      actions.push(...facts.flatMap(f => f ? stageFactActions(d, f) : []));
+    }
+    gaps.push({
+      rule: "check.product-status", rule_version: 1, rule_kind: "deterministic", subject, status: "unknown",
+      freshness: !ids.length || facts.includes(undefined) ? "unavailable" : facts.find(f => f?.freshness !== "current")?.freshness ?? "current",
+      provenance: "documented", severity: "medium", message: "This product_status condition has no supported stage with current, active and reviewed evidence.",
+      evidence: ids.map(id => ({ type: "fact", id })), scope: { examined: [subject, ...ids], not_examined: [] },
+      inputs_digest: digest({ condition: p, status, facts: facts.map(f => f?.revision ?? null) }), reused: false, actions,
+    });
+  }
+  return gaps;
 }
 
 /** Paths among `paths` confirmed deleted on disk (ENOENT), never treating unreadable/unscanned files as deleted. */

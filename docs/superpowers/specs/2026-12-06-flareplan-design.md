@@ -709,7 +709,7 @@ verification:
   - SessionStart: `next --brief` を文脈として渡す。
   - PostToolUse（Edit|Write|MultiEdit）: 標準入力の JSON からパスを読み、判断が依存するファイルのときだけ、短い知らせを文脈として返す。
   - どのフックも止めない。`.flareplan/` が無い、またはコマンドが見つからなければ、何も出さずに終わる。CLI は、プラグインの場所からの絶対パスで実行する（`npx` や PATH を使わない）。
-- **Codex**: `AGENTS.md` に書く手順。
+- **Codex・Grok Build・Antigravity**: 現行の配布形式と共有スキル・MCP は[決定30](2026-12-12-native-agent-plugins.md)に従う。
 
 ---
 

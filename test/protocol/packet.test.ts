@@ -125,11 +125,109 @@ describe("review --judgments", () => {
     }, candidate, model)).toEqual({ accepted: true, reason: null });
   });
 
+  it("accepts a quotation with only the official link arrow's presentation selector omitted", async () => {
+    const m = await loadModel(t.root, { now: T1 });
+    const f = m.facts.get("SF-d1-batch-atomic")!;
+    const c = d.candidates.find(candidate => candidate.key === "d1-conditional-update")!;
+    const check = (quote_used: string) => acceptance({
+      about: about(c.key), verdict: "insufficient", reasoning: "Check the batch scope.", evidence: [{ fact: f.id, quote_used }],
+    }, c, m).accepted;
+    const shown = f.context.replaceAll("↗\uFE0E", "↗");
+    expect(check(shown)).toBe(true);
+    expect(check(shown.replace("↗", "=>"))).toBe(false);
+  });
+
   it("accepts a supports on a must requirement that cites a fact the catalog ties to every capability", async () => {
     const file = await judge("d1-conditional-update", [{ about: about("d1-conditional-update"), verdict: "supports", reasoning: "r", evidence: [{ fact: "SF-d1-conditional-update" }] }]);
     const { decision } = await applyJudgments(t.root, file, T2);
     expect(decision.judgments).toEqual([expect.objectContaining({ about: about("d1-conditional-update"), verdict: "supports", accepted: true, reason: null })]);
     expect(decision.parent_revision).toBe(d.revision);
+  });
+
+  it("rechecks older judgments in the output and the ADR without rewriting the original acceptance", async () => {
+    const id = "SF-d1-conditional-update";
+    const selected = "d1-conditional-update";
+    const first = await judge(selected, [{ about: about(selected), verdict: "supports", reasoning: "Atomic write.", evidence: [{ fact: id }] }]);
+    expect((await applyJudgments(t.root, first, T2)).decision.judgments[0]?.accepted).toBe(true);
+    await setFact(id, { needs_review: true });
+    const file = await judge("status-quo", [{ about: about("status-quo"), verdict: "insufficient", reasoning: "Waiting.", evidence: [] }]);
+    const resubmit = async () => {
+      const { env } = await t.run(["review", "--judgments", file], T2);
+      expect(env.errors).toEqual([]);
+      expect(env.results).toContainEqual({ judgments: expect.arrayContaining([expect.objectContaining({
+        about: about(selected), accepted_when_recorded: true, verdict: "supports", accepted: false,
+        effective_verdict: "insufficient", reason: "fact_needs_review:" + id,
+      })]) });
+      const saved = await (await openLedger(t.root)).read("Decision", d.id);
+      expect(saved?.judgments[0]).toMatchObject({ accepted: true, reason: null });
+      const adr = env.results.find((r): r is { adr: string } => !!r && typeof r === "object" && "adr" in r)!;
+      const text = await readFile(join(t.root.root, adr.adr), "utf8");
+      expect(text).toContain("accepted when recorded");
+      expect(text).toContain(id);
+      expect(text).toContain("insufficient");
+      return saved!.revision;
+    };
+    const firstRevision = await resubmit();
+    expect(await resubmit()).toBe(firstRevision);
+  });
+
+  it("preserves acceptance on an identical submission when only a judgment's extra fact changes", async () => {
+    const extra = "SF-d1-no-interactive-tx";
+    const selected = "d1-conditional-update";
+    const input = { about: about(selected), verdict: "supports", reasoning: "Keep the write conditional.",
+      evidence: [{ fact: "SF-d1-conditional-update" }, { fact: extra }] };
+    const first = (await applyJudgments(t.root, await judge(selected, [input]), T2)).decision;
+    expect(first.judgments[0]?.accepted).toBe(true);
+    await setFact(extra, { needs_review: true });
+    const again = await applyJudgments(t.root, await judge(selected, [input]), T2);
+    expect(again.decision.revision).toBe(first.revision);
+    expect(again.decision.judgments[0]?.accepted).toBe(true);
+    expect(again.current[0]).toMatchObject({ accepted: false, reason: "fact_needs_review:" + extra });
+
+    const revised = await applyJudgments(t.root, await judge(selected, [{ ...input, reasoning: "Changed reason." }]), T2);
+    expect(revised.decision.judgments[0]?.accepted).toBe(false);
+    await setFact(extra, { needs_review: false });
+    const confirmed = await applyJudgments(t.root, await judge(selected, [{ ...input, reasoning: "Changed reason." }]), T2);
+    expect(confirmed.decision.judgments[0]?.accepted).toBe(true);
+  });
+
+  it("replays an accepted row with a missing extra code key but refuses new submissions of that key", async () => {
+    const m = await loadModel(t.root, { now: T1 });
+    const key = m.code.facts.find(f => f.kind.startsWith("kv."))!.key;
+    const input = { about: about(d.selected), verdict: "contradicts", reasoning: "Observed the earlier write.", evidence: [{ code: key }] };
+    const packet = await packetId(d.selected);
+    const file = await judge(d.selected, [input], packet);
+    const first = await applyJudgments(t.root, file, T2);
+    expect(first.decision.judgments[0]?.accepted).toBe(true);
+    await writeFile(join(t.repo, "src/booking.ts"), "export const claimSlot = () => false;");
+    expect(await packetId(d.selected)).toBe(packet);
+    const again = await applyJudgments(t.root, file, T2);
+    expect(again.decision.revision).toBe(first.decision.revision);
+    expect(again.current[0]).toMatchObject({ accepted: false, reason: "code_not_verified" });
+    const changed = await judge(d.selected, [{ ...input, reasoning: "A different judgment." }], packet);
+    await expect(applyJudgments(t.root, changed, T2)).rejects.toMatchObject({ code: "E_VALIDATION" });
+    const duplicate = await judge(d.selected, [input, input], packet);
+    await expect(applyJudgments(t.root, duplicate, T2)).rejects.toMatchObject({ code: "E_VALIDATION" });
+  });
+
+  it("sets an accepted judgment aside if its code key is no longer verified", async () => {
+    const m = await loadModel(t.root, { now: T1 });
+    const selected = d.candidates.find(c => c.key === d.selected)!;
+    const key = m.code.facts[0]!.key;
+    const j = { about: about(d.selected), verdict: "contradicts" as const, reasoning: "Observed a code path.", evidence: [{ code: key }] };
+    expect(acceptance(j, selected, m).accepted).toBe(true);
+    const incomplete = { ...m, code: { ...m.code, facts: [] } };
+    expect(acceptance(j, selected, incomplete)).toEqual({ accepted: false, reason: "code_not_verified" });
+  });
+
+  it("withdraws acceptance while the source's changed context awaits review", async () => {
+    const m = await loadModel(t.root, { now: T1 });
+    const id = "SF-d1-conditional-update";
+    const candidate = d.candidates.find(c => c.key === "d1-conditional-update")!;
+    const judgment = { about: about(candidate.key), verdict: "supports" as const, reasoning: "Conditional write.", evidence: [{ fact: id }] };
+    expect(acceptance(judgment, candidate, m).accepted).toBe(true);
+    m.facts.set(id, { ...m.facts.get(id)!, needs_review: true });
+    expect(acceptance(judgment, candidate, m)).toEqual({ accepted: false, reason: "fact_needs_review:" + id });
   });
 
   it("records a supports without such a fact as not accepted, counted as insufficient", async () => {

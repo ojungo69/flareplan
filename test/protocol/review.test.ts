@@ -68,6 +68,19 @@ async function saveSnapshot() {
 }
 
 describe("review of a scaffolded proposal", () => {
+  it.each(["FLAREPLAN_NEGATIVE_CONTROL", "NODE_OPTIONS", "PATH", "API_TOKEN", "not-a-name"])("refuses %s before registering the negative control", async (name) => {
+    const file = "booking.test.ts";
+    await writeFile(join(t.repo, file), "// a test\n");
+    await withObligation(file);
+    await editProposal((p) => {
+      p.candidates[1].obligations[0].negative_control = { env: { [name]: "example" }, expect: "fail" };
+    });
+    const { exit, env } = await t.run(["review", FILE]);
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "/candidates/1/obligations/0/negative_control/env", got: name });
+    expect(await decisions()).toEqual([]);
+  });
+
   it("records the decision and keeps one ADR per decision key", async () => {
     const first = await t.run(["review", FILE]);
     expect(first.exit).toBe(4);

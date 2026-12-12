@@ -15,17 +15,17 @@
 
 | Rule | Kind | Maturity | Version | Checks |
 |---|---|---|---|---|
-| `binding.declared-vs-used` | deterministic | reviewed | 44 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
+| `binding.declared-vs-used` | deterministic | reviewed | 45 | Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret. |
 | `binding.remote-to-prod` | deterministic | reviewed | 14 | A binding marked `remote: true` does not point at a resource the project maps to production, so a local test cannot write to production. |
 | `account.resource-exists` | deterministic | reviewed | 12 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
-| `evidence.integrity` | deterministic | reviewed | 18 | Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected. |
+| `evidence.integrity` | deterministic | reviewed | 19 | Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected. |
 | `config.coverage` | deterministic | reviewed | 6 | Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name. |
 | `kv.atomic-requirement` | heuristic | reviewed | 31 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
 | `queues.batch-redelivery` | heuristic | reviewed | 54 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
 | `queues.idempotency` | heuristic | reviewed | 46 | A queue consumer with side effects guards them with a deduplication key, because Queues delivers each message at least once. |
-| `d1.check-then-act` | heuristic | reviewed | 63 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
+| `d1.check-then-act` | heuristic | reviewed | 64 | A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check. |
 | `kv.flag-propagation` | heuristic | reviewed | 56 | A kill switch or feature flag read from KV fits the requirement's propagation limit: KV changes usually take 60 seconds or more to reach every location, and the documentation gives no upper bound. |
 | `do.class-declaration` | heuristic | draft | 40 | Each environment declares the Durable Object classes it binds without `script_name` in `exports` or in `migrations`, never in both at once. |
 | `config.plaintext-secret` | heuristic | draft | 9 | No secret-looking value sits in plain `vars` of the Wrangler config; the value itself is never printed. |
@@ -35,7 +35,7 @@
 
 Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.
 
-- deterministic, reviewed, version 44.
+- deterministic, reviewed, version 45.
 - Products: workers.
 - Reads: config, code, account, settings, inheritance.
 
@@ -141,7 +141,7 @@ Facts it rests on:
 
 Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected.
 
-- deterministic, reviewed, version 18.
+- deterministic, reviewed, version 19.
 - Products: none (it checks FlarePlan's own records).
 - Reads: decisions, facts, code, account, requirements, catalog.
 
@@ -152,6 +152,7 @@ Limits:
 - A Worker settings listing covers its named Worker. An unmatched R2 observation is unknown because the reference does not specify a jurisdiction.
 - A code key whose file the code scan could not examine is unknown, never fail.
 - A code key that only the claims of candidates not selected cite, and that resolved when the decision was recorded, is not counted when the code scan no longer finds it and has not recorded its file as skipped: implementing the decision removes such code. That includes a file the scan no longer reaches from the entrypoint, so a key in code still bundled through an import the scan does not follow (a bare-specifier alias) is not counted either. The message lists such keys, and a decision that cites nothing else is unknown. A key only a judgment cites has no recorded digest, so it still fails.
+- A quotation whose context changed stays unknown until a person reviews it, even when the page still contains the quotation.
 - A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.
 - A selected option supporting a must requirement with a project-specific capability needs a cited fact linked to that capability for one of its products. Losing the last such link makes its evidence unknown.
 
@@ -240,12 +241,13 @@ Facts it rests on:
 
 A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.
 
-- heuristic, reviewed, version 63.
+- heuristic, reviewed, version 64.
 - Products: d1.
 - Reads: requirements, code, decisions, obligation_tests.
 
 Limits:
 
+- A trigger on the checked UPDATE can restore its guard even when the code checks changes or RETURNING. The scanner does not interpret trigger bodies.
 - A batch() call is not counted as protection: it runs fixed statements in order, and an UPDATE that hits 0 rows does not roll it back.
 - Only a requirement linked with links.code to this fact turns the finding into a fail.
 - Static analysis alone never gives pass: only a passing concurrent-claims test does.

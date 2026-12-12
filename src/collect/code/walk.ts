@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import { FlareplanError } from "../../core/errors.ts";
 import { HOME_NAME_OMITTED } from "../../core/home-path.ts";
 import { containsHomePath, isSecretsFile, readFileCapped, safePath } from "../../core/paths.ts";
+import { redactField } from "../../core/redact.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
@@ -10,6 +11,10 @@ import { type BindingKinds, type ParsedFile, parseSources, type SourceFile, type
 import type { TypeImportModes } from "./tsconfig.ts";
 
 type NotExamined = Scope["not_examined"];
+
+// Short stable paths are comparison keys. Protect only text that would otherwise be clipped or escaped before output.
+const scopePath = (value: string) =>
+  value.length > 300 || UNSAFE_RE.test(value) ? redactField(value).slice(0, 300) : value;
 export type ResolvedTypeImports = Map<string, Map<TypeImportKind, Map<string, string>>>;
 
 export const WALK_LIMITS = { maxFiles: 5000, maxFileBytes: 1024 * 1024, maxDepth: 50 } as const;
@@ -253,13 +258,13 @@ async function resolveImport(repo: string, from: string, spec: string, notExamin
     // shortcut: a workspace package (`@acme/db`) looks like any npm package and is skipped without a note.
     if (/^(?:#|~\/|@\/|\/)/.test(spec)) {
       if (containsHomePath(spec)) notExamined.push({ item: `${from}: home-path import omitted`.slice(0, 300), reason: "outside_root" });
-      else notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+      else notExamined.push({ item: scopePath(`${from}: ${redactField(spec)}`), reason: "other" });
     }
     return null;
   }
   const base = posix.normalize(posix.join(posix.dirname(from), spec));
   if (base.startsWith("../")) {
-    notExamined.push({ item: base.slice(0, 300), reason: "outside_root" });
+    notExamined.push({ item: scopePath(base), reason: "outside_root" });
     return null;
   }
   const ext = posix.extname(base);
@@ -272,13 +277,13 @@ async function resolveImport(repo: string, from: string, spec: string, notExamin
   for (const c of candidates) {
     const found = await isFile(repo, c);
     if (found === "symlink") {
-      notExamined.push({ item: c.slice(0, 300), reason: "outside_root" });
+      notExamined.push({ item: scopePath(c), reason: "outside_root" });
       return null;
     }
     // A declaration file holds types only: nothing of it runs.
     if (found) return DECLARATION.test(c) ? null : c;
   }
-  notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+  notExamined.push({ item: scopePath(`${from}: ${redactField(spec)}`), reason: "other" });
   return null;
 }
 
@@ -356,7 +361,7 @@ export async function walkSources(
       const entryNotes: NotExamined = [];
       const targetNotes = labels && labels.length > 0 ? entryNotes : notExamined;
       if (files.length + batch.length >= limits.maxFiles) targetNotes.push({ item: path, reason: "too_large" });
-      else if (!KEYABLE(path)) targetNotes.push({ item: path.slice(0, 300), reason: "other" });
+      else if (!KEYABLE(path)) targetNotes.push({ item: scopePath(path), reason: "other" });
       else {
         const text = await readInside(repo, path, limits.maxFileBytes, targetNotes);
         if (text !== null && chars + text.length > (limits.maxTotalChars ?? MAX_TOTAL_CHARS)) targetNotes.push({ item: path, reason: "too_large" });
@@ -382,9 +387,10 @@ export async function walkSources(
       files.push(batch[i]!);
       parsed.push(r);
       parsedByPath.set(r.path, r);
-      if (!hasEntries) continue;
+      // Inventory scans already include the source files, but still need edges for environment handoffs.
+      const specs = hasEntries ? r.imports : new Set(r.envCalls?.map(c => c.spec));
       const edges = new Map<string, string>();
-      for (const spec of r.imports) {
+      for (const spec of specs) {
         const target = await resolveImport(repo, r.path, spec, notExamined);
         if (target !== null) edges.set(spec, target);
       }
@@ -452,9 +458,9 @@ export async function walkSources(
             unknownTypeSpecs.add(specKey);
             if (containsHomePath(spec)) continue;
             untrusted.push({
-              source: `code ${file}#${label.replaceAll(" ", "_")}`.slice(0, 200),
+              source: `code ${file}#${label.replaceAll(" ", "_")}`,
               provenance: "observed",
-              text: spec.slice(0, 300),
+              text: spec,
             });
           }
         }
@@ -463,6 +469,20 @@ export async function walkSources(
       }
     }
     frontier = [...next];
+  }
+  // A parsed import alone says nothing about which parameter the scanner actually followed (decision 35).
+  const envParams = new Map<string, Map<string, Set<number>>>();
+  for (const file of parsed) {
+    for (const call of file.envCalls ?? []) {
+      const target = resolvedImports.get(file.path)?.get(call.spec);
+      if (target && !envParams.has(target)) {
+        const names = parsedByPath.get(target)?.exports?.named ?? [];
+        envParams.set(target, new Map(names.flatMap((n) => n.envParams ? [[n.exported, new Set(n.envParams)]] : [])));
+      }
+      if (!target || !envParams.get(target)?.get(call.imported)?.has(call.index)) {
+        notExamined.push({ item: call.item, reason: "unresolved_binding_read" });
+      }
+    }
   }
   untrusted.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
   return { files, parsed, notExamined, resolvedImports, typeImports, untrusted };

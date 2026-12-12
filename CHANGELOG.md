@@ -6,6 +6,65 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
+### Added
+
+- Compare the current stack with alternative designs using `recommend` or `flareplan_recommend`.
+  Supply up to four separate jobs with `--roles` or the MCP `roles` array. The tool searches the entire
+  inventory for each one, checks prerequisites and carries explicit constraints across the comparison.
+  Each option shows the role of each service, plan changes, purchases, preview restrictions, unresolved
+  checks, trade-offs and reasons to skip it. An independent search surfaces recent Blog posts,
+  Changelog entries, Wrangler updates and products added since the packaged snapshot. Each announcement
+  identifies which jobs matched its visible title or excerpt, even before a product appears in the indexes.
+- Pass `--advice-repo PATH` when preparing the plugin or starting the MCP server to read one project
+  without enabling any ledger writes. Optional `inputs/profile.yaml` and `inputs/usage.yaml` supply
+  project-specific evidence. Plan checks cover 29 products.
+
+- Prepare a private local marketplace and plugin directory with `node plugin/prepare.mjs .local-plugins`.
+  The GitHub tag supplies a runtime for Codex, Claude Code, Grok Build and Antigravity.
+- Search 217 packaged listing IDs with English and Japanese workload hints. The online indexes continue
+  to surface newly listed products. The public shortlist evaluation separates development cases, fresh
+  requests and an agent's short English search phrases.
+- Compare a requirement with `products compare … --query … --verify` or `flareplan_compare` with
+  `verify: true`. The response rechecks relevant quotations, their context and documented gaps.
+- Add reviewed capability links for Sandbox, Containers, Dynamic Workers, Browser Run, Images, Stream,
+  Turnstile, Email Service, K2, Basin Pipelines, Basin Catalog, Basin SQL, AI Gateway, Flagship and
+  Waiting Room, Pages, Access policies and Load Balancing. The reviewed catalog now covers 31 products
+  and 44 capabilities, including isolated Linux commands, object uploads, event notifications, retention policies,
+  point-in-time recovery and Search for Agents. Check the scope of preview dependencies separately from
+  the parent service. The Sandbox and Artifacts option also cites the official integration example.
+- Refresh recorded evidence and inspect the effect on decisions in a single `changes --refresh-sources`
+  call. The project MCP tool accepts `refresh_sources: true`. Combine it with `updates` or `archive`
+  to check announcements too.
+
+### Changed
+
+- Keep a quotation with changed context open for review. Check the current status of recorded judgments
+  when displaying them again. Check the evidence for release-stage conditions before notifying a decision.
+  Preserve the history of accepted judgments and rejected choices.
+
+### Fixed
+
+- Recheck the selected Vitest configuration and the registered test's local imports before accepting an approval
+  and around both runs. Refuse unsupported inputs and ambiguous paths. Existing approval tokens must be renewed.
+  Validate negative-control variables before recording the obligation. Manual approval of an unknown configuration
+  key now requires its full path.
+- Surface unresolved binding reads across files and withhold a D1 conditional-update mitigation when a trigger
+  may undo it.
+- Keep diagnostic text scoped to the output that displays it. Mask split credentials and home paths before
+  clipping or formatting text, including older records and reports.
+
+- Product search can find candidates for requirements such as preventing double bookings, even when a product's short description omits the requirement. Search and comparison report inferred catalog hints with conditions and dated source links. Japanese phrases keep their English translations together, and product IDs next to Japanese particles remain searchable.
+
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- Install the FlarePlan research skill and its local MCP tools through the native plugin managers in Codex, Claude Code, Grok Build and Antigravity. A tagged source checkout also supplies both executables without a global install.
+- `--updates` searches visible article prose in Cloudflare Blog RSS. `--archive` includes official Blog article sitemaps, selected article pages and additional Developer Changelog pages. Results identify why an article matched and how much of each source was read. Continue through the Blog archive with `--archive-page` and page through matching items with `--publication-offset`.
+- The daily public check measures the announcement sources alongside the product indexes, and publishes a coverage summary and a JSON artifact.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -368,7 +427,9 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/ojungo69/flareplan/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/ojungo69/flareplan/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ojungo69/flareplan/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ojungo69/flareplan/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ojungo69/flareplan/releases/tag/v0.1.0
