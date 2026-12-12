@@ -141,3 +141,25 @@ miss to improve role recognition. This is a regression example outside the indep
 The [general availability announcement](https://developers.cloudflare.com/changelog/post/2026-04-13-containers-sandbox-ga/)
 covers the products. A [sandbox container](https://developers.cloudflare.com/sandbox/#containers) uses the [Durable Object scheduling policy](https://developers.cloudflare.com/containers/configuration/scheduling-policy/), which is in public beta. The [integration example](https://developers.cloudflare.com/artifacts/examples/sandbox-sdk-artifacts/)
 illustrates a particular SDK workflow. These are three separate questions.
+
+### Direct role matches in 0.5.1
+
+Retesting the published 0.5.0 tag revealed a regression in the earlier example. The [inference engine article](https://blog.cloudflare.com/open-sourcing-infire/)
+mentioned the environment used for a performance measurement. That related phrase competed with the
+specific shell requirement. The tool returned the Git article and the performance article.
+
+We passed the same 43 public responses to the tagged version and the fix on December 12 at 20:58 UTC.
+Both examined 37 Blog entries, with six matches and two slots. With the fix the displayed passages were
+about [Git packfiles](https://blog.cloudflare.com/scaling-artifacts-to-40-million-repos/) and
+[isolated shells](https://blog.cloudflare.com/sandbox-ga/). Reversing the role order preserved the
+same two articles and changed the role indexes accordingly. This is a targeted regression check.
+The article matches do not settle whether these services fit a given project.
+
+To repeat the search on the current sources, run this from a checkout with dependencies installed.
+
+```sh
+node src/cli.ts recommend --query "既存の開発環境で別々の役割に使える新しい仕組みを探したい" --roles "isolated shell execution,packfiles" --current workers --workers-plan free --archive --allow-needs --json
+```
+
+Source windows and article contents change. Inspect `emerging.leads` and resolve the title, excerpt and URL
+references against `untrusted`. A direct hit can be a short phrase or a word variant.

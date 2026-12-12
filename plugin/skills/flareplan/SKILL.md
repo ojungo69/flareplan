@@ -38,7 +38,9 @@ Before choosing, make two independent comparisons.
   an existing system of record and identify its other writers. Read `check_existing` before adding a dependency.
 - Search independently for a different implementation. Use `archive: true` when launch coverage matters.
   Review `emerging.new_listings` and the Blog, Changelog and Wrangler leads, including articles without known
-  product IDs. Map each lead's `role_indexes` back to the requested jobs. If an announcement could change one
+  product IDs. Map each lead's `role_indexes` back to the requested jobs. Check `direct_role_indexes` for
+  matches on words from the role itself. Inspect indirect matches for genuinely different approaches.
+  Verify that the article describes a feature the user can adopt. If an announcement could change one
   component, compare the resulting combination with the rest of the design held constant. Check the interface
   between the components. Investigate relevant services even when they have few examples or no catalog entry.
   Distinguish a match on the requirement from a mention of an existing product. If an unfamiliar service would

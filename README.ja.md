@@ -16,10 +16,10 @@
 
 ## インストール
 
-[GitHub の公開リリース](https://github.com/ojungo69/flareplan/releases/tag/v0.5.0)から導入できます。必要なのは Node.js 22.18 以降と pnpm 12.28.0 です。公開情報の調査には Cloudflare のアカウント、npm へのログイン、FlarePlan のグローバルインストールは不要です。
+[GitHub の公開リリース](https://github.com/ojungo69/flareplan/releases/tag/v0.5.1)から導入できます。必要なのは Node.js 22.18 以降と pnpm 12.28.0 です。公開情報の調査には Cloudflare のアカウント、npm へのログイン、FlarePlan のグローバルインストールは不要です。
 
 ```sh
-git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.5.1 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -77,7 +77,7 @@ flareplan products search --query "control plane" --archive --json
 }
 ```
 
-複数の要望がある場合は、原文に加えて、必須の役割を最大4件まで `roles` に渡します。製品名を入れず、短い技術用語で表すのがコツです。各役割について、新規掲載を含む全製品と公式の発表を別々に探します。製品一覧への掲載前でも、ブログなどに一致する内容があれば調査候補に残ります。`emerging.leads` の `role_indexes` は、見出しや抜粋と一致した役割の番号（0始まり）です。採用前に提供条件と連携方法を確認してください。CLI は `--roles "object storage,image transformation"` のように指定します。
+複数の要望がある場合は、原文に加えて、必須の役割を最大4件まで `roles` に渡します。製品名を入れず、短い技術用語で表すのがコツです。各役割について、新規掲載を含む全製品と公式の発表を別々に探します。製品一覧への掲載前でも、ブログなどに一致する内容があれば調査候補に残ります。`emerging.leads` の `role_indexes` は、見出しや抜粋と一致した役割の番号（0始まり）です。うち、指定した技術用語が直接見つかった役割は `direct_role_indexes` にも表示します。関連語や翻訳から見つけた候補も残ります。採用前に提供条件と連携方法を確認してください。CLI は `--roles "object storage,image transformation"` のように指定します。
 
 この例では、R2 と Images の組み合わせと、決まったサイズを事前に生成する案を比べます。変換パターン数と Images 固有の契約条件を確認します。保存だけが目的なら R2 をそのまま使う案が残ります。
 
@@ -201,7 +201,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 ```json
 {
-  "flareplan": "0.5.0",
+  "flareplan": "0.5.1",
   "schema_version": 1,
   "command": "check",
   "ok": true,

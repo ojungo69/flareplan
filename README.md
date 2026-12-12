@@ -16,10 +16,10 @@ This example also shows why release stage and plan are separate checks. Cloudfla
 
 ## Install
 
-Start with the [public GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.5.0). You need Node.js 22.18 or later and pnpm 12.28.0. Public research works without a Cloudflare account, npm login or globally installed FlarePlan.
+Start with the [public GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.5.1). You need Node.js 22.18 or later and pnpm 12.28.0. Public research works without a Cloudflare account, npm login or globally installed FlarePlan.
 
 ```sh
-git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.5.1 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -85,6 +85,8 @@ For a complex request, keep the original wording and give up to four required jo
 Use short, product-neutral phrases. FlarePlan searches all listings for each role independently, including
 entries added since the release. It also looks for each job in announcements, including articles about
 services with no listing yet. The `role_indexes` in each lead point to the matching jobs, starting at zero.
+Check `direct_role_indexes` to see which jobs matched their own wording in the title or excerpt.
+Related terms and translations can still reveal other candidates.
 These are leads to investigate. Check the official terms and integration before adding a service.
 The CLI equivalent is `--roles "object storage,image transformation"`.
 
@@ -254,7 +256,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```json
 {
-  "flareplan": "0.5.0",
+  "flareplan": "0.5.1",
   "schema_version": 1,
   "command": "check",
   "ok": true,
