@@ -16,6 +16,7 @@ import type { CommandContext } from "../../src/commands/context.ts";
 import { suppress } from "../../src/commands/suppress.ts";
 import { canonicalize, digest, digestText, sha256Hex } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
+import { setHome } from "../../src/core/home-path.ts";
 import { legacyId, makeId } from "../../src/core/ids.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
@@ -700,6 +701,96 @@ describe("commands", () => {
       expect(await suppress(["migrate", "--confirm-digest", digestText(text), "--json"], ctx().c)).toBe(0);
       expect(await readSuppressions(root)).toEqual([legacy]);
     } finally {
+      tty.mockRestore();
+    }
+  });
+
+  it("never repeats home-directory scope flags in suppress migrate output while preserving relative flags", async () => {
+    const synthHome = join(base, "synth-home");
+    const homeRepo = join(synthHome, "my-repo");
+    const homeState = join(synthHome, ".flareplan", "state");
+    const relState = join(base, "repo", ".flareplan");
+    await cp(fileURLToPath(new URL("../../fixtures/workers/booking-kv", import.meta.url)), homeRepo, { recursive: true });
+    await mkdir(homeState, { recursive: true });
+    await mkdir(relState, { recursive: true });
+    const legacy = { id: "sup-0123456789ab", fact: FACT, reason: "review this legacy reason", created_at: NOW, expires_at: "2026-12-20" };
+    const text = JSON.stringify({ suppressions: [legacy] });
+    await writeFile(join(homeState, "suppressions.json"), text);
+    await writeFile(join(relState, "suppressions.json"), text);
+
+    const prevFpHome = process.env.FLAREPLAN_HOME;
+    const tty = vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+    setHome(synthHome);
+    try {
+      process.env.FLAREPLAN_HOME = join(synthHome, ".flareplan");
+      const jsonHome = ctx({ cwd: base });
+      expect(await suppress(["migrate", "--repo", homeRepo, "--state-dir", homeState, "--json"], jsonHome.c)).toBe(4);
+      expect(jsonHome.out()).not.toContain(homeRepo);
+      expect(jsonHome.out()).not.toContain(homeState);
+      const env = JSON.parse(jsonHome.out());
+      expect(env.actions[0].why.template).toBe("suppress.confirm_migration");
+      expect(env.actions[0].do.argv).toEqual([
+        "flareplan", "suppress", "migrate", "--confirm-digest", digestText(text),
+        "--repo=<the original --repo value>",
+        "--state-dir=<the original --state-dir value>",
+      ]);
+
+      const textHome = ctx({ cwd: base });
+      expect(await suppress(["migrate", "--repo", homeRepo, "--state-dir", homeState], textHome.c)).toBe(4);
+      expect(textHome.out()).not.toContain(homeRepo);
+      expect(textHome.out()).not.toContain(homeState);
+      expect(textHome.out()).toContain("--repo=<the original --repo value>");
+      expect(textHome.out()).toContain("--state-dir=<the original --state-dir value>");
+
+      const jsonRel = ctx({ cwd: base });
+      expect(await suppress(["migrate", "--repo", "repo", "--state-dir", "repo/.flareplan", "--json"], jsonRel.c)).toBe(4);
+      const relEnv = JSON.parse(jsonRel.out());
+      expect(relEnv.actions[0].do.argv).toEqual([
+        "flareplan", "suppress", "migrate", "--confirm-digest", digestText(text),
+        "--repo=repo",
+        "--state-dir=repo/.flareplan",
+      ]);
+
+      const textRel = ctx({ cwd: base });
+      expect(await suppress(["migrate", "--repo", "repo", "--state-dir", "repo/.flareplan"], textRel.c)).toBe(4);
+      expect(textRel.out()).toContain("--repo=repo");
+      expect(textRel.out()).toContain("--state-dir=repo/.flareplan");
+    } finally {
+      process.env.FLAREPLAN_HOME = prevFpHome;
+      setHome(null);
+      tty.mockRestore();
+    }
+  });
+
+  it("never repeats scope flags that spell a home path through parent traversal in suppress migrate", async () => {
+    const home = join(base, "Users", "alice");
+    const homeRepo = join(home, "repo");
+    const homeState = join(home, ".flareplan", "state");
+    await cp(fileURLToPath(new URL("../../fixtures/workers/booking-kv", import.meta.url)), homeRepo, { recursive: true });
+    await mkdir(homeState, { recursive: true });
+    await mkdir(join(base, "tmp"), { recursive: true });
+    const legacy = { id: "sup-0123456789ab", fact: FACT, reason: "review this legacy reason", created_at: NOW, expires_at: "2026-12-20" };
+    const text = JSON.stringify({ suppressions: [legacy] });
+    await writeFile(join(homeState, "suppressions.json"), text);
+
+    const spelledRepo = `${base}/tmp/../Users/alice/repo`;
+    const spelledState = `${base}/tmp/../Users/alice/.flareplan/state`;
+    const prevFpHome = process.env.FLAREPLAN_HOME;
+    const tty = vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+    setHome(home);
+    try {
+      process.env.FLAREPLAN_HOME = join(home, ".flareplan");
+      for (const extra of [["--json"], []]) {
+        const run = ctx({ cwd: base });
+        expect(await suppress(["migrate", "--repo", spelledRepo, "--state-dir", spelledState, ...extra], run.c)).toBe(4);
+        expect(run.out()).not.toContain(spelledRepo);
+        expect(run.out()).not.toContain(spelledState);
+        expect(run.out()).toContain("--repo=<the original --repo value>");
+        expect(run.out()).toContain("--state-dir=<the original --state-dir value>");
+      }
+    } finally {
+      process.env.FLAREPLAN_HOME = prevFpHome;
+      setHome(null);
       tty.mockRestore();
     }
   });
