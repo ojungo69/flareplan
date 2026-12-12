@@ -304,6 +304,12 @@ describe("attest checks the runner's config and local inputs before accepting pr
     'import { vi } from "vitest"; const reload = vi.resetModules; install(reload());',
     'import { vi } from "vitest"; const { resetModules: reload } = vi; install(reload());',
     'import { vi } from "vitest"; vi.resetModules().doMock("./helper");',
+    'import { vi } from "vitest"; vi.useFakeTimers(); await vi.runAllTimersAsync().then(vi => vi.doMock("./helper"));',
+    'import { vi } from "vitest"; const ready = vi.runOnlyPendingTimersAsync(); await ready["then"](install);',
+    'import { vi } from "vitest"; const { then } = vi.advanceTimersByTimeAsync(20); then(install);',
+    'import { vi } from "vitest"; vi.advanceTimersToNextTimerAsync().finally(cleanup).then(install);',
+    'import { vi } from "vitest"; const soon = vi.runAllTimersAsync(); (await soon).doMock("./helper");',
+    'import { vi } from "vitest"; install(vi.valueOf());',
     'import { vi } from "vitest"; const copied = vi.clearAllMocks(); install(copied);',
     'import { vi } from "vitest"; const byName = { vi }; install(byName.vi);',
     'import * as tools from "vitest"; export { tools };',
@@ -328,6 +334,10 @@ describe("attest checks the runner's config and local inputs before accepting pr
       const spy = copy.fn();
       const { url } = import.meta;
       tools.clearAllMocks().restoreAllMocks();
+      tools.useFakeTimers();
+      await tools.runAllTimersAsync();
+      const pending = tools.advanceTimersByTimeAsync(1);
+      (await pending).useRealTimers();
       function wrap(vi) { return vi; }
       if (import.meta.vitest) test("sample", () => expect(wrap(spy)).toBe(spy));
       if (typeof platform !== "string") throw Error("test platform");

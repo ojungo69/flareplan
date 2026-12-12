@@ -14,16 +14,17 @@ function parse(file: { path: string; text: string }): Program {
 
 const VITEST_APIS = new Set(["vi", "vitest"]);
 const AUTO_MOCKS = new Set(["mock", "doMock", "importMock"]);
+const PROCESS_LOADERS = new Set(["mainModule", "getBuiltinModule"]);
 
 // Vitest's fluent methods return the same module API. A spy returned by fn or spyOn is an ordinary value.
 const FLUENT = new Set([
   "useFakeTimers", "useRealTimers", "runOnlyPendingTimers", "runOnlyPendingTimersAsync", "runAllTimers", "runAllTimersAsync",
   "runAllTicks", "advanceTimersByTime", "advanceTimersByTimeAsync", "advanceTimersToNextTimer", "advanceTimersToNextTimerAsync",
   "advanceTimersToNextFrame", "setSystemTime", "clearAllTimers", "setTimerTickMode", "clearAllMocks", "resetAllMocks",
-  "restoreAllMocks", "stubGlobal", "stubEnv", "unstubAllGlobals", "unstubAllEnvs", "resetModules",
+  "restoreAllMocks", "stubGlobal", "stubEnv", "unstubAllGlobals", "unstubAllEnvs", "resetModules", "valueOf",
 ]);
 
-type VitestValue = "meta" | "namespace" | "api";
+type VitestValue = "meta" | "namespace" | "api" | "api-promise";
 type Use = { ref: N; value: VitestValue };
 
 function frameworkValue(ref: N, ctx: Ctx, uses: Map<N, N[]>): VitestValue | undefined {
@@ -44,7 +45,8 @@ function frameworkValue(ref: N, ctx: Ctx, uses: Map<N, N[]>): VitestValue | unde
 }
 
 function vitestMember(value: VitestValue, key: string | null): VitestValue | undefined {
-  if (key === null) unresolved();
+  // A Promise callback can receive the API and register mocks outside this module's static import graph.
+  if (key === null || value === "api-promise") unresolved();
   if (value === "meta") {
     // import.meta.glob can select files that no literal names.
     if (!["url", "env", "dirname", "filename", "vitest", "hot"].includes(key)) unresolved();
@@ -78,7 +80,7 @@ function followVitestMember(use: Use, ctx: Ctx, pending: Use[], add: (spec: N) =
   if (value === "api" && FLUENT.has(key)) {
     const { cur, parent } = outerOf(ref, ctx);
     if (parent?.type !== "CallExpression" || parent.callee !== cur) unresolved();
-    pending.push({ ref: parent, value: "api" });
+    pending.push({ ref: parent, value: key.endsWith("Async") ? "api-promise" : "api" });
     return;
   }
   const next = vitestMember(value, key);
@@ -101,10 +103,11 @@ function checkVitestUses(ctx: Ctx, add: (spec: N) => void, pending: Use[]) {
     if (value) pending.push({ ref, value });
   }
   const visited = new Set<N>();
-  for (const { ref, value } of pending) {
+  for (const { ref, value: original } of pending) {
     if (visited.has(ref)) continue;
     visited.add(ref);
     const { cur, parent } = outerOf(ref, ctx);
+    const value = original === "api-promise" && unwrap(cur).type === "AwaitExpression" ? "api" : original;
     if (parent?.type === "MemberExpression" && parent.object === cur) {
       followVitestMember({ ref: parent, value }, ctx, pending, add);
     } else if (parent?.type === "VariableDeclarator" && parent.init === cur) {
@@ -141,7 +144,7 @@ function loaderName(ref: N, ctx: Ctx): string | undefined {
   const declaration = binding && ctx.parent.get(binding.site);
   if (binding && declaration?.type === "ImportDeclaration" && ["process", "node:process"].includes(declaration.source.value)) {
     const imported = binding.site.imported ? keyName(binding.site.imported, false) : "default";
-    if (imported === "mainModule" || imported === "getBuiltinModule") unresolved();
+    if (imported === null || PROCESS_LOADERS.has(imported)) unresolved();
     if (imported === "default") return "process";
   }
   // A top-level var can redeclare a CommonJS wrapper parameter without replacing its value.
@@ -149,19 +152,21 @@ function loaderName(ref: N, ctx: Ctx): string | undefined {
   if (["require", "module", "process", "global", "globalThis"].includes(ref.name)) return ref.name;
 }
 
+// Main-module and global loaders can resolve relative paths against a different entry point.
 function loaderMember(name: string, key: string | null) {
-  if (name === "module" && (key === null || ["parent", "children", "constructor"].includes(key))) unresolved();
-  // The main module and global loaders may resolve relative paths against a different entry point.
+  if (key === null) unresolved();
+  if (name === "module") {
+    if (["parent", "children", "constructor"].includes(key)) unresolved();
+    return key === "require" ? "require" : undefined;
+  }
   if (name === "process") {
-    if (key === "mainModule" || key === "getBuiltinModule" || key === null) unresolved();
-    if (key === "default") return "process";
+    if (PROCESS_LOADERS.has(key)) unresolved();
+    return key === "default" ? "process" : undefined;
   }
-  if (name === "global" || name === "globalThis") {
-    if (key === "module" || key === "require" || key === null) unresolved();
-    if (VITEST_APIS.has(key)) return "api";
-    if (key === "process" || key === "global" || key === "globalThis") return key;
-  }
-  if (key === "require" && name === "module") return "require";
+  if (!["global", "globalThis"].includes(name)) return;
+  if (["module", "require"].includes(key)) unresolved();
+  if (VITEST_APIS.has(key)) return "api";
+  if (["process", "global", "globalThis"].includes(key)) return key;
 }
 
 // Only a static selection of ordinary metadata can leave a global object without transferring its loaders.
@@ -173,7 +178,7 @@ function checkTransfer(name: string, parent: N | undefined) {
   for (const property of target.properties) {
     if (property.type !== "Property") unresolved();
     const key = keyName(property.key, property.computed);
-    if (key === null || loaderMember(name, key)) unresolved();
+    if (loaderMember(name, key)) unresolved();
   }
 }
 
