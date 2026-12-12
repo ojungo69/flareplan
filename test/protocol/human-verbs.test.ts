@@ -2,7 +2,10 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isTrusted } from "../../src/commands/trust.ts";
+import { digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
+import { setHome } from "../../src/core/home-path.ts";
+import { saveRegistry } from "../../src/core/registry.ts";
 import { Obligation } from "../../src/core/schema/records.ts";
 import { writeAdr } from "../../src/protocol/review.ts";
 import { madrLangOf } from "../../src/report/madr.ts";
@@ -101,6 +104,67 @@ describe("flareplan obligation waive", () => {
     const { exit, env } = await withTty(true, () => run(s, ["obligation", "waive", obligation.id]));
     expect(exit).toBe(2);
     expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION" });
+  });
+
+  it("redacts emails, contextual and hashed account IDs, home paths, and hidden-char-split tokens before persisting", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const knownAcct = "fedcba9876543210fedcba9876543210";
+    const ctxAcct = "0123456789abcdef0123456789abcdef";
+    const email = ["ops", "example.test"].join("@");
+    const homePath = ["", "Users", "example", "repo"].join("/");
+    const splitToken = ["sk", "-", "0123456789", "\u200b", "abcdefghijklmno"].join("");
+    await saveRegistry({ version: 1, projects: [], accounts: [{ label: "staging", hash: digestText(knownAcct) }] });
+
+    const reason = `Approved by ${email} for account_id ${ctxAcct} and bare ${knownAcct} in ${homePath} ref ${splitToken}`;
+    const { exit } = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+    expect(exit).toBe(0);
+
+    const root = await s.root();
+    const rawDecision = await readFile(join(root.ledger, "decisions", `${decision.id}.json`), "utf8");
+    for (const secret of [email, ctxAcct, knownAcct, homePath, "sk-0123456789"]) {
+      expect(rawDecision).not.toContain(secret);
+    }
+    const stored = await readDecision(s, decision.id);
+    expect(stored.obligations[0]!.waived_reason).toBe(
+      "Approved by <redacted> for account_id <account> and bare <account> in <redacted> ref <redacted>",
+    );
+  });
+
+  it("rejects hidden-character-only reasons with E_VALIDATION", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const { exit, env } = await withTty(true, () =>
+      run(s, ["obligation", "waive", obligation.id, "--reason", "\u200b\u200c\ufeff"]),
+    );
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION" });
+    expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+  });
+
+  it("rejects a reason that expands past 500 characters after redaction with E_VALIDATION", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const shortEmail = ["a", "b.co"].join("@"); // 6 chars -> "<redacted>" (10 chars), +4 chars
+    const reason = `${"x".repeat(493)} ${shortEmail}`; // 500 chars raw, 504 chars after redaction
+    expect(reason.length).toBe(500);
+    const { exit, env } = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+    expect(exit).toBe(2);
+    expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "too_long" });
+    expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+  });
+
+  it("rejects reasons where a home path survives redaction with E_VALIDATION", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const customHome = ["", "srv", "custom-user"].join("/");
+    setHome(customHome);
+    try {
+      const { exit, env } = await withTty(true, () =>
+        run(s, ["obligation", "waive", obligation.id, "--reason", `verified under ${customHome}/repo`]),
+      );
+      expect(exit).toBe(2);
+      expect(env.errors[0]).toMatchObject({ code: "E_VALIDATION", got: "contains_home_path" });
+      expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+    } finally {
+      setHome(null);
+    }
   });
 });
 
