@@ -13,6 +13,7 @@ interface Env {
   summary: string;
   errors: { code: string; got?: string }[];
   actions: unknown[];
+  untrusted: { source: string; text: string }[];
   results: { scenario: string; scope: string; base: Record<string, unknown>[]; notes: string[]; limits_exceeded: unknown[]; partial_metrics: string[]; total_complete: boolean }[];
 }
 
@@ -105,6 +106,40 @@ describe("cost command", () => {
     const { exit, env } = await run(a, ["--account"]);
     expect(exit).toBe(2);
     expect(env.errors[0]).toMatchObject({ code: "E_NOT_FOUND", got: "unregistered" });
+  });
+
+  it("--account refuses repositories registered with an empty or blank account label", async () => {
+    const a = await repo(base, "repo-alpha", usageYaml("paid", 1_000_000));
+    const b = await repo(base, "repo-beta", usageYaml("paid", 12_345_678));
+    await register([
+      { repo: a, project: "repo-alpha", account_label: "" },
+      { repo: b, project: "repo-beta", account_label: "" },
+    ]);
+    const { exit, text } = await runText(a, ["--account", "--json"]);
+    expect(exit).toBe(2);
+    expect(text).not.toContain("repo-beta");
+    expect(text).not.toContain("12345678");
+    const env = JSON.parse(text) as Env;
+    expect(env.errors[0]).toMatchObject({ code: "E_NOT_FOUND", got: "unregistered" });
+    expect(env.results).toEqual([]);
+    expect(env.untrusted).toEqual([]);
+
+    // Project-scoped cost without --account still estimates only this repository.
+    const single = await run(a, []);
+    expect(single.env.errors).toEqual([]);
+    expect(single.env.results[0]?.scope).toBe("project");
+    expect(single.env.results.find((r) => r.scenario === "mid")?.base[0]).toMatchObject({ metric: "workers.requests", usage: 1_000_000 });
+
+    // A hand-edited whitespace-only account label is also rejected.
+    await register([
+      { repo: a, project: "repo-alpha", account_label: "   " },
+      { repo: b, project: "repo-beta", account_label: "   " },
+    ]);
+    const blank = await run(a, ["--account"]);
+    expect(blank.exit).toBe(2);
+    expect(blank.env.errors[0]).toMatchObject({ code: "E_NOT_FOUND", got: "unregistered" });
+    expect(blank.env.results).toEqual([]);
+    expect(blank.env.untrusted).toEqual([]);
   });
 
   it("rejects mixed plans and negative usage", async () => {
