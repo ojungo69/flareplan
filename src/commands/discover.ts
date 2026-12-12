@@ -6,13 +6,16 @@ import { containsHomePath } from "../core/paths.ts";
 import { DISPLAY_LIMIT } from "../collect/sources/publications.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { ReqId } from "../core/schema/common.ts";
-import { DIRECTORY_URL, type DirectoryEntry, parseDirectory } from "../discover/directory.ts";
+import { DIRECTORY_URL, type DirectoryEntry } from "../discover/directory.ts";
 import { discover as discoverCandidates } from "../discover/discover.ts";
 import { capabilitiesSource } from "../protocol/requirements.ts";
-import { type Command, runCommand, stateRootFor } from "./context.ts";
+import { projectEvidenceActions, projectEvidenceUntrusted } from "../discover/project-catalog.ts";
+import { isProjectCapability } from "../discover/catalog.ts";
+import { directoryView, type DirectoryState } from "../discover/listing-changes.ts";
+import { readProductIndex } from "../discover/product-index.ts";
+import { indexedProductSearchParts } from "./products.ts";
+import { type Command, type CommandContext, runCommand, stateRootFor } from "./context.ts";
 import { publicationFlags, publicationQuery, publicationResults } from "./publications.ts";
-
-type DirectoryState = { status: "ok" } | { status: "unavailable"; reason: "fetch_failed" | "http_status" | "no_entries" };
 
 /** A literal search can suggest a product to investigate. It confers no capability on that product. */
 function matchedProducts(term: string | undefined, state: DirectoryState, products: { name: string; slug: string }[], entries: DirectoryEntry[], untrusted: Untrusted[]) {
@@ -30,23 +33,16 @@ function matchedProducts(term: string | undefined, state: DirectoryState, produc
   return { directory_matches: { total: state.status === "ok" ? matches.length : null, items } };
 }
 
-/** Reads the Docs directory. Any failure is reported as unavailable, never as "no unclassified products". */
-async function readDirectory(fetcher: Parameters<Command>[1]["fetcher"]): Promise<{ state: DirectoryState; entries: DirectoryEntry[] }> {
-  let res;
-  try {
-    res = await fetcher(new URL(DIRECTORY_URL));
-  } catch {
-    return { state: { status: "unavailable", reason: "fetch_failed" }, entries: [] };
-  }
-  if (res.status !== 200) return { state: { status: "unavailable", reason: "http_status" }, entries: [] };
-  const entries = parseDirectory(res.body);
-  // A page that lists nothing means the layout changed; it does not mean Cloudflare has no products.
-  return entries.length === 0 ? { state: { status: "unavailable", reason: "no_entries" }, entries } : { state: { status: "ok" }, entries };
+async function discoverySources(ctx: CommandContext, id: string, terms: string | undefined, publicationTerm: string | undefined, offline: boolean) {
+  if (offline && publicationTerm !== undefined) throw new FlareplanError("E_VALIDATION", { path: "--offline", expected: "use --updates or --grep online to read recent publications" });
+  const [index, publications] = await Promise.all([readProductIndex(ctx.fetcher, { offline, now: ctx.now }), publicationResults(ctx, publicationTerm, ["discover", id])]);
+  const listed = indexedProductSearchParts(index, { query: terms, limit: DISPLAY_LIMIT, now: ctx.now });
+  return { ...directoryView(index), listed, publications };
 }
 
 /** flareplan discover REQ-…: capabilities, candidates and the facts behind each capability (spec §10). */
 export const discover: Command = (argv, ctx) =>
-  runCommand(ctx, "discover", argv, publicationFlags, async ({ flags, positionals }) => {
+  runCommand(ctx, "discover", argv, { ...publicationFlags, offline: "boolean", query: "string" }, async ({ flags, positionals }) => {
     const [id, ...extra] = positionals;
     if (id === undefined || extra.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "one requirement ID, e.g. REQ-no-double-booking", got: String(positionals.length) });
     if (!ReqId.safeParse(id).success) throw new FlareplanError("E_BAD_ID", { path: "argv", expected: "REQ-<key>", got: id.slice(0, 80) });
@@ -59,10 +55,15 @@ export const discover: Command = (argv, ctx) =>
       throw new FlareplanError("E_NOT_FOUND", { path: id, expected: "an existing requirement ID", allowed: ids, did_you_mean: didYouMean(id, ids) });
     }
 
-    const [{ state, entries }, publications] = await Promise.all([readDirectory(ctx.fetcher), publicationResults(ctx, query, ["discover", id])]);
+    const inferred = query || [req.input.title, req.input.statement].join(" ").trim() || req.input.capabilities.join(" ");
+    const terms = typeof flags.query === "string" ? flags.query : inferred.slice(0, 300) || undefined;
+    const { state, entries, listed, publications } = await discoverySources(ctx, id, terms, query, flags.offline === true);
     // A list start drafted is still the lexicon's guess until the agent confirms it (spec §10), though the file has it.
     const result = { ...discoverCandidates(req, model, entries), capabilities_source: await capabilitiesSource(root, req) };
     const actions: Action[] = [...publications.actions];
+    // A Directory retry below also rechecks the global index when both are unavailable.
+    if (state.status !== "unavailable") actions.push(...(listed.actions ?? []));
+    actions.push(...projectEvidenceActions(id, result.project_evidence ?? []));
     if (state.status === "unavailable") {
       actions.push(makeAction(id, { kind: "fetch_source", actor: "agent", template: "discover.directory-unavailable", params: { reason: state.reason }, argv: ["discover", id], doneWhen: "directory.status is ok" }));
     }
@@ -84,7 +85,13 @@ export const discover: Command = (argv, ctx) =>
         }));
         continue;
       }
-      actions.push(makeAction(`${id}-${capability}`, { kind: "fetch_source", actor: "agent", template: "discover.seed-fact-needed", params: { capability }, argv: ["discover", id], doneWhen: "a seed fact backs this capability" }));
+      const project = isProjectCapability(capability);
+      actions.push(makeAction(`${id}-${capability}`, {
+        kind: "fetch_source", actor: "either", template: project ? "discover.project-evidence-needed" : "discover.seed-fact-needed", params: { capability },
+        argv: ["products", "compare", "<product-slug>", "--query", "<capability keywords>"],
+        options: ["Record a relevant product-page quotation with sources add so a reviewer can link it using catalog link, or record why the option remains unverified in the proposal."],
+        doneWhen: "a reviewed fact backs the capability for this option, or the reviewed decision records why it remains unverified",
+      }));
     }
     // Directory names are third-party text: they stay in the data and in untrusted[], never in an Action.
     const untrusted: Untrusted[] = result.unclassified_products.map((p) => ({ source: `directory:${DIRECTORY_URL}`, provenance: "documented", text: p.name }));
@@ -92,10 +99,10 @@ export const discover: Command = (argv, ctx) =>
     const selection_scope = { catalog_products: model.catalog.products.length, directory_entries: state.status === "ok" ? entries.length : null };
     return {
       parts: {
-        results: [{ requirement: id, ...result, directory: state, selection_scope, ...matches, ...publications.fields }],
+        results: [{ requirement: id, ...result, directory: state, selection_scope, listed_products: listed.results[0], ...matches, ...publications.fields }],
         actions,
         errors: [],
-        untrusted: [...untrusted, ...publications.untrusted],
+        untrusted: [...untrusted, ...projectEvidenceUntrusted(result.project_evidence ?? []), ...(listed.untrusted ?? []), ...publications.untrusted],
         summary: `capabilities ${result.capabilities.length}, candidates ${result.candidates.length}, unclassified ${result.unclassified_products.length}, directory ${state.status}, actions ${actions.length}${publications.summary}`,
       },
     };

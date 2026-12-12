@@ -43,7 +43,7 @@ export const report: Command = (argv, ctx) =>
     const doc = buildReport(model ?? { settings: { project: settings?.project ?? "unknown" }, decisions: [], now: ctx.now }, checkResults, lang, model !== null, format === "html", runs);
     const redact = (t: string) => redactOutput(t, known);
     // The HTML carries documentation text (quotes, headings): keep it only in untrusted[] for --json, and display it in standalone HTML.
-    const htmlUntrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
+    const htmlUntrusted: Untrusted[] = format === "html" ? (doc.detail?.facts ?? []).flatMap((f) => f.source_text ? [] : [f.quote, f.section].filter((t) => t !== "").map((text) => ({ source: f.id, provenance: "documented" as const, text }))) : [];
     const checkActions = actionsOf(checkResults);
     const untrusted: Untrusted[] = [...htmlUntrusted, ...configUntrusted(model, checkResults, checkActions)];
     const markdown = format === "md" ? renderReportMarkdown(doc, redact) : null;

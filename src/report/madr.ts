@@ -1,5 +1,6 @@
 import { stringify } from "yaml";
 import { checkUrl } from "../collect/sources/fetcher.ts";
+import { publicFactCitation } from "../collect/sources/public-text.ts";
 import { GENERATED } from "../core/ledger.ts";
 import { redactOutput } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
@@ -41,6 +42,7 @@ const LABELS = {
     code: "Code cited",
     record: "Record",
     missing: "not found",
+    withheld: "private source text withheld",
     none: "none",
   },
   ja: {
@@ -69,6 +71,7 @@ const LABELS = {
     code: "引いたコード",
     record: "記録",
     missing: "見つからない",
+    withheld: "非公開情報を含むため原文を省略",
     none: "なし",
   },
 } as const;
@@ -243,7 +246,10 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
   if (facts.length === 0) out.push(`- ${t.none}`);
   for (const id of facts) {
     const f = m.facts.get(id);
-    out.push(f ? `- ${id}: ${md(redact(f.section))} (${mdUrl(f.url, redact)}), ${f.freshness}` : `- ${id}: ${t.missing}`);
+    const citation = f && publicFactCitation(f, id);
+    if (!citation) out.push(`- ${id}: ${t.missing}`);
+    else if (citation.source_text) out.push(`- ${id}: ${t.withheld}`);
+    else out.push(`- ${id}: ${md(redact(citation.section))} (${mdUrl(citation.url, redact)}), ${citation.freshness}`);
   }
   out.push("", `${t.code}:`, "", ...(codeKeys.length > 0 ? codeKeys.map((k) => `- ${code(k)}`) : [`- ${t.none}`]), "");
   out.push(`${t.record}: ${d.id}, ${d.revision}`, "");

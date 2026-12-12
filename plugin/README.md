@@ -1,10 +1,11 @@
 # FlarePlan plugin for Claude Code
 
-FlarePlan records design decisions for Cloudflare Workers projects with the evidence behind them, and re-checks
-them when a premise changes. This plugin gives Claude Code the `flareplan` skill (`skills/flareplan/SKILL.md`) and
-runs the FlarePlan CLI of the checkout or npm package it lives in by path (`scripts/flareplan`), so it needs Node.
+FlarePlan helps choose Cloudflare services, records the evidence behind project decisions and rechecks
+them when a premise changes. This Claude Code plugin adds the `flareplan` skill and two optional hooks.
+Its shell launcher, `scripts/flareplan`, runs the CLI supplied by the same checkout or npm package.
+The npm package also includes `flareplan-mcp` for clients with local MCP support. Use Node.js 22.18 or later.
 
-Install it from the npm package, which carries both:
+Install the package, add its directory as a Claude Code marketplace and enable the plugin.
 
 ```sh
 npm install -g flareplan
@@ -14,6 +15,20 @@ claude plugin install flareplan@flareplan
 
 A marketplace added from the git repository copies only this folder, without the CLI, so the launcher stops and
 says how to install it as above.
+
+## Research a Cloudflare choice
+
+Ask Claude to find services for a requirement, for example, “Compare Cloudflare options for serving image
+files, cite the product documentation and check recent announcements.” The skill searches the official
+product indexes, compares candidate documentation and checks the Cloudflare Changelog, Blog and Wrangler
+release notes for recent changes. It identifies coverage gaps and distinguishes a listing or announcement
+from a verified fact linked to a capability. Projects can use both built-in associations and associations
+a person reviews against the product's official documentation. [FlarePlan skill](skills/flareplan/SKILL.md)
+
+When the client offers `flareplan_products` and `flareplan_compare`, it can do this research through MCP.
+Start the server with `--allow-network` to read live public documentation or announcements. Its default
+is the bundled offline index. Add `--repo` and the project directory to work with recorded requirements,
+evidence and decisions. [Connect Claude Code, Codex CLI, Grok Build or Antigravity CLI](../docs/mcp-clients.md)
 
 ## Hooks
 

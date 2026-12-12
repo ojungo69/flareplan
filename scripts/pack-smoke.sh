@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packs FlarePlan as `npm publish` would, checks what the tarball holds, installs it into an empty project and runs the
-# installed CLI and the plugin launcher on a copy of a fixture. Needs network access to install the dependencies.
+# installed CLI, MCP server and plugin launcher on a copy of a fixture. Needs network access to install the dependencies.
 # Exits 1 on the first problem it reports.
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,7 +15,7 @@ tgz="$T/$(tail -n 1 "$T/name.txt")"
 tar -tzf "$tgz" | sed 's#^package/##' | LC_ALL=C sort > "$T/files.txt"
 
 missing=0
-for f in LICENSE NOTICE README.md README.ja.md package.json dist/cli.js dist/hooks/run.js dist/collect/code/parse-worker.js \
+for f in LICENSE NOTICE README.md README.ja.md docs/mcp-clients.md package.json dist/cli.js dist/mcp.js dist/hooks/run.js dist/collect/code/parse-worker.js \
   .claude-plugin/marketplace.json plugin/.claude-plugin/plugin.json plugin/skills/flareplan/SKILL.md plugin/hooks/hooks.json \
   plugin/scripts/flareplan plugin/scripts/flareplan-hook; do
   grep -qx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
@@ -25,7 +25,7 @@ for f in "$REPO"/catalog/*.json; do
   grep -qx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
 done
 [ "$missing" -eq 0 ] || exit 1
-if grep -E '^(src|test|fixtures|evals|scripts|docs|vendor|coverage|\.flareplan|\.handoff|\.claude|\.github|\.impeccable|\.serena|\.codegraph)/|^(HANDOFF|AGENTS)\.md$|\.test\.(ts|js)$' "$T/files.txt" >&2; then
+if grep -Fxv 'docs/mcp-clients.md' "$T/files.txt" | grep -E '^(src|test|fixtures|evals|scripts|docs|vendor|coverage|\.flareplan|\.handoff|\.claude|\.github|\.impeccable|\.serena|\.codegraph)/|^(HANDOFF|AGENTS)\.md$|\.test\.(ts|js)$' >&2; then
   die "the files above must not ship"
 fi
 # `files` names whole directories, so npm would also pack a stray local file under them (a .flareplan/ made by running
@@ -50,6 +50,11 @@ got=$("$bin" --version) || die "the installed flareplan --version failed"
 [ "$got" = "$want" ] || die "the installed flareplan --version printed $got, expected $want"
 got=$("$launcher" --version) || die "the plugin launcher failed"
 [ "$got" = "$want" ] || die "the plugin launcher printed $got, expected $want"
+
+mcp_bin="$T/app/node_modules/.bin/flareplan-mcp"
+[ -x "$mcp_bin" ] || die "the MCP binary is missing or not executable"
+mkdir "$T/mcp"
+node "$REPO/scripts/mcp-pack-smoke.mjs" "$mcp_bin" "$T/mcp" "$version" || die "the installed MCP stdio smoke failed"
 
 export FLAREPLAN_HOME="$T/home"
 cp -R "$REPO/fixtures/workers/booking-kv" "$T/project"

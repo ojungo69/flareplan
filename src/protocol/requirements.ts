@@ -16,7 +16,7 @@ import type { CodeSnapshot } from "../core/schema/code.ts";
 import { RequirementInput } from "../core/schema/inputs.ts";
 import { parseInput, readYaml } from "../core/schema/parse.ts";
 import type { Requirement } from "../core/schema/records.ts";
-import { loadCatalog } from "../discover/catalog.ts";
+import { isProjectCapability, loadCatalog } from "../discover/catalog.ts";
 import { ATOMIC_CAPS } from "../rules/heuristic-support.ts";
 import { factProduct } from "../discover/discover.ts";
 
@@ -285,10 +285,10 @@ export async function prioritySource(root: StateRoot, req: Requirement): Promise
 function parseCapabilities(value: string): string[] {
   const known = loadCatalog().capabilities.map((c) => c.id);
   const list = [...new Set(value.split(",").map((s) => s.trim()).filter((s) => s !== ""))];
-  const bad = list.find((c) => !known.includes(c));
+  const bad = list.find((c) => !known.includes(c) && !isProjectCapability(c));
   if (list.length === 0 || bad !== undefined) {
     const got = bad?.slice(0, 80) ?? "none";
-    throw new FlareplanError("E_VALIDATION", { path: "--value", expected: "one or more capability ids from the catalog, comma-separated", got, allowed: known, did_you_mean: didYouMean(got, known) });
+    throw new FlareplanError("E_VALIDATION", { path: "--value", expected: "catalog IDs or project-prefixed capability IDs, comma-separated", got, allowed: known, did_you_mean: didYouMean(got, known) });
   }
   return list;
 }

@@ -7,6 +7,8 @@ import { loadCatalog } from "../../src/discover/catalog.ts";
 import { BOOKING_KV, NOW, sandbox } from "../cli/helpers.ts";
 
 const DIR = "https://developers.cloudflare.com/directory/";
+const IDX = "https://developers.cloudflare.com/llms.txt";
+const PORTFOLIO = "https://www.cloudflare.com/products/";
 const CHANGES = "https://developers.cloudflare.com/changelog/";
 const BLOG = "https://blog.cloudflare.com/rss/";
 const RELEASES = "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/CHANGELOG.md";
@@ -14,6 +16,8 @@ const req = "REQ-no-double-booking";
 const blogItem = (slug: string, title: string) => `<item><title>${title}</title><link>https://blog.cloudflare.com/${slug}/</link><guid>post-${slug}</guid></item>`;
 const feed = (items: string) => `<?xml version="1.0"?><rss version="2.0"><channel>${items}</channel></rss>`;
 const pages = {
+  [PORTFOLIO]: "Compute\n\n[**Example Edge**Sample computing](/products/example-edge/)",
+  [IDX]: "## Storage\n- [Workers KV](https://developers.cloudflare.com/kv/llms.txt): Key-value storage",
   [DIR]: "[**Workers KV** Key-value storage](https://developers.cloudflare.com/kv/)",
   [CHANGES]: "[<h2>Sample storage now supports retention</h2>](https://developers.cloudflare.com/changelog/post/2026-12-01-sample-retention/)\n\nA longer retention option is available.",
   [BLOG]: feed(blogItem("sample-launch", "<![CDATA[Announcing Sample Vault]]>") + blogItem("sample-launch", "Duplicate title")),
@@ -55,7 +59,7 @@ it.each(["discover", "changes"] as const)("%s reads independent publication chan
 it("preserves verified candidates, including when a Blog-only product is found", async () => {
   const bare = await run("discover", []);
   const current = await run("discover", ["--updates"]);
-  expect(bare.requests).toEqual([DIR]);
+  expect(bare.requests.toSorted()).toEqual([DIR, IDX, PORTFOLIO].toSorted());
   expect(bare.result.updates).toBeUndefined();
   expect(current.result.candidates).toEqual(bare.result.candidates);
 });

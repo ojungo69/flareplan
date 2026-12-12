@@ -57,8 +57,8 @@ const EXPLANATIONS: Record<ErrorCode, { en: Text; ja: Text }> = {
     ja: { meaning: "入力が引用した根拠（SF-...）が、同梱の事実にも台帳にもありません。", fix: "facts search で探すか、sources add でページを加えて、新しい事実を引用してください。" },
   },
   E_FETCH_DENIED: {
-    en: { meaning: "FlarePlan refused to fetch a URL: only https pages on the allowed Cloudflare documentation hosts are fetched.", fix: "Use a page on developers.cloudflare.com, blog.cloudflare.com or raw.githubusercontent.com/cloudflare/." },
-    ja: { meaning: "FlarePlan が URL の取得を断りました。取得するのは、許可した Cloudflare の文書のホストにある https のページだけです。", fix: "developers.cloudflare.com、blog.cloudflare.com、または raw.githubusercontent.com/cloudflare/ のページを使ってください。" },
+    en: { meaning: "FlarePlan refused to fetch a URL: only https pages on the allowed Cloudflare documentation hosts are fetched.", fix: "Use an official developer or Blog page, a raw.githubusercontent.com/cloudflare/ source, or an individual public page under www.cloudflare.com/products/." },
+    ja: { meaning: "FlarePlan が URL の取得を断りました。取得するのは、許可した Cloudflare の文書のホストにある https のページだけです。", fix: "開発者ドキュメント、公式 Blog、raw.githubusercontent.com/cloudflare/ の資料、または www.cloudflare.com/products/ 配下の公式製品ページを指定してください。" },
   },
   E_FETCH_FAILED: {
     en: { meaning: "A page could not be fetched (network error, timeout, an error status or too large). The reason is a code, never the server's text.", fix: "Check the network and the URL, then run the command again." },

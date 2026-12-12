@@ -1,4 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readProductLinks } from "../../discover/project-catalog.ts";
+import { productSourceChecks, productSourceFetcher } from "../../discover/product-source.ts";
+import { DIRECTORY_URL } from "../../discover/directory.ts";
+import { LLMS_URL, PORTFOLIO_URL } from "../../discover/product-index.ts";
+import { loadSeedFacts } from "../../discover/catalog.ts";
 import * as z from "zod";
 import { makeAction } from "../../core/actions.ts";
 import { canonicalize, type Digest, digestText } from "../../core/canonical.ts";
@@ -11,20 +15,15 @@ import { cleanStoredReason, type StoredReasonRedactOpts } from "../../core/redac
 import { type Freshness, Key } from "../../core/schema/common.ts";
 import { parseInput } from "../../core/schema/parse.ts";
 import { type Decision, SourceFact } from "../../core/schema/records.ts";
-import { fetchPage } from "./fetcher.ts";
+import { fetchSourcePage } from "./fetcher.ts";
 import { matchQuote, type Nearest, pageUnits, projectQuote, type Unit } from "./markdown.ts";
+import { isShareableSourceText } from "./public-text.ts";
 import { isSuspicious } from "./suspicious.ts";
 
 // Fact intake and freshness (spec §8.3). A fact enters only after FlarePlan fetched its page from an allowed host and
 // found the quote there; sync re-fetches and decides current / needs_review / stale / conflict / unavailable.
 
-let seedCache: SourceFact[] | undefined;
-
-/** The packaged seed facts (catalog/facts.seed.json). */
-export function loadSeedFacts(): readonly SourceFact[] {
-  seedCache ??= z.array(SourceFact).parse(JSON.parse(readFileSync(new URL("../../../catalog/facts.seed.json", import.meta.url), "utf8")));
-  return seedCache;
-}
+export { loadSeedFacts };
 
 // Seed facts overlaid by their ledger copies (as loadModel does), plus added facts, sorted by ID. `rev` holds the
 // ledger revisions: a seed fact without a ledger copy is written with expectRevision null.
@@ -207,11 +206,23 @@ export class QuoteNotFoundError extends FlareplanError {
 /** `sources add`: records a fact only when its quote is on the freshly fetched page; then re-marks conflicts on its topic. */
 export async function addFact(ledger: Ledger, f: Fetcher, input: AddInput, now: string): Promise<SourceFact> {
   const p = parseInput(AddInput, input, "argv");
-  const { url, body } = await fetchPage(f, p.url);
   // Only the text matched against the page is kept. The projection drops Markdown and HTML (comments, <sup>, link
   // targets and titles, tag attributes) and invisible characters: none of that was verified, so none is stored.
   const quote = projectQuote(p.quote);
-  const hit = matchQuote(pageUnits(body), quote, true);
+  const scoped = await scopedSourceReads(ledger, f, now, fact => topicOf(fact) === p.key && fact.quote === quote);
+  const { url, body } = await fetchSourcePage(scoped, p.url);
+  const hit = matchQuote(pageUnits(body), quote, true, isShareableSourceText);
+  if (!hit.found && hit.withheld) {
+    throw new FlareplanError("E_NOT_ALLOWED", {
+      path: "/quote", got: "private_source_text",
+      expected: "a public quotation whose heading and surrounding sentence can be recorded in full",
+      fix: makeAction(`sources.add:${p.key}:private-text`, {
+        kind: "retry_with_quote", actor: "agent", template: "source.private-passage",
+        argv: ["sources", "add", "<public product documentation URL>", "--key", p.key, "--quote", "<public quotation>", "--claim", "<claim>"],
+        doneWhen: "a shareable primary-source passage supports the claim, or the decision defers the option for lack of evidence",
+      }),
+    });
+  }
   if (!hit.found) throw new QuoteNotFoundError(url.href, p.key, hit.nearest);
   const { facts, rev } = await factState(ledger);
   const freshId = makeId("SF", p.key, `${url.href}\0${quote}`);
@@ -421,7 +432,8 @@ export function refreshFact(fact: SourceFact, page: string | { reason: string },
 
 // refreshFact on a page already split, so that each page is split once however many facts cite it.
 function refreshOn(fact: SourceFact, page: readonly Unit[], suspicious_content: boolean, now: string): SourceFact {
-  const hit = matchQuote(page, verifiedText(fact));
+  const hit = matchQuote(page, verifiedText(fact), false, isShareableSourceText);
+  if (!hit.found && hit.withheld) return { ...fact, freshness: "unavailable" };
   if (!hit.found) return { ...fact, freshness: "stale", context: "", context_digest: digestText(""), suspicious_content, fetched_at: now };
   const context_digest = digestText(hit.context);
   // An added fact's section is the page's heading, so a renamed heading is followed; a seed's is a curated label and stays.
@@ -456,42 +468,104 @@ export interface SyncRow {
 const FETCH_CONCURRENCY = 4;
 
 // A fetched page, split and checked for injected instructions once; or why it could not be read.
-type Page = { units: Unit[]; suspicious: boolean } | { reason: string };
+type Page = { units: Unit[]; suspicious: boolean; finalUrl: string } | { reason: string };
+
+async function scopedSourceReads(ledger: Ledger, fetcher: Fetcher, now: string, relevant: (fact: SourceFact) => boolean): Promise<Fetcher> {
+  const links = await readProductLinks(ledger.root);
+  if (links.length === 0) return fetcher;
+  const facts = await ledger.list("SourceFact");
+  const byId = new Map(facts.filter(relevant).map(fact => [fact.id, fact.url]));
+  const owners = new Map<string, Set<string>>();
+  for (const link of links) {
+    const url = byId.get(link.fact);
+    if (!url) continue;
+    const products = owners.get(url) ?? new Set<string>();
+    products.add(link.product);
+    owners.set(url, products);
+  }
+  return productSourceFetcher(fetcher, now, owners);
+}
+
+// An index may also be the page a regular fact cites. Share those responses with the ownership reader.
+const INDEX_URLS = new Set([DIRECTORY_URL, LLMS_URL, PORTFOLIO_URL]);
+function shareIndexReads(fetcher: Fetcher): Fetcher {
+  const indexes = new Map<string, ReturnType<Fetcher>>();
+  return url => {
+    if (!INDEX_URLS.has(url.href)) return fetcher(url);
+    let response = indexes.get(url.href);
+    if (!response) {
+      response = fetcher(url);
+      indexes.set(url.href, response);
+    }
+    return response;
+  };
+}
+
+async function readSyncPage(fetcher: Fetcher, url: string): Promise<Page> {
+  let finalUrl = url;
+  try {
+    const { body } = await fetchSourcePage(async requested => {
+      const response = await fetcher(requested);
+      finalUrl = response.finalUrl;
+      return response;
+    }, url);
+    try {
+      return { units: pageUnits(body), suspicious: isSuspicious(body), finalUrl };
+    } catch {
+      return { reason: "unreadable_page" };
+    }
+  } catch (e) {
+    if (e instanceof FlareplanError) return { reason: e.info.got ?? e.code };
+    throw e;
+  }
+}
+
+/** Cache the source page per URL, and validate the redirect independently for each fact that has a product link. */
+async function syncSourceReads(ledger: Ledger, fetcher: Fetcher, now: string) {
+  const links = await readProductLinks(ledger.root);
+  const byFact = new Map<string, Set<string>>();
+  for (const link of links) {
+    const owners = byFact.get(link.fact) ?? new Set<string>();
+    owners.add(link.product);
+    byFact.set(link.fact, owners);
+  }
+  const fetch = links.length ? shareIndexReads(fetcher) : fetcher;
+  const checks = productSourceChecks(fetch, now);
+  const pages = new Map<string, Promise<Page>>();
+  const pageOf = (url: string): Promise<Page> => {
+    let page = pages.get(url);
+    if (!page) {
+      page = readSyncPage(fetch, url);
+      pages.set(url, page);
+    }
+    return page;
+  };
+  const forFact = async (fact: SourceFact): Promise<Page> => {
+    const page = await pageOf(fact.url);
+    const products = byFact.get(fact.id);
+    if (!products || "reason" in page) return page;
+    try {
+      const check = await checks(products);
+      check(fact.url);
+      check(page.finalUrl);
+      return page;
+    } catch (e) {
+      if (e instanceof FlareplanError) return { reason: e.info.got ?? e.code };
+      throw e;
+    }
+  };
+  return { pageOf, forFact };
+}
 
 /**
  * `sources sync`: re-fetches the page of every ledger fact and of every seed fact a decision cites (each URL once),
  * then re-marks conflicts on the topics involved. Writes only records that changed.
  */
-export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promise<SyncRow[]> {
-  // Each page (up to 5 MB) is fetched, split and checked once per pass, however many facts cite it.
-  const pages = new Map<string, Promise<Page>>();
-  const pageOf = (url: string): Promise<Page> => {
-    let page = pages.get(url);
-    if (page === undefined) {
-      page = fetchPage(f, url).then(
-        ({ body }) => {
-          try {
-            return { units: pageUnits(body), suspicious: isSuspicious(body) };
-          } catch {
-            // A page the matcher cannot take is unreadable, never the end of the run. No error text is kept.
-            return { reason: "unreadable_page" };
-          }
-        },
-        (e: unknown) => {
-          if (e instanceof FlareplanError) return { reason: e.info.got ?? e.code };
-          throw e;
-        },
-      );
-      pages.set(url, page);
-    }
-    return page;
-  };
+export async function syncFacts(ledger: Ledger, fetcher: Fetcher, now: string): Promise<SyncRow[]> {
   const written = new Set<string>();
-  let pass = 0;
   return withOneRetry(async () => {
-    // A clash means another writer ran meanwhile, so the retry pass fetches again rather than overwrite a newer
-    // verification with the first pass's older observation.
-    if (pass++ > 0) pages.clear();
+    // A retry sees the new ledger, link set, index listings and source pages.
+    const reads = await syncSourceReads(ledger, fetcher, now);
     const { facts, rev } = await factState(ledger);
     const cited = citedFacts(await ledger.list("Decision"));
     const targets = facts.filter((x) => rev.has(x.id) || cited.has(x.id));
@@ -500,7 +574,7 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
     const queue = [...new Set(fetchTargets.map((x) => x.url))];
     await Promise.all(
       Array.from({ length: Math.min(FETCH_CONCURRENCY, queue.length) }, async () => {
-        for (let url = queue.shift(); url !== undefined; url = queue.shift()) await pageOf(url);
+        for (let url = queue.shift(); url !== undefined; url = queue.shift()) await reads.pageOf(url);
       }),
     );
     const next = new Map(facts.map((x) => [x.id, x]));
@@ -511,7 +585,7 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
         reasons.set(fact.id, "retired");
         continue;
       }
-      const page = await pageOf(fact.url);
+      const page = await reads.forFact(fact);
       let after: SourceFact | undefined;
       try {
         if (!("reason" in page)) after = refreshOn(fact, page.units, page.suspicious, now);
@@ -519,6 +593,7 @@ export async function syncFacts(ledger: Ledger, f: Fetcher, now: string): Promis
         // Same for a quote the matcher cannot take: this fact is unreadable, the run goes on.
       }
       if (after === undefined) reasons.set(fact.id, "reason" in page ? page.reason : "unreadable_page");
+      else if (after.freshness === "unavailable") reasons.set(fact.id, "private_source_text");
       next.set(fact.id, after ?? { ...fact, freshness: "unavailable" });
     }
     for (const topic of new Set(targets.map(topicOf))) {

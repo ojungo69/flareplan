@@ -9,7 +9,8 @@ import { checkAndWriteAdr, reviewProposal } from "../protocol/review.ts";
 import type { MadrLang } from "../report/madr.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { hasCountedFail } from "../rules/index.ts";
-import { type Command, type Flags, runCommand, stateRootFor, summaryOf } from "./context.ts";
+import { type Command, type CommandOutput, type Flags, runCommand, stateRootFor, summaryOf } from "./context.ts";
+import { projectEvidenceUntrusted } from "../discover/project-catalog.ts";
 import { ledgerProblems, problemResult } from "./doctor.ts";
 
 const USAGE = "flareplan review <proposal.json> [--rebase] | review --packet DEC-… | review --judgments <file> | review --adr DEC-…";
@@ -77,11 +78,12 @@ export const review: Command = (argv, ctx) =>
       const packets = d.candidates.map((c) => buildPacket(d, c.key, m));
       // Quotes and headings are third-party text: they stay inside the packet data and are listed in untrusted[] (spec §13.2).
       const untrusted: Untrusted[] = packets.flatMap((p) =>
-        p.packet.facts.flatMap((f) => [
+        p.packet.facts.flatMap((f) => !("quote" in f) ? [] : [
           ...(typeof f.quote === "string" ? [{ source: `${p.id}:${f.id}`, provenance: "documented" as const, text: f.quote }] : []),
           ...(typeof f.section === "string" && f.section !== "" ? [{ source: `${p.id}:${f.id}#section`, provenance: "documented" as const, text: f.section }] : []),
         ]),
       );
+      untrusted.push(...projectEvidenceUntrusted(packets.flatMap(p => p.packet.project_evidence ?? [])));
       return {
         parts: {
           results: packets.map((p) => ({ packet: p.packet, response_schema: p.responseSchema, respond_with: ["flareplan", "review", "--judgments", "<file>"] })),
@@ -96,22 +98,29 @@ export const review: Command = (argv, ctx) =>
     const reviewed = judgments
       ? await applyJudgments(root, resolve(ctx.cwd, flags.judgments as string), ctx.now, lang)
       : await reviewProposal(root, resolve(ctx.cwd, positionals[0]!), { now: ctx.now, rebase: flags.rebase === true, lang });
-    const { decision, results, actions, untrusted, adr } = reviewed;
-    // The agent's inference and FlarePlan's checks stay apart (spec §9.4 step 4).
-    const judged = judgments
-      ? [{ judgments: decision.judgments.map((j) => ({ about: j.about, verdict: j.verdict, effective_verdict: j.accepted ? j.verdict : "insufficient", accepted: j.accepted, reason: j.reason, by: "agent", provenance: "inferred" })) }]
-      : [];
-    // "not_found": nothing was compared, which is not the same as "unchanged".
-    const base = "base" in reviewed ? [{ proposal_base: reviewed.base }] : [];
-    return {
-      parts: {
-        results: [decisionResult(decision), ...judged, ...base, { adr }, ...results],
-        actions,
-        errors: [],
-        untrusted,
-        summary: summaryOf(results, actions, `${decision.id}: `),
-        failed: hasCountedFail(results, flags.strict === true),
-      },
-      render: renderSummary,
-    };
+    return reviewedOutput(reviewed, flags.strict === true);
   });
+
+export function reviewedOutput(
+  reviewed: Awaited<ReturnType<typeof reviewProposal>> | Awaited<ReturnType<typeof applyJudgments>>,
+  strict = false,
+): CommandOutput {
+  const { decision, results, actions, untrusted, adr } = reviewed;
+  // The agent's inference and FlarePlan's checks stay apart (spec §9.4 step 4).
+  const judged = !("base" in reviewed)
+    ? [{ judgments: decision.judgments.map((j) => ({ about: j.about, verdict: j.verdict, effective_verdict: j.accepted ? j.verdict : "insufficient", accepted: j.accepted, reason: j.reason, by: "agent", provenance: "inferred" })) }]
+    : [];
+  // "not_found": nothing was compared, which is not the same as "unchanged".
+  const base = "base" in reviewed ? [{ proposal_base: reviewed.base }] : [];
+  return {
+    parts: {
+      results: [decisionResult(decision), ...judged, ...base, { adr }, ...results],
+      actions,
+      errors: [],
+      untrusted,
+      summary: summaryOf(results, actions, `${decision.id}: `),
+      failed: hasCountedFail(results, strict),
+    },
+    render: renderSummary,
+  };
+}

@@ -1,3 +1,4 @@
+import { publicFactCitation, type PublicFactCitation } from "../collect/sources/public-text.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
@@ -43,7 +44,7 @@ export interface ReportDocument {
 export interface ReportDetail {
   requirements: { id: string; key: string; title: string }[];
   /** Page text: untrusted, always shown escaped (the quote as a block quote, the section as inline text). */
-  facts: { id: string; url: string; section: string; quote: string; freshness: string; needs_review: boolean; suspicious_content: boolean }[];
+  facts: PublicFactCitation[];
   /**
    * `subjects`: what a check result can be about for this decision (see decisionSubjects); `proof.candidate` is the
    * option the test belongs to; `proof.freshness` is proofFreshness's, null for an obligation that is not a strong pass.
@@ -108,7 +109,7 @@ export function buildReport(
     requirements: (model.requirements ?? []).map((r) => ({ id: r.id, key: r.input.key, title: r.input.title })),
     facts: cited.flatMap((id) => {
       const f = facts.get(id);
-      return f ? [{ id, url: f.url, section: f.section, quote: f.quote, freshness: f.freshness, needs_review: f.needs_review, suspicious_content: f.suspicious_content }] : [];
+      return f ? [publicFactCitation(f, id)] : [];
     }),
     by_decision: Object.fromEntries(
       model.decisions.map((d) => [

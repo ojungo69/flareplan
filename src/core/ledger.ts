@@ -75,7 +75,7 @@ function revisionOf(rec: Record<string, unknown>): Digest {
 }
 
 /** Whether a stored record's raw JSON still hashes to its revision; a value the hash cannot take is not intact. */
-function intactRevision(rec: Record<string, unknown>): boolean {
+export function intactRevision(rec: Record<string, unknown>): boolean {
   try {
     return revisionOf(rec) === rec.revision;
   } catch {

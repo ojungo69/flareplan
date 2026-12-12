@@ -9,6 +9,13 @@ import type { Decision, Requirement, SourceFact } from "./records.ts";
 
 const ProductStage = z.enum(["beta", "private-beta", "generally-available", "unknown"]);
 
+const ProjectEvidence = z.object({
+  product: z.string(), capability: Key, fact: SfId, reviewed_at: z.iso.datetime(),
+  state: z.enum(["current", "fact_missing", "fact_inactive", "source_changed", "packaged_definition"]),
+  claim: z.string().optional(), applies_to: z.string().optional(),
+});
+export type ProjectEvidence = z.infer<typeof ProjectEvidence>;
+
 export const DiscoverResult = z.object({
   capabilities: z.array(z.string()),
   /** "guessed" means the lexicon inferred the capabilities from text; the agent must confirm them. */
@@ -22,10 +29,11 @@ export const DiscoverResult = z.object({
       missing: z.array(z.string()),
       unverified: z.array(z.string()),
       facts: z.array(z.object({ capability: z.string(), fact_ids: z.array(SfId) })),
-      /** The conditions under which a satisfied or unverified capability holds (spec §10); tool-owned catalog text. */
+      /** Packaged conditions or a local reviewer's recorded scope. Project conditions are also marked in untrusted. */
       conditions: z.array(z.object({ product: z.string(), capability: z.string(), condition: z.string() })).optional(),
     }),
   ),
+  project_evidence: z.array(ProjectEvidence).optional(),
   unclassified_products: z.array(z.object({ slug: z.string(), name: z.string() })),
   product_availability: z.array(z.object({
     product: z.string(),
@@ -62,6 +70,7 @@ export const Product = z.object({
 export type Product = z.infer<typeof Product>;
 
 export const Catalog = z.object({
+  project_evidence: z.array(ProjectEvidence).optional(),
   products: z.array(Product),
   capabilities: z.array(z.object({ id: z.string(), label_en: z.string(), label_ja: z.string() })),
 });

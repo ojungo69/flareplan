@@ -82,6 +82,30 @@ Add the product, its conditions and fact IDs to `catalog/products.json`. Reuse a
 new one, add its labels and narrow English and Japanese phrases to the capability catalog and lexicon. Test a
 requirement that names no product, an existing binding where supported, and what happens when its evidence goes stale.
 
+### Refresh the packaged product listings
+
+Online clients read the three official indexes on each request. The package also ships a dated copy for offline use.
+Save the Markdown responses from the Docs Directory and the global product index in
+`fixtures/docs/product-index/directory.md` and `fixtures/docs/product-index/llms.txt`, keeping their attribution in
+NOTICE. For the commercial portfolio, process the captured Markdown with
+`node scripts/product-index.ts --portfolio-facts YYYY-MM-DD <capture.md>` and save its output to
+`fixtures/docs/product-index/portfolio-facts.json`. This retains only identity metadata and the source digest.
+Generate the snapshot with the UTC retrieval date and review the diff before replacing the packaged copy.
+
+```sh
+node scripts/product-index.ts YYYY-MM-DD fixtures/docs/product-index/directory.md fixtures/docs/product-index/llms.txt > product-index.new.json
+```
+
+The daily Live product index workflow records changes relative to the packaged snapshot and flags source failures,
+partial parses, or a drop below 75% of a source's previous size. A listing disappearing calls for investigation.
+The published report leaves disappearances unknown when coverage is uncertain.
+Run the same check locally with `node scripts/product-index-health.ts`. Add `--evidence` for the weekly, bounded
+read of all listed products. The report counts direct excerpts and related evidence separately.
+
+The public documentation captures in `fixtures/docs/product-index/` are dated research inputs. Their
+published source URLs let maintainers reproduce the snapshot. The Cloudflare Docs licensing and the commercial
+identity metadata are recorded in NOTICE.
+
 ### Fixtures
 
 - Use obviously fake values: no real account IDs, resource names, URLs, email addresses, tokens or home paths.

@@ -1,3 +1,6 @@
+import { sha256Hex } from "../core/canonical.ts";
+import { Key } from "../core/schema/common.ts";
+import { isProjectCapability } from "./catalog.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { DiscoverResult, type Model, type Product } from "../core/schema/model.ts";
 import type { Requirement } from "../core/schema/records.ts";
@@ -154,6 +157,12 @@ function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: 
   return out;
 }
 
+// Nested docs paths and long product IDs still need a stable, valid proposal key.
+function alternativeKey(product: string): string {
+  const key = `add-${product}`;
+  return Key.safeParse(key).success ? key : `add-product-${sha256Hex(product).slice(0, 16)}`;
+}
+
 /**
  * Candidate designs for a requirement (spec §10): status quo and minimal change always, other ways to cover what is
  * missing, and keeping an external system when the requirement has one. No scores. `directory` is the product listing
@@ -163,7 +172,7 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   const catalog = m.catalog;
   const known = new Set(catalog.capabilities.map((c) => c.id));
   // Capabilities the agent wrote win; the lexicon guess only fills in when none are declared.
-  const unknown = req.input.capabilities.filter((c) => !known.has(c));
+  const unknown = req.input.capabilities.filter((c) => !known.has(c) && !isProjectCapability(c));
   if (unknown.length > 0) {
     const allowed = [...known];
     throw new FlareplanError("E_VALIDATION", { path: "requirement.input.capabilities", expected: "capability ids from the catalog", got: String(unknown.length), allowed, did_you_mean: didYouMean(unknown[0]!.slice(0, 80), allowed) });
@@ -214,7 +223,7 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   const top = Math.max(0, ...first.map((x) => x.n));
   for (const { p } of first.filter((x) => x.n === top && x.p.id !== minimal[0])) {
     const extra = plan(p);
-    candidates.push(candidate(catalog, `add-${p.id}`, "new-service", uniq([...inUse, ...extra]), capabilities, plannedMode(extra)));
+    candidates.push(candidate(catalog, alternativeKey(p.id), "new-service", uniq([...inUse, ...extra]), capabilities, plannedMode(extra)));
   }
 
   const { source_of_truth, external_writers } = req.input.semantics;
@@ -232,5 +241,6 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
       return { id, freshness: fact?.freshness ?? "unavailable", active: !!fact && !fact.retired && !fact.set_aside };
     }),
   }));
-  return DiscoverResult.parse({ capabilities, capabilities_source: declared ? "declared" : "guessed", candidates, product_availability, unclassified_products: unclassifiedProducts(directory, catalog) });
+  const evidence = catalog.project_evidence?.filter(link => capabilities.includes(link.capability));
+  return DiscoverResult.parse({ ...(evidence?.length ? { project_evidence: evidence } : {}), capabilities, capabilities_source: declared ? "declared" : "guessed", candidates, product_availability, unclassified_products: unclassifiedProducts(directory, catalog) });
 }

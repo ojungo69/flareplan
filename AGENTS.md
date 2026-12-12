@@ -31,7 +31,7 @@ local only), read it first: it says who leads the work and what comes next.
 - After changes under `src/collect/code/` or `src/rules/`, also run `./scripts/clean-corpus.sh` (fail 0 and critical 0
   on the 12 templates; explain any change in the unknown count).
 - After changes to any file covered by `scripts/mutation.ts` (`src/rules/`, `src/core/`, `src/protocol/`, `src/collect/`,
-  `src/changes/`, `src/discover/` or `src/cost/`), also run `pnpm mutation` (every mutant killed). Update
+  `src/changes/`, `src/discover/`, `src/cost/`, `src/mcp/` or `src/commands/products.ts`), also run `pnpm mutation` (every mutant killed). Update
   `docs/eval/*.md` and both READMEs when their numbers change.
 - Test first: a fix or a feature comes with a test that fails without it.
 - Never weaken a test that asserts unknown, incomplete or refused behaviour to make it pass.
@@ -101,7 +101,7 @@ agent to.
 
 ## Map
 
-- `src/cli.ts` and `src/commands/` (CLI entry point and subcommands); `src/collect/` readers (config, code, account,
+- `src/cli.ts` and `src/commands/` (CLI commands); `src/mcp.ts` and `src/mcp/` (stdio MCP); `src/collect/` readers (config, code, account,
   sources); `src/rules/`; `src/protocol/` (start, requirements, proposal, review, packet, attest, next, explain);
   `src/changes/`, `src/discover/`, `src/cost/`, `src/report/`, `src/hooks/`; `src/core/` (schemas, ledger with
   revisions, digests, safe paths, redaction, locks).

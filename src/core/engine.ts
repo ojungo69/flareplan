@@ -7,7 +7,8 @@ import { loadLatestAccountSnapshot } from "../collect/account/store.ts";
 import { buildCodeSnapshot } from "../collect/code/snapshot.ts";
 import { loadInheritanceTable } from "../collect/config/inheritance.ts";
 import { loadProjectConfig } from "../collect/config/load.ts";
-import { loadCatalog } from "../discover/catalog.ts";
+import { isProjectCapability, loadCatalog } from "../discover/catalog.ts";
+import { applyProductLinks, readProductLinks } from "../discover/project-catalog.ts";
 import type { ModelPart, Rule } from "../rules/types.ts";
 import { NOT_INITIALIZED } from "./actions.ts";
 import { type Digest, digest, digestText, merkle } from "./canonical.ts";
@@ -170,8 +171,8 @@ export async function loadRequirements(root: StateRoot, catalog: Catalog): Promi
     const problems: ErrorInfo[] = [];
     if (`${input.key}.yaml` !== name) problems.push({ code: "E_VALIDATION", path: at(["key"]), expected: name.slice(0, -".yaml".length), got: input.key });
     for (const [i, c] of input.capabilities.entries()) {
-      if (!known.includes(c)) {
-        problems.push({ code: "E_VALIDATION", path: at(["capabilities", i]), expected: "a capability id from catalog/capabilities.json", got: c, allowed: known, did_you_mean: didYouMean(c, known) });
+      if (!known.includes(c) && !isProjectCapability(c)) {
+        problems.push({ code: "E_VALIDATION", path: at(["capabilities", i]), expected: "a catalog capability ID or a project-prefixed capability ID", got: c, allowed: known, did_you_mean: didYouMean(c, known) });
       }
     }
     const [first, ...rest] = problems;
@@ -183,17 +184,18 @@ export async function loadRequirements(root: StateRoot, catalog: Catalog): Promi
 
 export async function loadModel(root: StateRoot, opts: { now: string; account?: AccountSnapshot | null }): Promise<Model> {
   const settings = await loadSettings(root);
-  const catalog = loadCatalog();
   const ledger = await openLedger(root);
-  const [code, requirements, decisions, ledgerFacts] = await Promise.all([
+  const [code, requirements, decisions, ledgerFacts, productLinks] = await Promise.all([
     buildCodeSnapshot(root.repo, settings, opts.now),
-    loadRequirements(root, catalog),
+    loadRequirements(root, loadCatalog()),
     ledger.list("Decision"),
     ledger.list("SourceFact"),
+    readProductLinks(root),
   ]);
   const facts = new Map(seedFacts().map((f) => [f.id, f]));
   // A ledger copy of a seed fact (synced or re-reviewed) supersedes the packaged one.
   for (const f of ledgerFacts) facts.set(f.id, f);
+  const catalog = applyProductLinks(productLinks, facts);
   // An explicit account (tests, callers that just took one) wins; otherwise the last saved snapshot, if any.
   const account = opts.account !== undefined ? opts.account : await loadLatestAccountSnapshot(root);
   const obligationTests = await readObligationTests(root, decisions);

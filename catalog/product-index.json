@@ -1,0 +1,1741 @@
+{
+  "as_of": "2026-12-12",
+  "directory": [
+    {
+      "slug": "1.1.1.1",
+      "name": "1.1.1.1",
+      "description": "A blazing fast DNS resolver built for private browsing"
+    },
+    {
+      "slug": "agent-lee",
+      "name": "Agent Lee",
+      "description": "An AI co-pilot built into the Cloudflare dashboard that helps you navigate, configure, and take actions on Cloudflare services"
+    },
+    {
+      "slug": "agent-memory",
+      "name": "Agent Memory",
+      "description": "Persistent AI-powered memory for agents and applications — automatically extract, classify, and recall knowledge from conversations"
+    },
+    {
+      "slug": "agent-readiness",
+      "name": "Agent Readiness",
+      "description": "Configure site and page insights for participating search and AI services."
+    },
+    {
+      "slug": "agents",
+      "name": "Agents",
+      "description": "Build AI-powered agents to perform tasks, persist state, browse the web, and communicate in real-time"
+    },
+    {
+      "slug": "ai",
+      "name": "AI",
+      "description": "Run AI models on Cloudflare's global network"
+    },
+    {
+      "slug": "ai-crawl-control",
+      "name": "AI Crawl Control",
+      "description": "Analyze and control third-party AI crawlers in your website"
+    },
+    {
+      "slug": "ai-gateway",
+      "name": "AI Gateway",
+      "description": "Observe and control your AI applications"
+    },
+    {
+      "slug": "ai-search",
+      "name": "AI Search",
+      "description": "Create fully managed RAG pipelines for your AI applications"
+    },
+    {
+      "slug": "analytics",
+      "name": "Analytics",
+      "description": "Visualize the performance, security, and reliability data collected by Cloudflare products"
+    },
+    {
+      "slug": "analytics/analytics-engine",
+      "name": "Workers Analytics Engine",
+      "description": "Unlimited-cardinality analytics at scale via an API to write data from Workers and a SQL API to query that data"
+    },
+    {
+      "slug": "analytics/graphql-api",
+      "name": "GraphQL Analytics API",
+      "description": "Access data on HTTP requests and Cloudflare products"
+    },
+    {
+      "slug": "api",
+      "name": "API documentation",
+      "description": "Cloudflare's API tokens allow you to make calls to our API to alter different settings"
+    },
+    {
+      "slug": "api-shield",
+      "name": "API Shield",
+      "description": "Identify and address your API vulnerabilities"
+    },
+    {
+      "slug": "argo-smart-routing",
+      "name": "Argo Smart Routing",
+      "description": "Route web traffic across the fastest, most reliable network paths"
+    },
+    {
+      "slug": "artifacts",
+      "name": "Artifacts",
+      "description": "Store, version, and share filesystem artifacts across Workers, APIs, and git-compatible tools"
+    },
+    {
+      "slug": "automatic-platform-optimization",
+      "name": "Automatic Platform Optimization",
+      "description": "Improve WordPress site performance by serving it from Cloudflare's global network"
+    },
+    {
+      "slug": "basin",
+      "name": "Basin",
+      "description": "Ingest, manage, and query analytics data stored in R2"
+    },
+    {
+      "slug": "basin-catalog",
+      "name": "Basin Catalog",
+      "description": "Create, manage, and query Iceberg tables stored in R2"
+    },
+    {
+      "slug": "basin-pipelines",
+      "name": "Basin Pipelines",
+      "description": "Ingest real time data streams and load into R2"
+    },
+    {
+      "slug": "basin-sql",
+      "name": "Basin SQL",
+      "description": "Cloudflare's serverless, distributed query engine for data stored in Basin Catalog"
+    },
+    {
+      "slug": "billing",
+      "name": "Billing",
+      "description": "Manage billing, plans, and subscriptions for your account"
+    },
+    {
+      "slug": "bots",
+      "name": "Bots",
+      "description": "Protect your domain from bad bot traffic"
+    },
+    {
+      "slug": "bots/additional-configurations/sequence-rules",
+      "name": "Fraud Detection",
+      "description": "Sequence rules use cookies to track the order and timing of requests"
+    },
+    {
+      "slug": "browser-run",
+      "name": "Browser Run",
+      "description": "Control and interact with headless browser instances programmatically"
+    },
+    {
+      "slug": "byoip",
+      "name": "BYOIP",
+      "description": "Get Cloudflare's security and performance while using your own IPs"
+    },
+    {
+      "slug": "cache",
+      "name": "Cache",
+      "description": "Make websites faster by caching content across our global server network"
+    },
+    {
+      "slug": "cache/advanced-configuration/cache-reserve",
+      "name": "Cache Reserve",
+      "description": "Cache your website content on a persistent data store"
+    },
+    {
+      "slug": "cf",
+      "name": "Cloudflare CLI",
+      "description": "Manage Cloudflare resources from one command-line interface"
+    },
+    {
+      "slug": "china-network",
+      "name": "China Network",
+      "description": "Fast, global network serving visitors inside and outside of China"
+    },
+    {
+      "slug": "client-side-security",
+      "name": "Client-side security",
+      "description": "Provide client-side protection for your website visitors"
+    },
+    {
+      "slug": "cloudflare-challenges",
+      "name": "Challenges",
+      "description": "Verify visitors are not bots with lightweight challenges"
+    },
+    {
+      "slug": "cloudflare-for-platforms",
+      "name": "Cloudflare for Platforms",
+      "description": "Build your own multi-tenant platform using Cloudflare as infrastructure"
+    },
+    {
+      "slug": "cloudflare-for-platforms/cloudflare-for-saas",
+      "name": "Cloudflare for SaaS",
+      "description": "Extend Cloudflare's security and performance to your customers"
+    },
+    {
+      "slug": "cloudflare-for-platforms/workers-for-platforms",
+      "name": "Workers for Platforms",
+      "description": "Deploy custom code for your users or let them directly deploy code to your platform"
+    },
+    {
+      "slug": "cloudflare-network-firewall",
+      "name": "Cloudflare Network Firewall",
+      "description": "Protect your enterprise network with advanced firewall-as-a-service protection"
+    },
+    {
+      "slug": "cloudflare-one",
+      "name": "Cloudflare One",
+      "description": "Replace legacy security perimeters with Cloudflare's network to protect your organization"
+    },
+    {
+      "slug": "cloudflare-one/access-controls/ai-controls",
+      "name": "AI controls",
+      "description": "Centralize MCP servers behind a single endpoint and apply Access policies to AI tool traffic"
+    },
+    {
+      "slug": "cloudflare-one/access-controls/policies",
+      "name": "Access",
+      "description": "Authenticate users for self-hosted, SaaS, and private applications, and log every request"
+    },
+    {
+      "slug": "cloudflare-one/cloud-workload-security",
+      "name": "Cloud Workload Security",
+      "description": "Apply request-level policies to cloud API traffic through a proxy in your environment"
+    },
+    {
+      "slug": "cloudflare-one/data-loss-prevention",
+      "name": "Data Loss Prevention",
+      "description": "Scan your web traffic and SaaS applications for sensitive data"
+    },
+    {
+      "slug": "cloudflare-one/email-security",
+      "name": "Email security",
+      "description": "Detect and block phishing, malware, and impersonation across inbound and outbound email"
+    },
+    {
+      "slug": "cloudflare-one/insights/dex",
+      "name": "Digital Experience Monitoring",
+      "description": "Monitor device, network, and application health across your Zero Trust organization"
+    },
+    {
+      "slug": "cloudflare-one/insights/network-visibility",
+      "name": "Network visibility",
+      "description": "Record and analyze raw network traffic with packet captures to diagnose connectivity and security issues"
+    },
+    {
+      "slug": "cloudflare-one/integrations/cloud-and-saas",
+      "name": "CASB",
+      "description": "Scan SaaS applications and cloud environments for data security issues"
+    },
+    {
+      "slug": "cloudflare-one/networks/connectors/cloudflare-tunnel",
+      "name": "Cloudflare Tunnel for SASE",
+      "description": "Connect private networks to Cloudflare with outbound-only tunnels, without exposing a public IP"
+    },
+    {
+      "slug": "cloudflare-one/remote-browser-isolation",
+      "name": "Browser Isolation",
+      "description": "Execute active webpage content in a secure, isolated browser"
+    },
+    {
+      "slug": "cloudflare-one/reusable-components/posture-checks",
+      "name": "Posture checks",
+      "description": "Require a managed or healthy device before granting access, using Cloudflare One Client and third-party signals"
+    },
+    {
+      "slug": "cloudflare-one/team-and-resources/devices/cloudflare-one-client",
+      "name": "Cloudflare One Client",
+      "description": "Send device traffic to Cloudflare and report device health for posture checks (formerly WARP)"
+    },
+    {
+      "slug": "cloudflare-one/traffic-controls",
+      "name": "Gateway",
+      "description": "Set up policies to inspect DNS, Network, HTTP, and Egress traffic"
+    },
+    {
+      "slug": "cloudflare-wan",
+      "name": "Cloudflare WAN",
+      "description": "Replace legacy WAN and securely connect any traffic source to Cloudflare's network"
+    },
+    {
+      "slug": "cloudflare-wan/configuration/appliance",
+      "name": "Cloudflare One Appliance",
+      "description": "Connect branch sites to Cloudflare One with a managed hardware or virtual appliance"
+    },
+    {
+      "slug": "containers",
+      "name": "Containers",
+      "description": "Enhance your Workers with serverless containers"
+    },
+    {
+      "slug": "d1",
+      "name": "D1",
+      "description": "Create managed, serverless databases with SQL semantics"
+    },
+    {
+      "slug": "data-localization",
+      "name": "Data Localization Suite",
+      "description": "Control where Cloudflare stores and inspects data"
+    },
+    {
+      "slug": "ddos-protection",
+      "name": "DDoS Protection",
+      "description": "Protect against DDoS attacks automatically with uncompromised performance"
+    },
+    {
+      "slug": "dmarc-management",
+      "name": "DMARC Management",
+      "description": "Protect your email domain and stop brand impersonation"
+    },
+    {
+      "slug": "dns",
+      "name": "DNS",
+      "description": "Deliver excellent performance and reliability to your domain"
+    },
+    {
+      "slug": "dns/dns-firewall",
+      "name": "DNS Firewall",
+      "description": "Speed up and protect entire authoritative nameservers"
+    },
+    {
+      "slug": "dns/internal-dns",
+      "name": "Internal DNS",
+      "description": "Simplify private network management with Cloudflare DNS for internal resources"
+    },
+    {
+      "slug": "dns/private-origins",
+      "name": "Public to private",
+      "description": "Proxy public hostnames to origins on your private network"
+    },
+    {
+      "slug": "durable-objects",
+      "name": "Durable Objects",
+      "description": "A special kind of Cloudflare Worker combining compute with storage"
+    },
+    {
+      "slug": "dynamic-workers",
+      "name": "Dynamic Workers",
+      "description": "Spin up isolated Workers on demand to execute code"
+    },
+    {
+      "slug": "email-service",
+      "name": "Email Service",
+      "description": "Send transactional emails at scale with Cloudflare Email Service"
+    },
+    {
+      "slug": "flagship",
+      "name": "Flagship",
+      "description": "Feature flags evaluated at the edge for Cloudflare Workers"
+    },
+    {
+      "slug": "fundamentals",
+      "name": "Cloudflare Fundamentals",
+      "description": "Learn about using Cloudflare and features that span across Cloudflare products"
+    },
+    {
+      "slug": "fundamentals/account",
+      "name": "Account",
+      "description": "Manage your Cloudflare account and contacts"
+    },
+    {
+      "slug": "fundamentals/oauth",
+      "name": "OAuth documentation",
+      "description": "Create and integrate with Cloudflare using OAuth"
+    },
+    {
+      "slug": "google-tag-gateway",
+      "name": "Google tag gateway for advertisers",
+      "description": "Add a layer of data security and privacy controls when using Google Tag Manager"
+    },
+    {
+      "slug": "health-checks",
+      "name": "Health Checks",
+      "description": "Monitor IPs or hostnames and get notified of issues"
+    },
+    {
+      "slug": "hyperdrive",
+      "name": "Hyperdrive",
+      "description": "Accelerate database queries to make databases fast globally"
+    },
+    {
+      "slug": "images",
+      "name": "Cloudflare Images",
+      "description": "Store, transform, optimize, and deliver images at scale"
+    },
+    {
+      "slug": "k2",
+      "name": "K2",
+      "description": "A durable event stream"
+    },
+    {
+      "slug": "key-transparency",
+      "name": "Key Transparency Auditor",
+      "description": "Secure the distribution of public keys in E2EE messaging systems"
+    },
+    {
+      "slug": "kv",
+      "name": "KV",
+      "description": "Global, low-latency, key-value data storage"
+    },
+    {
+      "slug": "learning-paths",
+      "name": "Learning Paths",
+      "description": "Guided modules and projects to help you get started with Cloudflare"
+    },
+    {
+      "slug": "load-balancing",
+      "name": "Load Balancing",
+      "description": "Maximize application performance and availability"
+    },
+    {
+      "slug": "logs",
+      "name": "Logs",
+      "description": "Access detailed logs with metadata from Cloudflare products"
+    },
+    {
+      "slug": "magic-transit",
+      "name": "Magic Transit",
+      "description": "Network functions at Cloudflare scale for on-premise, cloud-hosted, and hybrid networks"
+    },
+    {
+      "slug": "mesh",
+      "name": "Cloudflare Mesh",
+      "description": "Connect services and devices with post-quantum encrypted mesh networking"
+    },
+    {
+      "slug": "monetization-gateway",
+      "name": "Monetization Gateway",
+      "description": "Define monetization policies to charge any visitor accessing APIs, MCP tools, web pages, or datasets."
+    },
+    {
+      "slug": "moq",
+      "name": "MoQ",
+      "description": "Protocol for live media"
+    },
+    {
+      "slug": "network",
+      "name": "Network",
+      "description": "Manage Cloudflare network settings for your website"
+    },
+    {
+      "slug": "network-error-logging",
+      "name": "Network Error Logging",
+      "description": "Review connectivity issues to learn when and where an incident is happening and its impact"
+    },
+    {
+      "slug": "network-flow",
+      "name": "Network Flow",
+      "description": "Visibility into your network and cloud traffic by analyzing network flow data"
+    },
+    {
+      "slug": "network-interconnect",
+      "name": "Network Interconnect",
+      "description": "Faster, more reliable, and more secure than connecting over the Internet"
+    },
+    {
+      "slug": "network-quality",
+      "name": "Network Quality",
+      "description": "Measure the quality of connections between your end users or devices and the Cloudflare network"
+    },
+    {
+      "slug": "notifications",
+      "name": "Notifications",
+      "description": "Define what you want to be notified about and how"
+    },
+    {
+      "slug": "observability",
+      "name": "Cloudflare Observability",
+      "description": "Find Cloudflare documentation for logs, traces, analytics, alerts, telemetry export, and dashboards"
+    },
+    {
+      "slug": "observability/logs/log-explorer",
+      "name": "Log Explorer",
+      "description": "Store and explore your logs in the Cloudflare dashboard or API"
+    },
+    {
+      "slug": "ohttp",
+      "name": "Cloudflare Oblivious HTTP Suite",
+      "description": "Build privacy-preserving applications with Cloudflare OHTTP Relay or Cloudflare OHTTP Gateway"
+    },
+    {
+      "slug": "ohttp/gateway",
+      "name": "Cloudflare OHTTP Gateway",
+      "description": "Decrypt IP-blinded OHTTP requests to your Cloudflare zone"
+    },
+    {
+      "slug": "ohttp/relay",
+      "name": "Cloudflare OHTTP Relay",
+      "description": "Implement the Oblivious HTTP IETF standard to improve client privacy"
+    },
+    {
+      "slug": "pages",
+      "name": "Pages",
+      "description": "Configure and manage Cloudflare Pages projects. For new static and full-stack applications, use Cloudflare Workers."
+    },
+    {
+      "slug": "privacy-pass",
+      "name": "Privacy Pass",
+      "description": "Privacy Pass tokens let users prove a claim without revealing their identity or being tracked across requests."
+    },
+    {
+      "slug": "privacy-proxy",
+      "name": "Privacy Proxy",
+      "description": "A MASQUE-based forward proxy that protects user privacy while preserving geolocation accuracy"
+    },
+    {
+      "slug": "pulumi",
+      "name": "Pulumi",
+      "description": "Create, deploy, and manage Cloudflare resources in various programming languages"
+    },
+    {
+      "slug": "queues",
+      "name": "Queues",
+      "description": "Reliably send and receive messages without the egress fees"
+    },
+    {
+      "slug": "r2",
+      "name": "R2",
+      "description": "Store large amounts of unstructured data without egress fees"
+    },
+    {
+      "slug": "radar",
+      "name": "Radar",
+      "description": "Investigate Internet usage around the world using Cloudflare's data"
+    },
+    {
+      "slug": "randomness-beacon",
+      "name": "Randomness Beacon",
+      "description": "Explore drand, a distributed service providing randomness to applications"
+    },
+    {
+      "slug": "realtime",
+      "name": "Realtime",
+      "description": "RealtimeKit, SFU and TURN"
+    },
+    {
+      "slug": "realtime/realtimekit",
+      "name": "RealtimeKit",
+      "description": "SDKs and APIs to build real-time applications with lowest latency at any scale"
+    },
+    {
+      "slug": "realtime/sfu",
+      "name": "Realtime SFU",
+      "description": "Infrastructure for real-time serverless video, audio, and data applications"
+    },
+    {
+      "slug": "realtime/turn",
+      "name": "TURN Service",
+      "description": "Ensure connectivity with a relay point for traffic between WebRTC clients"
+    },
+    {
+      "slug": "reference-architecture",
+      "name": "Reference Architecture",
+      "description": "Guides and diagrams explain Cloudflare products and how to integrate with IT architectures"
+    },
+    {
+      "slug": "registrar",
+      "name": "Registrar",
+      "description": "Buy and renew your domain at cost, add another layer of security to your DNS records for free"
+    },
+    {
+      "slug": "resource-tagging",
+      "name": "Resource Tagging",
+      "description": "Attach key-value metadata to Cloudflare resources for organization, access control, and billing attribution"
+    },
+    {
+      "slug": "rules",
+      "name": "Rules",
+      "description": "Modify incoming requests, change Cloudflare settings, or trigger actions"
+    },
+    {
+      "slug": "ruleset-engine",
+      "name": "Ruleset Engine",
+      "description": "Create rulesets and rules for different Cloudflare products"
+    },
+    {
+      "slug": "sandbox",
+      "name": "Sandboxes",
+      "description": "Isolated execution on Cloudflare using Containers and Dynamic Workers"
+    },
+    {
+      "slug": "secrets-store",
+      "name": "Secrets Store",
+      "description": "Encrypt and store sensitive information as secrets that are securely reusable across an account"
+    },
+    {
+      "slug": "security-center",
+      "name": "Security Center",
+      "description": "Enhance your security posture with a range of security products and one-click solutions"
+    },
+    {
+      "slug": "smart-shield",
+      "name": "Smart Shield",
+      "description": "Safeguard your origin with just a few clicks."
+    },
+    {
+      "slug": "spectrum",
+      "name": "Spectrum",
+      "description": "Secure and accelerate any TCP or UDP-based application"
+    },
+    {
+      "slug": "speed",
+      "name": "Speed",
+      "description": "Improve the performance of your website or web application"
+    },
+    {
+      "slug": "ssl",
+      "name": "SSL/TLS",
+      "description": "Encrypt your web traffic to prevent data theft and other tampering"
+    },
+    {
+      "slug": "ssl/edge-certificates/geokey-manager",
+      "name": "Geo Key Manager",
+      "description": "Control SSL/TLS key storage for compliance and security"
+    },
+    {
+      "slug": "ssl/keyless-ssl",
+      "name": "Keyless SSL",
+      "description": "Use Cloudflare SSL while keeping exclusive access to your private keys"
+    },
+    {
+      "slug": "stream",
+      "name": "Stream",
+      "description": "Store, encode, deliver, and play videos on sites and applications"
+    },
+    {
+      "slug": "support",
+      "name": "Support",
+      "description": "Cloudflare Support-focused documentation"
+    },
+    {
+      "slug": "tenant",
+      "name": "Tenant",
+      "description": "Provision and manage Cloudflare accounts and services for your team or customers"
+    },
+    {
+      "slug": "terraform",
+      "name": "Terraform",
+      "description": "Define and store Cloudflare configurations in source code repositories like GitHub"
+    },
+    {
+      "slug": "time-services",
+      "name": "Time Services",
+      "description": "Cloudflare's suite of time services: NTP, NTS, and Roughtime"
+    },
+    {
+      "slug": "tunnel",
+      "name": "Cloudflare Tunnel",
+      "description": "Connect your origin servers, APIs, and services to Cloudflare without a publicly routable IP address"
+    },
+    {
+      "slug": "turnstile",
+      "name": "Turnstile",
+      "description": "Turnstile is Cloudflare's smart CAPTCHA alternative"
+    },
+    {
+      "slug": "vectorize",
+      "name": "Vectorize",
+      "description": "Store, query, and manage high-dimensional vector databases"
+    },
+    {
+      "slug": "version-management",
+      "name": "Version Management",
+      "description": "Safely manage configurations on Cloudflare's global network with versioning, staging, and rollbacks"
+    },
+    {
+      "slug": "waf",
+      "name": "WAF",
+      "description": "Filter incoming traffic and protect against web app vulnerabilities"
+    },
+    {
+      "slug": "waf/detections/leaked-credentials",
+      "name": "Leaked credentials detection",
+      "description": "Detect previously leaked credentials in incoming requests"
+    },
+    {
+      "slug": "waf/rate-limiting-rules",
+      "name": "Rate limiting",
+      "description": "Control the rate of incoming requests matching an expression"
+    },
+    {
+      "slug": "waiting-room",
+      "name": "Waiting Room",
+      "description": "Create a virtual waiting room to manage peak traffic"
+    },
+    {
+      "slug": "wallets",
+      "name": "Cloudflare Wallets",
+      "description": "Reserve a wallet handle and give your account and its agents a stable, human-readable identity for agentic payments"
+    },
+    {
+      "slug": "warp-client",
+      "name": "WARP Client",
+      "description": "Allows individuals or organizations to have a faster, more secure connection to the Internet"
+    },
+    {
+      "slug": "web-analytics",
+      "name": "Cloudflare Web Analytics",
+      "description": "Get vital web analytics for your website"
+    },
+    {
+      "slug": "web-search",
+      "name": "Web Search API",
+      "description": "Ground AI agents and applications with real-time web search results"
+    },
+    {
+      "slug": "web3",
+      "name": "Web3",
+      "description": "Gateways to networks to help you develop applications without worrying about running infrastructure"
+    },
+    {
+      "slug": "workers",
+      "name": "Workers",
+      "description": "Build, deploy, and scale serverless applications globally with low latency and minimal configuration"
+    },
+    {
+      "slug": "workers-ai",
+      "name": "Workers AI",
+      "description": "Run AI models in Workers, Pages, or via API"
+    },
+    {
+      "slug": "workers-vpc",
+      "name": "Workers VPC",
+      "description": "Connect Cloudflare Worker's Virtual Private Cloud to your private clouds to build cross-cloud apps."
+    },
+    {
+      "slug": "workflows",
+      "name": "Workflows",
+      "description": "Build durable, multi-step applications using the Workers platform"
+    },
+    {
+      "slug": "zaraz",
+      "name": "Zaraz",
+      "description": "Run third-party tools and services on the cloud for improved speed and security"
+    }
+  ],
+  "llms": [
+    {
+      "slug": "1.1.1.1",
+      "name": "1.1.1.1 (DNS Resolver)",
+      "description": "A blazing fast DNS resolver built for private browsing",
+      "category": "Consumer services"
+    },
+    {
+      "slug": "agent-lee",
+      "name": "Agent Lee",
+      "description": "An AI co-pilot built into the Cloudflare dashboard that helps you navigate, configure, and take actions on Cloudflare services",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "agent-memory",
+      "name": "Agent Memory",
+      "description": "Persistent AI-powered memory for agents and applications — automatically extract, classify, and recall knowledge from conversations",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "agent-readiness",
+      "name": "Agent Readiness",
+      "description": "Configure site and page insights for participating search and AI services.",
+      "category": "Core platform"
+    },
+    {
+      "slug": "agent-setup",
+      "name": "Agent setup",
+      "description": "Install an agent of your choice, connect skills and MCP servers, and start deploying to Cloudflare — all from your editor or terminal.",
+      "category": "Other"
+    },
+    {
+      "slug": "agents",
+      "name": "Agents",
+      "description": "Build AI-powered agents to perform tasks, persist state, browse the web, and communicate in real-time",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "ai",
+      "name": "AI",
+      "description": "Run AI models on Cloudflare's global network",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "ai-crawl-control",
+      "name": "AI Crawl Control",
+      "description": "Analyze and control third-party AI crawlers in your website",
+      "category": "Core platform"
+    },
+    {
+      "slug": "ai-gateway",
+      "name": "AI Gateway",
+      "description": "Observe and control your AI applications",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "ai-search",
+      "name": "AI Search",
+      "description": "Create fully managed RAG pipelines for your AI applications",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "analytics",
+      "name": "Analytics",
+      "description": "Visualize the performance, security, and reliability data collected by Cloudflare products",
+      "category": "Core platform"
+    },
+    {
+      "slug": "api-shield",
+      "name": "API Shield",
+      "description": "Identify and address your API vulnerabilities",
+      "category": "Application security"
+    },
+    {
+      "slug": "argo-smart-routing",
+      "name": "Argo Smart Routing",
+      "description": "Route web traffic across the fastest, most reliable network paths",
+      "category": "Application performance"
+    },
+    {
+      "slug": "artifacts",
+      "name": "Artifacts",
+      "description": "Store, version, and share filesystem artifacts across Workers, APIs, and git-compatible tools",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "automatic-platform-optimization",
+      "name": "Automatic Platform Optimization",
+      "description": "Improve WordPress site performance by serving it from Cloudflare's global network",
+      "category": "Application performance"
+    },
+    {
+      "slug": "basin",
+      "name": "Basin",
+      "description": "Ingest, manage, and query analytics data stored in R2",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "basin-catalog",
+      "name": "Basin Catalog",
+      "description": "Create, manage, and query Iceberg tables stored in R2",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "basin-pipelines",
+      "name": "Basin Pipelines",
+      "description": "Ingest real time data streams and load into R2",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "basin-sql",
+      "name": "Basin SQL",
+      "description": "Cloudflare's serverless, distributed query engine for data stored in Basin Catalog",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "billing",
+      "name": "Billing",
+      "description": "Manage billing, plans, and subscriptions for your account",
+      "category": "Core platform"
+    },
+    {
+      "slug": "bots",
+      "name": "Bots",
+      "description": "Protect your domain from bad bot traffic",
+      "category": "Application security"
+    },
+    {
+      "slug": "browser-run",
+      "name": "Browser Run",
+      "description": "Control and interact with headless browser instances programmatically",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "byoip",
+      "name": "BYOIP",
+      "description": "Get Cloudflare's security and performance while using your own IPs",
+      "category": "Network security"
+    },
+    {
+      "slug": "cache",
+      "name": "Cache / CDN",
+      "description": "Make websites faster by caching content across our global server network",
+      "category": "Application performance"
+    },
+    {
+      "slug": "cf",
+      "name": "Cloudflare CLI",
+      "description": "Manage Cloudflare resources from one command-line interface",
+      "category": "Core platform"
+    },
+    {
+      "slug": "china-network",
+      "name": "China Network",
+      "description": "Fast, global network serving visitors inside and outside of China",
+      "category": "Application performance"
+    },
+    {
+      "slug": "client-side-security",
+      "name": "Client-side security",
+      "description": "Provide client-side protection for your website visitors",
+      "category": "Application security"
+    },
+    {
+      "slug": "cloudflare-challenges",
+      "name": "Challenges",
+      "description": "Verify visitors are not bots with lightweight challenges",
+      "category": "Application security"
+    },
+    {
+      "slug": "cloudflare-for-platforms",
+      "name": "Cloudflare for Platforms",
+      "description": "Build your own multi-tenant platform using Cloudflare as infrastructure",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "cloudflare-network-firewall",
+      "name": "Cloudflare Network Firewall",
+      "description": "Protect your enterprise network with advanced firewall-as-a-service protection",
+      "category": "Cloudflare One"
+    },
+    {
+      "slug": "cloudflare-one",
+      "name": "Cloudflare One",
+      "description": "Replace legacy security perimeters with Cloudflare's network to protect your organization",
+      "category": "Cloudflare One"
+    },
+    {
+      "slug": "cloudflare-wan",
+      "name": "Cloudflare WAN",
+      "description": "Replace legacy WAN and securely connect any traffic source to Cloudflare's network",
+      "category": "Cloudflare One"
+    },
+    {
+      "slug": "containers",
+      "name": "Containers",
+      "description": "Enhance your Workers with serverless containers",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "d1",
+      "name": "D1",
+      "description": "Create managed, serverless databases with SQL semantics",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "data-localization",
+      "name": "Data Localization Suite",
+      "description": "Control where Cloudflare stores and inspects data",
+      "category": "Cloudflare One"
+    },
+    {
+      "slug": "ddos-protection",
+      "name": "DDoS Protection",
+      "description": "Protect against DDoS attacks automatically with uncompromised performance",
+      "category": "Application security"
+    },
+    {
+      "slug": "dmarc-management",
+      "name": "DMARC Management",
+      "description": "Protect your email domain and stop brand impersonation",
+      "category": "Application security"
+    },
+    {
+      "slug": "dns",
+      "name": "DNS",
+      "description": "Deliver excellent performance and reliability to your domain",
+      "category": "Application performance"
+    },
+    {
+      "slug": "docs-for-agents",
+      "name": "Docs for agents",
+      "description": "Learn how AI agents and LLMs consume Cloudflare documentation",
+      "category": "Other"
+    },
+    {
+      "slug": "durable-objects",
+      "name": "Durable Objects",
+      "description": "A special kind of Cloudflare Worker combining compute with storage",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "dynamic-workers",
+      "name": "Dynamic Workers",
+      "description": "Spin up isolated Workers on demand to execute code",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "email-service",
+      "name": "Email Service",
+      "description": "Send transactional emails at scale with Cloudflare Email Service",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "firewall",
+      "name": "Firewall Rules (deprecated)",
+      "description": "Create rules that examine incoming HTTP traffic against a set of powerful filters to block, challenge, log, or allow matching requests. Firewall Rules have been replaced with WAF custom rules.",
+      "category": "Application security"
+    },
+    {
+      "slug": "flagship",
+      "name": "Flagship",
+      "description": "Feature flags evaluated at the edge for Cloudflare Workers",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "fundamentals",
+      "name": "Cloudflare Fundamentals",
+      "description": "Learn about using Cloudflare and features that span across Cloudflare products",
+      "category": "Core platform"
+    },
+    {
+      "slug": "google-tag-gateway",
+      "name": "Google tag gateway for advertisers",
+      "description": "Add a layer of data security and privacy controls when using Google Tag Manager",
+      "category": "Application performance"
+    },
+    {
+      "slug": "health-checks",
+      "name": "Health Checks",
+      "description": "Monitor IPs or hostnames and get notified of issues",
+      "category": "Application performance"
+    },
+    {
+      "slug": "hyperdrive",
+      "name": "Hyperdrive",
+      "description": "Accelerate database queries to make databases fast globally",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "images",
+      "name": "Cloudflare Images",
+      "description": "Store, transform, optimize, and deliver images at scale",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "k2",
+      "name": "K2",
+      "description": "A durable event stream",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "key-transparency",
+      "name": "Key Transparency Auditor",
+      "description": "Secure the distribution of public keys in E2EE messaging systems",
+      "category": "Application security"
+    },
+    {
+      "slug": "kv",
+      "name": "KV",
+      "description": "Global, low-latency, key-value data storage",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "learning-paths",
+      "name": "Learning Paths",
+      "description": "Guided modules and projects to help you get started with Cloudflare",
+      "category": "Docs collections"
+    },
+    {
+      "slug": "load-balancing",
+      "name": "Load Balancing",
+      "description": "Maximize application performance and availability",
+      "category": "Application performance"
+    },
+    {
+      "slug": "logs",
+      "name": "Logs",
+      "description": "Access detailed logs with metadata from Cloudflare products",
+      "category": "Core platform"
+    },
+    {
+      "slug": "magic-transit",
+      "name": "Magic Transit",
+      "description": "Network functions at Cloudflare scale for on-premise, cloud-hosted, and hybrid networks",
+      "category": "Network security"
+    },
+    {
+      "slug": "mesh",
+      "name": "Cloudflare Mesh",
+      "description": "Connect services and devices with post-quantum encrypted mesh networking",
+      "category": "Cloudflare One"
+    },
+    {
+      "slug": "migration-guides",
+      "name": "Migration Guides",
+      "description": "Content designed to help you migrate from another provider to Cloudflare.",
+      "category": "Other"
+    },
+    {
+      "slug": "monetization-gateway",
+      "name": "Monetization Gateway",
+      "description": "Define monetization policies to charge any visitor accessing APIs, MCP tools, web pages, or datasets.",
+      "category": "Core platform"
+    },
+    {
+      "slug": "moq",
+      "name": "MoQ",
+      "description": "Protocol for live media",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "network",
+      "name": "Network",
+      "description": "Manage Cloudflare network settings for your website",
+      "category": "Core platform"
+    },
+    {
+      "slug": "network-error-logging",
+      "name": "Network Error Logging",
+      "description": "Review connectivity issues to learn when and where an incident is happening and its impact",
+      "category": "Network security"
+    },
+    {
+      "slug": "network-flow",
+      "name": "Network Flow",
+      "description": "Visibility into your network and cloud traffic by analyzing network flow data",
+      "category": "Network security"
+    },
+    {
+      "slug": "network-interconnect",
+      "name": "Network Interconnect",
+      "description": "Faster, more reliable, and more secure than connecting over the Internet",
+      "category": "Network security"
+    },
+    {
+      "slug": "network-quality",
+      "name": "Network Quality",
+      "description": "Measure the quality of connections between your end users or devices and the Cloudflare network",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "notifications",
+      "name": "Notifications",
+      "description": "Define what you want to be notified about and how",
+      "category": "Core platform"
+    },
+    {
+      "slug": "observability",
+      "name": "Cloudflare Observability",
+      "description": "Find Cloudflare documentation for logs, traces, analytics, alerts, telemetry export, and dashboards",
+      "category": "Core platform"
+    },
+    {
+      "slug": "ohttp",
+      "name": "Cloudflare Oblivious HTTP Suite",
+      "description": "Build privacy-preserving applications with Cloudflare OHTTP Relay or Cloudflare OHTTP Gateway",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "pages",
+      "name": "Pages",
+      "description": "Configure and manage Cloudflare Pages projects. For new static and full-stack applications, use Cloudflare Workers.",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "privacy-pass",
+      "name": "Privacy Pass",
+      "description": "Privacy Pass tokens let users prove a claim without revealing their identity or being tracked across requests.",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "privacy-proxy",
+      "name": "Privacy Proxy",
+      "description": "A MASQUE-based forward proxy that protects user privacy while preserving geolocation accuracy",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "pulumi",
+      "name": "Pulumi",
+      "description": "Create, deploy, and manage Cloudflare resources in various programming languages",
+      "category": "Core platform"
+    },
+    {
+      "slug": "queues",
+      "name": "Queues",
+      "description": "Reliably send and receive messages without the egress fees",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "r2",
+      "name": "R2",
+      "description": "Store large amounts of unstructured data without egress fees",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "radar",
+      "name": "Radar",
+      "description": "Investigate Internet usage around the world using Cloudflare's data",
+      "category": "Consumer services"
+    },
+    {
+      "slug": "randomness-beacon",
+      "name": "Randomness Beacon",
+      "description": "Explore drand, a distributed service providing randomness to applications",
+      "category": "Core platform"
+    },
+    {
+      "slug": "realtime",
+      "name": "Realtime",
+      "description": "RealtimeKit, SFU and TURN",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "reference-architecture",
+      "name": "Reference Architecture",
+      "description": "Guides and diagrams explain Cloudflare products and how to integrate with IT architectures",
+      "category": "Core platform"
+    },
+    {
+      "slug": "registrar",
+      "name": "Registrar",
+      "description": "Buy and renew your domain at cost, add another layer of security to your DNS records for free",
+      "category": "Core platform"
+    },
+    {
+      "slug": "resource-tagging",
+      "name": "Resource Tagging",
+      "description": "Attach key-value metadata to Cloudflare resources for organization, access control, and billing attribution",
+      "category": "Core platform"
+    },
+    {
+      "slug": "rules",
+      "name": "Rules",
+      "description": "Modify incoming requests, change Cloudflare settings, or trigger actions",
+      "category": "Core platform"
+    },
+    {
+      "slug": "ruleset-engine",
+      "name": "Ruleset Engine",
+      "description": "Create rulesets and rules for different Cloudflare products",
+      "category": "Core platform"
+    },
+    {
+      "slug": "sandbox",
+      "name": "Sandboxes",
+      "description": "Isolated execution on Cloudflare using Containers and Dynamic Workers",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "secrets-store",
+      "name": "Secrets Store",
+      "description": "Encrypt and store sensitive information as secrets that are securely reusable across an account",
+      "category": "Application security"
+    },
+    {
+      "slug": "security",
+      "name": "Security dashboard",
+      "description": "Documentation for the Security dashboard with an updated user interface.",
+      "category": "Other"
+    },
+    {
+      "slug": "security-center",
+      "name": "Security Center",
+      "description": "Enhance your security posture with a range of security products and one-click solutions",
+      "category": "Application security"
+    },
+    {
+      "slug": "smart-shield",
+      "name": "Smart Shield",
+      "description": "Safeguard your origin with just a few clicks.",
+      "category": "Application performance"
+    },
+    {
+      "slug": "spectrum",
+      "name": "Spectrum",
+      "description": "Secure and accelerate any TCP or UDP-based application",
+      "category": "Application performance"
+    },
+    {
+      "slug": "speed",
+      "name": "Speed",
+      "description": "Improve the performance of your website or web application",
+      "category": "Application performance"
+    },
+    {
+      "slug": "ssl",
+      "name": "SSL/TLS",
+      "description": "Encrypt your web traffic to prevent data theft and other tampering",
+      "category": "Application performance"
+    },
+    {
+      "slug": "stream",
+      "name": "Stream",
+      "description": "Store, encode, deliver, and play videos on sites and applications",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "style-guide",
+      "name": "Style Guide",
+      "description": "Style guide to follow for contributing to Cloudflare docs.",
+      "category": "Other"
+    },
+    {
+      "slug": "support",
+      "name": "Support",
+      "description": "Cloudflare Support-focused documentation",
+      "category": "Core platform"
+    },
+    {
+      "slug": "tenant",
+      "name": "Tenant",
+      "description": "Provision and manage Cloudflare accounts and services for your team or customers",
+      "category": "Core platform"
+    },
+    {
+      "slug": "terraform",
+      "name": "Terraform",
+      "description": "Define and store Cloudflare configurations in source code repositories like GitHub",
+      "category": "Core platform"
+    },
+    {
+      "slug": "time-services",
+      "name": "Time Services",
+      "description": "Cloudflare's suite of time services: NTP, NTS, and Roughtime",
+      "category": "Core platform"
+    },
+    {
+      "slug": "tunnel",
+      "name": "Cloudflare Tunnel",
+      "description": "Connect your origin servers, APIs, and services to Cloudflare without a publicly routable IP address",
+      "category": "Core platform"
+    },
+    {
+      "slug": "turnstile",
+      "name": "Turnstile",
+      "description": "Turnstile is Cloudflare's smart CAPTCHA alternative",
+      "category": "Application security"
+    },
+    {
+      "slug": "use-cases",
+      "name": "Use cases",
+      "description": "Discover what's possible with Cloudflare.",
+      "category": "Other"
+    },
+    {
+      "slug": "vectorize",
+      "name": "Vectorize",
+      "description": "Store, query, and manage high-dimensional vector databases",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "version-management",
+      "name": "Version Management",
+      "description": "Safely manage configurations on Cloudflare's global network with versioning, staging, and rollbacks",
+      "category": "Core platform"
+    },
+    {
+      "slug": "waf",
+      "name": "WAF",
+      "description": "Filter incoming traffic and protect against web app vulnerabilities",
+      "category": "Application security"
+    },
+    {
+      "slug": "waiting-room",
+      "name": "Waiting Room",
+      "description": "Create a virtual waiting room to manage peak traffic",
+      "category": "Application performance"
+    },
+    {
+      "slug": "wallets",
+      "name": "Cloudflare Wallets",
+      "description": "Reserve a wallet handle and give your account and its agents a stable, human-readable identity for agentic payments",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "warp-client",
+      "name": "WARP Client",
+      "description": "Allows individuals or organizations to have a faster, more secure connection to the Internet",
+      "category": "Consumer services"
+    },
+    {
+      "slug": "web-analytics",
+      "name": "Cloudflare Web Analytics",
+      "description": "Get vital web analytics for your website",
+      "category": "Application performance"
+    },
+    {
+      "slug": "web-search",
+      "name": "Web Search API",
+      "description": "Ground AI agents and applications with real-time web search results",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "web3",
+      "name": "Web3",
+      "description": "Gateways to networks to help you develop applications without worrying about running infrastructure",
+      "category": "Application performance"
+    },
+    {
+      "slug": "workers",
+      "name": "Workers",
+      "description": "Build, deploy, and scale serverless applications globally with low latency and minimal configuration",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "workers-ai",
+      "name": "Workers AI",
+      "description": "Run AI models in Workers, Pages, or via API",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "workers-vpc",
+      "name": "Workers VPC",
+      "description": "Connect Cloudflare Worker's Virtual Private Cloud to your private clouds to build cross-cloud apps.",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "workflows",
+      "name": "Workflows",
+      "description": "Build durable, multi-step applications using the Workers platform",
+      "category": "Developer platform"
+    },
+    {
+      "slug": "zaraz",
+      "name": "Zaraz",
+      "description": "Run third-party tools and services on the cloud for improved speed and security",
+      "category": "Developer platform"
+    }
+  ],
+  "portfolio": {
+    "as_of": "2026-12-12",
+    "source_sha256": "8684d53f8fefd8ee50348f05008607fa630e4a5005c6a81d6297872f56d59cec",
+    "entries": [
+      {
+        "slug": "product:access",
+        "name": "Access",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:advanced-certificate-manager",
+        "name": "Advanced Certificate Manager",
+        "category": "Network"
+      },
+      {
+        "slug": "product:agents",
+        "name": "Agents",
+        "category": "AI"
+      },
+      {
+        "slug": "product:ai-gateway",
+        "name": "AI Gateway",
+        "category": "AI"
+      },
+      {
+        "slug": "product:ai-search",
+        "name": "AI Search",
+        "category": "AI"
+      },
+      {
+        "slug": "product:ai-security-for-apps",
+        "name": "AI Security for Apps",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:analytics",
+        "name": "Analytics",
+        "category": "Network"
+      },
+      {
+        "slug": "product:api-shield",
+        "name": "API Shield",
+        "category": "Network"
+      },
+      {
+        "slug": "product:argo-smart-routing",
+        "name": "Argo Smart Routing",
+        "category": "Network"
+      },
+      {
+        "slug": "product:artifacts",
+        "name": "Artifacts",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:bot-management",
+        "name": "Bot Management",
+        "category": "Security"
+      },
+      {
+        "slug": "product:browser-isolation",
+        "name": "Browser Isolation",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:browser-run",
+        "name": "Browser Run",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:cache-reserve",
+        "name": "Cache Reserve",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:casb",
+        "name": "CASB",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:cdn",
+        "name": "CDN",
+        "category": "Network"
+      },
+      {
+        "slug": "product:china-network",
+        "name": "China Network",
+        "category": "Network"
+      },
+      {
+        "slug": "product:client-side-security",
+        "name": "Client-Side Security",
+        "category": "Security"
+      },
+      {
+        "slug": "product:containers",
+        "name": "Containers",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:custom-domain-protection",
+        "name": "Custom Domain Protection",
+        "category": "Network"
+      },
+      {
+        "slug": "product:d1",
+        "name": "D1",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:data-platform",
+        "name": "Basin",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:ddos",
+        "name": "DDoS Protection",
+        "category": "Security"
+      },
+      {
+        "slug": "product:ddos-for-web",
+        "name": "DDoS for Web",
+        "category": "Network"
+      },
+      {
+        "slug": "product:dlp",
+        "name": "Data Loss Prevention",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:dns",
+        "name": "DNS",
+        "category": "Network"
+      },
+      {
+        "slug": "product:durable-objects",
+        "name": "Durable Objects",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:email-routing",
+        "name": "Email Routing",
+        "category": "Network"
+      },
+      {
+        "slug": "product:email-security",
+        "name": "Email Security",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:email-service",
+        "name": "Email Service",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:gateway",
+        "name": "Gateway",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:hyperdrive",
+        "name": "Hyperdrive",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:images",
+        "name": "Images",
+        "category": "Media"
+      },
+      {
+        "slug": "product:k2",
+        "name": "K2",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:keyless-ssl",
+        "name": "Keyless SSL",
+        "category": "Network"
+      },
+      {
+        "slug": "product:kv",
+        "name": "KV",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:load-balancing",
+        "name": "Load Balancing",
+        "category": "Network"
+      },
+      {
+        "slug": "product:log-explorer",
+        "name": "Log Explorer",
+        "category": "Network"
+      },
+      {
+        "slug": "product:magic-transit",
+        "name": "Magic Transit",
+        "category": "Security"
+      },
+      {
+        "slug": "product:mesh",
+        "name": "Mesh",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:network-firewall",
+        "name": "Network Firewall",
+        "category": "Security"
+      },
+      {
+        "slug": "product:network-flow",
+        "name": "Network Flow",
+        "category": "Network"
+      },
+      {
+        "slug": "product:network-interconnect",
+        "name": "Network Interconnect",
+        "category": "Network"
+      },
+      {
+        "slug": "product:page-shield",
+        "name": "Page Shield",
+        "category": "Network"
+      },
+      {
+        "slug": "product:pages",
+        "name": "Cloudflare Pages",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:queues",
+        "name": "Queues",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:r2",
+        "name": "R2",
+        "category": "Storage"
+      },
+      {
+        "slug": "product:rate-limiting",
+        "name": "Rate Limiting",
+        "category": "Security"
+      },
+      {
+        "slug": "product:rdp",
+        "name": "RDP",
+        "category": "Network"
+      },
+      {
+        "slug": "product:realtime",
+        "name": "RealtimeKit",
+        "category": "Media"
+      },
+      {
+        "slug": "product:sandboxes",
+        "name": "Sandboxes",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:secure-web-gateway",
+        "name": "Secure Web Gateway",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:spectrum",
+        "name": "Spectrum",
+        "category": "Network"
+      },
+      {
+        "slug": "product:spectrum-for-minecraft",
+        "name": "Spectrum for Minecraft",
+        "category": "Network"
+      },
+      {
+        "slug": "product:ssl",
+        "name": "SSL",
+        "category": "Security"
+      },
+      {
+        "slug": "product:stream",
+        "name": "Stream",
+        "category": "Media"
+      },
+      {
+        "slug": "product:turn-sfu",
+        "name": "TURN / SFU",
+        "category": "Network"
+      },
+      {
+        "slug": "product:turnstile",
+        "name": "Turnstile",
+        "category": "Security"
+      },
+      {
+        "slug": "product:vectorize",
+        "name": "Vectorize",
+        "category": "AI"
+      },
+      {
+        "slug": "product:waf",
+        "name": "WAF",
+        "category": "Security"
+      },
+      {
+        "slug": "product:waiting-room",
+        "name": "Waiting Room",
+        "category": "Network"
+      },
+      {
+        "slug": "product:wan",
+        "name": "WAN",
+        "category": "SASE / Zero Trust"
+      },
+      {
+        "slug": "product:web3",
+        "name": "Web3",
+        "category": "AI"
+      },
+      {
+        "slug": "product:workers",
+        "name": "Workers",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:workers-ai",
+        "name": "Workers AI",
+        "category": "AI"
+      },
+      {
+        "slug": "product:workers-for-platforms",
+        "name": "Workers for Platforms",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:workers-observability",
+        "name": "Workers Observability",
+        "category": "Compute"
+      },
+      {
+        "slug": "product:workflows",
+        "name": "Workflows",
+        "category": "Compute"
+      }
+    ]
+  }
+}

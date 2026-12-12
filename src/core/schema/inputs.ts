@@ -12,7 +12,7 @@ export const RequirementInput = z.strictObject({
   title: z.string().max(200),
   statement: z.string().max(2000),
   priority: z.enum(["must", "should", "could"]),
-  /** Validated against catalog/capabilities.json ids at load time, not here. */
+  /** The model checks catalog IDs and the project-specific namespace when loading the requirement. */
   capabilities: z.array(z.string()),
   semantics: z.strictObject({
     slot_model: z.enum(["fixed", "arbitrary-overlap", "unknown"]).optional(),

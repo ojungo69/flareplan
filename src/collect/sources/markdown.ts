@@ -169,20 +169,28 @@ const SECTION_MAX = 200; // A heading is page text of any length; the record kee
 // Never ends on half of a surrogate pair.
 const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, /[\ud800-\udbff]/.test(s[max - 1]!) ? max - 1 : max));
 
-function contextOf(u: Unit, from: number, to: number): string {
-  let start = 0;
-  let end = u.text.length;
-  // A loop, not Math.max(...ends): spreading 300k sentence ends of one paragraph overflows the call stack.
-  for (const e of u.row ? [] : ends(u.text)) {
-    if (e <= from) start = e;
-    else if (e >= to) {
-      end = e;
-      break;
+function matchingContext(u: Unit, quote: string, at: number, shareable?: (text: string) => boolean): string | null {
+  if (shareable && !shareable(u.heading)) return null;
+  const cuts = u.row ? [] : ends(u.text);
+  let first = 0;
+  let last = 0;
+  while (at !== -1) {
+    while (first < cuts.length && cuts[first]! <= at) first++;
+    last = Math.max(first, last);
+    while (last < cuts.length && cuts[last]! < at + quote.length) last++;
+    const start = cuts[first - 1] ?? 0;
+    const end = cuts[last] ?? u.text.length;
+    // Check the complete sentence(s) before either storage limit can split private text.
+    if (!shareable || shareable(u.text.slice(start, end))) {
+      const lo = Math.max(start, Math.min(at, end - CONTEXT_MAX));
+      return u.text.slice(lo, Math.min(end, lo + CONTEXT_MAX)).trim();
     }
+    // A later copy starting in this same sentence still includes the rejected context.
+    // Advance both the search and the sentence cursors without rescanning the paragraph.
+    if (first === cuts.length) break;
+    at = u.text.indexOf(quote, cuts[first]!);
   }
-  // A quote is at most 600 characters, so a window of CONTEXT_MAX around it always contains it.
-  const lo = Math.max(start, Math.min(from, end - CONTEXT_MAX));
-  return u.text.slice(lo, Math.min(end, lo + CONTEXT_MAX)).trim();
+  return null;
 }
 
 function sentencesOf(u: Unit): string[] {
@@ -203,7 +211,7 @@ export interface Nearest {
 
 export type QuoteMatch =
   | { found: true; section: string; context: string; nearest: Nearest[] }
-  | { found: false; section: null; context: null; nearest: Nearest[] };
+  | { found: false; section: null; context: null; nearest: Nearest[]; withheld?: true };
 
 function trigrams(s: string): Set<string> {
   const t = ` ${s.toLowerCase()} `;
@@ -231,16 +239,22 @@ export function findQuote(md: string, quote: string): QuoteMatch {
  * findQuote for a quote already projected, such as the text `sources add` stores: projecting it again can change it
  * (`\*all\*` → `*all*` → `all`). The nearest sentences read the whole page, so they are computed only on request.
  */
-export function matchQuote(all: readonly Unit[], q: string, withNearest = false): QuoteMatch {
+export function matchQuote(all: readonly Unit[], q: string, withNearest = false, shareable?: (text: string) => boolean): QuoteMatch {
   if (q === "") return { found: false, section: null, context: null, nearest: [] };
+  let withheld = false;
   for (const u of all) {
     const at = u.text.indexOf(q);
-    if (at >= 0) return { found: true, section: clip(u.heading, SECTION_MAX), context: contextOf(u, at, at + q.length), nearest: [] };
+    if (at < 0) continue;
+    const context = matchingContext(u, q, at, shareable);
+    if (context !== null) return { found: true, section: clip(u.heading, SECTION_MAX), context, nearest: [] };
+    withheld = true;
   }
+  if (withheld) return { found: false, section: null, context: null, nearest: [], withheld: true };
   if (!withNearest) return { found: false, section: null, context: null, nearest: [] };
   const target = trigrams(q);
   const nearest = all
-    .flatMap((u) => sentencesOf(u).map((snippet) => ({ heading: u.heading, snippet })))
+    .flatMap((u) => !shareable || shareable(u.heading) ? sentencesOf(u).map((snippet) => ({ heading: u.heading, snippet })) : [])
+    .filter((n) => !shareable || shareable(n.snippet))
     .map((n, i) => ({ n, i, score: similarity(target, trigrams(n.snippet)) }))
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .slice(0, 3)

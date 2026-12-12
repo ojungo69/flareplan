@@ -3,8 +3,7 @@ import { digestText } from "../../core/canonical.ts";
 import { FlareplanError } from "../../core/errors.ts";
 import type { Fetcher } from "../../core/io.ts";
 import { shownText } from "../../core/output.ts";
-import { containsHomePath } from "../../core/paths.ts";
-import { redactOutput } from "../../core/redact.ts";
+import { isShareableSourceText, redactSourceText } from "./public-text.ts";
 import { fetchPage } from "./fetcher.ts";
 import { HIDDEN, markdownLines, toPlainText } from "./markdown.ts";
 
@@ -121,11 +120,11 @@ interface SourceWindow {
 
 function readable(record: RecordRead): Publication | null {
   if (!record) return null;
-  const title = cleanText(record.title);
-  if (!title || containsHomePath(title) || containsHomePath(record.url) || shownText(record.url) !== record.url) return null;
-  const plain = cleanText(record.excerpt);
-  const excerpt = containsHomePath(plain) ? "" : redactOutput(plain, { accountIds: [] });
-  const date = record.date && record.date.length <= 64 && !containsHomePath(record.date) ? record.date : undefined;
+  const title = redactSourceText(cleanText(record.title));
+  if (!title || !isShareableSourceText(title) || !isShareableSourceText(record.url) || shownText(record.url) !== record.url) return null;
+  const plain = redactSourceText(cleanText(record.excerpt));
+  const excerpt = isShareableSourceText(plain) ? plain : "";
+  const date = record.date && record.date.length <= 64 && isShareableSourceText(record.date) ? record.date : undefined;
   return { ...record, title, excerpt, date };
 }
 

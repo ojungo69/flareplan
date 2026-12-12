@@ -1,0 +1,245 @@
+import { spawnSync } from "node:child_process";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Envelope } from "../../src/core/schema/actions.ts";
+
+const entry = fileURLToPath(new URL("../../src/mcp.ts", import.meta.url));
+let tmp: string;
+let repo: string;
+let home: string;
+let clients: Client[] = [];
+
+beforeEach(async () => {
+  tmp = await mkdtemp(join(tmpdir(), "flareplan-mcp-"));
+  repo = join(tmp, "project");
+  home = join(tmp, "state");
+  await mkdir(repo);
+});
+
+afterEach(async () => {
+  await Promise.all(clients.map((client) => client.close()));
+  clients = [];
+  await rm(tmp, { recursive: true, force: true });
+});
+
+const docsUrl = "https://developers.cloudflare.com/r2/example/";
+const quote = "Objects can be stored with a key.";
+
+async function connect(args: string[] = [], modern = false, pages: Record<string, string> = {}) {
+  const probe = join(tmp, "offline-probe.mjs");
+  await writeFile(probe, [
+    'import { writeFileSync } from "node:fs";',
+    `const pages = ${JSON.stringify(pages)};`,
+    `globalThis.fetch = (url) => { writeFileSync(${JSON.stringify(join(tmp, "attempted-network"))}, "called");`,
+    'return new Response(pages[url.href] ?? "", {status: Object.hasOwn(pages, url.href) ? 200 : 404, headers: {"content-type": "text/markdown"}}); };',
+  ].join("\n"));
+  const client = new Client({ name: "flareplan-test", version: "1.0" }, modern ? { versionNegotiation: { mode: "auto" } } : {});
+  clients.push(client);
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: ["--import", pathToFileURL(probe).href, entry, ...args],
+    env: { FLAREPLAN_HOME: home }, cwd: tmp, stderr: "pipe",
+  }));
+  return client;
+}
+
+async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
+  const result = await client.callTool({ name: "flareplan_" + name, arguments: args });
+  const text = result.content[0];
+  if (text?.type !== "text") throw new Error("missing text result");
+  expect(JSON.parse(text.text)).toEqual(result.structuredContent);
+  return { error: result.isError === true, e: Envelope.parse(result.structuredContent) };
+}
+
+async function refused(client: Client, name: string, args: Record<string, unknown>) {
+  const result = await client.callTool({ name, arguments: args }).catch(() => ({ isError: true }));
+  expect(result.isError).toBe(true);
+}
+
+describe("local MCP stdio", () => {
+  it.each([false, true])("lists and calls a catalog without a workspace (modern = %s)", async (modern) => {
+    const client = await connect([], modern);
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["flareplan_compare", "flareplan_products"]);
+    expect(tools.find((tool) => tool.name === "flareplan_products")?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
+    const products = await call(client, "products", { query: "r2", limit: 3 });
+    expect(products.error).toBe(false);
+    expect(products.e.command).toBe("products");
+    expect(JSON.stringify(products.e).toLowerCase()).toContain("snapshot");
+    const comparison = await call(client, "compare", { products: ["r2", "workers"] });
+    expect(comparison.error).toBe(false);
+    expect(JSON.stringify(comparison.e.results)).toContain("workers");
+    expect(await readdir(repo)).toEqual([]);
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    expect(await readdir(tmp)).not.toContain("state");
+    const noLive = await call(client, "products", { query: "workers", updates: true });
+    expect(noLive.error).toBe(true);
+    expect(noLive.e.errors[0]?.expected).toContain("--allow-network");
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    await refused(client, "flareplan_start", { requirement: "no implicit workspace" });
+    await refused(client, "flareplan_products", { repo, query: "r2" });
+    await refused(client, "flareplan_compare", { products: ["--repo"] });
+  });
+
+  it("searches public announcements without a repository and preserves unavailable-source Actions", async () => {
+    const client = await connect(["--allow-network"]);
+    const searched = await call(client, "products", { query: "R2", updates: true });
+    expect(searched.error).toBe(false);
+    const updates = (searched.e.results[0] as { updates: { sources: { status: string }[] } }).updates;
+    expect(updates.sources).toHaveLength(3);
+    expect(updates.sources.every((source) => source.status !== "ok")).toBe(true);
+    expect(searched.e.actions.length).toBeGreaterThan(0);
+    expect(await readdir(tmp)).toContain("attempted-network");
+    expect(await readdir(tmp)).not.toContain("state");
+  });
+
+  it("refuses startup flags that grant account access without writing to the protocol stream", () => {
+    const started = spawnSync(process.execPath, [entry, "--allow-account"], { cwd: repo, encoding: "utf8", input: "", timeout: 10000 });
+    expect(started.status).toBe(2);
+    expect(started.stdout).toBe("");
+    expect(started.stderr).toContain("--allow-network");
+  });
+
+  it("pins the workspace and closes every account, process and user-only route", async () => {
+    const client = await connect(["--repo", repo]);
+    const { tools } = await client.listTools();
+    const names = tools.map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(["flareplan_start", "flareplan_discover", "flareplan_answer", "flareplan_status", "flareplan_next", "flareplan_explain", "flareplan_changes", "flareplan_draft", "flareplan_save", "flareplan_submit"]));
+    expect(names).not.toEqual(expect.arrayContaining(["flareplan_record_source"]));
+    expect(names).not.toEqual(expect.arrayContaining(["flareplan_sync"]));
+    expect(names.some((name) => /account|trust|exec|attest|approve|waive|triage/.test(name))).toBe(false);
+    expect(tools.find((tool) => tool.name === "flareplan_status")?.annotations?.readOnlyHint).toBe(false);
+    await refused(client, "flareplan_start", { requirement: "store objects", repo: tmp });
+    await refused(client, "flareplan_next", { argv: ["inspect", "--account"] });
+    await refused(client, "flareplan_answer", { requirement: "REQ-objects", question: "Q-priority", value: "must" });
+    await refused(client, "flareplan_submit", { key: "../outside" });
+    expect(await readdir(repo)).toEqual([]);
+    const started = await call(client, "start", { requirement: "Store objects for the application" });
+    expect(started.error).toBe(false);
+    expect(started.e.actions.length).toBeGreaterThan(0);
+    const row = started.e.results[0] as { requirement: string };
+    expect((await call(client, "answer", { requirement: row.requirement, capabilities: ["object-storage"] })).error).toBe(false);
+    expect((await call(client, "next", { requirement: row.requirement })).error).toBe(false);
+    expect((await call(client, "discover", { requirement: row.requirement })).error).toBe(false);
+    for (const tool of ["changes", "discover"]) {
+      const input = tool === "discover" ? { requirement: row.requirement, updates: true } : { updates: true };
+      const denied = await call(client, tool, input);
+      expect(denied.e.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED" });
+      expect(denied.e.errors[0]!.expected).toContain("--allow-network");
+    }
+    const changes = await call(client, "changes", {});
+    expect(changes.e.results.at(-1)).toMatchObject({ directory: { status: "offline" } });
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+  });
+
+  it("exposes the source tools only with both permissions and still checks URLs", async () => {
+    const client = await connect(["--repo", repo, "--allow-network"]);
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["flareplan_record_source", "flareplan_sync"]));
+    const denied = await call(client, "record_source", { url: "https://example.invalid/page", key: "sample", quote: "one fact", claim: "a claim" });
+    expect(denied.error).toBe(true);
+    expect(denied.e.errors.length).toBeGreaterThan(0);
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+  });
+
+  it("fetches a matching official quotation only after network opt-in", async () => {
+    const client = await connect(["--allow-network", "--repo", repo], false, { [docsUrl]: "# Storage\n\n" + quote + "\n" });
+    const fact = await call(client, "record_source", { url: docsUrl, key: "mcp-object", quote, claim: "Object keys are available" });
+    expect(fact.error).toBe(false);
+    expect(fact.e.errors).toEqual([]);
+    expect(fact.e.untrusted.some((row) => row.text.includes(quote))).toBe(true);
+    const missing = await call(client, "record_source", { url: docsUrl, key: "mcp-other", quote: "An unsupported assertion.", claim: "Another claim" });
+    expect(missing.e.errors[0]?.code).toBe("E_QUOTE_NOT_FOUND");
+    expect(missing.e.state).toBe("needs_input");
+    expect(missing.error).toBe(false);
+  });
+
+  it("records a pinned public source URL while keeping its other fields private", async () => {
+    const revision = "a1".repeat(20);
+    const url = `https://raw.githubusercontent.com/cloudflare/example/${revision}/README.md`;
+    const quote = "The example supports durable objects.";
+    const client = await connect(["--allow-network", "--repo", repo], false, { [url]: "# Example\n\n" + quote });
+    const input = { url, key: "pinned-source", quote, claim: "A stable reference." };
+    const added = await call(client, "record_source", input);
+    expect(added.e.errors).toEqual([]);
+    expect(added.e.results[0]).toMatchObject({ url, freshness: "current" });
+    const blocked = await call(client, "record_source", { ...input, claim: "Contact " + ["example", "example.invalid"].join("@") });
+    expect(blocked.e.errors[0]?.code).toBe("E_VALIDATION");
+  });
+
+  it("refuses operations when another directory replaces the workspace selected at startup", async () => {
+    const client = await connect(["--repo", repo]);
+    await rename(repo, join(tmp, "original"));
+    await mkdir(repo);
+    const blocked = await call(client, "start", { requirement: "Keep project state with the selected checkout" });
+    expect(blocked.error).toBe(true);
+    expect(blocked.e.errors[0]?.code).toBe("E_OUT_OF_ROOT");
+    expect(await readdir(repo)).toEqual([]);
+  });
+
+  it("rejects private inputs before a write or a public fetch", async () => {
+    const client = await connect(["--allow-network", "--repo", repo]);
+    const privateText = ["dev", "example.invalid"].join("@");
+    const result = await call(client, "start", { requirement: "Send updates to " + privateText });
+    expect(result.error).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(privateText);
+    const source = await call(client, "record_source", { url: docsUrl + privateText, key: "redact", quote, claim: "example" });
+    expect(source.error).toBe(true);
+    expect(JSON.stringify(source)).not.toContain(privateText);
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    expect(await readdir(repo)).toEqual([]);
+  });
+
+  it("saves and reviews a decision with a digest, without a file-editing host", async () => {
+    const client = await connect(["--repo", repo]);
+    const start = await call(client, "start", { requirement: "Store each asset as an object" });
+    const row = start.e.results[0] as { requirement: string; scaffold: string };
+    const key = basename(row.scaffold, ".json");
+    const draft = await call(client, "draft", { key });
+    const initial = draft.e.results[0] as { digest: string };
+    expect(initial.digest).toMatch(/^sha256:/);
+    const proposal = {
+      proposal_version: 1, decision: { key, existing: null }, title: "Asset storage",
+      context: "Keep the assets available to the application.", drivers: ["Durability"],
+      requirements: [row.requirement], selected: "existing", not_selected: [],
+      candidates: [{ key: "existing", kind: "status-quo", title: "Continue current design", products: [],
+        claims: [{ about: row.requirement, verdict: "insufficient", text: "No verified evidence yet.", evidence: [] }] }],
+    };
+    const invalid = { ...proposal, requirements: ["REQ-missing"] };
+    const rejected = await call(client, "save", { key, expect_digest: initial.digest, proposal: invalid });
+    expect(rejected.error).toBe(true);
+    const saves = await Promise.all([
+      call(client, "save", { key, expect_digest: initial.digest, proposal }),
+      call(client, "save", { key, expect_digest: initial.digest, proposal: { ...proposal, title: "Another title" } }),
+    ]);
+    const saved = saves.find((reply) => !reply.error)!;
+    expect(saved).toBeDefined();
+    expect(saves.filter((reply) => reply.e.errors[0]?.code === "E_REVISION_CONFLICT")).toHaveLength(1);
+    const stored = saved.e.results[0] as { digest: string };
+    expect(stored.digest).not.toBe(initial.digest);
+    const conflict = await call(client, "submit", { key, expect_digest: initial.digest });
+    expect(conflict.e.errors[0]?.code).toBe("E_REVISION_CONFLICT");
+    const reviewed = await call(client, "submit", { key, expect_digest: stored.digest });
+    expect(reviewed.error).toBe(false);
+    const decision = (reviewed.e.results[0] as { decision: { id: string; revision: string } }).decision;
+    expect(decision.id).toMatch(/^DEC-/);
+    expect((await call(client, "explain", { decision: decision.id })).error).toBe(false);
+    const stale = { ...proposal, title: "Changed", decision: { key, existing: decision.id, expect_revision: "sha256:" + "0".repeat(64) } };
+    const changed = await call(client, "save", { key, expect_digest: stored.digest, proposal: stale });
+    expect(changed.error).toBe(false);
+    const resubmit = await call(client, "submit", { key, expect_digest: (changed.e.results[0] as { digest: string }).digest });
+    expect(resubmit.e.errors[0]?.code).toBe("E_REVISION_CONFLICT");
+    const file = join(repo, row.scaffold);
+    await rm(file);
+    const outside = join(tmp, "elsewhere.json");
+    await writeFile(outside, JSON.stringify(proposal));
+    await symlink(outside, file);
+    const blocked = await call(client, "draft", { key });
+    expect(blocked.e.errors[0]?.code).toBe("E_SYMLINK");
+    expect(JSON.parse(await readFile(outside, "utf8"))).toEqual(proposal);
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+  });
+});
