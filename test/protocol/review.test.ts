@@ -145,6 +145,22 @@ describe("review of a scaffolded proposal", () => {
     expect(await decisions()).toEqual([]);
   });
 
+  it("refuses a disallowed negative_control.env variable before recording the decision", async () => {
+    await mkdir(join(t.repo, "test"), { recursive: true });
+    await writeFile(join(t.repo, "test/ok.test.mjs"), 'import { test } from "node:test";\ntest("registered", () => {});\n');
+    for (const [name, value] of [["NODE_V8_COVERAGE", "/tmp/canary"], ["node_v8_coverage", "/tmp/canary"], ["WRANGLER_LOG_PATH", "/tmp/wrangler.log"]] as const) {
+      await editProposal((p) => {
+        p.candidates[1].obligations = [
+          { key: "one-winner", level: 1, statement: "Only one of two parallel bookings wins.", test: { runner: "vitest", file: "test/ok.test.mjs" }, negative_control: { env: { [name]: value }, expect: "fail" } },
+        ];
+      });
+      const { exit, env } = await t.run(["review", FILE]);
+      expect(exit, name).toBe(2);
+      expect(env.errors, name).toEqual([expect.objectContaining({ code: "E_NOT_ALLOWED", path: "/candidates/1/obligations/0/negative_control/env", got: name })]);
+      expect(await decisions(), name).toEqual([]);
+    }
+  });
+
   it("follows its own fix after the decision is recorded: --rebase updates that decision", async () => {
     const first = await t.run(["review", FILE]);
     expect(first.exit).toBe(4);

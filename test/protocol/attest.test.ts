@@ -8,7 +8,7 @@ import { openLedger } from "../../src/core/ledger.ts";
 import type { EnvConfig } from "../../src/core/schema/config.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult, Decision } from "../../src/core/schema/records.ts";
-import { readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
+import { checkControlEnv, readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
 import { kvFlagPropagation } from "../../src/rules/kv-flag-propagation.ts";
 import { obligationFile, obligationKey, obligationTemplate } from "../../src/rules/templates.ts";
 import { heuristicModel, withProof } from "../rules/heuristic-model.ts";
@@ -1142,13 +1142,42 @@ describe("flareplan attest", () => {
 
   it("a negative control may not set credentials or runner settings", async () => {
     await writeUserConfig(s);
-    const envs: Record<string, string>[] = [{ CLOUDFLARE_API_TOKEN: "x" }, { PATH: "/tmp/fake-bin" }, { NODE_OPTIONS: "--require ./fail.js" }, { UPDATE_SNAPSHOT: "new" }, { CI: "" }];
+    const envs: Record<string, string>[] = [
+      { CLOUDFLARE_API_TOKEN: "x" },
+      { PATH: "/tmp/fake-bin" },
+      { NODE_OPTIONS: "--require ./fail.js" },
+      { NODE_V8_COVERAGE: "/tmp/cov" },
+      { node_v8_coverage: "/tmp/cov" },
+      { NODE_COMPILE_CACHE: "/tmp/cache" },
+      { NODE_REDIRECT_WARNINGS: "/tmp/warn.log" },
+      { NODE_TLS_REJECT_UNAUTHORIZED: "0" },
+      { HTTPS_PROXY: "http://127.0.0.1:8080" },
+      { TMP: "/tmp/other" },
+      { WRANGLER_LOG_PATH: "/tmp/wrangler.log" },
+      { UPDATE_SNAPSHOT: "new" },
+      { CI: "" },
+    ];
     for (const [i, env] of envs.entries()) {
       const { obligation } = await seedDecision(s, { negativeControl: { env, expect: "fail" }, key: `control-${i}` });
       const res = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass" }, calls));
-      expect(res.env.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "negative_control.env" });
+      expect(res.env.errors[0], Object.keys(env)[0]).toMatchObject({ code: "E_NOT_ALLOWED", path: "negative_control.env" });
     }
     expect(calls).toHaveLength(0);
+  });
+
+  it("checkControlEnv blocks runtime, proxy, temp, and toolchain vars case-insensitively while allowing app toggles", () => {
+    const blocked = [
+      "NODE_V8_COVERAGE", "node_v8_coverage", "NODE_COMPILE_CACHE", "NODE_REDIRECT_WARNINGS", "NODE_TLS_REJECT_UNAUTHORIZED",
+      "V8_FLAGS", "v8_flags", "UV_THREADPOOL_SIZE", "SSL_CERT_FILE", "OPENSSL_CONF",
+      "TMP", "tmp", "TEMP", "temp", "XDG_CACHE_HOME", "xdg_config_home",
+      "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY",
+      "WRANGLER_LOG_PATH", "wrangler_log_path", "MINIFLARE_LOG", "WORKERD_LOG",
+      "TSX_TSCONFIG_PATH", "ESBUILD_BINARY_PATH", "BUN_INSTALL", "DENO_DIR",
+    ];
+    for (const name of blocked) {
+      expect(() => checkControlEnv({ [name]: "1" }), name).toThrow("E_NOT_ALLOWED");
+    }
+    expect(() => checkControlEnv({ BOOKING_IMPL: "unconditional", NOTIFY_IMPL: "no-dedup", TMP_BOOKING: "1", TEMP_MODE: "1" })).not.toThrow();
   });
 
   it("says, when a record lists the negative-control variable, that attest sets it itself", async () => {
