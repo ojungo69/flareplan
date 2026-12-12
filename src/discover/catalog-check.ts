@@ -23,7 +23,7 @@ export function catalogReferences(product: Pick<IndexedProduct, "url"> | undefin
 
 /** Keep the whole passage private if cleaning would remove anything except link presentation. */
 export function verifiedPassage(fact: SourceFact | undefined) {
-  if (!fact || fact.freshness !== "current" || fact.needs_review || fact.retired || fact.set_aside) return null;
+  if (fact?.freshness !== "current" || fact.needs_review || fact.retired || fact.set_aside) return null;
   const original = projectQuote(fact.quote);
   const text = plainLinkMarker(original);
   return text && isShareableSourceText(original) && shownAsIs(text) ? { text, normalized: text !== original } : null;

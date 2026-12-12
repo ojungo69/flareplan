@@ -83,7 +83,15 @@ export const HELP = {
       "flareplan sources show <url> [--grep <word>]",
     ],
   },
-  changes: { summary: "Impacts on recorded decisions, with optional recent Cloudflare announcements and Wrangler release notes.", usage: ["flareplan changes [--offline | --refresh-sources] [--updates | --archive [--archive-page N]] [--grep <term>] [--publication-offset N]"] },
+  changes: {
+    summary: "Impacts on recorded decisions, with optional recent Cloudflare announcements and Wrangler release notes.",
+    usage: [
+      "flareplan changes --offline",
+      "flareplan changes [--refresh-sources]",
+      "flareplan changes [--refresh-sources] (--updates | --archive [--archive-page N]) [--grep <term>] [--publication-offset N]",
+      "flareplan changes [--refresh-sources] --grep <term> [--publication-offset N]",
+    ],
+  },
   change: { summary: "The agent's verdict on one impact.", usage: ["flareplan change triage IMP-… --verdict <verdict>"] },
   cost: { summary: "A price-list estimate from usage.yaml, never an invoice.", usage: ["flareplan cost [--account]"] },
   report: { summary: "The records as Markdown, JSON or HTML; Actions and exit code as for check without --full.", usage: ["flareplan report [--format md|json|html]"] },

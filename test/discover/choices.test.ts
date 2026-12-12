@@ -71,3 +71,12 @@ it("distinguishes an embedded widget from a vector embedding and a bucket policy
   expect(choose("定期ジョブを運用する余裕がない。バケットのファイルは期限に応じて自動削除したい")).not.toContain("single-service");
   expect(choose("Use existing MySQL and pool connections from Workers for lower SQL latency.")).not.toContain("guarded-write");
 });
+
+it("keeps access and maturity open for a design component missing its evidence row", async () => {
+  const { compareDesigns } = await import("../../src/discover/design-comparison.ts");
+  const terms = goalQuery("host a private Git remote");
+  const output = compareDesigns(designs(terms, []), [], [], terms.capabilities, { groups: [], ga: true, omit: new Set() });
+  expect(output.options[0]).toMatchObject({
+    products: ["artifacts"], access_unresolved: ["artifacts"], stage_unresolved: ["artifacts"], fit: "not_assessed",
+  });
+});

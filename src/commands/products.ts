@@ -255,6 +255,12 @@ async function comparisonParts(read: Fetcher, slugs: string[], options: SearchOp
   };
 }
 
+function checkComparisonIds(args: string[]) {
+  if (args.length < 1 || args.length > 5 || new Set(args).size !== args.length || !args.every((s) => isProductId(s) && shownAsIs(productHomeUrl(s)))) {
+    throw invalid("argv", "one to five distinct, safe product slugs as shown by products list");
+  }
+}
+
 export const products: Command = (argv, ctx) => runCommand(ctx, "products", argv, productFlags, async ({ flags, positionals: [sub, ...args] }) => {
   if (!["list", "search", "compare"].includes(sub ?? "")) throw invalid("argv", "products list, search, or compare");
   const news = flags.updates || flags.archive;
@@ -264,9 +270,7 @@ export const products: Command = (argv, ctx) => runCommand(ctx, "products", argv
   if (options.verify && (sub !== "compare" || !options.query || options.offline)) throw invalid("--verify", "an online product comparison with --query");
   if (sub === "compare") {
     if (flags.limit !== undefined || flags.offset !== undefined) throw invalid("argv", "pagination only for list and search");
-    if (args.length < 1 || args.length > 5 || new Set(args).size !== args.length || !args.every((s) => isProductId(s) && shownAsIs(productHomeUrl(s)))) {
-      throw invalid("argv", "one to five distinct, safe product slugs as shown by products list");
-    }
+    checkComparisonIds(args);
     return { parts: await comparisonParts(ctx.fetcher, args, options) };
   }
   if (args.length || (sub === "list" && options.query)) throw invalid("argv", "products list or products search --query <term>");

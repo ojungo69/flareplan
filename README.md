@@ -22,26 +22,29 @@ Start with the [public GitHub release](https://github.com/ojungo69/flareplan/rel
 git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
-node plugin/prepare.mjs .local-plugins
+PLUGIN_PACKAGE="$PWD/.local-plugins"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE"
 ```
 
 The default plugin researches public information. To let the agent read one project when explicitly requested,
-use this last step in place of the one above, with your own trusted project path. Choose a new output folder if you already ran it.
+replace the last two lines with the following commands. Set the path to your own trusted project. If the
+destination exists, give `PLUGIN_PACKAGE` a fresh directory name starting with `.local-plugins-`.
 
 ```sh
-node plugin/prepare.mjs .local-plugins --advice-repo /absolute/path/to/project
+PLUGIN_PACKAGE="$PWD/.local-plugins-advice"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/project
 ```
 
 This mode exposes the same three tools. It cannot edit the project, run its code or open an account. The generated copy stores the chosen path locally. Keep it private.
 
-Run the command for your client in the same directory, then open a fresh session.
+In the same terminal, register the copy named by `PLUGIN_PACKAGE` with your client. Then open a fresh session.
 
 | Client | Register the native plugin |
 | --- | --- |
-| Codex CLI | `codex plugin marketplace add "$PWD/.local-plugins"` then `codex plugin add flareplan@flareplan` |
-| Claude Code | `claude plugin marketplace add "$PWD/.local-plugins"` then `claude plugin install flareplan@flareplan` |
-| Grok Build | `grok plugin install "$PWD/.local-plugins/plugin" --trust` |
-| Antigravity CLI | `agy plugin install "$PWD/.local-plugins/plugin"` |
+| Codex CLI | `codex plugin marketplace add "$PLUGIN_PACKAGE"` then `codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin marketplace add "$PLUGIN_PACKAGE"` then `claude plugin install flareplan@flareplan` |
+| Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
+| Antigravity CLI | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
 
 The Grok command trusts that directory. Keep the checkout and Node installation in place. The generated files contain machine-specific paths. Prepare a new directory and register it again if you move the runtime. For Windows, desktop clients, optional Claude hooks, offline use, or a project-specific server, see the [client guide](docs/mcp-clients.md).
 

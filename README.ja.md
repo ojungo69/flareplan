@@ -22,25 +22,27 @@
 git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
-node plugin/prepare.mjs .local-plugins
+PLUGIN_PACKAGE="$PWD/.local-plugins"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE"
 ```
 
-標準設定では公開情報だけを調べます。指定したプロジェクトを読み取り専用で参照できるようにする場合は、上の最後の行を次のコマンドに置き換えます。パスは信頼できる対象プロジェクトの絶対パスに変えてください。すでに生成済みの場合は出力先に新しいフォルダ名を使います。
+標準設定では公開情報だけを調べます。指定したプロジェクトを読み取り専用で参照できるようにする場合は、上の最後の2行を次のコマンドに置き換えます。パスは信頼できる対象プロジェクトの絶対パスに変えてください。生成先がすでにある場合は、`PLUGIN_PACKAGE` に `.local-plugins-` から始まる新しいフォルダ名を指定します。
 
 ```sh
-node plugin/prepare.mjs .local-plugins --advice-repo /absolute/path/to/project
+PLUGIN_PACKAGE="$PWD/.local-plugins-advice"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/project
 ```
 
 この場合も使えるツールは3つです。プロジェクトの書き換え、対象コードの実行、アカウントへの接続はできません。生成したフォルダには指定した場所が記録されるので、公開しないでください。
 
-同じディレクトリで、使うクライアントの行を実行し、新しいセッションを開いてください。
+同じターミナルで使うクライアントの行を実行すると、`PLUGIN_PACKAGE` に指定したプラグインが登録されます。その後、新しいセッションを開いてください。
 
 | クライアント | プラグインの登録 |
 | --- | --- |
-| Codex CLI | `codex plugin marketplace add "$PWD/.local-plugins"` の後に `codex plugin add flareplan@flareplan` |
-| Claude Code | `claude plugin marketplace add "$PWD/.local-plugins"` の後に `claude plugin install flareplan@flareplan` |
-| Grok Build | `grok plugin install "$PWD/.local-plugins/plugin" --trust` |
-| Antigravity CLI | `agy plugin install "$PWD/.local-plugins/plugin"` |
+| Codex CLI | `codex plugin marketplace add "$PLUGIN_PACKAGE"` の後に `codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin marketplace add "$PLUGIN_PACKAGE"` の後に `claude plugin install flareplan@flareplan` |
+| Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
+| Antigravity CLI | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
 
 Grok のコマンドは指定したディレクトリを信頼します。生成ファイルには、このマシンで使うパスが入ります。元のチェックアウトと Node をその場所に残してください。移動した場合は新しいディレクトリに生成し直して再登録します。Windows、デスクトップ版、Claude の任意のフック、オフライン利用、プロジェクトへの接続は[クライアント別ガイド](docs/mcp-clients.md)にまとめています。
 

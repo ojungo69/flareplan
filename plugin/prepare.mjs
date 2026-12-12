@@ -9,7 +9,7 @@ const json = (value) => JSON.stringify(value, null, 2) + "\n";
 function bundle(repo) {
   const server = ["src/mcp.ts", "dist/mcp.js"].map((file) => join(root, file))
     .find((file) => statSync(file, { throwIfNoEntry: false })?.isFile());
-  if (!server) throw new Error();
+  if (!server) throw new Error("Missing the FlarePlan server entry point.");
   createRequire(import.meta.url).resolve("@modelcontextprotocol/server/stdio");
 
   const files = new Map();
@@ -51,7 +51,7 @@ if (args.length === 1 && destination === "--help") {
   let advice = "Choose an existing project directory for read-only advice.";
   try {
     const repo = scoped ? realpathSync(args[2]) : undefined;
-    if (repo && !statSync(repo).isDirectory()) throw new Error();
+    if (repo && !statSync(repo).isDirectory()) throw new Error(advice);
     advice = "Use a complete FlarePlan runtime with its dependencies installed.";
     const files = bundle(repo);
     advice = "Choose a new directory in an existing writable parent.";

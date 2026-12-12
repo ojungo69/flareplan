@@ -69,6 +69,7 @@ export function compareDesigns(candidates: Option[], products: Products, current
   }
   const rows = options.map(option => {
     const selected = products.filter(row => option.products.includes(row.slug));
+    const absent = option.products.filter(slug => !selected.some(row => row.slug === slug));
     const example_fact_ids = designExamples.filter(e => e.products.every(id => option.products.includes(id))).map(e => e.id);
     const slugs = (matches: (p: Product) => boolean) => selected.filter(matches).map(p => p.slug);
     const previews = slugs(preview);
@@ -81,8 +82,8 @@ export function compareDesigns(candidates: Option[], products: Products, current
       added_basis: limits.partial ? "incomplete_project" : "reported_products",
       plan_changes: slugs(p => p.access.state === "plan_change"),
       purchases: slugs(p => p.access.state === "additional_purchase"),
-      access_unresolved: slugs(p => p.access.state === "plan_needed" || p.access.state === "unverified"),
-      previews, stage_unresolved: slugs(p => !knownStage(p)), stage_conflicts: limits.ga ? previews : [], fit: "not_assessed",
+      access_unresolved: [...slugs(p => p.access.state === "plan_needed" || p.access.state === "unverified"), ...absent],
+      previews, stage_unresolved: [...slugs(p => !knownStage(p)), ...absent], stage_conflicts: limits.ga ? previews : [], fit: "not_assessed",
     };
   });
   return { baseline, options: rows };

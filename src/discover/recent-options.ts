@@ -78,9 +78,10 @@ function taskPatterns(terms: ReturnType<typeof goalQuery>) {
   }
   const lexicon = loadLexicon();
   for (const cap of terms.capabilities) {
-    for (const name of lexicon[cap]!.en) if ((name.includes(" ") || /^(?:screenshot|thumbnail|transcode|websocket|embedding)s?$/i.test(name)) && !weak.test(name)) phrases.add(name);
+    for (const name of lexicon[cap]?.en ?? []) if ((name.includes(" ") || /^(?:screenshot|thumbnail|transcode|websocket|embedding)s?$/i.test(name)) && !weak.test(name)) phrases.add(name);
   }
-  return [...phrases].filter(p => !weak.test(p)).slice(0, 64).map(englishKeyword);
+  return [...phrases].filter(p => !weak.test(p)).slice(0, 64)
+    .map(p => new RegExp(englishKeyword(p).source.replaceAll(" ", "[ -]"), "i"));
 }
 
 function productPatterns(subjects: string[]) {
@@ -89,7 +90,7 @@ function productPatterns(subjects: string[]) {
     const label = names.get(id);
     if (!label || id === "workers") return [];
     // Keep the case of short product names. A model version like d1.3 is unrelated to D1.
-    return [new RegExp(`(?<![a-zA-Z0-9])${escapeRe(label)}(?![a-zA-Z0-9]|\\.\\d)`)];
+    return [new RegExp(String.raw`(?<![a-zA-Z0-9])${escapeRe(label)}(?![a-zA-Z0-9]|\.\d)`, "g")];
   });
 }
 
@@ -98,6 +99,12 @@ function describesChange(hit: RegExpExecArray) {
   const after = hit.input.slice(hit.index + hit[0].length, hit.index + hit[0].length + 70);
   return /(?:introduc\w+|launched|announc\w+|new in|releas\w+) (?:cloudflare )?$/i.test(before) ||
     /^ (?:now |adds? |supports? |is (?:generally )?available|is in beta|introduc|launch|releas|will (?:no longer|support))/i.test(after);
+}
+
+function productMention(patterns: RegExp[], text: string, body: boolean) {
+  for (const pattern of patterns) {
+    for (const hit of text.matchAll(pattern)) if (!body || describesChange(hit)) return hit;
+  }
 }
 
 // A clipped word must not turn into a product or role when the agent's visible excerpt is searched again.
@@ -116,13 +123,13 @@ function taskMatch(query: string, subjects: string[]) {
   const needsTranslation = !subjects.length && /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(t);
   return (text: string, body: boolean) => {
     if (!text) return;
-    const role = roles.map(pattern => pattern.exec(text)).find(hit => hit && (!body || describesChange(hit)));
+    const role = productMention(roles, text, body);
     const phrases = patterns.map(pattern => pattern.exec(text)).filter(hit => hit !== null);
     if (!phrases.length && !role && needsTranslation) {
       const phrase = articlePhrase(topics, text);
       if (phrase) phrases.push(phrase);
     }
-    const best = role ?? phrases.sort((a, b) => b[0].length - a[0].length)[0];
+    const best = role ?? phrases.toSorted((a, b) => b[0].length - a[0].length)[0];
     if (!best) return;
     const excerpt = passage(text, best.index);
     const visible = new Set(phrases.map(h => h[0]).filter(term => excerpt.includes(term))).size;
@@ -156,7 +163,7 @@ function ranker(products: IndexedProduct[], query: string, options: Options) {
 
 type Candidate = NonNullable<ReturnType<ReturnType<typeof ranker>>>;
 function choose(rows: Candidate[]) {
-  const [first, ...rest] = rows.sort((a, b) => b.matches - a.matches || b.priority - a.priority || b.published - a.published);
+  const [first, ...rest] = rows.toSorted((a, b) => b.matches - a.matches || b.priority - a.priority || b.published - a.published);
   const next = rest[0];
   if (!first || !next) return rows;
   const uncovered = rest.find(c => c.role_indexes.some(i => !first.role_indexes.includes(i)));

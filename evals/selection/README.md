@@ -59,7 +59,7 @@ after the first set informed improvements. Each question has required groups of 
 slugs. Any one ID in a group suffices, and all groups must be represented. The selector sees only the
 query, existing stack and supplied plans. The `--roles` runs additionally include the short phrases in
 [roles.json](roles.json) or [transfer-roles.json](transfer-roles.json). A separate agent produced each set
-of phrases without reading the target lists. The report shows the exact IDs and evidence gaps per case.
+of phrases without reading the target lists. The report shows product IDs and coverage outcomes for each case. Inspect the recommendation separately to check evidence gaps.
 
 The original file digests were
 `3ed18bddee84c1f09f895a88468290192b357eec482e7601254b9a9c1ec52044` and

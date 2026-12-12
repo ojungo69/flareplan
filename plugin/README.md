@@ -12,17 +12,18 @@ Use Node.js 22.18 or later. Run these commands at the root of the FlarePlan chec
 
 ```sh
 pnpm install --frozen-lockfile
-node plugin/prepare.mjs .local-plugins
+PLUGIN_PACKAGE="$PWD/.local-plugins"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE"
 ```
 
 Register the generated copy with one of the following clients. Start a fresh session after installing.
 
 | Client | Commands |
 | --- | --- |
-| Codex | `codex plugin marketplace add "$PWD/.local-plugins"` then `codex plugin add flareplan@flareplan` |
-| Claude Code | `claude plugin marketplace add "$PWD/.local-plugins"` then `claude plugin install flareplan@flareplan` |
-| Grok Build | `grok plugin install "$PWD/.local-plugins/plugin" --trust` |
-| Antigravity | `agy plugin install "$PWD/.local-plugins/plugin"` |
+| Codex | `codex plugin marketplace add "$PLUGIN_PACKAGE"` then `codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin marketplace add "$PLUGIN_PACKAGE"` then `claude plugin install flareplan@flareplan` |
+| Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
+| Antigravity | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
 
 The Grok command trusts the chosen directory. Keep the checkout and Node available at the original paths.
 The local copy has machine-specific settings. Keep it private. If you use a Git marketplace directly,
@@ -42,7 +43,14 @@ technical phrases in `roles`, such as `["object storage", "image transformation"
 Check the additional service's role, overhead and conditions for
 skipping it. Use `flareplan_products` and `flareplan_compare` to expand the search and verify sources.
 
-Use `node plugin/prepare.mjs .local-plugins --advice-repo ../my-worker` to prepare a read-only advisor.
+For read-only advice, prepare a separate copy. Choose a new directory when repeating this step.
+
+```sh
+PLUGIN_PACKAGE="$PWD/.local-plugins-advice"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo ../my-worker
+```
+
+Run the registration command for your client above with the new `PLUGIN_PACKAGE` in the same terminal.
 It reads that project only for `project: true` or a recorded requirement ID. It supports an optional
 [`inputs/profile.yaml`](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md#read-only-project-advice).
 To use a packaged snapshot offline or

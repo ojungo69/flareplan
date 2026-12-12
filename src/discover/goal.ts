@@ -10,7 +10,7 @@ const signals = [
   ["workflow", "workflows?", "ワークフロー"],
   ["preview-deployments", "(?:branch|pull request|pr) previews?|preview (?:deployments?|urls?|links?|sites?)", "(?:ブランチ)?プレビュー(?:用の?url|url|リンク)?"],
 ] as const;
-const en = new RegExp("\\b(?:" + signals.map(([, english]) => "(" + english + ")").join("|") + ")\\b", "g");
+const en = new RegExp(String.raw`\b(?:${signals.map(([, english]) => "(" + english + ")").join("|")})\b`, "g");
 const ja = new RegExp("(?:" + signals.map(([, , japanese]) => "(" + japanese + ")").join("|") +
   ")(?:は|が|を|も)?(?:不要|禁止|不可|いらない|要らない|必要(?:ない|ありません|なし)|使わない|なしで)", "g");
 

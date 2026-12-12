@@ -36,7 +36,7 @@ export function allPlanFactIds(): string[] {
 
 // A matching ID alone cannot replace the reviewed passage that supports this particular plan mapping.
 function confirmed(id: string, fact: SourceFact | undefined) {
-  if (!fact || fact.freshness !== "current" || fact.needs_review || fact.set_aside || fact.retired ||
+  if (fact?.freshness !== "current" || fact.needs_review || fact.set_aside || fact.retired ||
     fact.origin !== "seed" || fact.review !== "reviewed" || fact.suspicious_content) return false;
   const seed = loadSeedFacts().find(entry => entry.id === id);
   return seed && fact.id === id && fact.url === seed.url && fact.section === seed.section && fact.quote === seed.quote &&

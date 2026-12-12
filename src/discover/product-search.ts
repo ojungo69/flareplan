@@ -38,7 +38,7 @@ function catalogHints(capabilities: ReadonlySet<string>) {
 // "At the same time" is a concurrency hint. Its individual words can point to an unrelated clock service.
 function translatedKeywords(capabilities: ReadonlySet<string>) {
   const lexicon = loadLexicon();
-  const keywords = [...capabilities].flatMap(id => [id, ...lexicon[id]!.en]);
+  const keywords = [...capabilities].flatMap(id => [id, ...(lexicon[id]?.en ?? [])]);
   return [...new Set(keywords)].map(englishKeyword);
 }
 

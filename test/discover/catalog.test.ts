@@ -148,3 +148,9 @@ describe("lexicon", () => {
     }
   });
 });
+
+it("keeps Japanese terms searchable if a refinement has no packaged translations", () => {
+  const terms = localQuery("新しい要求", caps => { caps.add("project-new-job"); });
+  expect(terms.capabilities.has("project-new-job")).toBe(true);
+  expect(terms.hints.size).toBe(0);
+});

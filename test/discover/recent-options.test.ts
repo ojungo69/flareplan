@@ -334,3 +334,24 @@ it("prevents partial words at the start of a body match and quotes the actual ke
   expect(result.leads.every(l => l.product_ids.length === 0)).toBe(true);
   expect(result.untrusted.some(t => t.text.includes("Process a packfile securely."))).toBe(true);
 });
+
+it("checks later body mentions for a change even if the first mention is incidental", async () => {
+  const blog = feed(
+    item("mention", "Older case study", "D1 powers a project. We tried using D1 for a demo."),
+    item("news", "Storage update", "D1 powers a project. " + "Background. ".repeat(42) + "D1 now supports a new storage option."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [product("d1", "D1")], "Review options", { ...options, topics: ["d1"] });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", product_ids: ["d1"] }]);
+  const excerpt = result.untrusted.find(row => row.source === result.leads[0]?.excerpt_ref);
+  expect(excerpt?.text).toContain("D1 now supports");
+});
+
+it.each(["lunar-telemetry", "lunar telemetry"])("matches spaces and hyphens in one job (%s)", async role => {
+  const blog = feed(
+    item("first", "New lunar-telemetry archive"), item("second", "Introducing lunar telemetry"),
+    item("unrelated", "Archive for incidental lunar sensor telemetry"),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Two jobs", { ...options, roles: [role] });
+  expect(result.leads).toMatchObject([{ role_indexes: [0] }, { role_indexes: [0] }]);
+  expect(result.sources.find(s => s.source === "blog")?.matched).toBe(2);
+});

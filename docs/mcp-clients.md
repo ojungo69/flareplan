@@ -13,8 +13,8 @@ and pnpm 12.28.0. These commands create an installation folder on this machine. 
 git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
-node plugin/prepare.mjs .local-plugins
 PLUGIN_PACKAGE="$PWD/.local-plugins"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE"
 ```
 
 Keep the checkout and Node installation in place. The generated marketplace and plugins refer to this runtime
@@ -159,9 +159,11 @@ To bind the same three tools to a single trusted checkout, prepare a separate lo
 that copy using the instructions above. The example assumes your Worker lives next to the FlarePlan checkout.
 
 ```sh
-node plugin/prepare.mjs .local-plugins --advice-repo ../my-worker
+PLUGIN_PACKAGE="$PWD/.local-plugins-advice"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo ../my-worker
 ```
 
+Run the registration commands above with the new `PLUGIN_PACKAGE` in the same terminal.
 The destination must be new. Paths are fixed in the generated copy. Keep this folder private and use
 a separate client profile for a project you do not want available in other sessions. The server resolves
 the directory at startup. After a path replacement it refuses further project calls in that session.

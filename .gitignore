@@ -7,3 +7,4 @@ coverage/
 .impeccable/config.local.json
 __pycache__/
 /.local-plugins/
+/.local-plugins-*/
