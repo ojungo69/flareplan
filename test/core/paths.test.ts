@@ -128,16 +128,33 @@ describe("safePath", () => {
     expect(await codeOf(safePath(root, "ledger/x.json"))).toBe("E_SYMLINK");
   });
 
-  it("returns the joined path for valid Windows relative paths", async () => {
+  const withPlatform = async (platform: NodeJS.Platform, fn: () => Promise<void>): Promise<void> => {
+    const desc = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    try {
+      await fn();
+    } finally {
+      if (desc) Object.defineProperty(process, "platform", desc);
+    }
+  };
+
+  it("preserves literal backslashes in valid relative paths on POSIX and splits them on win32", async () => {
     const root = join(repo, ".flareplan");
-    expect(await safePath(root, "src\\index.ts")).toBe(join(root, "src", "index.ts"));
+    await withPlatform("linux", async () => {
+      expect(await safePath(root, "src\\index.ts")).toBe(join(root, "src\\index.ts"));
+    });
+    await withPlatform("win32", async () => {
+      expect(await safePath(root, "src\\index.ts")).toBe(join(root, "src", "index.ts"));
+    });
   });
 
-  it("throws E_SYMLINK when an intermediate component is a symlink referenced via backslashes", async () => {
+  it("throws E_SYMLINK on win32 when an intermediate component is a symlink referenced via backslashes", async () => {
     const root = join(repo, ".flareplan");
     await mkdir(join(root, "ledger"), { recursive: true });
     await symlink(outside, join(root, "ledger", "decisions"));
-    expect(await codeOf(safePath(root, "ledger\\decisions\\DEC-a-1234.json"))).toBe("E_SYMLINK");
+    await withPlatform("win32", async () => {
+      expect(await codeOf(safePath(root, "ledger\\decisions\\DEC-a-1234.json"))).toBe("E_SYMLINK");
+    });
   });
 
   it.each([

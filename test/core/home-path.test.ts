@@ -172,12 +172,31 @@ describe("the display check, as JSON's last redaction pass prints a value", () =
 });
 
 describe("resolveConfigPath", () => {
-  it("normalizes Windows backslashes in relative config paths", () => {
-    expect(resolveConfigPath(".", "src\\index.ts")).toBe("src/index.ts");
-    expect(resolveConfigPath("apps/web", "src\\index.ts")).toBe("apps/web/src/index.ts");
-    expect(resolveConfigPath(".", "..\\..\\outside.json")).toBe("../../outside.json");
-    expect(resolveConfigPath(".", "a\\..\\..\\outside.json")).toBe("../outside.json");
-    expect(resolveConfigPath(".", "a/..\\../outside.json")).toBe("../outside.json");
+  const withPlatform = (platform: NodeJS.Platform, fn: () => void): void => {
+    const desc = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    try {
+      fn();
+    } finally {
+      if (desc) Object.defineProperty(process, "platform", desc);
+    }
+  };
+
+  it("preserves literal backslashes in relative config paths on POSIX", () => {
+    withPlatform("linux", () => {
+      expect(resolveConfigPath(".", "src\\index.ts")).toBe("src\\index.ts");
+      expect(resolveConfigPath("apps/web", "src\\index.ts")).toBe("apps/web/src\\index.ts");
+    });
+  });
+
+  it("normalizes Windows backslashes in relative config paths on win32", () => {
+    withPlatform("win32", () => {
+      expect(resolveConfigPath(".", "src\\index.ts")).toBe("src/index.ts");
+      expect(resolveConfigPath("apps/web", "src\\index.ts")).toBe("apps/web/src/index.ts");
+      expect(resolveConfigPath(".", "..\\..\\outside.json")).toBe("../../outside.json");
+      expect(resolveConfigPath(".", "a\\..\\..\\outside.json")).toBe("../outside.json");
+      expect(resolveConfigPath(".", "a/..\\../outside.json")).toBe("../outside.json");
+    });
   });
 });
 

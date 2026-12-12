@@ -122,8 +122,9 @@ export async function safePath(root: string, rel: string): Promise<string> {
   if (rel.startsWith("/") || rel.startsWith("\\") || /^[A-Za-z]:/.test(rel)) {
     throw new FlareplanError("E_OUT_OF_ROOT", { got: rel, expected: "a relative path inside the state root" });
   }
+  const fsParts = process.platform === "win32" ? parts : rel.split("/").filter((p) => p !== "" && p !== ".");
   let cur = root;
-  for (const [i, part] of parts.entries()) {
+  for (const [i, part] of fsParts.entries()) {
     cur = join(cur, part);
     let st;
     try {
@@ -132,13 +133,13 @@ export async function safePath(root: string, rel: string): Promise<string> {
       if (errno(e) === "ENOENT") break;
       throw e;
     }
-    const last = i === parts.length - 1;
+    const last = i === fsParts.length - 1;
     if (st.isSymbolicLink() || !(st.isDirectory() || (last && st.isFile()))) {
       const got = st.isSymbolicLink() ? "symlink" : "not_a_regular_file_or_directory";
-      throw new FlareplanError("E_SYMLINK", { path: parts.slice(0, i + 1).join("/"), got });
+      throw new FlareplanError("E_SYMLINK", { path: fsParts.slice(0, i + 1).join("/"), got });
     }
   }
-  return join(root, ...parts);
+  return join(root, ...fsParts);
 }
 
 async function refuseNonFile(path: string): Promise<void> {
