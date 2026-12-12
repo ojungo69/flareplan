@@ -1,8 +1,9 @@
+import type { Dirent, Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
-import { posix } from "node:path";
+import { join, posix } from "node:path";
 import { FlareplanError } from "../../core/errors.ts";
 import { HOME_NAME_OMITTED } from "../../core/home-path.ts";
-import { containsHomePath, isSecretsFile, readFileCapped, safePath } from "../../core/paths.ts";
+import { containsHomePath, isSecretsFile, readFileCapped, safePath, splitSafeRelPath } from "../../core/paths.ts";
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
@@ -234,52 +235,220 @@ export async function listFiles(
   return out;
 }
 
-async function isFile(repo: string, rel: string): Promise<boolean | "symlink"> {
-  try {
-    return (await lstat(await safePath(repo, rel))).isFile();
-  } catch (e) {
-    if (e instanceof FlareplanError) return "symlink";
-    return false;
-  }
+export interface ImportResolution {
+  target: string | null;
+  notExamined?: NotExamined[number];
+}
+
+export interface ImportResolverFs {
+  lstat: (path: string) => Promise<Pick<Stats, "isSymbolicLink" | "isDirectory" | "isFile">>;
+  readdir: (path: string, opts: { withFileTypes: true }) => Promise<Dirent[]>;
+}
+
+type DirStatus = "dir" | "missing" | "unsafe" | "error";
+type EntryKind = "file" | "dir" | "symlink" | "other" | "unknown";
+type DirEntries = { exact: Map<string, EntryKind>; lower: Set<string> };
+type CachedResolution =
+  | { target: string }
+  | { target: null; noteKind: "none" }
+  | { target: null; noteKind: "outside_root"; item: string }
+  | { target: null; noteKind: "unresolved" };
+
+const MAX_FS_CONCURRENCY = 64;
+
+function entryKindOf(d: Dirent): EntryKind {
+  if (d.isSymbolicLink()) return "symlink";
+  if (d.isFile()) return "file";
+  if (d.isDirectory()) return "dir";
+  if (d.isBlockDevice() || d.isCharacterDevice() || d.isFIFO() || d.isSocket()) return "other";
+  return "unknown";
+}
+
+function errnoCode(e: unknown): string | undefined {
+  return (e as NodeJS.ErrnoException | null)?.code;
 }
 
 /**
- * The repo path a relative import points at: the file itself, `.js` written for a `.ts` source, or an extension
- * or `/index` added. Package imports are not followed; null for those and for data modules (json, wasm, …).
+ * Walk-scoped import resolver that caches verified directory segments, directory entries, leaf fallback probes,
+ * and `(dir, spec)` resolution outcomes, sharing in-flight promises across concurrent lookups.
  */
-async function resolveImport(repo: string, from: string, spec: string, notExamined: NotExamined): Promise<string | null> {
-  if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
-    // `#x`, `~/x`, `@/x` and `/x` are never npm packages: path aliases (tsconfig paths, package imports) not followed.
-    // shortcut: a workspace package (`@acme/db`) looks like any npm package and is skipped without a note.
-    if (/^(?:#|~\/|@\/|\/)/.test(spec)) {
-      if (containsHomePath(spec)) notExamined.push({ item: `${from}: home-path import omitted`.slice(0, 300), reason: "outside_root" });
-      else notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
+export function createImportResolver(
+  repo: string,
+  fsOps: ImportResolverFs = { lstat, readdir },
+): { resolveImport: (from: string, spec: string) => Promise<ImportResolution> } {
+  const dirStatusCache = new Map<string, Promise<DirStatus>>();
+  const dirEntriesCache = new Map<string, Promise<DirEntries | null>>();
+  const lstatLeafCache = new Map<string, Promise<boolean | "symlink">>();
+  const resolveCache = new Map<string, Promise<CachedResolution>>();
+
+  let activeFs = 0;
+  const fsQueue: (() => void)[] = [];
+  const withFsLimit = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (activeFs >= MAX_FS_CONCURRENCY) {
+      await new Promise<void>((resolve) => fsQueue.push(resolve));
     }
-    return null;
-  }
-  const base = posix.normalize(posix.join(posix.dirname(from), spec));
-  if (base.startsWith("../")) {
-    notExamined.push({ item: base.slice(0, 300), reason: "outside_root" });
-    return null;
-  }
-  const ext = posix.extname(base);
-  const isCode = CODE_EXT.includes(ext);
-  // A data module (json, wasm, text) that exists: nothing to parse.
-  if (!isCode && ext !== "" && (await isFile(repo, base)) === true) return null;
-  const candidates = isCode
-    ? [base, ...(JS_TO_TS[ext] ?? []).map((e) => base.slice(0, -ext.length) + e)]
-    : [...CODE_EXT.map((e) => base + e), ...CODE_EXT.map((e) => `${base}/index${e}`), `${base}.d.ts`];
-  for (const c of candidates) {
-    const found = await isFile(repo, c);
-    if (found === "symlink") {
-      notExamined.push({ item: c.slice(0, 300), reason: "outside_root" });
-      return null;
+    activeFs++;
+    try {
+      return await fn();
+    } finally {
+      activeFs--;
+      const next = fsQueue.shift();
+      if (next) next();
     }
-    // A declaration file holds types only: nothing of it runs.
-    if (found) return DECLARATION.test(c) ? null : c;
-  }
-  notExamined.push({ item: `${from}: ${spec}`.slice(0, 300), reason: "other" });
-  return null;
+  };
+
+  const verifyDir = (dirParts: readonly string[]): Promise<DirStatus> => {
+    if (dirParts.length === 0) return Promise.resolve("dir");
+    const key = dirParts.join("/");
+    const cached = dirStatusCache.get(key);
+    if (cached) return cached;
+    const promise = (async (): Promise<DirStatus> => {
+      const parentParts = dirParts.slice(0, -1);
+      const parentStatus = await verifyDir(parentParts);
+      if (parentStatus !== "dir") return parentStatus;
+      const parentKey = parentParts.join("/");
+      const parentEntriesPromise = dirEntriesCache.get(parentKey);
+      if (parentEntriesPromise) {
+        const parentEntries = await parentEntriesPromise;
+        if (parentEntries) {
+          const name = dirParts[dirParts.length - 1]!;
+          const kind = parentEntries.exact.get(name);
+          if (kind === "dir") return "dir";
+          if (kind === "symlink" || kind === "file" || kind === "other") return "unsafe";
+          if (kind === undefined && !parentEntries.lower.has(name.toLowerCase())) return "missing";
+        }
+      }
+      try {
+        const st = await withFsLimit(() => fsOps.lstat(join(repo, ...dirParts)));
+        if (st.isSymbolicLink() || !st.isDirectory()) return "unsafe";
+        return "dir";
+      } catch (e) {
+        return errnoCode(e) === "ENOENT" ? "missing" : "error";
+      }
+    })();
+    dirStatusCache.set(key, promise);
+    return promise;
+  };
+
+  const getDirEntries = (dirParts: readonly string[]): Promise<DirEntries | null> => {
+    const key = dirParts.join("/");
+    const cached = dirEntriesCache.get(key);
+    if (cached) return cached;
+    const promise = (async (): Promise<DirEntries | null> => {
+      try {
+        const list = await withFsLimit(() => fsOps.readdir(join(repo, ...dirParts), { withFileTypes: true }));
+        const exact = new Map<string, EntryKind>();
+        const lower = new Set<string>();
+        for (const d of list) {
+          exact.set(d.name, entryKindOf(d));
+          lower.add(d.name.toLowerCase());
+        }
+        return { exact, lower };
+      } catch {
+        return null;
+      }
+    })();
+    dirEntriesCache.set(key, promise);
+    return promise;
+  };
+
+  const lstatLeaf = (parts: readonly string[]): Promise<boolean | "symlink"> => {
+    const key = parts.join("/");
+    const cached = lstatLeafCache.get(key);
+    if (cached) return cached;
+    const promise = (async (): Promise<boolean | "symlink"> => {
+      try {
+        const st = await withFsLimit(() => fsOps.lstat(join(repo, ...parts)));
+        if (st.isSymbolicLink()) return "symlink";
+        if (st.isFile()) return true;
+        if (st.isDirectory()) return false;
+        return "symlink";
+      } catch {
+        return false;
+      }
+    })();
+    lstatLeafCache.set(key, promise);
+    return promise;
+  };
+
+  const isFile = async (rel: string): Promise<boolean | "symlink"> => {
+    let parts: string[];
+    try {
+      parts = splitSafeRelPath(rel);
+    } catch (e) {
+      if (e instanceof FlareplanError) return "symlink";
+      return false;
+    }
+    if (parts.length === 0) return false;
+    const parentParts = parts.slice(0, -1);
+    const parentStatus = await verifyDir(parentParts);
+    if (parentStatus === "unsafe") return "symlink";
+    if (parentStatus !== "dir") return false;
+    const entries = await getDirEntries(parentParts);
+    if (!entries) return lstatLeaf(parts);
+    const leaf = parts[parts.length - 1]!;
+    const kind = entries.exact.get(leaf);
+    if (kind === "file") return true;
+    if (kind === "dir") return false;
+    if (kind === "symlink" || kind === "other") return "symlink";
+    if (kind === "unknown" || entries.lower.has(leaf.toLowerCase())) return lstatLeaf(parts);
+    return false;
+  };
+
+  const resolveRelative = (dir: string, spec: string): Promise<CachedResolution> => {
+    const key = `${dir}\0${spec}`;
+    const cached = resolveCache.get(key);
+    if (cached) return cached;
+    const promise = (async (): Promise<CachedResolution> => {
+      const base = posix.normalize(posix.join(dir, spec));
+      if (base.startsWith("../")) {
+        return { target: null, noteKind: "outside_root", item: base.slice(0, 300) };
+      }
+      const ext = posix.extname(base);
+      const isCode = CODE_EXT.includes(ext);
+      // A data module (json, wasm, text) that exists: nothing to parse.
+      if (!isCode && ext !== "" && (await isFile(base)) === true) return { target: null, noteKind: "none" };
+      const candidates = isCode
+        ? [base, ...(JS_TO_TS[ext] ?? []).map((e) => base.slice(0, -ext.length) + e)]
+        : [...CODE_EXT.map((e) => base + e), ...CODE_EXT.map((e) => `${base}/index${e}`), `${base}.d.ts`];
+      for (const c of candidates) {
+        const found = await isFile(c);
+        if (found === "symlink") {
+          return { target: null, noteKind: "outside_root", item: c.slice(0, 300) };
+        }
+        // A declaration file holds types only: nothing of it runs.
+        if (found) return DECLARATION.test(c) ? { target: null, noteKind: "none" } : { target: c };
+      }
+      return { target: null, noteKind: "unresolved" };
+    })();
+    resolveCache.set(key, promise);
+    return promise;
+  };
+
+  /**
+   * The repo path a relative import points at: the file itself, `.js` written for a `.ts` source, or an extension
+   * or `/index` added. Package imports are not followed; null for those and for data modules (json, wasm, …).
+   */
+  const resolveImport = async (from: string, spec: string): Promise<ImportResolution> => {
+    if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
+      // `#x`, `~/x`, `@/x` and `/x` are never npm packages: path aliases (tsconfig paths, package imports) not followed.
+      // shortcut: a workspace package (`@acme/db`) looks like any npm package and is skipped without a note.
+      if (/^(?:#|~\/|@\/|\/)/.test(spec)) {
+        if (containsHomePath(spec)) {
+          return { target: null, notExamined: { item: `${from}: home-path import omitted`.slice(0, 300), reason: "outside_root" } };
+        }
+        return { target: null, notExamined: { item: `${from}: ${spec}`.slice(0, 300), reason: "other" } };
+      }
+      return { target: null };
+    }
+    const outcome = await resolveRelative(posix.dirname(from), spec);
+    if (outcome.target !== null) return { target: outcome.target };
+    if (outcome.noteKind === "outside_root") return { target: null, notExamined: { item: outcome.item, reason: "outside_root" } };
+    if (outcome.noteKind === "unresolved") return { target: null, notExamined: { item: `${from}: ${spec}`.slice(0, 300), reason: "other" } };
+    return { target: null };
+  };
+
+  return { resolveImport };
 }
 
 const isNonBareSpec = (spec: string) =>
@@ -342,6 +511,7 @@ export async function walkSources(
       addFileCohort(e, internCohort(entryEnvs?.get(e) ?? [-1]));
     }
   }
+  const resolver = createImportResolver(repo);
   let frontier = hasEntries ? entries : await listFiles(repo, ".", isSource, notExamined, limits.maxFiles);
   for (let depth = 0; frontier.length > 0; depth++) {
     if (depth > limits.maxDepth) {
@@ -378,15 +548,20 @@ export async function walkSources(
       }
     }
     const results = await parseSources(batch, { timeoutMs: PARSE_TIMEOUT_MS, bindings });
+    const resolvedBatch = hasEntries
+      ? await Promise.all(results.map((r) => Promise.all(r.imports.map((spec) => resolver.resolveImport(r.path, spec)))))
+      : null;
     for (const [i, r] of results.entries()) {
       files.push(batch[i]!);
       parsed.push(r);
       parsedByPath.set(r.path, r);
-      if (!hasEntries) continue;
+      if (!resolvedBatch) continue;
       const edges = new Map<string, string>();
-      for (const spec of r.imports) {
-        const target = await resolveImport(repo, r.path, spec, notExamined);
-        if (target !== null) edges.set(spec, target);
+      const outcomes = resolvedBatch[i]!;
+      for (const [j, spec] of r.imports.entries()) {
+        const outcome = outcomes[j]!;
+        if (outcome.notExamined) notExamined.push(outcome.notExamined);
+        if (outcome.target !== null) edges.set(spec, outcome.target);
       }
       if (edges.size > 0) resolvedImports.set(r.path, edges);
     }
@@ -433,9 +608,11 @@ export async function walkSources(
         let edges = byKind.get(kind);
         if (!edges) {
           edges = new Map();
-          for (const { spec } of specs) {
-            const target = await resolveImport(repo, file, spec, notExamined);
-            if (target !== null) edges.set(spec, target);
+          const outcomes = await Promise.all(specs.map(({ spec }) => resolver.resolveImport(file, spec)));
+          for (const [j, { spec }] of specs.entries()) {
+            const outcome = outcomes[j]!;
+            if (outcome.notExamined) notExamined.push(outcome.notExamined);
+            if (outcome.target !== null) edges.set(spec, outcome.target);
           }
           byKind.set(kind, edges);
         }
