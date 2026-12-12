@@ -1,7 +1,50 @@
 import { FlareplanError } from "../../core/errors.ts";
 import type { OpCoverage, OpName, Resource } from "../../core/schema/account.ts";
 import { ALLOWLIST, PER_PAGE } from "./allowlist.ts";
-import type { PageParams, Transport } from "./transport.ts";
+import type { PageParams, PageResult, Transport } from "./transport.ts";
+
+export const DEFAULT_ACCOUNT_CONCURRENCY = 4;
+
+export type Limiter = <T>(fn: () => Promise<T>) => Promise<T>;
+
+/**
+ * FIFO bounded concurrency limiter. Hands off active slots directly to queued waiters so total in-flight calls
+ * never exceed `concurrency`.
+ */
+export function createLimiter(concurrency: number = DEFAULT_ACCOUNT_CONCURRENCY): Limiter {
+  const limit = Number.isFinite(concurrency) ? Math.max(1, Math.floor(concurrency)) : DEFAULT_ACCOUNT_CONCURRENCY;
+  let active = 0;
+  const queue: Array<() => void> = [];
+
+  const release = () => {
+    const next = queue.shift();
+    if (next) {
+      next();
+    } else {
+      active--;
+    }
+  };
+
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= limit) {
+      await new Promise<void>((resolve) => queue.push(resolve));
+    } else {
+      active++;
+    }
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+}
+
+export interface PaginateLimits {
+  maxPages: number;
+  perCallTimeoutMs?: number;
+  limit?: Limiter;
+  concurrency?: number;
+}
 
 function resourceKey(resource: Resource): string {
   if ("id" in resource) return `${resource.type}/${resource.id}`;
@@ -19,12 +62,13 @@ export async function paginate(
   t: Transport,
   op: OpName,
   p: Pick<PageParams, "accountId" | "target">,
-  limits: { maxPages: number; perCallTimeoutMs?: number } = { maxPages: 100 },
+  limits: PaginateLimits = { maxPages: 100 },
 ): Promise<{ items: Resource[]; coverage: OpCoverage }> {
   if (!Object.hasOwn(ALLOWLIST, op)) throw new FlareplanError("E_NOT_ALLOWED", { got: op, allowed: Object.keys(ALLOWLIST) });
   const spec = ALLOWLIST[op];
   const target = p.target ?? spec.target;
   const timeout = limits.perCallTimeoutMs === undefined ? {} : { timeoutMs: limits.perCallTimeoutMs };
+  const limit = limits.limit ?? createLimiter(limits.concurrency ?? DEFAULT_ACCOUNT_CONCURRENCY);
   const started = Date.now();
   const items: Resource[] = [];
   const seenCursors = new Set<string>();
@@ -53,10 +97,9 @@ export async function paginate(
     },
   });
 
-  for (;;) {
-    if (fetched >= limits.maxPages) return done("partial", "max_pages");
-    const page = spec.pagination === "page" ? fetched + 1 : undefined;
-    const r = await t.page(op, { ...p, ...timeout, perPage: PER_PAGE, ...(page === undefined ? {} : { page }), ...(cursor === undefined ? {} : { cursor }) });
+  type DoneResult = ReturnType<typeof done>;
+
+  const applyPage = (r: PageResult, page: number | undefined): DoneResult | null => {
     if (r.kind !== "ok") {
       if (fetched > 0) return done("partial", r.reason, r.errorCodes);
       return done(r.kind, r.kind === "denied" ? `requires ${spec.requiredPermission}` : r.reason, r.errorCodes);
@@ -110,13 +153,65 @@ export async function paginate(
       if (minNonFinalCount !== undefined && maxPageCount > minNonFinalCount) {
         return done("partial", "listing_changed");
       }
-      if (fetched >= total) break;
-    } else if (spec.pagination === "cursor") {
-      if (r.info.cursor === undefined) break;
-      if (seenCursors.has(r.info.cursor)) return done("partial", "cursor_repeat");
-      seenCursors.add(r.info.cursor);
-      cursor = r.info.cursor;
-    } else break;
+    }
+    return null;
+  };
+
+  if (spec.pagination === "page") {
+    if (fetched >= limits.maxPages) return done("partial", "max_pages");
+    const first = await limit(() => t.page(op, { ...p, ...timeout, perPage: PER_PAGE, page: 1 }));
+    const firstEarly = applyPage(first, 1);
+    if (firstEarly !== null) return firstEarly;
+    if (total !== null && fetched < total) {
+      const lastPage = Math.min(total, limits.maxPages);
+      let aborted = false;
+      const pagePromises = new Map<number, Promise<PageResult | null>>();
+      for (let page = 2; page <= lastPage; page++) {
+        pagePromises.set(
+          page,
+          limit(async () => {
+            if (aborted) return null;
+            const res = await t.page(op, { ...p, ...timeout, perPage: PER_PAGE, page });
+            if (res.kind !== "ok" || res.info.page !== page) aborted = true;
+            return res;
+          }),
+        );
+      }
+      let early: DoneResult | null = null;
+      try {
+        for (let page = 2; page <= lastPage; page++) {
+          const r = await pagePromises.get(page)!;
+          if (r === null) break;
+          const step = applyPage(r, page);
+          if (step !== null) {
+            aborted = true;
+            early = step;
+            break;
+          }
+        }
+      } finally {
+        aborted = true;
+        await Promise.allSettled(pagePromises.values());
+      }
+      if (early !== null) return early;
+      if (fetched < total) return done("partial", "max_pages");
+    }
+  } else {
+    for (;;) {
+      if (fetched >= limits.maxPages) return done("partial", "max_pages");
+      const currentCursor = cursor;
+      const r = await limit(() =>
+        t.page(op, { ...p, ...timeout, perPage: PER_PAGE, ...(currentCursor === undefined ? {} : { cursor: currentCursor }) }),
+      );
+      const early = applyPage(r, undefined);
+      if (early !== null) return early;
+      if (spec.pagination === "cursor") {
+        if (r.kind !== "ok" || r.info.cursor === undefined) break;
+        if (seenCursors.has(r.info.cursor)) return done("partial", "cursor_repeat");
+        seenCursors.add(r.info.cursor);
+        cursor = r.info.cursor;
+      } else break;
+    }
   }
   if (unmapped > 0) return done("unsupported", "unexpected_item_shape");
   // A missing cursor alone does not prove the end: cf may have dropped or renamed it. total_count must agree.

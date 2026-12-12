@@ -150,9 +150,17 @@ describe("inspect", () => {
   });
 
   it("saves the snapshot that check then reads", async () => {
-    const inspect = await run("inspect", ["--account"], replayExec(FIXTURE("account/basic")));
+    const calls: string[][] = [];
+    const replay = replayExec(FIXTURE("account/basic"));
+    const inspect = await run("inspect", ["--account"], async (file, args, opts) => {
+      calls.push(args);
+      return replay(file, args, opts);
+    });
     expect(inspect.exit).toBe(0);
     expect(accountResult(inspect.env)?.resource_counts).toMatchObject({ worker: 21, kv_namespace: 12 });
+    // Standard non-confirm path invokes whoami once before listing and once after listing.
+    const whoamiIndices = calls.flatMap((args, i) => (args[0] === "auth" && args[1] === "whoami" ? [i] : []));
+    expect(whoamiIndices).toEqual([0, calls.length - 1]);
     const check = await run("check", [], async () => {
       throw new Error("check never runs cf");
     });
