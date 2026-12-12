@@ -56,3 +56,36 @@ describe("planted canaries and the commands no dev case runs", () => {
     }
   }, 60_000);
 });
+
+describe("email and contextual or URL account ID redaction in CLI outputs", () => {
+  it("redacts emails and account IDs across start, req answer, and report outputs", async () => {
+    const sentinel = "FLAREPLAN_REDACT_CHECK_SENTINEL";
+    const markerEmail = "ops@example.test";
+    const markerAcct = "0123456789abcdef0123456789abcdef";
+    const inputText = `${sentinel} contact ${markerEmail} account_id: ${markerAcct} https://dash.cloudflare.com/${markerAcct}/workers`;
+
+    const sb = await sandbox(null);
+    try {
+      const initRes = await sb.run(["init", "--repo", sb.repo, "--json"]);
+      expect(initRes.exit).toBe(0);
+
+      const startRes = await sb.run(["start", inputText, "--repo", sb.repo, "--json"]);
+      const reqId = (startRes.env!.results[0] as { requirement: string }).requirement;
+      expect(reqId).toMatch(/^REQ-/);
+
+      const answerRes = await sb.run(["req", "answer", reqId, "Q-capabilities", "--value", "key-value", "--repo", sb.repo, "--json"]);
+      const reportErrRes = await sb.run(["report", "--repo", sb.repo, "--format", `${sentinel} ${markerEmail} account_id: ${markerAcct}`, "--json"]);
+      const reportTextRes = await sb.run(["report", "--repo", sb.repo, "--format", "md"]);
+
+      for (const out of [initRes.out, startRes.out, answerRes.out, reportErrRes.out, reportTextRes.out]) {
+        expect(out).not.toContain(markerEmail);
+        expect(out).not.toContain(markerAcct);
+      }
+      expect(answerRes.out).toContain(sentinel);
+      expect(reportErrRes.out).toContain(sentinel);
+    } finally {
+      await sb.cleanup();
+    }
+  });
+});
+

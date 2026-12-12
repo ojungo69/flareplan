@@ -16,10 +16,13 @@ const TOKEN40 = /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z]
 // (leaving 40-char git SHAs untouched), and redact 37-45 including 40 when preceded by an API key header/var name.
 const GLOBAL_KEY_HEX = /(?<![A-Za-z0-9_-])(?:[0-9a-f]{37,39}|[0-9a-f]{41,45})(?![A-Za-z0-9_-])/g;
 const GLOBAL_KEY_CTX = /\b((?:x-auth-key|(?:cloudflare|cf)[_-]api[_-](?:key|token))["'`\\]*\s*[:=]\s*["'`\\]*)[0-9a-f]{37,45}(?![A-Za-z0-9_-])/gi;
+const ACCOUNT_ID_CTX = /((?:\b|(?<=_)|(?:cloudflare|cf))account(?:[\s_-]*id)?["'`\\]*(?:\s*[:=]\s*|\s+)["'`\\]*)[0-9a-f]{32}(?![0-9a-f])/gi;
+const ACCOUNT_URL_ID = /(dash\.cloudflare\.com\/|\/accounts\/)[0-9a-f]{32}(?![0-9a-f])/gi;
+const EMAIL_RE = /(?<![a-z0-9._%+-])(?:mailto:)?[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/gi;
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Last filter before anything is printed. Account IDs become "<account>"; resource IDs such as KV namespace IDs are kept. */
+/** Last filter before anything is printed. Account IDs become "<account>", emails and credentials become "<redacted>"; resource IDs such as KV namespace IDs are kept. */
 export function redactOutput(text: string, known: { accountIds: string[]; canaries?: string[] }): string {
   let out = text;
   for (const id of known.accountIds) if (id) out = out.replace(new RegExp(escapeRe(id), "gi"), "<account>");
@@ -31,11 +34,13 @@ export function redactOutput(text: string, known: { accountIds: string[]; canari
     .replace(CF_PREFIXED, "<redacted>")
     .replace(GLOBAL_KEY_CTX, "$1<redacted>")
     .replace(GLOBAL_KEY_HEX, "<redacted>")
-    .replace(TOKEN40, (m) => (ID_RE.test(m) ? m : "<redacted>"));
+    .replace(TOKEN40, (m) => (ID_RE.test(m) ? m : "<redacted>"))
+    .replace(ACCOUNT_ID_CTX, "$1<account>")
+    .replace(ACCOUNT_URL_ID, "$1<account>")
+    .replace(EMAIL_RE, "<redacted>");
 }
 
 const HIDDEN = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
-const EMAIL_RE = /(?:mailto:)?[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi;
 const HOME_PATH_TOKEN =
   /(^|[\s"'=,:;({[])((?:file:\/\/)?(?:[\\/]+(?:Users|home)[\\/]+[^/\\\s"'<>|;,)\]}]+(?:[\\/][^\s"'<>|;,)\]}]*)?|[\\/]+root(?:[\\/][^\s"'<>|;,)\]}]*)?|[A-Za-z]:[\\/]+Users[\\/]+[^/\\\s"'<>|;,)\]}]+(?:[\\/][^\s"'<>|;,)\]}]*)?))/gi;
 const HOME_NORM = homedir().replaceAll("\\", "/").replace(/\/+$/, "");
@@ -47,8 +52,6 @@ const LOCAL_HOME_RE =
       )
     : null;
 
-const ACCOUNT_ID_CTX = /((?:\b|(?<=_)|(?:cloudflare|cf))account(?:[\s_-]*id)?["'`\\]*(?:\s*[:=]\s*|\s+)["'`\\]*)[0-9a-f]{32}(?![0-9a-f])/gi;
-const ACCOUNT_URL_ID = /(dash\.cloudflare\.com\/|\/accounts\/)[0-9a-f]{32}(?![0-9a-f])/gi;
 const HEX32 = /\b[0-9a-f]{32}\b/gi;
 
 export interface StoredReasonRedactOpts {
@@ -56,19 +59,15 @@ export interface StoredReasonRedactOpts {
   accountHashes?: ReadonlySet<string>;
 }
 
-function redactAccountIds(text: string, accountHashes?: ReadonlySet<string>): string {
-  const scrubbed = text
-    .replace(ACCOUNT_ID_CTX, "$1<account>")
-    .replace(ACCOUNT_URL_ID, "$1<account>");
-  if (!accountHashes || accountHashes.size === 0) return scrubbed;
-  return scrubbed.replace(HEX32, (m) =>
+function redactAccountHashes(text: string, accountHashes?: ReadonlySet<string>): string {
+  if (!accountHashes || accountHashes.size === 0) return text;
+  return text.replace(HEX32, (m) =>
     accountHashes.has(digestText(m)) || accountHashes.has(digestText(m.toLowerCase())) ? "<account>" : m,
   );
 }
 
 function redactPiiAndSecrets(text: string, opts?: StoredReasonRedactOpts): string {
-  const scrubbed = redactAccountIds(redactOutput(text, { accountIds: [...(opts?.accountIds ?? [])] }), opts?.accountHashes)
-    .replace(EMAIL_RE, "<redacted>")
+  const scrubbed = redactAccountHashes(redactOutput(text, { accountIds: [...(opts?.accountIds ?? [])] }), opts?.accountHashes)
     .replace(HOME_PATH_TOKEN, "$1<redacted>");
   return LOCAL_HOME_RE ? scrubbed.replace(LOCAL_HOME_RE, "$1<redacted>") : scrubbed;
 }
