@@ -14,7 +14,7 @@ import { parseInput } from "../core/schema/parse.ts";
 import type { CheckResult, Decision, DecisionCandidate, DecisionJudgment, SourceFact } from "../core/schema/records.ts";
 import type { MadrLang } from "../report/madr.ts";
 import { codeFile } from "./proposal.ts";
-import { checkAndWriteAdr, readAgentJson } from "./review.ts";
+import { type AdrWriteOpts, checkAndWriteAdr, readAgentJson } from "./review.ts";
 
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
 
@@ -134,6 +134,7 @@ export async function applyJudgments(
   file: string,
   now: string,
   lang: MadrLang = "en",
+  opts?: Pick<AdrWriteOpts, "known" | "redact">,
 ): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string }> {
   const { value, rel } = await readAgentJson(root, file, "a judgments JSON file");
   const input = parseInput(JudgmentsInput, value, rel);
@@ -167,7 +168,7 @@ export async function applyJudgments(
   const replaced = (x: DecisionJudgment) => x.about.candidate === c.key && seen.has(x.about.requirement);
   // Keyed by requirement, so the same judgments in another order are the same.
   const byRequirement = (js: readonly DecisionJudgment[]) => digest(Object.fromEntries(js.map((j) => [j.about.requirement, j])));
-  if (byRequirement(d.judgments.filter(replaced)) === byRequirement(judged)) return { decision: d, ...(await checkAndWriteAdr(root, m, d, lang)) };
+  if (byRequirement(d.judgments.filter(replaced)) === byRequirement(judged)) return { decision: d, ...(await checkAndWriteAdr(root, m, d, lang, opts)) };
   const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;
   // A human review did not see these judgments: the decision keeps its status, its review goes back to draft.
   const decision = await (await openLedger(root)).write(
@@ -175,5 +176,5 @@ export async function applyJudgments(
     { ...content, review: "draft", judgments: [...d.judgments.filter((x) => !replaced(x)), ...judged] },
     { expectRevision: revision, actor: "agent", now },
   );
-  return { decision, ...(await checkAndWriteAdr(root, m, decision, lang)) };
+  return { decision, ...(await checkAndWriteAdr(root, m, decision, lang, opts)) };
 }

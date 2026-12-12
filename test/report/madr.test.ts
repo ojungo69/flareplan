@@ -1,10 +1,15 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { digest } from "../../src/core/canonical.ts";
-import { GENERATED } from "../../src/core/ledger.ts";
+import { digest, digestText } from "../../src/core/canonical.ts";
+import { GENERATED, openLedger } from "../../src/core/ledger.ts";
+import { resolveStateRoot } from "../../src/core/paths.ts";
+import { redactText } from "../../src/core/redact.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import { CheckResult, Decision, SourceFact } from "../../src/core/schema/records.ts";
+import { writeAdr } from "../../src/protocol/review.ts";
 import { madrLangOf, renderMadr } from "../../src/report/madr.ts";
 
 const json = (rel: string) => JSON.parse(readFileSync(new URL(`../../fixtures/${rel}`, import.meta.url), "utf8"));
@@ -144,5 +149,184 @@ describe("renderMadr: tamper findings and fact links", () => {
     const out = split(renderMadr(d, bad, "en", [])).body;
     expect(out).toContain("(`https://evil.example/x`)");
     expect(out).not.toContain("<https://evil.example");
+  });
+});
+
+describe("renderMadr: redaction across front matter and body", () => {
+  const SK_KEY = ["sk", "inertmarker", "0123456789abcdef0123"].join("-");
+  const BEARER_VAL = ["inert", "canary", "token", "12345"].join("-");
+  const JWT_TOKEN = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".");
+  const CF_TOKEN = ["cfut_", "Ab3dEfGh1j".repeat(4), "0a1b2c3d"].join("");
+  const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
+  const EMAIL = ["canary.user", "example.invalid"].join("@");
+  const HOME_PATH = ["", "Users", "canarydev", "secret-repo"].join("/");
+  const ZW_SK = ["sk-\u200binertmarker", "9876543210fedcba9876"].join("-");
+
+  it("redacts secrets, tokens, account IDs, emails, and home paths in every front matter and body field", () => {
+    const base = decision();
+    const d: Decision = {
+      ...base,
+      title: `Decision using ${SK_KEY} and ${EMAIL}`,
+      context: `Auth Bearer ${BEARER_VAL} with ${ZW_SK} from ${HOME_PATH} on ${ACCOUNT_ID}`,
+      drivers: [`Token ${CF_TOKEN}`, `Contact ${EMAIL}`, `account_id=${ACCOUNT_ID}`],
+      candidates: base.candidates.map((c, idx) => ({
+        ...c,
+        title: `${c.title} (${idx === 0 ? EMAIL : JWT_TOKEN})`,
+        products: [...c.products, `prod-${CF_TOKEN}`],
+        claims: c.claims.map((cl) => ({
+          ...cl,
+          text: `${cl.text} ${SK_KEY} Bearer ${BEARER_VAL}`,
+        })),
+      })),
+      not_selected: base.not_selected.map((n) => ({
+        ...n,
+        reason: `Rejected by ${EMAIL} at ${HOME_PATH}`,
+        reconsider_when: [...n.reconsider_when, { manual: `Rotate Bearer ${BEARER_VAL} for ${ACCOUNT_ID}` }],
+      })),
+      obligations: [
+        {
+          id: "OBL-secret-check-1a2b3c4d",
+          candidate: base.selected,
+          statement: `Verify ${JWT_TOKEN} is never logged`,
+          level: 2,
+          test: {
+            runner: `vitest-${EMAIL}`,
+            file: `${HOME_PATH}/tests/secret.test.ts`,
+            file_digest: `sha256:${"a".repeat(64)}`,
+            args: [],
+          },
+          negative_control: null,
+          status: "open",
+          last_run: null,
+          strength: "none",
+          reviewed_by_human: false,
+        },
+      ],
+      judgments: [
+        {
+          about: { requirement: base.requirements[0]!, candidate: base.selected },
+          verdict: "insufficient",
+          reasoning: `Saw ${SK_KEY} and ${ACCOUNT_ID}`,
+          evidence: [],
+          accepted: false,
+          reason: `rejected_for:${CF_TOKEN}`,
+        },
+      ],
+    };
+
+    const m: Model = {
+      ...model(d),
+      requirements: [
+        {
+          id: d.requirements[0]!,
+          digest: digest(requirementInput),
+          input: {
+            ...requirementInput,
+            title: `Req ${JWT_TOKEN}`,
+            statement: `Never email ${EMAIL} or leak ${HOME_PATH}`,
+            assumptions: [`Assume ${SK_KEY}`, `Owner ${EMAIL}`, `Repo ${HOME_PATH}`, `Account ${ACCOUNT_ID}`],
+          },
+          file: "inputs/requirements/x.yaml",
+        },
+      ],
+    } as unknown as Model;
+
+    const result = CheckResult.parse({
+      ...json("schema/CheckResult.json"),
+      subject: `subject-${EMAIL}-Bearer ${BEARER_VAL}`,
+      actions: [
+        {
+          id: "ACT-block-1a2b3c4d",
+          kind: "review_decision",
+          actor: "user",
+          blocking: [d.id],
+          why: { template: "review", params: {} },
+          do: { argv: ["flareplan", "check"] },
+          done_when: "done",
+          attempts: 0,
+        },
+      ],
+    });
+
+    const rendered = renderMadr(d, m, "en", [result], (s) => redactText(s, { accountIds: [ACCOUNT_ID] }));
+
+    for (const leak of [SK_KEY, "inertmarker", BEARER_VAL, JWT_TOKEN, CF_TOKEN, ACCOUNT_ID, EMAIL, HOME_PATH, "canarydev"]) {
+      expect(rendered, `should not leak ${leak}`).not.toContain(leak);
+    }
+
+    expect(madrLangOf(rendered)).toBe("en");
+    const { front, body } = split(rendered);
+    const fp = front.flareplan as Record<string, unknown>;
+    expect(fp.id).toBe(d.id);
+    expect(fp.requirements).toEqual(d.requirements);
+    expect(fp.assumptions).toEqual(["Assume <redacted>", "Owner <redacted>", "Repo <redacted>", "Account <account>"]);
+    expect((fp.results as Array<{ subject: string }>)[0]?.subject).toBe("<redacted>-Bearer <redacted>");
+
+    // MADR 4 headings remain intact.
+    expect(headings(body).filter((x) => MADR.includes(x))).toEqual(MADR);
+    // Angle brackets in prose are escaped by md() so they render as literal text, not raw HTML tags.
+    expect(body).toContain("&lt;redacted&gt;");
+    expect(body).toContain("&lt;account&gt;");
+    const bodyWithoutCodeSpans = body.replace(/`[^`]*`/g, "");
+    expect(bodyWithoutCodeSpans).not.toContain("<redacted>");
+    expect(bodyWithoutCodeSpans).not.toContain("<account>");
+    // FlarePlan IDs survive redaction.
+    expect(body).toContain(d.id);
+    expect(body).toContain(d.requirements[0]!);
+    expect(body).toContain("OBL-secret-check-1a2b3c4d");
+  });
+
+  it("defaultRedact scrubs secrets, emails, home paths, and contextual account IDs without an explicit callback", () => {
+    const base = decision();
+    const d: Decision = {
+      ...base,
+      title: `Title ${SK_KEY}`,
+      context: `Mail ${EMAIL} at ${HOME_PATH} account_id=${ACCOUNT_ID}`,
+    };
+    const rendered = renderMadr(d, model(d), "en", []);
+    for (const leak of [SK_KEY, EMAIL, HOME_PATH, ACCOUNT_ID]) {
+      expect(rendered).not.toContain(leak);
+    }
+    expect(rendered).toContain("&lt;redacted&gt;");
+    expect(rendered).toContain("&lt;account&gt;");
+  });
+
+  it("writeAdr redacts known account IDs passed via opts.known and hashed account IDs from model config", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "flareplan-madr-redact-"));
+    try {
+      const root = await resolveStateRoot({ repo: dir });
+      const ledger = await openLedger(root);
+      const base = decision();
+      const { kind: _k, schema_version: _s, revision: _r, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = base;
+      const written = await ledger.write(
+        "Decision",
+        {
+          ...content,
+          title: `Title ${SK_KEY}`,
+          context: `Bare account ${ACCOUNT_ID} with ${EMAIL} and ${HOME_PATH}`,
+        },
+        { expectRevision: null, actor: "agent", now: "2026-12-06T00:00:00.000Z" },
+      );
+
+      // 1. Account ID passed via opts.known
+      const rel1 = await writeAdr(root, written, model(written), "en", [], { known: { accountIds: [ACCOUNT_ID] } });
+      const file1 = readFileSync(join(root.root, rel1), "utf8");
+      for (const leak of [SK_KEY, ACCOUNT_ID, EMAIL, HOME_PATH]) {
+        expect(file1).not.toContain(leak);
+      }
+      expect(file1).toContain("Bare account &lt;account&gt;");
+
+      // 2. Bare account ID scrubbed via account_id_hash in model config even when opts.known is omitted
+      const mWithConfig = {
+        ...model(written),
+        config: { environments: [{ name: "default", account_id_hash: digestText(ACCOUNT_ID) }] },
+      } as unknown as Model;
+      const rel2 = await writeAdr(root, written, mWithConfig, "en", []);
+      const file2 = readFileSync(join(root.root, rel2), "utf8");
+      expect(file2).not.toContain(ACCOUNT_ID);
+      expect(file2).toContain("Bare account &lt;account&gt;");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

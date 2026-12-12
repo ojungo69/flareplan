@@ -16,7 +16,7 @@ const MAX_REASON = 500;
  * is recorded with its reason and is never counted as a proof. Human only: refuses without a terminal.
  */
 export const obligation: Command = (argv, ctx) =>
-  runCommand(ctx, "obligation", argv, { reason: "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "obligation", argv, { reason: "string" }, async ({ flags, positionals, known }) => {
     const [sub, id, ...rest] = positionals;
     const reason = typeof flags.reason === "string" ? flags.reason.trim() : "";
     if (sub !== "waive" || id === undefined || rest.length > 0 || reason === "" || reason.length > MAX_REASON) {
@@ -35,7 +35,7 @@ export const obligation: Command = (argv, ctx) =>
       { ...content, obligations: d.obligations.map((x) => (x.id === id ? waived : x)) },
       { expectRevision: revision, actor: "human", now: ctx.now },
     );
-    const adr = await refreshAdr(root, written, ctx.now);
+    const adr = await refreshAdr(root, written, ctx.now, { known });
     // The stored record keeps its names; the result shows one that holds a home path as `<binding>`.
     const allowed = waived.last_run?.remote_allowed;
     const shown: Obligation = allowed && waived.last_run ? { ...waived, last_run: { ...waived.last_run, remote_allowed: shownRemoteAllowed(allowed) } } : waived;

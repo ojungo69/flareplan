@@ -54,6 +54,7 @@ const HEX32 = /\b[0-9a-f]{32}\b/gi;
 export interface StoredReasonRedactOpts {
   accountIds?: readonly string[];
   accountHashes?: ReadonlySet<string>;
+  canaries?: readonly string[];
 }
 
 function redactAccountIds(text: string, accountHashes?: ReadonlySet<string>): string {
@@ -67,10 +68,20 @@ function redactAccountIds(text: string, accountHashes?: ReadonlySet<string>): st
 }
 
 function redactPiiAndSecrets(text: string, opts?: StoredReasonRedactOpts): string {
-  const scrubbed = redactAccountIds(redactOutput(text, { accountIds: [...(opts?.accountIds ?? [])] }), opts?.accountHashes)
+  const scrubbed = redactAccountIds(
+    redactOutput(text, { accountIds: [...(opts?.accountIds ?? [])], canaries: opts?.canaries ? [...opts.canaries] : undefined }),
+    opts?.accountHashes,
+  )
     .replace(EMAIL_RE, "<redacted>")
     .replace(HOME_PATH_TOKEN, "$1<redacted>");
   return LOCAL_HOME_RE ? scrubbed.replace(LOCAL_HOME_RE, "$1<redacted>") : scrubbed;
+}
+
+/** Redacts credentials, account IDs, emails, and home paths while preserving normal punctuation and spacing. */
+export function redactText(text: string, opts?: StoredReasonRedactOpts): string {
+  const first = redactPiiAndSecrets(text, opts);
+  const cleaned = first.replace(HIDDEN, (c) => (c === "\n" ? "\n" : c === "\r" || c === "\t" ? " " : ""));
+  return redactPiiAndSecrets(cleaned, opts);
 }
 
 /** Strips hidden characters, collapses whitespace, and redacts credentials, account IDs, emails, and home paths before persisting reasons. */
