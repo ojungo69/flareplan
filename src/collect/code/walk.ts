@@ -6,7 +6,7 @@ import { containsHomePath, isSecretsFile, readFileCapped, safePath } from "../..
 import type { Untrusted } from "../../core/schema/actions.ts";
 import { type Scope, UNSAFE_CHARS } from "../../core/schema/common.ts";
 import type { ProjectConfig } from "../../core/schema/config.ts";
-import { type BindingKinds, type ParsedFile, parseSources, type SourceFile, type TypeImportKind } from "./scan.ts";
+import { type BindingKinds, type ParsedFile, parseSources, type SourceFile, type TypeImportKind, withParserSession } from "./scan.ts";
 import type { TypeImportModes } from "./tsconfig.ts";
 
 type NotExamined = Scope["not_examined"];
@@ -287,7 +287,7 @@ const isNonBareSpec = (spec: string) =>
 
 /**
  * The Worker's sources, read and parsed: relative imports followed from `entry` (the config's `main`) up to
- * `maxDepth` levels, one parser child per level. Without an entry, every source file under the repo is read.
+ * `maxDepth` levels, reusing one parser session across levels. Without an entry, every source file under the repo is read.
  */
 export async function walkSources(
   repo: string,
@@ -297,6 +297,25 @@ export async function walkSources(
   resolveTypeImportModes?: (fromFile: string, envIndex?: number) => Promise<TypeImportModes>,
   entryEnvs?: ReadonlyMap<string, readonly number[]>,
   /** Per entrypoint, its config labels and raw text, null where the text must not be shown (showsHomePath). */
+  entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string | null }[]>,
+): Promise<{
+  files: { path: string; text: string }[];
+  parsed: ParsedFile[];
+  notExamined: NotExamined;
+  resolvedImports: Map<string, Map<string, string>>;
+  typeImports: ResolvedTypeImports;
+  untrusted: Untrusted[];
+}> {
+  return withParserSession(() => walkSourcesInSession(repo, entry, limits, bindings, resolveTypeImportModes, entryEnvs, entryLabels));
+}
+
+async function walkSourcesInSession(
+  repo: string,
+  entry: string | readonly string[] | null,
+  limits: { maxFiles: number; maxFileBytes: number; maxDepth: number; maxTotalChars?: number },
+  bindings: BindingKinds = {},
+  resolveTypeImportModes?: (fromFile: string, envIndex?: number) => Promise<TypeImportModes>,
+  entryEnvs?: ReadonlyMap<string, readonly number[]>,
   entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string | null }[]>,
 ): Promise<{
   files: { path: string; text: string }[];

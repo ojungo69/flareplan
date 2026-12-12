@@ -9,7 +9,7 @@ import type { Binding, EnvConfig, ProjectConfig } from "../../core/schema/config
 import type { ProjectSettings } from "../../core/schema/inputs.ts";
 import { loadProjectConfig } from "../config/load.ts";
 import { d1MigrationsHidden } from "../config/normalize.ts";
-import type { BindingKinds, ParsedFile } from "./scan.ts";
+import { type BindingKinds, type ParsedFile, withParserSession } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
 import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertDefaultValues, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
 import { containsHomePath, createInlineTypeResolver, type TypeImportModes } from "./tsconfig.ts";
@@ -1126,6 +1126,10 @@ export function factReachability(code: CodeSnapshot, fact: ReachableFact) {
 
 /** Facts from the Worker's code, read statically and never run (spec §8.1). The digest covers content only. */
 export async function buildCodeSnapshot(repo: string, settings: ProjectSettings, now: string): Promise<CodeSnapshot> {
+  return withParserSession(() => buildCodeSnapshotInSession(repo, settings, now));
+}
+
+async function buildCodeSnapshotInSession(repo: string, settings: ProjectSettings, now: string): Promise<CodeSnapshot> {
   const loaded = await loadProjectConfig(repo, settings);
   const config = loaded.config;
   const notExamined: NotExamined = [...loaded.notExamined];
