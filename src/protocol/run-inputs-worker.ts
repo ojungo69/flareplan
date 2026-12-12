@@ -88,12 +88,28 @@ function loaderName(ref: N, ctx: Ctx): string | undefined {
 function loaderMember(name: string, key: string | null) {
   if (name === "module" && (key === null || ["parent", "children", "constructor"].includes(key))) unresolved();
   // The main module and global loaders may resolve relative paths against a different entry point.
-  if (key === "mainModule" && name === "process") unresolved();
+  if (name === "process") {
+    if (key === "mainModule" || key === "getBuiltinModule" || key === null) unresolved();
+    if (key === "default") return "process";
+  }
   if (name === "global" || name === "globalThis") {
-    if (key === "module" || key === "require") unresolved();
-    if (key === "process") return "process";
+    if (key === "module" || key === "require" || key === null) unresolved();
+    if (key === "process" || key === "global" || key === "globalThis") return key;
   }
   if (key === "require" && name === "module") return "require";
+}
+
+// Only a static selection of ordinary metadata can leave a global object without transferring its loaders.
+function checkTransfer(name: string, parent: N | undefined) {
+  if (name === "module") unresolved();
+  if (parent?.type === "BinaryExpression" && ["===", "!==", "==", "!=", "in"].includes(parent.operator)) return;
+  const target = parent?.id ?? parent?.left;
+  if (target?.type !== "ObjectPattern") unresolved();
+  for (const property of target.properties) {
+    if (property.type !== "Property") unresolved();
+    const key = keyName(property.key, property.computed);
+    if (key === null || loaderMember(name, key)) unresolved();
+  }
 }
 
 /** Only a direct call can bind a loader to a literal dependency. Passing the loader on loses that edge. */
@@ -105,11 +121,7 @@ function checkLoader(ref: N, ctx: Ctx, add: (spec: N) => void, name: string) {
     return add(parent.arguments[0]);
   }
   if (parent?.type !== "MemberExpression" || parent.object !== cur) {
-    if (name === "module") unresolved();
-    const target = parent?.id ?? parent?.left;
-    if (target?.type === "ObjectPattern" && target.properties.some((p: N) =>
-      p.type !== "Property" || ["require", "module", "mainModule", null].includes(keyName(p.key, p.computed)))) unresolved();
-    return;
+    return checkTransfer(name, parent);
   }
   const next = loaderMember(name, memberName(parent));
   if (next) checkLoader(parent, ctx, add, next);

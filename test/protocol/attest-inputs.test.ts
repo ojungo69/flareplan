@@ -104,6 +104,15 @@ describe("attest checks the runner's config and local inputs before accepting pr
   it.each([
     'process.mainModule.require("./data.cjs")',
     'globalThis.process.mainModule.require("./data.cjs")',
+    'const process = globalThis.process; process.mainModule.require("./data.cjs")',
+    'const proc = process; proc.mainModule.require("./data.cjs")',
+    'const { process: proc } = global; proc.mainModule.require("./data.cjs")',
+    'const globalObject = globalThis; globalObject.process.mainModule.require("./data.cjs")',
+    'const a = globalThis.global; a.process.mainModule.require("./data.cjs")',
+    'let ref; ref = globalThis["process"]; ref.mainModule.require("./data.cjs")',
+    'function read(p) { p.mainModule.require("./data.cjs") } read(globalThis.process)',
+    'globalThis[readAtRuntime()].mainModule.require("./data.cjs")',
+    'globalThis.process.getBuiltinModule("module").createRequire(__filename)("./data.cjs")',
     'globalThis.require("./data.cjs")',
     'global.module.require("./data.cjs")',
     'const processInfo = require("node:process"); processInfo.mainModule.require("./data.cjs")',
@@ -116,6 +125,22 @@ describe("attest checks the runner's config and local inputs before accepting pr
     await write("lib/data.cjs", "module.exports = 1");
     await write("data.cjs", "module.exports = 2");
     await unresolved(obligation.id);
+  });
+
+  it("allows direct metadata reads, comparisons and a local process binding", async () => {
+    const { obligation } = await seedDecision(s, {
+      runner: "node-test", file: "metadata.test.cjs",
+      testText: `
+        const { env, versions: info } = globalThis.process;
+        const { fetch: request } = globalThis;
+        const platform = process.platform;
+        const active = typeof process === "object" && process === globalThis.process;
+        function validate(process) { const local = process; return local.mainModule.require("custom") }
+      `,
+    });
+    const node = fakeRunner({ main: "node-pass", control: "node-fail" }, calls);
+    expect((await run(s, ["attest", obligation.id], node)).exit).toBe(0);
+    expect(calls).toHaveLength(2);
   });
 
   it.each(["require", "module.require", 'module["require"]'])("binds the package scope of a helper loaded with %s", async (load) => {

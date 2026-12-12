@@ -23,6 +23,7 @@ export const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 type Known = { accountIds: string[]; canaries?: string[] };
 export type FieldRedactor = Known | ((value: string) => string);
+const EMPTY_KNOWN: Known = { accountIds: [] };
 
 /** Last filter before anything is printed. Account IDs become "<account>"; resource IDs such as KV namespace IDs are kept. */
 export function redactOutput(text: string, known: Known): string {
@@ -251,7 +252,7 @@ export function protectCodePaths(value: string, encodedOnly = false): string {
 }
 
 /** Use on each original key or value, before clipping, normalizing whitespace or escaping markup. */
-export function redactField(value: string, redact: FieldRedactor = { accountIds: [] }, prefix?: string): string {
+export function redactField(value: string, redact: FieldRedactor = EMPTY_KNOWN, prefix?: string): string {
   // A legacy key can be embedded in an action's completion condition. Keep the surrounding instruction intact.
   if (value.includes("$") && hidesHomePath(value)) {
     value = protectCodePaths(value, true);

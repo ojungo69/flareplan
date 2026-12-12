@@ -214,7 +214,7 @@ export async function runInputs(repo: string, runner: readonly string[] | null, 
 
   const snapshot = {
     digest: merkle([...hashes]),
-    missingPackages: missingPackages.sort((a, b) => a < b ? -1 : Number(a > b)),
+    missingPackages: missingPackages.toSorted((a, b) => a < b ? -1 : Number(a > b)),
   };
   return {
     digest: snapshot.missingPackages.length ? digest(snapshot) : snapshot.digest,
