@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeImpacts, notifyingImpacts } from "../../src/changes/impact.ts";
-import { absentWatchedPaths, currentDeps, evaluatePredicate, factDigest } from "../../src/changes/predicates.ts";
+import { absentWatchedPaths, currentDeps, evaluatePredicate, factDigest, productStatusGaps } from "../../src/changes/predicates.ts";
 import { addSuppression, isSuppressed, readSuppressions } from "../../src/changes/suppress.ts";
 import { addFact, syncFacts } from "../../src/collect/sources/facts.ts";
 import { fixtureFetcher } from "../../src/collect/sources/fetcher.ts";
@@ -22,12 +22,13 @@ import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import * as paths from "../../src/core/paths.ts";
 import type { Model } from "../../src/core/schema/model.ts";
-import type { CheckResult, Decision, DecisionDeps, SourceFact } from "../../src/core/schema/records.ts";
+import { CheckResult, type Decision, type DecisionDeps, type SourceFact } from "../../src/core/schema/records.ts";
 import type { Scope } from "../../src/core/schema/common.ts";
 
 const NOW = "2026-12-06T12:00:00.000Z";
 const d = (s: string) => digestText(s);
 const FACT = "SF-kv-no-atomic";
+const STAGE = "SF-example-stage";
 const fact = (context: string): SourceFact =>
   ({ id: FACT, quote_digest: d("q"), context_digest: d(context), context, freshness: "current" }) as unknown as SourceFact;
 
@@ -54,9 +55,9 @@ const stale = (context: string): SourceFact => ({ ...fact(context), freshness: "
 const model = (over: Partial<Model> = {}, f = stale("new")): Model =>
   ({
     now: NOW,
-    catalog: { products: [{ id: "kv", status: { value: "beta", fact_ids: [] } }, { id: "mystery", status: { value: "unknown", fact_ids: [] } }], capabilities: [] },
+    catalog: { products: [{ id: "kv", status: { value: "beta", fact_ids: [STAGE] } }, { id: "mystery", status: { value: "unknown", fact_ids: [] } }], capabilities: [] },
     requirements: [],
-    facts: new Map([[FACT, f]]),
+    facts: new Map([[FACT, f], [STAGE, { ...fact("beta"), id: STAGE, needs_review: false }]]),
     code: { files: [], facts: [], scope: { examined: [], not_examined: [] } },
     account: null,
     decisions: [decision()],
@@ -90,6 +91,33 @@ describe("evaluatePredicate", () => {
     expect(evaluatePredicate({ after: "2026-12-06" }, prev, prev, m)).toBe("not_fired");
     expect(evaluatePredicate({ product_status: { product: "kv", is: "generally-available" } }, prev, prev, m)).toBe("not_fired");
     expect(evaluatePredicate({ product_status: { product: "kv", is: "beta" } }, prev, prev, m)).toBe("fired");
+  });
+  it.each([
+    ["no citations", undefined], ["missing", null], ["stale", { freshness: "stale" }],
+    ["unavailable", { freshness: "unavailable" }], ["conflict", { freshness: "conflict" }],
+    ["pending review", { needs_review: true }], ["retired", { retired: { at: NOW, reason: "superseded" } }],
+    ["set aside", { set_aside: { at: NOW, kept: FACT, reason: "conflicting passage" } }],
+  ] as const)("does not evaluate a product_status match or mismatch with %s evidence", (state, problem) => {
+    const project = model();
+    const stage = project.catalog.products[0]!.status;
+    if (problem === undefined) stage.fact_ids = [];
+    else {
+      stage.fact_ids.push("SF-other");
+      if (problem) project.facts.set("SF-other", { ...project.facts.get(STAGE)!, id: "SF-other", ...problem });
+    }
+    for (const is of ["beta", "generally-available"] as const) {
+      expect(evaluatePredicate({ product_status: { product: "kv", is } }, prev, prev, project)).toBe("not_evaluated");
+    }
+    const watch = decision({ revision: d("stage") });
+    watch.not_selected[0]!.reconsider_when = [{ product_status: { product: "kv", is: "beta" } }];
+    const gap = CheckResult.parse(productStatusGaps(watch, project)[0]);
+    expect(gap.status).toBe("unknown");
+    const expected: Record<string, string[]> = {
+      stale: ["changes", "--refresh-sources"], unavailable: ["changes", "--refresh-sources"],
+      conflict: ["facts", "resolve", "<fact to keep>", "--reason", "<why>"], "pending review": ["facts", "review", "SF-other"],
+    };
+    const argv = expected[state] ?? ["review", "<proposal.json>"];
+    expect(gap.actions.map(a => a.do.argv)).toEqual([["flareplan", ...argv]]);
   });
   it("missing inputs and unsupported forms are not_evaluated, never not_fired", () => {
     expect(evaluatePredicate({ product_status: { product: "nope", is: "beta" } }, prev, prev, m)).toBe("not_evaluated");
@@ -630,6 +658,53 @@ function ctx(over: Partial<CommandContext> = {}): { c: CommandContext; out: () =
 }
 
 describe("commands", () => {
+  it("protects email and account IDs when previewing legacy suppression reasons without changing the store", async () => {
+    const contact = ["fixture", "example.invalid"].join("@");
+    const configured = sha256Hex("configured").slice(0, 32);
+    const explicit = sha256Hex("labelled").slice(0, 32);
+    await writeFile(join(root.repo, "wrangler.jsonc"), JSON.stringify({ name: "fixture", main: "src/index.ts", account_id: configured }));
+    const reason = "contact " + contact + " account_id=" + explicit + " project " + configured;
+    const entry = { id: "sup-0123456789ab", fact: FACT, reason, created_at: NOW, expires_at: "2026-12-20" };
+    const plain = { ...entry, id: "sup-0123456789ac", reason: "one\ttwo  three\nnext" };
+    const text = JSON.stringify({ suppressions: [entry, plain] });
+    const file = join(root.root, "suppressions.json");
+    await mkdir(root.root, { recursive: true });
+    await writeFile(file, text);
+    const tty = vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+    try {
+      const { c, out } = ctx();
+      expect(await suppress(["migrate", "--json"], c)).toBe(4);
+      const preview = JSON.parse(out());
+      const shown = preview.untrusted.map((u: { text: string }) => u.text).join("");
+      for (const privateText of [contact, explicit, configured]) expect(shown.includes(privateText)).toBe(false);
+      expect(shown).toContain("contact <redacted> account_id=<account> project <account>");
+      expect(shown).toContain(JSON.stringify(plain));
+      expect(preview.results[0].digest).toBe(digestText(text));
+      expect(digestText(await readFile(file, "utf8"))).toBe(preview.results[0].digest);
+    } finally {
+      tty.mockRestore();
+    }
+  });
+
+  it("protects split credentials before escaping and keeps repeated migration fragments in order", async () => {
+    const key = sha256Hex("legacy fixture").slice(0, 40);
+    const reason = "x".repeat(410) + " Bearer " + key.slice(0, 20) + "\t" + key.slice(20);
+    const entry = { id: "sup-0123456789ab", fact: FACT, reason, created_at: NOW, expires_at: "2026-12-20" };
+    await mkdir(root.root, { recursive: true });
+    await writeFile(join(root.root, "suppressions.json"), JSON.stringify({ suppressions: [entry] }));
+    const tty = vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+    try {
+      const { c, out } = ctx();
+      expect(await suppress(["migrate", "--json"], c)).toBe(4);
+      const rows = JSON.parse(out()).untrusted as { source: string; text: string }[];
+      expect(out().includes(key.slice(-10))).toBe(false);
+      expect(new Set(rows.map((r) => r.source)).size).toBe(rows.length);
+      expect(rows.map((r) => r.text).join("")).toBe(JSON.stringify({ ...entry, reason: "x".repeat(410) + " Bearer <redacted>" }));
+    } finally {
+      tty.mockRestore();
+    }
+  });
+
   it.each(["text", "json"])("redacts a credential before splitting the migration preview (%s)", async (format) => {
     const prefix = "cfut_";
     const suffix = "Xy".repeat(20);

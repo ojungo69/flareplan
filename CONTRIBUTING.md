@@ -82,6 +82,14 @@ Add the product, its conditions and fact IDs to `catalog/products.json`. Reuse a
 new one, add its labels and narrow English and Japanese phrases to the capability catalog and lexicon. Test a
 requirement that names no product, an existing binding where supported, and what happens when its evidence goes stale.
 
+### Adding search vocabulary
+
+`catalog/workload-terms.json` covers the dated inventory in English and Japanese. Use specific job descriptions
+and common synonyms. A match is a search hint only. It cannot establish a capability. Give commercial entries
+their own terms. When updating the snapshot, add or remove the matching groups too. Run `pnpm eval:shortlist`
+to inspect the public [retrieval samples](docs/eval/product-coverage.md#shortlist-quality). Keep the original
+requests and expected IDs unchanged when measuring the effect of a ranking change.
+
 ### Refresh the packaged product listings
 
 Online clients read the three official indexes on each request. The package also ships a dated copy for offline use.
@@ -96,11 +104,13 @@ Generate the snapshot with the UTC retrieval date and review the diff before rep
 node scripts/product-index.ts YYYY-MM-DD fixtures/docs/product-index/directory.md fixtures/docs/product-index/llms.txt > product-index.new.json
 ```
 
-The daily Live product index workflow records changes relative to the packaged snapshot and flags source failures,
-partial parses, or a drop below 75% of a source's previous size. A listing disappearing calls for investigation.
-The published report leaves disappearances unknown when coverage is uncertain.
-Run the same check locally with `node scripts/product-index-health.ts`. Add `--evidence` for the weekly, bounded
-read of all listed products. The report counts direct excerpts and related evidence separately.
+The daily Live product index workflow checks the three product indexes and the official announcement archives. Its
+summary shows the status of each source and the Blog sitemap and article counts. The summary distinguishes the run time from the newest dated returned sample. The JSON artifact records the read
+limits and any failed sources. A fall below 75% of the dated English Blog URL count also calls for review. A listing disappearing calls for investigation. A healthy run covers what it read.
+
+Run `node scripts/product-index-health.ts` with the dependencies installed to repeat the same check. Add
+`--evidence` for the weekly probe of direct and related evidence across the listed products. Both modes check
+the Blog feed, article sitemaps and a bounded article sample, Developer Changelog pages and Wrangler releases.
 
 The public documentation captures in `fixtures/docs/product-index/` are dated research inputs. Their
 published source URLs let maintainers reproduce the snapshot. The Cloudflare Docs licensing and the commercial
@@ -130,9 +140,8 @@ comment, issue or pull request.
 
 ## Releasing (maintainers)
 
-1. On a branch, set the new version in all three places: `version` in `package.json`, `version` in
-   `plugin/.claude-plugin/plugin.json` and `VERSION` in `src/core/output.ts` (`test/version.test.ts` fails if they
-   differ). Both READMEs show a real envelope with the version in it: `test/readme-example.test.ts` fails until the new
+1. On a branch, update the CLI version in `src/core/output.ts`, the npm manifest and each native plugin manifest
+   listed in `test/version.test.ts`. The test compares every distribution with the CLI. Both READMEs show a real envelope with the version in it: `test/readme-example.test.ts` fails until the new
    output is copied into them. In `CHANGELOG.md`, turn `Unreleased` into that version with today's date, and update
    the links at its end: `[Unreleased]` compares `v<version>...HEAD`, and a new `[<version>]` line compares
    `v<previous version>...v<version>`. Open a pull request and merge it once it meets the merge criteria.
@@ -140,7 +149,14 @@ comment, issue or pull request.
    then `git push origin v<version>`. The Release workflow (`.github/workflows/release.yml`) checks that the tag
    names the version in `package.json`, sits on `main` and has a successful CI run, tests and packs the package, and
    stages it on npm. A staged version is not public yet.
-3. Approve it with 2FA, from a terminal whose npm has `npm stage` (npm 11.21 or later, bundled with Node 24.24 and
+3. Verify the tag against the reviewed commit, the release run and the contents of its `package` artifact.
+   Create a GitHub release from the corresponding section of `CHANGELOG.md`. Include the tagged checkout
+   instructions and a SHA-256 checksum when attaching the tested tarball. Users can install from GitHub
+   immediately. The npm registry is a separate distribution channel.
+
+### Optional npm publication
+
+1. A maintainer can approve the package with 2FA from a terminal whose npm has `npm stage` (npm 11.21 or later, bundled with Node 24.24 and
    26.15; Node 22's bundled npm has none): `npm stage list flareplan` shows the staged version and its ID. Check that
    it is the version you tagged and the only staged entry for it; if there is another one, or you did not push that
    tag, reject the extra one (`npm stage reject <stage-id>`) and find out where it came from before approving
@@ -148,13 +164,12 @@ comment, issue or pull request.
    (npm asks for 2FA only in a terminal: an agent runs the command in a pseudo-terminal and gives the owner the URL.
    On macOS: `script -q /dev/null npm stage approve <stage-id> --auth-type=web --browser=false`; with util-linux's
    `script`: `script -q -e -c 'npm stage approve <stage-id> --auth-type=web --browser=false' /dev/null`.)
-4. Check the registry (`npm view flareplan@<version> version`), then create a GitHub release for the tag from that
-   section of `CHANGELOG.md`.
+2. Check the registry with `npm view flareplan@<version> version` and verify the published tarball against the staged artifact.
 
 The Release workflow can stage only once npm trusts that workflow file. The owner sets this up once, with 2FA,
 before the first staged release:
 `npm trust github flareplan --file release.yml --repo ojungo69/flareplan --allow-stage-publish`. It allows staging
-and nothing else, so every release still waits for a maintainer's approval. Without it, or if the workflow fails,
+and nothing else. Publishing to the registry still requires a maintainer's approval. Without it, or if the workflow fails,
 first run `npm stage list flareplan`. A failed run may still have staged the version. If it did, approve that
 stage as described above. Use the manual fallback only if the listing succeeds and is empty.
 From a clean working tree at the tagged commit on `main`, run `pnpm test:pack`. If it

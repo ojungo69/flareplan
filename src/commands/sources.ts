@@ -5,10 +5,10 @@ import { isShareableSourceText } from "../collect/sources/public-text.ts";
 import { isSuspicious } from "../collect/sources/suspicious.ts";
 import { makeAction } from "../core/actions.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
-import { openLedger } from "../core/ledger.ts";
+import { type Ledger, openLedger } from "../core/ledger.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { SourceFact } from "../core/schema/records.ts";
-import { type Command, type CommandOutput, type Flags, runCommand, stateRootFor } from "./context.ts";
+import { type Command, type CommandContext, type CommandOutput, type Flags, runCommand, stateRootFor } from "./context.ts";
 import { factOutput } from "./facts.ts";
 
 // flareplan sources add <url> --key <key> --quote <text> --claim <text> [--applies-to <text>]
@@ -91,27 +91,7 @@ export const sources: Command = (argv, ctx) =>
     }
     const ledger = await openLedger(await stateRootFor(flags, ctx));
     if (sub === "sync") {
-      const rows = await syncFacts(ledger, ctx.fetcher, ctx.now);
-      const syncedRows = rows.filter((r) => r.reason !== "retired");
-      const n = (p: (r: (typeof rows)[number]) => boolean) => syncedRows.filter(p).length;
-      const counts = (["current", "stale", "conflict", "unavailable"] as const).map((fr) => `${fr} ${n((r) => r.freshness === fr)}`).join(", ");
-      const synced = new Set(syncedRows.map((r) => r.id));
-      const actions = conflictActions((await listFacts(ledger)).filter((f) => synced.has(f.id)));
-      const scopeFailures = syncedRows.filter(row => row.reason === "different_product_or_index" || row.reason === "live_index_incomplete" || row.reason === "product_redirect_host");
-      if (scopeFailures.length) actions.push(makeAction("sources.sync:product-scope", {
-        kind: "fetch_source", actor: "either", blocking: scopeFailures.map(row => row.id), template: "source.product-scope",
-        argv: ["sources", "sync"], options: ["Retry the official indexes or inspect catalog links and withdraw an obsolete association."],
-        doneWhen: "each affected source has verified product ownership or its obsolete link is removed and its source is rechecked",
-      }));
-      for (const row of syncedRows.filter(r => r.reason === "private_source_text" || r.reason === "private_source_url")) {
-        actions.push(makeAction(`sources.sync:${row.id}:private-text`, {
-          kind: "fetch_source", actor: "either", blocking: [row.id], template: "source.private-passage",
-          argv: ["sources", "sync"],
-          options: ["Retry when the source provides a public passage. A person may retire the fact if its passage stays private."],
-          doneWhen: `fact ${row.id} is verified against a public passage or retired with facts retire`,
-        }));
-      }
-      return { parts: { results: rows, actions, errors: [], summary: `synced ${syncedRows.length} facts: ${counts}; needs_review ${n((r) => r.needs_review)}; changed ${n((r) => r.changed)}` } };
+      return { parts: await syncSources(ledger, ctx) };
     }
     // Missing flags stay undefined: addFact validates its input and names each missing field.
     const input = { url: args[0], key: str(flags.key), quote: str(flags.quote), claim: str(flags.claim), appliesTo: str(flags["applies-to"]) } as AddInput;
@@ -139,3 +119,27 @@ export const sources: Command = (argv, ctx) =>
       return { parts: { results: [], actions: [], errors: [...e.infos], untrusted, summary: `quote not found on the page; ${untrusted.length} nearest sentences in untrusted` } };
     }
   });
+
+export async function syncSources(ledger: Ledger, ctx: CommandContext) {
+  const rows = await syncFacts(ledger, ctx.fetcher, ctx.now);
+  const syncedRows = rows.filter((r) => r.reason !== "retired");
+  const n = (p: (r: (typeof rows)[number]) => boolean) => syncedRows.filter(p).length;
+  const counts = (["current", "stale", "conflict", "unavailable"] as const).map((fr) => `${fr} ${n((r) => r.freshness === fr)}`).join(", ");
+  const synced = new Set(syncedRows.map((r) => r.id));
+  const actions = conflictActions((await listFacts(ledger)).filter((f) => synced.has(f.id)));
+  const scopeFailures = syncedRows.filter(row => row.reason === "different_product_or_index" || row.reason === "live_index_incomplete" || row.reason === "product_redirect_host");
+  if (scopeFailures.length) actions.push(makeAction("sources.sync:product-scope", {
+    kind: "fetch_source", actor: "either", blocking: scopeFailures.map(row => row.id), template: "source.product-scope",
+    argv: ["sources", "sync"], options: ["Retry the official indexes or inspect catalog links and withdraw an obsolete association."],
+    doneWhen: "each affected source has verified product ownership or its obsolete link is removed and its source is rechecked",
+  }));
+  for (const row of syncedRows.filter(r => r.reason === "private_source_text" || r.reason === "private_source_url")) {
+    actions.push(makeAction(`sources.sync:${row.id}:private-text`, {
+      kind: "fetch_source", actor: "either", blocking: [row.id], template: "source.private-passage",
+      argv: ["sources", "sync"],
+      options: ["Retry when the source provides a public passage. A person may retire the fact if its passage stays private."],
+      doneWhen: `fact ${row.id} is verified against a public passage or retired with facts retire`,
+    }));
+  }
+  return { results: rows, actions, errors: [], summary: `synced ${syncedRows.length} facts: ${counts}; needs_review ${n((r) => r.needs_review)}; changed ${n((r) => r.changed)}` };
+}

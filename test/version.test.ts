@@ -2,13 +2,16 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { VERSION } from "../src/core/output.ts";
 
-// A release changes the version in three places (CONTRIBUTING.md, "Releasing"); they must agree, or the CLI, the npm
-// package and the Claude Code plugin would report different versions.
+// Installers may read different native manifests. All entry points must report the same release.
 const json = (rel: string) => JSON.parse(readFileSync(new URL(`../${rel}`, import.meta.url), "utf8")) as { version: string };
 
 describe("version", () => {
-  it("is the same in package.json, the plugin manifest and the CLI", () => {
-    expect(json("package.json").version).toBe(VERSION);
-    expect(json("plugin/.claude-plugin/plugin.json").version).toBe(VERSION);
+  it.each([
+    "package.json",
+    "plugin/plugin.json",
+    "plugin/.claude-plugin/plugin.json",
+    "plugin/.antigravity-plugin/plugin.json",
+  ])("matches the CLI in %s", (file) => {
+    expect(json(file).version).toBe(VERSION);
   });
 });

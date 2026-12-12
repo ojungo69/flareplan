@@ -4,7 +4,7 @@ import { enterPinnedRepo } from "./core/pinned-repo.ts";
 import { startupOptions } from "./mcp/context.ts";
 import { createServer } from "./mcp/tools.ts";
 
-const usage = "Usage: flareplan-mcp [--allow-network] [--repo PATH]";
+const usage = "Usage: flareplan-mcp [--allow-network] [--repo PATH | --advice-repo PATH]";
 if (process.argv.length === 3 && process.argv[2] === "--help") {
   process.stderr.write(usage + "\n");
 } else {

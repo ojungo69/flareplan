@@ -26,8 +26,8 @@ describe("the launcher plugin/scripts/flareplan", () => {
       const r = run(copy);
       expect(r.status).toBe(127);
       expect(r.stdout).toBe("");
-      expect(r.stderr).toContain("npm install -g flareplan");
-      expect(r.stderr).toContain("claude plugin marketplace add");
+      expect(r.stderr).toContain("standalone flareplan");
+      expect(r.stderr).toContain("claude --plugin-dir");
       // It never prints where it looked: that path is under the user's home.
       expect(r.stderr).not.toContain(base);
     } finally {

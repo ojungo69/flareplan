@@ -108,24 +108,17 @@ function checkConfirmable(m: Model, label: string): void {
 const codeSummary = (c: CodeSnapshot) => `code snapshot ${c.id}: ${c.files.length} files, ${c.facts.length} facts, ${c.scope.not_examined.length} not examined`;
 
 /** Projects configuration paths for stdout while retaining the original snapshot for evaluation. */
-function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untrusted[] } {
+function codeParts(code: CodeSnapshot, known: Known): { result: CodeSnapshot; untrusted: Untrusted[] } {
   const untrusted = [...codeSnapshotUntrusted(code), ...codeSnapshotReexportUntrusted(code)];
   const config = code.config;
-  if (!config) return { result: code, untrusted: pushUnlisted([], untrusted) };
+  if (!config) return { result: code, untrusted: pushUnlisted([], untrusted, known) };
   const examined = new Set(code.scope.examined);
-  const seen = new Set(untrusted.map(({ source, text }) => `${source}\0${text}`));
   const configDir = posix.dirname(config.file);
   const pushUntrustedText = (key: string, raw: string) => {
     // "" is a value not read (decision 21): there is no text to show.
     if (raw === "" || showsHomePath(raw, configDir)) return;
     // Whole: buildEnvelope cuts each after it redacts it, so a cut cannot leave part of a redacted run.
-    const source = `${config.file}#${key}`;
-    const text = raw;
-    const id = `${source}\0${text}`;
-    if (!seen.has(id)) {
-      seen.add(id);
-      untrusted.push({ source, text, provenance: "observed" });
-    }
+    untrusted.push({ source: `${config.file}#${key}`, text: raw, provenance: "observed" });
   };
   const visibleMain = (main: string | null, key: string): string | null => {
     if (main === null) return null;
@@ -171,7 +164,7 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   // Every other string of the config the result shows (decision 16): names, resource IDs, queues, classes, keys, and
   // what the scope names of the config, a missing migrations directory as the scan resolves it. Each text once, at its
   // first place: a directory two bindings share is listed for the first, and so is a main two environments write.
-  const listed = pushUnlisted([], [...untrusted, ...shownDirs, ...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))]);
+  const listed = pushUnlisted([], [...shownDirs, ...untrusted, ...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))], known);
   return { result: { ...code, config: { ...config, main, environments } }, untrusted: listed };
 }
 
@@ -245,10 +238,11 @@ export const inspect: Command = (argv, ctx) =>
     const root = await stateRootFor(flags, ctx);
     const m = await loadModel(root, { now: ctx.now, account: null });
     const code = codeSummary(m.code);
-    const { result: codeResult, untrusted } = codeParts(m.code);
-    if (flags.account !== true) return { parts: { results: [codeResult], actions: [], errors: [], untrusted, summary: code } };
     if (confirmLabel !== null) checkConfirmable(m, confirmLabel);
-    const run = await inspectAccount(root, m, ctx, known, confirmLabel);
+    const run = flags.account === true ? await inspectAccount(root, m, ctx, known, confirmLabel) : null;
+    // A known account ID can shorten a common prefix and make two diagnostic strings distinct.
+    const { result: codeResult, untrusted } = codeParts(m.code, known);
+    if (!run) return { parts: { results: [codeResult], actions: [], errors: [], untrusted, summary: code } };
     const confirmed = run.confirmed === null ? "" : `; account label ${confirmLabel} confirmed in registry.json${run.confirmed === "replaced" ? ", replacing the account it mapped before" : ""}`;
     if ("action" in run) {
       return { parts: { results: [codeResult], actions: [run.action], errors: [], untrusted, summary: `${code}${confirmed}; account snapshot not taken` } };
@@ -256,5 +250,5 @@ export const inspect: Command = (argv, ctx) =>
     // An unconfirmed snapshot stands for no environment yet, so only a saved one names the others.
     const elsewhere = run.unconfirmed === null ? envsElsewhere(m.settings, m.config, run.snapshot.account) : [];
     const a = accountParts(run.snapshot, run.unconfirmed, elsewhere);
-    return { parts: { results: [codeResult, a.result], actions: a.actions, errors: [], untrusted: pushUnlisted([...untrusted], a.untrusted), summary: `${code}${confirmed}; ${a.summary}` } };
+    return { parts: { results: [codeResult, a.result], actions: a.actions, errors: [], untrusted: pushUnlisted(untrusted, a.untrusted, known), summary: `${code}${confirmed}; ${a.summary}` } };
   });

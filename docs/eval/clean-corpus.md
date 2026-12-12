@@ -11,6 +11,14 @@ unexamined literal entrypoint (`saas-admin-template`'s unbuilt `main: "./dist/in
 is reported as `unknown` (`default.main`) instead of staying silent: `fail` (0), `critical` (0), `pass` (17) and
 `not_applicable` (3) stayed the same, while `unknown` rose from 29 to 30 (50 results total).
 
+Re-measured on 2026-12-12 after following environment arguments across module boundaries. Four templates
+now report an unresolved binding read. In `durable-chat-template`, a copy of the environment reaches
+`routePartykitRequest`. In `to-do-list-kv-template`, the environment passes through `getLoadContext` to a
+Remix handler. Both `openauth-template` and `r2-explorer-template` pass the environment to the fetch method
+of an object returned by a factory. The scanner cannot establish all the reads in those four handlers.
+The last two gained one shared finding each. R2 Explorer also lost two unused-binding passes.
+Each check now explains what to inspect.
+
 ## Method
 
 - Corpus: the 12 official Workers templates in `fixtures/clean-corpus/templates/` (cloudflare/templates at
@@ -29,23 +37,23 @@ is reported as `unknown` (`default.main`) instead of staying silent: `fail` (0),
 | chanfana-openapi-template | 0 | 0 | 2 | 1 | 0 |
 | d1-starter-sessions-api-template | 0 | 0 | 2 | 1 | 0 |
 | d1-template | 0 | 0 | 2 | 1 | 0 |
-| durable-chat-template | 0 | 0 | 2 | 2 | 1 |
+| durable-chat-template | 0 | 0 | 3 | 1 | 1 |
 | email-routing-template | 0 | 0 | 1 | 4 | 0 |
 | hello-world-do-template | 0 | 0 | 2 | 1 | 1 |
-| openauth-template | 0 | 0 | 3 | 2 | 0 |
-| r2-explorer-template | 0 | 0 | 3 | 2 | 0 |
+| openauth-template | 0 | 0 | 4 | 2 | 0 |
+| r2-explorer-template | 0 | 0 | 4 | 0 | 0 |
 | saas-admin-template | 0 | 0 | 3 | 0 | 0 |
-| to-do-list-kv-template | 0 | 0 | 2 | 1 | 0 |
+| to-do-list-kv-template | 0 | 0 | 3 | 0 | 0 |
 | workers-builds-notifications-template | 0 | 0 | 6 | 0 | 0 |
 | workflows-starter-template | 0 | 0 | 2 | 2 | 1 |
-| **Total** | **0** | **0** | **30** | **17** | **3** |
+| **Total** | **0** | **0** | **34** | **13** | **3** |
 
-The 30 unknown results, by rule (each carries an Action):
+The 34 unknown results, by rule (each carries an Action):
 
 | Rule | Count | Why it is unknown |
 |---|---|---|
 | `snapshot.coverage` | 24 | No account snapshot was taken; the Action is `flareplan inspect --account`. |
-| `binding.declared-vs-used` | 4 | Three names the code uses appear only in `.dev.vars.example`, so they may be secrets set outside the config (spec §9.2 ③), and one entrypoint (`default.main` in `saas-admin-template`) could not be examined; each Action asks the user. |
+| `binding.declared-vs-used` | 8 | Three names the code uses appear only in `.dev.vars.example`, so they may be secrets set outside the config (spec §9.2 ③), and one entrypoint (`default.main` in `saas-admin-template`) could not be examined. In four templates other modules may read bindings that the scanner cannot trace. |
 | `queues.idempotency` | 1 | Queues deliver at least once and the consumer's effects sit in helpers the scanner did not follow. |
 | `queues.consumer-dlq` (draft) | 1 | The consumer has no dead letter queue, so messages past `max_retries` are deleted. |
 
