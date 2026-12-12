@@ -9,7 +9,7 @@ const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding|OBL-…|token
 
 /** flareplan attest OBL: runs the obligation's registered test and records the run (spec §9.5). CLI only, never MCP. */
 export const attest: Command = (argv, ctx) =>
-  runCommand(ctx, "attest", argv, { "allow-remote": "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "attest", argv, { "allow-remote": "string" }, async ({ flags, positionals, known }) => {
     if (positionals.length !== 1) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: USAGE, got: positionals.join(" ") || "missing" });
     const id = positionals[0]!;
     const allow = flags["allow-remote"];
@@ -24,7 +24,7 @@ export const attest: Command = (argv, ctx) =>
       if (!(e instanceof RemoteBindingRefusal)) throw e;
       return { parts: { results: [], actions: [], errors: [...e.infos], untrusted: e.untrusted, summary: `${id}: not run; ${e.infos.length} error item(s)` } };
     }
-    const adr = await refreshAdr(root, out.decision, ctx.now);
+    const adr = await refreshAdr(root, out.decision, ctx.now, { known });
     const o = out.obligation;
     const run = o.last_run!;
     const label = testLabel(o);

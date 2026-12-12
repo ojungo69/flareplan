@@ -27,7 +27,7 @@ const decisionResult = ({ id, revision, inputs_digest, status, review: state }: 
 
 /** flareplan review: record and check a proposal, hand out review packets, take the agent's judgments, or regenerate an ADR (spec §9.4, §13.1). */
 export const review: Command = (argv, ctx) =>
-  runCommand(ctx, "review", argv, { strict: "boolean", rebase: "boolean", packet: "string", judgments: "string", adr: "string", lang: "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "review", argv, { strict: "boolean", rebase: "boolean", packet: "string", judgments: "string", adr: "string", lang: "string" }, async ({ flags, positionals, known }) => {
     const packet = typeof flags.packet === "string";
     const judgments = typeof flags.judgments === "string";
     const adrOnly = typeof flags.adr === "string";
@@ -56,7 +56,7 @@ export const review: Command = (argv, ctx) =>
         const ids = m.decisions.map((x) => x.id);
         throw new FlareplanError("E_NOT_FOUND", { path: id, expected: "an existing decision ID", allowed: ids, did_you_mean: didYouMean(id, ids) });
       }
-      const { adr } = await checkAndWriteAdr(root, m, d, flags.lang === undefined ? "keep" : lang, { strictRevision: true });
+      const { adr } = await checkAndWriteAdr(root, m, d, flags.lang === undefined ? "keep" : lang, { strictRevision: true, known });
       return {
         parts: {
           results: [decisionResult(d), { adr }],
@@ -96,8 +96,8 @@ export const review: Command = (argv, ctx) =>
     }
 
     const reviewed = judgments
-      ? await applyJudgments(root, resolve(ctx.cwd, flags.judgments as string), ctx.now, lang)
-      : await reviewProposal(root, resolve(ctx.cwd, positionals[0]!), { now: ctx.now, rebase: flags.rebase === true, lang });
+      ? await applyJudgments(root, resolve(ctx.cwd, flags.judgments as string), ctx.now, lang, { known })
+      : await reviewProposal(root, resolve(ctx.cwd, positionals[0]!), { now: ctx.now, rebase: flags.rebase === true, lang, known });
     return reviewedOutput(reviewed, flags.strict === true);
   });
 

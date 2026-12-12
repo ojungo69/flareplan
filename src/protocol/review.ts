@@ -3,12 +3,13 @@ import { basename, join, relative, sep } from "node:path";
 import { confirmedAbsentPaths, keptConditionReviews } from "../changes/predicates.ts";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
-import { fileCheckCache, loadModel, readObligationTests, runChecks } from "../core/engine.ts";
+import { fileCheckCache, knownAccountHashes, loadModel, readObligationTests, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { KEY_RE, legacyId, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
 import { acquireLock } from "../core/lock.ts";
 import { cleanOrphanPublishLink, isPrivateRoot, openReadableFile, readFileCapped, rootModes, safePath, type StateRoot, writeFileAtomic } from "../core/paths.ts";
+import { redactText } from "../core/redact.ts";
 import type { Action, ErrorInfo, Untrusted } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import { ProposalInput } from "../core/schema/inputs.ts";
@@ -277,6 +278,12 @@ function depsChanges(was: DecisionDeps, now: DecisionDeps, m: Model): ErrorInfo[
   return out;
 }
 
+export interface AdrWriteOpts {
+  strictRevision?: boolean;
+  redact?: (s: string) => string;
+  known?: { accountIds?: readonly string[]; canaries?: readonly string[] };
+}
+
 /**
  * One ADR per decision key: an existing adr/<YYYYMMDD>-<key>.md keeps its name, so a later update does not add a second
  * file. "keep" renders in the language the existing ADR was written in (English without one).
@@ -287,7 +294,7 @@ export async function writeAdr(
   m: Model,
   lang: MadrLang | "keep",
   results: readonly CheckResult[],
-  opts?: { strictRevision?: boolean },
+  opts?: AdrWriteOpts,
 ): Promise<string> {
   const dir = await safePath(root.root, "adr");
   const modes = rootModes(root);
@@ -315,7 +322,18 @@ export async function writeAdr(
     const rel = `adr/${name}`;
     const path = await safePath(root.root, rel);
     const old = await readFileCapped(path, MAX_PROPOSAL_BYTES).catch(() => null);
-    const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results);
+    const redact =
+      opts?.redact ??
+      (async () => {
+        const accountHashes = await knownAccountHashes(root, m.config ?? null);
+        return (s: string) =>
+          redactText(s, {
+            accountIds: opts?.known?.accountIds,
+            canaries: opts?.known?.canaries,
+            accountHashes,
+          });
+      })();
+    const text = renderMadr(d, m, lang === "keep" ? ((old === null ? null : madrLangOf(old)) ?? "en") : lang, results, await redact);
     if (old !== text) await writeFileAtomic(path, text, modes.file);
     // An unchanged ADR an earlier version wrote looser is not rewritten, so tighten it in a private root. Through a
     // handle opened without following links (one name, a regular file), so a link swapped in after the read is never
@@ -347,7 +365,7 @@ export type ProposalBaseStatus = "compared" | "not_found" | "rebased";
 export async function reviewProposal(
   root: StateRoot,
   file: string | Pick<Awaited<ReturnType<typeof readAgentJson>>, "value" | "arg" | "path" | "rawDigest">,
-  opts: { now: string; rebase?: boolean; lang?: MadrLang },
+  opts: { now: string; rebase?: boolean; lang?: MadrLang; known?: AdrWriteOpts["known"]; redact?: AdrWriteOpts["redact"] },
 ): Promise<{ decision: Decision; results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string; base: ProposalBaseStatus }> {
   // MCP has already opened the fixed scaffold and checked its digest. Review those exact bytes.
   const { value, arg, path, rawDigest } = typeof file === "string" ? await readAgentJson(root, file, "a proposal JSON file") : file;
@@ -476,7 +494,7 @@ export async function reviewProposal(
   } else {
     decision = await writeDecision();
   }
-  return { decision, base, ...(await checkAndWriteAdr(root, model, decision, opts.lang ?? "en")) };
+  return { decision, base, ...(await checkAndWriteAdr(root, model, decision, opts.lang ?? "en", { known: opts.known, redact: opts.redact })) };
 }
 
 /** Checks the model with this decision in it and writes the decision's ADR from the same results. */
@@ -485,7 +503,7 @@ export async function checkAndWriteAdr(
   model: Model,
   decision: Decision,
   lang: MadrLang | "keep",
-  opts?: { strictRevision?: boolean },
+  opts?: AdrWriteOpts,
 ): Promise<{ results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string }> {
   const decisions = [...model.decisions.filter((d) => d.id !== decision.id), decision];
   const obligationTests = await readObligationTests(root, decisions);
@@ -504,6 +522,11 @@ export async function checkAndWriteAdr(
  * Rewrites a decision's ADR after a command other than review changed the record (attest, decision review, obligation
  * waive), so the ADR never shows an older revision than the ledger. It keeps the ADR's language.
  */
-export async function refreshAdr(root: StateRoot, decision: Decision, now: string): Promise<string> {
-  return (await checkAndWriteAdr(root, await loadModel(root, { now }), decision, "keep")).adr;
+export async function refreshAdr(
+  root: StateRoot,
+  decision: Decision,
+  now: string,
+  opts?: Pick<AdrWriteOpts, "known" | "redact">,
+): Promise<string> {
+  return (await checkAndWriteAdr(root, await loadModel(root, { now }), decision, "keep", opts)).adr;
 }

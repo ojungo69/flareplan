@@ -2,7 +2,7 @@ import { stringify } from "yaml";
 import { checkUrl } from "../collect/sources/fetcher.ts";
 import { publicFactCitation } from "../collect/sources/public-text.ts";
 import { GENERATED } from "../core/ledger.ts";
-import { redactOutput } from "../core/redact.ts";
+import { redactText } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -10,7 +10,7 @@ import type { CheckResult, Claim, Decision, Obligation } from "../core/schema/re
 import { obligationCurrent } from "../rules/heuristic-support.ts";
 
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
-const defaultRedact = (s: string) => redactOutput(s, { accountIds: [] });
+const defaultRedact = (s: string) => redactText(s);
 
 export type MadrLang = "en" | "ja";
 
@@ -99,12 +99,17 @@ const uniq = <T>(xs: T[]) => [...new Set(xs)];
 export const code = (s: string) => `\`${s.replace(/[\u0000-\u001f\u007f-\u009f`]+/g, " ")}\``;
 const predicate = (p: Predicate) => Object.entries(p).map(([k, v]) => `${k} ${typeof v === "string" ? v : JSON.stringify(v)}`).join("");
 
-function claimLines(claims: readonly Claim[], t: (typeof LABELS)[MadrLang]): string[] {
+function claimLines(
+  claims: readonly Claim[],
+  t: (typeof LABELS)[MadrLang],
+  text: (s: string) => string,
+  span: (s: string) => string,
+): string[] {
   if (claims.length === 0) return [`- ${t.noClaims}`];
   const label = { supports: t.good, contradicts: t.bad, insufficient: t.neutral };
   return claims.map((c) => {
     const refs = c.evidence.map((e) => ("fact" in e ? e.fact : "code" in e ? e.code : e.observation));
-    return `- ${label[c.verdict]}: ${md(c.text)} (${c.about}${refs.length > 0 ? `; ${refs.map((r) => code(r)).join(", ")}` : ""})`;
+    return `- ${label[c.verdict]}: ${text(c.text)} (${c.about}${refs.length > 0 ? `; ${refs.map((r) => span(r)).join(", ")}` : ""})`;
   });
 }
 
@@ -177,6 +182,13 @@ export const resultsAbout = (id: string, subjects: ReadonlySet<string>, results:
 
 export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: readonly CheckResult[], redact: (s: string) => string = defaultRedact): string {
   const t = LABELS[lang];
+  const clean = (s: string) => {
+    const first = redact(s);
+    const stripped = first.replace(UNSAFE, (c) => (c === "\n" ? "\n" : c === "\r" || c === "\t" ? " " : ""));
+    return redact(stripped);
+  };
+  const text = (s: string) => md(clean(s));
+  const span = (s: string) => code(clean(s));
   const reqs = d.requirements.map((id) => ({ id, r: m.requirements.find((x) => x.id === id) }));
   const { facts, code: codeKeys } = citedRefs({ candidates: d.candidates, judgments: d.judgments });
   const mine = results && resultsAbout(d.id, decisionSubjects(d, m.requirements), results);
@@ -192,52 +204,61 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
       review: d.review,
       requirements: d.requirements,
       facts,
-      assumptions: reqs.flatMap(({ r }) => r?.input.assumptions ?? []),
-      results: mine ? mine.map(({ rule, subject, status, freshness, provenance, severity }) => ({ rule, subject, status, freshness, provenance, severity })) : "not_checked",
+      assumptions: reqs.flatMap(({ r }) => (r?.input.assumptions ?? []).map(clean)),
+      results: mine
+        ? mine.map(({ rule, subject, status, freshness, provenance, severity }) => ({
+            rule: clean(rule),
+            subject: clean(subject),
+            status,
+            freshness,
+            provenance,
+            severity,
+          }))
+        : "not_checked",
     },
   };
   const selected = d.candidates.find((c) => c.key === d.selected);
   const supports = (selected?.claims ?? []).filter((c) => c.verdict === "supports");
-  const out = ["---", `# ${GENERATED}`, stringify(front, { lineWidth: 0 }).trimEnd(), "---", "", `# ${md(d.title)}`, ""];
+  const out = ["---", `# ${GENERATED}`, stringify(front, { lineWidth: 0 }).trimEnd(), "---", "", `# ${text(d.title)}`, ""];
 
-  out.push("## Context and Problem Statement", "", md(d.context), "", `${t.requirements}:`, "");
-  for (const { id, r } of reqs) out.push(r ? `- ${id} (${r.input.priority}): ${md(r.input.title)}: ${md(r.input.statement)}` : `- ${id}: ${t.missing}`);
-  out.push("", "## Decision Drivers", "", ...(d.drivers.length > 0 ? d.drivers.map((x) => `- ${md(x)}`) : [`- ${t.none}`]), "");
-  out.push("## Considered Options", "", ...d.candidates.map((c) => `- ${md(c.title)} (${code(c.key)}, ${c.kind}${c.products.length > 0 ? `: ${c.products.map(md).join(", ")}` : ""})`), "");
+  out.push("## Context and Problem Statement", "", text(d.context), "", `${t.requirements}:`, "");
+  for (const { id, r } of reqs) out.push(r ? `- ${id} (${r.input.priority}): ${text(r.input.title)}: ${text(r.input.statement)}` : `- ${id}: ${t.missing}`);
+  out.push("", "## Decision Drivers", "", ...(d.drivers.length > 0 ? d.drivers.map((x) => `- ${text(x)}`) : [`- ${t.none}`]), "");
+  out.push("## Considered Options", "", ...d.candidates.map((c) => `- ${text(c.title)} (${span(c.key)}, ${c.kind}${c.products.length > 0 ? `: ${c.products.map(text).join(", ")}` : ""})`), "");
 
   out.push("## Decision Outcome", "");
-  const why = supports.length > 0 ? `, ${t.because}: ${supports.map((c) => md(c.text)).join(" ")}` : "";
-  out.push(`${t.chosen}: "${md(selected?.title ?? d.selected)}" (${code(d.selected)})${why}`, "", t.agent, "");
-  out.push("### Consequences", "", ...claimLines(selected?.claims ?? [], t), "");
+  const why = supports.length > 0 ? `, ${t.because}: ${supports.map((c) => text(c.text)).join(" ")}` : "";
+  out.push(`${t.chosen}: "${text(selected?.title ?? d.selected)}" (${span(d.selected)})${why}`, "", t.agent, "");
+  out.push("### Consequences", "", ...claimLines(selected?.claims ?? [], t, text, span), "");
 
   out.push("### Confirmation", "", `${t.checks}:`, "");
   if (!mine) out.push(t.notChecked);
   else if (mine.length === 0) out.push(t.noChecks);
   else {
     out.push(`| ${t.head.join(" | ")} |`, `|${"---|".repeat(t.head.length)}`);
-    for (const r of mine) out.push(`| ${[r.rule, r.subject, r.status, r.freshness, r.provenance, r.severity].map(md).join(" | ")} |`);
+    for (const r of mine) out.push(`| ${[r.rule, r.subject, r.status, r.freshness, r.provenance, r.severity].map(text).join(" | ")} |`);
   }
   out.push("", `${t.obligations}:`, "");
   if (d.obligations.length === 0) out.push(`- ${t.noObligations}`);
   for (const o of d.obligations) {
     const fresh = proofFreshness(m, d, o);
     const notProof = fresh === "stale" || fresh === "uncited" ? `, ${fresh}` : "";
-    out.push(`- ${o.id} (${code(o.candidate)}): ${md(o.statement)}: ${o.status}, ${o.strength}${notProof}, ${code(o.test.file)} (${md(o.test.runner)})`);
+    out.push(`- ${o.id} (${span(o.candidate)}): ${text(o.statement)}: ${o.status}, ${o.strength}${notProof}, ${span(o.test.file)} (${text(o.test.runner)})`);
   }
   out.push("", `${t.judgments}:`, "");
   if (d.judgments.length === 0) out.push(`- ${t.noJudgments}`);
   for (const j of d.judgments) {
-    out.push(`- ${j.about.requirement} / ${code(j.about.candidate)}: ${j.verdict}, ${j.accepted ? t.accepted : `${t.notAccepted} (${md(j.reason ?? "")})`}: ${md(j.reasoning)}`);
+    out.push(`- ${j.about.requirement} / ${span(j.about.candidate)}: ${j.verdict}, ${j.accepted ? t.accepted : `${t.notAccepted} (${text(j.reason ?? "")})`}: ${text(j.reasoning)}`);
   }
   out.push("");
 
   out.push("## Pros and Cons of the Options", "");
   for (const c of d.candidates) {
-    out.push(`### ${md(c.title)}`, "", ...claimLines(c.claims, t));
+    out.push(`### ${text(c.title)}`, "", ...claimLines(c.claims, t, text, span));
     const n = d.not_selected.find((x) => x.candidate === c.key);
     if (n) {
-      out.push(`- ${n.state === "rejected" ? t.rejected : t.deferred}: ${md(n.reason)}`);
-      if (n.reconsider_when.length > 0) out.push(`- ${t.reconsider}: ${n.reconsider_when.map((p) => md(predicate(p))).join("; ")}`);
+      out.push(`- ${n.state === "rejected" ? t.rejected : t.deferred}: ${text(n.reason)}`);
+      if (n.reconsider_when.length > 0) out.push(`- ${t.reconsider}: ${n.reconsider_when.map((p) => text(predicate(p))).join("; ")}`);
     }
     out.push("");
   }
@@ -249,9 +270,9 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
     const citation = f && publicFactCitation(f, id);
     if (!citation) out.push(`- ${id}: ${t.missing}`);
     else if (citation.source_text) out.push(`- ${id}: ${t.withheld}`);
-    else out.push(`- ${id}: ${md(redact(citation.section))} (${mdUrl(citation.url, redact)}), ${citation.freshness}`);
+    else out.push(`- ${id}: ${text(citation.section)} (${mdUrl(citation.url, clean)}), ${citation.freshness}`);
   }
-  out.push("", `${t.code}:`, "", ...(codeKeys.length > 0 ? codeKeys.map((k) => `- ${code(k)}`) : [`- ${t.none}`]), "");
+  out.push("", `${t.code}:`, "", ...(codeKeys.length > 0 ? codeKeys.map((k) => `- ${span(k)}`) : [`- ${t.none}`]), "");
   out.push(`${t.record}: ${d.id}, ${d.revision}`, "");
   return out.join("\n");
 }
