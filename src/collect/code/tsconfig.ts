@@ -96,6 +96,7 @@ export function createInlineTypeResolver(
   configDir: string,
   envTsconfigs?: readonly EnvTsconfig[],
   configFile?: string,
+  probedDirs?: Set<string>,
 ): {
   modeFor(fromFile: string): Promise<TypeImportModes>;
   modeForEnv(envIndex: number, fromFile: string): Promise<TypeImportModes>;
@@ -114,6 +115,17 @@ export function createInlineTypeResolver(
   const dirCache = new Map<string, Promise<TypeImportModes>>();
   const envCache = new Map<number, Promise<TypeImportModes>>();
   let steps = 0;
+
+  const recordParentDir = (rel: string) => {
+    if (!probedDirs || rel.includes("\0")) return;
+    const dir = posix.dirname(posix.normalize(rel.replaceAll("\\", "/")));
+    if (dir === "" || dir === ".") {
+      probedDirs.add(".");
+      return;
+    }
+    if (dir === ".." || dir.startsWith("../") || dir.startsWith("/") || /^[A-Za-z]:/.test(dir)) return;
+    probedDirs.add(dir);
+  };
 
   const note = (item: string, reason: NotExaminedEntry["reason"]) => {
     const truncated = item.slice(0, 300);
@@ -158,6 +170,7 @@ export function createInlineTypeResolver(
   const probeFile = (rel: string): Promise<ProbeResult> => {
     const cached = probeCache.get(rel);
     if (cached) return cached;
+    recordParentDir(rel);
     const p = (async (): Promise<ProbeResult> => {
       if (hasSecretSegment(rel)) return { status: "unreadable", reason: "other" };
       try {
@@ -177,6 +190,7 @@ export function createInlineTypeResolver(
   };
 
   const readTsconfigObj = (rel: string, diagLoc?: string): Promise<Record<string, unknown> | null> => {
+    recordParentDir(rel);
     if (hasSecretSegment(rel) || !isRecordablePath(rel)) {
       note(diagLoc ?? "tsconfig", "other");
       return Promise.resolve(null);

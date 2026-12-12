@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as z from "zod";
 import { BINDING_KEYS, HOME_PATH_REASON, HOME_UNKNOWN_KEY } from "../collect/config/normalize.ts";
 import { parsePathKey } from "../collect/config/read.ts";
-import { buildCodeSnapshot, codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
+import { buildCodeSnapshot, codeSnapshotProbedDirs, codeSnapshotUntrusted } from "../collect/code/snapshot.ts";
 import { makeAction } from "../core/actions.ts";
 import { canonicalize, type Digest, digest, digestText } from "../core/canonical.ts";
 import { loadModel, loadSettings } from "../core/engine.ts";
@@ -720,18 +720,94 @@ async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Prom
   return text;
 }
 
+const FINGERPRINT_CONCURRENCY = 16;
+const MAX_SETTINGS_BYTES = 256 * 1024;
+const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Runs `fn` over `items` with bounded concurrency, short-circuiting and returning null if any item returns null. */
+async function mapBoundedOrNull<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R | null>): Promise<R[] | null> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (!failed) {
+      const i = next++;
+      if (i >= items.length) return;
+      const value = await fn(items[i]!);
+      if (value === null) {
+        failed = true;
+        return;
+      }
+      results[i] = value;
+    }
+  }));
+  return failed ? null : results;
+}
+
 /** Change times and file identities catch writes or replacements whose original bytes were restored before rescanning. */
 async function codeFingerprints(root: StateRoot, m: Model, testFile: string): Promise<Digest | null> {
-  const entries: string[][] = [];
-  for (const path of new Set([...m.code.files.map((f) => f.path), testFile])) {
+  const paths = [...new Set([...m.code.files.map((f) => f.path), testFile])];
+  const entries = await mapBoundedOrNull(paths, FINGERPRINT_CONCURRENCY, async (path) => {
     try {
       const s = await lstat(await safePath(root.repo, path), { bigint: true });
       if (!s.isFile() || s.nlink !== 1n) return null;
-      entries.push([path, String(s.dev), String(s.ino), String(s.ctimeNs), String(s.mtimeNs)]);
+      return [path, String(s.dev), String(s.ino), String(s.ctimeNs), String(s.mtimeNs)];
     } catch {
       return null;
     }
+  });
+  if (entries === null) return null;
+  entries.sort((a, b) => byCodeUnit(a[0]!, b[0]!));
+  return digest(entries);
+}
+
+/** Metadata and content digest of flareplan.yaml so settings changes trigger a fallback CodeSnapshot rebuild. */
+async function settingsFingerprint(root: StateRoot): Promise<Digest | null> {
+  try {
+    const path = await safePath(root.root, "flareplan.yaml");
+    const s = await lstat(path, { bigint: true });
+    if (!s.isFile() || s.nlink !== 1n) return null;
+    const text = await readFileCapped(path, MAX_SETTINGS_BYTES, { retryTransientHardLink: true });
+    return digest([String(s.dev), String(s.ino), String(s.ctimeNs), String(s.mtimeNs), digestText(text)]);
+  } catch {
+    return null;
   }
+}
+
+function direntKind(e: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }): string {
+  if (e.isSymbolicLink()) return "l";
+  if (e.isDirectory()) return "d";
+  if (e.isFile()) return "f";
+  return "o";
+}
+
+/**
+ * Metadata and sorted entry listing for every directory probed during `buildCodeSnapshot` (or a missing sentinel on
+ * ENOENT). Combining lstat with readdir catches fast entry changes even on coarse filesystem timestamps.
+ */
+async function probedDirsFingerprint(repo: string, dirs: readonly string[]): Promise<Digest | null> {
+  if (dirs.length === 0) return null;
+  const entries = await mapBoundedOrNull(dirs, FINGERPRINT_CONCURRENCY, async (dir) => {
+    try {
+      const full = await safePath(repo, dir);
+      const s = await lstat(full, { bigint: true });
+      if (!s.isDirectory()) return null;
+      const names = (await readdir(full, { withFileTypes: true }))
+        .map((e) => `${e.name}\0${direntKind(e)}`)
+        .sort(byCodeUnit);
+      return [dir, "dir", String(s.dev), String(s.ino), String(s.ctimeNs), String(s.mtimeNs), ...names];
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR" || (e instanceof FlareplanError && e.code === "E_NOT_FOUND")) {
+        return [dir, "missing"];
+      }
+      return null;
+    }
+  });
+  if (entries === null) return null;
+  entries.sort((a, b) => byCodeUnit(a[0]!, b[0]!));
   return digest(entries);
 }
 
@@ -984,21 +1060,42 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   if (refusal) throw refusal;
   const { names: remote, token } = remoteAllowed(m, argv, o.id, o.level, o);
   const testText = await registeredTest(root, d, o);
-  const fingerprints = await codeFingerprints(root, m, o.test.file);
+  const probedDirs = codeSnapshotProbedDirs(m.code);
+  const [fingerprints, settingsFp, dirsFp] = await Promise.all([
+    codeFingerprints(root, m, o.test.file),
+    settingsFingerprint(root),
+    probedDirsFingerprint(root.repo, probedDirs),
+  ]);
+  const codeChangedError = () => new FlareplanError("E_REVISION_CONFLICT", {
+    path: "code",
+    expected: "the same scanned inputs throughout both test runs",
+    got: "changed_or_unreadable",
+    fix: makeAction(`attest:${o.id}:code-changed`, {
+      kind: "run_obligation", actor: "agent", blocking: [d.id], template: "attest_code_changed",
+      argv: ["attest", o.id, ...(token ? ["--allow-remote", token] : [])],
+      doneWhen: "the scanned inputs stay unchanged and readable throughout the attestation",
+    }),
+  });
   const verifyRunInputs = async () => {
     await registeredTest(root, d, o);
+    if (fingerprints === null) throw codeChangedError();
+    const [currentFingerprints, currentSettingsFp, currentDirsFp] = await Promise.all([
+      codeFingerprints(root, m, o.test.file),
+      settingsFingerprint(root),
+      probedDirsFingerprint(root.repo, probedDirs),
+    ]);
+    if (currentFingerprints !== fingerprints) {
+      throw codeChangedError();
+    }
+    if (
+      settingsFp !== null && currentSettingsFp === settingsFp &&
+      dirsFp !== null && currentDirsFp === dirsFp
+    ) {
+      return;
+    }
     const snapshot = await buildCodeSnapshot(root.repo, await loadSettings(root), opts.now);
-    if (fingerprints === null || snapshot.digest !== m.code.digest || await codeFingerprints(root, m, o.test.file) !== fingerprints) {
-      throw new FlareplanError("E_REVISION_CONFLICT", {
-        path: "code",
-        expected: "the same scanned inputs throughout both test runs",
-        got: "changed_or_unreadable",
-        fix: makeAction(`attest:${o.id}:code-changed`, {
-          kind: "run_obligation", actor: "agent", blocking: [d.id], template: "attest_code_changed",
-          argv: ["attest", o.id, ...(token ? ["--allow-remote", token] : [])],
-          doneWhen: "the scanned inputs stay unchanged and readable throughout the attestation",
-        }),
-      });
+    if (snapshot.digest !== m.code.digest) {
+      throw codeChangedError();
     }
   };
   const env = baseEnv();

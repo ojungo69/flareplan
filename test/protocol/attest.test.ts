@@ -1,14 +1,16 @@
 import { link, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as snapshotMod from "../../src/collect/code/snapshot.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import type { ExecFn } from "../../src/core/io.ts";
 import { makeId } from "../../src/core/ids.ts";
 import { openLedger } from "../../src/core/ledger.ts";
+import * as pathsMod from "../../src/core/paths.ts";
 import type { EnvConfig } from "../../src/core/schema/config.ts";
 import type { Model } from "../../src/core/schema/model.ts";
 import type { CheckResult, Decision } from "../../src/core/schema/records.ts";
-import { readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
+import { attest, readSummary, remoteRefusal } from "../../src/protocol/attest.ts";
 import { kvFlagPropagation } from "../../src/rules/kv-flag-propagation.ts";
 import { obligationFile, obligationKey, obligationTemplate } from "../../src/rules/templates.ts";
 import { heuristicModel, withProof } from "../rules/heuristic-model.ts";
@@ -1238,5 +1240,143 @@ describe("flareplan attest", () => {
     const { exit, env } = await run(s, ["attest", wrong]);
     expect(exit).toBe(2);
     expect(env.errors[0]).toMatchObject({ code: "E_NOT_FOUND", did_you_mean: [obligation.id] });
+  });
+
+  it("calls buildCodeSnapshot once on an untampered obligation with a negative control", async () => {
+    await writeUserConfig(s);
+    const { obligation } = await seedDecision(s);
+    const root = await s.root();
+    const spy = vi.spyOn(snapshotMod, "buildCodeSnapshot");
+    try {
+      const outcome = await attest(root, obligation.id, {
+        now: NOW,
+        allowRemote: [],
+        exec: fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls),
+      });
+      expect(outcome.obligation).toMatchObject({ status: "passed", strength: "strong" });
+      expect(calls).toHaveLength(2);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(["before-main", "during-main", "before-control", "during-control"] as const)(
+    "refuses attestation on concurrent Wrangler config edit (%s) with remote token in fix.argv and writes no record",
+    async (phase) => {
+      await writeUserConfig(s);
+      const cfgPath = join(s.repo, "wrangler.jsonc");
+      const original = await readFile(cfgPath, "utf8");
+      const withRemote = original.replace(
+        '"id": "0000000000000000000000000000000a"',
+        '"id": "0000000000000000000000000000000a", "remote": true',
+      );
+      await writeFile(cfgPath, withRemote);
+      const { decision, obligation } = await seedDecision(s);
+      // Obtain the current remote token from a refusal first.
+      const refused = await run(s, ["attest", obligation.id], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }));
+      expect(refused.exit).toBe(2);
+      const allowArgv = refused.env.errors[0]?.fix?.do.argv as string[];
+      const token = allowArgv[allowArgv.indexOf("--allow-remote") + 1]!;
+      expect(token).toMatch(/^sha256:[0-9a-f]{64}$/);
+
+      const edited = `${withRemote}\n// concurrent config edit\n`;
+      const runner = fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls);
+      const origSafePath = pathsMod.safePath;
+      let reportDirs = 0;
+      const safePathSpy = vi.spyOn(pathsMod, "safePath").mockImplementation(async (base, rel) => {
+        if (rel === ".attest-report-") {
+          reportDirs++;
+          if ((phase === "before-main" && reportDirs === 1) || (phase === "before-control" && reportDirs === 2)) {
+            await writeFile(cfgPath, edited);
+          }
+        }
+        return origSafePath(base, rel);
+      });
+      const exec: ExecFn = async (file, args, opts) => {
+        const isControl = opts.env?.FLAREPLAN_NEGATIVE_CONTROL === "1";
+        if ((phase === "during-main" && !isControl) || (phase === "during-control" && isControl)) {
+          await writeFile(cfgPath, edited);
+        }
+        return runner(file, args, opts);
+      };
+      try {
+        const { exit, env } = await run(s, ["attest", obligation.id, "--allow-remote", token], exec);
+        expect(exit).toBe(3);
+        expect(env.errors[0]).toMatchObject({
+          code: "E_REVISION_CONFLICT",
+          path: "code",
+          got: "changed_or_unreadable",
+          fix: {
+            kind: "run_obligation",
+            why: { template: "attest_code_changed" },
+            do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", token] },
+          },
+        });
+        expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
+        expect((await readDecision(s, decision.id)).obligations[0]).toMatchObject({ status: "open", last_run: null });
+        if (phase === "before-main") expect(calls).toHaveLength(0);
+        else if (phase === "during-main" || phase === "before-control") expect(calls).toHaveLength(1);
+        else expect(calls).toHaveLength(2);
+      } finally {
+        safePathSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    { name: "new D1 migration .sql file", worker: "booking-d1", rel: "migrations/0001_init.sql", content: "CREATE TABLE slots (id TEXT PRIMARY KEY, booked_by TEXT UNIQUE);\n" },
+    { name: "new config file", worker: "booking-kv", rel: "wrangler.toml", content: 'name = "second-worker"\nmain = "src/index.ts"\n' },
+    { name: "new .dev.vars.example file", worker: "booking-kv", rel: ".dev.vars.example", content: "NEW_SECRET=placeholder\n" },
+  ])("falls back to buildCodeSnapshot and fails when a $name is created in a probed directory during the run", async ({ worker, rel, content }) => {
+    const ws = await sandbox(worker);
+    try {
+      await writeUserConfig(ws);
+      const { decision, obligation } = await seedDecision(ws);
+      const spy = vi.spyOn(snapshotMod, "buildCodeSnapshot");
+      const runner = fakeRunner({ main: "vitest-pass", control: "vitest-fail" });
+      const exec: ExecFn = async (file, args, opts) => {
+        if (opts.env?.FLAREPLAN_NEGATIVE_CONTROL !== "1") {
+          const target = join(ws.repo, rel);
+          await mkdir(dirname(target), { recursive: true });
+          await writeFile(target, content);
+        }
+        return runner(file, args, opts);
+      };
+      try {
+        const { exit, env } = await run(ws, ["attest", obligation.id], exec);
+        expect(exit).toBe(3);
+        expect(env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", path: "code", got: "changed_or_unreadable" });
+        expect(spy.mock.calls.length).toBeGreaterThan(1);
+        expect((await readDecision(ws, decision.id)).revision).toBe(decision.revision);
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      await ws.cleanup();
+    }
+  });
+
+  it("falls back to buildCodeSnapshot and succeeds when an unrelated temporary file is created in a probed directory", async () => {
+    await writeUserConfig(s);
+    const { decision, obligation } = await seedDecision(s);
+    const root = await s.root();
+    const spy = vi.spyOn(snapshotMod, "buildCodeSnapshot");
+    const runner = fakeRunner({ main: "vitest-pass", control: "vitest-fail" }, calls);
+    const exec: ExecFn = async (file, args, opts) => {
+      if (opts.env?.FLAREPLAN_NEGATIVE_CONTROL !== "1") {
+        await writeFile(join(s.repo, "unrelated-temp.txt"), "scratch\n");
+      }
+      return runner(file, args, opts);
+    };
+    try {
+      const outcome = await attest(root, obligation.id, { now: NOW, allowRemote: [], exec });
+      expect(outcome.obligation).toMatchObject({ status: "passed", strength: "strong" });
+      expect(calls).toHaveLength(2);
+      expect(spy.mock.calls.length).toBeGreaterThan(1);
+      expect((await readDecision(s, decision.id)).revision).not.toBe(decision.revision);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

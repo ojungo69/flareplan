@@ -151,6 +151,19 @@ export interface ListFilesOptions {
   recursive?: boolean;
   maxEntries?: number;
   maxNotExamined?: number;
+  probedDirs?: Set<string>;
+}
+
+/** Records a repo-relative directory path probed during code collection, skipping escapes and unsafe paths. */
+export function recordProbedDir(probedDirs: Set<string> | undefined, rel: string): void {
+  if (!probedDirs || rel.includes("\0")) return;
+  const norm = rel === "" ? "." : posix.normalize(rel.replaceAll("\\", "/"));
+  if (norm === "" || norm === ".") {
+    probedDirs.add(".");
+    return;
+  }
+  if (norm === ".." || norm.startsWith("../") || norm.startsWith("/") || /^[A-Za-z]:/.test(norm)) return;
+  probedDirs.add(norm);
 }
 
 /**
@@ -198,6 +211,7 @@ export async function listFiles(
     return true;
   };
   const walk = async (rel: string): Promise<void> => {
+    recordProbedDir(opts.probedDirs, rel);
     let entries;
     try {
       entries = await readdir(await safePath(repo, rel), { withFileTypes: true });
@@ -247,7 +261,7 @@ async function isFile(repo: string, rel: string): Promise<boolean | "symlink"> {
  * The repo path a relative import points at: the file itself, `.js` written for a `.ts` source, or an extension
  * or `/index` added. Package imports are not followed; null for those and for data modules (json, wasm, …).
  */
-async function resolveImport(repo: string, from: string, spec: string, notExamined: NotExamined): Promise<string | null> {
+async function resolveImport(repo: string, from: string, spec: string, notExamined: NotExamined, probedDirs?: Set<string>): Promise<string | null> {
   if (spec !== "." && spec !== ".." && !spec.startsWith("./") && !spec.startsWith("../")) {
     // `#x`, `~/x`, `@/x` and `/x` are never npm packages: path aliases (tsconfig paths, package imports) not followed.
     // shortcut: a workspace package (`@acme/db`) looks like any npm package and is skipped without a note.
@@ -265,11 +279,15 @@ async function resolveImport(repo: string, from: string, spec: string, notExamin
   const ext = posix.extname(base);
   const isCode = CODE_EXT.includes(ext);
   // A data module (json, wasm, text) that exists: nothing to parse.
-  if (!isCode && ext !== "" && (await isFile(repo, base)) === true) return null;
+  if (!isCode && ext !== "") {
+    recordProbedDir(probedDirs, posix.dirname(base));
+    if ((await isFile(repo, base)) === true) return null;
+  }
   const candidates = isCode
     ? [base, ...(JS_TO_TS[ext] ?? []).map((e) => base.slice(0, -ext.length) + e)]
     : [...CODE_EXT.map((e) => base + e), ...CODE_EXT.map((e) => `${base}/index${e}`), `${base}.d.ts`];
   for (const c of candidates) {
+    recordProbedDir(probedDirs, posix.dirname(c));
     const found = await isFile(repo, c);
     if (found === "symlink") {
       notExamined.push({ item: c.slice(0, 300), reason: "outside_root" });
@@ -298,6 +316,7 @@ export async function walkSources(
   entryEnvs?: ReadonlyMap<string, readonly number[]>,
   /** Per entrypoint, its config labels and raw text, null where the text must not be shown (showsHomePath). */
   entryLabels?: ReadonlyMap<string, readonly { label: string; raw: string | null }[]>,
+  probedDirs?: Set<string>,
 ): Promise<{
   files: { path: string; text: string }[];
   parsed: ParsedFile[];
@@ -342,7 +361,7 @@ export async function walkSources(
       addFileCohort(e, internCohort(entryEnvs?.get(e) ?? [-1]));
     }
   }
-  let frontier = hasEntries ? entries : await listFiles(repo, ".", isSource, notExamined, limits.maxFiles);
+  let frontier = hasEntries ? entries : await listFiles(repo, ".", isSource, notExamined, limits.maxFiles, undefined, { probedDirs });
   for (let depth = 0; frontier.length > 0; depth++) {
     if (depth > limits.maxDepth) {
       for (const p of frontier) notExamined.push({ item: p, reason: "too_deep" });
@@ -352,6 +371,7 @@ export async function walkSources(
     for (const path of frontier) {
       if (seen.has(path)) continue;
       seen.add(path);
+      recordProbedDir(probedDirs, posix.dirname(path));
       const labels = depth === 0 && hasEntries ? entryLabels?.get(path) : undefined;
       const entryNotes: NotExamined = [];
       const targetNotes = labels && labels.length > 0 ? entryNotes : notExamined;
@@ -385,7 +405,7 @@ export async function walkSources(
       if (!hasEntries) continue;
       const edges = new Map<string, string>();
       for (const spec of r.imports) {
-        const target = await resolveImport(repo, r.path, spec, notExamined);
+        const target = await resolveImport(repo, r.path, spec, notExamined, probedDirs);
         if (target !== null) edges.set(spec, target);
       }
       if (edges.size > 0) resolvedImports.set(r.path, edges);
@@ -434,7 +454,7 @@ export async function walkSources(
         if (!edges) {
           edges = new Map();
           for (const { spec } of specs) {
-            const target = await resolveImport(repo, file, spec, notExamined);
+            const target = await resolveImport(repo, file, spec, notExamined, probedDirs);
             if (target !== null) edges.set(spec, target);
           }
           byKind.set(kind, edges);
