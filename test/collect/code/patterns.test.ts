@@ -1635,6 +1635,130 @@ describe("kv.flag-read cache time only from a var that feeds the flag's cache", 
       }`;
     expect(flag(text)).toMatchObject({ cache_ms_var: "KILL_SWITCH_CACHE_MS" });
   });
+
+  describe("cache-hit mutation conditionality and linear scaling", () => {
+    const multiFieldFlag = (hitBody: string) =>
+      scan(
+        `let cached: { at: number; hardAt: number; value: string } | null = null;
+        export async function readSwitch(env: Env, cond: boolean, mode: string) {
+          if (
+            cached &&
+            Date.now() - cached.at < Number(env.KILL_SWITCH_CACHE_MS) &&
+            Date.now() - cached.hardAt < Number(env.MAX_CACHE_MS)
+          ) {
+            ${hitBody}
+          }
+          const value = await env.FLAGS.get("kill-switch");
+          cached = { at: Date.now(), hardAt: Date.now(), value };
+          return value;
+        }`,
+        { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var", MAX_CACHE_MS: "var" },
+      ).facts.find((f) => f.kind === "kv.flag-read");
+
+    it("treats a cache-hit mutation after if (cond) return as conditional", () => {
+      const fact = multiFieldFlag(`
+        if (cond) return cached.value;
+        cached.at = Date.now();
+        return cached.value;
+      `);
+      expect(fact).toMatchObject({ cache_ms_var: null });
+    });
+
+    it("treats a cache-hit mutation after throw as conditional", () => {
+      const fact = multiFieldFlag(`
+        if (cond) throw new Error("abort");
+        cached.at = Date.now();
+        return cached.value;
+      `);
+      expect(fact).toMatchObject({ cache_ms_var: null });
+    });
+
+    it("does not treat a return or throw inside a nested function as an early exit of the cache-hit block", () => {
+      const fact = multiFieldFlag(`
+        const helper = (x: boolean) => {
+          if (x) return 1;
+          throw new Error("nested");
+        };
+        const other = function (x: boolean) {
+          if (x) return 2;
+        };
+        cached.at = Date.now();
+        return cached.value;
+      `);
+      expect(fact).toMatchObject({
+        cache_ms_var: "MAX_CACHE_MS",
+        cache_ms_nonzero_vars: ["KILL_SWITCH_CACHE_MS"],
+      });
+    });
+
+    it("handles SwitchCase blocks and SwitchCase.test without misclassifying conditional mutations", () => {
+      const fact = multiFieldFlag(`
+        switch (mode) {
+          case "a":
+            if (cond) return cached.value;
+            cached.at = Date.now();
+            return cached.value;
+          case (cached.at = Date.now(), "b"):
+            return cached.value;
+          default:
+            return cached.value;
+        }
+      `);
+      expect(fact).toMatchObject({ cache_ms_var: null });
+    });
+
+    it("scales linearly on 200-statement and 400-statement cache-hit blocks", () => {
+      const buildBlock = (stmtCount: number) => {
+        const padding = Array.from(
+          { length: stmtCount },
+          (_, i) => `const v${i} = (cond ? ${i} : ${i + 1}) + ${i};`,
+        ).join("\n");
+        return `let cached: { at: number; hardAt: number; value: string } | null = null;
+        export async function readSwitch(env: Env, cond: boolean) {
+          if (
+            cached &&
+            Date.now() - cached.at < Number(env.KILL_SWITCH_CACHE_MS) &&
+            Date.now() - cached.hardAt < Number(env.MAX_CACHE_MS)
+          ) {
+            ${padding}
+            cached.at = Date.now();
+            return cached.value;
+          }
+          const value = await env.FLAGS.get("kill-switch");
+          cached = { at: Date.now(), hardAt: Date.now(), value };
+          return value;
+        }`;
+      };
+
+      const kinds: BindingKinds = { FLAGS: "kv", KILL_SWITCH_CACHE_MS: "var", MAX_CACHE_MS: "var" };
+      const code200 = buildBlock(200);
+      const code400 = buildBlock(400);
+
+      // Warm up JIT and parser caches before timing.
+      scan(code200, kinds);
+
+      const measure = (code: string) => {
+        const start = performance.now();
+        const r = scan(code, kinds);
+        const elapsed = performance.now() - start;
+        return { elapsed, fact: r.facts.find((f) => f.kind === "kv.flag-read") };
+      };
+
+      const res200 = measure(code200);
+      const res400 = measure(code400);
+
+      expect(res200.fact).toMatchObject({
+        cache_ms_var: "MAX_CACHE_MS",
+        cache_ms_nonzero_vars: ["KILL_SWITCH_CACHE_MS"],
+      });
+      expect(res400.fact).toMatchObject({
+        cache_ms_var: "MAX_CACHE_MS",
+        cache_ms_nonzero_vars: ["KILL_SWITCH_CACHE_MS"],
+      });
+      // Linear scaling: 400 statements should stay well under quadratic (~4x) growth and fast in absolute terms.
+      expect(res400.elapsed).toBeLessThan(Math.max(res200.elapsed * 3.2, 100));
+    });
+  });
 });
 
 // A name means its innermost declaration: a parameter, a caught error or a block's local is that value, never the env
