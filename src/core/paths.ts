@@ -115,11 +115,11 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
 
 /** Joins `rel` under `root` after rejecting escapes; every existing component must be a real directory (or the final file). */
 export async function safePath(root: string, rel: string): Promise<string> {
-  const parts = rel.split("/").filter((p) => p !== "" && p !== ".");
+  const parts = rel.split(/[\\/]/).filter((p) => p !== "" && p !== ".");
   if (rel.includes("\0") || isAbsolute(rel) || parts.includes("..")) {
     throw new FlareplanError("E_OUT_OF_ROOT", { got: rel, expected: "a relative path inside the state root" });
   }
-  if (rel.startsWith("\\") || /^[A-Za-z]:/.test(rel)) {
+  if (rel.startsWith("/") || rel.startsWith("\\") || /^[A-Za-z]:/.test(rel)) {
     throw new FlareplanError("E_OUT_OF_ROOT", { got: rel, expected: "a relative path inside the state root" });
   }
   let cur = root;

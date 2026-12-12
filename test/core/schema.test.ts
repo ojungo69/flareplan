@@ -162,8 +162,15 @@ describe("refinements", () => {
     expect(SfId.safeParse("REQ-kv-no-atomic").success).toBe(false);
     expect(SfId.safeParse(`SF-${"a".repeat(80)}`).success).toBe(false);
     expect(RelPath.safeParse("src/index.ts").success).toBe(true);
+    expect(RelPath.safeParse("src\\index.ts").success).toBe(true);
     expect(RelPath.safeParse("/etc/passwd").success).toBe(false);
     expect(RelPath.safeParse("src/../../x").success).toBe(false);
+    expect(RelPath.safeParse("..\\..\\outside.json").success).toBe(false);
+    expect(RelPath.safeParse("a\\..\\..\\x").success).toBe(false);
+    expect(RelPath.safeParse("a/..\\../x").success).toBe(false);
+    expect(RelPath.safeParse("\\unc\\path").success).toBe(false);
+    expect(RelPath.safeParse("C:\\temp\\x").success).toBe(false);
+    expect(RelPath.safeParse("a\0b").success).toBe(false);
   });
 
   it("requires every usage scenario but only the metrics in use", () => {

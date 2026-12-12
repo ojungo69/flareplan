@@ -40,7 +40,10 @@ export const RelPath = z
   .string()
   .min(1)
   .max(512)
-  .refine((p) => !p.startsWith("/") && !p.split("/").includes(".."), { message: "a relative path without .. segments" });
+  .refine(
+    (p) => !p.includes("\0") && !p.startsWith("/") && !p.startsWith("\\") && !/^[A-Za-z]:/.test(p) && !p.split(/[\\/]/).includes(".."),
+    { message: "a relative path without .. segments" },
+  );
 export type RelPath = z.infer<typeof RelPath>;
 
 export const Loc = z.object({ file: RelPath, line: z.int().min(1), column: z.int().min(0) });

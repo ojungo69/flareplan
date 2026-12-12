@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { containsHomePath, holdsHomePath, setHome, showsHomePath } from "../../src/core/home-path.ts";
+import { containsHomePath, holdsHomePath, resolveConfigPath, setHome, showsHomePath } from "../../src/core/home-path.ts";
 
 // The process's own home is a fixed one here, so no test depends on the machine it runs on (review of PR #19, CR6).
 const OWN_HOME = "/srv/profiles/fixture-own";
@@ -168,6 +168,16 @@ describe("the display check, as JSON's last redaction pass prints a value", () =
     expect(showsHomePath(".\t./Users/a/sk-abcdefghij\tklmnopqrst", ".")).toBe(true);
     expect(showsHomePath("src/..\t/../Users/a/sk-abcdefghij\tklmnopqrst", ".")).toBe(true);
     expect(showsHomePath("home/index.ts", ".")).toBe(false);
+  });
+});
+
+describe("resolveConfigPath", () => {
+  it("normalizes Windows backslashes in relative config paths", () => {
+    expect(resolveConfigPath(".", "src\\index.ts")).toBe("src/index.ts");
+    expect(resolveConfigPath("apps/web", "src\\index.ts")).toBe("apps/web/src/index.ts");
+    expect(resolveConfigPath(".", "..\\..\\outside.json")).toBe("../../outside.json");
+    expect(resolveConfigPath(".", "a\\..\\..\\outside.json")).toBe("../outside.json");
+    expect(resolveConfigPath(".", "a/..\\../outside.json")).toBe("../outside.json");
   });
 });
 

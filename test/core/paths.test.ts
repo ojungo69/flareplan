@@ -128,7 +128,30 @@ describe("safePath", () => {
     expect(await codeOf(safePath(root, "ledger/x.json"))).toBe("E_SYMLINK");
   });
 
-  it.each([["../x"], ["a/../../x"], ["/etc/passwd"], ["a\0b"]])("throws E_OUT_OF_ROOT for %j", async (rel) => {
+  it("returns the joined path for valid Windows relative paths", async () => {
+    const root = join(repo, ".flareplan");
+    expect(await safePath(root, "src\\index.ts")).toBe(join(root, "src", "index.ts"));
+  });
+
+  it("throws E_SYMLINK when an intermediate component is a symlink referenced via backslashes", async () => {
+    const root = join(repo, ".flareplan");
+    await mkdir(join(root, "ledger"), { recursive: true });
+    await symlink(outside, join(root, "ledger", "decisions"));
+    expect(await codeOf(safePath(root, "ledger\\decisions\\DEC-a-1234.json"))).toBe("E_SYMLINK");
+  });
+
+  it.each([
+    ["../x"],
+    ["a/../../x"],
+    ["/etc/passwd"],
+    ["a\0b"],
+    ["..\\x"],
+    ["..\\..\\outside.json"],
+    ["a\\..\\..\\x"],
+    ["a/..\\../x"],
+    ["\\unc\\path"],
+    ["C:\\temp\\x"],
+  ])("throws E_OUT_OF_ROOT for %j", async (rel) => {
     expect(await codeOf(safePath(join(repo, ".flareplan"), rel))).toBe("E_OUT_OF_ROOT");
   });
 });
