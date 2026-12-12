@@ -33,7 +33,7 @@ it("can pass every packaged listing through the public comparison command withou
       expect(page.next_offset === null || page.next_offset > offset).toBe(true);
       offset = page.next_offset;
     }
-    expect(ids.length).toBe(total);
+    expect(ids).toHaveLength(total);
     expect(new Set(ids).size).toBe(total);
     expect(ids).toEqual(expect.arrayContaining(["sandbox", "product:rdp"]));
     for (let i = 0; i < ids.length; i += 5) {

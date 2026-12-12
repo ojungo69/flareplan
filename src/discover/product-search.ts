@@ -55,5 +55,5 @@ export function searchProducts(products: IndexedProduct[], terms: LocalQuery): I
     return score ? [{ product, score }] : [];
   });
   // The inventory is in slug order, so stable sort retains a reproducible tie break for pagination.
-  return ranked.sort((a, b) => b.score - a.score).map((record) => record.product);
+  return ranked.toSorted((a, b) => b.score - a.score).map((record) => record.product);
 }

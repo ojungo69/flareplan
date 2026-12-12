@@ -69,7 +69,22 @@ export function listingText(raw: string): string {
   return containsHomePath(raw) || !isShareableSourceText(text) ? "" : shownText(text);
 }
 
-const LLMS_ENTRY = /^\s*[-*] \[([^\]\r\n]{1,200})\]\((?:https:\/\/developers\.cloudflare\.com)?\/([^)\s]{1,480})\/llms\.txt\)(?:\s*:\s*(.*))?\s*$/;
+const LLMS_ENTRY = /^[-*] \[([^\]\r\n]{1,200})\]\((?:https:\/\/developers\.cloudflare\.com)?\/([^)\s]{1,480})\/llms\.txt\)/;
+
+/** Parse the bounded link before trimming its independent, potentially long description. */
+function llmsListing(line: string, category: string): Listing | undefined {
+  const entry = line.trim();
+  const hit = LLMS_ENTRY.exec(entry);
+  if (!hit) return undefined;
+  const suffix = entry.slice(hit[0].length).trimStart();
+  if (suffix && !suffix.startsWith(":")) return undefined;
+  const description = suffix.slice(1).trim();
+  if (/[\r\n\u2028\u2029]/u.test(description)) return undefined;
+  const slug = hit[2]!;
+  const name = listingText(hit[1]!);
+  if (!isProductSlug(slug) || !shownAsIs(DOCS + slug + "/llms.txt") || !name) return undefined;
+  return { slug, name, description: listingText(description), category };
+}
 
 function directoryRows(body: string) {
   const lines: string[] = [];
@@ -124,13 +139,8 @@ export function readListings(source: SourceName, body: string): { rows: Listing[
     if (line.startsWith("## ")) category = listingText(line.slice(3));
     if (!/^\s*[-*]\s+\[/.test(line)) continue;
     count++;
-    const hit = LLMS_ENTRY.exec(line);
-    if (!hit) continue;
-    const slug = hit[2]!;
-    const name = listingText(hit[1]!);
-    if (isProductSlug(slug) && shownAsIs(DOCS + slug + "/llms.txt") && name) {
-      rows.push({ slug, name, description: listingText(hit[3] ?? ""), category });
-    }
+    const row = llmsListing(line, category);
+    if (row) rows.push(row);
   }
   return { rows, skipped: count - rows.length };
 }

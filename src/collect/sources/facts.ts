@@ -8,7 +8,7 @@ import { makeAction } from "../../core/actions.ts";
 import { canonicalize, type Digest, digestText } from "../../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../../core/errors.ts";
 import { ID_SUFFIX_LEN, LEGACY_ID_SUFFIX_LEN, legacyId, makeId } from "../../core/ids.ts";
-import type { Fetcher } from "../../core/io.ts";
+import { readInOrder, type Fetcher } from "../../core/io.ts";
 import type { Ledger, RecordContent } from "../../core/ledger.ts";
 import { containsHomePath } from "../../core/paths.ts";
 import { cleanStoredReason, type StoredReasonRedactOpts } from "../../core/redact.ts";
@@ -571,19 +571,16 @@ export async function syncFacts(ledger: Ledger, fetcher: Fetcher, now: string): 
     const targets = facts.filter((x) => rev.has(x.id) || cited.has(x.id));
     const fetchTargets = targets.filter((x) => !x.retired);
     // Distinct pages are fetched a few at a time (one docs host: not more), then judged in order below.
-    const queue = [...new Set(fetchTargets.map((x) => x.url))];
-    await Promise.all(
-      Array.from({ length: Math.min(FETCH_CONCURRENCY, queue.length) }, async () => {
-        for (let url = queue.shift(); url !== undefined; url = queue.shift()) await reads.pageOf(url);
-      }),
-    );
+    const urls = new Set(fetchTargets.map((x) => x.url));
+    const queue = urls.values();
+    await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, urls.size) }, () => readInOrder(queue, reads.pageOf)));
     const next = new Map(facts.map((x) => [x.id, x]));
     const reasons = new Map<string, string>();
-    for (const fact of targets) {
+    await readInOrder(targets.values(), async fact => {
       if (fact.retired) {
         next.set(fact.id, { ...fact, freshness: "stale", needs_review: false });
         reasons.set(fact.id, "retired");
-        continue;
+        return;
       }
       const page = await reads.forFact(fact);
       let after: SourceFact | undefined;
@@ -595,7 +592,7 @@ export async function syncFacts(ledger: Ledger, fetcher: Fetcher, now: string): 
       if (after === undefined) reasons.set(fact.id, "reason" in page ? page.reason : "unreadable_page");
       else if (after.freshness === "unavailable") reasons.set(fact.id, "private_source_text");
       next.set(fact.id, after ?? { ...fact, freshness: "unavailable" });
-    }
+    });
     for (const topic of new Set(targets.map(topicOf))) {
       for (const [id, freshness] of markConflicts([...next.values()], topic)) next.set(id, { ...next.get(id)!, freshness });
     }

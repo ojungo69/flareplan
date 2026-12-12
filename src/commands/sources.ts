@@ -74,6 +74,9 @@ export const sources: Command = (argv, ctx) =>
       const visible = lines.filter(l => isShareableSourceText(l.heading) && isShareableSourceText(l.text));
       const untrusted: Untrusted[] = visible.slice(0, MAX_LINES).map((l) => ({ source: `${url.href}#${l.heading}`, provenance: "documented", text: l.text }));
       const what = grep === undefined ? "headings" : "matching sentences";
+      const summary = [`${lines.length} ${what}`];
+      if (visible.length < lines.length) summary.push(`${lines.length - visible.length} private entries withheld`);
+      if (visible.length > MAX_LINES) summary.push(`first ${MAX_LINES} in untrusted`);
       return {
         parts: {
           results: [{ url: url.href, [grep === undefined ? "headings" : "matches"]: lines.length, suspicious_content: isSuspicious(body),
@@ -82,7 +85,7 @@ export const sources: Command = (argv, ctx) =>
           actions: [],
           errors: [],
           untrusted,
-          summary: `${lines.length} ${what}${visible.length < lines.length ? `, ${lines.length - visible.length} private entries withheld` : ""}${visible.length > MAX_LINES ? `, first ${MAX_LINES} in untrusted` : ""}`,
+          summary: summary.join(", "),
         },
       };
     }

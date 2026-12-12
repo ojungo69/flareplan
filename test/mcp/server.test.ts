@@ -7,6 +7,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Envelope } from "../../src/core/schema/actions.ts";
+import { startupOptions } from "../../src/mcp/context.ts";
 
 const entry = fileURLToPath(new URL("../../src/mcp.ts", import.meta.url));
 let tmp: string;
@@ -95,6 +96,12 @@ describe("local MCP stdio", () => {
     expect(searched.e.actions.length).toBeGreaterThan(0);
     expect(await readdir(tmp)).toContain("attempted-network");
     expect(await readdir(tmp)).not.toContain("state");
+  });
+
+  it("rejects duplicate startup options before resolving a repository", async () => {
+    const missing = join(tmp, "missing");
+    await expect(startupOptions(["--repo", missing, "--repo", repo])).rejects.toThrow("Unknown or repeated option");
+    await expect(startupOptions(["--repo", missing, "--allow-network", "--allow-network"])).rejects.toThrow("Unknown or repeated option");
   });
 
   it("refuses startup flags that grant account access without writing to the protocol stream", () => {

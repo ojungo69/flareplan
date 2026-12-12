@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { fixtureFetcher } from "../../src/collect/sources/fetcher.ts";
 import { DIRECTORY_URL } from "../../src/discover/directory.ts";
-import { LLMS_URL, PORTFOLIO_URL, productOwnsUrl, readProductIndex } from "../../src/discover/product-index.ts";
+import { LLMS_URL, PORTFOLIO_URL, productOwnsUrl, readListings, readProductIndex } from "../../src/discover/product-index.ts";
 
 const docs = "https://developers.cloudflare.com";
 const now = "2026-12-15T12:00:00.000Z";
@@ -128,4 +128,22 @@ it("accepts the selected commercial product's same-slug canonical redirect for a
   expect(requests).toHaveLength(before);
   target = "https://www.cloudflare.com/application-services/products/different/";
   await expect(fetchSourcePage(checked, start)).rejects.toThrow();
+});
+
+it("skips a large malformed llms listing and still reads indented entries with and without a description", () => {
+  const spaces = " ".repeat(64 * 1024);
+  const body = [
+    "## Research",
+    spaces + "- [Malformed](/discard/llms.txt)" + spaces + "unexpected suffix",
+    spaces + "* [Future Archive](https://developers.cloudflare.com/future-archive/llms.txt)" + spaces + ":  Historical records  ",
+    "- [Plain](/plain/llms.txt)  ",
+    "- [Embedded separator](/discard/llms.txt): first\u2028second",
+  ].join("\n");
+  expect(readListings("llms", body)).toEqual({
+    skipped: 2,
+    rows: [
+      { slug: "future-archive", name: "Future Archive", description: "Historical records", category: "Research" },
+      { slug: "plain", name: "Plain", description: "", category: "Research" },
+    ],
+  });
 });

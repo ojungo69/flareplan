@@ -129,7 +129,7 @@ export function createServer(options: McpOptions) {
       tool("sync", "Re-fetch the official sources of recorded facts and update their freshness.", z.strictObject({}), false, true, () => repo("sources", ["sync"]));
     }
   }
-  server.setRequestHandler("tools/list", async () => ({ tools: [...tools.values()].map((tool) => tool.definition) }));
+  server.setRequestHandler("tools/list", () => ({ tools: [...tools.values()].map((tool) => tool.definition) }));
   server.setRequestHandler("tools/call", async (request) => {
     const selected = tools.get(request.params.name);
     if (!selected) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Unknown or unavailable FlarePlan tool.");

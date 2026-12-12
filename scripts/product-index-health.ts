@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { httpFetcher } from "../src/collect/sources/fetcher.ts";
-import type { Fetcher } from "../src/core/io.ts";
+import { readInOrder, type Fetcher } from "../src/core/io.ts";
 import { localQuery } from "../src/discover/product-search.ts";
 import { researchProduct } from "../src/discover/product-research.ts";
 import { readProductIndex, type ProductIndex } from "../src/discover/product-index.ts";
@@ -12,13 +12,16 @@ export async function auditResearch(fetcher: Fetcher, index: ProductIndex, now: 
   const remaining = index.products.values();
   const rows: { slug: string; excerpts: number; related_excerpts: number; pages_read: number; pages_unavailable: number }[] = [];
   const query = localQuery(undefined);
-  await Promise.all(Array.from({ length: Math.min(4, index.products.length) }, async () => {
-    for (const product of remaining) {
+  // Each of the four workers finishes one product before taking the next from the shared iterator.
+  function worker() {
+    return readInOrder(remaining, async product => {
       const result = await researchProduct(fetcher, product, index, query, now);
       const ok = result.pages.filter(page => page.status === "ok").length;
-      rows.push({ slug: product.slug, excerpts: result.excerpts.length, related_excerpts: result.related_excerpts.length, pages_read: ok, pages_unavailable: result.pages.length - ok });
-    }
-  }));
+      rows.push({ slug: product.slug, excerpts: result.excerpts.length, related_excerpts: result.related_excerpts.length,
+        pages_read: ok, pages_unavailable: result.pages.length - ok });
+    });
+  }
+  await Promise.all(Array.from({ length: Math.min(4, index.products.length) }, worker));
   rows.sort((a, b) => a.slug < b.slug ? -1 : Number(a.slug > b.slug));
   return { checked: rows.length, with_excerpts: rows.filter(row => row.excerpts > 0).length,
     related_only: rows.filter(row => row.excerpts === 0 && row.related_excerpts > 0).map(row => row.slug),

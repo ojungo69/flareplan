@@ -20,30 +20,34 @@ export interface McpOptions {
   allowNetwork: boolean;
 }
 
+async function pinRepo(arg: string): Promise<PinnedRepo> {
+  const path = await realpath(resolve(arg));
+  const info = await stat(path, { bigint: true });
+  if (!info.isDirectory()) throw new Error("Invalid repository");
+  return { path, dev: info.dev, ino: info.ino };
+}
+
 export async function startupOptions(argv: string[]): Promise<McpOptions> {
-  let repo: PinnedRepo | undefined;
+  let repoArg: string | undefined;
   let allowNetwork = false;
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === "--allow-network" && !allowNetwork) {
       allowNetwork = true;
-    } else if (flag === "--repo" && !repo) {
+    } else if (flag === "--repo" && repoArg === undefined) {
       const arg = argv[++i];
       if (!arg || arg.startsWith("--")) throw new Error("Invalid repository option");
-      const path = await realpath(resolve(arg));
-      const info = await stat(path, { bigint: true });
-      if (!info.isDirectory()) throw new Error("Invalid repository");
-      repo = { path, dev: info.dev, ino: info.ino };
+      repoArg = arg;
     } else {
       throw new Error("Unknown or repeated option");
     }
   }
+  const repo = repoArg === undefined ? undefined : await pinRepo(repoArg);
   return { repo, allowNetwork };
 }
 
-const denied = async (): Promise<never> => {
-  throw new FlareplanError("E_NOT_ALLOWED", { expected: "an operation enabled for this server" });
-};
+const denied = (): Promise<never> =>
+  Promise.reject(new FlareplanError("E_NOT_ALLOWED", { expected: "an operation enabled for this server" }));
 
 function result(text: string): CallToolResult {
   const envelope: Envelope = JSON.parse(text);

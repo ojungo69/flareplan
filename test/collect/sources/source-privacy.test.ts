@@ -103,7 +103,7 @@ it("refuses a private source address before requesting or returning it", async (
     fetcher: async url => { requested.push(url.href); return fixtureFetcher({ [target]: "# Preview" })(url); },
     stdout: s => { output += s; },
   });
-  expect(requested.length).toBe(0);
+  expect(requested).toHaveLength(0);
   expect(output.includes(contact) || output.includes(encodeURIComponent(contact))).toBe(false);
   expect(JSON.parse(output).errors[0]).toMatchObject({ code: "E_FETCH_DENIED", got: "private_source_url" });
 });
@@ -134,6 +134,6 @@ it.each(["section", "quote"] as const)("withholds an old private %s in the fact 
   const report = buildReport(model, [], "en", true, true);
   expect(report.detail?.facts).toContainEqual(expect.objectContaining({ id, source_text: "withheld" }));
   const html = renderReportHtml(report);
-  expect(html.includes(contact)).toBe(false);
+  expect(html).not.toContain(contact);
   expect(html).toContain("private source text withheld");
 });

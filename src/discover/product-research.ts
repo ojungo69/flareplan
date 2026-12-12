@@ -174,9 +174,11 @@ function researchResult(pages: PageRead[], hits: Excerpt[], detail_candidates: n
   const own = rankedExcerpts(hits);
   const secondary = rankedExcerpts(related?.hits ?? []);
   return {
-    pages: pages.map(({ body, ...page }) => ({
-      ...page, suspicious_content: page.status === "ok" ? isSuspicious(body) || (page.scan_limited ? null : false) : null,
-    })),
+    pages: pages.map(({ body, ...page }) => {
+      // Only a complete scan can rule out suspicious content.
+      const noMatch = page.scan_limited ? null : false;
+      return { ...page, suspicious_content: page.status === "ok" ? isSuspicious(body) || noMatch : null };
+    }),
     detail_candidates, documentation_links_total: related?.links?.length ?? null,
     documentation_links: (related?.links ?? []).slice(0, RESEARCH_LIMITS.documentation_links_per_product),
     matched_excerpts: primaryRead ? own.total : null, excerpts: own.shown,
@@ -260,7 +262,7 @@ export async function researchProduct(fetcher: Fetcher, product: IndexedProduct,
   const best: DetailLinks = new Map();
   for (const page of [links, overview]) collectDetailLinks(page, product.url, owned, query, best);
   const candidates = [...best.values()].filter((candidate) => candidate.score || !query.phrase);
-  const selected = candidates.sort((a, b) => b.score - a.score)[0];
+  const selected = candidates.toSorted((a, b) => b.score - a.score)[0];
   let detailUrl = selected?.url;
   if (!detailUrl && overview.status === "unavailable") detailUrl = product.url + "index.md";
   if (detailUrl && (query.phrase || !hits.length)) {

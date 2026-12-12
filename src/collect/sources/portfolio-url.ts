@@ -10,7 +10,7 @@ export function isPortfolioPath(path: string): boolean {
 /** An issuer's same-offering canonical route, reached only from its eligible public landing page. */
 export function isPortfolioCanonicalRedirect(source: URL | undefined, target: URL): boolean {
   if (source?.origin !== "https://www.cloudflare.com" || target.origin !== source.origin) return false;
-  const slug = source.pathname.match(/^\/products\/([^/]+)\/?$/)?.[1];
+  const slug = /^\/products\/([^/]+)\/?$/.exec(source.pathname)?.[1];
   return !!slug && isPortfolioSlug(slug) && !target.search && !target.username && !target.password
     && target.pathname.replace(/\/$/, "") === "/application-services/products/" + slug;
 }
