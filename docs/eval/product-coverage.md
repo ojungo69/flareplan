@@ -31,3 +31,14 @@ a follow-up Action for every listing-only result.
 [Docs Directory](https://developers.cloudflare.com/directory/),
 [global documentation index](https://developers.cloudflare.com/llms.txt),
 [commercial portfolio](https://www.cloudflare.com/products/).
+
+## Blog and release announcements
+
+The 0.4.0 public CLI also checked for announcements on December 12. The recent Blog RSS held 20 items. Searching their titles and summaries for `packfiles` found zero matches. Searching the visible article text in the same feed found one. The result identified a body match in Cloudflare's December 10 article about scaling Git storage. [Cloudflare Blog article](https://blog.cloudflare.com/scaling-artifacts-to-40-million-repos/)
+
+An archive search for `control plane` read all five official article sitemaps. They contained 3,716 distinct article URLs outside the language-specific paths. The first request checked 20 RSS items and 14 additional article pages. It found Cloudflare's October 13 D1 article, which had fallen out of that RSS feed. The date came from the article's publication metadata. Sitemap modification times determine the order in which pages are considered. [D1 article](https://blog.cloudflare.com/d1-control-plane/) · [Blog sitemaps](https://blog.cloudflare.com/sitemap.xml)
+
+The same request read 100 Developer Changelog entries across four pages and examined 500 Wrangler releases. Each source reports its own status, limits and match count. `primary_examined` and `primary_scan_limited` describe the original feed or changelog separately from the articles added by the archive. The CLI can withhold text it cannot safely show. Finding a URL, reading a bounded portion of its prose and verifying a project's required capability are separate observations. [Developer Changelog](https://developers.cloudflare.com/changelog/) · [Wrangler release notes](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md)
+
+
+With the query `Workers`, the second Blog archive page read 24 more articles and matched seven. The first five matches and the two at publication offset 5 were available separately. The Blog reported a third archive page. A separate regression followed every continuation of a fixed 57-article fixture through both the CLI and stdio MCP and compared the returned stable IDs.

@@ -18,7 +18,7 @@ import type { StateRoot } from "../core/paths.ts";
 /** Stdin carries Write's whole content and the tool's response, so the cap is in megabytes. */
 export const MAX_STDIN_BYTES = 8 * 1024 * 1024;
 /**
- * Counted from process start; plugin/hooks/hooks.json gives each hook 10 s.
+ * Counted from process start; plugin/hooks/claude.json gives each hook 10 s.
  * shortcut: a timer, so long synchronous work (rules over a huge repository) can run past it, and Claude Code's
  * timeout then cancels the hook, output and all; run planNext in a child process if that shows up.
  */

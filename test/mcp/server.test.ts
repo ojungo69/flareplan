@@ -99,6 +99,21 @@ describe("local MCP stdio", () => {
     expect(await readdir(tmp)).not.toContain("state");
   });
 
+  it("routes archive searches through network-enabled MCP and refuses them offline", async () => {
+    const offline = await connect([]);
+    const refused = await call(offline, "products", { query: "vault", archive: true });
+    expect(refused.e.errors[0]?.code).toBe("E_NOT_ALLOWED");
+    const client = await connect(["--allow-network"]);
+    const filters = { query: "vault", archive: true, archive_page: 2, publication_offset: 5 };
+    const expected = { updates: { mode: "archive", offset: 5, sources: expect.arrayContaining([expect.objectContaining({ source: "blog", archive: expect.objectContaining({ page: 2 }) })]) } };
+    expect((await call(client, "products", filters)).e.results[0]).toMatchObject(expected);
+    const workspace = await connect(["--allow-network", "--repo", repo]);
+    const started = await call(workspace, "start", { requirement: "Store releases" });
+    const { requirement } = started.e.results[0] as { requirement: string };
+    expect((await call(workspace, "discover", { ...filters, requirement })).e.results.at(-1)).toMatchObject(expected);
+    expect((await call(workspace, "changes", filters)).e.results.at(-1)).toMatchObject(expected);
+  });
+
   it("rejects duplicate startup options before resolving a repository", async () => {
     const missing = join(tmp, "missing");
     await expect(startupOptions(["--repo", missing, "--repo", repo])).rejects.toThrow("Unknown or repeated option");

@@ -1,44 +1,66 @@
-# FlarePlan plugin for Claude Code
+# FlarePlan agent plugin
 
-FlarePlan helps choose Cloudflare services, records the evidence behind project decisions and rechecks
-them when a premise changes. This Claude Code plugin adds the `flareplan` skill and two optional hooks.
-Its shell launcher, `scripts/flareplan`, runs the CLI supplied by the same checkout or npm package.
-The npm package also includes `flareplan-mcp` for clients with local MCP support. Use Node.js 22.18 or later.
+Ask your coding agent to compare Cloudflare services for a requirement and show its sources. Codex, Claude
+Code, Grok Build and Antigravity load the same `flareplan` skill and start a local MCP server. The plugin
+enables public network research. Project files and account resources are outside this connection.
+[Installation for each client](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md)
 
-Install the package, add its directory as a Claude Code marketplace and enable the plugin.
+## Install from a checkout
+
+Use Node.js 22.18 or later. From a FlarePlan checkout containing this plugin, install its dependencies
+and put its launchers on the search path of the shell that will start the client.
 
 ```sh
-npm install -g flareplan
-claude plugin marketplace add "$(npm root -g)/flareplan"
+pnpm install --frozen-lockfile
+export FLAREPLAN_PLUGIN_DIR="$PWD/plugin"
+export PATH="$FLAREPLAN_PLUGIN_DIR/scripts:$PATH"
+```
+
+For Codex, add the checkout as a marketplace and install FlarePlan.
+
+```sh
+codex plugin marketplace add "$PWD"
+codex plugin add flareplan@flareplan
+```
+
+For Claude Code, run the corresponding installer, then open a new session.
+
+```sh
+claude plugin marketplace add "$PWD"
 claude plugin install flareplan@flareplan
 ```
 
-A marketplace added from the git repository copies only this folder, without the CLI, so the launcher stops and
-says how to install it as above.
+You can also add the Git repository as the marketplace. The host then copies the plugin into its cache.
+Keep the installed `flareplan-mcp` executable on the client's search path. Source dependencies and CLI
+binaries are provided by the checkout or installed FlarePlan package.
 
 ## Research a Cloudflare choice
 
-Ask Claude to find services for a requirement, for example, “Compare Cloudflare options for serving image
-files, cite the product documentation and check recent announcements.” The skill searches the official
-product indexes, compares candidate documentation and checks the Cloudflare Changelog, Blog and Wrangler
-release notes for recent changes. It identifies coverage gaps and distinguishes a listing or announcement
-from a verified fact linked to a capability. Projects can use both built-in associations and associations
-a person reviews against the product's official documentation. [FlarePlan skill](skills/flareplan/SKILL.md)
+Ask, “Which Cloudflare services could handle isolated code execution? Check recent launches and explain
+which constraints the sources verify.” The skill searches the public product indexes and compares the
+candidates' documentation. For a launch or capability change, it can search the Blog archive, additional
+Changelog pages and Wrangler releases. Each result reports the sources and dates covered.
+[FlarePlan skill](skills/flareplan/SKILL.md)
 
-When the client offers `flareplan_products` and `flareplan_compare`, it can do this research through MCP.
-Start the server with `--allow-network` to read live public documentation or announcements. Its default
-is the bundled offline index. Add `--repo` and the project directory to work with recorded requirements,
-evidence and decisions. [Connect Claude Code, Codex CLI, Grok Build or Antigravity CLI](../docs/mcp-clients.md)
+The plugin exposes `flareplan_products` and `flareplan_compare`. To use a packaged snapshot offline or
+register a server for a specific project, see the [MCP client guide](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md).
 
-## Hooks
+## Optional Claude Code hooks
 
-The plugin has two hooks (`hooks/hooks.json`):
+Run this command from the Worker project, using the `FLAREPLAN_PLUGIN_DIR` path set above. Loading the
+plugin directly from a FlarePlan checkout with dependencies installed, or from its installed npm package,
+puts the CLI and hook code beside the plugin. A detached Git marketplace copy supports the skill and MCP
+tools. The hooks in a detached copy exit quietly because their runtime is outside that copy.
 
-- **SessionStart**: gives Claude the open FlarePlan items when a session starts: the counts and up to five items,
-  as IDs and template names (see `flareplan next --brief`).
-- **PostToolUse** (Edit and Write): when Claude edits a file that a recorded decision depends on (the file of one
-  of its code keys, or an obligation's test file), it names the decision and tells Claude to run `flareplan check`
-  before finishing.
+```sh
+claude --plugin-dir "$FLAREPLAN_PLUGIN_DIR"
+```
+
+Only Claude Code registers the two commands in `hooks/claude.json`.
+
+- **SessionStart** gives Claude the counts and up to five IDs and template names for open FlarePlan items.
+- **PostToolUse** runs after Edit and Write. If the file is a recorded decision input, it names the decision
+  so Claude can run `flareplan check`.
 
 They do nothing until you trust the repository. Run `flareplan trust` yourself, in a terminal, in the repository:
 it records the repository and the digest of its `.flareplan/flareplan.yaml` in `~/.flareplan/config.json`. When
@@ -50,7 +72,7 @@ never yields (rules over a very large repository) can run past it; Claude Code's
 hook and its output. They never pass text from the repository (resource names, quotes, config strings) to Claude,
 only IDs and fixed words. One channel stays: an ID is built from the keys the repository chose, so it can carry
 lower-case words, digits and hyphens (at most 80 characters, e.g. `REQ-some-key`); the text around the IDs is
-fixed. They never write in the repository; in a trusted one they keep FlarePlan's private state and check cache
+fixed. In a trusted repository they keep FlarePlan's private state and check cache
 under `~/.flareplan/state/`, as the CLI does.
 
 When Claude's working directory is below the repository root, the commands the hooks name carry `--repo ..` (the

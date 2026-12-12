@@ -12,14 +12,25 @@ import { shareable } from "./inputs.ts";
 
 const query = z.string().trim().min(1).max(300);
 const slug = z.string().min(1).max(500).refine(isProductId).describe("A listing ID returned by flareplan_products, such as d1 or product:rdp.");
+const archiveFilters = {
+  archive: z.boolean().optional().describe("Also read the first four Changelog pages and a page of official Blog articles. Requires --allow-network."),
+  archive_page: z.int().positive().optional().describe("Blog archive page from blog.archive.next_page. Requires archive. Start each page at publication_offset 0."),
+  publication_offset: z.int().nonnegative().optional().describe("Show up to five matching publications per source from this offset, using a source's next_offset and the same query and archive page."),
+};
 const updates = {
+  ...archiveFilters,
   updates: z.boolean().optional().describe("Include recent official announcements."),
   query: z.string().trim().min(1).max(100).optional().describe("Filter the announcements locally."),
 };
-const updatesArgs = ({ query, updates }: { query?: string; updates?: boolean }) => {
-  if (query) return [`--grep=${query}`];
-  return updates ? ["--updates"] : [];
-};
+interface PublicationFilters { query?: string; updates?: boolean; archive?: boolean; archive_page?: number; publication_offset?: number }
+function updatesArgs(filters: PublicationFilters) {
+  const args = filters.query ? [`--grep=${filters.query}`] : [];
+  if (filters.archive) args.push("--archive");
+  else if (filters.updates) args.push("--updates");
+  if (filters.archive_page !== undefined) args.push(`--archive-page=${filters.archive_page}`);
+  if (filters.publication_offset !== undefined) args.push(`--publication-offset=${filters.publication_offset}`);
+  return args;
+}
 
 function schemaOf(schema: z.ZodObject): Tool["inputSchema"] {
   const json = z.toJSONSchema(schema, {
@@ -67,13 +78,13 @@ export function createServer(options: McpOptions) {
   const network = options.allowNetwork;
   const offline = network ? [] : ["--offline"];
   tool("products", "List Cloudflare products, or search by a local requirement. Use offset to page through the listings.", z.strictObject({
-    query: query.optional(), offset: z.int().nonnegative().optional(), limit: z.int().min(1).max(100).optional(),
+    ...archiveFilters, query: query.optional(), offset: z.int().nonnegative().optional(), limit: z.int().min(1).max(100).optional(),
     updates: z.boolean().optional().describe("Also search official announcements for this query. Requires --allow-network."),
-  }), true, network, async ({ query, offset, limit, updates }) => {
-    if (updates && !network) return failure("products", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network to read current announcements" }));
-    if (updates && !query) return failure("products", new FlareplanError("E_VALIDATION", { path: "query", expected: "a search term for current announcements" }));
+  }), true, network, async ({ query, offset, limit, ...filters }) => {
+    if ((filters.updates || filters.archive) && !network) return failure("products", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network to read current announcements" }));
+    if ((filters.updates || filters.archive) && !query) return failure("products", new FlareplanError("E_VALIDATION", { path: "query", expected: "a search term for current announcements" }));
     return invoke(options, "products", [
-      ...(query ? ["search", `--query=${query}`] : ["list"]), ...offline, ...(updates ? ["--updates"] : []),
+      ...(query ? ["search", `--query=${query}`] : ["list"]), ...offline, ...updatesArgs(filters),
       ...(offset === undefined ? [] : [`--offset=${offset}`]), ...(limit === undefined ? [] : [`--limit=${limit}`]),
     ]);
   });
@@ -83,8 +94,8 @@ export function createServer(options: McpOptions) {
 
   if (options.repo) {
     const repo = (cmd: string, args: string[]) => invoke(options, cmd, args, true);
-    function research(command: "discover" | "changes", filters: { updates?: boolean; query?: string }, tail: string[] = []) {
-      if (!network && (filters.updates || filters.query)) return Promise.resolve(failure(command, new FlareplanError("E_NOT_ALLOWED", {
+    function research(command: "discover" | "changes", filters: PublicationFilters, tail: string[] = []) {
+      if (!network && (filters.updates || filters.query || filters.archive)) return Promise.resolve(failure(command, new FlareplanError("E_NOT_ALLOWED", {
         expected: "a server started with --allow-network to read current announcements",
       })));
       return repo(command, [...offline, ...updatesArgs(filters), ...tail]);

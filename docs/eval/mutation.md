@@ -29,6 +29,7 @@ an unmutated copy.
 | `heuristic-pass-untested` | the CheckResult rule that a heuristic pass needs provenance tested is removed, and queues.idempotency passes on a static match (case 05) | `test/core/schema.test.ts`<br>`test/rules/heuristic.test.ts`<br>`evals/dev/05-queue-duplicate-delivery` | killed |
 | `missing-product-after-partial-list` | a product unobserved by partial or offline listings is reported as missing from live indexes | `test/commands/products.test.ts` | killed |
 | `changed-product-evidence-counts` | a previously reviewed product capability still counts after the source context changes | `test/discover/project-catalog.test.ts` | killed |
+| `partial-publication-read-as-complete` | a readable publication hides a failed feed or archive page | `test/collect/sources/publication-archives.test.ts` | killed |
 | `mcp-stale-draft-accepted` | a writer can submit a changed MCP draft with the digest of its old contents | `test/mcp/server.test.ts` | killed |
 
-Killed: 20 of 20.
+Killed: 21 of 21.

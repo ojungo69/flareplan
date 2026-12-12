@@ -17,7 +17,7 @@ const TOKEN40 = /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z]
 const GLOBAL_KEY_HEX = /(?<![A-Za-z0-9_-])(?:[0-9a-f]{37,39}|[0-9a-f]{41,45})(?![A-Za-z0-9_-])/g;
 const GLOBAL_KEY_CTX = /\b((?:x-auth-key|(?:cloudflare|cf)[_-]api[_-](?:key|token))["'`\\]*\s*[:=]\s*["'`\\]*)[0-9a-f]{37,45}(?![A-Za-z0-9_-])/gi;
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Last filter before anything is printed. Account IDs become "<account>"; resource IDs such as KV namespace IDs are kept. */
 export function redactOutput(text: string, known: { accountIds: string[]; canaries?: string[] }): string {

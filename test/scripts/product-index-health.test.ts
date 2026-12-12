@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { monitoredIndexSource } from "../../scripts/product-index-health.ts";
 import { indexHealth } from "../../src/discover/listing-changes.ts";
 import type { ProductIndex } from "../../src/discover/product-index.ts";
 
@@ -29,7 +30,11 @@ it("flags a large count drop even when all parsers returned readable rows", () =
   const before = index(Array.from({ length: 110 }, (_, i) => "service-" + i), false);
   const read = index(["remaining"]);
   expect(read.sources.every(source => source.status === "ok")).toBe(true);
-  expect(indexHealth(before, read)).toMatchObject({ healthy: false, no_longer_listed: null });
+  const report = indexHealth(before, read);
+  expect(report).toMatchObject({ healthy: false, no_longer_listed: null });
+  expect(report.sources.map(monitoredIndexSource)).toContainEqual(expect.objectContaining({
+    source: "directory", status: "ok", packaged_entries: 110, needs_review: true, health_problem: "index_shrank",
+  }));
 });
 
 it("probes every listed identity and reports an unreadable source without printing source content", async () => {

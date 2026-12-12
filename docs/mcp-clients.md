@@ -1,20 +1,79 @@
-# Connect a coding agent to FlarePlan
+# Install FlarePlan in a coding agent
 
-Codex CLI, Claude Code, Grok Build and Google Antigravity CLI can launch the same local
-`flareplan-mcp` executable over standard input and output. Product search and comparison work
-without initializing a project or signing in to Cloudflare.
+The four plugins load the same `flareplan` skill and a local MCP server. Native installations enable public research with `--allow-network`. The client looks for `flareplan-mcp` on its own `PATH`. Cloudflare receives requests for the public pages FlarePlan reads. It receives no search parameters containing the query, requirement or project code.
 
-The registration examples enable live public product research with `--allow-network`. The query stays on your
-machine. Omit that switch to use the packaged snapshot entirely offline.
+## Choose the runtime
 
-Use Node.js 22.18 or later. FlarePlan 0.3.0 introduces the `flareplan-mcp` executable.
-Run `command -v flareplan-mcp` in your terminal to check which executable the client will start.
-If the client has a different `PATH`, use the full path printed by that command. [Installation](../README.md#install)
+Use Node.js 22.18 or later. From the [source installation](../README.md#install), open a terminal in the checkout and run the following commands. The checked-out launchers run the local TypeScript source. Start the agent from a shell that has this `PATH`.
 
-For a source checkout, run `pnpm install --frozen-lockfile` and `pnpm build` in the checkout, then
-use `node /path/to/FlarePlan/dist/mcp.js` as the server command in the examples below.
+```sh
+pnpm install --frozen-lockfile
+export PATH="$PWD/plugin/scripts:$PATH"
+PLUGIN_PACKAGE="$PWD"
+command -v flareplan-mcp
+flareplan --version
+```
 
-## Codex CLI
+An npm package with the 0.4.0 native manifests also works. To use a published version in a separate prefix, run these commands and use the same plugin installation instructions below. Check that the requested version appears in the [published versions](https://www.npmjs.com/package/flareplan?activeTab=versions).
+
+```sh
+RUNTIME_DIR="$HOME/.local/share/flareplan-runtime"
+npm install --prefix "$RUNTIME_DIR" --no-save flareplan@0.4.0
+export PATH="$RUNTIME_DIR/node_modules/.bin:$PATH"
+PLUGIN_PACKAGE="$RUNTIME_DIR/node_modules/flareplan"
+flareplan --version
+```
+
+A graphical client needs the runtime on the path it inherits at startup. The manual MCP settings below also accept the absolute executable path printed by `command -v flareplan-mcp`.
+
+## Register the native plugin
+
+Use the instructions for your client, restart the session, and ask it to search for `r2` with FlarePlan. Product search and comparison need no Cloudflare credentials or initialized project.
+
+### Codex
+
+```sh
+codex plugin marketplace add "$PLUGIN_PACKAGE"
+codex plugin add flareplan@flareplan
+codex plugin list
+```
+
+Codex reads FlarePlan's portable plugin manifest, skill and `mcp.json`. The registered public tools are `flareplan_products` and `flareplan_compare`. [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins)
+
+### Claude Code
+
+```sh
+claude plugin marketplace add "$PLUGIN_PACKAGE"
+claude plugin install flareplan@flareplan
+claude plugin list
+```
+
+The skill is `flareplan:flareplan`. Claude's optional hooks require a trusted project and a complete runtime alongside the plugin. For a detached Git marketplace copy, the skill and MCP remain available. To use the hooks, launch `claude --plugin-dir "$PLUGIN_PACKAGE/plugin"` against the complete checkout or installed package. [Claude plugin guide](../plugin/README.md)
+
+### Grok Build
+
+```sh
+grok plugin install "$PLUGIN_PACKAGE/plugin" --trust
+grok inspect --json
+grok mcp list-tools flareplan
+```
+
+`--trust` approves the directory you supply. The inspection shows that the skill and MCP server came from the plugin. A manually configured MCP entry also named `flareplan` takes precedence. Give an intentional project-specific registration its own name, such as `flareplan-project`. [Grok plugin guide](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/09-plugins.md)
+
+### Antigravity
+
+```sh
+agy plugin install "$PLUGIN_PACKAGE/plugin"
+agy plugin list --json
+```
+
+Antigravity discovers the skill and the `flareplan` server from its native plugin configuration. Its tool caller uses server name `flareplan_flareplan`. Use the plugin list to inspect this installation. [Antigravity plugin guide](https://antigravity.google/docs/build-plugins/)
+
+## Manual MCP registration
+
+For an offline server, omit `--allow-network`. For decision records, add `--repo` followed by the absolute path to that project. Give it a distinct name if the plugin already supplies the public tools. The examples below register the public research server by itself.
+
+### Codex CLI MCP
 
 Register the server in your Codex configuration, then inspect the entry.
 
@@ -26,7 +85,7 @@ codex mcp get flareplan
 Start a Codex session and open `/mcp` to inspect the tools. For a shared project configuration,
 Codex also reads `.codex/config.toml` in a trusted project. [Codex MCP guide](https://developers.openai.com/codex/extend/mcp)
 
-## Claude Code
+### Claude Code MCP
 
 Run these commands in the project where you want to use FlarePlan. The local scope registers it for
 your use in that project. The second command checks the server connection.
@@ -36,11 +95,9 @@ claude mcp add --transport stdio --scope local flareplan -- flareplan-mcp --allo
 claude mcp get flareplan
 ```
 
-Open `/mcp` inside Claude Code to inspect the tools. You can also install the FlarePlan Claude Code
-plugin for its skill and optional hooks. [Claude Code MCP guide](https://code.claude.com/docs/en/mcp) ·
-[FlarePlan plugin](../plugin/README.md)
+Open `/mcp` inside Claude Code to inspect the tools. [Claude Code MCP guide](https://code.claude.com/docs/en/mcp)
 
-## Grok Build
+### Grok Build MCP
 
 From your trusted project, register the server in `.grok/config.toml`. The connectivity check and
 tool listing both start the configured server.
@@ -54,7 +111,7 @@ grok mcp list-tools flareplan
 If Grok reports that the folder is untrusted, review the project configuration and trust the
 folder in Grok before checking again. [Grok Build MCP guide](https://docs.grok.com/build/features/mcp-servers)
 
-## Google Antigravity CLI
+### Google Antigravity CLI MCP
 
 Register the server in your Antigravity configuration and check that it is listed.
 
@@ -96,7 +153,7 @@ quotes carry references such as `name_ref` and `quote_ref`. Match a reference to
 to read the original text, then check its source and date. A directory entry or a keyword match
 is a lead for research. An `unknown` needs the evidence described by its Action.
 
-The server starts offline with the bundled catalog. Append `--allow-network` to the server command
+A manually registered server starts offline with the bundled catalog. Append `--allow-network` to the server command
 to fetch public Cloudflare sources. To check new announcements alongside product listings, pass
 `{"query":"object storage","updates":true}` to `flareplan_products` on that server. Search terms are
 matched locally.
@@ -109,6 +166,8 @@ entry with access to that project's FlarePlan state and to public Cloudflare sou
 claude mcp add --transport stdio --scope local flareplan-project -- flareplan-mcp --repo "$PWD" --allow-network
 ```
 
+For a launch search, `flareplan_products` accepts `{"query":"packfiles","updates":true}`. Use `{"query":"control plane","archive":true}` to search beyond the recent feeds. Blog archive discovery follows the unprefixed English article paths. Publication terms match the source text, so use its product names or technical vocabulary. Each source shows up to five matching publications. Use its `next_offset` as `publication_offset` to see further matches for that query and page. To read another batch of Blog articles, pass its `archive.next_page` as `archive_page` with `archive: true` and reset `publication_offset` to zero. The server re-reads the official sources for each request. Inspect `primary_scan_limited`, the archive counters and any per-source issues before interpreting an empty page. Product fit remains a separate decision.
+
 The server resolves `--repo` once and opens project files relative to that directory. If the
 resolved path changes directories, the next project call reports an error. Changing a symlink
 used at startup leaves the server attached to the selected checkout. Restart the server to
@@ -117,21 +176,6 @@ Account snapshots and person-only approvals use the FlarePlan CLI.
 
 ## Verified client versions
 
-On December 12, 2026, all four clients launched a local install of the FlarePlan 0.3.0 npm tarball
-on macOS. Each returned the first page of the 217-entry bundled inventory with a continuation offset,
-found the exact `r2` ID by query, and compared both `r2` with `kv` and `product:rdp` with `sandbox`. The offline comparison reported `listing_only` evidence and
-`not_assessed` fit for each product. Each client also recorded a requirement in a separate
-temporary project using `--repo`.
+The native checkout and package checks ran on macOS with Codex CLI 0.177.1 and 0.177.3, Claude Code 2.1.346, Grok Build 1.0.106, and Antigravity CLI 1.5.29 and 1.5.30. Isolated profiles loaded the shipped skill and called the plugin's MCP server. Each client received a successful product search with the exact `r2` listing ID. Codex also queried the Blog archive through its app-server tool API. Claude Code, Grok Build and Antigravity used a deterministic local model fixture to issue the request and observe the result.
 
-| Client | Registration and discovery | How the client invoked tools |
-| --- | --- | --- |
-| Codex CLI 0.177.1 | `mcp add`, `mcp get` and the app-server tool list | `mcpServer/tool/call` on a local thread |
-| Claude Code 2.1.345 | Local registration, `mcp get` reported connected, session listed both public tools | A headless session called the registered MCP tool |
-| Grok Build 1.0.106 | Project registration, `mcp doctor` and `mcp list-tools` | A headless session used Grok's `search_tool` and `use_tool` |
-| Antigravity CLI 1.5.29 | `agy mcp add` and `mcp list` for user scope, tool discovery from workspace JSON | A headless session used `call_mcp_tool` and read back a saved project result |
-
-The Claude Code, Grok Build and Antigravity sessions received deterministic tool requests from
-a local model fixture. The checks followed the tool results back to each client's model interface.
-Codex invoked the tool directly through its app-server API. With `--allow-network`, Codex also
-retrieved two source excerpts from Cloudflare's R2 guide. The comparison kept the project fit
-as `not_assessed`. [R2 source used by the live check](https://developers.cloudflare.com/r2/get-started/index.md)
+The earlier 0.3.0 manual MCP checks exercised offline paging, product comparisons and recording a requirement in a pinned project on all four clients. [0.3.0 client check](https://github.com/ojungo69/flareplan/blob/v0.3.0/docs/mcp-clients.md#verified-client-versions)

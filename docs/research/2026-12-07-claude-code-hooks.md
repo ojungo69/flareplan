@@ -109,7 +109,7 @@ Source: hooks. Because `cwd` can be a sub-directory, the hook looks upward from 
 Because the stdin JSON carries Write's `content` and the tool's response, its size cap is in megabytes. An edit
 made through Bash is not seen; `flareplan check` still finds it.
 
-The hook reads no `tool_name` field: the `Edit|Write` matcher in `plugin/hooks/hooks.json` (the matcher quotes above) already
+The hook reads no `tool_name` field: the `Edit|Write` matcher in the Claude hook configuration (now `plugin/hooks/claude.json`) (the matcher quotes above) already
 selects the tools, so the hook reads only `hook_event_name`, `cwd` and `tool_input.file_path`.
 
 `MultiEdit` does not occur in any of the four pages above (0 matches each). The spec named it; the hook uses the

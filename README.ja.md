@@ -1,63 +1,70 @@
 # FlarePlan
 
-[![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[English](README.md) · [日本語](README.ja.md)
 
-FlarePlan は、エージェントがプロジェクトの要件に合う Cloudflare サービスを選び、サービスの追加や仕様変更に合わせて選び直すためのツールです。
+[![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml) [![公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml) [Apache-2.0](LICENSE)
 
-npm パッケージには CLI、ローカル MCP サーバー、Claude Code の Skill が入っています。エージェントは次の用途に使えます。
+FlarePlan は、プロジェクトの要件から Cloudflare のサービスを選ぶための OSS です。エージェントが候補を探し、公式資料を引用して比較し、採用理由をコードと一緒に残せます。Cloudflare 公式の MCP やスキルで調べたことを、自分のプロジェクトの判断に結び付けます。
 
-- 業務の決まりを要件にし、現状維持を含む各案について、必要な能力と適用条件を比較する。
-- Cloudflare の Changelog、Blog、Wrangler のリリースノートから、新サービスや既存サービスの更新を見つける。
-- 判断を、Cloudflare の公式文書からの引用と、プロジェクトのコードのキーと一緒に記録する。
-- 危うい部分を、登録したテストで証明する（陰性対照でも走らせる）。
-- コード、アカウント、文書が変わったら、まとめて確かめ直す。
+> ユーザーのコードを隔離環境で実行したい。Cloudflare Sandboxes と Containers を比べて。最近の発表も確認して、まだ裏付けが取れていない制限を教えて。
 
-個々の製品を調べる際には Cloudflare 公式の MCP・スキル・プラグインを使えます。FlarePlan はそこで得た情報をプロジェクトの要件・コード・代替案と結び付け、エージェントが選定理由を説明できるようにします。
+**Codex、Claude Code、Grok Build、Antigravity（agy）のプラグイン**として使えます。単体の CLI とローカルの MCP サーバーもあります。公開情報を調べるだけなら Cloudflare のアカウントは不要です。
+
+## インストール
+
+このタグは Node.js 22.18 以降と pnpm 12.28.0 で使えます。公開タグから直接使うには、エージェントを起動するターミナルで次を実行します。
+
+```sh
+git clone --depth 1 --branch v0.4.0 https://github.com/ojungo69/flareplan.git
+cd flareplan
+pnpm install --frozen-lockfile
+export PATH="$PWD/plugin/scripts:$PATH"
+flareplan --version
+```
+
+続いて、同じフォルダーで使いたいエージェントの行を実行し、新しいセッションを開きます。チェックアウトはその場所に残してください。次回以降も使う場合は、この `plugin/scripts` の絶対パスをシェルの `PATH` に追加します。
+
+| エージェント | 専用プラグインの登録 |
+| --- | --- |
+| Codex CLI | `codex plugin marketplace add "$PWD"` の後に `codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin marketplace add "$PWD"` の後に `claude plugin install flareplan@flareplan` |
+| Grok Build | `grok plugin install "$PWD/plugin" --trust` |
+| Antigravity CLI | `agy plugin install "$PWD/plugin"` |
+
+Grok の `--trust` は指定したプラグインを信頼する操作です。4つのプラグインに、共通の調査スキルと公開情報を検索・比較する MCP ツールが入っています。npm からの導入、Claude の任意フック、オフライン利用、特定のプロジェクトに判断を記録する設定は[接続ガイド](docs/mcp-clients.md)にあります。npm に公開済みの版は[バージョン一覧](https://www.npmjs.com/package/flareplan?activeTab=versions)で確認できます。
 
 ## 要件からサービスを探す
-
-Cloudflare アカウントやプロジェクトの初期化なしで使えます。やりたいことを検索し、候補の製品識別子を指定すると、公式文書を同じ条件で比較できます。
 
 ```sh
 flareplan products search --query "隔離環境でコードを実行" --json
 flareplan products compare sandbox containers --query "isolated execution" --json
-flareplan products search --query "Git repositories" --updates --json
+flareplan products search --query "packfiles" --updates --json
+flareplan products search --query "control plane" --archive --json
+flareplan products search --query "Workers" --archive --archive-page 2 --publication-offset 5 --json
 ```
 
-オンライン時は公式 Directory、開発者向けの製品索引、公式販売一覧を毎回読みます。新しい掲載項目は FlarePlan の更新を待たずに候補に入ります。
-12月12日時点では Directory の142件と開発者向け索引の113件を統合すると149の文書項目があり、販売項目68件を加えて比較できる識別子は217件でした。
-`product:rdp` のような販売項目から、より広い製品群のガイドに案内されることがあります。転送先や関連文書の引用は元の販売項目の根拠と区別して表示します。
-[公式 Directory](https://developers.cloudflare.com/directory/)・[開発者向け製品索引](https://developers.cloudflare.com/llms.txt)・[公式販売一覧](https://www.cloudflare.com/products/)
+| 知りたいこと | 調べる範囲 |
+| --- | --- |
+| 比較できる製品は何か | オンライン検索のたびに開発者向け Directory、文書索引、販売製品一覧を読みます。新しい掲載項目は次のリリース前でも候補に入ります。`--offline` は取得日付きの同梱索引を使います。 |
+| 最近何が発表されたか | `--updates` は公式ブログの RSS、Developer Changelog の先頭ページ、Wrangler の直近最大500リリースを調べます。ブログは1記事につき表示本文の先頭最大16,000文字まで検索します。検索語の照合はローカルで行います。 |
+| RSS から外れた発表もあるか | `--archive` は公式ブログの英語版記事を載せたサイトマップ、件数を限って選んだ記事ページ、Developer Changelog の先頭4ページを調べます。読めた件数と上限が結果に付きます。未読の本文だけにある情報は検索から漏れる可能性があります。 |
+| このプロジェクトに合うか | 公式資料からの引用を根拠に、機能・制限・提供段階・価格を個別に確かめます。掲載や発表だけでは裏付けが足りない場合、確認が必要な点が残ります。 |
 
-`products list --limit 20 --offset 0` の `next_offset` をたどると全件を列挙できます。各情報源の取得元・日付・件数・成否を返し、`--offline` では同梱時点の一覧を使います。
-毎日の監視で掲載の変化を記録し、週に一度は全識別子の資料取得も検査します。[索引の監視](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)・[全掲載項目の実測](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md)
+発表の検索語は記事の原文に照合します。日本語で製品を選ぶときも、発表を探す際は英語の製品名や機能名を使えます。
 
-比較結果には、各製品の根拠となる引用と読めた範囲が付きます。用途に合うかは引用と適用条件を確認して判断します。
-同梱済みの能力に加え、`project-isolated-execution` のようなプロジェクト固有の能力も使えます。
-`sources add` で製品固有の公式ドキュメントまたは販売ページの引用を登録し、確認した人が端末で `catalog link <slug> --capability <id> --fact <SF-id>` を実行します。
-承認はそのチェックアウトと確認時の根拠に結び付きます。`catalog links` で状態を確認し、`catalog unlink` で取り消せます。
-選んだ製品が必須能力を満たす根拠として承認された最後の引用を失うと、`check` と `next` に再確認が出ます。
+1つの情報源で5件を超えて一致したら、その情報源の `next_offset` を `--publication-offset` に渡すと続きを表示できます。別の記事群も調べるには、Blog の `archive.next_page` を `--archive --archive-page` に続けて指定し、表示位置を0に戻します。毎回公式サイトを読み直すため、途中で掲載や更新があれば順序が変わります。
+
+実例では、RSS の20件すべての見出し・概要に含まれない `packfiles` で、12月10日の Git ストレージの記事を本文から見つけました。`control plane` のアーカイブ検索では、RSS から外れた10月の D1 の記事も返りました。[Git ストレージの記事](https://blog.cloudflare.com/scaling-artifacts-to-40-million-repos/)・[D1 の記事](https://blog.cloudflare.com/d1-control-plane/)
+
+公式ブログや Changelog の日付付き記事は、Cloudflare がいつ何を発表したかの一次資料になります。製品の制限やプロジェクトで使えるかどうかは、その条件に合う根拠で確かめます。
+
+2026年12月12日の点検では、文書149項目と販売68項目を合わせた**217の掲載ID**のうち、213件から直接引用でき、4件は関連資料のみでした。能力と根拠をあらかじめ整理したカタログは13製品・19能力です。他の製品にも、プロジェクトで確認した引用と `project-*` の能力を結び付けられます。[全件点検の記録](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md)・[公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
 ## 何に使うか
 
-新しくサービスを選ぶときは `flareplan discover REQ-… --updates --json` を使います。`--grep <語>` を付けると、最近の発表の見出し・抜粋と、Directory の未分類項目を検索できます。検索語を外部には送りません。
+プロジェクトでは、`start` で要件を記録し、`discover` で候補を比較し、`review` で選んだ構成と根拠を残します。たとえば「標準の Git クライアントで複製できるリポジトリが必要」という要件なら、製品名を指定しなくても Cloudflare Artifacts が候補になります。対応する Git 操作と GA の発表にはそれぞれ別の根拠があります。
 
-`selection_scope` はカタログの製品数と Directory で読めた項目数を示します。`updates.sources` には窓口別の取得結果・未読・上限が出ます。各項目の `ref` から `untrusted[]` の見出し、リンク、抜粋、提供されていれば公開日を引けます。対象は Changelog の最新ページ、Blog の現在のフィード、Wrangler の直近最大 500 バージョンで、各窓口から最大 5 件を表示します。
-
-見つけた製品の提供段階・制限・料金を一次情報で調べ、根拠を `sources add` で引用して提案の候補に加えます。カタログ外の製品もこの形で検討できます。必須要件の `supports` 判定を受理するには、各能力についてカタログでその製品に結び付いた現行の事実が必要です。[公式 Changelog](https://developers.cloudflare.com/changelog/)、[Cloudflare Blog](https://blog.cloudflare.com/)、[Wrangler のリリースノート](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md)
-
-たとえば「標準の Git クライアントで複製できるリポジトリが必要」という要件なら、製品名を指定しなくても Artifacts が候補になります。clone・fetch・pull・push の対応と GA の提供段階には別々の根拠があり、いずれかが古くなれば、この能力を確認済みとする判定も外れます。
-
-- 後まで持ちこたえる必要のある判断:「2 人の客が同じ枠を取れてしまわないか」「このキルスイッチは十分に速く効くか」「staging が本番のデータを読まないか」。
-- Worker の設定、コード、アカウントを、業務の決まりに照らしたレビュー。
-- 過去の判断を見直すべき時と、その理由を知ること。
-
-動かすルールと、それぞれが頼る事実は、[docs/rules.md](https://github.com/ojungo69/flareplan/blob/main/docs/rules.md)（英語）にあります。
-
-デプロイの道具でも、書き方の linter でも、文書を読む代わりでもありません。デプロイせず、アカウントを変えず、プロジェクトのコードや設定を実行しません。
-
-**測った効果**: 別担当が作った 6 つのレビュー課題で、強いエージェントに FlarePlan を足しても、1 回の会話で書く答えは変わりませんでした（6 件とも引き分け、n = 6。`docs/eval/bc-comparison.md`）。この比較は 1 回の会話の答えを採点したもので、FlarePlan が主に足すもの（会話の後まで残る記録、変更の後の再確認、テストによる証明、アカウントの取得範囲の正直な扱い）は測っていません。
+特定の引用を `sources add` で登録し、確認した人が端末で `catalog link <slug> --capability <id> --fact <SF-id>` を実行すると、プロジェクト固有の能力の根拠にできます。選んだ製品が必須能力を満たす最後の根拠を失うと、`check` と `next` に再確認が出ます。[判定ルールと根拠](https://github.com/ojungo69/flareplan/blob/main/docs/rules.md)
 
 ## 正直さの決まり
 
@@ -81,44 +88,6 @@ flareplan products search --query "Git repositories" --updates --json
 - 条件付きの UPDATE は、そのテーブルの UPDATE トリガーが確かめる列を戻すかもしれなくても、軽減済みのままです（#27）。
 - 出力の伏せ字は、タブや改行で分かれた秘密の一部を見逃します（#28）。
 - ホームディレクトリのパスを細工した書き方は、たとえばコードのキーの中などから、出力に届くことがあります（#16）。
-
-## インストール
-
-Node.js 22.18 以降と、アカウントを確かめるときは、あなたがサインインした `cf` CLI が要ります。CI は Linux の Node 22・24・26 で試験します。FlarePlan は macOS で開発しており、Windows は試していません。
-
-```sh
-npm install -g flareplan
-flareplan --version
-```
-
-Bun では、`bun add -g flareplan` で同じ npm のパッケージから入り、`bunx flareplan --version` で入れずに動かせます。`bunx` は、Node があれば Node で動かします。`bunx --bun flareplan` は Bun のランタイムで動かし、CI はそこでパッケージを入れて `init` と `check` を動かします（`scripts/bun-smoke.sh`）。下のプラグインの手順は、npm のグローバルのフォルダを使います。
-
-### Claude Code で使う
-
-npm のパッケージに Claude Code のプラグインが入っています。入れたパッケージから追加します。
-
-```sh
-claude plugin marketplace add "$(npm root -g)/flareplan"
-claude plugin install flareplan@flareplan
-```
-
-`flareplan` の Skill（いつ、どう使うかをエージェントに伝える）と、任意の 2 つのフックが読み込まれます。フックは、あなたがそのリポジトリで、自分の端末から `flareplan trust` を実行するまで何もしません（`plugin/README.md`）。`npm update -g flareplan` の後は、`claude plugin marketplace update flareplan` と `claude plugin update flareplan@flareplan` を実行します。
-
-### Codex・Claude Code・Grok Build・Antigravity で使う
-
-4クライアントとも、最新の公式情報で比較するには `flareplan-mcp --allow-network` を stdio の MCP サーバーとして登録します。
-このスイッチを省くとオフラインで同梱の索引を使います。プロジェクトの要件・提案・設計判断を扱うときは `--repo` と対象ディレクトリを指定します。
-各クライアントの登録方法と、実際に確認した範囲をまとめました。[MCP 接続ガイド](docs/mcp-clients.md)
-
-### ソースから使う
-
-```sh
-git clone https://github.com/ojungo69/flareplan.git
-cd flareplan
-pnpm install --frozen-lockfile
-node src/cli.ts --version
-claude --plugin-dir ./plugin    # Claude Code のプラグインを、このチェックアウトから動かす
-```
 
 ## はじめ方
 
@@ -174,11 +143,14 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 `--json` を付けると、どのコマンドも 1 つの封筒を出します:
 `{flareplan, schema_version, command, ok, state, done, summary, results, actions, errors, untrusted}`。
+<details>
+<summary>予約の例で実際の判定結果を見る</summary>
+
 次は、予約の例（[fixtures/workers/booking-kv](https://github.com/ojungo69/flareplan/tree/main/fixtures/workers/booking-kv)）で、上の最初のブロックのコマンド（任意の `inspect` を除く）の後に `check --json` を実行した出力です。6 件の結果のうち 1 件と、4 件の Action のうち 1 件だけを残して短くしました。
 
 ```json
 {
-  "flareplan": "0.3.0",
+  "flareplan": "0.4.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,
@@ -245,6 +217,8 @@ flareplan report --format html > report.html             # JavaScript の無い 
 }
 ```
 
+</details>
+
 - `state`: `complete`、`needs_input`（Action が残る）、`blocked_on_human`（人の判断が要る）、`failed`。`ok` は道具が動いたことだけを示し、判定ではありません。
 - `actions[]`: `actor` が `agent` なら、エージェントは `do.argv` の `<…>` を埋め（`options` があればその値で）、リポジトリの
   フォルダから、同じ `--state-dir` を付けて実行します。`done_when` は Action が済む条件で、コマンドの前の書き直し（提案）や、
@@ -264,6 +238,8 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 | コマンド | すること |
 |---|---|
+| `products list` / `search` / `compare` | 製品を検索・比較する。`--updates` は最近の発表、`--archive` は過去の記事も検索する。 |
+| `catalog links` / `link` / `unlink` | プロジェクトで使う根拠を一覧にする。結び付きの承認・取り消しは端末で人が行う。 |
 | `init` | リポジトリに `.flareplan/` を作る。 |
 | `start "<文>"` | 利用者の言葉から要件を下書きし、質問を Action で返す。 |
 | `req answer` / `req link` / `req unlink` | 要件の質問に答える。コードを要件につなぐ。コードから消えたつながりを外す。 |
@@ -288,7 +264,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 対象 | 結果 | 詳細 |
 |---|---|---|
 | 設計書の 12 の開発用ケース | 12 件すべて合格 | `evals/dev`、`pnpm eval:dev` |
-| 正直さの規則のミューテーション | 20 件すべてを検出 | `docs/eval/mutation.md` |
+| 正直さの規則のミューテーション | 21 件すべてを検出 | `docs/eval/mutation.md` |
 | 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 50 件中 0 件、critical も 50 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |

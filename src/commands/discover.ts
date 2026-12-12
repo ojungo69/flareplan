@@ -3,7 +3,7 @@ import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { shownText } from "../core/output.ts";
 import { containsHomePath } from "../core/paths.ts";
-import { DISPLAY_LIMIT } from "../collect/sources/publications.ts";
+import { DISPLAY_LIMIT, type PublicationOptions } from "../collect/sources/publications.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { ReqId } from "../core/schema/common.ts";
 import { DIRECTORY_URL, type DirectoryEntry } from "../discover/directory.ts";
@@ -15,7 +15,7 @@ import { directoryView, type DirectoryState } from "../discover/listing-changes.
 import { readProductIndex } from "../discover/product-index.ts";
 import { indexedProductSearchParts } from "./products.ts";
 import { type Command, type CommandContext, runCommand, stateRootFor } from "./context.ts";
-import { publicationFlags, publicationQuery, publicationResults } from "./publications.ts";
+import { publicationFlags, publicationOptions, publicationQuery, publicationResults } from "./publications.ts";
 
 /** A literal search can suggest a product to investigate. It confers no capability on that product. */
 function matchedProducts(term: string | undefined, state: DirectoryState, products: { name: string; slug: string }[], entries: DirectoryEntry[], untrusted: Untrusted[]) {
@@ -33,20 +33,21 @@ function matchedProducts(term: string | undefined, state: DirectoryState, produc
   return { directory_matches: { total: state.status === "ok" ? matches.length : null, items } };
 }
 
-async function discoverySources(ctx: CommandContext, id: string, terms: string | undefined, publicationTerm: string | undefined, offline: boolean) {
-  if (offline && publicationTerm !== undefined) throw new FlareplanError("E_VALIDATION", { path: "--offline", expected: "use --updates or --grep online to read recent publications" });
-  const [index, publications] = await Promise.all([readProductIndex(ctx.fetcher, { offline, now: ctx.now }), publicationResults(ctx, publicationTerm, ["discover", id])]);
+async function discoverySources(ctx: CommandContext, id: string, terms: string | undefined, publicationTerm: string | undefined, offline: boolean, options: PublicationOptions) {
+  if (offline && publicationTerm !== undefined) throw new FlareplanError("E_VALIDATION", { path: "--offline", expected: "use --updates, --grep or --archive online to read official publications" });
+  const [index, publications] = await Promise.all([readProductIndex(ctx.fetcher, { offline, now: ctx.now }), publicationResults(ctx, publicationTerm, ["discover", id], options)]);
   const listed = indexedProductSearchParts(index, { query: terms, limit: DISPLAY_LIMIT, now: ctx.now });
   return { ...directoryView(index), listed, publications };
 }
 
 /** flareplan discover REQ-…: capabilities, candidates and the facts behind each capability (spec §10). */
 export const discover: Command = (argv, ctx) =>
-  runCommand(ctx, "discover", argv, { ...publicationFlags, offline: "boolean", query: "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "discover", argv, { ...publicationFlags, grep: "string", offline: "boolean", query: "string" }, async ({ flags, positionals }) => {
     const [id, ...extra] = positionals;
     if (id === undefined || extra.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "one requirement ID, e.g. REQ-no-double-booking", got: String(positionals.length) });
     if (!ReqId.safeParse(id).success) throw new FlareplanError("E_BAD_ID", { path: "argv", expected: "REQ-<key>", got: id.slice(0, 80) });
     const query = publicationQuery(flags);
+    const options = publicationOptions(flags);
     const root = await stateRootFor(flags, ctx);
     const model = await loadModel(root, { now: ctx.now });
     const req = model.requirements.find((r) => r.id === id);
@@ -57,7 +58,7 @@ export const discover: Command = (argv, ctx) =>
 
     const inferred = query || [req.input.title, req.input.statement].join(" ").trim() || req.input.capabilities.join(" ");
     const terms = typeof flags.query === "string" ? flags.query : inferred.slice(0, 300) || undefined;
-    const { state, entries, listed, publications } = await discoverySources(ctx, id, terms, query, flags.offline === true);
+    const { state, entries, listed, publications } = await discoverySources(ctx, id, terms, query, flags.offline === true, options);
     // A list start drafted is still the lexicon's guess until the agent confirms it (spec §10), though the file has it.
     const result = { ...discoverCandidates(req, model, entries), capabilities_source: await capabilitiesSource(root, req) };
     const actions: Action[] = [...publications.actions];

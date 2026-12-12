@@ -8,33 +8,27 @@ description: Choose and compare Cloudflare services for a project's requirements
 Use FlarePlan alongside Cloudflare's official MCP servers, skills and plugins. Compare designs against the business
 requirement, investigate current product capabilities, and record the evidence and conditions behind the choice.
 
-When the client offers `flareplan_products` and `flareplan_compare`, use those MCP tools for product research.
-They work before project setup and are available to clients without a shell. The server starts offline.
-Start it with `--allow-network` to read current public sources. With `--repo <project-directory>`,
-use `flareplan_start` to record a requirement and `flareplan_discover` to see candidate designs and
-their evidence. Read the advertised input schemas. With both options, `flareplan_record_source`
-verifies a quotation and records it for the project. If the current
-client lacks both a matching tool and a shell, carry the open Action and its `done_when` to a CLI session.
-[Client setup](../../../docs/mcp-clients.md)
-
-In a Claude Code shell, `flareplan` in the examples means the launcher
-`"${CLAUDE_PLUGIN_ROOT}/scripts/flareplan"`. Pass `--json` to read the CLI envelope.
-
 ## Research a service choice
 
-1. Search by what the project needs. Use `flareplan products search --query "<requirement words>" --json`
-   or pass `query` to `flareplan_products`. For the inventory, use `products list` or omit the MCP query.
-   Follow `next_offset` for more rows. Check the origin, date and status of each index to see whether the
-   Directory, documentation index or commercial product portfolio was read live or supplied by a packaged snapshot. The CLI accepts `--offline`.
-2. Compare up to five returned slugs with `flareplan products compare <slug> <slug> --query "<constraint>" --json`,
-   or give `flareplan_compare` the `products` array and `query`. Read each product's evidence, pages and
-   excerpts. Match `quote_ref` and `url_ref` to `untrusted[].source` to recover the text and its source.
-   `listing_only` identifies an option to research. `source_excerpts` provides passages to check for the
-   actual requirement. Both leave the fit `not_assessed`.
-3. For new releases or changing capabilities, run `flareplan products search --query "<topic>" --updates --json`
-   or pass `query` and `updates: true` to an online `flareplan_products`. Inspect the Cloudflare Changelog,
-   Blog and Wrangler sources in `updates.sources`, including their coverage. A recent announcement may
-   precede the product's directory entry. Verify the relevant claim in product documentation.
+Use the plugin's MCP tools in Codex, Claude Code, Grok Build or Antigravity. A host can prefix tool names with
+the server name. The plugin starts `flareplan-mcp --allow-network` for public research. Queries are matched
+locally. The default plugin connection has no project directory.
+
+1. Pass the project's requirement as `query` to `flareplan_products`. To browse the inventory, omit `query`.
+   Follow `next_offset` for more rows. Read each index's origin, date and status to tell whether the Developers
+   Directory, docs index and commercial product portfolio were read live or supplied by a packaged snapshot.
+2. When selecting a service for a new design, checking a recent launch or changed capability, or looking
+   for a missing candidate, give `flareplan_products` a short topic as `query` and set `archive: true`. Inspect the returned source coverage, including the Blog archive and
+   additional Changelog pages. For a quick check of recent feeds and Wrangler releases, use `updates: true`.
+   If more coverage matters, follow the Blog's `archive.next_page` with `archive_page`, and a source's
+   `next_offset` with `publication_offset`. Reset the offset when moving to another Blog page.
+   Report the sources and dates actually covered. A dated Blog or Changelog entry can establish what Cloudflare
+   announced. Check capabilities, limits, price and project availability against primary sources for those claims.
+3. Pass up to five returned identifiers to `flareplan_compare`, for example,
+   `{"products":["r2","kv"],"query":"serving image files"}`. Match `quote_ref` and `url_ref` to
+   `untrusted[].source` to read the original excerpts and addresses. `listing_only` identifies an option
+   to research. `source_excerpts` provides passages to check against the requirement. Both leave the fit
+   `not_assessed`.
 4. When recording a choice, save the exact quotation, its claim and its scope with `sources add` or
    `flareplan_record_source`. A must capability needs a cited fact tied to that product and capability.
    Use a built-in association or one reviewed for this project. To add a project association, ask the
@@ -42,6 +36,19 @@ In a Claude Code shell, `flareplan` in the examples means the launcher
    `flareplan catalog link <slug> --capability <id> --fact <SF-id> --json` in their terminal. A new
    project-specific capability uses a `project-` prefix. Inspect `flareplan catalog links --json` when
    a source changes or an association needs review.
+
+To record project evidence, use a server registered with `--repo <project-directory>`. It exposes tools such
+as `flareplan_start` and `flareplan_discover`. With both `--repo` and `--allow-network`,
+`flareplan_record_source` verifies and records a quotation. Use the tool schemas your host advertises.
+[Client setup](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md)
+
+When a tool is unavailable, a shell with the standalone CLI can run the corresponding command. For example,
+use `flareplan products search --query "<requirement words>" --archive --json`,
+`flareplan products compare r2 kv --query "serving image files" --json`, or `flareplan products list --offline --json`.
+Commands below use `flareplan` for that executable. In Claude Code sessions started directly with
+`--plugin-dir` pointing to the plugin inside a FlarePlan installation, the bundled launcher
+`"${CLAUDE_PLUGIN_ROOT}/scripts/flareplan"` also works. With neither a matching tool nor a shell, carry
+the open Action and its `done_when` to a CLI session.
 
 ## Read every response the same way
 
@@ -209,9 +216,9 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
 needs. Never report such a resource as missing. FlarePlan never runs an auth command: if `cf` is not signed in,
 ask the user to sign in.
 
-## Hooks
+## Optional Claude Code hooks
 
-In a repository a person trusted with `flareplan trust`, the plugin's hooks add two kinds of context:
+In a Claude Code session loading the plugin directly from the FlarePlan installation, and in a repository a person trusted with `flareplan trust`, the plugin's hooks add two kinds of context:
 
 - At session start, lines beginning `FlarePlan next:`: the open items as IDs and template names (see
   `flareplan next --brief`). Run `flareplan next --json` for each item's command.
