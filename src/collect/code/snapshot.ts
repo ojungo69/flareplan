@@ -13,12 +13,13 @@ import type { BindingKinds, ParsedFile } from "./scan.ts";
 import { collectSecretNames } from "./secrets.ts";
 import { classifySql, type ColumnDefault, type Constraint, insertColumns, isInsertDefaultValues, migratedSchema, ownsConflict, ROWID_ALIASES, SQL_FACT_MAX, sqlLower } from "./sql.ts";
 import { containsHomePath, createInlineTypeResolver, type TypeImportModes } from "./tsconfig.ts";
-import { listFiles, readInside, type ResolvedTypeImports, WALK_LIMITS, walkSources } from "./walk.ts";
+import { listFiles, readInside, recordProbedDir, type ResolvedTypeImports, WALK_LIMITS, walkSources } from "./walk.ts";
 
 type NotExamined = Scope["not_examined"];
 type UnresolvedReexport = { entry: string; file: string; line: number | null; specifier: string };
 const snapshotUntrusted = new WeakMap<CodeSnapshot, Untrusted[]>();
 const snapshotReexports = new WeakMap<CodeSnapshot, UnresolvedReexport[]>();
+const snapshotProbedDirs = new WeakMap<CodeSnapshot, readonly string[]>();
 
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 /**
@@ -32,6 +33,11 @@ export const shownScopeItem = (item: string): string =>
 /** Untrusted configuration and scan diagnostic values for `Envelope.untrusted[]` (spec §13.2). */
 export function codeSnapshotUntrusted(code: CodeSnapshot | null | undefined): Untrusted[] {
   return code ? [...(snapshotUntrusted.get(code) ?? [])] : [];
+}
+
+/** Probed repo-relative directories recorded while building `code`, for metadata fast-path checks. */
+export function codeSnapshotProbedDirs(code: CodeSnapshot | null | undefined): readonly string[] {
+  return code ? (snapshotProbedDirs.get(code) ?? []) : [];
 }
 
 /** Untrusted unresolved re-export specifiers separated from `CodeSnapshot.unresolved_reexports` for `Envelope.untrusted[]` (spec §13.2). */
@@ -215,12 +221,13 @@ async function readMigrationsDir(
   explicit: boolean,
   notExamined: NotExamined,
   files: { path: string; digest: Digest }[],
+  probedDirs?: Set<string>,
 ): Promise<{ read: DirRead; tables?: MigrationTables; constraints: Constraint[] }> {
   const found: NotExamined = [];
   // Wrangler applies `migrations_dir/*.sql`: a sub-directory is never read.
   // shortcut: a symlink in the directory (Wrangler skips it) or a name that cannot be keyed is reported and leaves
   // the history not whole, so the directory gives no constraint; tell them apart if that hides real ones.
-  const paths = (await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES, () => false, { recursive: false })).sort(byMigration);
+  const paths = (await listFiles(repo, dir, (n) => n.endsWith(".sql"), found, MAX_MIGRATION_FILES, () => false, { recursive: false, probedDirs })).sort(byMigration);
   // The default directory may simply not exist; one that cannot be read, or a configured one that is missing, is reported.
   notExamined.push(...found.filter((f) => explicit || f.item !== dir || f.reason !== "not_configured"));
   const texts: string[] = [];
@@ -312,7 +319,7 @@ function schemaOfBinding(binding: string, r: MigrationsRead): BindingSchema {
  * table of one database says nothing about another's. A binding whose migrations were not read somewhere has an
  * unknown schema, never an empty one (decision 22).
  */
-async function readMigrations(repo: string, config: ProjectConfig | null, configDir: string, notExamined: NotExamined) {
+async function readMigrations(repo: string, config: ProjectConfig | null, configDir: string, notExamined: NotExamined, probedDirs?: Set<string>) {
   const files: { path: string; digest: Digest }[] = [];
   const constraints: Constraint[] = [];
   const untrusted: Untrusted[] = [];
@@ -326,7 +333,7 @@ async function readMigrations(repo: string, config: ProjectConfig | null, config
   const tablesIn = new Map<string, MigrationTables>();
   const readOf = new Map<string, DirRead>();
   for (const [dir, explicit] of [...explicitDirs].sort(([a], [b]) => byText(a, b))) {
-    const read = await readMigrationsDir(repo, dir, explicit, notExamined, files);
+    const read = await readMigrationsDir(repo, dir, explicit, notExamined, files, probedDirs);
     readOf.set(dir, read.read);
     if (read.tables === undefined) continue;
     tablesIn.set(dir, read.tables);
@@ -1126,12 +1133,14 @@ export function factReachability(code: CodeSnapshot, fact: ReachableFact) {
 
 /** Facts from the Worker's code, read statically and never run (spec §8.1). The digest covers content only. */
 export async function buildCodeSnapshot(repo: string, settings: ProjectSettings, now: string): Promise<CodeSnapshot> {
-  const loaded = await loadProjectConfig(repo, settings);
+  const probedDirs = new Set<string>();
+  const loaded = await loadProjectConfig(repo, settings, probedDirs);
   const config = loaded.config;
   const notExamined: NotExamined = [...loaded.notExamined];
   const files: { path: string; digest: Digest }[] = loaded.file ? [loaded.file] : [];
   // Wrangler resolves `main` and `migrations_dir` against the config file's directory.
   const configDir = config ? posix.dirname(config.file) : ".";
+  recordProbedDir(probedDirs, configDir);
   const resolveEntry = (m: string | null | undefined) => resolveConfigPath(configDir, m);
   const topEntry = resolveEntry(config?.main);
   const allEntries = configEntrypoints(config);
@@ -1169,7 +1178,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
       (entryEnvs.get(entryPath) ?? entryEnvs.set(entryPath, []).get(entryPath)!).push(envIndex);
     }
   }
-  const tsconfigResolver = createInlineTypeResolver(repo, configDir, loaded.tsconfigByEnv, config?.file);
+  const tsconfigResolver = createInlineTypeResolver(repo, configDir, loaded.tsconfigByEnv, config?.file, probedDirs);
   const walked = await walkSources(
     repo,
     allEntries.length > 0 ? allEntries : null,
@@ -1178,6 +1187,7 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     (file, envIndex) => (envIndex !== undefined ? tsconfigResolver.modeForEnv(envIndex, file) : tsconfigResolver.modeFor(file)),
     entryEnvs.size > 0 ? entryEnvs : undefined,
     entryLabels.size > 0 ? entryLabels : undefined,
+    probedDirs,
   );
   const unparsed = new Set<string>();
   for (const f of tsconfigResolver.readFiles()) {
@@ -1211,12 +1221,12 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     for (const name of r.envMembers ?? []) if (!declared.has(name) && !secrets.has(name)) secrets.set(name, r.path);
   }
   const secretFiles: { path: string; digest: Digest; parsed: boolean }[] = [];
-  for (const s of await collectSecretNames(repo, declared, configDir, notExamined, secretFiles)) if (!secrets.has(s.name)) secrets.set(s.name, s.source);
+  for (const s of await collectSecretNames(repo, declared, configDir, notExamined, secretFiles, probedDirs)) if (!secrets.has(s.name)) secrets.set(s.name, s.source);
   for (const f of secretFiles) {
     files.push({ path: f.path, digest: f.digest });
     if (!f.parsed) unparsed.add(f.path);
   }
-  const migrations = await readMigrations(repo, config, configDir, notExamined);
+  const migrations = await readMigrations(repo, config, configDir, notExamined, probedDirs);
   files.push(...migrations.files);
   const declaredDoClassesByEntry = new Map<string, Map<string, string[]>>();
   for (const [envIndex, env] of (config?.environments ?? []).entries()) {
@@ -1279,5 +1289,6 @@ export async function buildCodeSnapshot(repo: string, settings: ProjectSettings,
     snapshotUntrusted.set(snapshot, deduped);
   }
   if (sortedReexports.length > 0) snapshotReexports.set(snapshot, sortedReexports);
+  snapshotProbedDirs.set(snapshot, [...probedDirs].sort(byText));
   return snapshot;
 }
