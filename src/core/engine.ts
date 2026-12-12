@@ -182,14 +182,17 @@ export async function loadRequirements(root: StateRoot, catalog: Catalog): Promi
   return out;
 }
 
-export async function loadModel(root: StateRoot, opts: { now: string; account?: AccountSnapshot | null }): Promise<Model> {
+export async function loadModel(
+  root: StateRoot,
+  opts: { now: string; account?: AccountSnapshot | null; preloaded?: { decisions: Decision[]; facts: SourceFact[] } },
+): Promise<Model> {
   const settings = await loadSettings(root);
-  const ledger = await openLedger(root);
+  const ledger = opts.preloaded ? null : await openLedger(root);
   const [code, requirements, decisions, ledgerFacts, productLinks] = await Promise.all([
     buildCodeSnapshot(root.repo, settings, opts.now),
     loadRequirements(root, loadCatalog()),
-    ledger.list("Decision"),
-    ledger.list("SourceFact"),
+    opts.preloaded ? opts.preloaded.decisions : ledger!.list("Decision"),
+    opts.preloaded ? opts.preloaded.facts : ledger!.list("SourceFact"),
     readProductLinks(root),
   ]);
   const facts = new Map(seedFacts().map((f) => [f.id, f]));

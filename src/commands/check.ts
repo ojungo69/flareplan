@@ -2,7 +2,6 @@ import { actionsOf, makeAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { openLedger } from "../core/ledger.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
@@ -11,7 +10,7 @@ import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configUntrusted } from "../rules/config-untrusted.ts";
 import { type Command, runCommand, stateRootFor, summaryOf } from "./context.ts";
-import { ledgerProblems, problemResult } from "./doctor.ts";
+import { problemResult, verifyLedger } from "./doctor.ts";
 
 const base = (): Pick<CheckResult, "rule_version" | "rule_kind" | "evidence" | "inputs_digest" | "reused"> => ({ rule_version: 1, rule_kind: "deterministic", evidence: [], inputs_digest: digest(null), reused: false });
 
@@ -144,11 +143,12 @@ export const check: Command = (argv, ctx) =>
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ") });
     const root = await stateRootFor(flags, ctx);
     // A ledger file edited by hand is reported, not trusted. One that cannot be read at all stops the model load.
-    const problems = await ledgerProblems(root);
+    const { problems, records } = await verifyLedger(root);
     const found = problems.map((p) => problemResult(p.problem, p.path));
-    const model = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable" || p.problem === "missing_event") ? null : await loadModel(root, { now: ctx.now });
+    const fatal = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable" || p.problem === "missing_event");
+    const model = fatal || !records ? null : await loadModel(root, { now: ctx.now, preloaded: { decisions: records.Decision, facts: records.SourceFact } });
     const checks = model ? await runChecks(model, ALL_RULES, fileCheckCache(root)) : [];
-    const full = flags.full === true && model ? fullReview(model, await (await openLedger(root)).list("ChangeImpact")) : null;
+    const full = flags.full === true && model && records ? fullReview(model, records.ChangeImpact) : null;
     const all = [...found, ...checks, ...(full?.results ?? [])];
     const shown = flags.changed === true ? all.filter((r) => !r.reused) : all;
     const actions = actionsOf(all);

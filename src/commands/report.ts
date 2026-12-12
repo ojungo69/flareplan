@@ -10,7 +10,7 @@ import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configUntrusted } from "../rules/config-untrusted.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import { type Command, langOf, runCommand, stateRootFor } from "./context.ts";
-import { ledgerProblems, problemResult } from "./doctor.ts";
+import { problemResult, verifyLedger } from "./doctor.ts";
 
 const FORMATS = ["md", "json", "html"];
 
@@ -31,10 +31,10 @@ export const report: Command = (argv, ctx) =>
     const lang = langOf(flags);
     const root = await stateRootFor(flags, ctx);
     // Same order as check: a hand-edited or unreadable ledger is listed, and a broken one stops the model load.
-    const problems = await ledgerProblems(root);
+    const { problems, records } = await verifyLedger(root);
     const found = problems.map((p) => problemResult(p.problem, p.path));
     const broken = problems.some((p) => p.problem === "bad_schema" || p.problem === "bad_id" || p.problem === "unreadable" || p.problem === "missing_event");
-    const model = broken ? null : await loadModel(root, { now: ctx.now });
+    const model = broken || !records ? null : await loadModel(root, { now: ctx.now, preloaded: { decisions: records.Decision, facts: records.SourceFact } });
     // The settings file is separate from the ledger and usually still readable; if not, the name stays unknown.
     const settings = model?.settings ?? (await loadSettings(root).catch(() => null));
     // Where each proof last ran (here / elsewhere), for the HTML proof table only.
