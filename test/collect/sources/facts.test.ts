@@ -12,6 +12,7 @@ import { FlareplanError } from "../../../src/core/errors.ts";
 import { makeId } from "../../../src/core/ids.ts";
 import type { Fetcher } from "../../../src/core/io.ts";
 import { type Ledger, openLedger, type RecordContent } from "../../../src/core/ledger.ts";
+import * as lockMod from "../../../src/core/lock.ts";
 import { resolveStateRoot } from "../../../src/core/paths.ts";
 import { SourceFact } from "../../../src/core/schema/records.ts";
 
@@ -589,13 +590,13 @@ describe("syncFacts", () => {
     expect(await sync({ [KV_URL]: "" }, T2)).toEqual([{ id: fact.id, freshness: "unavailable", needs_review: false, changed: true, reason: "empty_body" }]);
   });
 
-  // Another `sources add` of the same fact lands before each write of the sync.
+  // Another `sources add` of the same fact lands before each batch write of the sync.
   const racing = (times: number): Ledger => ({
     ...ledger,
-    write: (async (...args: Parameters<Ledger["write"]>) => {
+    writeBatch: (async (...args: Parameters<Ledger["writeBatch"]>) => {
       if (times-- > 0) await add({}, undefined, T1);
-      return ledger.write(...args);
-    }) as Ledger["write"],
+      return ledger.writeBatch(...args);
+    }) as Ledger["writeBatch"],
   });
 
   it("a sync that meets a concurrent write re-reads the ledger once and finishes", async () => {
@@ -667,10 +668,10 @@ describe("sync: passes and fetching", () => {
     let times = 1;
     const racing: Ledger = {
       ...ledger,
-      write: (async (...args: Parameters<Ledger["write"]>) => {
+      writeBatch: (async (...args: Parameters<Ledger["writeBatch"]>) => {
         if (times-- > 0) await add({}, undefined, T1);
-        return ledger.write(...args);
-      }) as Ledger["write"],
+        return ledger.writeBatch(...args);
+      }) as Ledger["writeBatch"],
     };
     await syncFacts(racing, f, T2);
     expect(urls.filter((u) => u === KV_URL)).toHaveLength(2);
@@ -712,36 +713,38 @@ describe("resolveConflict under a concurrent resolve", () => {
   const LIMITS_URL = "https://developers.cloudflare.com/workers/platform/limits/";
   const SKILL_URL = "https://raw.githubusercontent.com/cloudflare/skills/000000000000000000000000000000000000a001/skills/cloudflare/SKILL.md";
   const pages = fixtureFetcher({ [LIMITS_URL]: doc("raw/pricing-limits--workers-limits.md"), [SKILL_URL]: "# Cloudflare\n\n## Limits\n\n- Workers Free plan: 10,000 requests per day\n" });
-  it("two opposite resolves cannot set aside both facts after both kept-fact writes commit", async () => {
+  it("two opposite resolves racing to commit their batches cannot set aside both facts", async () => {
     const a = await add({ url: SKILL_URL, key: "workers-free-daily-requests", quote: "Workers Free plan: 10,000 requests per day", claim: "10,000." }, pages, T0);
     const b = await add({ url: LIMITS_URL, key: "workers-free-daily-requests", quote: "Accounts on the Workers Free plan have a daily request limit of 100,000 requests", claim: "100,000." }, pages, T1);
-    const writes = Promise.withResolvers<void>();
-    const keeps: { id: string; before: string | null; after: string }[] = [];
-    function pauseAfterFirstWrite(): Ledger {
+    const ready = Promise.withResolvers<void>();
+    const attempts: string[] = [];
+    function pauseBeforeFirstBatch(): Ledger {
       let first = true;
       return {
         ...ledger,
-        write: (async (...args: Parameters<Ledger["write"]>) => {
-          const result = await ledger.write(...args);
+        writeBatch: (async (...args: Parameters<Ledger["writeBatch"]>) => {
           if (first) {
             first = false;
-            keeps.push({ id: result.id, before: args[2].expectRevision, after: result.revision });
-            if (keeps.length === 2) writes.resolve();
-            await writes.promise;
+            attempts.push(args[1][0]!.content.id);
+            if (attempts.length === 2) ready.resolve();
+            await ready.promise;
           }
-          return result;
-        }) as Ledger["write"],
+          return ledger.writeBatch(...args);
+        }) as Ledger["writeBatch"],
       };
     }
-    await Promise.allSettled([
-      resolveConflict(pauseAfterFirstWrite(), a.id, "keep first", T2),
-      resolveConflict(pauseAfterFirstWrite(), b.id, "keep second", T2),
+    const outcomes = await Promise.allSettled([
+      resolveConflict(pauseBeforeFirstBatch(), a.id, "keep first", T2),
+      resolveConflict(pauseBeforeFirstBatch(), b.id, "keep second", T2),
     ]);
-    expect(keeps.map((k) => k.id).sort()).toEqual([a.id, b.id].sort());
-    expect(keeps.every((k) => k.before !== k.after)).toBe(true);
+    expect(attempts.sort()).toEqual([a.id, b.id].sort());
+    expect(outcomes.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.filter((r) => r.status === "rejected")).toHaveLength(1);
     const sides = (await listFacts(ledger)).filter((f) => f.id === a.id || f.id === b.id);
     expect(sides).toHaveLength(2);
-    expect(sides.some((f) => !f.set_aside)).toBe(true);
+    expect(sides.filter((f) => !f.set_aside)).toHaveLength(1);
+    expect(sides.filter((f) => f.set_aside)).toHaveLength(1);
+    expect(await ledger.verify()).toEqual([]);
   });
 
   it("never sets both sides of a conflict aside: the second resolve is refused", async () => {
@@ -778,5 +781,56 @@ describe("reviewFact", () => {
     await syncFacts(ledger, fixtureFetcher({ [KV_URL]: doc("kv-how.changed.md") }), T3);
     expect((await ledger.read("SourceFact", fact.id))?.needs_review).toBe(false);
     await expect(reviewFact(ledger, "SF-nope-0000", T3)).rejects.toMatchObject({ code: "E_UNKNOWN_FACT" });
+  });
+});
+
+describe("batched ledger locking", () => {
+  it("syncFacts, remark, and resolveConflict acquire ledger/.lock once per pass instead of once per changed fact", async () => {
+    const pageA = "# Docs A\n\n## Limits\n\nThe limit is 10 per day.\n\nThe quota is 10 per day.\n";
+    const pageB = "# Docs B\n\n## Limits\n\nThe limit is 20 per day.\n";
+    const pageC = "# Docs C\n\n## Limits\n\nThe limit is 30 per day.\n";
+    const urlA = "https://developers.cloudflare.com/workers/platform/limits-a/";
+    const urlB = "https://developers.cloudflare.com/workers/platform/limits-b/";
+    const urlC = "https://developers.cloudflare.com/workers/platform/limits-c/";
+    const fetcher = fixtureFetcher({ [urlA]: pageA, [urlB]: pageB, [urlC]: pageC });
+
+    // 1. remark: adding a conflicting fact updates multiple peers in a single writeBatch lock acquisition.
+    const fA1 = await add({ url: urlA, key: "batch-lock-topic", quote: "The limit is 10 per day.", claim: "10." }, fetcher, T0);
+    const fA2 = await add({ url: urlA, key: "batch-lock-topic", quote: "The quota is 10 per day.", claim: "10." }, fetcher, T0);
+
+    const lockSpy = vi.spyOn(lockMod, "acquireLock");
+    try {
+      const fB = await add({ url: urlB, key: "batch-lock-topic", quote: "The limit is 20 per day.", claim: "20." }, fetcher, T1);
+      // addFact does 1 ledger.write for fB + 1 remark pass updating BOTH fA1 and fA2 in one writeBatch (2 locks total, not 3).
+      expect(lockSpy).toHaveBeenCalledTimes(2);
+      expect((await ledger.read("SourceFact", fA1.id))?.freshness).toBe("conflict");
+      expect((await ledger.read("SourceFact", fA2.id))?.freshness).toBe("conflict");
+      expect(fB.freshness).toBe("conflict");
+
+      // Add a third disagreeing source so resolveConflict has 2 losers to set aside plus the kept fact (3 writes).
+      await add({ url: urlC, key: "batch-lock-topic", quote: "The limit is 30 per day.", claim: "30." }, fetcher, T1);
+
+      // 2. syncFacts: all 4 facts become unavailable (empty pages) in a single lock acquisition.
+      lockSpy.mockClear();
+      const rows = await syncFacts(ledger, fixtureFetcher({}), T2);
+      expect(rows.filter((r) => r.changed)).toHaveLength(4);
+      expect(lockSpy).toHaveBeenCalledTimes(1);
+
+      // Sync back to available so conflict is active again (4 facts updated in 1 lock).
+      lockSpy.mockClear();
+      const restored = await syncFacts(ledger, fetcher, T3);
+      expect(restored.filter((r) => r.changed)).toHaveLength(4);
+      expect(lockSpy).toHaveBeenCalledTimes(1);
+
+      // 3. resolveConflict: keeps fB and sets aside 3 losers (fA1, fA2, fC) in 1 lock, then remark updates fB to current in 1 lock (2 total, not 5).
+      lockSpy.mockClear();
+      const resolved = await resolveConflict(ledger, fB.id, "20 is authoritative", T3);
+      expect(resolved.setAside).toHaveLength(3);
+      expect(resolved.kept.freshness).toBe("current");
+      expect(lockSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      lockSpy.mockRestore();
+    }
+    expect(await ledger.verify()).toEqual([]);
   });
 });

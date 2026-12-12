@@ -9,7 +9,7 @@ import { canonicalize, type Digest, digestText } from "../../core/canonical.ts";
 import { didYouMean, FlareplanError } from "../../core/errors.ts";
 import { ID_SUFFIX_LEN, LEGACY_ID_SUFFIX_LEN, legacyId, makeId } from "../../core/ids.ts";
 import { readInOrder, type Fetcher } from "../../core/io.ts";
-import type { Ledger, RecordContent } from "../../core/ledger.ts";
+import type { Ledger, LedgerWriteEntry, RecordContent } from "../../core/ledger.ts";
 import { containsHomePath } from "../../core/paths.ts";
 import { cleanStoredReason, type StoredReasonRedactOpts } from "../../core/redact.ts";
 import { type Freshness, Key } from "../../core/schema/common.ts";
@@ -158,15 +158,17 @@ function remark(ledger: Ledger, topics: ReadonlySet<string>, now: string): Promi
   return withOneRetry(async () => {
     const { facts, rev } = await factState(ledger);
     const byId = new Map(facts.map((x) => [x.id, x]));
+    const entries: LedgerWriteEntry<"SourceFact">[] = [];
     for (const topic of topics) {
       for (const [id, freshness] of markConflicts(facts, topic)) {
         const before = byId.get(id)!;
         if (freshness !== before.freshness) {
           const after = { ...before, freshness, freshness_episode: freshnessEpisode(before, freshness) };
-          await ledger.write("SourceFact", contentOf(after), { expectRevision: rev.get(id) ?? null, actor: "flareplan", now });
+          entries.push({ content: contentOf(after), expectRevision: rev.get(id) ?? null, actor: "flareplan", now });
         }
       }
     }
+    if (entries.length > 0) await ledger.writeBatch("SourceFact", entries);
   });
 }
 
@@ -327,20 +329,23 @@ export async function resolveConflict(ledger: Ledger, keepId: string, reason: st
   if (losers.size === 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact that another fact disagrees with", got: "no_conflict" });
   await withOneRetry(async () => {
     const { facts, rev } = await factState(ledger);
-    // The kept fact is checked again on every pass, and written first under its own revision: two opposite resolves
-    // touch disjoint losers, so only a checked write on the kept fact makes one of them clash.
+    // The kept fact is checked again on every pass, and included in the batch under its own revision: two opposite
+    // resolves touch disjoint losers, so checking the kept fact's revision in the batch makes one of them clash.
     const kept = facts.find((f) => f.id === keep.id);
     if (!kept || kept.set_aside || kept.retired || (kept.freshness !== "current" && kept.freshness !== "conflict")) {
       const got = kept === undefined ? "missing" : kept.set_aside ? "set_aside" : kept.retired ? "retired" : kept.freshness;
       throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a fact whose quote was on its page at the last fetch, not set aside or retired", got });
     }
-    await ledger.write("SourceFact", contentOf(kept), { expectRevision: rev.get(kept.id) ?? null, actor: "human", now });
+    const entries: LedgerWriteEntry<"SourceFact">[] = [
+      { content: contentOf(kept), expectRevision: rev.get(kept.id) ?? null, actor: "human", now },
+    ];
     for (const f of facts) {
       if (!losers.has(f.id) || f.set_aside) continue;
       const set_aside = { at: now, kept: keep.id, reason: why };
       const after = { ...f, freshness: "stale" as const, freshness_episode: freshnessEpisode(f, "stale"), set_aside };
-      await ledger.write("SourceFact", contentOf(after), { expectRevision: rev.get(f.id) ?? null, actor: "human", now });
+      entries.push({ content: contentOf(after), expectRevision: rev.get(f.id) ?? null, actor: "human", now });
     }
+    await ledger.writeBatch("SourceFact", entries);
   });
   await remark(ledger, new Set([topicOf(keep)]), now);
   const after = await listFacts(ledger);
@@ -597,15 +602,27 @@ export async function syncFacts(ledger: Ledger, fetcher: Fetcher, now: string): 
       for (const [id, freshness] of markConflicts([...next.values()], topic)) next.set(id, { ...next.get(id)!, freshness });
     }
     const isTarget = new Set(fetchTargets.map((x) => x.id));
-    const rows: SyncRow[] = [];
+    const pending: { id: string; entry: LedgerWriteEntry<"SourceFact"> }[] = [];
+    const afterById = new Map<string, SourceFact>();
     for (const before of facts) {
       const refreshed = next.get(before.id)!;
       const after = { ...refreshed, freshness_episode: freshnessEpisode(before, refreshed.freshness) };
+      afterById.set(before.id, after);
       if (!sameFact(before, after)) {
-        await ledger.write("SourceFact", contentOf(after), { expectRevision: rev.get(before.id) ?? null, actor: "flareplan", now });
-        written.add(before.id);
+        pending.push({
+          id: before.id,
+          entry: { content: contentOf(after), expectRevision: rev.get(before.id) ?? null, actor: "flareplan", now },
+        });
       }
+    }
+    if (pending.length > 0) {
+      await ledger.writeBatch("SourceFact", pending.map((p) => p.entry));
+      for (const p of pending) written.add(p.id);
+    }
+    const rows: SyncRow[] = [];
+    for (const before of facts) {
       if (!isTarget.has(before.id) && !written.has(before.id)) continue;
+      const after = afterById.get(before.id)!;
       const reason = reasons.get(before.id);
       // `changed` also covers a write made by the first pass, before a clash made this pass re-read the ledger.
       rows.push({ id: before.id, freshness: after.freshness, needs_review: after.needs_review, changed: written.has(before.id), ...(reason === undefined ? {} : { reason }) });
