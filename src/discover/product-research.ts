@@ -86,20 +86,25 @@ function collectDetailLinks(page: PageRead, root: string, owned: (url: string) =
   }
 }
 
+function firstMatchOffset(text: string, query: LocalQuery): number {
+  let hit = text.length;
+  for (const translation of query.translations) {
+    const index = text.search(translation);
+    if (index >= 0) hit = Math.min(hit, index);
+  }
+  for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+    if (match.index >= hit) break;
+    if (relevance(match[0], query)) return match.index;
+  }
+  return hit === text.length ? 0 : hit;
+}
+
 function quoteWindow(text: string, query: LocalQuery): string {
   // Check the complete unit before clipping, including anything a shortened window would disguise.
   if (!isShareableSourceText(text)) return "";
   if (text.length <= 300) return shownAsIs(text) ? text : "";
   // A long paragraph can match at the end. Return an exact substring the reader can pass straight to sources add.
-  let hit = text.length;
-  for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-    if (relevance(match[0], query)) { hit = match.index; break; }
-  }
-  for (const translation of query.translations) {
-    const index = text.search(translation);
-    if (index >= 0) hit = Math.min(hit, index);
-  }
-  if (hit === text.length) hit = 0;
+  const hit = firstMatchOffset(text, query);
   const start = Math.max(0, hit - 65);
   const prefix = start === 0 ? 0 : text.slice(start, hit).search(/\s/);
   const from = start > 0 && prefix >= 0 ? start + prefix + 1 : start;

@@ -22,17 +22,26 @@ export function englishKeyword(keyword: string): RegExp {
   return new RegExp(`(?<![a-z0-9])${escape(keyword)}(?:s|es|ed|ings?|ly)?(?![a-z0-9])`, "i");
 }
 
+/** Filter only this occurrence. The same request can ask to save a different file. */
+function storageMention(mention: string, offset: number, text: string): string {
+  const ending = text.slice(offset + mention.length);
+  // A following と also occurs in しないという and しないとき. Keep only explicit obligations.
+  if (/^(?:しないと|しなくては|しなくちゃ)(?:いけない|いけません|ならない|なりません)/u.test(ending)) return mention;
+  if (/^(?:せず|しない|しなく|しなかった|しません|することなく|するな(?:[。！、!]|$))/u.test(ending)) return " ";
+  if (/^(?:しては|しちゃ)(?:いけない|いけません|ならない|なりません)/u.test(ending)) return " ";
+  if (/^する必要[はがも]?(?:ない|なく|ありません)/u.test(ending)) return " ";
+  if (/^[はがも]?(?:不要|禁止)/u.test(ending)) return " ";
+  return mention;
+}
+
 /**
  * Capabilities a requirement text seems to ask for. `matched` is the lexicon keyword, never the requirement's own
  * text. ASCII keywords match whole words (with a plain suffix), so "rag" does not fire inside "storage";
  * non-ASCII keywords match with spaces ignored, because Japanese text is written with or without them.
  */
 export function guessCapabilities(text: string, lexicon: Lexicon = loadLexicon()): { capability: string; matched: string }[] {
-  // Mask explicit storage exclusions locally. A different file in the same request can still need storage.
   const t = fold(text).replace(/\b(?:not|never|don't) store images?\b/g, " ");
-  const tight = t.replace(/ /g, "")
-    .replace(/(?:大きな)?(?:ファイル|画像)を保存(?:せず|しない(?!と)|しなく(?!ては)|しなかった|しません|することなく)/gu, " ")
-    .replace(/(?:大きな)?(?:ファイル|画像)を保存する必要[はがも]?(?:ない|なく|ありません)/gu, " ");
+  const tight = t.replaceAll(" ", "").replace(/(?:大きな)?(?:ファイル|画像)[をの]保存/gu, storageMention);
   const out: { capability: string; matched: string }[] = [];
   for (const [capability, words] of Object.entries(lexicon)) {
     const hit = [...words.en, ...words.ja].find((kw) => {

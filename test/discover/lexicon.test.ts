@@ -31,7 +31,19 @@ describe("guessCapabilities", () => {
   it("distinguishes an obligation to save from permission to skip it", () => {
     expect(ids("大きなファイルを保存しなくてはならない")).toContain("object-storage");
     expect(ids("画像を保存しなくてはいけない")).toContain("object-storage");
+    expect(ids("画像を保存しないといけません")).toContain("object-storage");
     expect(ids("画像を保存しなくてもよい")).not.toContain("object-storage");
+  });
+
+  it.each([
+    "画像を保存しないという要件", "ファイルを保存しないとき", "画像を保存してはいけません",
+    "画像を保存してはならない", "画像を保存するな", "ファイルを保存禁止", "画像の保存は不要",
+  ])("keeps the negation in %s", (request) => {
+    expect(ids(request)).not.toContain("object-storage");
+  });
+
+  it("retains a conditional storage request", () => {
+    expect(ids("画像を保存するなら何を使う？")).toContain("object-storage");
   });
 
   it("matches ASCII keywords as whole words with a plain suffix only", () => {
