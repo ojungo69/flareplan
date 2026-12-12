@@ -80,9 +80,10 @@ async function inspectAccount(root: StateRoot, m: Model, ctx: CommandContext, kn
     const blocked = labelAction(m.settings);
     if (blocked) return { confirmed, action: blocked };
     const t = transport(profileOf(m.settings, targetLabel(m.settings)));
-    const target = resolveAccountTarget(m.settings, m.config, await t.whoami(), await loadRegistry());
+    const [before, registry] = await Promise.all([t.whoami(), loadRegistry()]);
+    const target = resolveAccountTarget(m.settings, m.config, before, registry);
     if (!("accountId" in target)) return { confirmed, action: target };
-    const snapshot = await takeAccountSnapshot(t, target, OpName.options, ctx.now);
+    const snapshot = await takeAccountSnapshot(t, target, OpName.options, ctx.now, { before });
     // An unconfirmed label is shown, not saved: check would read the snapshot as the settings' account.
     const unconfirmed = unconfirmedLabelAction(m.settings, snapshot.account.label);
     if (unconfirmed === null) await saveAccountSnapshot(root, snapshot);
