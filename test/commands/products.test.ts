@@ -112,6 +112,8 @@ it.each([
   ["compare", "research/../secrets"], ["compare", "research", "--limit", "1"],
   ["list", "--limit", "0"], ["list", "--limit", "999999"], ["list", "--offset", "2x"],
   ["list", "--query", "archive"], ["list", "extra"],
+  ["search", "--query", "vault", "--archive-page", "2"], ["list", "--publication-offset", "0"],
+  ["search", "--query", "vault", "--archive", "--archive-page", "0"], ["search", "--query", "vault", "--updates", "--publication-offset", "-1"],
 ])("rejects %j before fetching", async (...args) => {
   const { exit, env, requests } = await run(args);
   expect(exit).toBe(2);
@@ -441,4 +443,29 @@ it.each([["LF", "\n"], ["CRLF", "\r\n"]])("drops only the unfinished paragraph a
   }));
   expect(result.items[0]).toMatchObject({ pages: [expect.objectContaining({ role: "overview", scan_limited: true }), expect.any(Object)] });
   expect(env.untrusted.filter((u) => u.source.endsWith(".quote")).map((u) => u.text)).toEqual([complete]);
+});
+
+it("searches the selected archive through products, with bounded source coverage and a retry for the original mode", async () => {
+  const { env, requests, exit } = await run(["search", "--query", "vault", "--archive", "--archive-page", "2", "--publication-offset", "5"]);
+  expect(exit).toBe(4);
+  expect(env.state).toBe("needs_input");
+  expect(env.results[0]).toMatchObject({ offset: 0, updates: { scope: "recent_publications", mode: "archive", offset: 5, scan_limit: 500, primary_scan_limit: 500,
+    sources: expect.arrayContaining([expect.objectContaining({ source: "blog", history_complete: false, fetched_at: null, archive: expect.objectContaining({ kind: "blog_sitemaps", page: 2, shards_listed: null }) })]) } });
+  expect(requests).toContain("https://blog.cloudflare.com/sitemap.xml");
+  expect(env.actions.some(a => a.why.template === "updates.source-unread" && a.do.argv.includes("--archive"))).toBe(true);
+  const offline = await run(["search", "--query", "vault", "--offline", "--archive"]);
+  expect(offline.env.errors[0]?.code).toBe("E_VALIDATION");
+  expect(offline.requests).toEqual([]);
+});
+
+it("publishes the full matching text even late in a title or near the excerpt display cap", async () => {
+  const term = "long phrase ".repeat(24) + "meaning";
+  const padded = "ordinary ".repeat(50) + term + " near the end";
+  const blog = "https://blog.cloudflare.com/";
+  const rss = `<rss><channel><item><title>${padded}</title><link>${blog}long-title/</link></item><item><title>Short title</title><link>${blog}long-body/</link><content:encoded><![CDATA[<p>${padded}</p>]]></content:encoded></item></channel></rss>`;
+  const { env } = await run(["search", "--query", term, "--updates"], fixtureFetcher({ ...pages, [blog + "rss/"]: rss }));
+  const quoted = env.untrusted.filter(row => row.source.startsWith("updates.blog") && row.source.endsWith(".excerpt"));
+  expect(quoted).toHaveLength(2);
+  expect(quoted.every(row => row.text.toLowerCase().includes(term))).toBe(true);
+  expect(env.untrusted.find(row => row.source === "updates.blog[0].title")?.text).toMatch(/^ordinary /);
 });

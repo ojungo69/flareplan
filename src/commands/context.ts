@@ -25,6 +25,15 @@ export type Command = (argv: string[], ctx: CommandContext) => Promise<number>;
 type FlagType = "boolean" | "string";
 export type Flags = Record<string, string | boolean>;
 
+export function unsignedFlag(flags: Flags, name: string): number | undefined {
+  const value = flags[name];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new FlareplanError("E_VALIDATION", { path: "--" + name, expected: "an unsigned decimal safe integer" });
+  }
+  return Number(value);
+}
+
 const GLOBAL_FLAGS: Record<string, FlagType> = { json: "boolean", repo: "string", "state-dir": "string", "allow-needs": "boolean", lang: "string" };
 export const LANGS = ["en", "ja"] as const;
 export type Lang = (typeof LANGS)[number];

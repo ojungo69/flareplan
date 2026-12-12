@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "flareplan": {
+      "command": "flareplan-mcp",
+      "args": ["--allow-network"]
+    }
+  }
+}

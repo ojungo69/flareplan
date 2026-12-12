@@ -196,6 +196,14 @@ export const MUTATIONS: Mutation[] = [
     killers: ["test/discover/project-catalog.test.ts"],
   },
   {
+    id: "partial-publication-read-as-complete",
+    what: "a readable publication hides a failed feed or archive page",
+    file: "src/collect/sources/publications.ts",
+    find: '  return window.examined || primaryExamined ? "partial" : "unavailable";',
+    replace: '  return window.examined || primaryExamined ? "ok" : "unavailable";',
+    killers: ["test/collect/sources/publication-archives.test.ts"],
+  },
+  {
     id: "mcp-stale-draft-accepted",
     what: "a writer can submit a changed MCP draft with the digest of its old contents",
     file: "src/mcp/proposals.ts",

@@ -4,7 +4,7 @@ import { redactOutput } from "./redact.ts";
 import { UNSAFE_CHARS } from "./schema/common.ts";
 import type { Action, Envelope, EnvelopeState, ErrorInfo, Untrusted } from "./schema/actions.ts";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 
 export interface EnvelopeParts {
   results: unknown[];

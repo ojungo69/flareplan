@@ -1,6 +1,6 @@
 {
   "name": "flareplan",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Compare Cloudflare service designs against project requirements and revisit them as services change",
   "keywords": [
     "cloudflare",
@@ -39,6 +39,7 @@
     "catalog/",
     "plugin/",
     ".claude-plugin/",
+    ".agents/plugins/marketplace.json",
     "docs/mcp-clients.md",
     "NOTICE",
     "README.ja.md"

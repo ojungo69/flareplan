@@ -16,7 +16,7 @@ import { directoryView, indexHealth, type DirectoryState } from "../discover/lis
 import { readProductIndex } from "../discover/product-index.ts";
 import { unclassifiedProducts } from "../discover/discover.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
-import { publicationFlags, publicationQuery, publicationResults } from "./publications.ts";
+import { publicationFlags, publicationOptions, publicationQuery, publicationResults } from "./publications.ts";
 import { VERDICTS } from "./change.ts";
 
 /**
@@ -24,9 +24,10 @@ import { VERDICTS } from "./change.ts";
  * decisions, and lists Directory products the catalog does not know. No semantic judgement; it runs unattended.
  */
 export const changes: Command = (argv, ctx) =>
-  runCommand(ctx, "changes", argv, { ...publicationFlags, offline: "boolean" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "changes", argv, { ...publicationFlags, grep: "string", offline: "boolean" }, async ({ flags, positionals }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ").slice(0, 80) });
     const query = publicationQuery(flags);
+    const options = publicationOptions(flags);
     const offline = flags.offline === true;
     if (offline && query !== undefined) throw new FlareplanError("E_VALIDATION", { path: "--offline", expected: "run changes online to read current announcements" });
     const root = await stateRootFor(flags, ctx);
@@ -42,7 +43,7 @@ export const changes: Command = (argv, ctx) =>
     const created = await computeImpacts(root, model, ctx.now, results, deferredRules);
     const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
     const [index, snapshot, publications] = await Promise.all([
-      readProductIndex(ctx.fetcher, { offline, now: ctx.now }), readProductIndex(ctx.fetcher, { offline: true, now: ctx.now }), publicationResults(ctx, query, ["changes"]),
+      readProductIndex(ctx.fetcher, { offline, now: ctx.now }), readProductIndex(ctx.fetcher, { offline: true, now: ctx.now }), publicationResults(ctx, query, ["changes"], options),
     ]);
     const { state, entries } = directoryView(index);
     const listing_changes = { baseline_at: snapshot.sources[0]!.as_of, ...indexHealth(snapshot, index) };

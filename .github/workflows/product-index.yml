@@ -24,7 +24,7 @@ jobs:
           node-version: "26"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Read the public product indexes
+      - name: Read public product indexes and announcement archives
         env:
           AUDIT_EVIDENCE: ${{ inputs.evidence }}
         run: |
@@ -32,6 +32,19 @@ jobs:
             node scripts/product-index-health.ts --evidence > "$RUNNER_TEMP/product-index-health.json"
           else
             node scripts/product-index-health.ts > "$RUNNER_TEMP/product-index-health.json"
+          fi
+      - name: Show coverage for this run
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/product-index-health.json"
+          if [ -s "$report" ]; then
+            jq -r '"## Cloudflare source coverage", "", "Checked at " + .checked_at, "",
+              "| Source | Read status | Entries examined | Newest sampled publication (UTC) | Coverage problem |", "| --- | --- | ---: | --- | --- |",
+              (.sources[] | "| \(.source) | \(.status) | \(.entries) | — | \(.reason // "—") |"),
+              (.publications.sources[] | "| \(.source) | \(.status) | \(.examined) | \(.newest_sampled_publication_day // "—") | \(.health_problem // "—") |"),
+              "", (.publications.sources[] | select(.source == "blog") |
+                "Blog archive: \(.archive.shards_read // 0) of \(.archive.shards_listed // "unknown") article sitemaps, \(.archive.english_urls // "unknown") English URLs, \(.archive.articles_read // 0) archive articles read in this check."),
+              "", "The artifact contains per-source limits and archive coverage."' "$report" >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

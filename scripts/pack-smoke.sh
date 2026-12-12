@@ -16,13 +16,14 @@ tar -tzf "$tgz" | sed 's#^package/##' | LC_ALL=C sort > "$T/files.txt"
 
 missing=0
 for f in LICENSE NOTICE README.md README.ja.md docs/mcp-clients.md package.json dist/cli.js dist/mcp.js dist/hooks/run.js dist/collect/code/parse-worker.js \
-  .claude-plugin/marketplace.json plugin/.claude-plugin/plugin.json plugin/skills/flareplan/SKILL.md plugin/hooks/hooks.json \
-  plugin/scripts/flareplan plugin/scripts/flareplan-hook; do
-  grep -qx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
+  .agents/plugins/marketplace.json .claude-plugin/marketplace.json plugin/plugin.json plugin/.claude-plugin/plugin.json \
+  plugin/.antigravity-plugin/plugin.json plugin/.mcp.json plugin/mcp.json plugin/mcp_config.json \
+  plugin/skills/flareplan/SKILL.md plugin/hooks/claude.json plugin/scripts/flareplan plugin/scripts/flareplan-hook plugin/scripts/flareplan-mcp; do
+  grep -Fqx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
 done
 for f in "$REPO"/catalog/*.json; do
   f="catalog/$(basename "$f")"
-  grep -qx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
+  grep -Fqx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
 done
 [ "$missing" -eq 0 ] || exit 1
 if grep -Fxv 'docs/mcp-clients.md' "$T/files.txt" | grep -E '^(src|test|fixtures|evals|scripts|docs|vendor|coverage|\.flareplan|\.handoff|\.claude|\.github|\.impeccable|\.serena|\.codegraph)/|^(HANDOFF|AGENTS)\.md$|\.test\.(ts|js)$' >&2; then
@@ -31,8 +32,8 @@ fi
 # `files` names whole directories, so npm would also pack a stray local file under them (a .flareplan/ made by running
 # the CLI inside plugin/, an editor backup): only what git tracks there may ship.
 git -C "$REPO" rev-parse --git-dir > /dev/null 2>&1 || die "run it from a git checkout: the tracked-files check needs git"
-git -C "$REPO" -c core.quotePath=false ls-files -- plugin catalog .claude-plugin | LC_ALL=C sort > "$T/tracked.txt"
-grep -E '^(plugin|catalog|\.claude-plugin)/' "$T/files.txt" | LC_ALL=C comm -23 - "$T/tracked.txt" > "$T/stray.txt"
+git -C "$REPO" -c core.quotePath=false ls-files -- plugin catalog .claude-plugin .agents/plugins | LC_ALL=C sort > "$T/tracked.txt"
+grep -E '^(plugin|catalog|\.claude-plugin|\.agents)/' "$T/files.txt" | LC_ALL=C comm -23 - "$T/tracked.txt" > "$T/stray.txt"
 if [ -s "$T/stray.txt" ]; then
   cat "$T/stray.txt" >&2
   die "the files above are not tracked by git and must not ship (a new file must be added with git add first)"
@@ -55,6 +56,7 @@ mcp_bin="$T/app/node_modules/.bin/flareplan-mcp"
 [ -x "$mcp_bin" ] || die "the MCP binary is missing or not executable"
 mkdir "$T/mcp"
 node "$REPO/scripts/mcp-pack-smoke.mjs" "$mcp_bin" "$T/mcp" "$version" || die "the installed MCP stdio smoke failed"
+node "$REPO/scripts/mcp-pack-smoke.mjs" "$T/app/node_modules/flareplan/plugin/scripts/flareplan-mcp" "$T/mcp" "$version" || die "the plugin runtime launcher failed"
 
 export FLAREPLAN_HOME="$T/home"
 cp -R "$REPO/fixtures/workers/booking-kv" "$T/project"
@@ -81,8 +83,8 @@ printf '%s' "$payload" | node "$pkg/dist/hooks/run.js" > "$T/hook.out" || die "t
 node --input-type=module -e '
   import { pathToFileURL } from "node:url";
   const [pkg, repo] = process.argv.slice(1);
-  const { resolveStateRoot } = await import(pathToFileURL(`${pkg}/dist/core/paths.js`).href);
-  const { trustRepo } = await import(pathToFileURL(`${pkg}/dist/commands/trust.js`).href);
+  const { resolveStateRoot } = await import(pathToFileURL(pkg + "/dist/core/paths.js").href);
+  const { trustRepo } = await import(pathToFileURL(pkg + "/dist/commands/trust.js").href);
   await trustRepo(await resolveStateRoot({ repo }));
 ' "$pkg" "$T/project" || die "could not trust the project"
 printf '%s' "$payload" | node "$pkg/dist/hooks/run.js" > "$T/hook.out" || die "the hook entry failed in a trusted repository"

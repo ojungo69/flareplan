@@ -1,0 +1,7 @@
+#!/bin/sh
+# Allow a trusted source checkout to provide the same command that npm puts on PATH.
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd) || exit 2
+if [ -f "$root/src/mcp.ts" ]; then exec node "$root/src/mcp.ts" "$@"; fi
+if [ -f "$root/dist/mcp.js" ]; then exec node "$root/dist/mcp.js" "$@"; fi
+echo "flareplan-mcp: select the executable from a complete FlarePlan checkout or the installed npm package." >&2
+exit 127

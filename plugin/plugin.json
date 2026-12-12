@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "flareplan",
+  "version": "0.4.0",
+  "description": "Compare Cloudflare services against project requirements and check the evidence when products change.",
+  "author": { "name": "The FlarePlan authors" },
+  "homepage": "https://github.com/ojungo69/flareplan#readme",
+  "repository": "https://github.com/ojungo69/flareplan",
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "FlarePlan",
+        "shortDescription": "Compare Cloudflare services and check their sources",
+        "category": "Developer Tools",
+        "defaultPrompt": [
+          "Use FlarePlan to compare Cloudflare services for my requirements and show the sources behind each choice."
+        ]
+      }
+    }
+  }
+}

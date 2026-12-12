@@ -8,7 +8,7 @@
     {
       "name": "flareplan",
       "source": "./plugin",
-      "description": "The flareplan skill and two optional hooks; they run the FlarePlan CLI installed next to this plugin."
+      "description": "The FlarePlan skill and MCP server for public Cloudflare research. Loading the plugin directly from a FlarePlan installation also enables optional project hooks."
     }
   ]
 }

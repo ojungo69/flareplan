@@ -6,6 +6,14 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- Install the FlarePlan research skill and its local MCP tools through the native plugin managers in Codex, Claude Code, Grok Build and Antigravity. A tagged source checkout also supplies both executables without a global install.
+- `--updates` searches visible article prose in Cloudflare Blog RSS. `--archive` includes official Blog article sitemaps, selected article pages and additional Developer Changelog pages. Results identify why an article matched and how much of each source was read. Continue through the Blog archive with `--archive-page` and page through matching items with `--publication-offset`.
+- The daily public check measures the announcement sources alongside the product indexes, and publishes a coverage summary and a JSON artifact.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -368,7 +376,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ojungo69/flareplan/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ojungo69/flareplan/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ojungo69/flareplan/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ojungo69/flareplan/releases/tag/v0.1.0
