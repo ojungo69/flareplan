@@ -5,7 +5,6 @@ import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
-import { containsHomePath } from "../core/paths.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import { CodeKey } from "../core/schema/common.ts";
 import { localRuns, remoteAllowedUntrusted } from "../protocol/attest.ts";
@@ -172,7 +171,7 @@ export const explain: Command = (argv, ctx) =>
           }),
         );
         for (const [i, p] of [...depDrift.missing, ...depDrift.changed].entries()) {
-          untrusted.push({ source: `${d.id}#stale_code_deps[${i}]`, provenance: "observed", text: p.slice(0, 300) });
+          untrusted.push({ source: `${d.id}#stale_code_deps[${i}]`, provenance: "observed", text: p });
         }
       } else {
         let gapsNoted = false;
@@ -191,7 +190,7 @@ export const explain: Command = (argv, ctx) =>
                 doneWhen: `Update decision.existing ${d.id} with expect_revision to register the current test for ${o.id}, then attest ${o.id} again.`,
               }),
             );
-            untrusted.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file.slice(0, 300) });
+            untrusted.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file });
           } else if (fresh?.current === false && fresh.reason === "uncited") {
             // In obligationCurrent's order: attest again would change nothing, a review that cites the code does.
             actions.push(citeReview(d, o, fresh.subject));
@@ -212,7 +211,7 @@ export const explain: Command = (argv, ctx) =>
               gapsNoted = true;
               for (const [i, g] of uniqueGaps.entries()) {
                 // Not clipped here: the envelope redacts the whole text before it clips it.
-                if (!containsHomePath(g)) untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g });
+                untrusted.push({ source: `${d.id}#scan_gaps[${i}]`, provenance: "observed", text: g });
               }
             }
           } else if (fresh?.current === false) {

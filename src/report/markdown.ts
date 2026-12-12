@@ -1,5 +1,6 @@
 import * as z from "zod";
 import { mergedIdOf } from "../core/actions.ts";
+import { protectCodePaths, redactField } from "../core/redact.ts";
 import type { Envelope } from "../core/schema/actions.ts";
 import { CheckResult } from "../core/schema/records.ts";
 
@@ -12,7 +13,7 @@ const Adr = z.object({ adr: z.string() });
 const Base = z.object({ proposal_base: z.string() });
 
 // One escaper for every table cell: no line breaks or controls, and a pipe cannot end the cell.
-const cell = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replaceAll("\\", "\\\\").replaceAll("|", "\\|");
+const cell = (s: string) => redactField(s).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replaceAll("\\", "\\\\").replaceAll("|", "\\|");
 
 /** Human-readable view of a check or review envelope. The status axes stay in separate columns (spec §6.5). */
 export function renderSummary(env: Envelope): string {
@@ -52,7 +53,7 @@ export function renderSummary(env: Envelope): string {
     lines.push("## Next", "");
     // The ID tells apart two Actions that read alike, and the table's Actions column ties each to its result: an Action
     // names its config entry by position only (decision 16).
-    for (const a of env.actions) lines.push(`- ${a.id} ${a.actor}: ${cell(a.do.argv.join(" "))} (done when ${cell(a.done_when)})`);
+    for (const a of env.actions) lines.push(`- ${a.id} ${a.actor}: ${cell(a.do.argv.join(" "))} (done when ${cell(protectCodePaths(a.done_when))})`);
     lines.push("");
   }
   return lines.join("\n");

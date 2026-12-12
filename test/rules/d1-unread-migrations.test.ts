@@ -206,6 +206,60 @@ function linkedModel(snap: CodeSnapshot) {
 const claimResult = (results: CheckResult[]) => results.find((r) => r.subject === KEY);
 const migrationActions = (r: CheckResult | undefined) => (r?.actions ?? []).filter((a) => a.why.template.startsWith("d1_migrations_"));
 
+describe("decision 35: a trigger can reset the guard of a conditional UPDATE (#27)", () => {
+  const reset = "CREATE TRIGGER reset AFTER UPDATE ON slots BEGIN UPDATE slots SET booked_by = NULL WHERE id = NEW.id; END;";
+  const checked = (prefix = "", returning = false) => `
+    export async function claim(env: Env, slot, user) {
+      const row = await env.DB.prepare("${SELECT}").bind(slot).first();
+      if (row?.booked_by) return false;
+      const result = await env.DB.prepare("${prefix}UPDATE slots SET booked_by = ? WHERE id = ? AND booked_by IS NULL${returning ? " RETURNING id" : ""}")
+        .bind(user, slot).${returning ? "first" : "run"}();
+      return ${returning ? "result !== null" : "result.meta.changes === 1"};
+    }`;
+  const check = (migration: string, source = checked()) => scan({
+    "wrangler.jsonc": jsonc({ d1_databases: [DB] }), "src/index.ts": source, "migrations/0001.sql": migration,
+  });
+  const long = `/* ${"x".repeat(520)} */ `;
+
+  it.each([
+    ["changes", UNIQUE_SQL + reset, checked()],
+    ["RETURNING", UNIQUE_SQL + reset, checked("", true)],
+    ["a clipped statement", UNIQUE_SQL + reset, checked(long)],
+    ["a trigger on a column", UNIQUE_SQL + reset.replace("UPDATE ON", "UPDATE OF booked_by ON"), checked()],
+    ["a single-quoted trigger without whitespace", UNIQUE_SQL + reset.replace("TRIGGER reset", "TRIGGER'reset'"), checked()],
+    ["a trigger with no CREATE TABLE", reset, checked()],
+    ["an unparsed trigger", UNIQUE_SQL + "CREATE TRIGGER reset AFTER UPDATE ON slots BEGIN SELECT 1;", checked()],
+    ["a renamed table quoted without whitespace", "ALTER TABLE'prior_slots' RENAME TO slots;", checked()],
+    ["a table renamed into the migration history", "ALTER TABLE prior_slots RENAME TO slots;", checked()],
+  ])("keeps %s unknown even when linked", async (_label, ddl, source) => {
+    const snap = await check(ddl, source);
+    expect(claimFact(snap)).toMatchObject({ mitigations: [], conflict_trigger_unknown: true });
+    expect(claimResult(d1CheckThenAct.evaluate(linkedModel(snap)))).toMatchObject({
+      status: "unknown", provenance: "inferred", message: expect.stringContaining("UPDATE"),
+      actions: [{ kind: "run_obligation" }],
+    });
+  });
+
+  it.each(CASES)("retains the migration question for $name", async (c) => {
+    const snap = await scan({ ...c.files, "src/index.ts": checked() }, c.links);
+    expect(claimFact(snap)).toMatchObject({ mitigations: [], migrations_unread: c.unread });
+    const result = claimResult(d1CheckThenAct.evaluate(linkedModel(snap)));
+    expect(result?.status).toBe("unknown");
+    expect(migrationActions(result).map((a) => a.why.template)).toContain(c.template);
+  });
+
+  it.each([
+    ["there is no trigger", UNIQUE_SQL],
+    ["the trigger fires on INSERT", UNIQUE_SQL + reset.replace("AFTER UPDATE", "AFTER INSERT")],
+    ["the trigger belongs to another table", UNIQUE_SQL + "CREATE TABLE other (id TEXT);" + reset.replace("ON slots", "ON other")],
+    ["the trigger was dropped", UNIQUE_SQL + reset + "DROP TRIGGER reset;"],
+  ])("keeps the checked update when %s", async (_label, ddl) => {
+    const snap = await check(ddl);
+    expect(claimFact(snap).mitigations).toEqual(["conditional_where", "checks_changes"]);
+    expect(claimResult(d1CheckThenAct.evaluate(linkedModel(snap)))).toBeUndefined();
+  });
+});
+
 describe("decision 22: d1.check-then-act is unknown, never fail, where the binding's migrations were not read", () => {
   it.each(CASES.flatMap((c) => (["insert", "update"] as const).map((w) => [c.name, w, c] as const)))("%s, %s", async (_name, w, c) => {
     const snap = await scan({ ...c.files, "src/index.ts": code(w) }, c.links);

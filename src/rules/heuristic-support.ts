@@ -1,7 +1,6 @@
 import { isFileNotExamined } from "../collect/code/walk.ts";
 import { makeAction } from "../core/actions.ts";
 import { type Digest, digest } from "../core/canonical.ts";
-import { containsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeFact, CodeSnapshot } from "../core/schema/code.ts";
 import type { EnvConfig } from "../core/schema/config.ts";
@@ -281,11 +280,9 @@ export function codeScanGaps(code: CodeSnapshot): string[] {
 export function scanGapUntrusted(model: Model | null, actions: readonly Action[]): Untrusted[] {
   const code = model?.code;
   if (!code || !actions.some((a) => a.why.template === "obligation_code_scan_incomplete")) return [];
-  return [...new Set(codeScanGaps(code))].flatMap((g, i) =>
-    containsHomePath(g)
-      ? []
-      : [{ source: `code snapshot ${code.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: g.slice(0, 300) }],
-  );
+  return [...new Set(codeScanGaps(code))].map((text, i) => ({
+    source: `code snapshot ${code.id}#scan_gaps[${i}]`, provenance: "observed", text,
+  }));
 }
 
 /** Cited code dependency and registered test file names separated from `obligation_stale_decision` actions (spec §13.2). */
@@ -305,15 +302,15 @@ export function staleDepsUntrusted(model: Model | null, actions: readonly Action
     const missing = [...new Set(depDrift.missing)];
     const changed = [...new Set(depDrift.changed)];
     for (const [i, p] of missing.entries()) {
-      if (!containsHomePath(p)) out.push({ source: `${d.id}#stale_deps.missing[${i}]`, provenance: "observed", text: p.slice(0, 300) });
+      out.push({ source: `${d.id}#stale_deps.missing[${i}]`, provenance: "observed", text: p });
     }
     for (const [i, p] of changed.entries()) {
-      if (!containsHomePath(p)) out.push({ source: `${d.id}#stale_deps.changed[${i}]`, provenance: "observed", text: p.slice(0, 300) });
+      out.push({ source: `${d.id}#stale_deps.changed[${i}]`, provenance: "observed", text: p });
     }
     const liveObls = d.obligations.filter((o) => o.candidate === d.selected && o.status !== "waived");
     for (const [idx, o] of liveObls.entries()) {
-      if (testChanged(model, o) && !containsHomePath(o.test.file)) {
-        out.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file.slice(0, 300) });
+      if (testChanged(model, o)) {
+        out.push({ source: `${d.id}#obligations[${idx}].test`, provenance: "observed", text: o.test.file });
       }
     }
   }

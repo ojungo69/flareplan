@@ -187,12 +187,13 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    path), a line whose parts spell a home path once joined, which `untrusted[]` leaves out), tell them that line is
    not shown in full and they must read that entry in the config. Only with their explicit OK, run that argv as it
    is: its `--allow-remote` token covers what they saw, the Wrangler config, the registered test and its runner
-   command. It covers only the Wrangler config `flareplan.yaml` names and the registered test file: the runner must
-   use that same config, and files the test imports are not covered (issue #25). After any change to these it no
+   command. It also covers the selected Vitest or Vite config and statically resolved local test imports.
+   The Workers pool must name the same Wrangler config as FlarePlan. If the config or imports are unresolved,
+   correct the inputs and retry. A token cannot override that check. After any change to these it no
    longer matches (`got: token_changed`): ask again, or, when the new Action has no `--allow-remote` (attest no
    longer finds anything the run reaches that needs the OK), run it. An edit to the config during the run is found
    after it, when the run may already have read or written what the edited config names, and that run is not
-   recorded. A person may type the binding names and the `OBL-…` instead, but names allow whatever the config names
+   recorded. A person may type binding names, full unknown key paths and the `OBL-…` instead, but names allow whatever the config names
    at run time and never ask again after a config edit; only the token tracks changes.
    For a numeric propagation requirement, register the `propagation-measure` template with a Vitest runner.
    Keep the native numeric comparison and throw at the end of its single test. The test can await a polling helper

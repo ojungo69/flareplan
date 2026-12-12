@@ -1,4 +1,5 @@
 import { publicFactCitation, type PublicFactCitation } from "../collect/sources/public-text.ts";
+import { redactField } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
@@ -182,15 +183,16 @@ export function decisionListNotice(doc: ReportDocument): string | null {
 
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 
-/** Replace hidden characters with spaces so redaction sees token separators. Keep line feeds in quoted text. */
-export const normalize = (s: string): string => s.replace(UNSAFE, (c) => c === "\n" ? c : " ");
+/** Protect split credentials before replacing hidden characters with spaces. Keep line feeds in quoted text. */
+export const normalize = (s: string, redact: (s: string) => string): string =>
+  redactField(s, redact).replace(UNSAFE, (c) => c === "\n" ? c : " ");
 
 /**
- * Record text is normalized, redacted, then escaped with md(). This order keeps Markdown escapes out of redaction.
+ * Record text is redacted, normalized, then escaped with md(). This order keeps Markdown escapes out of redaction.
  */
 export function renderReportMarkdown(doc: ReportDocument, redact: (s: string) => string = (s) => s): string {
-  const line = (s: string) => md(redact(normalize(s)));
-  const quote = (s: string) => redact(normalize(s.replace(/\r\n?/g, "\n"))).split("\n").map((l) => `> ${md(l)}`).join("\n");
+  const line = (s: string) => md(normalize(s, redact));
+  const quote = (s: string) => normalize(s.replace(/\r\n?/g, "\n"), redact).split("\n").map((l) => `> ${md(l)}`).join("\n");
   const t = LABELS[doc.lang];
   const out = [`# ${t.title}: ${line(doc.project)}`, "", `${t.generated}: ${doc.generated_at}`, "", `## ${t.decisions}`, ""];
   const notice = decisionListNotice(doc);
@@ -215,7 +217,7 @@ export function renderReportMarkdown(doc: ReportDocument, redact: (s: string) =>
     }
     out.push("");
     // A command is a code span: copyable, and no renderer reads it as HTML or a link.
-    const argvs = [...new Set(doc.results.flatMap((r) => r.actions.map((a) => `${line(a.actor)}: ${code(redact(normalize(a.do.argv.join(" "))))}`)))];
+    const argvs = [...new Set(doc.results.flatMap((r) => r.actions.map((a) => `${line(a.actor)}: ${code(normalize(a.do.argv.join(" "), redact))}`)))];
     if (argvs.length > 0) out.push(`## ${t.next}`, "", ...argvs.map((a) => `- ${a}`), "");
   }
   return out.join("\n");

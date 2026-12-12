@@ -629,6 +629,53 @@ function ctx(over: Partial<CommandContext> = {}): { c: CommandContext; out: () =
 }
 
 describe("commands", () => {
+  it("protects email and account IDs when previewing legacy suppression reasons without changing the store", async () => {
+    const contact = ["fixture", "example.invalid"].join("@");
+    const configured = sha256Hex("configured").slice(0, 32);
+    const explicit = sha256Hex("labelled").slice(0, 32);
+    await writeFile(join(root.repo, "wrangler.jsonc"), JSON.stringify({ name: "fixture", main: "src/index.ts", account_id: configured }));
+    const reason = "contact " + contact + " account_id=" + explicit + " project " + configured;
+    const entry = { id: "sup-0123456789ab", fact: FACT, reason, created_at: NOW, expires_at: "2026-12-20" };
+    const plain = { ...entry, id: "sup-0123456789ac", reason: "one\ttwo  three\nnext" };
+    const text = JSON.stringify({ suppressions: [entry, plain] });
+    const file = join(root.root, "suppressions.json");
+    await mkdir(root.root, { recursive: true });
+    await writeFile(file, text);
+    const tty = vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+    try {
+      const { c, out } = ctx();
+      expect(await suppress(["migrate", "--json"], c)).toBe(4);
+      const preview = JSON.parse(out());
+      const shown = preview.untrusted.map((u: { text: string }) => u.text).join("");
+      for (const privateText of [contact, explicit, configured]) expect(shown.includes(privateText)).toBe(false);
+      expect(shown).toContain("contact <redacted> account_id=<account> project <account>");
+      expect(shown).toContain(JSON.stringify(plain));
+      expect(preview.results[0].digest).toBe(digestText(text));
+      expect(await readFile(file, "utf8") === text).toBe(true);
+    } finally {
+      tty.mockRestore();
+    }
+  });
+
+  it("protects split credentials before escaping and keeps repeated migration fragments in order", async () => {
+    const key = sha256Hex("legacy fixture").slice(0, 40);
+    const reason = "x".repeat(410) + " Bearer " + key.slice(0, 20) + "\t" + key.slice(20);
+    const entry = { id: "sup-0123456789ab", fact: FACT, reason, created_at: NOW, expires_at: "2026-12-20" };
+    await mkdir(root.root, { recursive: true });
+    await writeFile(join(root.root, "suppressions.json"), JSON.stringify({ suppressions: [entry] }));
+    const tty = vi.spyOn(process, "stdin", "get").mockReturnValue(Object.assign(Object.create(process.stdin), { isTTY: true }));
+    try {
+      const { c, out } = ctx();
+      expect(await suppress(["migrate", "--json"], c)).toBe(4);
+      const rows = JSON.parse(out()).untrusted as { source: string; text: string }[];
+      expect(out().includes(key.slice(-10))).toBe(false);
+      expect(new Set(rows.map((r) => r.source)).size).toBe(rows.length);
+      expect(rows.map((r) => r.text).join("")).toBe(JSON.stringify({ ...entry, reason: "x".repeat(410) + " Bearer <redacted>" }));
+    } finally {
+      tty.mockRestore();
+    }
+  });
+
   it.each(["text", "json"])("redacts a credential before splitting the migration preview (%s)", async (format) => {
     const prefix = "cfut_";
     const suffix = "Xy".repeat(20);

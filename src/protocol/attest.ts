@@ -25,6 +25,7 @@ import { configKeyOf, configQuestion } from "../rules/binding-declared-vs-used.t
 import { pushUnlisted } from "../rules/config-untrusted.ts";
 import { codeScanGaps, depsDigest, staleCodeDeps } from "../rules/heuristic-support.ts";
 import { obligationFile, obligationKey } from "../rules/templates.ts";
+import { runInputs } from "./run-inputs.ts";
 
 // flareplan attest (spec §9.5): runs one registered test, never a command string. CLI only: the MCP server must
 // never expose it, so it cannot route around the agent's own Bash permissions.
@@ -300,14 +301,14 @@ function checkTestArgs(args: readonly string[], node: boolean): void {
   }
 }
 
-function checkControlEnv(env: Record<string, string>): void {
+export function checkControlEnv(env: Record<string, string>, path = "negative_control.env"): void {
   for (const name of Object.keys(env)) {
     // The template names this variable; a record that lists it gets the reason instead of the general rule.
     if (name === NEGATIVE_CONTROL_VAR) {
-      throw notAllowed(name, `nothing for ${NEGATIVE_CONTROL_VAR}: attest sets ${NEGATIVE_CONTROL_VAR}=1 itself on the negative-control run, so remove it from negative_control.env`, "negative_control.env");
+      throw notAllowed(name, `nothing for ${NEGATIVE_CONTROL_VAR}: attest sets ${NEGATIVE_CONTROL_VAR}=1 itself on the negative-control run, so remove it from negative_control.env`, path);
     }
     if (!ENV_NAME.test(name) || CREDENTIAL_NAME.test(name) || RUNNER_NAME.test(name)) {
-      throw notAllowed(name, "a negative-control variable for the code under test: no credentials and no runner settings", "negative_control.env");
+      throw notAllowed(name, "a negative-control variable for the code under test: no credentials and no runner settings", path);
     }
   }
 }
@@ -405,7 +406,7 @@ function reachOf(b: Binding, flag: boolean): "remote" | "remote_unknown" | null 
 const REACH_EXPECTED = {
   remote: "--allow-remote <binding> to let the test reach this real resource",
   remote_unknown: "--allow-remote <binding>: Wrangler can make this binding remote and FlarePlan cannot tell, so the test may reach the real resource",
-  unknown_key: "--allow-remote <key>: FlarePlan's copy of Wrangler's schema does not know this key, so it cannot tell whether it declares a binding the test would reach",
+  unknown_key: "--allow-remote <full path>: this unknown key may declare a binding. Replace a suffix with the entire path after #, or use the Action's token after checking the config",
   level: "--allow-remote <OBL-…>: a level-2 or level-3 obligation is an integration test in a real environment, so its test may reach real Cloudflare resources through cf, wrangler or fetch, which no binding shows",
 } as const;
 
@@ -465,7 +466,7 @@ function reachOfRun(config: NonNullable<Model["config"]>, argv: readonly string[
     // FlarePlan cannot tell, so it is refused like a binding that may be remote, and --allow-remote names its key. The
     // model keeps only its path, never what it declares.
     ...config.unknown_keys.map((k) => ({
-      name: k.path.slice(k.path.lastIndexOf(".") + 1),
+      name: k.path,
       reach: "unknown_key" as const,
       path: keyPlace(config.file, k.path),
       text: `unknown key ${k.path}`,
@@ -477,7 +478,7 @@ function reachOfRun(config: NonNullable<Model["config"]>, argv: readonly string[
 }
 
 /** The registered test the user's OK is for: another test registered under the same obligation asks again. */
-type RegisteredTest = Pick<Obligation, "test" | "negative_control">;
+type RegisteredTest = Pick<Obligation, "test" | "negative_control"> & { run_inputs?: Digest };
 
 /**
  * The token --allow-remote takes for this run (decision 20): a digest of the obligation, its level, the resolved argv
@@ -486,7 +487,7 @@ type RegisteredTest = Pick<Obligation, "test" | "negative_control">;
  * no resource for some bindings (an `other` kind's, a service's environment), so any edit of the file asks again.
  */
 function reachToken(config: NonNullable<Model["config"]>, touched: readonly Reach[], argv: readonly string[], obligation: string, level: number, registered?: RegisteredTest): Digest {
-  const test = registered && { file: registered.test.file, file_digest: registered.test.file_digest, runner: registered.test.runner, args: registered.test.args, negative_control: registered.negative_control };
+  const test = registered && { file: registered.test.file, file_digest: registered.test.file_digest, runner: registered.test.runner, args: registered.test.args, negative_control: registered.negative_control, run_inputs: registered.run_inputs };
   return digest({ obligation, level, argv, config: config.file_digest, test, entries: touched.map((t) => canonicalize(t)).sort((a, b) => (a < b ? -1 : 1)) });
 }
 
@@ -520,7 +521,7 @@ export const remoteAllowedUntrusted = (obligation: string, names: readonly strin
 export const shownRemoteAllowed = (names: readonly string[]): string[] => names.map((name) => (holdsHomePath(name) ? HIDDEN_NAME : name));
 
 const TOKEN_CHANGED =
-  "the token of the latest refusal's Action. It covers the whole Wrangler config file, the registered test and its runner command, and untrusted[] does not show every field: read what changed in the config and in the registered test before the user says yes again";
+  "the token of the latest refusal's Action. It covers the Wrangler and Vitest configs, the test, local imports and runner command. Check for a mistyped token and read what changed in the config and in the registered test and its imports before the user says yes again";
 const NOT_SHOWN_IN_FULL =
   "read this entry in the config before the user says yes: its untrusted[] line does not show it in full (output clips, cleans or redacts it, leaves it out for a home path its parts spell once joined, or FlarePlan does not read or keep its target: not read, an unknown key, this kind's resource)";
 const REMOTE_NOT_NEEDED =
@@ -597,6 +598,11 @@ function hiddenRefusal(config: ProjectConfig, hidden: readonly HiddenKey[], obli
   return new RemoteBindingRefusal(infos, untrusted);
 }
 
+const READABLE_CONFIG = "a Wrangler config FlarePlan can read, so the bindings a test can reach are known";
+const missingConfig = (m: Model) => new RemoteBindingRefusal([{
+  code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected: READABLE_CONFIG, got: "config_unresolved", fix: configQuestion(m.settings, m),
+}], []);
+
 /**
  * The bindings a run would reach on real resources: every remote one, every one that may be remote, every key
  * FlarePlan does not know, and with `--remote` every binding (spec §9.5); and a level-2 or level-3 obligation, whose
@@ -604,12 +610,9 @@ function hiddenRefusal(config: ProjectConfig, hidden: readonly HiddenKey[], obli
  */
 export function remoteRefusal(m: Model, argv: readonly string[], allow: ReadonlySet<string>, obligation: string, level = 1, registered?: RegisteredTest): RemoteBindingRefusal | null {
   const config = m.config;
-  const expected = "a Wrangler config FlarePlan can read, so the bindings a test can reach are known";
-  if (!config) {
-    return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected, got: "config_unresolved", fix: configQuestion(m.settings, m) }], []);
-  }
+  if (!config) return missingConfig(m);
   const hidden = hiddenKeys(config);
-  if (hidden.length > 0) return hiddenRefusal(config, hidden, obligation, expected);
+  if (hidden.length > 0) return hiddenRefusal(config, hidden, obligation, READABLE_CONFIG);
   const touched = reachOfRun(config, argv, obligation, level);
   if (remoteFlag(argv) && touched.every((t) => t.reach === "level")) {
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "test.args", expected: "no --remote: the config names no binding it would reach", got: "--remote" }], []);
@@ -634,7 +637,11 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
   }
   const token = reachToken(config, touched, argv, obligation, level, registered);
   const changed = tokens.length > 0 && !tokens.includes(token);
-  const missing = tokens.includes(token) ? [] : touched.filter((t) => TOKEN.test(t.name) || !allow.has(t.name));
+  // A literal dotted key can spell the path of a nested key, or coincide with a binding. Only the token disambiguates.
+  const counts = new Map<string, number>();
+  for (const t of touched) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
+  const missing = tokens.includes(token) ? [] : touched.filter((t) =>
+    TOKEN.test(t.name) || !allow.has(t.name) || (t.reach === "unknown_key" && counts.get(t.name) !== 1));
   if (!changed && missing.length === 0) return null;
   // A line output clips, cleans or redacts, one that spells a home path, or one whose target the model does not keep in
   // full does not show what the token allows: the person reads it in the config.
@@ -721,9 +728,9 @@ async function registeredTest(root: StateRoot, d: Decision, o: Obligation): Prom
 }
 
 /** Change times and file identities catch writes or replacements whose original bytes were restored before rescanning. */
-async function codeFingerprints(root: StateRoot, m: Model, testFile: string): Promise<Digest | null> {
+async function codeFingerprints(root: StateRoot, m: Model, files: readonly string[]): Promise<Digest | null> {
   const entries: string[][] = [];
-  for (const path of new Set([...m.code.files.map((f) => f.path), testFile])) {
+  for (const path of new Set([...m.code.files.map((f) => f.path), ...files])) {
     try {
       const s = await lstat(await safePath(root.repo, path), { bigint: true });
       if (!s.isFile() || s.nlink !== 1n) return null;
@@ -980,15 +987,38 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   checkTestArgs(o.test.args, node);
   const overlay = o.negative_control?.env ?? {};
   checkControlEnv(overlay);
-  const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id, o.level, o);
-  if (refusal) throw refusal;
-  const { names: remote, token } = remoteAllowed(m, argv, o.id, o.level, o);
   const testText = await registeredTest(root, d, o);
-  const fingerprints = await codeFingerprints(root, m, o.test.file);
+  if (!m.config) throw missingConfig(m);
+  const inputs = await runInputs(root.repo, node ? null : runner, m.config.file, o.test.file, testText);
+  if (typeof inputs === "string") {
+    const expected = inputs === "config"
+      ? "Use a single static Vitest config under its root without custom modules, plugins, project selectors or Miniflare overrides. For a Workers pool, set a literal wrangler.configPath matching FlarePlan's config."
+      : "Use readable JS, TS or JSON files inside the repository, with literal relative imports and one target per path. Remove computed imports, aliases, automatic mocks, custom environment directives, module loaders, links and secret files.";
+    const fix = makeAction(`attest:${o.id}:${inputs}-unresolved`, {
+      kind: "ask_user", actor: "user", blocking: [o.id], template: `attest_${inputs}_unresolved`,
+      argv: ["attest", o.id], doneWhen: expected,
+    });
+    throw new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: inputs === "config" ? "config.json#runners" : "test.file", expected, got: "config_unresolved", fix }], []);
+  }
+  // Vitest looks up a relative --config as a module and can prefer a file above --root. Pin the one we read.
+  const runArgv = [...argv];
+  if (inputs.config) {
+    const index = argv.findIndex((arg) => arg === "--config" || arg.startsWith("--config="));
+    const absolute = resolve(root.repo, inputs.config);
+    if (index >= 0) {
+      if (argv[index] === "--config") runArgv[index + 1] = absolute;
+      else runArgv[index] = `--config=${absolute}`;
+    }
+  }
+  const registered = { test: o.test, negative_control: o.negative_control, run_inputs: inputs.digest };
+  const refusal = remoteRefusal(m, argv, new Set(opts.allowRemote), o.id, o.level, registered);
+  if (refusal) throw refusal;
+  const { names: remote, token } = remoteAllowed(m, argv, o.id, o.level, registered);
+  const fingerprints = await codeFingerprints(root, m, inputs.files);
   const verifyRunInputs = async () => {
     await registeredTest(root, d, o);
     const snapshot = await buildCodeSnapshot(root.repo, await loadSettings(root), opts.now);
-    if (fingerprints === null || snapshot.digest !== m.code.digest || await codeFingerprints(root, m, o.test.file) !== fingerprints) {
+    if (fingerprints === null || snapshot.digest !== m.code.digest || !await inputs.unchanged() || await codeFingerprints(root, m, inputs.files) !== fingerprints) {
       throw new FlareplanError("E_REVISION_CONFLICT", {
         path: "code",
         expected: "the same scanned inputs throughout both test runs",
@@ -1002,7 +1032,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
     }
   };
   const env = baseEnv();
-  const main = await runOnce(opts.exec, argv, env, root, o.test.file, o.test.runner, node, verifyRunInputs);
+  const main = await runOnce(opts.exec, runArgv, env, root, o.test.file, o.test.runner, node, verifyRunInputs);
   await verifyRunInputs();
   const reason = judge(main);
   const inconclusive = unidentifiedFile(reason);
@@ -1014,7 +1044,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   let controlDigest: Digest | null = null;
   if (reason === null && o.negative_control) {
     // FlarePlan's own switch goes last, so the overlay cannot turn it off.
-    const ran = await runOnce(opts.exec, argv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root, o.test.file, o.test.runner, node, verifyRunInputs);
+    const ran = await runOnce(opts.exec, runArgv, { ...env, ...overlay, [NEGATIVE_CONTROL_VAR]: "1" }, root, o.test.file, o.test.runner, node, verifyRunInputs);
     await verifyRunInputs();
     control = controlOf(ran);
     controlDigest = ran.outputDigest;
@@ -1023,6 +1053,7 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   const inputsDigest = digest({
     argv,
     file_digest: o.test.file_digest,
+    run_inputs: inputs.digest,
     cwd: digestText(root.repo),
     env: digest(env),
     negative_control: o.negative_control,

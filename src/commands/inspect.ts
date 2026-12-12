@@ -113,19 +113,12 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   const config = code.config;
   if (!config) return { result: code, untrusted: pushUnlisted([], untrusted) };
   const examined = new Set(code.scope.examined);
-  const seen = new Set(untrusted.map(({ source, text }) => `${source}\0${text}`));
   const configDir = posix.dirname(config.file);
   const pushUntrustedText = (key: string, raw: string) => {
     // "" is a value not read (decision 21): there is no text to show.
     if (raw === "" || showsHomePath(raw, configDir)) return;
     // Whole: buildEnvelope cuts each after it redacts it, so a cut cannot leave part of a redacted run.
-    const source = `${config.file}#${key}`;
-    const text = raw;
-    const id = `${source}\0${text}`;
-    if (!seen.has(id)) {
-      seen.add(id);
-      untrusted.push({ source, text, provenance: "observed" });
-    }
+    untrusted.push({ source: `${config.file}#${key}`, text: raw, provenance: "observed" });
   };
   const visibleMain = (main: string | null, key: string): string | null => {
     if (main === null) return null;
@@ -171,7 +164,7 @@ function codeParts(code: CodeSnapshot): { result: CodeSnapshot; untrusted: Untru
   // Every other string of the config the result shows (decision 16): names, resource IDs, queues, classes, keys, and
   // what the scope names of the config, a missing migrations directory as the scan resolves it. Each text once, at its
   // first place: a directory two bindings share is listed for the first, and so is a main two environments write.
-  const listed = pushUnlisted([], [...untrusted, ...shownDirs, ...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))]);
+  const listed = pushUnlisted([], [...shownDirs, ...untrusted, ...configStringsUntrusted(config), ...configScopeUntrusted(config, code.scope.not_examined.map((n) => n.item))]);
   return { result: { ...code, config: { ...config, main, environments } }, untrusted: listed };
 }
 

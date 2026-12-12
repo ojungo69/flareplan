@@ -24,9 +24,11 @@ export interface ParsedFile {
   facts: CodeFact[];
   /** Members of `interface Env` that can hold a string (secret candidates). */
   envMembers?: string[];
-  /** Named and star module exports, used to establish whether a DO class is exported by `config.main`. */
+  /** Whole env arguments to check against the actual exports after resolving imports (decision 35). */
+  envCalls?: { spec: string; imported: string; index: number; item: string }[];
+  /** Named and star exports for DO classes and parameters already scanned as the Worker env. */
   exports?: {
-    named: { exported: string; local: string | null; from: string | null; line?: number; binding?: string }[];
+    named: { exported: string; local: string | null; from: string | null; line?: number; binding?: string; envParams?: number[] }[];
     star: string[];
     starLines?: number[];
     classBindings?: { line: number; column: number; local: string }[];
@@ -126,8 +128,9 @@ const FileLine = z.object({
   typeImports: z.array(z.object({ spec: z.string(), kind: z.enum(["inline", "inferred", "implicit"]) })).optional(),
   facts: z.array(CodeFact),
   envMembers: z.array(z.string()).optional(),
+  envCalls: z.array(z.object({ spec: z.string(), imported: z.string(), index: z.int().nonnegative(), item: z.string().max(300) })).optional(),
   exports: z.object({
-    named: z.array(z.object({ exported: z.string(), local: z.string().nullable(), from: z.string().nullable(), line: z.int().optional(), binding: z.string().optional() })),
+    named: z.array(z.object({ exported: z.string(), local: z.string().nullable(), from: z.string().nullable(), line: z.int().optional(), binding: z.string().optional(), envParams: z.array(z.int().nonnegative()).optional() })),
     star: z.array(z.string()),
     starLines: z.array(z.int()).optional(),
     classBindings: z.array(z.object({ line: z.int(), column: z.int(), local: z.string() })).optional(),

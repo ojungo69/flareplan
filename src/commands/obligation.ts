@@ -1,7 +1,8 @@
+import { knownAccountHashes } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
-import { redactOutput } from "../core/redact.ts";
+import { cleanStoredReason, redactField } from "../core/redact.ts";
 import type { Obligation } from "../core/schema/records.ts";
 import { findObligation, remoteAllowedUntrusted, shownRemoteAllowed } from "../protocol/attest.ts";
 import { requireTty } from "../protocol/human.ts";
@@ -16,7 +17,7 @@ const MAX_REASON = 500;
  * is recorded with its reason and is never counted as a proof. Human only: refuses without a terminal.
  */
 export const obligation: Command = (argv, ctx) =>
-  runCommand(ctx, "obligation", argv, { reason: "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "obligation", argv, { reason: "string" }, async ({ flags, positionals, known }) => {
     const [sub, id, ...rest] = positionals;
     const reason = typeof flags.reason === "string" ? flags.reason.trim() : "";
     if (sub !== "waive" || id === undefined || rest.length > 0 || reason === "" || reason.length > MAX_REASON) {
@@ -28,7 +29,11 @@ export const obligation: Command = (argv, ctx) =>
     const ledger = await openLedger(root);
     const { d, o } = findObligation(await ledger.list("Decision"), id);
     // Free text is pattern-redacted before it is stored (spec §14).
-    const waived: Obligation = { ...o, status: "waived", waived_reason: redactOutput(reason, { accountIds: [] }) };
+    const cleaned = cleanStoredReason(redactField(reason), { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) });
+    if (!cleaned || cleaned.length > MAX_REASON) {
+      throw new FlareplanError("E_VALIDATION", { path: "--reason", expected: `1 to ${MAX_REASON} characters after cleaning` });
+    }
+    const waived: Obligation = { ...o, status: "waived", waived_reason: cleaned };
     const { revision, parent_revision: _p, updated_at: _u, updated_by: _b, schema_version: _s, kind: _k, ...content } = d;
     const written = await ledger.write(
       "Decision",

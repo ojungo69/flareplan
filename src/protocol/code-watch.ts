@@ -1,12 +1,10 @@
 import { matchesGlob, posix } from "node:path";
-import { configEntrypoints, resolveConfigPath } from "../collect/code/snapshot.ts";
-import { d1MigrationsHidden } from "../collect/config/normalize.ts";
+import { configEntrypoints, scannedMigrationsDir } from "../collect/code/snapshot.ts";
 import { type Digest, digest } from "../core/canonical.ts";
 import type { Model } from "../core/schema/model.ts";
 
 const SOURCE_GLOB = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DECL_EXT = /^\.[cm]?ts$/;
-const DEFAULT_MIGRATIONS_DIR = "migrations";
 const hasEntrypoint = (m: Model): boolean => configEntrypoints(m.config).length > 0;
 
 /** Expand simple non-negated character classes `[abc]` in an extension pattern up to `limit` combinations. */
@@ -190,12 +188,10 @@ function migrationDirs(m: Model): Set<string> {
   if (!m.config) return dirs;
   const configDir = posix.dirname(m.config.file);
   for (const env of m.config.environments) {
-    const hidden = d1MigrationsHidden(env);
     for (const b of env.bindings) {
-      if (b.type !== "d1" || hidden || b.migrations_pattern !== undefined) continue;
-      const norm = resolveConfigPath(configDir, b.migrations_dir ?? DEFAULT_MIGRATIONS_DIR);
-      if (norm === null) continue;
-      dirs.add(norm === "/" ? "/" : norm.replace(/\/+$/, "") || ".");
+      if (b.type !== "d1") continue;
+      const dir = scannedMigrationsDir(configDir, env, b);
+      if (dir !== null) dirs.add(dir);
     }
   }
   return dirs;

@@ -5,6 +5,7 @@ import { isMainSubject } from "../rules/binding-declared-vs-used.ts";
 import { configSubjectsUntrusted, pushUnlisted } from "../rules/config-untrusted.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { printEnvelope } from "../core/output.ts";
+import { redactField } from "../core/redact.ts";
 import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { ChangeImpact } from "../core/schema/records.ts";
@@ -112,7 +113,7 @@ function renderChanges(env: Envelope): string {
   for (const r of env.results as (ChangeImpact | { directory: DirectoryState })[]) {
     if (!("trigger" in r) || !("rule_status_changed" in r.trigger)) continue;
     const { rule, subject, from, to } = r.trigger.rule_status_changed;
-    if (subject !== undefined) lines.push(`${r.id} ${rule} on ${subject}: ${from} → ${to}`.replace(UNSAFE, ""));
+    if (subject !== undefined) lines.push(`${r.id} ${redactField(rule)} on ${redactField(subject)}: ${from} → ${to}`.replace(UNSAFE, ""));
   }
   return lines.join("\n");
 }

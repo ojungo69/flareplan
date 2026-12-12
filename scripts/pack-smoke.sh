@@ -15,7 +15,7 @@ tgz="$T/$(tail -n 1 "$T/name.txt")"
 tar -tzf "$tgz" | sed 's#^package/##' | LC_ALL=C sort > "$T/files.txt"
 
 missing=0
-for f in LICENSE NOTICE README.md README.ja.md docs/mcp-clients.md package.json dist/cli.js dist/mcp.js dist/hooks/run.js dist/collect/code/parse-worker.js \
+for f in LICENSE NOTICE README.md README.ja.md docs/mcp-clients.md package.json dist/cli.js dist/mcp.js dist/hooks/run.js dist/collect/code/parse-worker.js dist/protocol/run-inputs-worker.js \
   .agents/plugins/marketplace.json .claude-plugin/marketplace.json plugin/plugin.json plugin/.claude-plugin/plugin.json \
   plugin/.antigravity-plugin/plugin.json plugin/.mcp.json plugin/mcp.json plugin/mcp_config.json \
   plugin/skills/flareplan/SKILL.md plugin/hooks/claude.json plugin/scripts/flareplan plugin/scripts/flareplan-hook plugin/scripts/flareplan-mcp; do

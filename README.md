@@ -96,16 +96,14 @@ These rules are the product; the dev cases and the mutation tests check them.
 
 ### Known limits
 
-These gaps are open. Each is tracked in an issue and not yet fixed, so do not read a `complete` run as more than it
-says.
-
-- The scanner examines relative imports one file at a time. Passing the whole Worker env to an untyped helper
-  in another file can still hide which bindings it reads (#20).
-- `attest` reads only the Wrangler config that `flareplan.yaml` names, not one a Vitest workers pool may name in its
-  own config, and its token does not cover files the registered test imports (#25).
-- A conditional UPDATE stays mitigated when an UPDATE trigger on its table may reset the checked column (#27).
-- Output redaction misses some secrets that a tab or a line break splits into two parts (#28).
-- A crafted spelling of a home-directory path may still reach output, for example inside a code key (#16).
+- A Worker can pass its whole environment into an imported function. A static scan that cannot resolve
+  the binding reads reports a gap. Dynamic calls and code generated at runtime can still escape analysis.
+- A conditional D1 update may have a trigger that changes its result. When the scanner cannot rule out that
+  interaction, it withholds the mitigation. It does not simulate the trigger body.
+- A test can contact real services directly or through installed packages. Read the runner and the test before
+  approving a run. The local file checks do not isolate the process or inspect arbitrary file reads.
+- Outputs mask recognized home paths and credential formats, including common line splits. Review reports before
+  sharing them. Arbitrary secrets and unusual formatting may escape detection.
 
 ## Quick start
 
@@ -159,9 +157,10 @@ resources through `cf`, `wrangler` or `fetch`). Such a test runs only with `--al
 reaches a real resource without a binding (through `fetch`, say) is not found, and `attest` does not refuse it. For a
 test it finds, `attest` first refuses with `E_REMOTE_BINDING`. Its Action's `do.argv` passes a token (`sha256:` and 64
 hex digits) that covers each binding and key `untrusted[]` lists, the obligation for a level-2 or level-3 one
-(`why.params.level`), the Wrangler config file, the registered test and its runner command. The token and what
-`attest` finds cover the Wrangler config `flareplan.yaml` names and the registered test file only: the test runner
-must use that same config, and files the test imports are not covered (issue #25 tracks both). A line shows the target
+(`why.params.level`), the Wrangler config file, the registered test and its runner command. It also covers the selected
+Vitest or Vite configuration and the statically resolved local test imports. A Workers pool must point to the
+same Wrangler file as `flareplan.yaml`. If the configuration or imports cannot be resolved, inspect the Action
+and fix the inputs before retrying. An approval cannot override that check. A line shows the target
 the run uses (the preview resource, when the config gives one). An error with `got: not_shown_in_full` marks an entry
 whose line does not show it in full (a key FlarePlan does not know, every `other` binding, a target left out, a target
 FlarePlan does not read, which the line shows as `not read` (one not stated literally or one that holds a home path),
@@ -171,8 +170,9 @@ runner command for the obligation, or a change to its level, makes the token sto
 `attest` asks again, or, when `attest` no longer finds anything the run reaches that needs the OK, its Action runs the
 test without `--allow-remote`. The runner reads the config only after it starts: an edit during the run is found after
 the run, when the run may already have read or written what the edited config names, and that run is not recorded. A
-person may type the binding names and the `OBL-…` instead, but names allow whatever the config names at run time and
-never ask again after a config edit; only the token tracks changes.
+person can type the binding names, full unknown key paths such as `env.preview.future` and the `OBL-…` instead.
+These names authorize the current targets and remain valid after edits. Use the new token to require fresh approval
+when inputs change. Earlier tokens need to be renewed.
 
 Later:
 
@@ -330,7 +330,7 @@ shortened to one of its six results and one of its four Actions:
 | What | Result | Details |
 |---|---|---|
 | The 12 dev cases of the spec | 12 of 12 pass | `evals/dev`, `pnpm eval:dev` |
-| Mutation of the honesty rules | 21 of 21 mutants caught | `docs/eval/mutation.md` |
+| Mutation of the honesty rules | 23 of 23 mutants caught | `docs/eval/mutation.md` |
 | False positives on 12 official Cloudflare templates | fail 0 of 50, critical 0 of 50 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |

@@ -226,6 +226,28 @@ describe("cost command: retry text", () => {
     expect(retryArgs(await retryLine(repoName, stateName))).toEqual(["cost", ...scope(repoName, stateName)]);
   });
 
+  it("asks for the original flag when redaction would change its value", async () => {
+    const name = "Ax".repeat(20);
+    await repo(base, name, null);
+    const result = await runText(base, ["--repo=" + name, "--json"]);
+    const env = JSON.parse(result.text) as { actions: { do: { argv: string[] } }[] };
+    expect(result.exit).toBe(4);
+    expect(env.actions[0]?.do.argv).toContain("--repo=<the original --repo value>");
+    expect(result.text).not.toContain(name);
+  });
+
+  it("checks a split sensitive value before quoting the argument for a shell", async () => {
+    const parts = ["Ax9F".repeat(5), "qP5b".repeat(5)];
+    const name = parts.join("\t");
+    await repo(base, name, null);
+    for (const format of [[], ["--json"]]) {
+      const result = await runText(base, ["--repo=" + name, ...format]);
+      expect(result.exit).toBe(4);
+      expect(result.text).toContain("--repo=<the original --repo value>");
+      for (const part of parts) expect(result.text).not.toContain(part);
+    }
+  });
+
   it("escapes terminal controls in retry text while preserving the selected paths", async () => {
     const repoName = "repo\nnext (user): forged";
     const stateName = "state\u001b[31m\u202e";

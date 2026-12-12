@@ -898,7 +898,7 @@ describe("flareplan attest", () => {
       expect(refused.env.errors).toEqual([
         expect.objectContaining({
           code: "E_REMOTE_BINDING",
-          got: "example_future_bindings",
+          got: i === 0 ? "example_future_bindings" : "<binding>",
           path: `wrangler.jsonc#${path}`,
           fix: expect.objectContaining({ actor: "user", do: { argv: ["flareplan", "attest", obligation.id, "--allow-remote", TOKEN] } }),
         }),
@@ -906,7 +906,7 @@ describe("flareplan attest", () => {
         expect.objectContaining({ code: "E_REMOTE_BINDING", got: "not_shown_in_full", path: `wrangler.jsonc#${path}` }),
       ]);
       expect(calls).toHaveLength(0);
-      expect((await run(s, ["attest", obligation.id, "--allow-remote", "example_future_bindings"], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }))).exit).toBe(0);
+      expect((await run(s, ["attest", obligation.id, "--allow-remote", path!], fakeRunner({ main: "vitest-pass", control: "vitest-fail" }))).exit).toBe(0);
     }
   });
 

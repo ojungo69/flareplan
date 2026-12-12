@@ -110,7 +110,7 @@ export const bindingDeclaredVsUsed: Rule = {
   id: "binding.declared-vs-used",
   summary:
     "Every env binding the code uses is declared for its environment once Wrangler's inheritance rules apply: one declared only at the top level, which a deployed named environment does not inherit, fails; one whose deployment or inheritance is not known is unknown; one declared nowhere is never a fail, as it may be a secret.",
-  version: 44,
+  version: 45,
   kind: "deterministic",
   maturity: "reviewed",
   products: ["workers"],
@@ -129,6 +129,7 @@ export const bindingDeclaredVsUsed: Rule = {
     const factIndex = new Map(m.code.facts.map((f, i) => [f, i]));
     const scope = { examined: [...(m.config ? [m.config.file] : []), `code snapshot ${m.code.id}`], not_examined: m.code.scope.not_examined };
     const out = unresolvedBindingReads(rule, scope);
+    const readsResolved = out.length === 0;
     const config = m.config;
     if (!config) {
       return [...out, ...noConfigResults(rule, m, uses, scope)];
@@ -489,7 +490,7 @@ export const bindingDeclaredVsUsed: Rule = {
           }),
         );
       }
-      if (!hasPerEntryUses || (entryPath !== null && m.code.scope.examined.includes(entryPath))) {
+      if (readsResolved && (!hasPerEntryUses || (entryPath !== null && m.code.scope.examined.includes(entryPath)))) {
         for (const b of env.bindings) {
           if (b.name === null || used.has(b.name) || possibleUsed.has(b.name)) continue;
           out.push(

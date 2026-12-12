@@ -90,6 +90,9 @@ export function unwrap(n: N): N {
 
 export const isFunction = (n: N | null | undefined): n is N => !!n && FUNCTIONS.has(n.type);
 
+/** TypeScript erases a leading `this` parameter before callers supply arguments. */
+export const runtimeParam = (fn: N, index: number): N | undefined => fn.params[fn.params[0]?.name === "this" ? index + 1 : index];
+
 export const within = (n: N, outer: N): boolean => n.start >= outer.start && n.end <= outer.end;
 
 /** The following statements in the same list can run after this statement falls through. */
@@ -954,9 +957,10 @@ export function indexProgram(program: N, file: { path: string; text: string }, k
     let fn = outer;
     if (isFunction(node)) {
       fn = { node, name: functionName(node, ctx), parent: outer, names: new Map(), parentOf: parentMap };
-      for (const [i, p] of node.params.entries()) {
-        if ((i === 1 && handlerFns.has(node)) || envTyped(p, ctx)) bindEnvParam(declareEnvParam(p, fn), ctx);
-        else if (i === 1 && parent?.type === "MethodDefinition" && parent.kind === "constructor") {
+      const envParam = runtimeParam(node, 1);
+      for (const p of node.params) {
+        if ((p === envParam && handlerFns.has(node)) || envTyped(p, ctx)) bindEnvParam(declareEnvParam(p, fn), ctx);
+        else if (p === envParam && parent?.type === "MethodDefinition" && parent.kind === "constructor") {
           constructorParams.push({ node, param: declareEnvParam(p, fn) });
         } else for (const name of boundNames(p)) declare(fn, name, node, p, "param");
       }

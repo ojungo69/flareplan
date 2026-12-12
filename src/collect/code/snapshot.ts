@@ -42,8 +42,8 @@ export function codeSnapshotReexportUntrusted(code: CodeSnapshot | null | undefi
   for (const u of snapshotReexports.get(code) ?? []) {
     if (entryPath !== undefined && u.entry !== entryPath) continue;
     if (containsHomePath(u.specifier)) continue;
-    const source = `code ${u.file}${u.line !== null ? `:${u.line}` : ""}#unresolved_reexport`.slice(0, 200);
-    const text = u.specifier.slice(0, 300);
+    const source = `code ${u.file}${u.line !== null ? `:${u.line}` : ""}#unresolved_reexport`;
+    const text = u.specifier;
     const key = `${source}\0${text}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -83,7 +83,7 @@ export function migrationsDirOf(configDir: string, migrationsDir: string | null)
   const dir = resolveConfigPath(configDir, migrationsDir ?? DEFAULT_MIGRATIONS_DIR);
   if (dir === null || dir === "/") return dir;
   // resolveConfigPath normalizes the path, so at most one slash ends it.
-  return (dir.endsWith("/") ? dir.slice(0, -1) : dir) || ".";
+  return dir.endsWith("/") ? dir.slice(0, -1) : dir;
 }
 
 /**
@@ -425,9 +425,7 @@ function withUniqueMitigation(facts: CodeFact[], schemaOf: (binding: string) => 
   return facts.map((fact) => {
     if (fact.kind !== "d1.check-then-act") return fact;
     const schema = schemaOf(fact.binding);
-    // Kept through every path below, whatever the write is: for a fact left with no mitigation, the rule reads it, not
-    // the write's shape (decision 22). A mitigation the write makes on its own, such as a conditional UPDATE's changes
-    // check, does not rest on the schema and stays (issue #27 tracks UPDATE triggers).
+    // Keep the reason for unread migrations through every path, whatever the write is (decision 22).
     const {
       intervening_update_trigger: hasUpdateBetween,
       intervening_delete_trigger: hasDeleteBetween,
@@ -462,6 +460,12 @@ function withUniqueMitigation(facts: CodeFact[], schemaOf: (binding: string) => 
       (otherInserts ?? []).some((tbl) => interveningWriteRisk(dirInfo, f.table, tbl, "insert"));
     const check = statements.get(at(f.select_loc));
     const write = statements.get(at(f.write_loc));
+    // An UPDATE trigger can restore the guard after changes or RETURNING names a winner. Use the full statement's
+    // classification even when its saved SQL is clipped (decision 35).
+    if (write?.op === "update" && f.mitigations.length > 0 &&
+        (tableInfo?.hasUpdateTrigger || tableInfo?.mayHaveExternalTrigger || dirInfo?.unknownTriggers)) {
+      return { ...f, mitigations: [], conflict_trigger_unknown: true as const };
+    }
     if (!check || !write || check.sql.length >= SQL_FACT_MAX || write.sql.length >= SQL_FACT_MAX) {
       if (interveningTriggerRisk && f.mitigations.length > 0) {
         const { same_value_columns: _s, non_null_columns: _n, ...stripped } = f;
@@ -729,11 +733,10 @@ function withEntryExports(
   const notedReexports = new Set<string>();
   const noteUnresolvedReexport = (entryPath: string, filePath: string, line: number | null, spec: string) => {
     noteUnresolved(filePath, line !== null ? `unresolved re-export (line ${line})` : "unresolved re-export");
-    const clipped = spec.slice(0, 300);
-    const key = `${entryPath}\0${filePath}\0${line ?? ""}\0${clipped}`;
+    const key = `${entryPath}\0${filePath}\0${line ?? ""}\0${spec}`;
     if (notedReexports.has(key)) return;
     notedReexports.add(key);
-    unresolvedReexports.push({ entry: entryPath, file: filePath, line, specifier: clipped });
+    unresolvedReexports.push({ entry: entryPath, file: filePath, line, specifier: spec });
   };
   type BindingLeaf = { file: string; binding: string; local: string | null; valueFrom?: string; valueLocal?: string; valueLine?: number };
   type ResolvedBinding = BindingLeaf | "opaque" | "ambiguous" | null;
