@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { spawn } from "node:child_process";
+import { type ChildProcessByStdio, spawn } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import * as z from "zod";
 import { currentHome } from "../../core/home-path.ts";
@@ -148,19 +149,276 @@ type Failure = "parser_crash" | "timeout";
 /** The hook's deadline spans config parsing, source batches and retries within one scan. */
 export const parserCancellation = new AsyncLocalStorage<AbortSignal>();
 
+const CLOSE_GRACE_MS = 500;
+const childEnv = () => ({ PATH: process.env.PATH ?? "", NAPI_RS_ENFORCE_VERSION_CHECK: "1" });
+
+export interface ParserSessionOptions {
+  /** Optional observer called whenever a parser child process is spawned inside this session. */
+  onSpawn?: (info: { worker: string; persistent: boolean; pid?: number }) => void;
+  /** Optional custom worker path that supports the `--persistent` NDJSON protocol. */
+  persistentWorker?: string;
+}
+
+class ParserSession {
+  private child: ChildProcessByStdio<Writable, Readable, null> | null = null;
+  private childWorker: string | null = null;
+  private readonly liveChildren = new Set<Promise<void>>();
+  private nextId = 1;
+  private queue: Promise<void> = Promise.resolve();
+  readonly onSpawn?: ParserSessionOptions["onSpawn"];
+  readonly persistentWorker?: string;
+
+  constructor(opts?: ParserSessionOptions) {
+    this.onSpawn = opts?.onSpawn;
+    this.persistentWorker = opts?.persistentWorker;
+  }
+
+  supportsPersistent(worker: string): boolean {
+    return worker === WORKER || (this.persistentWorker !== undefined && worker === this.persistentWorker);
+  }
+
+  async request(worker: string, input: Record<string, unknown>, timeoutMs: number): Promise<{ lines: unknown[]; failure: Failure | null }> {
+    // Serialize requests on one persistent child so stdin/stdout frames never interleave.
+    let release!: () => void;
+    const prev = this.queue;
+    this.queue = new Promise<void>((r) => {
+      release = r;
+    });
+    await prev;
+    try {
+      return await this.sendRequest(worker, input, timeoutMs);
+    } finally {
+      release();
+    }
+  }
+
+  private async sendRequest(worker: string, input: Record<string, unknown>, timeoutMs: number): Promise<{ lines: unknown[]; failure: Failure | null }> {
+    const signal = parserCancellation.getStore();
+    signal?.throwIfAborted();
+    if (this.child !== null && (this.child.exitCode !== null || this.child.signalCode !== null || this.childWorker !== worker)) {
+      await this.terminateChild(false);
+    }
+    let proc = this.child;
+    if (proc === null) {
+      proc = spawn(process.execPath, [worker, "--persistent"], {
+        env: childEnv(),
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+      proc.stdin.on("error", () => {});
+      this.child = proc;
+      this.childWorker = worker;
+      this.onSpawn?.({ worker, persistent: true, pid: proc.pid });
+      const spawned = proc;
+      const exited = new Promise<void>((resolve) => {
+        const done = () => {
+          spawned.off("close", done);
+          spawned.off("error", done);
+          if (this.child === spawned) {
+            this.child = null;
+            this.childWorker = null;
+          }
+          resolve();
+        };
+        spawned.once("close", done);
+        spawned.once("error", done);
+      });
+      this.liveChildren.add(exited);
+      void exited.finally(() => this.liveChildren.delete(exited));
+      if (signal) {
+        const onIdleAbort = () => {
+          if (this.child === spawned) {
+            this.child = null;
+            this.childWorker = null;
+          }
+          spawned.kill("SIGKILL");
+        };
+        signal.addEventListener("abort", onIdleAbort, { once: true });
+        void exited.finally(() => signal.removeEventListener("abort", onIdleAbort));
+      }
+    }
+    const reqId = this.nextId++;
+    return new Promise((resolve) => {
+      const lines: unknown[] = [];
+      let size = 0;
+      let failure: Failure | null = null;
+      let settled = false;
+      let killing = false;
+      let pendingChunks: Buffer[] = [];
+      const detach = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        proc.stdout.off("data", onData);
+        proc.off("error", onError);
+        proc.off("close", onClose);
+      };
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        detach();
+        resolve({ lines, failure });
+      };
+      const killAndDrop = (reason: Failure) => {
+        if (killing) return;
+        killing = true;
+        failure ??= reason;
+        if (this.child === proc) {
+          this.child = null;
+          this.childWorker = null;
+        }
+        proc.stdout.off("data", onData);
+        proc.kill("SIGKILL");
+        if (proc.exitCode !== null || proc.signalCode !== null) settle();
+      };
+      const onTimeout = () => killAndDrop("timeout");
+      const onAbort = () => killAndDrop("timeout");
+      const onError = () => {
+        failure ??= "parser_crash";
+        if (this.child === proc) {
+          this.child = null;
+          this.childWorker = null;
+        }
+        settle();
+      };
+      const onClose = () => {
+        if (this.child === proc) {
+          this.child = null;
+          this.childWorker = null;
+        }
+        failure ??= "parser_crash";
+        settle();
+      };
+      const onData = (chunk: Buffer) => {
+        if (settled || killing) return;
+        size += chunk.length;
+        if (size > MAX_OUTPUT_BYTES) {
+          killAndDrop("parser_crash");
+          return;
+        }
+        let start = 0;
+        let nl = chunk.indexOf(0x0a, start);
+        while (nl !== -1) {
+          const slice = chunk.subarray(start, nl);
+          const lineBuf = pendingChunks.length > 0 ? Buffer.concat([...pendingChunks, slice]) : slice;
+          pendingChunks = [];
+          start = nl + 1;
+          const text = lineBuf.toString("utf8");
+          if (text.length > 0) {
+            try {
+              const parsed = JSON.parse(text) as unknown;
+              if (
+                typeof parsed === "object" &&
+                parsed !== null &&
+                (parsed as Record<string, unknown>).done === true &&
+                (parsed as Record<string, unknown>).id === reqId
+              ) {
+                settle();
+                return;
+              }
+              lines.push(parsed);
+            } catch {
+              // Ignore malformed JSON lines, matching one-shot runChild behavior.
+            }
+          }
+          nl = chunk.indexOf(0x0a, start);
+        }
+        if (start < chunk.length) pendingChunks.push(chunk.subarray(start));
+      };
+      const timer = setTimeout(onTimeout, timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      proc.stdout.on("data", onData);
+      proc.on("error", onError);
+      proc.on("close", onClose);
+      proc.stdin.write(`${JSON.stringify({ ...input, id: reqId, home: currentHome() })}\n`);
+    });
+  }
+
+  async close(): Promise<void> {
+    await this.terminateChild(true);
+    if (this.liveChildren.size > 0) await Promise.all([...this.liveChildren]);
+  }
+
+  private async terminateChild(graceful: boolean): Promise<void> {
+    const proc = this.child;
+    this.child = null;
+    this.childWorker = null;
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (killTimer !== undefined) clearTimeout(killTimer);
+        proc.off("close", finish);
+        proc.off("error", finish);
+        resolve();
+      };
+      proc.once("close", finish);
+      proc.once("error", finish);
+      if (graceful) {
+        try {
+          proc.stdin.end();
+        } catch {
+          proc.kill("SIGKILL");
+        }
+        killTimer = setTimeout(() => {
+          if (!done) proc.kill("SIGKILL");
+        }, CLOSE_GRACE_MS);
+      } else {
+        proc.kill("SIGKILL");
+      }
+    });
+  }
+}
+
+const parserSession = new AsyncLocalStorage<ParserSession>();
+
+/**
+ * Runs `fn` inside a scoped parser session that lazily starts one persistent `parse-worker` child and reuses it across
+ * config parsing, BFS levels, and declaration scanning. Re-entrant when no custom `opts` are provided.
+ */
+export async function withParserSession<T>(fn: () => Promise<T>, opts?: ParserSessionOptions): Promise<T> {
+  if (!opts && parserSession.getStore()) return fn();
+  const session = new ParserSession(opts);
+  try {
+    return await parserSession.run(session, fn);
+  } finally {
+    await session.close();
+  }
+}
+
 /**
  * Runs one child: the env holds only PATH, stderr is dropped (it can quote the source), output is capped. The request
  * carries this process's home directory, which the child checks binding names against (decision 21): without HOME its
  * own may differ, or not exist.
  */
-function runChild(worker: string, input: Record<string, unknown>, timeoutMs: number): Promise<{ lines: unknown[]; failure: Failure | null }> {
+function runChild(
+  worker: string,
+  input: Record<string, unknown>,
+  timeoutMs: number,
+  isolated = false,
+): Promise<{ lines: unknown[]; failure: Failure | null }> {
+  const session = parserSession.getStore();
+  if (!isolated && session && session.supportsPersistent(worker)) {
+    return session.request(worker, input, timeoutMs);
+  }
+  return runOneShotChild(worker, input, timeoutMs, session?.onSpawn);
+}
+
+function runOneShotChild(
+  worker: string,
+  input: Record<string, unknown>,
+  timeoutMs: number,
+  onSpawn?: ParserSessionOptions["onSpawn"],
+): Promise<{ lines: unknown[]; failure: Failure | null }> {
   const signal = parserCancellation.getStore();
   signal?.throwIfAborted();
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [worker], {
-      env: { PATH: process.env.PATH ?? "", NAPI_RS_ENFORCE_VERSION_CHECK: "1" },
+      env: childEnv(),
       stdio: ["pipe", "pipe", "ignore"],
     });
+    onSpawn?.({ worker, persistent: false, pid: child.pid });
     const chunks: Buffer[] = [];
     let size = 0;
     let failure: Failure | null = null;
@@ -238,8 +496,8 @@ export async function parseSources(files: SourceFile[], opts: { timeoutMs: numbe
   const bindings = opts.bindings ?? {};
   const done = new Map<SourceFile, ParsedFile>();
   const failed = (f: SourceFile, reason: ParsedFile["reason"]): ParsedFile => ({ path: f.path, ok: false, reason, imports: [], facts: [] });
-  const run = async (batch: SourceFile[]): Promise<{ missing: SourceFile[]; failure: Failure | null }> => {
-    const out = await runChild(worker, { mode: "code", files: batch, bindings }, opts.timeoutMs);
+  const run = async (batch: SourceFile[], isolated = false): Promise<{ missing: SourceFile[]; failure: Failure | null }> => {
+    const out = await runChild(worker, { mode: "code", files: batch, bindings }, opts.timeoutMs, isolated);
     const missing: SourceFile[] = [];
     for (const [i, f] of batch.entries()) {
       const got = FileLine.safeParse(out.lines[i]);
@@ -256,7 +514,7 @@ export async function parseSources(files: SourceFile[], opts: { timeoutMs: numbe
   for (const batch of batches(todo)) {
     const { missing } = await run(batch);
     for (const f of missing) {
-      const solo = await run([f]);
+      const solo = await run([f], true);
       if (solo.missing.length > 0) done.set(f, failed(f, solo.failure ?? "parser_crash"));
     }
   }
