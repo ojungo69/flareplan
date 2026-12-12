@@ -127,9 +127,8 @@ const unsafeFlag = new RegExp(`[${UNSAFE_CHARS}]`, "u");
 
 /** Check a scope value as entered and as it would appear in a copyable retry command. */
 export function canRepeatFlag(value: string, rendered: string, known: Known): boolean {
-  const redact = (text: string) => redactOutput(text, known);
   return !unsafeFlag.test(rendered) && !showsHomePath(value, ".")
-    && redactField(value, redact) === value && redactField(rendered, redact) === rendered;
+    && redactField(value, known) === value && redactField(rendered, known) === rendered;
 }
 
 export interface CommandOutput {

@@ -29,7 +29,7 @@ export const obligation: Command = (argv, ctx) =>
     const ledger = await openLedger(root);
     const { d, o } = findObligation(await ledger.list("Decision"), id);
     // Free text is pattern-redacted before it is stored (spec §14).
-    const cleaned = cleanStoredReason(redactField(reason), { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) });
+    const cleaned = cleanStoredReason(redactField(reason, known), { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) });
     if (!cleaned || cleaned.length > MAX_REASON) {
       throw new FlareplanError("E_VALIDATION", { path: "--reason", expected: `1 to ${MAX_REASON} characters after cleaning` });
     }

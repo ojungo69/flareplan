@@ -208,10 +208,13 @@ export async function runInputs(repo: string, runner: readonly string[] | null, 
   } catch {
     return failure;
   }
-  // Missing manifests belong to the approval, but must never be read or fingerprinted as files.
+  // Match merkle's UTF-16 order across locales without ever reading a missing manifest.
+  const missingPackages = [...probes].flatMap(([file, kind]) =>
+    kind === "missing" && posix.basename(file) === "package.json" ? [file] : []);
+
   const snapshot = {
     digest: merkle([...hashes]),
-    missingPackages: [...probes].flatMap(([file, kind]) => kind === "missing" && posix.basename(file) === "package.json" ? [file] : []).sort(),
+    missingPackages: missingPackages.sort((a, b) => a < b ? -1 : Number(a > b)),
   };
   return {
     digest: snapshot.missingPackages.length ? digest(snapshot) : snapshot.digest,

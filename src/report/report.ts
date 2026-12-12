@@ -1,5 +1,5 @@
 import { publicFactCitation, type PublicFactCitation } from "../collect/sources/public-text.ts";
-import { redactField } from "../core/redact.ts";
+import { type FieldRedactor, redactField } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Decision } from "../core/schema/records.ts";
@@ -184,13 +184,13 @@ export function decisionListNotice(doc: ReportDocument): string | null {
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
 
 /** Protect split credentials before replacing hidden characters with spaces. Keep line feeds in quoted text. */
-export const normalize = (s: string, redact: (s: string) => string): string =>
+export const normalize = (s: string, redact: FieldRedactor): string =>
   redactField(s, redact).replace(UNSAFE, (c) => c === "\n" ? c : " ");
 
 /**
  * Record text is redacted, normalized, then escaped with md(). This order keeps Markdown escapes out of redaction.
  */
-export function renderReportMarkdown(doc: ReportDocument, redact: (s: string) => string = (s) => s): string {
+export function renderReportMarkdown(doc: ReportDocument, redact: FieldRedactor = (s) => s): string {
   const line = (s: string) => md(normalize(s, redact));
   const quote = (s: string) => normalize(s.replace(/\r\n?/g, "\n"), redact).split("\n").map((l) => `> ${md(l)}`).join("\n");
   const t = LABELS[doc.lang];

@@ -1,4 +1,5 @@
 import { checkUrl } from "../collect/sources/fetcher.ts";
+import type { FieldRedactor } from "../core/redact.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { resultsAbout } from "./madr.ts";
 import { decisionListNotice, LABELS, normalize, type ReportDocument } from "./report.ts";
@@ -17,7 +18,7 @@ const EXTRA = {
  * between the two (short() on the redacted text), so a secret is never cut before redaction and a marker such as
  * <redacted> comes out as text, not a tag.
  */
-const makeEsc = (redact: (s: string) => string) => {
+const makeEsc = (redact: FieldRedactor) => {
   const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   const clean = (s: string): string => normalize(s, redact);
   return { clean, esc: (s: string): string => esc(clean(s)), label: (s: string, n?: number): string => esc(short(clean(s), n)) };
@@ -62,7 +63,7 @@ function graph(title: string, cols: { label: string; items: string[] }[], esc: E
 }
 
 /** `redact` is the output redaction of the command (account IDs, tokens); it runs inside esc(), before escaping. */
-export function renderReportHtml(doc: ReportDocument, redact: (s: string) => string = (s) => s, opts?: { omitExternalText?: boolean }): string {
+export function renderReportHtml(doc: ReportDocument, redact: FieldRedactor = (s) => s, opts?: { omitExternalText?: boolean }): string {
   const { esc, label, clean } = makeEsc(redact);
   const t = LABELS[doc.lang];
   const x = EXTRA[doc.lang];

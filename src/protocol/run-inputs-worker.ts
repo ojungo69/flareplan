@@ -1,6 +1,6 @@
 // Parser-only child for attest. No project file is loaded as a module, including Vitest configuration.
 import { type ImportDeclaration, parseSync, type Program, type Statement, Visitor } from "oxc-parser";
-import { keyName, literalString, memberName, type N, unwrap } from "../collect/code/ast.ts";
+import { type Ctx, declarationOf, indexProgram, keyName, literalString, memberName, namesOnly, type N, outerOf, unwrap } from "../collect/code/ast.ts";
 
 function unresolved(): never {
   throw new Error("unresolved");
@@ -56,32 +56,83 @@ function vitestBindings(program: Program) {
   return { api, namespace };
 }
 
-const nodeModule = (n: N) => (n.type === "Identifier" && n.name === "module")
-  || (memberName(n) === "mainModule" && n.object.type === "Identifier" && n.object.name === "process");
-const loaderObject = (n: N) => nodeModule(n) || (n.type === "Identifier" && ["global", "globalThis"].includes(n.name));
+function readsValue(ref: N, ctx: Ctx) {
+  const parent = ctx.parent.get(ref)!;
+  if (parent.type === "ExportSpecifier" && ctx.parent.get(parent)?.source) return false;
+  if (parent.type === "VariableDeclarator" && parent.id === ref) return false;
+  if (!namesOnly(ctx, ref)) return true;
+  // A TypeScript import alias can read a runtime value, including module.require.
+  let root = ref;
+  let alias: N | undefined = parent;
+  while (alias?.type === "TSQualifiedName" && alias.left === root) {
+    root = alias;
+    alias = ctx.parent.get(root);
+  }
+  return alias?.moduleReference === root && alias.importKind !== "type";
+}
+
+function loaderName(ref: N, ctx: Ctx): string | undefined {
+  if (!readsValue(ref, ctx)) return;
+  const binding = declarationOf(ref, ctx);
+  const declaration = binding && ctx.parent.get(binding.site);
+  if (binding && declaration?.type === "ImportDeclaration" && ["process", "node:process"].includes(declaration.source.value)) {
+    const imported = binding.site.imported?.name ?? "default";
+    if (imported === "mainModule") unresolved();
+    if (imported === "default") return "process";
+  }
+  // A top-level var can redeclare a CommonJS wrapper parameter without replacing its value.
+  if (binding && binding.site.importKind !== "type" && !(binding.scope.type === "Program" && declaration?.kind === "var")) return;
+  if (["require", "module", "process", "global", "globalThis"].includes(ref.name)) return ref.name;
+}
+
+function loaderMember(name: string, key: string | null) {
+  if (name === "module" && (key === null || ["parent", "children", "constructor"].includes(key))) unresolved();
+  // The main module and global loaders may resolve relative paths against a different entry point.
+  if (key === "mainModule" && name === "process") unresolved();
+  if (name === "global" || name === "globalThis") {
+    if (key === "module" || key === "require") unresolved();
+    if (key === "process") return "process";
+  }
+  if (key === "require" && name === "module") return "require";
+}
+
+/** Only a direct call can bind a loader to a literal dependency. Passing the loader on loses that edge. */
+function checkLoader(ref: N, ctx: Ctx, add: (spec: N) => void, name: string) {
+  const { cur, parent } = outerOf(ref, ctx);
+  if (parent?.type === "UnaryExpression" && parent.operator === "typeof") return;
+  if (name === "require") {
+    if (parent?.type !== "CallExpression" || parent.callee !== cur) unresolved();
+    return add(parent.arguments[0]);
+  }
+  if (parent?.type !== "MemberExpression" || parent.object !== cur) {
+    if (name === "module") unresolved();
+    const target = parent?.id ?? parent?.left;
+    if (target?.type === "ObjectPattern" && target.properties.some((p: N) =>
+      p.type !== "Property" || ["require", "module", "mainModule", null].includes(keyName(p.key, p.computed)))) unresolved();
+    return;
+  }
+  const next = loaderMember(name, memberName(parent));
+  if (next) checkLoader(parent, ctx, add, next);
+}
 
 /** Load only explicit runtime edges. Inline type specifiers can still cause a module to load. */
-function importsOf(program: Program): string[] {
+function importsOf(program: Program, file: { path: string; text: string }): string[] {
   const imports = new Set<string>();
-  const directRequires = new Set<number>();
-  // An uncomputed method or property key names the object's own member, not a reference to the Node loader.
-  const ordinaryKey = (n: N) => {
-    if (!n.computed && !n.shorthand && n.key.type === "Identifier" && n.key.name === "require") directRequires.add(n.key.start);
-  };
+  const ctx = indexProgram(program, file, new Map());
   const directActual = new Set<number>();
   const vitest = vitestBindings(program);
   const add = (node: N | undefined, staticImport = false) => {
     const spec = literalString(node) ?? unresolved();
     // A module loader can create another require rooted anywhere, even when extracted through an alias.
-    if (spec === "node:module" || spec === "module" || (spec === "vitest" && !staticImport)) unresolved();
+    if (spec === "node:module" || spec === "module") unresolved();
+    if (!staticImport && ["vitest", "process", "node:process"].includes(spec)) unresolved();
     imports.add(spec);
   };
   new Visitor({
-    ObjectExpression(n) { for (const p of n.properties) if (p.type === "Property") ordinaryKey(p); },
-    MethodDefinition: ordinaryKey,
-    PropertyDefinition: ordinaryKey,
-    VariableDeclarator(n) { if (n.init && nodeModule(unwrap(n.init))) unresolved(); },
-    AssignmentExpression(n) { if (nodeModule(unwrap(n.right))) unresolved(); },
+    Identifier(n) {
+      const name = loaderName(n, ctx);
+      if (name) checkLoader(n, ctx, add, name);
+    },
     ImportDeclaration(n) {
       if (n.importKind !== "type") add(n.source, true);
     },
@@ -99,27 +150,14 @@ function importsOf(program: Program): string[] {
       const call = unwrap(n.callee);
       const name = call.type === "Identifier" ? call.name : memberName(call);
       if (name === "createRequire") unresolved();
-      if (name === "require" && (call.type === "Identifier" || loaderObject(unwrap(call.object)))) {
-        directRequires.add(call.start);
-        add(n.arguments[0]);
-      }
       if (name === "importActual" && call.type === "MemberExpression" && vitest.api(unwrap(call.object))) {
         directActual.add(call.start);
         add(n.arguments[0]);
       }
     },
-    Identifier(n) {
-      // A require alias has no statically known calls.
-      if (n.name === "require" && !directRequires.has(n.start)) unresolved();
-    },
     MemberExpression(n) {
       const object = unwrap(n.object);
       const name = memberName(n);
-      if (name === "require") {
-        if (loaderObject(object) && !directRequires.has(n.start)) unresolved();
-        if (!n.computed) directRequires.add(n.property.start);
-      }
-      if (nodeModule(object) && name === null) unresolved();
       // Automatic mocks can load __mocks__ files outside the requested module's import closure.
       if (vitest.api(object) && (name === null || AUTO_MOCKS.has(name) || (name === "importActual" && !directActual.has(n.start)))) unresolved();
       if (vitest.namespace(object) && name === null) unresolved();
@@ -280,7 +318,7 @@ if (request.mode === "config") {
 } else {
   for (const file of request.files) {
     try {
-      send({ path: file.path, ok: true, imports: importsOf(parse(file)), facts: [] });
+      send({ path: file.path, ok: true, imports: importsOf(parse(file), file), facts: [] });
     } catch {
       send({ path: file.path, ok: false, imports: [], facts: [] });
     }

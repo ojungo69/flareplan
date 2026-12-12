@@ -59,6 +59,9 @@ describe("attest checks the runner's config and local inputs before accepting pr
     const { obligation } = await seedDecision(s, { testText: `
       const validator = { require(value) { return value } };
       validator.require(123);
+      const { require: check } = validator;
+      const record = { module: validator };
+      record.module.require(check(1));
       class Check { require(value) { return value } }
       new Check().require("not-a-dependency");
     ` });
@@ -67,11 +70,51 @@ describe("attest checks the runner's config and local inputs before accepting pr
   });
 
   it.each([
+    "function copy(module) { const value = module; return value }",
+    "function wrap(module, require) { return () => module.require(require(123)) }",
+    'import module, { require } from "./validator.mjs"; const value = module; module.require(require(123));',
+    'export { default as module, require } from "./validator.mjs"; if (typeof module !== "undefined") module.exports = {};',
+  ])("allows locally bound loader names in an ES module (#%#)", async testText => {
+    const { obligation } = await seedDecision(s, { runner: "node-test", file: "run.test.mjs", testText });
+    await write("validator.mjs", "export function require(x) { return x } export default { require }");
+    const node = fakeRunner({ main: "node-pass", control: "node-fail" }, calls);
+    expect((await run(s, ["attest", obligation.id], node)).exit).toBe(0);
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
     "module.require(name)", 'const load = module["require"]; load("./helper.js")',
     'const alias = module; alias.require("./helper.js")', 'const { require: load } = module; load("./helper.js")',
+    'function load(m) { m.require("./helper.js") } load(module)',
+    'function load(m = module) { m.require("./helper.js") } load()',
+    'const get = () => module; get().require("./helper.js")',
+    'const box = { module }; box.module.require("./helper.js")',
+    'function local(module) { return module } local(module).require("./helper.js")',
+    'const load = m => m.require("./helper.js"); load(process.mainModule)',
+    'const load = fn => fn("./helper.js"); load(require)',
+    'module.parent.require("./helper.js")',
+    'const { require: load } = globalThis; load("./helper.js")',
+    'var module; module.require(name)',
   ])("refuses an opaque Node loader (#%#)", async (testText) => {
     const { obligation } = await seedDecision(s, { runner: "node-test", file: "run.test.cjs", testText });
     await write("helper.js", "module.exports = 1");
+    await unresolved(obligation.id);
+  });
+
+  it.each([
+    'process.mainModule.require("./data.cjs")',
+    'globalThis.process.mainModule.require("./data.cjs")',
+    'globalThis.require("./data.cjs")',
+    'global.module.require("./data.cjs")',
+    'const processInfo = require("node:process"); processInfo.mainModule.require("./data.cjs")',
+  ])("refuses a loader with a different or unknown resolution base (#%#)", async testText => {
+    const { obligation } = await seedDecision(s, {
+      runner: "node-test", file: "run.test.cjs", testText: 'require("./lib/helper.cjs")',
+    });
+    await mkdir(join(s.repo, "lib"));
+    await write("lib/helper.cjs", testText);
+    await write("lib/data.cjs", "module.exports = 1");
+    await write("data.cjs", "module.exports = 2");
     await unresolved(obligation.id);
   });
 
@@ -381,6 +424,8 @@ describe("attest checks the runner's config and local inputs before accepting pr
   it.each(['import "./absent"', 'import("./" + path)', 'require(process.env.HELPER)', 'import "@/helper"',
     'import "file:///outside.ts"', 'import "../../outside.ts"', 'import "./.env"', 'import.meta.glob("./*.ts")',
     'const load = require; load("./other.jsonc")', 'import { createRequire as factory } from "node:module"; factory(import.meta.url)("./a.js")',
+    'import load = module.require; load("./absent")',
+    'import process from "node:process"; process.mainModule.require("./absent")',
     'vi.importActual("./absent")',
   ])("stops at an unresolved runtime import (#%#)", async (testText) => {
     const { obligation } = await seedDecision(s, { testText });

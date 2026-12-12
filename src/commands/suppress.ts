@@ -2,7 +2,7 @@ import { addSuppression, migrateSuppressions } from "../changes/suppress.ts";
 import { makeAction } from "../core/actions.ts";
 import { knownAccountHashes, loadModel } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { cleanStoredReason, redactField, redactOutput } from "../core/redact.ts";
+import { cleanStoredReason, redactField } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import { requireTty } from "../protocol/human.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
@@ -36,10 +36,10 @@ export const suppress: Command = (argv, ctx) =>
       })];
       const reasonOpts = { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) };
       const untrusted = entries.flatMap((entry, i) => {
-        const cleaned = cleanStoredReason(redactField(entry.reason), reasonOpts);
+        const cleaned = cleanStoredReason(redactField(entry.reason, known), reasonOpts);
         // Keep harmless whitespace and visible escapes in the preview of the exact file being confirmed.
         const reason = cleaned === entry.reason.replace(HIDDEN, "").replace(/\s+/g, " ").trim() ? entry.reason : cleaned;
-        const preview = JSON.stringify({ ...entry, reason }, (_, value: unknown) => typeof value === "string" ? redactField(value, (s) => redactOutput(s, known)) : value);
+        const preview = JSON.stringify({ ...entry, reason }, (_, value: unknown) => typeof value === "string" ? redactField(value, known) : value);
         const visible = preview.replace(HIDDEN, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
         return (visible.match(/.{1,140}/gu) ?? []).map((text, j) => ({ source: `suppressions.json entry ${i + 1} part ${j + 1}`, provenance: "observed" as const, text }));
       });

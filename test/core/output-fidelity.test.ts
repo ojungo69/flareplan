@@ -62,6 +62,89 @@ describe("secrets separated by control characters (#28)", () => {
     expect(cleanStoredReason(input)).toBe("Bearer <redacted> " + line);
   });
 
+  it.each(["\n", "\r\n", "\t", "\u200b"])("masks a known credential through a word-like suffix (%#)", separator => {
+    const body = "aB1".repeat(11) + "aB";
+    for (const [label, prefix] of [["", "sk-"], ["Bearer ", "sk-"], ["Bearer ", ""]] as const) {
+      const canary = prefix + body + "Abcdef";
+      const input = label + prefix + body + separator + "Abcdef\nNext instruction";
+      const expected = label + "<redacted>\nNext instruction";
+      const { json, result, textOut } = show(input, [entry(input, input)], { accountIds: [], canaries: [canary] });
+      expect(result.value).toBe(expected);
+      expect(result[expected]).toBe(1);
+      expect(json.errors[0]!.path).toBe(expected);
+      expect(json.untrusted[0]!.text).toBe(expected.replace("\n", " "));
+      expect(json.untrusted[0]!.source).toBe(expected.replace("\n", " "));
+      expect(textOut).not.toContain("Abcdef");
+    }
+  });
+
+  it("keeps the full extent of overlapping known and inferred credentials", () => {
+    const start = "sk-" + key.slice(0, 35);
+    const known = { accountIds: [], canaries: [start, start + "Abcdef", key.slice(5, 20)] };
+    const nested = start + "\nAbcdef";
+    const embedded = "Bearer " + key.slice(0, 24) + "\n" + key.slice(24);
+    expect(redactOutput(nested, known)).toBe("<redacted>");
+    expect(show(nested + "\n" + embedded + "\nNext instruction", [], known).result.value)
+      .toBe("<redacted>\nBearer <redacted>\nNext instruction");
+  });
+
+  it.each(["", "Bearer "])("masks a complete one-line credential containing a known fragment (%#)", label => {
+    const known = { accountIds: [], canaries: [key.slice(5, 20)] };
+    const value = label + key;
+    const expected = label + "<redacted>";
+    const { result, json } = show(value, [entry(value)], known);
+    expect(result.value).toBe(expected);
+    expect(result[expected]).toBe(1);
+    expect(json.untrusted[0]!.text).toBe(expected);
+    expect(redactOutput(value, known)).toBe(expected);
+  });
+
+  it("keeps the key header when a known fragment is inside an unsplit API key", () => {
+    const hex = createHash("sha256").update("known fragment fixture").digest("hex").slice(0, 40);
+    const known = { accountIds: [], canaries: [hex.slice(5, 20)] };
+    const { envelope } = buildEnvelope("check", { results: [{ CF_API_KEY: hex }], summary: "", actions: [], errors: [] }, { known });
+    expect(JSON.parse(printEnvelope(envelope, "json", known)).results).toEqual([{ CF_API_KEY: "<redacted>" }]);
+    expect(redactOutput("CF_API_KEY=" + hex, known)).toBe("CF_API_KEY=<redacted>");
+  });
+
+  it("does not treat the end of an embedded match as the end of a bearer", () => {
+    const start = "aB1".repeat(11) + "aB";
+    const known = { accountIds: [], canaries: [start.slice(5)] };
+    const input = "Bearer " + start + "\nAbcde";
+    expect(show(input, [], known).result.value).toBe("Bearer <redacted>");
+    expect(redactOutput(input, known)).toBe("Bearer <redacted>");
+  });
+
+  it("covers self-overlapping occurrences of the same known value", () => {
+    const known = { accountIds: [], canaries: ["ab".repeat(3)] };
+    for (const value of ["ab".repeat(4), "ab".repeat(2) + "\n" + "ab".repeat(2)]) {
+      expect(redactOutput(value, known)).toBe("<redacted>");
+    }
+  });
+
+  it("keeps an unrelated split value for the field scanner when filtering raw output", () => {
+    const split = key.slice(0, 20) + "\n" + key.slice(20);
+    const known = { accountIds: [], canaries: ["fixture-marker"] };
+    expect(redactOutput("fixture-marker " + split, known)).toBe("<redacted> " + split);
+    expect(redactField("fixture-marker " + split, known)).toBe("<redacted> <redacted>");
+  });
+
+  it.each([key.slice(0, 36), "sk-" + key.slice(0, 16), "cfut_" + key.slice(0, 36)])(
+    "keeps prose after a known short bearer even if the first word would complete its body (%#)", canary => {
+      const known = { accountIds: [], canaries: [canary] };
+      expect(show("Bearer " + canary + "\nNext instruction", [], known).result.value)
+        .toBe("Bearer <redacted>\nNext instruction");
+    },
+  );
+
+  it("matches a known account across a line break before saving a reason", () => {
+    const start = createHash("sha256").update("account fixture").digest("hex").slice(0, 26);
+    const accountIds = [start + "abcdef"];
+    const value = "Bearer " + start + "\nAbcdef\nNext instruction";
+    expect(cleanStoredReason(value, { accountIds })).toBe("Bearer <redacted> Next instruction");
+    expect(show(value, [], { accountIds, canaries: [] }).result.value).toBe("Bearer <redacted>\nNext instruction");
+  });
+
   it.each(["\n", "\r\n", "\t", "\u200b"])("does not split a known token before its shortest complete body (%#)", separator => {
     const short = "sk-" + "Ax9".repeat(5) + "QZ123";
     const token = "cfut_" + "Xy".repeat(15) + "ABCDE12345";
