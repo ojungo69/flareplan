@@ -113,7 +113,8 @@ export function resolveConfigPath(configDir: string, raw: string | null | undefi
     }
     return posix.normalize(slash);
   }
-  return posix.normalize(posix.join(configDir, raw));
+  const target = process.platform === "win32" ? raw.replaceAll("\\", "/") : raw;
+  return posix.normalize(posix.join(configDir, target));
 }
 
 // A path without its leading dot segments, from the root: `../Users/a/x` reads as `/Users/a/x`.
@@ -141,7 +142,9 @@ export function holdsHomePath(value: string, configDir?: string): boolean {
 function pathHolds(value: string, configDir: string): boolean {
   // A backslash may be a separator (Windows: `..\Users\a` climbs out as `../Users/a` does) or part of a name (POSIX:
   // `x\y/../..` climbs out of the repository): both readings are resolved.
-  return [value.replaceAll("\\", "/"), value].some((reading) => resolvedHolds(value, resolveConfigPath(configDir, reading)));
+  const win = resolveConfigPath(configDir, value.replaceAll("\\", "/"));
+  const pos = isAbsoluteConfigPath(value) ? win : value ? posix.normalize(posix.join(configDir, value)) : null;
+  return resolvedHolds(value, win) || (pos !== win && resolvedHolds(value, pos));
 }
 
 function resolvedHolds(value: string, resolved: string | null): boolean {
