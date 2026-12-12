@@ -113,8 +113,8 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
   return { repo, root, ledger: join(root, "ledger"), inputs: join(root, "inputs"), adr: join(root, "adr"), privateDir, home };
 }
 
-/** Joins `rel` under `root` after rejecting escapes; every existing component must be a real directory (or the final file). */
-export async function safePath(root: string, rel: string): Promise<string> {
+/** Splits and validates a relative path inside a root, rejecting escapes. */
+export function splitSafeRelPath(rel: string): string[] {
   const parts = rel.split("/").filter((p) => p !== "" && p !== ".");
   if (rel.includes("\0") || isAbsolute(rel) || parts.includes("..")) {
     throw new FlareplanError("E_OUT_OF_ROOT", { got: rel, expected: "a relative path inside the state root" });
@@ -122,6 +122,12 @@ export async function safePath(root: string, rel: string): Promise<string> {
   if (rel.startsWith("\\") || /^[A-Za-z]:/.test(rel)) {
     throw new FlareplanError("E_OUT_OF_ROOT", { got: rel, expected: "a relative path inside the state root" });
   }
+  return parts;
+}
+
+/** Joins `rel` under `root` after rejecting escapes; every existing component must be a real directory (or the final file). */
+export async function safePath(root: string, rel: string): Promise<string> {
+  const parts = splitSafeRelPath(rel);
   let cur = root;
   for (const [i, part] of parts.entries()) {
     cur = join(cur, part);
