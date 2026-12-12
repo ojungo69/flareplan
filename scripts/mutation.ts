@@ -28,6 +28,22 @@ export interface Mutation extends Edit {
 
 export const MUTATIONS: Mutation[] = [
   {
+    id: "d1-update-trigger-ignored",
+    what: "a conditional D1 update keeps its mitigation even when a trigger may reset the checked column",
+    file: "src/collect/code/snapshot.ts",
+    find: '    if (write?.op === "update" && f.mitigations.length > 0 &&',
+    replace: '    if (false && write?.op === "update" && f.mitigations.length > 0 &&',
+    killers: ["test/rules/d1-unread-migrations.test.ts"],
+  },
+  {
+    id: "attest-local-inputs-unbound",
+    what: "the approval digest omits the checked runner configuration and imported local files",
+    file: "src/protocol/run-inputs.ts",
+    find: "    digest: merkle([...hashes]),",
+    replace: "    digest: merkle([]),",
+    killers: ["test/protocol/attest-inputs.test.ts"],
+  },
+  {
     id: "kv-atomic-silent",
     what: "kv.atomic-requirement no longer reports a single-winner requirement linked to a KV read-then-write (case 04)",
     file: "src/rules/kv-atomic-requirement.ts",

@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { codeSnapshotUntrusted, migrationsDirOf, scannedMigrationsDir, shownScopeItem } from "../collect/code/snapshot.ts";
+import { type Known, untrustedText } from "../core/output.ts";
 import { containsHomePath, showsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
@@ -31,11 +32,13 @@ const listedPath = (file: string, key: string, raw: string): string | null => {
 };
 
 /** Appends each entry whose text `out` does not list yet, in order: the first entry of a text wins. */
-export function pushUnlisted(out: Untrusted[], entries: readonly Untrusted[]): Untrusted[] {
-  const listed = new Set(out.map((u) => u.text));
+export function pushUnlisted(out: Untrusted[], entries: readonly Untrusted[], known?: Known): Untrusted[] {
+  const key = (u: Untrusted) => untrustedText(u.text, known);
+  const listed = new Set(out.map(key));
   for (const u of entries) {
-    if (listed.has(u.text)) continue;
-    listed.add(u.text);
+    const text = key(u);
+    if (listed.has(text)) continue;
+    listed.add(text);
     out.push(u);
   }
   return out;
@@ -83,24 +86,22 @@ function codeBinding(code: CodeSnapshot, fi: number): Untrusted[] {
  * whose migrations the scan reads there (scannedMigrationsDir). Kept apart from the subjects' table: a result's subject
  * or a stored trigger that spells a directory is not one (review C6).
  */
-function migrationsScope(config: ProjectConfig): Map<string, Untrusted[]> {
-  const scope = new Map<string, Untrusted[]>();
+export function configScopeUntrusted(config: ProjectConfig, items: readonly string[]): Untrusted[] {
+  if (!items.length) return [];
+  const wanted = new Set(items);
+  const out: Untrusted[] = [];
+  const configDir = posix.dirname(config.file);
   for (const [ei, e] of config.environments.entries()) {
     for (const [bi, b] of e.bindings.entries()) {
-      const dir = b.type === "d1" && b.migrations_dir !== null ? scannedMigrationsDir(posix.dirname(config.file), e, b) : null;
+      const dir = b.type === "d1" && b.migrations_dir !== null ? scannedMigrationsDir(configDir, e, b) : null;
       if (dir === null) continue;
       const item = shownScopeItem(dir);
+      if (!wanted.has(item)) continue;
       const shown: Untrusted = { source: `${config.file}#environments[${ei}].bindings[${bi}].migrations_dir`, provenance: "observed", text: item };
-      scope.set(item, [...(scope.get(item) ?? []), shown, ...bindingStrings(config, ei, bi)]);
+      out.push(shown, ...bindingStrings(config, ei, bi));
     }
   }
-  return scope;
-}
-
-/** The config strings of the scope items shown (inspect's, or the results' of a command) that name a missing migrations directory. */
-export function configScopeUntrusted(config: ProjectConfig, items: readonly string[]): Untrusted[] {
-  const scope = migrationsScope(config);
-  return [...new Set(items)].flatMap((item) => scope.get(item) ?? []);
+  return out;
 }
 
 /**
@@ -255,9 +256,11 @@ export function configUntrusted(model: Model | null, results: readonly CheckResu
   ]);
   const config = model?.config;
   if (!model || !config) return out;
+  const snapshot = `code snapshot ${model.code.id}`;
+  const scanItems = results.filter(r => r.scope.examined.includes(snapshot)).flatMap(r => r.scope.not_examined.map(n => n.item));
   return pushUnlisted(out, [
     ...configSubjectsUntrusted(model, results.flatMap((r) => [r.subject, ...r.scope.not_examined.map((n) => n.item)].map((subject) => ({ rule: r.rule, subject })))),
-    ...configScopeUntrusted(config, results.flatMap((r) => r.scope.not_examined.map((n) => n.item))),
+    ...configScopeUntrusted(config, scanItems),
     ...actions.flatMap((a) => {
       const { env_index: ei, env_binding_index: bi, fact_index: fi } = a.why.params;
       return [

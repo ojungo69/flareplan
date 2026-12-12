@@ -274,7 +274,7 @@ describe("Codex round-50 findings", () => {
       expect(results).toMatchObject([{ status: "unknown", actions: [{ why: { template: "do_class_undeclared" } }] }]);
     });
 
-    it("keeps the legacy Durable Chat migration outcome and result counts", async () => {
+    it("keeps the legacy Durable Chat migration outcome and flags the environment handed to PartyKit", async () => {
       const repo = join(s.home, "durable-chat");
       await mkdir(s.home, { recursive: true });
       await cp(fixture("clean-corpus/templates/durable-chat-template"), repo, { recursive: true });
@@ -287,7 +287,11 @@ describe("Codex round-50 findings", () => {
       const { env } = await run(s, ["check", ...target]);
       const results = env.results as CheckResult[];
       expect(results.filter((r) => r.rule === "do.class-declaration")).toMatchObject([{ status: "not_applicable" }]);
-      expect(results.map((r) => r.status).sort()).toEqual(["not_applicable", "pass", "pass", "unknown", "unknown"]);
+      expect(results).toContainEqual(expect.objectContaining({
+        rule: "binding.declared-vs-used", subject: "binding reads", status: "unknown",
+        actions: [expect.objectContaining({ why: expect.objectContaining({ template: "code_binding_read_unresolved" }) })],
+      }));
+      expect(results.map((r) => r.status).sort()).toEqual(["not_applicable", "pass", "unknown", "unknown", "unknown"]);
       expect(results.some((r) => r.severity === "critical" && r.status === "unknown")).toBe(false);
     });
   });

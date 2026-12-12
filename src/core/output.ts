@@ -1,6 +1,6 @@
 import { EXIT, exitCodeFor } from "./errors.ts";
-import { containsHomePath } from "./paths.ts";
-import { redactOutput } from "./redact.ts";
+import { hidesHomePath } from "./home-path.ts";
+import { type FieldRedactor, protectCodePaths, redactField, redactOutput } from "./redact.ts";
 import { UNSAFE_CHARS } from "./schema/common.ts";
 import type { Action, Envelope, EnvelopeState, ErrorInfo, Untrusted } from "./schema/actions.ts";
 
@@ -18,9 +18,7 @@ export interface EnvelopeParts {
 
 // Controls, bidi, zero-width, tag and unassigned characters, astral ones included (spec §13.2).
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
-const UNSAFE_NO_WS = new RegExp(`(?![\\t\\n\\r])[${UNSAFE_CHARS}]`, "gu");
-type Known = Parameters<typeof redactOutput>[1];
-type Redact = (s: string) => string;
+export type Known = Parameters<typeof redactOutput>[1];
 const NO_KNOWN_SECRETS: Known = { accountIds: [] };
 
 function clip(s: string, max: number): string {
@@ -30,25 +28,34 @@ function clip(s: string, max: number): string {
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
-function clean(s: string, max: number, redact: Redact): string {
-  // Redact what is present in the original and anything that becomes contiguous after removing hidden characters.
-  const stripped = redact(s).replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
-  return clip(redact(stripped), max);
+function cleaned(s: string, known: Known): string {
+  return redactOutput(redactField(s, known).replace(/[\t\n\r]+/g, " ").replace(UNSAFE, ""), known);
+}
+
+function clean(s: string, max: number, known: Known): string {
+  const text = cleaned(s, known);
+  let cut = clip(text, max);
+  // Clipping can turn /rooted into /root. The preflight checks below still see and refuse the unsafe cut.
+  while (cut.length < text.length && hidesHomePath(cut)) cut = clip(cut, cut.length - 1);
+  return cut;
 }
 
 /** The most characters an untrusted[] entry shows of its text. */
 export const UNTRUSTED_TEXT_MAX = 300;
 
-// What output may hide in a string that no pattern shows here: a home path (never listed), or an account ID the run
-// knows (redacted case-insensitively), which may be any run of 32 hex digits.
-const mayBeHidden = (s: string) => containsHomePath(s) || /[0-9a-f]{32}/i.test(s);
-const redactPatterns = (s: string) => redactOutput(s, NO_KNOWN_SECRETS);
+/** Use the final account-aware display form when deduplicating configuration diagnostics. */
+export function untrustedText(value: string, known: Known = NO_KNOWN_SECRETS): string {
+  return clean(value, UNTRUSTED_TEXT_MAX, known);
+}
+
+// Without the run's known account IDs, any run of 32 hex digits could be hidden.
+const mayBeHidden = (s: string) => /[0-9a-f]{32}/i.test(s);
 
 /**
- * What an untrusted[] entry, or a field in text output, shows of `s`: redacted, hidden characters and line breaks
- * cleaned, redacted again, then cut, as the envelope does. A caller that cuts a text itself cuts this.
+ * The first cut an untrusted[] entry would show. Preflight checks must see even an unsafe cut (/root from /rooted)
+ * so they can withhold that line or require inspection of the original input.
  */
-export const shownText = (s: string): string => clean(s, UNTRUSTED_TEXT_MAX, redactPatterns);
+export const shownText = (s: string): string => clip(cleaned(s, NO_KNOWN_SECRETS), UNTRUSTED_TEXT_MAX);
 
 /**
  * What an error's `path` shows, as the JSON printer prints a raw path. One of 300 characters or fewer goes out as it is,
@@ -57,11 +64,11 @@ export const shownText = (s: string): string => clean(s, UNTRUSTED_TEXT_MAX, red
  * line break splits, say). Unlike shownText, it never shows a line break as a space; the JSON printer's redaction drops
  * one only where that joins a secret.
  */
-export const shownErrorPath = (s: string): string => (s.length <= 300 ? s : clip(redactJsonString(s, redactPatterns), 300));
+export const shownErrorPath = (s: string): string => (s.length <= 300 ? s : clip(redactField(s), 300));
 
 /**
  * Whether an untrusted[] entry shows `s` in full: nothing clipped, no line break or hidden character replaced, nothing
- * a pattern redacts. Unlike shownAsIs, a home path or a run of 32 hex digits (a KV namespace ID, say) passes.
+ * a pattern redacts. Unlike shownAsIs, a run of 32 hex digits (a KV namespace ID, say) passes.
  */
 export function shownInFull(s: string): boolean {
   return shownText(s) === s;
@@ -77,7 +84,7 @@ export function shownAsIs(s: string): boolean {
 
 /** Whether a JSON field (a result's subject, say) shows `s` exactly as it is; JSON keeps line breaks, escaped. */
 export function jsonShowsAsIs(s: string): boolean {
-  return !mayBeHidden(s) && redactJsonString(s, redactPatterns) === s;
+  return !mayBeHidden(s) && redactField(s) === s;
 }
 
 /**
@@ -111,7 +118,12 @@ export function buildEnvelope(
         : parts.failed
           ? EXIT.fail
           : EXIT.complete;
-  const redact = (s: string) => redactOutput(s, opts.known ?? NO_KNOWN_SECRETS);
+  const known = opts.known ?? NO_KNOWN_SECRETS;
+  const untrusted = new Map<string, Untrusted>();
+  for (const u of parts.untrusted ?? []) {
+    const entry = { source: clean(u.source, 200, known), provenance: u.provenance, text: untrustedText(u.text, known) };
+    untrusted.set(JSON.stringify(entry), entry);
+  }
   const envelope: Envelope = {
     flareplan: VERSION,
     schema_version: 1,
@@ -119,18 +131,18 @@ export function buildEnvelope(
     ok: !internal,
     state,
     done: state === "complete",
-    summary: clean(parts.summary, 300, redact),
+    summary: clean(parts.summary, 300, known),
     results: parts.results,
     actions: parts.actions,
     errors: parts.errors,
-    untrusted: (parts.untrusted ?? []).map((u) => ({ source: clean(u.source, 200, redact), provenance: u.provenance, text: clean(u.text, UNTRUSTED_TEXT_MAX, redact) })),
+    untrusted: [...untrusted.values()],
   };
   return { envelope, exitCode };
 }
 
 /** Text mode echoes input (YAML values, paths in errors): redact each field before shortening it. */
-function textLines(env: Envelope, redact: Redact): string[] {
-  const short = (s: string, max: number) => clean(s, max, redact);
+function textLines(env: Envelope, known: Known): string[] {
+  const short = (s: string, max: number) => clean(s, max, known);
   const next = (a: Action) => {
     const step = a.do.argv.length === 1 && a.options ? a.options.join(" ") : a.do.argv.join(" ");
     return `next (${a.actor}): ${short(step, 500)}`;
@@ -147,29 +159,16 @@ function textLines(env: Envelope, redact: Redact): string[] {
   ];
 }
 
-function redactJsonString(s: string, redact: Redact): string {
-  const direct = redact(s);
-  const noHidden = direct.replace(UNSAFE_NO_WS, "");
-  const hiddenRedacted = redact(noHidden);
-  const candidate = hiddenRedacted !== noHidden ? hiddenRedacted : direct;
-  const noControl = candidate.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
-  const fullRedacted = redact(noControl);
-  if (fullRedacted !== noControl) return fullRedacted;
-  const collapsed = candidate.replace(UNSAFE, "");
-  const collapsedRedacted = redact(collapsed);
-  return collapsedRedacted !== collapsed ? collapsedRedacted : candidate;
-}
-
 /** Redact keys and values before JSON escapes characters that can be part of a secret or its separator. */
-export function stringifyRedactedJson(value: object, redact: Redact): string {
-  const cleanField = (s: string) => redactJsonString(s, redact);
+export function stringifyRedactedJson(value: object, redact: FieldRedactor): string {
+  const cleanField = (s: string) => redactField(s, redact);
   // A pattern may need the key beside the value, as the serialized text shows them ("CLOUDFLARE_API_KEY": "<hex>"), so a
   // value is also redacted with its key in front. An array element's key is its index, which no pattern reads.
   const cleanValue = (key: string, s: string) => {
-    const own = cleanField(s);
-    if (key === "") return own;
+    if (key === "") return cleanField(s);
     const prefix = `"${cleanField(key)}": "`;
-    const inContext = redact(`${prefix}${own}"`);
+    const own = key === "done_when" ? cleanField(protectCodePaths(s)) : redactField(s, redact, prefix);
+    const inContext = cleanField(`${prefix}${own}"`);
     if (inContext === `${prefix}${own}"`) return own;
     return inContext.startsWith(prefix) && inContext.endsWith('"') ? inContext.slice(prefix.length, -1) : "<redacted>";
   };
@@ -205,7 +204,7 @@ export function printEnvelope(
   const redact = (s: string) => redactOutput(s, known);
   // JSON redacts every key and string before it is serialized. A pass over the serialized text would read an escape's
   // letter (the n of \n) as part of the next word, redact across it and leave JSON no parser takes.
-  if (format === "json") return `${stringifyRedactedJson(env, redact)}\n`;
+  if (format === "json") return `${stringifyRedactedJson(env, known)}\n`;
   // Each line apart: a pattern that read across the line break would change the next line (an untrusted[] entry).
-  return `${textLines(env, redact).map(redact).join("\n")}\n`;
+  return `${textLines(env, known).map(redact).join("\n")}\n`;
 }

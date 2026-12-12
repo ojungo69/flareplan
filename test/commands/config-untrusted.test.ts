@@ -536,6 +536,67 @@ describe("a D1 binding's migrations directory", () => {
   // The snapshot keeps a long main or migrations_pattern whole, as inspect and the main Actions do, so each is one
   // entry, cut to 300 characters when printed (review C3).
   const LONG = `${"a".repeat(100)}/${"b".repeat(100)}/${"c".repeat(100)}`;
+  it("deduplicates the visible value of short config fields after hiding control characters", async () => {
+    await write({ d1_databases: [
+      { ...D1, migrations_pattern: "m/*.sql" },
+      { ...D1, binding: "SECOND", migrations_pattern: "m/\u200b*.sql" },
+    ] });
+    const e = (await sb.run(["inspect", "--json"])).env!;
+    expect(e.untrusted.filter(u => u.text === "m/*.sql")).toHaveLength(1);
+  });
+
+  it("lists the common visible prefix of long configuration strings once", async () => {
+    await write({ d1_databases: [
+      { ...D1, migrations_pattern: `${LONG}/one/*.sql` },
+      { ...D1, binding: "SECOND", migrations_pattern: `${LONG}/two/*.sql` },
+    ] });
+    const e = (await sb.run(["inspect", "--json"])).env!;
+    expect(e.untrusted.filter(u => u.text === LONG.slice(0, 300))).toHaveLength(1);
+  });
+
+  it("attributes a missing directory to its binding when main has the same spelling", async () => {
+    await write({ main: "missing", d1_databases: [{ ...D1, migrations_dir: "missing" }] });
+    const e = (await sb.run(["inspect", "--json"])).env!;
+    expect(e.untrusted.filter(u => u.text === "missing").map(u => u.source)).toEqual([
+      "wrangler.jsonc#environments[0].bindings[1].migrations_dir",
+    ]);
+  });
+
+  it("does not map missing account evidence to an existing directory called account", async () => {
+    await mkdir(join(sb.repo, "account"));
+    await write({ main: "src/missing.ts", d1_databases: [{ ...D1, database_name: "collision", migrations_dir: "account" }] });
+    const e = (await sb.run(["check", "--json"])).env!;
+    expect(scopeShows(e, "account")).toBe(true);
+    expect(e.untrusted.map(u => u.text)).not.toContain("collision");
+  });
+
+  it.each(["", "\t", "\u200b"])("protects every copy of a re-export before scope escaping and clipping (%j)", async separator => {
+    const prefix = "Ab".repeat(10);
+    const suffix = "Cd".repeat(10);
+    const spec = "./" + "dir/".repeat(separator ? 2 : 65) + prefix + separator + suffix;
+    await writeFile(join(sb.repo, "src/index.ts"), `export * from ${JSON.stringify(spec)};`);
+    await write({});
+    const { env, out } = await sb.run(["inspect", "--json"]);
+    expect(env!.errors).toEqual([]);
+    expect(out).toContain("<redacted>");
+    expect(out).not.toContain(prefix.slice(0, 8));
+    expect(out).not.toContain(suffix.slice(-8));
+  });
+
+  it("redacts a long tsconfig diagnostic before clipping its visible text", async () => {
+    const suffix = "Ab".repeat(20);
+    const specifier = `@example/${"z".repeat(280)}/${suffix}`;
+    await writeFile(join(sb.repo, "tsconfig.json"), JSON.stringify({ extends: specifier }));
+    await writeFile(join(sb.repo, "src/index.ts"), 'import { type T } from "./register"; export const value: T = 1;');
+    await writeFile(join(sb.repo, "src/register.ts"), "export type T = number;");
+    await write({});
+    const e = (await sb.run(["inspect", "--json"])).env!;
+    const entry = e.untrusted.find(u => u.source.includes("tsconfig.json#extends"));
+    expect(entry?.text).toContain("@example/");
+    expect(entry?.text).not.toContain(suffix.slice(0, 8));
+    expect(entry?.text).toContain("<redacted>");
+  });
+
   it.each([
     ["inspect", "main", { main: `src/${LONG}/x.ts` }],
     ["check", "main", { main: `src/${LONG}/x.ts` }],

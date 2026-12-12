@@ -10,18 +10,31 @@ import { posix } from "node:path";
  */
 export const UNSAFE_CHARS = String.raw`\p{Cc}\p{Cf}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}`;
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
+const UNSAFE_NO_WS = new RegExp(String.raw`(?![\t\n\r])[${UNSAFE_CHARS}]`, "gu");
 /** The text output shows for `value`: line breaks as spaces, hidden characters dropped (core/output.ts). */
 const shownForm = (value: string) => value.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
 /** The text the Markdown and HTML reports show for `value`: every hidden character as a space (report/report.ts). */
 const spacedForm = (value: string) => value.replace(UNSAFE, " ");
 /** `value` with "/" as its one separator, in runs of one, so no run of separators makes a match backtrack. */
-const oneSlash = (value: string) => value.replaceAll("\\", "/").replace(/\/{2,}/g, "/");
+function oneSlash(value: string, runs?: Set<number>): string {
+  let dropped = 0;
+  return value.replaceAll("\\", "/").replace(/\/{2,}/g, (run, at: number) => {
+    runs?.add(at - dropped);
+    dropped += run.length - 1;
+    return "/";
+  });
+}
+
+/** Collapse runs before trimming a single trailing separator or building a path matcher. */
+export const normalizeHome = (home: string): string => oneSlash(home).replace(/\/$/, "");
 
 // What may follow a home: the end, a separator, a space or a closing delimiter; `/rooted` is no home.
 const HOME_END = String.raw`(?=$|[\/\s"'=,:;#(){}[\]<>|])`;
 // The home forms after a boundary, on text oneSlash made: one body, so key and value checks never disagree on what a
 // home looks like.
-const HOME_BODY = String.raw`(?:\/(?:Users|home)\/[^/\s"']+|\/root${HOME_END}|[A-Za-z]:\/Users\/[^/\s"']+)`;
+const USER = String.raw`(?!\.{1,2}(?:$|[/\s"']))[^/\s"']+`;
+const HOME_BODY = String.raw`(?:\/(?:Users|home)\/${USER}|\/root${HOME_END}|[A-Za-z]:\/Users\/${USER})`;
+const AFTER_SEPARATOR_RUN = new RegExp(HOME_BODY, "iy");
 const homeRe = (boundary: string) => new RegExp(String.raw`(?:^|[\s"'=,:;({[${boundary}]|file:\/)${HOME_BODY}`, "i");
 // The same boundaries around a custom home directory.
 const BEFORE_HOME = /[\s"'=,:;({[/]/;
@@ -67,31 +80,48 @@ export function containsHomePath(value: string): boolean {
   return containsIn(value, false);
 }
 
+/** Decode legacy code-key escapes only to decide whether the original field can be shown. */
+export function hidesHomePath(value: string): boolean {
+  if (holdsHomePath(value)) return true;
+  if (!value.includes("$")) return false;
+  const visible = value.replace(UNSAFE, "");
+  return holdsHomePath(visible.replace(/\$u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16))));
+}
+
 /**
  * containsHomePath, where in a key or a name "." and "#" also end a word. Each form output can show is checked: as
  * written; with line breaks as spaces and hidden characters dropped (JSON output); with every control character dropped
  * too (JSON output's last redaction pass); and with hidden characters as spaces (the reports). One pass each.
  */
 function containsIn(value: string, key: boolean): boolean {
-  return [...new Set([value, shownForm(value), value.replace(UNSAFE, ""), spacedForm(value)])].some((form) => holdsAsWritten(form, key));
+  if (!/[\\/]/.test(value)) return false;
+  const home = currentHome();
+  if (holdsAsWritten(value, key, home)) return true;
+  if (value.search(UNSAFE) === -1) return false;
+  return [shownForm(value), value.replace(UNSAFE, ""), spacedForm(value), value.replace(UNSAFE_NO_WS, "")]
+    .some((form) => form !== value && holdsAsWritten(form, key, home));
 }
 
-function holdsAsWritten(value: string, key: boolean): boolean {
-  const norm = oneSlash(value);
+function holdsAsWritten(value: string, key: boolean, rawHome: string): boolean {
+  const runs = new Set<number>();
+  const norm = oneSlash(value.toLowerCase(), runs);
   if ((key ? KEY_HOME_RE : STANDARD_HOME_RE).test(norm)) return true;
-  const home = oneSlash(currentHome()).replace(/\/$/, "").toLowerCase();
+  // A run can mark the start of a home and a second run can separate two of its components.
+  for (const start of runs) {
+    AFTER_SEPARATOR_RUN.lastIndex = start;
+    if (AFTER_SEPARATOR_RUN.test(norm)) return true;
+  }
+  const home = normalizeHome(rawHome).toLowerCase();
   if (home.length <= 1 || /^[a-z]:$/.test(home)) return false;
   const before = key ? KEY_BEFORE_HOME : BEFORE_HOME;
-  // With runs of separators collapsed (`/srv//profiles` is the home) and as written (in `host//srv`, a `/` before the
-  // home still starts it).
-  return [...new Set([norm, value.replaceAll("\\", "/")])].some((form) => homeAt(form.toLowerCase(), home, before));
+  return homeAt(norm, home, before, runs);
 }
 
 /** Whether `home` is in `lower` as a whole path: after a boundary, and before a separator, a delimiter or the end. */
-function homeAt(lower: string, home: string, before: RegExp): boolean {
+function homeAt(lower: string, home: string, before: RegExp, runs: Set<number>): boolean {
   for (let pos = lower.indexOf(home); pos >= 0; pos = lower.indexOf(home, pos + 1)) {
     const end = pos + home.length;
-    if ((pos === 0 || before.test(lower[pos - 1]!)) && (end === lower.length || AFTER_HOME.test(lower[end]!))) return true;
+    if ((pos === 0 || runs.has(pos) || before.test(lower[pos - 1]!)) && (end === lower.length || AFTER_HOME.test(lower[end]!))) return true;
   }
   return false;
 }

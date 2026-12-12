@@ -1,7 +1,7 @@
 // Code mode of the parser child: one source file in, facts with stable keys out (spec §6.4, §8.1).
 import { parseSync } from "oxc-parser";
 import type { CodeFact } from "../../core/schema/code.ts";
-import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, declarationOf, type Draft, envBindingName, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, localFunctionAt, locAt, memberName, namesOnly, type N, type NotExamined, outerOf, spot, uncertainBindingNames, unwrap } from "./ast.ts";
+import { bindingCall, bindingOf, boundNames, classifySuperClass, type Ctx, declarationOf, type Draft, envBindingName, type Fn, indexProgram, isBuildEnv, isDurableObjectBase, isEnvRoot, isFunction, isUncertainEnv, isUnwrittenModuleLocal, keyName, literalString, localFunctionAt, locAt, memberName, namesOnly, type N, type NotExamined, outerOf, runtimeParam, spot, uncertainBindingNames, unwrap } from "./ast.ts";
 import { d1Drafts, d1Statements } from "./patterns/d1.ts";
 import { envUseDrafts, envUses } from "./patterns/env-use.ts";
 import { doClassDrafts, fetchDrafts, handlerDrafts } from "./patterns/handlers.ts";
@@ -221,51 +221,84 @@ function handedOff(ctx: Ctx, notes: NotExamined): void {
   }
 }
 
-// A specifier that names a package: not a relative path, and not a platform module such as cloudflare:workers.
-const isPackage = (spec: unknown) => typeof spec === "string" && !/^\.\.?(?:\/|$)/.test(spec) && !/^[a-z][a-z0-9+.-]*:/i.test(spec);
-
-function packageCallee(callee: N, ctx: Ctx): boolean {
+/** A direct import to check, null for a package or opaque local method, undefined for a global or platform call. */
+function importedCallee(callee: N, ctx: Ctx) {
   let base = callee;
-  while (base.type === "MemberExpression") base = unwrap(base.object);
-  if (base.type !== "Identifier") return false;
-  const site = declarationOf(base, ctx)?.site;
-  return site !== undefined && isPackage(ctx.parent.get(site)?.source?.value);
+  while (base.type === "MemberExpression") base = handoffValue(base.object);
+  if (base.type === "ConditionalExpression" || base.type === "LogicalExpression" || base.type === "CallExpression" || base.type === "NewExpression") return null;
+  if (base.type !== "Identifier" && base.type !== "ImportExpression") return;
+  const site = base.type === "ImportExpression" ? base : declarationOf(base, ctx)?.site;
+  if (!site) return;
+  const spec = site.type === "ImportExpression" ? literalString(site.source) : ctx.parent.get(site)?.source?.value;
+  if (typeof spec !== "string") return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec)) return;
+  if (!/^\.\.?(?:\/|$)/.test(spec)) return null;
+  const imported = importedName(callee, base, site);
+  return imported ? { spec, imported } : null;
+}
+
+function importedName(callee: N, base: N, site: N): string | null {
+  if (base === callee && site.type === "ImportSpecifier") return keyName(site.imported, false);
+  if (base === callee && site.type === "ImportDefaultSpecifier") return "default";
+  if (site.type !== "ImportNamespaceSpecifier" && site.type !== "ImportExpression") return null;
+  return callee.type === "MemberExpression" && handoffValue(callee.object) === base ? memberName(callee) : null;
 }
 
 function seesEnvParameter(local: N, index: number, ctx: Ctx): boolean {
-  const param = local.params[index];
+  const param = runtimeParam(local, index);
   const p = param?.type === "AssignmentPattern" ? param.left : param;
   if (p?.type === "Identifier") return isEnvRoot(p, ctx.fnOf.get(local)!);
   return p?.type === "ObjectPattern" && ctx.envPatterns.has(p);
 }
 
-function losesEnvArgument(call: N, local: N | null | undefined, fn: Fn, ctx: Ctx): boolean {
-  const hasEnv = (expr: N) => isEnvRoot(expr, fn) || isUncertainEnv(expr, fn);
-  let shifted = false;
-  return call.arguments.some((arg: N, i: number) => {
-    const spread = arg.type === "SpreadElement";
-    shifted ||= spread;
-    const value = unwrap(spread ? arg.argument : arg);
-    if (value.type === "ObjectExpression" && value.properties.some((p: N) => p.type === "Property" && hasEnv(p.value))) return true;
-    return hasEnv(value) && (!local || shifted || !seesEnvParameter(local, i, ctx));
-  });
+/** The value at either end of a handoff, including `(0, get)(env)` and TypeScript's `(get<T>)(env)`. */
+function handoffValue(expr: N): N {
+  let value = unwrap(expr);
+  while (value.type === "SequenceExpression" || value.type === "TSInstantiationExpression" || value.type === "AwaitExpression") {
+    if (value.type === "AwaitExpression") value = unwrap(value.argument);
+    else value = unwrap(value.type === "SequenceExpression" ? value.expressions.at(-1) : value.expression);
+  }
+  return value;
+}
+
+/** An env inside a literal container is not the parameter itself, even when the parameter is typed as Env. */
+function containsEnv(expr: N, fn: Fn): boolean {
+  const value = handoffValue(expr);
+  if (value.type === "SpreadElement") return containsEnv(value.argument, fn);
+  if (value.type === "ConditionalExpression") return containsEnv(value.consequent, fn) || containsEnv(value.alternate, fn);
+  if (value.type === "LogicalExpression") return containsEnv(value.left, fn) || containsEnv(value.right, fn);
+  if (value.type === "ObjectExpression") return value.properties.some((p: N) => containsEnv(p.type === "Property" ? p.value : p, fn));
+  if (value.type === "ArrayExpression") return value.elements.some((e: N | null) => e && containsEnv(e, fn));
+  return isEnvRoot(value, fn) || isUncertainEnv(value, fn);
 }
 
 /**
  * The env handed where its bindings are used unseen: to a package (`book(env, req)`, `svc.book(env)`,
  * `new Booking(env)`, `book({ env })`), or to a same-file function whose parameter in that place is not seen as the
- * env (`claim(env, slot)` into `claim(e, slot)`, see ast.ts envTyped). Relative imports are examined on their own.
+ * env (`claim(env, slot)` into `claim(e, slot)`, see ast.ts envTyped). Defer direct relative calls until both files
+ * have been parsed, keeping every argument position even when two calls share a line.
  */
-function envHandedOff(ctx: Ctx, notes: NotExamined): void {
+function envHandedOff(ctx: Ctx, notes: NotExamined): NonNullable<ParsedFile["envCalls"]> {
+  const calls: NonNullable<ParsedFile["envCalls"]> = [];
   for (const n of ctx.nodes) {
     if (n.type !== "CallExpression" && n.type !== "NewExpression") continue;
     const fn = ctx.fnOf.get(n)!;
-    const callee = unwrap(n.callee);
+    const callee = handoffValue(n.callee);
     const local = localFunctionAt(callee, fn);
-    if ((local !== undefined || packageCallee(callee, ctx)) && losesEnvArgument(n, local, fn, ctx)) {
-      notes.push({ item: spot(ctx, n), reason: "unresolved_binding_read" });
-    }
+    const target = local === undefined ? importedCallee(callee, ctx) : undefined;
+    if (local === undefined && target === undefined) continue;
+    let shifted = false;
+    n.arguments.forEach((arg: N, index: number) => {
+      shifted ||= arg.type === "SpreadElement";
+      const direct = !shifted && isEnvRoot(handoffValue(arg), fn);
+      if (!direct && !containsEnv(arg, fn)) return;
+      if (direct && local && seesEnvParameter(local, index, ctx)) return;
+      const item = spot(ctx, n);
+      if (direct && target?.imported) calls.push({ spec: target.spec, imported: target.imported, index, item });
+      else notes.push({ item, reason: "unresolved_binding_read" });
+    });
   }
+  return calls;
 }
 
 function fromBuildEnv(expr: N, fn: Fn): boolean {
@@ -381,7 +414,8 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
     if (classLocals.has(local) || knownNonDo.has(local)) return { exported, local, from: null };
     return { exported, local: null, from: null };
   };
-  const named: { exported: string; local: string | null; from: string | null; line?: number; binding?: string }[] = [];
+  const named: NonNullable<ParsedFile["exports"]>["named"] = [];
+  let defaultFn: N | undefined;
   const star: string[] = [];
   const starLines: number[] = [];
   const initialized = new Set<string>([...imports.keys(), ...nsImports.keys()]);
@@ -402,6 +436,7 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
       }
     } else if (s.type === "ExportDefaultDeclaration" && s.exportKind !== "type") {
       const d = unwrap(s.declaration);
+      if (isFunction(d) && (!d.id || d.type !== "FunctionDeclaration" || isUnwrittenModuleLocal(d.id, ctx))) defaultFn = d;
       if (d.type === "ClassDeclaration" || d.type === "ClassExpression") {
         const knownBase = classifySuperClass(d.superClass, ctx) !== "unknown";
         if (d.type === "ClassDeclaration" && d.id?.type === "Identifier") {
@@ -453,6 +488,13 @@ function moduleExports(program: N, ctx: Ctx): NonNullable<ParsedFile["exports"]>
         if (v.id?.type === "Identifier" && v.init) initialized.add(v.id.name);
       }
     }
+  }
+  for (const entry of named) {
+    if (entry.from !== null) continue;
+    const fn = entry.local ? ctx.functions.get(entry.local) : entry.exported === "default" && defaultFn;
+    if (!fn) continue;
+    const indices = (fn.params as N[]).flatMap((_, i) => seesEnvParameter(fn, i, ctx) ? [i] : []);
+    if (indices.length > 0) entry.envParams = indices;
   }
   return { named, star, ...(starLines.length > 0 ? { starLines } : {}), classBindings };
 }
@@ -535,7 +577,7 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
     const ops = kvOps(ctx);
     const stmts = d1Statements(ctx, notes);
     handedOff(ctx, notes);
-    envHandedOff(ctx, notes);
+    const envCalls = envHandedOff(ctx, notes);
     bindingsOffOther(ctx, notes);
     untypedBindings(ctx, notes);
     const drafts = [
@@ -564,6 +606,7 @@ export function analyzeFile(file: SourceFile, kinds: BindingKinds): ParsedFile {
       // A member whose name holds a home path is not read (decision 21).
       envMembers: envMembers(ctx).filter((name) => envBindingName(name) !== null),
       exports: exportsOf,
+      ...(envCalls.length > 0 ? { envCalls } : {}),
       notExamined,
     };
   } catch (e) {

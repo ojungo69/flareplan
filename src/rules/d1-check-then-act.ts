@@ -60,7 +60,7 @@ function messageOf(f: D1Fact, linked: boolean): string {
     return "The checked D1 write can skip a duplicate only if a unique key or default value produces a conflict, which static analysis cannot establish here.";
   }
   if (f.conflict_trigger_unknown) {
-    return "Static analysis could not rule out an INSERT trigger or unparsed constraint change affecting this table, so it cannot establish whether concurrent writes can both succeed.";
+    return "Static analysis could not rule out an INSERT or UPDATE trigger or an unparsed constraint change affecting this table, so it cannot establish whether concurrent writes can both succeed.";
   }
   if (f.intervening_clear_unknown) {
     return "An intervening D1 DELETE or key UPDATE on this table could not be statically ruled out from overlapping the checked row, so static analysis cannot establish whether concurrent writes can both succeed.";
@@ -90,12 +90,13 @@ export const d1CheckThenAct: Rule = {
   id: "d1.check-then-act",
   summary:
     "A D1 SELECT followed by a write to the same table makes the check part of one atomic write (UPDATE … WHERE <the check>, with RETURNING or a changes check to see whether it won) or relies on a UNIQUE constraint, so two concurrent requests cannot both pass the check.",
-  version: 63,
+  version: 64,
   kind: "heuristic",
   maturity: "reviewed",
   products: ["d1"],
   sources: ["SF-d1-conditional-update", "SF-d1-batch-atomic", "SF-d1-no-interactive-tx"],
   limitations: [
+    "A trigger on the checked UPDATE can restore its guard even when the code checks changes or RETURNING. The scanner does not interpret trigger bodies.",
     "A batch() call is not counted as protection: it runs fixed statements in order, and an UPDATE that hits 0 rows does not roll it back.",
     "Only a requirement linked with links.code to this fact turns the finding into a fail.",
     "Static analysis alone never gives pass: only a passing concurrent-claims test does.",

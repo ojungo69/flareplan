@@ -5,9 +5,10 @@ import { parseArgs } from "node:util";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import type { ExecFn, Fetcher } from "../core/io.ts";
 import { buildEnvelope, type EnvelopeParts, printEnvelope } from "../core/output.ts";
-import { resolveStateRoot, type StateRoot } from "../core/paths.ts";
-import { redactOutput } from "../core/redact.ts";
+import { resolveStateRoot, showsHomePath, type StateRoot } from "../core/paths.ts";
+import { redactField, redactOutput } from "../core/redact.ts";
 import type { Action, Envelope, ErrorInfo } from "../core/schema/actions.ts";
+import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 
 /** Everything a command may touch besides the filesystem; tests inject fakes (spec §8.2, §8.3). */
@@ -120,6 +121,14 @@ export function summaryOf(results: readonly CheckResult[], actions: readonly Act
 export interface Known {
   accountIds: string[];
   canaries: string[];
+}
+
+const unsafeFlag = new RegExp(`[${UNSAFE_CHARS}]`, "u");
+
+/** Check a scope value as entered and as it would appear in a copyable retry command. */
+export function canRepeatFlag(value: string, rendered: string, known: Known): boolean {
+  return !unsafeFlag.test(rendered) && !showsHomePath(value, ".")
+    && redactField(value, known) === value && redactField(rendered, known) === rendered;
 }
 
 export interface CommandOutput {

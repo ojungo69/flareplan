@@ -37,6 +37,15 @@ describe("walkSources", () => {
     expect(w.notExamined).toEqual([{ item: "src/index.ts: ~/db", reason: "other" }]);
   });
 
+  it("keeps unread path identities separate from their redacted display values", async () => {
+    const name = "Ab".repeat(20);
+    const file = "src/" + name + ".ts";
+    await put("src/index.ts", `import "./${name}";`);
+    await symlink(join(base, "missing.ts"), join(repo, file));
+    const w = await walkSources(repo, "src/index.ts", WALK_LIMITS);
+    expect(w.notExamined).toContainEqual({ item: file, reason: "outside_root" });
+  });
+
   it("does not read through a symlink or out of the repo, and reports both", async () => {
     await writeFile(join(base, "outside.ts"), "export const secret = 1;\n");
     await put("src/index.ts", 'import "./linked";\nimport "../../outside";\n');

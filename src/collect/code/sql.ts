@@ -514,8 +514,8 @@ function splitTop(body: string, sep = ","): string[] {
   return parts;
 }
 
-const CREATE_TRIGGER_START = /^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER(?=\s|["\x60\[]|$)/i;
-const ALTER_TABLE_START = /^ALTER\s+TABLE(?=\s|["\x60\[]|$)/i;
+const CREATE_TRIGGER_START = /^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER(?=\s|['"\x60\[]|$)/i;
+const ALTER_TABLE_START = /^ALTER\s+TABLE(?=\s|['"\x60\[]|$)/i;
 const IDENT_CHAR = /[\w$\u0080-\uffff]/;
 
 /**
