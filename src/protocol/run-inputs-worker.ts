@@ -15,45 +15,109 @@ function parse(file: { path: string; text: string }): Program {
 const VITEST_APIS = new Set(["vi", "vitest"]);
 const AUTO_MOCKS = new Set(["mock", "doMock", "importMock"]);
 
-/** Follow the Vitest API object through static imports and simple aliases. Refuse a mock even if only extracted. */
-function vitestBindings(program: Program) {
-  const apis = new Set(VITEST_APIS); // globals mode
-  const namespaces = new Set<string>();
-  for (const n of program.body) {
-    if (n.type !== "ImportDeclaration" || n.source.value !== "vitest" || n.importKind === "type") continue;
-    for (const spec of n.specifiers) {
-      if (spec.type === "ImportNamespaceSpecifier") namespaces.add(spec.local.name);
-      if (spec.type === "ImportSpecifier" && spec.importKind !== "type" && VITEST_APIS.has(keyName(spec.imported, false) ?? "")) apis.add(spec.local.name);
-    }
+// Vitest's fluent methods return the same module API. A spy returned by fn or spyOn is an ordinary value.
+const FLUENT = new Set([
+  "useFakeTimers", "useRealTimers", "runOnlyPendingTimers", "runOnlyPendingTimersAsync", "runAllTimers", "runAllTimersAsync",
+  "runAllTicks", "advanceTimersByTime", "advanceTimersByTimeAsync", "advanceTimersToNextTimer", "advanceTimersToNextTimerAsync",
+  "advanceTimersToNextFrame", "setSystemTime", "clearAllTimers", "setTimerTickMode", "clearAllMocks", "resetAllMocks",
+  "restoreAllMocks", "stubGlobal", "stubEnv", "unstubAllGlobals", "unstubAllEnvs", "resetModules",
+]);
+
+type VitestValue = "meta" | "namespace" | "api";
+type Use = { ref: N; value: VitestValue };
+
+function frameworkValue(ref: N, ctx: Ctx, uses: Map<N, N[]>): VitestValue | undefined {
+  if (ref.type === "MetaProperty" && ref.meta.name === "import") return "meta";
+  if (ref.type !== "Identifier" || !readsValue(ref, ctx)) return;
+  const binding = declarationOf(ref, ctx);
+  if (!binding) return VITEST_APIS.has(ref.name) ? "api" : undefined;
+  const site = binding.site;
+  if (site.type === "VariableDeclarator") {
+    const entries = uses.get(site) ?? [];
+    entries.push(ref);
+    uses.set(site, entries);
   }
-  const namespace = (n: N) => n.type === "Identifier" ? namespaces.has(n.name)
-    : n.type === "MemberExpression" && n.object.type === "MetaProperty" && n.object.meta.name === "import" && memberName(n) === "vitest";
-  const api = (n: N) => n.type === "Identifier" ? apis.has(n.name)
-    : n.type === "MemberExpression" && namespace(unwrap(n.object)) && VITEST_APIS.has(memberName(n) ?? "");
-  const bindProperty = (p: N, source: N) => {
-    if (p.type !== "Property") unresolved();
-    const key = keyName(p.key, p.computed) ?? unresolved();
-    if (api(source) && (AUTO_MOCKS.has(key) || key === "importActual")) unresolved();
-    if (namespace(source) && VITEST_APIS.has(key)) {
-      if (p.value.type !== "Identifier") unresolved();
-      apis.add(p.value.name);
-    }
-  };
-  const bind = (target: N, source: N) => {
-    if (!api(source) && !namespace(source)) return;
-    if (target.type === "Identifier") {
-      (api(source) ? apis : namespaces).add(target.name);
-      return;
-    }
-    if (target.type !== "ObjectPattern") unresolved();
-    for (const p of target.properties) bindProperty(p, source);
-  };
-  // A function using an alias can appear before the declaration of that alias.
-  new Visitor({
-    VariableDeclarator(n) { if (n.init) bind(n.id, unwrap(n.init)); },
-    AssignmentExpression(n) { bind(n.left, unwrap(n.right)); },
-  }).visit(program);
-  return { api, namespace };
+  const declaration = ctx.parent.get(site);
+  if (declaration?.type !== "ImportDeclaration" || declaration.source.value !== "vitest") return;
+  if (site.type === "ImportNamespaceSpecifier") return "namespace";
+  if (site.type === "ImportSpecifier" && VITEST_APIS.has(keyName(site.imported, false) ?? "")) return "api";
+}
+
+function vitestMember(value: VitestValue, key: string | null): VitestValue | undefined {
+  if (key === null) unresolved();
+  if (value === "meta") {
+    // import.meta.glob can select files that no literal names.
+    if (!["url", "env", "dirname", "filename", "vitest", "hot"].includes(key)) unresolved();
+    return key === "vitest" ? "namespace" : undefined;
+  }
+  if (value === "namespace") return VITEST_APIS.has(key) ? "api" : undefined;
+  if (AUTO_MOCKS.has(key) || key === "importActual" || FLUENT.has(key)) unresolved();
+}
+
+function aliasTargets(declarator: N, value: VitestValue, ctx: Ctx): Use[] {
+  const statement = ctx.parent.get(declarator)!;
+  if (statement.kind !== "const" || ctx.parent.get(statement)?.type === "ExportNamedDeclaration") unresolved();
+  const id = declarator.id;
+  if (id.type === "Identifier") return [{ ref: id, value }];
+  if (id.type !== "ObjectPattern") unresolved();
+  const names: Use[] = [];
+  for (const part of id.properties) {
+    if (part.type !== "Property") unresolved();
+    const next = vitestMember(value, keyName(part.key, part.computed));
+    if (!next) continue;
+    if (part.value.type !== "Identifier") unresolved();
+    names.push({ ref: part.value, value: next });
+  }
+  return names;
+}
+
+function followVitestMember(use: Use, ctx: Ctx, pending: Use[], add: (spec: N) => void) {
+  const { ref, value } = use;
+  const key = memberName(ref) ?? unresolved();
+  if (value === "api" && key === "importActual") return checkLoader(ref, ctx, add, "require");
+  if (value === "api" && FLUENT.has(key)) {
+    const { cur, parent } = outerOf(ref, ctx);
+    if (parent?.type !== "CallExpression" || parent.callee !== cur) unresolved();
+    pending.push({ ref: parent, value: "api" });
+    return;
+  }
+  const next = vitestMember(value, key);
+  if (next) pending.push({ ref, value: next });
+}
+
+function followAliases(decl: N, value: VitestValue, ctx: Ctx, uses: Map<N, N[]>, pending: Use[]) {
+  const aliases = new Map(aliasTargets(decl, value, ctx).map(alias => [alias.ref.name, alias.value]));
+  for (const ref of uses.get(decl) ?? []) {
+    const next = aliases.get(ref.name);
+    if (next) pending.push({ ref, value: next });
+  }
+}
+
+// Index all uses first so a nested function can refer to an alias declared later.
+function checkVitestUses(ctx: Ctx, add: (spec: N) => void, pending: Use[]) {
+  const uses = new Map<N, N[]>();
+  for (const ref of ctx.nodes) {
+    const value = frameworkValue(ref, ctx, uses);
+    if (value) pending.push({ ref, value });
+  }
+  const visited = new Set<N>();
+  for (const { ref, value } of pending) {
+    if (visited.has(ref)) continue;
+    visited.add(ref);
+    const { cur, parent } = outerOf(ref, ctx);
+    if (parent?.type === "MemberExpression" && parent.object === cur) {
+      followVitestMember({ ref: parent, value }, ctx, pending, add);
+    } else if (parent?.type === "VariableDeclarator" && parent.init === cur) {
+      followAliases(parent, value, ctx, uses, pending);
+    } else if (!guardOnly(parent, cur)) unresolved();
+  }
+}
+
+function guardOnly(parent: N | undefined, ref: N) {
+  if (!parent) return false;
+  if (parent.type === "ExpressionStatement" || parent.test === ref) return true;
+  if (parent.type === "UnaryExpression" && ["typeof", "!", "void"].includes(parent.operator)) return true;
+  return parent.type === "LogicalExpression" && parent.operator === "&&" && parent.left === ref;
 }
 
 function readsValue(ref: N, ctx: Ctx) {
@@ -76,8 +140,8 @@ function loaderName(ref: N, ctx: Ctx): string | undefined {
   const binding = declarationOf(ref, ctx);
   const declaration = binding && ctx.parent.get(binding.site);
   if (binding && declaration?.type === "ImportDeclaration" && ["process", "node:process"].includes(declaration.source.value)) {
-    const imported = binding.site.imported?.name ?? "default";
-    if (imported === "mainModule") unresolved();
+    const imported = binding.site.imported ? keyName(binding.site.imported, false) : "default";
+    if (imported === "mainModule" || imported === "getBuiltinModule") unresolved();
     if (imported === "default") return "process";
   }
   // A top-level var can redeclare a CommonJS wrapper parameter without replacing its value.
@@ -94,6 +158,7 @@ function loaderMember(name: string, key: string | null) {
   }
   if (name === "global" || name === "globalThis") {
     if (key === "module" || key === "require" || key === null) unresolved();
+    if (VITEST_APIS.has(key)) return "api";
     if (key === "process" || key === "global" || key === "globalThis") return key;
   }
   if (key === "require" && name === "module") return "require";
@@ -113,26 +178,27 @@ function checkTransfer(name: string, parent: N | undefined) {
 }
 
 /** Only a direct call can bind a loader to a literal dependency. Passing the loader on loses that edge. */
-function checkLoader(ref: N, ctx: Ctx, add: (spec: N) => void, name: string) {
+function checkLoader(ref: N, ctx: Ctx, add: (spec: N) => void, name: string): N | undefined {
   const { cur, parent } = outerOf(ref, ctx);
   if (parent?.type === "UnaryExpression" && parent.operator === "typeof") return;
   if (name === "require") {
     if (parent?.type !== "CallExpression" || parent.callee !== cur) unresolved();
-    return add(parent.arguments[0]);
+    add(parent.arguments[0]);
+    return;
   }
   if (parent?.type !== "MemberExpression" || parent.object !== cur) {
-    return checkTransfer(name, parent);
+    checkTransfer(name, parent);
+    return;
   }
   const next = loaderMember(name, memberName(parent));
-  if (next) checkLoader(parent, ctx, add, next);
+  if (next === "api") return parent;
+  if (next) return checkLoader(parent, ctx, add, next);
 }
 
 /** Load only explicit runtime edges. Inline type specifiers can still cause a module to load. */
 function importsOf(program: Program, file: { path: string; text: string }): string[] {
   const imports = new Set<string>();
   const ctx = indexProgram(program, file, new Map());
-  const directActual = new Set<number>();
-  const vitest = vitestBindings(program);
   const add = (node: N | undefined, staticImport = false) => {
     const spec = literalString(node) ?? unresolved();
     // A module loader can create another require rooted anywhere, even when extracted through an alias.
@@ -140,10 +206,13 @@ function importsOf(program: Program, file: { path: string; text: string }): stri
     if (!staticImport && ["vitest", "process", "node:process"].includes(spec)) unresolved();
     imports.add(spec);
   };
+  const pending: Use[] = [];
   new Visitor({
     Identifier(n) {
       const name = loaderName(n, ctx);
-      if (name) checkLoader(n, ctx, add, name);
+      if (!name) return;
+      const ref = checkLoader(n, ctx, add, name);
+      if (ref) pending.push({ ref, value: "api" });
     },
     ImportDeclaration(n) {
       if (n.importKind !== "type") add(n.source, true);
@@ -162,21 +231,9 @@ function importsOf(program: Program, file: { path: string; text: string }): stri
       const call = unwrap(n.callee);
       const name = call.type === "Identifier" ? call.name : memberName(call);
       if (name === "createRequire") unresolved();
-      if (name === "importActual" && call.type === "MemberExpression" && vitest.api(unwrap(call.object))) {
-        directActual.add(call.start);
-        add(n.arguments[0]);
-      }
-    },
-    MemberExpression(n) {
-      const object = unwrap(n.object);
-      const name = memberName(n);
-      // Automatic mocks can load __mocks__ files outside the requested module's import closure.
-      if (vitest.api(object) && (name === null || AUTO_MOCKS.has(name) || (name === "importActual" && !directActual.has(n.start)))) unresolved();
-      if (vitest.namespace(object) && name === null) unresolved();
-      // import.meta.glob can select files that no literal names.
-      if (n.object.type === "MetaProperty" && n.object.meta.name === "import" && !["url", "env", "dirname", "filename", "vitest", "hot"].includes(memberName(n) ?? "")) unresolved();
     },
   }).visit(program);
+  checkVitestUses(ctx, add, pending);
   return [...imports];
 }
 

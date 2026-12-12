@@ -95,7 +95,7 @@ describe("attest checks the runner's config and local inputs before accepting pr
     'module.parent.require("./helper.js")',
     'const { require: load } = globalThis; load("./helper.js")',
     'var module; module.require(name)',
-  ])("refuses an opaque Node loader (#%#)", async (testText) => {
+  ])("refuses an opaque Node loader (#%#)", async testText => {
     const { obligation } = await seedDecision(s, { runner: "node-test", file: "run.test.cjs", testText });
     await write("helper.js", "module.exports = 1");
     await unresolved(obligation.id);
@@ -116,7 +116,7 @@ describe("attest checks the runner's config and local inputs before accepting pr
     'globalThis.require("./data.cjs")',
     'global.module.require("./data.cjs")',
     'const processInfo = require("node:process"); processInfo.mainModule.require("./data.cjs")',
-  ])("refuses a loader with a different or unknown resolution base (#%#)", async testText => {
+  ])("refuses a loader with a different or unknown resolution base (#%#)", async (testText) => {
     const { obligation } = await seedDecision(s, {
       runner: "node-test", file: "run.test.cjs", testText: 'require("./lib/helper.cjs")',
     });
@@ -276,6 +276,65 @@ describe("attest checks the runner's config and local inputs before accepting pr
     await write("helper.ts", "export const value = 1");
     await write("__mocks__/helper.ts", "export const value = 2");
     await unresolved(obligation.id);
+  });
+
+  it.each([
+    'import { getBuiltinModule } from "node:process"; const { createRequire: factory } = getBuiltinModule("module"); const load = factory(import.meta.url); load("./helper.cjs");',
+    'import { getBuiltinModule as builtin } from "process"; const external = builtin("node:module");',
+    'import { "getBuiltinModule" as read } from "node:process"; const external = read("module");',
+  ])("refuses the process loader imported by name (#%#)", async (testText) => {
+    const { obligation } = await seedDecision(s, { runner: "node-test", file: "run.test.mjs", testText });
+    await write("helper.cjs", "module.exports = 1");
+    await unresolved(obligation.id);
+  });
+
+  it.each([
+    'import { vi } from "vitest"; install(vi);',
+    'import { vi as tools } from "vitest"; const get = () => tools; install(get());',
+    'import { vi as tools } from "vitest"; const bag = { tools }; install(bag.tools);',
+    'import * as tools from "vitest"; const use = m => install(m.vi); use(tools);',
+    'import * as tools from "vitest"; install(tools.vi);',
+    'import { vitest as tools } from "vitest"; export const copy = tools;',
+    'import { vi } from "vitest"; const copy = vi; install(copy);',
+    'import { vi } from "vitest"; const tools = [vi]; install(tools[0]);',
+    'install(import.meta.vitest.vi);',
+    'install(globalThis.vi);',
+    'install(globalThis.globalThis.vi);',
+    'const { vitest: tools } = import.meta; install(tools.vi);',
+    'import { vi } from "vitest"; const reload = vi.resetModules; install(reload());',
+    'import { vi } from "vitest"; const { resetModules: reload } = vi; install(reload());',
+    'import { vi } from "vitest"; vi.resetModules().doMock("./helper");',
+    'import { vi } from "vitest"; const copied = vi.clearAllMocks(); install(copied);',
+    'import { vi } from "vitest"; const byName = { vi }; install(byName.vi);',
+    'import * as tools from "vitest"; export { tools };',
+    'import { vi as one } from "vitest"; function open() { const nested = later; install(nested) } const later = one; open();',
+    'const { vi: scoped } = globalThis; install(scoped);',
+    'const api = import.meta.vitest; const { vi: copy } = api; install(copy);',
+    'const { vi: tools } = import.meta.vitest; install(tools);',
+  ])("refuses a Vitest API passed outside static member access (#%#)", async (setup) => {
+    const testText = setup + ' function install(api) { api.doMock("./helper"); } await import("./helper");';
+    const { obligation } = await seedDecision(s, { file: "sample.test.ts", testText });
+    await mkdir(join(s.repo, "__mocks__"));
+    await write("helper.ts", "export const value = 1");
+    await write("__mocks__/helper.ts", "export const value = 2");
+    await unresolved(obligation.id);
+  });
+
+  it("keeps ordinary test functions, metadata, local bindings and static API use available", async () => {
+    const testText = `
+      import { vi as tools, test, expect } from "vitest";
+      import { platform } from "node:process";
+      const copy = tools;
+      const spy = copy.fn();
+      const { url } = import.meta;
+      tools.clearAllMocks().restoreAllMocks();
+      function wrap(vi) { return vi; }
+      if (import.meta.vitest) test("sample", () => expect(wrap(spy)).toBe(spy));
+      if (typeof platform !== "string") throw Error("test platform");
+    `;
+    const { obligation } = await seedDecision(s, { file: "sample.test.ts", testText });
+    expect((await run(s, ["attest", obligation.id], runner())).exit).toBe(0);
+    expect(calls).toHaveLength(2);
   });
 
   it("follows a direct importActual call with a literal local path", async () => {
