@@ -1,10 +1,12 @@
-import { mkdir, readdir, realpath } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { confirmedAbsentPaths, keptConditionReviews } from "../changes/predicates.ts";
 import { actionsOf, makeAction } from "../core/actions.ts";
 import { type Digest, digest, digestText, merkle } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, readObligationTests, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
+import { containsHomePath, currentHome, expandHomePath } from "../core/home-path.ts";
 import { KEY_RE, legacyId, makeId } from "../core/ids.ts";
 import { openLedger, type RecordContent } from "../core/ledger.ts";
 import { acquireLock } from "../core/lock.ts";
@@ -25,10 +27,54 @@ import { withEditLock } from "./requirements.ts";
 const MAX_PROPOSAL_BYTES = 1024 * 1024;
 const MAX_TEST_BYTES = 1024 * 1024;
 
-const inside = (path: string, dir: string) => path === dir || path.startsWith(dir + sep);
+const inside = (path: string, dir: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
-/** How output names a file for the next command: relative to the repo (the CLI's default cwd) when inside it, else absolute. */
-export const cliPath = (root: StateRoot, path: string) => (inside(path, root.repo) ? relative(root.repo, path) : path);
+function tildePath(path: string): string | null {
+  const raw = currentHome().replace(/[\\/]+$/, "");
+  if (raw.length <= 1 || /^[a-z]:$/i.test(raw)) return null;
+  if (inside(path, raw)) return `~${path.slice(raw.length)}`;
+  try {
+    const real = realpathSync(raw).replace(/[\\/]+$/, "");
+    if (real !== raw && real.length > 1 && !/^[a-z]:$/i.test(real) && inside(path, real)) {
+      return `~${path.slice(real.length)}`;
+    }
+  } catch {
+    // Home directory may not exist (e.g. setHome() in tests or unset HOME).
+  }
+  return null;
+}
+
+/**
+ * How output names a file for the next command: relative to the repo (the CLI's default cwd) when inside it,
+ * `~`-prefixed when inside the user's home directory, state-root-relative when an external path would otherwise
+ * expose a standard home-path pattern, else absolute.
+ */
+export function cliPath(root: StateRoot, path: string): string {
+  if (inside(path, root.repo)) return relative(root.repo, path);
+  const homeRel = tildePath(path);
+  if (homeRel !== null) return homeRel;
+  if (containsHomePath(path) && inside(path, root.root)) return relative(root.root, path);
+  return path;
+}
+
+/**
+ * Resolves a CLI file argument (proposal or judgments) against `cwd`, expanding a leading `~/` or `~\` against
+ * `currentHome()` first so non-shell invocations of follow-up argv arrays work reliably. Falls back to `root.root`
+ * for state-root-relative paths emitted when an external `--state-dir` matches a standard home-path pattern.
+ */
+export async function resolveAgentFile(root: StateRoot, cwd: string, raw: string): Promise<string> {
+  const expanded = expandHomePath(raw);
+  const fromCwd = resolve(cwd, expanded);
+  if (isAbsolute(expanded) || isSecretsFile(raw)) return fromCwd;
+  try {
+    await lstat(fromCwd);
+    return fromCwd;
+  } catch {
+    const inState = await safePath(root.root, expanded).catch(() => null);
+    if (inState && (await lstat(inState).then(() => true, () => false))) return inState;
+    return fromCwd;
+  }
+}
 
 /**
  * Reads agent-written JSON (a proposal, judgments) only from inside the repo or the state root, and never a secrets
@@ -37,9 +83,10 @@ export const cliPath = (root: StateRoot, path: string) => (inside(path, root.rep
 export async function readAgentJson(root: StateRoot, file: string, expected: string): Promise<{ value: unknown; rel: string; arg: string; path: string; rawDigest: Digest }> {
   const secrets = () => new FlareplanError("E_NOT_ALLOWED", { path: basename(file), expected, got: "secrets_file" });
   if (isSecretsFile(file)) throw secrets();
+  const expanded = expandHomePath(file);
   let real: string;
   try {
-    real = await realpath(file);
+    real = await realpath(resolve(expanded));
   } catch {
     throw new FlareplanError("E_NOT_FOUND", { path: file, expected });
   }
