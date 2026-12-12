@@ -49,3 +49,31 @@ it("probes every listed identity and reports an unreadable source without printi
   expect(rows.without_excerpts).toEqual(["two"]);
   expect(JSON.stringify(rows)).not.toContain("processes scheduled jobs");
 });
+
+it("rechecks every catalog reference once and exposes no page text in the audit", async () => {
+  const { auditCatalog } = await import("../../scripts/product-index-health.ts");
+  const { loadCatalog, loadSeedFacts } = await import("../../src/discover/catalog.ts");
+  const catalog = loadCatalog();
+  const cited = new Set(catalog.products.flatMap(p => [...p.capabilities, ...p.gaps ?? [], p.status].flatMap(c => c.fact_ids)));
+  const { allPlanFactIds } = await import("../../src/discover/plan-access.ts");
+  for (const id of allPlanFactIds()) cited.add(id);
+  cited.add("SF-sandbox-artifacts-example");
+  const target = loadSeedFacts().find(f => f.id === "SF-d1-batch-atomic")!;
+  const pages = new Set<string>();
+  const result = await auditCatalog(async url => {
+    expect(pages.has(url.href)).toBe(false);
+    pages.add(url.href);
+    return {
+      body: "# Heading\n\n" + target.context, contentType: "text/markdown", finalUrl: url.href,
+      status: url.href === target.url ? 200 : 403,
+    };
+  }, now);
+  expect(pages.size).toBe(new Set(loadSeedFacts().filter(f => cited.has(f.id)).map(f => f.url)).size);
+  expect(result).toMatchObject({ healthy: false, checked: cited.size, confirmed: 1 });
+  expect(result.unconfirmed).toHaveLength(cited.size - 1);
+  expect(result.unconfirmed).toContainEqual(expect.objectContaining({ id: "SF-sandbox-artifacts-example", freshness: "unavailable" }));
+  expect(result.unconfirmed).toContainEqual(expect.objectContaining({ id: "SF-status-artifacts", freshness: "unavailable" }));
+  expect(result.unconfirmed).toContainEqual(expect.objectContaining({ id: "SF-plan-sandbox", freshness: "unavailable" }));
+  expect(JSON.stringify(result)).not.toContain("Heading");
+  expect(JSON.stringify(result)).not.toContain(target.context);
+});

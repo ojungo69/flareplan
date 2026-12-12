@@ -7,6 +7,7 @@ import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { CheckResult, Claim, Decision, Obligation } from "../core/schema/records.ts";
+import { currentAcceptance } from "../protocol/acceptance.ts";
 import { obligationCurrent } from "../rules/heuristic-support.ts";
 
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
@@ -34,6 +35,7 @@ const LABELS = {
     judgments: "Semantic review (by agent, provenance inferred; acceptance by FlarePlan)",
     noJudgments: "No semantic review recorded.",
     accepted: "accepted",
+    withdrawn: "accepted when recorded, now insufficient",
     notAccepted: "not accepted, counted as insufficient",
     rejected: "Rejected",
     deferred: "Deferred",
@@ -63,6 +65,7 @@ const LABELS = {
     judgments: "意味上のレビュー（by agent、出所 inferred。受け付けたかは FlarePlan が判定）",
     noJudgments: "意味上のレビューの記録は無い。",
     accepted: "受け付けた",
+    withdrawn: "記録時には受け付けたが、現在は根拠不足（insufficient）",
     notAccepted: "受け付けていない（insufficient として扱う）",
     rejected: "不採用",
     deferred: "保留",
@@ -234,8 +237,10 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
   out.push("", `${t.judgments}:`, "");
   if (d.judgments.length === 0) out.push(`- ${t.noJudgments}`);
   for (const j of d.judgments) {
-    const acceptance = j.accepted ? t.accepted : `${t.notAccepted} (${prose(j.reason ?? "")})`;
-    out.push(`- ${j.about.requirement} / ${inline(j.about.candidate)}: ${j.verdict}, ${acceptance}: ${prose(j.reasoning)}`);
+    const now = currentAcceptance(j, d, m);
+    const held = j.accepted ? t.withdrawn : t.notAccepted;
+    const wording = now.accepted ? t.accepted : `${held} (${prose(now.reason ?? "")})`;
+    out.push(`- ${j.about.requirement} / ${inline(j.about.candidate)}: ${j.verdict}, ${wording}: ${prose(j.reasoning)}`);
   }
   out.push("");
 

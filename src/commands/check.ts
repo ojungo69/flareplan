@@ -1,4 +1,4 @@
-import { actionsOf, makeAction } from "../core/actions.ts";
+import { actionsOf, makeAction, reviewSourceAction } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { fileCheckCache, loadModel, runChecks } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
@@ -6,7 +6,7 @@ import { openLedger } from "../core/ledger.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact, CheckResult, Decision } from "../core/schema/records.ts";
-import { evaluateCondition, manualHoldsDigest, type PredicateStatus } from "../changes/predicates.ts";
+import { evaluateCondition, manualHoldsDigest, type PredicateStatus, productStatusGaps } from "../changes/predicates.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { ALL_RULES, hasCountedFail } from "../rules/index.ts";
 import { configUntrusted } from "../rules/config-untrusted.ts";
@@ -39,6 +39,7 @@ function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: obj
   for (const d of m.decisions) {
     // A superseded or deprecated decision is not reconsidered (changes skips it too), so its conditions are not asked.
     if (d.status === "superseded" || d.status === "deprecated") continue;
+    results.push(...productStatusGaps(d, m));
     for (const n of d.not_selected) {
       let position = 0;
       for (const p of n.reconsider_when) {
@@ -116,7 +117,7 @@ function fullReview(m: Model, impacts: readonly ChangeImpact[]): { overview: obj
       evidence: [{ type: "fact", id: f.id }],
       scope: { examined: [f.id], not_examined: [] },
       actions: ready
-        ? [makeAction(`needs-review:${f.id}`, { kind: "ask_user", actor: "user", template: "fact_needs_review", argv: ["facts", "review", f.id], doneWhen: `fact ${f.id} no longer needs review` })]
+        ? [reviewSourceAction(f.id)]
         : f.freshness === "stale"
           ? [makeAction(`needs-review-retire:${f.id}`, { kind: "ask_user", actor: "user", blocking: [f.id], template: "fact_stale_retire", params: { fact: f.id }, argv: ["facts", "retire", f.id, "--reason", "<why>"], doneWhen: `fact ${f.id} is retired or verified current again` })]
           : [

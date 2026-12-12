@@ -34,18 +34,26 @@ function storageMention(mention: string, offset: number, text: string): string {
   return mention;
 }
 
+/** Exclude the same negated storage phrases from capability guesses and local search aids. */
+export function requestedText(text: string) {
+  const t = fold(text).replace(/\b(?:not|never|don't) store images?\b/g, " ");
+  const tight = t.replaceAll(" ", "").replace(/(?:大きな)?(?:ファイル|画像)[をの]保存/gu, storageMention);
+  return { t, tight };
+}
+
 /**
  * Capabilities a requirement text seems to ask for. `matched` is the lexicon keyword, never the requirement's own
  * text. ASCII keywords match whole words (with a plain suffix), so "rag" does not fire inside "storage";
  * non-ASCII keywords match with spaces ignored, because Japanese text is written with or without them.
  */
 export function guessCapabilities(text: string, lexicon: Lexicon = loadLexicon()): { capability: string; matched: string }[] {
-  const t = fold(text).replace(/\b(?:not|never|don't) store images?\b/g, " ");
-  const tight = t.replaceAll(" ", "").replace(/(?:大きな)?(?:ファイル|画像)[をの]保存/gu, storageMention);
+  const { t, tight } = requestedText(text);
   const out: { capability: string; matched: string }[] = [];
   for (const [capability, words] of Object.entries(lexicon)) {
     const hit = [...words.en, ...words.ja].find((kw) => {
       const k = fold(kw);
+      // Transactional mail and database transactions can appear independently in the same request.
+      if (k === "トランザクション") return /トランザクション(?!メール)/u.test(tight);
       return ASCII.test(k)
         ? englishKeyword(k).test(t)
         : tight.includes(k.replace(/ /g, ""));

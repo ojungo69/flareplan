@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeImpacts, notifyingImpacts } from "../../src/changes/impact.ts";
-import { absentWatchedPaths, currentDeps, evaluatePredicate, factDigest } from "../../src/changes/predicates.ts";
+import { absentWatchedPaths, currentDeps, evaluatePredicate, factDigest, productStatusGaps } from "../../src/changes/predicates.ts";
 import { addSuppression, isSuppressed, readSuppressions } from "../../src/changes/suppress.ts";
 import { addFact, syncFacts } from "../../src/collect/sources/facts.ts";
 import { fixtureFetcher } from "../../src/collect/sources/fetcher.ts";
@@ -21,12 +21,13 @@ import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import * as paths from "../../src/core/paths.ts";
 import type { Model } from "../../src/core/schema/model.ts";
-import type { CheckResult, Decision, DecisionDeps, SourceFact } from "../../src/core/schema/records.ts";
+import { CheckResult, type Decision, type DecisionDeps, type SourceFact } from "../../src/core/schema/records.ts";
 import type { Scope } from "../../src/core/schema/common.ts";
 
 const NOW = "2026-12-06T12:00:00.000Z";
 const d = (s: string) => digestText(s);
 const FACT = "SF-kv-no-atomic";
+const STAGE = "SF-example-stage";
 const fact = (context: string): SourceFact =>
   ({ id: FACT, quote_digest: d("q"), context_digest: d(context), context, freshness: "current" }) as unknown as SourceFact;
 
@@ -53,9 +54,9 @@ const stale = (context: string): SourceFact => ({ ...fact(context), freshness: "
 const model = (over: Partial<Model> = {}, f = stale("new")): Model =>
   ({
     now: NOW,
-    catalog: { products: [{ id: "kv", status: { value: "beta", fact_ids: [] } }, { id: "mystery", status: { value: "unknown", fact_ids: [] } }], capabilities: [] },
+    catalog: { products: [{ id: "kv", status: { value: "beta", fact_ids: [STAGE] } }, { id: "mystery", status: { value: "unknown", fact_ids: [] } }], capabilities: [] },
     requirements: [],
-    facts: new Map([[FACT, f]]),
+    facts: new Map([[FACT, f], [STAGE, { ...fact("beta"), id: STAGE, needs_review: false }]]),
     code: { files: [], facts: [], scope: { examined: [], not_examined: [] } },
     account: null,
     decisions: [decision()],
@@ -89,6 +90,33 @@ describe("evaluatePredicate", () => {
     expect(evaluatePredicate({ after: "2026-12-06" }, prev, prev, m)).toBe("not_fired");
     expect(evaluatePredicate({ product_status: { product: "kv", is: "generally-available" } }, prev, prev, m)).toBe("not_fired");
     expect(evaluatePredicate({ product_status: { product: "kv", is: "beta" } }, prev, prev, m)).toBe("fired");
+  });
+  it.each([
+    ["no citations", undefined], ["missing", null], ["stale", { freshness: "stale" }],
+    ["unavailable", { freshness: "unavailable" }], ["conflict", { freshness: "conflict" }],
+    ["pending review", { needs_review: true }], ["retired", { retired: { at: NOW, reason: "superseded" } }],
+    ["set aside", { set_aside: { at: NOW, kept: FACT, reason: "conflicting passage" } }],
+  ] as const)("does not evaluate a product_status match or mismatch with %s evidence", (state, problem) => {
+    const project = model();
+    const stage = project.catalog.products[0]!.status;
+    if (problem === undefined) stage.fact_ids = [];
+    else {
+      stage.fact_ids.push("SF-other");
+      if (problem) project.facts.set("SF-other", { ...project.facts.get(STAGE)!, id: "SF-other", ...problem });
+    }
+    for (const is of ["beta", "generally-available"] as const) {
+      expect(evaluatePredicate({ product_status: { product: "kv", is } }, prev, prev, project)).toBe("not_evaluated");
+    }
+    const watch = decision({ revision: d("stage") });
+    watch.not_selected[0]!.reconsider_when = [{ product_status: { product: "kv", is: "beta" } }];
+    const gap = CheckResult.parse(productStatusGaps(watch, project)[0]);
+    expect(gap.status).toBe("unknown");
+    const expected: Record<string, string[]> = {
+      stale: ["changes", "--refresh-sources"], unavailable: ["changes", "--refresh-sources"],
+      conflict: ["facts", "resolve", "<fact to keep>", "--reason", "<why>"], "pending review": ["facts", "review", "SF-other"],
+    };
+    const argv = expected[state] ?? ["review", "<proposal.json>"];
+    expect(gap.actions.map(a => a.do.argv)).toEqual([["flareplan", ...argv]]);
   });
   it("missing inputs and unsupported forms are not_evaluated, never not_fired", () => {
     expect(evaluatePredicate({ product_status: { product: "nope", is: "beta" } }, prev, prev, m)).toBe("not_evaluated");

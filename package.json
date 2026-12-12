@@ -1,7 +1,7 @@
 {
   "name": "flareplan",
-  "version": "0.4.0",
-  "description": "Compare Cloudflare service designs against project requirements and revisit them as services change",
+  "version": "0.5.0",
+  "description": "Choose and combine Cloudflare services for your project and plan, check recent releases and revisit decisions",
   "keywords": [
     "cloudflare",
     "cloudflare-workers",
@@ -50,6 +50,9 @@
     "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "eval:shortlist": "node evals/shortlist/run.ts",
+    "eval:selection": "node evals/selection/score.ts",
+    "eval:discovery": "node evals/selection/discovery.ts",
     "eval:dev": "vitest run evals/dev",
     "test:pack": "sh scripts/pack-smoke.sh",
     "seed:facts": "node scripts/seed-facts.ts",

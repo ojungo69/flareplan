@@ -66,9 +66,15 @@
         "capability": "multi-statement-transaction",
         "condition": "Only through the non-interactive batch(), which runs its statements in one transaction. Interactive BEGIN/COMMIT is not supported.",
         "fact_ids": ["SF-d1-batch-atomic", "SF-d1-no-interactive-tx", "SF-d1-tx-control-rejected"]
+      },
+      {
+        "product": "d1",
+        "capability": "database-time-travel",
+        "condition": "D1 Time Travel uses bookmarks on production databases. The recovery window is 7 days on Workers Free and 30 days on Workers Paid.",
+        "fact_ids": ["SF-d1-time-travel", "SF-d1-time-travel-production", "SF-d1-time-travel-window"]
       }
     ],
-    "checked_at": "2026-12-06"
+    "checked_at": "2026-12-13"
   },
   {
     "id": "r2",
@@ -91,9 +97,27 @@
         "capability": "single-winner",
         "condition": "Only for create-once writes with If-None-Match: *, where at most one concurrent PutObject succeeds. Concurrent plain PUT or DELETE on one key is last-writer-wins.",
         "fact_ids": ["SF-r2-conditional-write", "SF-r2-last-writer-wins"]
+      },
+      {
+        "product": "r2",
+        "capability": "object-event-notifications",
+        "condition": "R2 sends bucket notifications to a queue. CompleteMultipartUpload identifies a completed multipart upload.",
+        "fact_ids": ["SF-r2-notification-action", "SF-r2-notification-queue"]
+      },
+      {
+        "product": "r2",
+        "capability": "signed-object-upload",
+        "condition": "A presigned PUT URL lets a client upload directly to a specific bucket and object path. The URL is reusable until it expires.",
+        "fact_ids": ["SF-r2-presigned-put", "SF-r2-presigned-target", "SF-r2-presigned-reuse"]
+      },
+      {
+        "product": "r2",
+        "capability": "object-lifecycle",
+        "condition": "Set expiration in days for a key prefix. An empty prefix covers the entire bucket. Removal typically occurs within 24 hours of expiration, so exact deletion timing is uncertain.",
+        "fact_ids": ["SF-r2-lifecycle-age", "SF-r2-lifecycle-scope", "SF-r2-lifecycle-removal"]
       }
     ],
-    "checked_at": "2026-12-06"
+    "checked_at": "2026-12-13"
   },
   {
     "id": "queues",
@@ -236,9 +260,16 @@
         "capability": "managed-retrieval",
         "condition": "Over the data given to an AI Search instance; its overview states plan availability but no beta or GA label.",
         "fact_ids": ["SF-ai-search-managed-retrieval", "SF-status-ai-search"]
+      },
+      {
+        "product": "ai-search",
+        "capability": "search-for-agents",
+        "condition": "Search for Agents is in beta. When enabled, it advertises the search endpoint on website pages for agents to discover.",
+        "fact_ids": ["SF-ai-search-agent-discovery", "SF-ai-search-agent-beta"],
+        "preview_stage": "beta"
       }
     ],
-    "checked_at": "2026-12-06"
+    "checked_at": "2026-12-13"
   },
   {
     "id": "agent-memory",
@@ -273,5 +304,331 @@
       }
     ],
     "checked_at": "2026-12-11"
+  },
+  {
+    "id": "sandbox",
+    "name": "Sandbox",
+    "docs_url": "https://developers.cloudflare.com/sandbox/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "generally-available", "fact_ids": ["SF-status-containers-sandboxes"] },
+    "capabilities": [
+      {
+        "product": "sandbox",
+        "capability": "isolated-code-execution",
+        "condition": "Choose an environment that supports the required runtime. Confirm filesystem, network access and isolation requirements before running untrusted code.",
+        "fact_ids": ["SF-sandbox-isolation", "SF-sandbox-untrusted"]
+      },
+      {
+        "product": "sandbox",
+        "capability": "isolated-linux-commands",
+        "condition": "Run commands in a Linux sandbox container. Its Durable Object scheduling policy is in public beta. Check whether the deployment allows that dependency.",
+        "fact_ids": ["SF-sandbox-linux-command", "SF-plan-sandbox-container", "SF-sandbox-scheduling-policy"],
+        "preview_stage": "beta"
+      }
+    ],
+    "checked_at": "2026-12-12"
+  },
+  {
+    "id": "containers",
+    "name": "Containers",
+    "docs_url": "https://developers.cloudflare.com/containers/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "generally-available", "fact_ids": ["SF-status-containers-sandboxes"] },
+    "capabilities": [
+      {
+        "product": "containers",
+        "capability": "container-image-runtime",
+        "condition": "Verify the image, runtime and lifecycle. Packaging an application as a container alone does not establish isolation for untrusted code.",
+        "fact_ids": ["SF-containers-existing-image"]
+      }
+    ],
+    "checked_at": "2026-12-12"
+  },
+  {
+    "id": "dynamic-workers",
+    "name": "Dynamic Workers",
+    "docs_url": "https://developers.cloudflare.com/dynamic-workers/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "dynamic-workers",
+        "capability": "isolated-code-execution",
+        "condition": "Use the Workers runtime for the isolated code. Check compatibility and which bindings are exposed.",
+        "fact_ids": ["SF-dynamic-workers-isolation"]
+      },
+      {
+        "product": "dynamic-workers",
+        "capability": "runtime-worker-loading",
+        "condition": "Supply Workers-compatible code for execution on demand. Check the required runtime APIs and permissions.",
+        "fact_ids": ["SF-dynamic-workers-isolation"]
+      }
+    ],
+    "checked_at": "2026-12-12"
+  },
+  {
+    "id": "browser-run",
+    "name": "Browser Run",
+    "docs_url": "https://developers.cloudflare.com/browser-run/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "browser-run",
+        "capability": "browser-page-export",
+        "condition": "Use a browser session to render the page. Quick Actions cover stateless jobs. Check access and interaction requirements for protected pages.",
+        "fact_ids": ["SF-browser-run-page-export"]
+      }
+    ],
+    "checked_at": "2026-12-12"
+  },
+  {
+    "id": "images",
+    "name": "Images",
+    "docs_url": "https://developers.cloudflare.com/images/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "images",
+        "capability": "image-transformation",
+        "condition": "Check source access, supported formats, and size limits for the requested transformations.",
+        "fact_ids": ["SF-images-transforms"]
+      }
+    ],
+    "checked_at": "2026-12-12"
+  },
+  {
+    "id": "stream",
+    "name": "Stream",
+    "docs_url": "https://developers.cloudflare.com/stream/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "stream",
+        "capability": "video-streaming",
+        "condition": "Confirm ingest formats, latency requirements, playback access and delivery costs.",
+        "fact_ids": ["SF-stream-delivery"]
+      }
+    ],
+    "checked_at": "2026-12-12"
+  },
+  {
+    "id": "turnstile",
+    "name": "Turnstile",
+    "docs_url": "https://developers.cloudflare.com/turnstile/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "turnstile",
+        "capability": "form-bot-check",
+        "condition": "Validate the challenge on the server before acting on a submission. Assess additional abuse controls separately.",
+        "fact_ids": ["SF-turnstile-challenge", "SF-turnstile-siteverify"]
+      }
+    ],
+    "checked_at": "2026-12-12"
+  },
+  {
+    "id": "email-service",
+    "name": "Email Service",
+    "docs_url": "https://developers.cloudflare.com/email-service/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "email-service",
+        "capability": "inbound-email",
+        "condition": "Verify the receiving domain and decide how to process or route incoming messages.",
+        "fact_ids": ["SF-email-service-inbound"]
+      },
+      {
+        "product": "email-service",
+        "capability": "transactional-email",
+        "condition": "Email Sending is documented as beta. Check sender verification and account limits before relying on outbound delivery.",
+        "fact_ids": ["SF-email-service-outbound"],
+        "preview_stage": "beta"
+      }
+    ],
+    "checked_at": "2026-12-12"
+  },
+  {
+    "id": "k2",
+    "name": "K2",
+    "docs_url": "https://developers.cloudflare.com/k2/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "beta", "fact_ids": ["SF-plan-k2"] },
+    "capabilities": [
+      {
+        "product": "k2",
+        "capability": "durable-event-replay",
+        "condition": "K2 is in public beta. Replay covers retained records only. Retention defaults to 7 days, with a standard maximum of 30 days. Higher limits can be requested. Each subscription receives records at least once, so consumers must handle duplicates.",
+        "fact_ids": ["SF-k2-durable-log", "SF-k2-retained-replay", "SF-k2-retention-default", "SF-k2-retention-maximum", "SF-k2-retention-extension", "SF-k2-subscription-delivery", "SF-k2-duplicates"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "basin-pipelines",
+    "name": "Basin Pipelines",
+    "docs_url": "https://developers.cloudflare.com/basin-pipelines/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "generally-available", "fact_ids": ["SF-status-basin-pipelines"] },
+    "capabilities": [
+      {
+        "product": "basin-pipelines",
+        "capability": "streaming-ingestion",
+        "condition": "For streams written to Iceberg or Parquet in R2. Check the input format and delivery latency.",
+        "fact_ids": ["SF-basin-pipelines-ingest"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "basin-catalog",
+    "name": "Basin Catalog",
+    "docs_url": "https://developers.cloudflare.com/basin-catalog/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "generally-available", "fact_ids": ["SF-status-basin-catalog"] },
+    "capabilities": [
+      {
+        "product": "basin-catalog",
+        "capability": "iceberg-catalog",
+        "condition": "For Iceberg table metadata in an R2 bucket. Confirm client compatibility and access to the catalog.",
+        "fact_ids": ["SF-basin-catalog-iceberg"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "basin-sql",
+    "name": "Basin SQL",
+    "docs_url": "https://developers.cloudflare.com/basin-sql/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "generally-available", "fact_ids": ["SF-status-basin-sql"] },
+    "capabilities": [
+      {
+        "product": "basin-sql",
+        "capability": "iceberg-analytics",
+        "condition": "For Iceberg tables managed by Basin Catalog. Check SQL support and query limits.",
+        "fact_ids": ["SF-basin-sql-iceberg"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "ai-gateway",
+    "name": "AI Gateway",
+    "docs_url": "https://developers.cloudflare.com/ai-gateway/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "ai-gateway",
+        "capability": "model-gateway",
+        "condition": "Routing and traffic controls apply to requests sent through the gateway. Check model and provider access separately.",
+        "fact_ids": ["SF-ai-gateway-routing", "SF-ai-gateway-controls"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "flagship",
+    "name": "Flagship",
+    "docs_url": "https://developers.cloudflare.com/flagship/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "flagship",
+        "capability": "feature-rollout",
+        "condition": "For features controlled by a flag. Check how the rollout selects users and what happens when evaluation fails.",
+        "fact_ids": ["SF-flagship-flags", "SF-flagship-percentage"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "waiting-room",
+    "name": "Waiting Room",
+    "docs_url": "https://developers.cloudflare.com/waiting-room/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "waiting-room",
+        "capability": "visitor-admission",
+        "condition": "Queues visitors near a configured traffic threshold. Check the covered pages and admission settings.",
+        "fact_ids": ["SF-waiting-room-threshold"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "pages",
+    "name": "Pages",
+    "docs_url": "https://developers.cloudflare.com/pages/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "pages",
+        "capability": "preview-deployments",
+        "condition": "For Git-connected Pages projects, check which preview branches are enabled. Pull requests from forks do not trigger previews. Cloudflare recommends Workers Builds for new Git-connected web apps.",
+        "fact_ids": ["SF-pages-preview-git", "SF-pages-preview-pr", "SF-pages-preview-branch", "SF-pages-preview-forks", "SF-pages-new-projects"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "load-balancing",
+    "name": "Load Balancing",
+    "docs_url": "https://developers.cloudflare.com/load-balancing/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "load-balancing",
+        "capability": "origin-failover",
+        "condition": "With failover steering, attach health monitors and set the pool health threshold. Traffic can move to the next healthy pool when the active one becomes unhealthy.",
+        "fact_ids": ["SF-load-balancing-monitor", "SF-load-balancing-failover"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "cloudflare-one/access-controls/policies",
+    "name": "Access",
+    "docs_url": "https://developers.cloudflare.com/cloudflare-one/access-controls/policies/",
+    "llms_url": null,
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "cloudflare-one/access-controls/policies",
+        "capability": "identity-aware-access",
+        "condition": "For a self-hosted web app on a public hostname, configure Cloudflare Access with the chosen identity providers and policies that limit who can reach the app.",
+        "fact_ids": ["SF-access-proxy", "SF-access-self-hosted", "SF-access-app-idp", "SF-access-policies"]
+      }
+    ],
+    "checked_at": "2026-12-13"
   }
 ]

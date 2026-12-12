@@ -1,0 +1,447 @@
+[
+  {
+    "id": "S01",
+    "assisted": "A",
+    "A": {
+      "primary": "kv",
+      "decision": "keep",
+      "design": "Keep the existing Worker serving store notices from classic Workers KV. Its global caching suits frequent reads and occasional edits. Current latency is acceptable, so migration has no clear payoff.",
+      "alternatives": "Skip KV Instant. Faster propagation solves no stated problem, and it is in private beta with a 1 MB namespace limit and announced storage charges. Reconsider Workers Cache if repeated public responses approach the KV read limit. Cache hits still count as Worker requests. Evaluate Durable Objects if edits must become immediately visible to subsequent readers.",
+      "constraints": "Classic KV is generally available and eventually consistent. Remote readers can see old text for 60 seconds or longer, which fits the lack of a deadline. Space writes to the same key at least one second apart.",
+      "plan": "Staying on Free adds no cost. Daily KV use is 40,000 of 100,000 key reads, with a few writes against 1,000 keys written per day. Storage is 20 MB of 1 GB. Count each key in bulk updates. Verify account totals separately against 100,000 Worker requests per day and 10 ms CPU per request. Exhausted daily KV operations fail until midnight UTC.",
+      "sources": [
+        "https://developers.cloudflare.com/kv/concepts/how-kv-works/",
+        "https://developers.cloudflare.com/kv/platform/pricing/",
+        "https://developers.cloudflare.com/kv/platform/limits/",
+        "https://developers.cloudflare.com/workers/platform/limits/",
+        "https://blog.cloudflare.com/workers-kv-is-ga/",
+        "https://blog.cloudflare.com/workers-kv-instant",
+        "https://developers.cloudflare.com/workers/cache/"
+      ]
+    },
+    "B": {
+      "primary": "kv",
+      "decision": "keep",
+      "design": "Keep the existing Worker serving store notices from standard Workers KV through its binding. KV already caches popular notices globally. A few edits per day and satisfactory response times leave little benefit from migration or another cache.",
+      "alternatives": "Skip KV Instant. Faster propagation solves no current need, and it is a private beta with a 1 MB namespace cap and announced storage pricing of $100 per MB per month. Revisit the design if readers must see changes immediately or traffic approaches Free quotas.",
+      "constraints": "KV is eventually consistent. A region can serve older text for 60 seconds or longer. The default cache lifetime is not a delivery guarantee. Space writes to the same key at least one second apart.",
+      "plan": "Stay on Workers Free at no added cost for the stated usage. Daily KV reads use 40,000 of 100,000, storage uses 20 MB of 1 GB, and a few single-key edits fit 1,000 writes per day. Count every key in bulk operations. Check account totals against the separate 100,000 daily Worker request limit and 10 ms CPU per request. Exceeding a daily KV quota blocks that operation until midnight UTC.",
+      "sources": [
+        "https://developers.cloudflare.com/kv/concepts/how-kv-works/",
+        "https://developers.cloudflare.com/kv/platform/pricing/",
+        "https://developers.cloudflare.com/kv/platform/limits/",
+        "https://developers.cloudflare.com/workers/platform/limits/",
+        "https://developers.cloudflare.com/changelog/product/kv/",
+        "https://blog.cloudflare.com/workers-kv-instant/"
+      ]
+    }
+  },
+  {
+    "id": "S02",
+    "assisted": "B",
+    "A": {
+      "primary": "artifacts",
+      "decision": "add",
+      "design": "Keep the portal on Workers Free and add managed Cloudflare Artifacts. Pin the template commit hash. Have the Worker use the REST API to create an empty private repository per student, then call shallow-fork on that target with the template and hash. This creates one root commit with exactly those files, excluding prior history, other branches and tags. After authenticating the student, issue a short-lived write token scoped to their repository for HTTPS Git clone and push.",
+      "alternatives": "An ordinary fork retains history even with only the default branch. R2 alone cannot serve Git remotes. Reconsider capacity before enrolling more students if usage approaches the limits.",
+      "constraints": "Keep both repositories in the same account and jurisdiction. Store the Artifacts Edit credential only on the backend. Check that the template plus all student and other repositories fit the 1,000-repository limit. Monitor storage as commits accumulate.",
+      "plan": "Artifacts reached GA on Workers Free on December 10, 2026. The estimates fit without upgrading. Usage is 60 of 100 MB total, 12 of 32 MB per repository and under 300 of 1,000 daily operations. Include provisioning, clones, fetches, pushes and token operations in usage estimates.",
+      "sources": [
+        "https://developers.cloudflare.com/artifacts/platform/changelog/",
+        "https://developers.cloudflare.com/artifacts/guides/fork-from-templates/",
+        "https://developers.cloudflare.com/artifacts/guides/authentication/",
+        "https://developers.cloudflare.com/artifacts/platform/limits/",
+        "https://developers.cloudflare.com/artifacts/platform/pricing/",
+        "https://blog.cloudflare.com/scaling-artifacts-to-40-million-repos/"
+      ]
+    },
+    "B": {
+      "primary": "artifacts",
+      "decision": "add",
+      "design": "Keep the portal Worker and add Cloudflare Artifacts for managed private Git remotes. From the backend, create an empty repository per student via REST. POST to that repository’s /shallow-fork endpoint with the template namespace, name and pinned commit SHA. The default branch starts with one root commit containing only that revision’s files, excluding earlier commits, other branches and tags.",
+      "alternatives": "Use a regular fork only if students need history. Even a default-branch-only fork retains it. Workers alone would require running a Git server.",
+      "constraints": "Keep both repos in the same account and jurisdiction. Keep the Artifacts Edit API token server-side. After checking ownership, give each student their own HTTPS remote and short-lived, repo-scoped Git credentials for cloning and pushing. Check template author metadata before distribution.",
+      "plan": "Artifacts reached GA on Workers Free on December 10, 2026. Your 60 MB total, 12 MB maximum per repo and under 300 operations/day fit 100 MB, 32 MB and 1,000/day respectively. Count provisioning and Git activity, allow for history growth and confirm at most 1,000 repositories including the template. Repository-count billing is forthcoming.",
+      "sources": [
+        "https://developers.cloudflare.com/changelog/post/2026-12-10-artifacts-ga/",
+        "https://developers.cloudflare.com/artifacts/guides/fork-from-templates/",
+        "https://developers.cloudflare.com/artifacts/guides/authentication/",
+        "https://developers.cloudflare.com/artifacts/platform/limits/",
+        "https://developers.cloudflare.com/artifacts/platform/pricing/",
+        "https://blog.cloudflare.com/scaling-artifacts-to-40-million-repos/"
+      ]
+    }
+  },
+  {
+    "id": "S03",
+    "assisted": "B",
+    "A": {
+      "primary": "queues",
+      "decision": "add",
+      "design": "Keep direct partner uploads to R2. Configure bucket event notifications for PutObject and CompleteMultipartUpload with prefix incoming/ and suffix .csv. Send metadata to Cloudflare Queues. A push consumer Worker reads each CSV from R2 by key, validates it, calls the registration API and acknowledges each message only after confirmed success. No bucket polling.",
+      "alternatives": "Account-level R2 event subscriptions cover bucket creation and deletion. Use object notifications here. Add Workflows only for long-running, multistep imports.",
+      "constraints": "Queues delivers at least once. Use the same bucket plus unique object key as the API idempotency key on every attempt, including manual replay. Add a stable row identifier for per-row requests. Verify atomic API deduplication across the entire replay window. Keep originals immutable. Retry timeouts, 429s and 5xx with bounded exponential delays. After five retries route failures to a dead-letter queue. With four-day default retention, staff can manually pull failures next day, investigate, requeue safely and acknowledge after handoff.",
+      "plan": "Queues and R2 notifications are generally available. Workers Paid includes one million monthly queue operations. 30,000 small notifications need roughly 90,000 operations before retries and dead letters. Check shared usage, Worker CPU and R2 reads separately.",
+      "sources": [
+        "https://developers.cloudflare.com/r2/buckets/event-notifications/",
+        "https://developers.cloudflare.com/queues/reference/delivery-guarantees/",
+        "https://developers.cloudflare.com/queues/configuration/batching-retries/",
+        "https://developers.cloudflare.com/queues/configuration/dead-letter-queues/",
+        "https://developers.cloudflare.com/queues/configuration/pull-consumers/",
+        "https://developers.cloudflare.com/queues/platform/pricing/",
+        "https://developers.cloudflare.com/r2/platform/event-subscriptions/",
+        "https://developers.cloudflare.com/changelog/post/2025-08-19-event-subscriptions/",
+        "https://blog.cloudflare.com/builder-day-2024-announcements/"
+      ]
+    },
+    "B": {
+      "primary": "queues",
+      "decision": "add",
+      "design": "Configure R2 bucket notifications for prefix incoming/ and suffix .csv, selecting PutObject and CompleteMultipartUpload. Direct partner uploads trigger a Queue only after completion. A push consumer in the existing Worker fetches and validates each CSV by key, calls the registration API, and acknowledges each message only after confirmed success. Retry timeouts, 429s and 5xx responses with exponential delays capped at 30 minutes, up to six retries. Route exhausted messages to a same-jurisdiction dead-letter queue (DLQ). Log sanitized errors by key. Staff inspect the DLQ next morning and replay corrected failures before its four-day default expiry.",
+      "alternatives": "Bucket-created subscriptions miss uploads. Skip scheduled scans. Add Workflows only for longer, multi-step recovery.",
+      "constraints": "Queues delivers at least once. Reuse a deterministic hash of bucket and immutable object key as the API idempotency key across concurrent deliveries, ambiguous timeouts and manual replays. Include a stable row identifier for per-row calls. Verify atomic API deduplication throughout the replay window and retain originals that long.",
+      "plan": "R2 notifications and Queues are GA. Workers Paid includes one million monthly operations. 30,000 small notifications × three operations ≈ 90,000 before retries, DLQ traffic and other usage. Overage costs $0.40/million. Worker and R2 usage bill separately.",
+      "sources": [
+        "https://developers.cloudflare.com/r2/buckets/event-notifications/",
+        "https://developers.cloudflare.com/queues/reference/delivery-guarantees/",
+        "https://developers.cloudflare.com/queues/configuration/batching-retries/",
+        "https://developers.cloudflare.com/queues/configuration/dead-letter-queues/",
+        "https://developers.cloudflare.com/queues/platform/pricing/",
+        "https://blog.cloudflare.com/builder-day-2024-announcements/",
+        "https://developers.cloudflare.com/changelog/product/queues/"
+      ]
+    }
+  },
+  {
+    "id": "S04",
+    "assisted": "A",
+    "A": {
+      "primary": "waiting-room",
+      "decision": "conditional",
+      "design": "Do not commit today. Keep the ticket Worker. Enable Waiting Room Advanced on the proxied sale path and use its managed browser page. Schedule a GA event with a start and end time. Begin prequeueing at least five minutes before opening. Enable shuffle_at_event_start to draw positions once, then use FIFO so later arrivals join behind the shuffled group.",
+      "alternatives": "Basic FIFO works only if you drop scheduled prequeueing and shuffling. Continuous random admission changes fairness. Cron and Queues would require custom visitor admission.",
+      "constraints": "Confirm CDN proxy coverage and browser cookies. To include existing sessions, disable renewal and prequeue longer than the session duration. The 25,000 visitors average 5,000 arrivals per minute. Set active-user and per-minute admission targets from tested checkout capacity. Rehearse the burst before committing.",
+      "plan": "Workers Paid establishes no zone entitlement. Free and Pro lack Waiting Room. Business and Enterprise include one basic room. Scheduled events require the Enterprise Advanced add-on. Verify the zone tier and signed contract cover Advanced and this volume at zero additional cost. Otherwise decline. The non-contract Enterprise preview is excluded.",
+      "sources": [
+        "https://developers.cloudflare.com/waiting-room/plans/",
+        "https://developers.cloudflare.com/waiting-room/additional-options/create-events/",
+        "https://developers.cloudflare.com/api/waiting-rooms/events/methods/create/",
+        "https://developers.cloudflare.com/waiting-room/",
+        "https://blog.cloudflare.com/waiting-room-event-scheduling/"
+      ]
+    },
+    "B": {
+      "primary": "waiting-room",
+      "decision": "conditional",
+      "design": "Do not commit today. If covered, enable one Cloudflare Waiting Room on the proxied ticket path. Keep Workers serving the application. Schedule an event with the managed browser page and start pre-queueing at least five minutes before opening. Shuffle the pre-queue once at opening, then use FIFO so later arrivals join behind it.",
+      "alternatives": "Business and standard Enterprise include one basic FIFO room without scheduled events. That works only if scheduling and shuffling can be dropped. Queues buffers messages. Workers with Durable Objects would require custom admission logic.",
+      "constraints": "Confirm CDN coverage and browser cookies. The forecast averages 5,000 arrivals per minute. Set admission rate and concurrent visitor limits from tested checkout capacity. To include existing sessions, disable renewal and pre-queue longer than the session duration.",
+      "plan": "Workers Paid does not establish zone eligibility. Verify the sale zone is Enterprise with Waiting Room Advanced already contracted, GA scheduled events enabled, and no incremental charges for this traffic. Reject the non-contract preview. Without confirmed coverage, the requirements cannot be promised within budget.",
+      "sources": [
+        "https://developers.cloudflare.com/waiting-room/plans/",
+        "https://developers.cloudflare.com/waiting-room/additional-options/create-events/",
+        "https://developers.cloudflare.com/waiting-room/"
+      ]
+    }
+  },
+  {
+    "id": "S05",
+    "assisted": "A",
+    "A": {
+      "primary": "hyperdrive",
+      "decision": "add",
+      "design": "Bind one generally available Hyperdrive configuration to the existing Worker, targeting the provider’s public PostgreSQL primary. Create a client per request using env.HYPERDRIVE.connectionString. Hyperdrive reuses origin connections near the database, cutting handshake latency. Each fresh query still crosses regions.",
+      "alternatives": "Direct connections retain the measured setup penalty. D1 would require migration. Consider a second cached binding only for stale-tolerant public reads. Revisit Workers VPC only if the database becomes private.",
+      "constraints": "Set --caching-disabled before routing traffic. Pooling continues. Default caching can serve eligible reads for 60 seconds plus 15 seconds during revalidation. Writes do not invalidate them. Check permissions against the primary in a fresh statement after commit, bypass application caches and deny on error. Test immediate revocation across requests. Transaction pooling means session settings cannot carry authorization between transactions.",
+      "plan": "Workers Free includes 100,000 Hyperdrive statements daily at no added charge. 60,000 leaves 40,000 for other usage. Count retries, cached queries, writes and schema changes. Excess fails until midnight UTC. Verify separate Worker quotas, provider charges and database capacity. Free allows roughly 20 origin connections per configuration, with possible overshoot.",
+      "sources": [
+        "https://developers.cloudflare.com/hyperdrive/platform/pricing/",
+        "https://developers.cloudflare.com/hyperdrive/concepts/query-caching/",
+        "https://developers.cloudflare.com/hyperdrive/concepts/connection-lifecycle/",
+        "https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/",
+        "https://developers.cloudflare.com/hyperdrive/platform/limits/",
+        "https://developers.cloudflare.com/changelog/product/hyperdrive/",
+        "https://blog.cloudflare.com/making-full-stack-easier-d1-ga-hyperdrive-queues/"
+      ]
+    },
+    "B": {
+      "primary": "hyperdrive",
+      "decision": "add",
+      "design": "Bind one generally available Hyperdrive configuration to the existing public PostgreSQL primary. Create a client per Worker invocation using the binding’s connection string. Hyperdrive reuses origin connections near PostgreSQL, saving distant handshakes. Fresh queries still cross regions.",
+      "alternatives": "Direct connections repeat setup. D1 would require migration. Add a separate cached binding only for workloads that can tolerate stale results.",
+      "constraints": "Set --caching-disabled before routing traffic. Query caching defaults on, and writes leave cached reads intact. Shorter TTLs still permit stale grants. Pooling continues with caching off. Read permissions directly from the primary in a fresh transaction after commit, bypass application caches and fail closed on errors. Test immediate revocation across requests.",
+      "plan": "Workers Free includes 100,000 Hyperdrive statements daily. At 60,000, 40,000 remain for retries and other usage. Writes and cache hits count. Excess operations fail until midnight UTC. Check Worker quotas separately. Confirm the provider permits pooled connections without extra fees or egress costs. Allow headroom around Free’s approximately 20 origin connections per configuration.",
+      "sources": [
+        "https://developers.cloudflare.com/hyperdrive/concepts/connection-lifecycle/",
+        "https://developers.cloudflare.com/hyperdrive/concepts/query-caching/",
+        "https://developers.cloudflare.com/hyperdrive/platform/pricing/",
+        "https://developers.cloudflare.com/hyperdrive/platform/limits/",
+        "https://developers.cloudflare.com/changelog/post/2025-04-08-hyperdrive-free-plan/",
+        "https://blog.cloudflare.com/developer-week-2024-wrap-up/"
+      ]
+    }
+  },
+  {
+    "id": "S06",
+    "assisted": "A",
+    "A": {
+      "primary": "basin-pipelines",
+      "decision": "add",
+      "design": "Send telemetry from existing Workers through a Basin Pipelines binding or directly over HTTP. Use a stateless SQL WHERE filter and one Iceberg sink. Enable Basin Catalog on the R2 bucket to manage table metadata. Point Spark’s Iceberg REST connector at its URI and warehouse with scoped R2 and Catalog read permissions. Cloudflare runs ingestion and metadata services.",
+      "alternatives": "Keep Spark for scheduled jobs. Use optional Basin SQL for serverless ad hoc queries against the same tables. Skip it if Spark suffices. Raw Parquet on R2 alone lacks Iceberg commits and a REST catalog.",
+      "constraints": "All three Basin services reached GA in October 2026. Filtering precedes the R2 write, but the stream durably buffers incoming records. Remove sensitive fields upstream if raw data must never persist.",
+      "plan": "Workers Paid covers Pipelines. Confirm a linked payment card alongside the active R2 subscription for Catalog and SQL. With unused monthly allowances, 20 GB through one filter and up to 50 GB uncompressed delivery cost $0 extra for Pipelines. Transforms and delivery each include 50 GB. Budget separately for R2 storage and requests, Catalog operations beyond one million, and optional compaction. SQL includes 10 GB of compressed scans monthly, then $0.0025/GB, with a 10 MB query minimum.",
+      "sources": [
+        "https://developers.cloudflare.com/basin-pipelines/",
+        "https://developers.cloudflare.com/basin-pipelines/platform/pricing/",
+        "https://developers.cloudflare.com/basin-catalog/config-examples/spark-python/",
+        "https://developers.cloudflare.com/basin-catalog/platform/pricing/",
+        "https://developers.cloudflare.com/basin-sql/platform/pricing/",
+        "https://developers.cloudflare.com/changelog/product/basin-pipelines/",
+        "https://blog.cloudflare.com/cloudflare-basin/"
+      ]
+    },
+    "B": {
+      "primary": "basin-pipelines",
+      "decision": "add",
+      "design": "Send telemetry from existing Workers through a binding to Basin Pipelines. Apply a stateless SQL WHERE filter and write retained rows through an Iceberg sink to R2. Enable Basin Catalog on the bucket to manage metadata and point Spark at its standard Iceberg REST endpoint. Both services are managed.",
+      "alternatives": "Plain Parquet files in R2 lack the required catalog. Keep Spark for recurring jobs. Use optional Basin SQL for occasional serverless queries on the same tables. It includes 10 GB of compressed scans monthly, then costs $0.0025/GB with a 10 MB minimum per data query.",
+      "constraints": "All three Basin products reached GA on October 1, 2026. Confirm the active R2 subscription has a linked payment card. Pipelines buffers raw events durably before filtering. If rejected events must never persist anywhere, remove them at the producer.",
+      "plan": "Keep Workers Paid. At 20 GB/month, one filter and one nonexpanding Iceberg sink fit separate 50 GB monthly allowances if available and measured uncompressed. R2 storage and requests still apply. Catalog includes one million operations monthly. Optional compaction meters data beyond 10 GB at $0.005/GB plus files beyond one million. Ingest volume alone cannot predict scans or compaction.",
+      "sources": [
+        "https://developers.cloudflare.com/basin-pipelines/platform/pricing/",
+        "https://developers.cloudflare.com/basin-catalog/",
+        "https://developers.cloudflare.com/basin-catalog/platform/pricing/",
+        "https://developers.cloudflare.com/basin-sql/platform/pricing/",
+        "https://developers.cloudflare.com/changelog/product/basin/",
+        "https://blog.cloudflare.com/cloudflare-basin/"
+      ]
+    }
+  },
+  {
+    "id": "S07",
+    "assisted": "B",
+    "A": {
+      "primary": "d1",
+      "decision": "keep",
+      "design": "Keep Workers and D1. No backup job is needed. On the generally available production backend, Time Travel automatically retains seven days of history on Free, covering three days with minute precision. History and restores cost nothing extra.",
+      "alternatives": "Consider Workflows exports to R2 only for longer archival retention or independent copies. Periodic exports alone leave gaps between snapshots.",
+      "constraints": "Confirm the database version is production. Record each import’s UTC start time. Pause all writers, select the last clean minute before the import, and restore by timestamp or bookmark. This overwrites the entire database in place, including legitimate later changes. Save the returned undo bookmark and verify records before resuming writes. D1 allows ten restores per database per ten minutes.",
+      "plan": "Stay on Workers Free. One database uses 120 MB of its 500 MB limit, within the 5 GB account allowance. Daily reads of 80,000 and writes of 3,000 fit the 5 million and 100,000 limits respectively. Include import spikes and index writes when checking quotas. Exceeding daily limits blocks queries until reset.",
+      "sources": [
+        "https://developers.cloudflare.com/d1/reference/time-travel/",
+        "https://developers.cloudflare.com/d1/platform/limits/",
+        "https://developers.cloudflare.com/d1/platform/pricing/",
+        "https://developers.cloudflare.com/d1/platform/release-notes/",
+        "https://blog.cloudflare.com/making-full-stack-easier-d1-ga-hyperdrive-queues/"
+      ]
+    },
+    "B": {
+      "primary": "d1",
+      "decision": "keep",
+      "design": "No backup job is needed. Keep the Worker and its production D1 database. D1 Time Travel is generally available and records recovery points automatically. Workers Free includes seven days of history at minute precision, covering discovery after three days. History and restores cost nothing extra.",
+      "alternatives": "Workers Paid extends recovery to 30 days. Consider scheduled Workflows exports to R2 only for independent snapshots or longer archives. Periodic exports alone leave gaps between snapshots.",
+      "constraints": "Log the UTC import start. On failure, pause all writers, drain requests and verify the database and last good minute before the import. An operator with D1 Write can restore by timestamp or bookmark. This overwrites the entire database in place, cancels active queries and discards even valid later changes. Save the returned undo bookmark, check affected rows and counts, then resume writes. D1 permits ten restores per database per ten minutes.",
+      "plan": "One 120 MB database fits Free’s ten-database, 500 MB per database and 5 GB total limits. Daily row reads (80,000) and writes (3,000) fit 5 million and 100,000 respectively. Include import and index writes when checking peaks. Exceeding daily quotas blocks queries until midnight UTC.",
+      "sources": [
+        "https://developers.cloudflare.com/d1/reference/time-travel/",
+        "https://developers.cloudflare.com/d1/platform/limits/",
+        "https://developers.cloudflare.com/d1/platform/pricing/",
+        "https://developers.cloudflare.com/api/d1/time-travel/methods/restore/",
+        "https://developers.cloudflare.com/changelog/product/d1/",
+        "https://blog.cloudflare.com/building-d1-a-global-database"
+      ]
+    }
+  },
+  {
+    "id": "S08",
+    "assisted": "B",
+    "A": {
+      "primary": "k2",
+      "decision": "add",
+      "design": "Publish each delivery event once from the existing Worker through a K2 binding. Give analytics and quality control separate subscriptions to one stream. Each team pulls every event at its own pace. K2 stores history and tracks each position. Give later teams a fresh subscription with start_at.type set to earliest to replay retained records.",
+      "alternatives": "Queues suits individual jobs with retries. Acknowledged jobs cannot supply history to future teams. Choose Basin Pipelines for delivery to R2 if the goal becomes archival analytics.",
+      "constraints": "Set retention_seconds to 1209600 (14 days) before ingestion. The default is seven days. Unread records expire too. Allow extra retention for catch-up if needed, filtering older records by receipt time. Monitor the oldest unread record per subscription. Delivery is at least once. Use event IDs for idempotency and acknowledge batches only after success.",
+      "plan": "Workers Paid supports the public beta. At 100 MB/day uncompressed, 14 days needs about 1.4 GB of the shared 10 GB beta limit. K2 billing is currently disabled. Provisional rates imply about $0.39 per 30 days at steady state for 3 GB written, 6 GB read and 1.4 GB retained. Extra replays increase reads. Worker charges are separate.",
+      "sources": [
+        "https://developers.cloudflare.com/k2/",
+        "https://developers.cloudflare.com/k2/configuration/",
+        "https://developers.cloudflare.com/k2/features/consume/",
+        "https://developers.cloudflare.com/k2/reference/delivery-guarantees/",
+        "https://developers.cloudflare.com/k2/platform/limits/",
+        "https://developers.cloudflare.com/k2/platform/pricing/",
+        "https://blog.cloudflare.com/cloudflare-k2-streams/",
+        "https://developers.cloudflare.com/changelog/product/k2/"
+      ]
+    },
+    "B": {
+      "primary": "k2",
+      "decision": "add",
+      "design": "Have the existing Worker append each shipment event once through a K2 binding. Give analytics and quality control separate subscriptions to one stream. Each team pulls every event at its own pace. K2 stores history and advances each offset on acknowledgement. Give each new team a fresh subscription with start_at.type set to earliest.",
+      "alternatives": "Choose Queues for distributing jobs without replay. A shared K2 subscription divides work. Neither gives both teams the full history.",
+      "constraints": "Raise retention from seven days to at least 14 (1,209,600 seconds, maximum 30 days). Allow extra catch-up time and filter by ingestion timestamp for a precise 14-day window. Unread events expire too. Monitor each subscription’s oldest unread record in the dashboard. Delivery is at least once. Make processing idempotent by event ID and acknowledge only successful batches.",
+      "plan": "Workers Paid qualifies for public beta. At 100 MB/day, 14 days uses about 1.4 GB. Check available space under the 10 GB account cap. K2 billing is currently off. Indicative 30-day K2 cost is $0.39 for 3 GB written, 6 GB read and 1.4 GB retained, before retries, extra retention or replays.",
+      "sources": [
+        "https://developers.cloudflare.com/k2/",
+        "https://developers.cloudflare.com/k2/features/consume/",
+        "https://developers.cloudflare.com/k2/reference/delivery-guarantees/",
+        "https://developers.cloudflare.com/k2/platform/limits/",
+        "https://developers.cloudflare.com/k2/platform/pricing/",
+        "https://developers.cloudflare.com/changelog/product/k2/",
+        "https://blog.cloudflare.com/cloudflare-k2-streams"
+      ]
+    }
+  },
+  {
+    "id": "S09",
+    "assisted": "B",
+    "A": {
+      "primary": "stream",
+      "decision": "partial",
+      "design": "Keep Workers for authentication and one-time upload URLs. Browsers send clips directly to Stream using resumable tus, required above 200 MB. Stream handles encoding and adaptive playback. After the ready webhook, generate English captions, translate the timed text separately, then upload Japanese WebVTT as ja. The player can offer both tracks.",
+      "alternatives": "For immediate 4K review, preview the local file in the creator’s browser where supported. If remote reviewers need full resolution, provide separate access to the original or choose a 4K platform.",
+      "constraints": "The December 11, 2026 changes allow one generated transcript per video. Japanese generation requires Japanese speech. A second generated language returns HTTP 409. The new opt-in previewFirst mode requires eligible inputs up to 1920×1080 or 1080×1920. A 4K upload falls back to standard encoding. Check previewStatus. Adaptive playback tops out at 1080p. Keep uploads under 30 GB.",
+      "plan": "Workers tier unknown. Confirm a separate Stream subscription. Budget $5 for 1,000 stored minutes covering 600, plus $2 for 2,000 delivered minutes, about $7/month against $15 excluding translation. Limit upload reservations and monitor billable buffering.",
+      "sources": [
+        "https://developers.cloudflare.com/changelog/",
+        "https://developers.cloudflare.com/stream/",
+        "https://developers.cloudflare.com/stream/uploading-videos/",
+        "https://developers.cloudflare.com/stream/uploading-videos/direct-creator-uploads/",
+        "https://developers.cloudflare.com/stream/edit-videos/adding-captions/",
+        "https://developers.cloudflare.com/stream/pricing/"
+      ]
+    },
+    "B": {
+      "primary": "stream",
+      "decision": "partial",
+      "design": "Keep the Worker for creator authentication and one-time upload URLs. Send files under 30 GB directly from the browser to Stream using resumable tus (required above 200 MB). Keep API credentials server-side. Stream handles encoding and adaptive playback up to 1080p. Once ready, generate English captions, review the transcript, translate it separately and upload Japanese WebVTT as ja. Viewers can select either track.",
+      "alternatives": "For immediate 4K review, preview the creator’s local file in a compatible browser. If remote reviewers need full resolution, choose a separate original-file delivery path or a 4K platform. Workers AI could assist translation after Japanese quality testing.",
+      "constraints": "Stream cannot do both. Since December 11, 2026, it generates one spoken-language track per video. A second language returns HTTP 409. Japanese transcription requires Japanese audio. The new previewFirst mode caps landscape input at 1920×1080. A 4K upload falls back to ordinary encoding (previewStatus = not-eligible-resolution).",
+      "plan": "Workers tier unknown. Confirm Stream activation and billing separately. At standard rates, 600 stored minutes need one prepaid 1,000-minute block ($5), plus $2 for 2,000 delivered minutes. About $7/month fits $15, excluding translation and separate 4K delivery. Pending uploads reserve capacity and preloading counts toward delivery.",
+      "sources": [
+        "https://developers.cloudflare.com/stream/",
+        "https://developers.cloudflare.com/stream/uploading-videos/direct-creator-uploads/",
+        "https://developers.cloudflare.com/stream/uploading-videos/#preview-first-encoding",
+        "https://developers.cloudflare.com/changelog/post/2026-12-11-one-generated-caption-per-video/",
+        "https://developers.cloudflare.com/stream/edit-videos/adding-captions/",
+        "https://blog.cloudflare.com/un-experimento-rapido-translating-cloudflare-stream-captions-with-workers-ai/",
+        "https://developers.cloudflare.com/stream/pricing/"
+      ]
+    }
+  },
+  {
+    "id": "S10",
+    "assisted": "A",
+    "A": {
+      "primary": "workflows",
+      "decision": "add",
+      "design": "Keep the Worker and D1. Start one Workflow per application revision using a deterministic ID. Checkpoint draft creation and publication in separate step.do calls so interruptions resume from saved results. Store the draft ID, status and fixed 72-hour deadline in D1. Use step.waitForEvent with the remaining time, overriding the 24-hour default. The Worker authenticates the assigned reviewer, matches the pending revision and calls instance.sendEvent. Acknowledge only after delivery.",
+      "alternatives": "Cron would require polling. Queues alone would leave approval state and deadlines to application code. Consider Dynamic Workflows only for tenant-supplied logic.",
+      "constraints": "On timeout mark expired and stop. Stop on rejection. Ignore duplicate or late decisions. Require explicit approval and recheck expiry before every publication attempt. For a hard completion cutoff, verify the external API enforces expiry too. Retry transient failures with bounded exponential backoff and a stable publication idempotency key per revision. Reconcile ambiguous draft creation before retrying unless it also supports deduplication.",
+      "plan": "Workflows is GA and included in Workers Paid. At five steps each, 500 applications use about 2,500 of 500,000 monthly steps. Waiting consumes no CPU. Monitor shared requests and CPU, D1 usage and Workflow storage (1 GB-month included).",
+      "sources": [
+        "https://developers.cloudflare.com/workflows/build/events-and-parameters/",
+        "https://developers.cloudflare.com/workflows/build/rules-of-workflows/",
+        "https://developers.cloudflare.com/workflows/reference/pricing/",
+        "https://developers.cloudflare.com/changelog/post/2025-04-07-workflows-ga/",
+        "https://developers.cloudflare.com/changelog/product/workflows/",
+        "https://blog.cloudflare.com/dynamic-workflows/"
+      ]
+    },
+    "B": {
+      "primary": "workflows",
+      "decision": "add",
+      "design": "Keep Workers and D1. Start one Workflow per application revision. Use separate step.do calls for the draft API, D1 updates and publication. Checkpoint the draft ID and absolute expiry in D1. Set step.waitForEvent to 72 hours explicitly. The Worker authenticates the assigned reviewer, records the first valid decision atomically and calls sendEvent on the matching instance. Acknowledge only after delivery and allow identical callback retries. No polling is needed.",
+      "alternatives": "Add Queues only if intake bursts require buffering. Queues alone would leave approval correlation, deadlines and recovery to application code. Cron would require polling.",
+      "constraints": "Record timeout or rejection and stop. Before every publish attempt verify explicit approval for this revision and check expiry. Require upstream deadline enforcement if even in-flight requests must expire. Resume from persisted steps and retry transient failures with bounded exponential backoff. Reuse one publication idempotency key per revision. Reconcile ambiguous draft creation before retrying unless that API also deduplicates.",
+      "plan": "Workflows is generally available on Workers Paid. At six steps each, 500 applications use about 3,000 of 500,000 included monthly steps. Waiting consumes no CPU. Check shared request and CPU usage, retained state beyond 1 GB-month, D1 and external API costs.",
+      "sources": [
+        "https://developers.cloudflare.com/workflows/build/events-and-parameters/",
+        "https://developers.cloudflare.com/workflows/build/rules-of-workflows/",
+        "https://developers.cloudflare.com/workflows/build/sleeping-and-retrying/",
+        "https://developers.cloudflare.com/workflows/reference/pricing/",
+        "https://developers.cloudflare.com/changelog/post/2026-07-07-workflows-billing-updates/",
+        "https://blog.cloudflare.com/workflows-ga-production-ready-durable-execution/",
+        "https://developers.cloudflare.com/queues/"
+      ]
+    }
+  },
+  {
+    "id": "S11",
+    "assisted": "B",
+    "A": {
+      "primary": "ai-search",
+      "decision": "add",
+      "design": "Keep Workers serving the manuals. Enable Search for Agents (public beta) on AI Search (GA). PATCH /zones/{zone_id}/settings/search_for_agents with value on. POST a web-crawler instance using the manuals URL, Discover crawling and default hybrid search. Set search_for_agents with zone_id, zone_name and hostname to link it. HTML metadata advertises GET /.well-known/search?q={query}. Agents receive Markdown excerpts with sources from semantic and keyword matching.",
+      "alternatives": "Markdown for Agents alone converts individual pages. Add it for discovery in Markdown responses. Separate REST or MCP endpoints are unnecessary.",
+      "constraints": "Use the same account and a token with Zone Settings Write and AI Search Write. The entire linked index becomes public. Restrict crawling to manuals, check WAF and AI Crawl Control, then test discovery and retrieval after indexing.",
+      "plan": "Workers Paid qualifies. Assuming unused monthly account allowances, 8M text tokens including chunk overlap cost $2.25 after 5M included. 3,000 hybrid queries cost $1.50 after 1,000 included, with no separate keyword fee. Budget $3.75/month plus $2 per GB-month of retained content above 10 GB-month. Monitor recrawls and public query volume. Managed embeddings are included.",
+      "sources": [
+        "https://developers.cloudflare.com/ai-search/how-to/search-for-agents/",
+        "https://developers.cloudflare.com/ai-search/platform/limits-pricing/",
+        "https://developers.cloudflare.com/changelog/post/2026-12-11-search-for-agents-api/",
+        "https://developers.cloudflare.com/changelog/post/2026-10-01-ai-search-generally-available/",
+        "https://blog.cloudflare.com/search-for-agents/"
+      ]
+    },
+    "B": {
+      "primary": "ai-search",
+      "decision": "add",
+      "design": "Keep Workers serving the manuals. Enable Search for Agents (beta on all plans) backed by GA AI Search. PATCH /zones/{zone}/settings/search_for_agents to on, then POST a web-crawler instance with Discover and daily sync in the same account. Set its search_for_agents field with zone_id, zone_name and the manuals hostname. Hybrid retrieval combines semantic and keyword matches. HTML agent:endpoint metadata advertises GET /.well-known/search?q=… for sourced Markdown excerpts.",
+      "alternatives": "Markdown for Agents adds page conversion and discovery in Markdown. Alone it cannot search. Reserve custom Workers AI and Vectorize integration for bespoke ranking.",
+      "constraints": "Require Zone Settings Write and AI Search Write. Limit the entire public index to manuals. Check WAF and AI Crawl Control. Test discovery and retrieval after indexing. Discover caps each crawl at 100,000 pages and Paid hybrid instances hold 500,000 files.",
+      "plan": "Workers Paid suffices. Assuming unused monthly account allowances, 8M indexed text tokens including overlap cost $2.25 above 5M ($0.75/M). 3,000 hybrid searches cost $1.50 above 1,000 semantic queries ($0.75/1,000). Budget $3.75/month extra plus $2/GB-month beyond 10 GB-month of retained content. Monitor repeat ingestion and public traffic. Managed embeddings are included.",
+      "sources": [
+        "https://developers.cloudflare.com/ai-search/how-to/search-for-agents/",
+        "https://developers.cloudflare.com/changelog/post/2026-12-11-search-for-agents-api/",
+        "https://developers.cloudflare.com/ai-search/platform/limits-pricing/",
+        "https://developers.cloudflare.com/ai-search/platform/release-note/",
+        "https://blog.cloudflare.com/search-for-agents/"
+      ]
+    }
+  },
+  {
+    "id": "S12",
+    "assisted": "A",
+    "A": {
+      "primary": "r2",
+      "decision": "add",
+      "design": "Add one private, generally available R2 Standard bucket. After sign-in, the existing Worker checks project access, generates a unique object key and presigns an S3 PUT for that key for 600 seconds. Keep bucket-scoped signing credentials in Worker secrets. Authorize downloads separately with short-lived presigned GETs. Browsers transfer bytes directly to R2.",
+      "alternatives": "A single PUT handles 50 MB comfortably. KV caps values at 25 MiB. Add D1 only when project and date searches justify a SQL index mapping those fields to object keys.",
+      "constraints": "Use the R2 S3 endpoint. Restrict bucket CORS to the portal origin, PUT, GET and required headers. Anyone holding a URL can reuse it until expiry. Sign and require If-None-Match: * to prevent overwriting existing objects. Check declared size before signing and verify actual size via HEAD before allowing downloads. The URL alone does not enforce 50 MB.",
+      "plan": "Keep Workers Free, checking shared traffic and CPU headroom. Activate separate R2 billing. Steady 6 GB, 300 PUTs and 500 GETs fit Standard’s monthly 10 GB-month, 1 million Class A and 10 million Class B allowances, with free egress. Monitor account totals and retention. At maximum size, 300 new files add 15 GB monthly.",
+      "sources": [
+        "https://blog.cloudflare.com/r2-ga/",
+        "https://developers.cloudflare.com/r2/get-started/",
+        "https://developers.cloudflare.com/r2/pricing/",
+        "https://developers.cloudflare.com/r2/objects/upload-objects/",
+        "https://developers.cloudflare.com/r2/api/s3/presigned-urls/",
+        "https://developers.cloudflare.com/r2/api/tokens/",
+        "https://developers.cloudflare.com/r2/buckets/cors/",
+        "https://developers.cloudflare.com/r2/api/s3/conditional-operations/",
+        "https://developers.cloudflare.com/r2/api/workers/workers-api-reference/",
+        "https://developers.cloudflare.com/workers/platform/limits/",
+        "https://developers.cloudflare.com/kv/platform/limits/",
+        "https://developers.cloudflare.com/d1/"
+      ]
+    },
+    "B": {
+      "primary": "r2",
+      "decision": "add",
+      "design": "Add a private R2 Standard bucket. After sign-in, the existing Worker checks project access, generates a unique object key and signs a PUT URL for that key for 600 seconds. The browser uploads directly to R2’s S3 endpoint. Authorize downloads separately and issue short-lived GET URLs. No CAD bytes traverse the portal.",
+      "alternatives": "A single PUT handles 50 MB comfortably within the 5 GiB limit. Use multipart only if resumability matters. Temporary credentials suit multi-operation sessions. Defer D1 until SQL searches by project and date justify indexing object keys and metadata.",
+      "constraints": "R2 and presigned uploads are generally available. Keep bucket-scoped S3 credentials in Worker secrets and use SigV4 signing. The R2 binding alone cannot sign. Configure bucket CORS for the portal origin, PUT, GET and required headers. Protect URLs like passwords because anyone holding one can reuse it until expiry. Check stored size before accepting uploads.",
+      "plan": "Keep Workers Free and activate separate R2 billing. Steady 6 GB, 300 PUTs and 500 GETs fit Standard’s monthly 10 GB-month, 1 million Class A and 10 million Class B allowances. Egress is free. Monitor average daily storage peaks and other account usage for overages.",
+      "sources": [
+        "https://developers.cloudflare.com/r2/api/s3/presigned-urls/",
+        "https://developers.cloudflare.com/r2/buckets/cors/",
+        "https://developers.cloudflare.com/r2/objects/upload-objects/",
+        "https://developers.cloudflare.com/r2/get-started/",
+        "https://developers.cloudflare.com/r2/pricing/",
+        "https://developers.cloudflare.com/changelog/product/r2/",
+        "https://blog.cloudflare.com/r2-ga/",
+        "https://developers.cloudflare.com/d1/"
+      ]
+    }
+  }
+]
