@@ -1,5 +1,5 @@
 import { mkdir, readdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type * as z from "zod";
 import { makeAction } from "./actions.ts";
 import { canonicalize, type Digest, digest } from "./canonical.ts";
@@ -49,6 +49,42 @@ const MAX_EVENT_BYTES = 64 * 1024;
 const EVENTS_REL = "ledger/events.jsonl";
 const LOCK_REL = "ledger/.lock";
 const PLACEHOLDER: Digest = `sha256:${"0".repeat(64)}`;
+export const LIST_CONCURRENCY = 16;
+
+/** Runs `fn` over `items` with at most `concurrency` in-flight calls, preserving index order and lowest-index error. */
+export async function mapBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let hasError = false;
+  let firstErrorIndex = Infinity;
+  let firstError: unknown;
+
+  async function worker(): Promise<void> {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length || i >= firstErrorIndex) return;
+      try {
+        results[i] = await fn(items[i]!, i);
+      } catch (e) {
+        if (!hasError || i < firstErrorIndex) {
+          hasError = true;
+          firstErrorIndex = i;
+          firstError = e;
+        }
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  if (hasError) throw firstError;
+  return results;
+}
 
 // The only place that maps a record ID to its file (spec §6.3).
 function recordRel(kind: LedgerKind, id: string): string {
@@ -101,27 +137,21 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } = {}): Promise<Ledger> {
   const lockWaitMs = opts.lockWaitMs ?? 5000;
 
-  async function readRecord<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null> {
-    return (await readStored(kind, id))?.record ?? null;
-  }
-
-  /**
-   * A record and whether its raw JSON still hashes to its revision (`intact`). A record edited outside FlarePlan does
-   * not, and a write must never build a new revision on it: the edit would get a fresh revision and an event, and
-   * nothing would report it again. The hash covers the raw object, not the parsed one, which zod may have trimmed.
-   */
-  async function readStored<K extends LedgerKind>(kind: K, id: string): Promise<{ record: RecordOf<K>; intact: boolean } | null> {
-    const rel = recordRel(kind, id);
+  async function readParsed<K extends LedgerKind>(
+    kind: K,
+    id: string,
+    filePath: string,
+    rel: string,
+  ): Promise<{ raw: Record<string, unknown>; record: RecordOf<K> } | null> {
     let text: string;
     try {
-      text = await readFileCapped(await safePath(root.root, rel), MAX_RECORD_BYTES);
+      text = await readFileCapped(filePath, MAX_RECORD_BYTES);
     } catch (e) {
       if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
       throw e;
     }
     const rec = parseJsonObject(text);
     if (!rec) throw new FlareplanError("E_VALIDATION", { path: rel, expected: "a JSON ledger record", got: "invalid_json" });
-    const intact = intactRevision(rec);
     const { _generated, ...body } = rec;
     const r = KINDS[kind].schema.safeParse(body);
     // Name the file, not a pointer: the fix is `flareplan doctor`, not editing one field.
@@ -140,15 +170,33 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
         }),
       });
     }
-    return { record, intact };
+    return { raw: rec, record };
   }
 
-  async function listIds(kind: LedgerKind): Promise<{ dirRel: string; names: string[] }> {
+  async function readRecord<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null> {
+    const rel = recordRel(kind, id);
+    return (await readParsed(kind, id, await safePath(root.root, rel), rel))?.record ?? null;
+  }
+
+  /**
+   * A record and whether its raw JSON still hashes to its revision (`intact`). A record edited outside FlarePlan does
+   * not, and a write must never build a new revision on it: the edit would get a fresh revision and an event, and
+   * nothing would report it again. The hash covers the raw object, not the parsed one, which zod may have trimmed.
+   */
+  async function readStored<K extends LedgerKind>(kind: K, id: string): Promise<{ record: RecordOf<K>; intact: boolean } | null> {
+    const rel = recordRel(kind, id);
+    const parsed = await readParsed(kind, id, await safePath(root.root, rel), rel);
+    if (!parsed) return null;
+    return { record: parsed.record, intact: intactRevision(parsed.raw) };
+  }
+
+  async function listIds(kind: LedgerKind): Promise<{ dirRel: string; dirPath: string; names: string[] }> {
     const dirRel = `ledger/${KINDS[kind].dir}`;
+    const dirPath = await safePath(root.root, dirRel);
     try {
-      return { dirRel, names: (await readdir(await safePath(root.root, dirRel))).sort() };
+      return { dirRel, dirPath, names: (await readdir(dirPath)).sort() };
     } catch (e) {
-      if (errno(e) === "ENOENT") return { dirRel, names: [] };
+      if (errno(e) === "ENOENT") return { dirRel, dirPath, names: [] };
       throw e;
     }
   }
@@ -242,14 +290,13 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
     read: readRecord,
 
     async list<K extends LedgerKind>(kind: K): Promise<RecordOf<K>[]> {
-      const { names } = await listIds(kind);
+      const { dirRel, dirPath, names } = await listIds(kind);
       const ids = names.filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)).filter((id) => isIdOf(id, KINDS[kind].prefix));
-      const out: RecordOf<K>[] = [];
-      for (const id of ids) {
-        const rec = await readRecord(kind, id);
-        if (rec) out.push(rec);
-      }
-      return out;
+      const records = await mapBounded(ids, LIST_CONCURRENCY, async (id) => {
+        const parsed = await readParsed(kind, id, join(dirPath, `${id}.json`), `${dirRel}/${id}.json`);
+        return parsed?.record ?? null;
+      });
+      return records.filter((r): r is RecordOf<K> => r !== null);
     },
 
     async write(kind, content, opts) {

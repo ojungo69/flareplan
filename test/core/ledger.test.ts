@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
+import { Hash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { digest } from "../../src/core/canonical.ts";
 import { FlareplanError } from "../../src/core/errors.ts";
-import { GENERATED, openLedger, type RecordContent } from "../../src/core/ledger.ts";
+import { GENERATED, LIST_CONCURRENCY, mapBounded, openLedger, type RecordContent } from "../../src/core/ledger.ts";
 import { acquireLock } from "../../src/core/lock.ts";
 import { buildEnvelope, printEnvelope } from "../../src/core/output.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
@@ -439,5 +440,116 @@ describe("separate processes", () => {
     expect(outcomes.sort()).toEqual(["E_REVISION_CONFLICT", "ok"]);
     expect(await ledger.verify()).toEqual([]);
     expect((await ledger.events()).length).toBe(2);
+  });
+});
+
+describe("concurrent list and read optimization", () => {
+  it("skips revision hashing during list and read while keeping it in verify", async () => {
+    const ledger = await openLedger(root);
+    for (const id of ["SF-hash-c", "SF-hash-a", "SF-hash-b"]) {
+      await ledger.write("SourceFact", fact({ id }), { expectRevision: null, actor: "flareplan", now: NOW });
+    }
+    const spy = vi.spyOn(Hash.prototype, "digest");
+    try {
+      const listed = await ledger.list("SourceFact");
+      expect(listed.map((r) => r.id)).toEqual(["SF-hash-a", "SF-hash-b", "SF-hash-c"]);
+      expect(await ledger.read("SourceFact", "SF-hash-b")).toMatchObject({ id: "SF-hash-b" });
+      expect(spy).not.toHaveBeenCalled();
+
+      expect(await ledger.verify()).toEqual([]);
+      expect(spy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("lists more than LIST_CONCURRENCY records in exact sorted ID order", async () => {
+    const ledger = await openLedger(root);
+    const ids = Array.from({ length: LIST_CONCURRENCY * 2 + 4 }, (_, i) => `SF-item-${String(i).padStart(2, "0")}`);
+    for (const id of [...ids].reverse()) {
+      await ledger.write("SourceFact", fact({ id }), { expectRevision: null, actor: "flareplan", now: NOW });
+    }
+    const listed = await ledger.list("SourceFact");
+    expect(listed.map((r) => r.id)).toEqual(ids);
+  });
+
+  it("deterministically throws the error for the lowest sorted ID when multiple records are invalid", async () => {
+    const ledger = await openLedger(root);
+    const valid = await ledger.write("SourceFact", fact({ id: "SF-0-valid" }), { expectRevision: null, actor: "flareplan", now: NOW });
+    const facts = join(root.ledger, "facts");
+    // Pad the earliest invalid file so later invalid files finish reading first under concurrency.
+    await writeFile(join(facts, "SF-a-bad-schema.json"), `${" ".repeat(64 * 1024)}${JSON.stringify({ kind: "SourceFact" })}`);
+    await writeFile(join(facts, "SF-b-bad-json.json"), "{ not json");
+    await writeFile(join(facts, "SF-c-bad-id.json"), JSON.stringify({ ...valid, id: "SF-other-id" }));
+
+    for (let i = 0; i < 5; i++) {
+      const err = await ledger.list("SourceFact").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(FlareplanError);
+      expect((err as FlareplanError).info).toMatchObject({
+        code: "E_VALIDATION",
+        path: "ledger/facts/SF-a-bad-schema.json",
+        got: "bad_schema",
+      });
+    }
+  });
+
+  it("rejects symlinked directories, symlinked record files, and hard-linked record files during concurrent listing", async () => {
+    const ledger = await openLedger(root);
+    for (let i = 0; i < 20; i++) {
+      await ledger.write("SourceFact", fact({ id: `SF-rec-${String(i).padStart(2, "0")}` }), { expectRevision: null, actor: "flareplan", now: NOW });
+    }
+    const facts = join(root.ledger, "facts");
+
+    const symPath = join(facts, "SF-rec-10-link.json");
+    await symlink("SF-rec-00.json", symPath);
+    expect(await codeOf(ledger.list("SourceFact"))).toBe("E_SYMLINK");
+    await rm(symPath);
+
+    const outside = join(base, "outside-secret.json");
+    await writeFile(outside, await readFile(join(facts, "SF-rec-00.json"), "utf8"));
+    const hardPath = join(facts, "SF-rec-10-hard.json");
+    await link(outside, hardPath);
+    expect(await codeOf(ledger.list("SourceFact"))).toBe("E_NOT_ALLOWED");
+    await rm(hardPath);
+
+    const outsideDir = join(base, "outside-decisions");
+    await mkdir(outsideDir);
+    await symlink(outsideDir, join(root.ledger, "decisions"));
+    expect(await codeOf(ledger.list("Decision"))).toBe("E_SYMLINK");
+  });
+
+  it("mapBounded enforces concurrency limit, preserves order, and throws the lowest-index error", async () => {
+    expect(LIST_CONCURRENCY).toBe(16);
+    const items = Array.from({ length: 30 }, (_, i) => i);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const out = await mapBounded(items, 4, async (item) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, (30 - item) % 5));
+      inFlight--;
+      return item * 2;
+    });
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(out).toEqual(items.map((i) => i * 2));
+
+    const started = new Set<number>();
+    const err = await mapBounded(items, 4, async (item) => {
+      started.add(item);
+      if (item === 2) {
+        await new Promise((r) => setTimeout(r, 30));
+        throw new Error("err-2");
+      }
+      if (item === 3) {
+        await new Promise((r) => setTimeout(r, 5));
+        throw new Error("err-3");
+      }
+      await new Promise((r) => setTimeout(r, 15));
+      return item;
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("err-2");
+    expect(started.has(29)).toBe(false);
   });
 });
