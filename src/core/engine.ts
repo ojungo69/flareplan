@@ -42,12 +42,16 @@ const PARTS: Record<ModelPart, (m: Model) => Digest> = {
   inheritance: (m) => digest(m.inheritance),
 };
 
+function ruleInputsDigestWith(rule: Rule, partDigest: (p: ModelPart) => Digest): Digest {
+  return merkle([["rule", digest({ id: rule.id, version: rule.version })], ...rule.reads.map((p) => [`part:${p}`, partDigest(p)] as const)]);
+}
+
 /**
  * Hashes only what the rule reads, plus its ID and version. `now` is never an input itself (only the account
  * snapshot's 7-day stale flag), so the clock alone cannot block reuse.
  */
 export function ruleInputsDigest(rule: Rule, m: Model): Digest {
-  return merkle([["rule", digest({ id: rule.id, version: rule.version })], ...rule.reads.map((p) => [`part:${p}`, PARTS[p](m)] as const)]);
+  return ruleInputsDigestWith(rule, (p) => PARTS[p](m));
 }
 
 export interface CheckCache {
@@ -57,19 +61,26 @@ export interface CheckCache {
 
 /** Results are reused only when a rule's inputs digest is unchanged, and are then marked reused. */
 export async function runChecks(m: Model, rules: readonly Rule[], cache: CheckCache): Promise<CheckResult[]> {
-  const out: CheckResult[] = [];
-  for (const rule of rules) {
-    const d = ruleInputsDigest(rule, m);
-    const cached = await cache.get(rule.id, d);
-    if (cached) {
-      out.push(...cached.map((r) => ({ ...r, inputs_digest: d, reused: true })));
-      continue;
+  const partDigests = new Map<ModelPart, Digest>();
+  const partDigest = (p: ModelPart): Digest => {
+    let d = partDigests.get(p);
+    if (!d) {
+      d = PARTS[p](m);
+      partDigests.set(p, d);
     }
-    const fresh = rule.evaluate(m).map((r) => ({ ...r, inputs_digest: d, reused: false }));
-    await cache.put(rule.id, d, fresh);
-    out.push(...fresh);
-  }
-  return out;
+    return d;
+  };
+  const perRule = await Promise.all(
+    rules.map(async (rule) => {
+      const d = ruleInputsDigestWith(rule, partDigest);
+      const cached = await cache.get(rule.id, d);
+      if (cached) return cached.map((r) => ({ ...r, inputs_digest: d, reused: true }));
+      const fresh = rule.evaluate(m).map((r) => ({ ...r, inputs_digest: d, reused: false }));
+      await cache.put(rule.id, d, fresh);
+      return fresh;
+    }),
+  );
+  return perRule.flat();
 }
 
 const RULE_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
@@ -81,7 +92,7 @@ async function pruneCache(dir: string, keep: string): Promise<void> {
   if (names.length < KEEP_PER_RULE) return;
   const aged = await Promise.all(names.map(async (n) => ({ n, t: (await stat(`${dir}/${n}`).catch(() => null))?.mtimeMs ?? 0 })));
   aged.sort((a, b) => b.t - a.t);
-  for (const { n } of aged.slice(KEEP_PER_RULE - 1)) await unlink(`${dir}/${n}`).catch(() => {});
+  await Promise.all(aged.slice(KEEP_PER_RULE - 1).map(({ n }) => unlink(`${dir}/${n}`).catch(() => {})));
 }
 
 /** privateDir/checks/<rule>/<digest-hex>.json: outside the repo, so a planted cache file cannot skip a check (spec §6.1). */
@@ -107,9 +118,10 @@ export function fileCheckCache(root: StateRoot): CheckCache {
     },
     async put(rule, d, results) {
       const path = await safePath(root.privateDir, rel(rule, d));
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await writeFileAtomic(path, JSON.stringify(results), 0o600);
-      await pruneCache(dirname(path), basename(path)).catch(() => {}); // a failed prune only leaves old files
+      const dir = dirname(path);
+      const created = await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFileAtomic(path, JSON.stringify(results), 0o600, { sync: false });
+      if (created === undefined) await pruneCache(dir, basename(path)).catch(() => {}); // a failed prune only leaves old files
     },
   };
 }
