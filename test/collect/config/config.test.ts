@@ -137,7 +137,7 @@ describe("detectConfig", () => {
       notExamined: [{ item: "wrangler.toml", reason: "not_configured" }, { item: generated, reason: "not_configured" }],
     });
     expect(await loadProjectConfig(repo, { project: "p", config: generated })).toMatchObject({
-      config: { file: generated, candidates: ["wrangler.toml", generated] },
+      config: { file: generated, candidates: [generated] },
     });
   });
 
@@ -164,6 +164,113 @@ describe("detectConfig", () => {
 
   it("an unknown extension in the setting is not chosen", async () => {
     expect((await detectConfig(repo, "wrangler.yaml")).chosen).toBeNull();
+  });
+
+  it("explicit config skips sibling directory traversal", async () => {
+    await writeFile(join(repo, "wrangler.jsonc"), "{}");
+    await mkdir(join(repo, "apps/a"), { recursive: true });
+    await writeFile(join(repo, "apps/a/wrangler.toml"), "");
+    await mkdir(join(repo, "locked"));
+    await chmod(join(repo, "locked"), 0o000);
+    try {
+      expect(await detectConfig(repo, "wrangler.jsonc")).toEqual({
+        chosen: { format: "wrangler-jsonc", file: "wrangler.jsonc" },
+        candidates: ["wrangler.jsonc"],
+      });
+    } finally {
+      await chmod(join(repo, "locked"), 0o755);
+    }
+  });
+
+  it("explicit config rejects escaping and symlinked paths without walking the repo", async () => {
+    await writeFile(join(repo, "wrangler.toml"), 'name = "w"');
+    await symlink(join(repo, "wrangler.toml"), join(repo, "linked.toml"));
+    await mkdir(join(repo, "apps/real"), { recursive: true });
+    await writeFile(join(repo, "apps/real/wrangler.jsonc"), "{}");
+    await symlink(join(repo, "apps/real"), join(repo, "apps/link"));
+
+    for (const bad of ["../wrangler.toml", "/etc/wrangler.toml", "linked.toml", "apps/link/wrangler.jsonc"]) {
+      expect(await detectConfig(repo, bad)).toEqual({
+        chosen: null,
+        candidates: [bad],
+        incompleteReason: "outside_root",
+      });
+      expect(await loadProjectConfig(repo, { project: "p", config: bad })).toEqual({
+        config: null,
+        file: null,
+        notExamined: [{ item: bad, reason: "outside_root" }],
+      });
+    }
+  });
+
+  it("explicit config in an unreadable directory reports reason other", async () => {
+    await mkdir(join(repo, "locked"));
+    await writeFile(join(repo, "locked/wrangler.toml"), 'name = "w"');
+    await chmod(join(repo, "locked"), 0o000);
+    try {
+      if (process.getuid?.() !== 0) {
+        expect(await detectConfig(repo, "locked/wrangler.toml")).toEqual({
+          chosen: null,
+          candidates: ["locked/wrangler.toml"],
+          incompleteReason: "other",
+        });
+        expect(await loadProjectConfig(repo, { project: "p", config: "locked/wrangler.toml" })).toEqual({
+          config: null,
+          file: null,
+          notExamined: [{ item: "locked/wrangler.toml", reason: "other" }],
+        });
+      }
+    } finally {
+      await chmod(join(repo, "locked"), 0o755);
+    }
+  });
+
+  it("explicit config preserves not_configured for missing files", async () => {
+    expect(await detectConfig(repo, "missing/wrangler.jsonc")).toEqual({
+      chosen: { format: "wrangler-jsonc", file: "missing/wrangler.jsonc" },
+      candidates: ["missing/wrangler.jsonc"],
+    });
+    expect(await loadProjectConfig(repo, { project: "p", config: "missing/wrangler.jsonc" })).toEqual({
+      config: null,
+      file: null,
+      notExamined: [{ item: "missing/wrangler.jsonc", reason: "not_configured" }],
+    });
+  });
+
+  it("bounded BFS preserves deterministic candidate ordering across levels", async () => {
+    const dirs = Array.from({ length: 64 }, (_, i) => `pkg-${String(i).padStart(2, "0")}`);
+    await Promise.all(dirs.map((d) => mkdir(join(repo, d, "nested"), { recursive: true })));
+    await Promise.all([
+      writeFile(join(repo, "pkg-50/wrangler.toml"), ""),
+      writeFile(join(repo, "pkg-02/wrangler.jsonc"), "{}"),
+      writeFile(join(repo, "pkg-31/nested/wrangler.json"), "{}"),
+      writeFile(join(repo, "pkg-05/nested/wrangler.toml"), ""),
+    ]);
+    const d = await detectConfig(repo);
+    expect(d).toEqual({
+      chosen: null,
+      candidates: [
+        "pkg-02/wrangler.jsonc",
+        "pkg-50/wrangler.toml",
+        "pkg-05/nested/wrangler.toml",
+        "pkg-31/nested/wrangler.json",
+      ],
+    });
+  });
+
+  it("bounded BFS preserves other precedence over too_large when a directory is unreadable before truncation", async () => {
+    await mkdir(join(repo, "bulk"));
+    await writeFile(join(repo, "wrangler.toml"), "");
+    await Promise.all(Array.from({ length: 2000 }, (_, i) => mkdir(join(repo, "bulk", String(i).padStart(4, "0")))));
+    await chmod(join(repo, "bulk", "0010"), 0o000);
+    try {
+      const d = await detectConfig(repo);
+      if (process.getuid?.() !== 0) {
+        expect(d).toEqual({ chosen: null, candidates: ["wrangler.toml"], incompleteReason: "other" });
+      }
+    } finally {
+      await chmod(join(repo, "bulk", "0010"), 0o755);
+    }
   });
 });
 
