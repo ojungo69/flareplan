@@ -592,7 +592,7 @@ it("finds an unlisted Blog-only alternative from an independent role and does no
   const { requests, result, env, raw } = await run(["--query", "今ある仕組みを補う新しい方法を探したい",
     "--roles", "normalize polarization,archive waveforms projectphrase"], { [BLOG]: blog });
   expect(result.emerging.leads).toMatchObject([
-    { source: "blog", matched_in: "body", relevance: "workload", product_ids: [], role_indexes: [1] },
+    { source: "blog", matched_in: "body", relevance: "workload", product_ids: [], role_indexes: [1], direct_role_indexes: [1] },
   ]);
   expect(env.untrusted.some(u => u.text.includes("Archive waveforms at the edge."))).toBe(true);
   expect(result.options).toEqual([]);

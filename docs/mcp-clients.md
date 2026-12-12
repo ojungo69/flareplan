@@ -6,11 +6,11 @@ the official workers-sdk repository. Search phrases and project code stay local.
 
 ## Choose the runtime
 
-From a [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.5.0), use Node.js 22.18 or later
+From a [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.5.1), use Node.js 22.18 or later
 and pnpm 12.28.0. These commands create an installation folder on this machine. They leave agent settings alone.
 
 ```sh
-git clone --depth 1 --branch v0.5.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.5.1 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -242,7 +242,9 @@ ga_only: true
 The advice tool considers the most recent 50 Wrangler release entries, the Blog and Developer Changelog
 windows, and shows up to two matches per source. It searches the original goal and each job separately.
 In `emerging.leads`, `role_indexes` lists the jobs that matched the visible title or excerpt, starting at zero.
-The second slot favors a job missing from the first. An empty `product_ids` can mean a service is still
+The subset `direct_role_indexes` identifies jobs whose own technical terms appeared there. A word variant
+or adjacent pair can match. Other jobs may have matched through a related term or translation. Check the
+excerpt for scope and verify the feature in current documentation. The second slot favors a job missing from the first. An empty `product_ids` can mean a service is still
 unlisted or a name is ambiguous. Read the article before attributing a feature to a product.
 Archive runs look for relevant product names and job phrases in official sitemap URLs.
 Search terms are matched locally. For a wider search or additional archive pages

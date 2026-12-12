@@ -355,3 +355,113 @@ it.each(["lunar-telemetry", "lunar telemetry"])("matches spaces and hyphens in o
   expect(result.leads).toMatchObject([{ role_indexes: [0] }, { role_indexes: [0] }]);
   expect(result.sources.find(s => s.source === "blog")?.matched).toBe(2);
 });
+
+it("preserves two jobs with direct evidence when a related phrase in a newer article competes", async () => {
+  const blog = feed(
+    item("incidental", "New results on inference performance", "We benchmarked the engine in an isolated environment."),
+    item("git", "Storing history", "Several commits travel in a packfile."),
+    item("shell", "Sandbox now available", "Each session runs its own isolated shell.").replace(date, "2026-04-13T00:00:00Z"),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [product("sandbox", "Sandbox")],
+    "開発環境の選択", { ...options, topics: ["sandbox"], current: ["sandbox"], roles: ["isolated shell execution", "packfiles"] });
+  const articles = result.leads.map(l => result.untrusted.find(u => u.source === l.url_ref)?.text);
+  expect(articles.toSorted()).toEqual([site + "git/", site + "shell/"]);
+  expect(result.sources.find(s => s.source === "blog")).toMatchObject({ matched: 3, shown: 2 });
+  expect(result.leads.map(l => l.direct_role_indexes).flat().toSorted()).toEqual([0, 1]);
+});
+
+it("quotes the directly requested job in the body even if the headline contains a broader term", async () => {
+  const blog = feed(item("terminal", "Work in an isolated environment", "Background. ".repeat(70) + "The isolated-shell interface is new."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "A project", { ...options, roles: ["isolated shell execution"] });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", direct_role_indexes: [0], role_indexes: [0] }]);
+  expect(result.untrusted.find(t => t.source === result.leads[0]?.excerpt_ref)?.text).toContain("isolated-shell interface");
+});
+
+it("retains a related lead without labelling it as a direct role match", async () => {
+  const blog = feed(item("new", "Introducing a new runtime", "Run untrusted code in an isolated environment."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "A project", { ...options, roles: ["isolated shell execution"] });
+  expect(result.leads).toMatchObject([{ source: "blog", role_indexes: [0], direct_role_indexes: [], product_ids: [] }]);
+});
+
+it("retains direct evidence for two jobs even without matching product IDs", async () => {
+  const blog = feed(
+    item("another", "New feature", "Work in an isolated environment."),
+    item("unlisted", "Introducing Blue Sky", "Enable isolated-shell execution on demand."),
+    item("history", "New feature", "Store each packfile in a private archive."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Check options", {
+    ...options, roles: ["packfiles", "isolated shell execution"],
+  });
+  expect(result.leads).toHaveLength(2);
+  expect(result.leads.map(l => l.direct_role_indexes).flat().toSorted()).toEqual([0, 1]);
+  expect(result.leads.every(l => l.product_ids.length === 0)).toBe(true);
+});
+
+it("retains indirect Japanese discovery and labels only visible words as direct", async () => {
+  const blog = feed(item("reader", "A new runtime", "Execute untrusted code in an isolated environment."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "候補を探す", {
+    ...options, roles: ["信頼できないコード", "isolated environment"],
+  });
+  expect(result.leads).toMatchObject([{ role_indexes: [0, 1], direct_role_indexes: [1] }]);
+});
+
+it("keeps a single translated word indirect even if it is the only English lookup term", async () => {
+  const blog = feed(item("images", "New image support"));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "調べたい", { ...options, roles: ["画像"] });
+  expect(result.leads).toMatchObject([{ role_indexes: [0], direct_role_indexes: [] }]);
+});
+
+it.each([
+  ["isolated code execution", "isolated-code execution"],
+  ["Git repositories", "Git repositories"],
+  ["search for agents", "search-for-agents"],
+  ["search-for-agents", "Search for Agents"],
+  ["isolated-code-execution", "isolated code execution"],
+])("recognizes a requested technical phrase even if common words or plurals break the token pairs (%s)", async (role, wording) => {
+  const blog = feed(item("job", "New approach", "Now available for " + wording + "."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "A project", { ...options, roles: [role] });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", direct_role_indexes: [0] }]);
+});
+
+it("prefers the requested technical phrase to a longer related expression in the same story", async () => {
+  const blog = feed(item("jobs", "Use an isolated environment", "Background. ".repeat(55) + "New isolated code execution."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Explore options", {
+    ...options, roles: ["isolated code execution"],
+  });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", direct_role_indexes: [0] }]);
+  expect(result.untrusted.find(t => t.source === result.leads[0]?.excerpt_ref)?.text).toContain("New isolated code execution");
+});
+
+it("covers both release example roles before using the spare slot for a related article", async () => {
+  const blog = feed(
+    item("benchmark", "New study", "We run an isolated environment."),
+    item("runtime", "Smaller team", "Use isolated code execution for the task."),
+    item("history", "Launching today", "Keep Git repositories for each customer."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Two jobs", {
+    ...options, roles: ["isolated code execution", "Git repositories"],
+  });
+  const rows = result.leads.map(l => [result.untrusted.find(u => u.source === l.url_ref)?.text, l.direct_role_indexes]);
+  expect(rows).toHaveLength(2);
+  expect(rows).toContainEqual([site + "history/", [1]]);
+  expect(rows).toContainEqual([site + "runtime/", [0]]);
+});
+
+it.each([
+  ["long-term memory", "Agent memory across conversations is now available."],
+  ["multi-step", "Workflows can resume after an approval."],
+  ["user-supplied code", "Run untrusted code in a new environment."],
+])("keeps related leads triggered by the original hyphenated keyword %s", async (role, body) => {
+  const blog = feed(item("topic", "New capability", body));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Look for options", { ...options, roles: [role] });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", role_indexes: [0], direct_role_indexes: [] }]);
+});
+
+it("handles original and spaced vocabulary in the same role without mixing their evidence", async () => {
+  const blog = feed(
+    item("related", "New capability", "Agent memory across conversations is now available."),
+    item("direct", "New capability", "Long term memory can be configured."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Find options", { ...options, roles: ["long-term memory"] });
+  expect(result.leads.map(l => l.direct_role_indexes)).toEqual([[0], []]);
+});

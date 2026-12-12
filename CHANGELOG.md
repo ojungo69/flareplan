@@ -6,6 +6,15 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-13
+
+### Fixed
+
+- Prefer a direct match for the requested job over an incidental mention of a related term when
+  choosing announcement excerpts. Check a second job independently. The `direct_role_indexes`
+  in each lead identify matches on words from the role itself. The existing `role_indexes`
+  still include related terms and translations.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added
@@ -427,7 +436,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/ojungo69/flareplan/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/ojungo69/flareplan/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ojungo69/flareplan/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ojungo69/flareplan/compare/v0.2.0...v0.3.0

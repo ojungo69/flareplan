@@ -66,8 +66,15 @@ function articlePhrase(topics: Set<string>, text: string) {
   }
 }
 
+// Both forms can name catalog capabilities. Keep the original terms for direct matches.
+function lookupCapabilities(terms: ReturnType<typeof goalQuery>) {
+  const spaced = terms.phrase.replaceAll(/(?<=[a-z0-9])-(?=[a-z0-9])/gi, " ");
+  if (spaced === terms.phrase) return terms.capabilities;
+  return new Set([...terms.capabilities, ...goalQuery(spaced).capabilities]);
+}
+
 // Prefer an explicit phrase or product name over separate words scattered across a long post.
-function taskPatterns(terms: ReturnType<typeof goalQuery>) {
+function taskPhrases(terms: ReturnType<typeof goalQuery>) {
   const words = [...terms.terms].filter(w => !noise.has(w) && /^(?:[a-z][a-z0-9]{2,}|[a-z]\d|kv)$/i.test(w));
   const phrases = new Set<string>();
   if (words.length === 1 && terms.terms.size <= 3 && words[0]!.length > 3) phrases.add(words[0]!);
@@ -77,11 +84,24 @@ function taskPatterns(terms: ReturnType<typeof goalQuery>) {
     if (included(a) && included(b)) phrases.add(a + " " + b);
   }
   const lexicon = loadLexicon();
-  for (const cap of terms.capabilities) {
-    for (const name of lexicon[cap]?.en ?? []) if ((name.includes(" ") || /^(?:screenshot|thumbnail|transcode|websocket|embedding)s?$/i.test(name)) && !weak.test(name)) phrases.add(name);
+  for (const cap of lookupCapabilities(terms)) {
+    for (const name of lexicon[cap]?.en ?? []) {
+      if (name.includes(" ") || /^(?:screenshot|thumbnail|transcode|websocket|embedding)s?$/i.test(name)) phrases.add(name);
+    }
   }
-  return [...phrases].filter(p => !weak.test(p)).slice(0, 64)
-    .map(p => new RegExp(englishKeyword(p).source.replaceAll(" ", "[ -]"), "i"));
+  return [...phrases].filter(p => !weak.test(p)).slice(0, 64);
+}
+
+// A lexicon phrase can be exactly what was requested, even when a stop word splits the token pairs.
+function taskPatterns(terms: ReturnType<typeof goalQuery>) {
+  const direct: RegExp[] = [];
+  const related: RegExp[] = [];
+  for (const phrase of taskPhrases(terms)) {
+    const pattern = new RegExp(englishKeyword(phrase.replaceAll("-", " ")).source.replaceAll(" ", "[ -]"), "i");
+    const group = pattern.test(terms.phrase) ? direct : related;
+    group.push(pattern);
+  }
+  return { direct, related };
 }
 
 function productPatterns(subjects: string[]) {
@@ -114,9 +134,16 @@ function passage(text: string, at = 0) {
   return untrustedText(wholeTokenPrefix(text.slice(start), UNTRUSTED_TEXT_MAX).trim());
 }
 
+const matches = (patterns: RegExp[], text: string) =>
+  patterns.map(pattern => pattern.exec(text)).filter(hit => hit !== null);
+
+interface Relevance { direct: boolean; matches: number }
+const byRelevance = (a: Relevance, b: Relevance) => Number(b.direct) - Number(a.direct) || b.matches - a.matches;
+
 function taskMatch(query: string, subjects: string[]) {
   const { t, tight } = requestedText(redactSourceText(query));
-  const terms = goalQuery(t.replaceAll(" ", "") === tight ? t : tight);
+  const phrase = t.replaceAll(" ", "") === tight ? t : tight;
+  const terms = goalQuery(phrase);
   const patterns = taskPatterns(terms);
   const topics = new Set([...terms.workloads].filter(([, hit]) => hit.score >= 5).map(([url]) => url));
   const roles = productPatterns(subjects);
@@ -124,16 +151,18 @@ function taskMatch(query: string, subjects: string[]) {
   return (text: string, body: boolean) => {
     if (!text) return;
     const role = productMention(roles, text, body);
-    const phrases = patterns.map(pattern => pattern.exec(text)).filter(hit => hit !== null);
+    const requested = matches(patterns.direct, text);
+    const direct = requested.length > 0;
+    const phrases = direct ? requested : matches(patterns.related, text);
     if (!phrases.length && !role && needsTranslation) {
-      const phrase = articlePhrase(topics, text);
-      if (phrase) phrases.push(phrase);
+      const translated = articlePhrase(topics, text);
+      if (translated) phrases.push(translated);
     }
-    const best = role ?? phrases.toSorted((a, b) => b[0].length - a[0].length)[0];
+    const best = (direct ? undefined : role) ?? phrases.toSorted((a, b) => b[0].length - a[0].length)[0];
     if (!best) return;
     const excerpt = passage(text, best.index);
     const visible = new Set(phrases.map(h => h[0]).filter(term => excerpt.includes(term))).size;
-    return { excerpt, relevance: visible ? "workload" : "product", matches: visible + Number(!!role && excerpt.includes(role[0])) };
+    return { excerpt, direct: direct && visible > 0, relevance: visible ? "workload" : "product", matches: visible + Number(!!role && excerpt.includes(role[0])) };
   };
 }
 
@@ -146,30 +175,33 @@ function ranker(products: IndexedProduct[], query: string, options: Options) {
     const best = (["title", "excerpt", "body"] as const).flatMap(matched_in => searches.flatMap(match => {
       const hit = match(item[matched_in], matched_in === "body");
       return hit?.matches ? [{ ...hit, matched_in }] : [];
-    })).sort((a, b) => b.matches - a.matches)[0];
+    })).toSorted(byRelevance)[0];
     if (!best) return;
     const title = passage(item.title);
     const excerpt = best.matched_in === "title" && item.title.length <= UNTRUSTED_TEXT_MAX ? passage(item.excerpt || item.body) : best.excerpt;
     // A match elsewhere in a long article cannot substantiate the excerpt shown to the agent.
-    const role_indexes = roles.flatMap((match, i) => match(title, false)?.matches || match(excerpt, true)?.matches ? [i] : []);
+    const roleHits = roles.map(match => [match(title, false), match(excerpt, true)]);
+    const role_indexes = roleHits.flatMap((hits, i) => hits.some(h => h?.matches) ? [i] : []);
+    const direct_role_indexes = role_indexes.filter(i => roleHits[i]!.some(h => h?.direct));
     const { product_ids, mentions } = identify(title, excerpt);
     const alternative = !mentions.some(id => familiar.has(id)) || product_ids.some(id => !familiar.has(id));
     const summary = title + " " + excerpt;
     const priority = Number(alternative) * 2 + Number(announcement.test(summary) || revision.test(summary));
     const published = Date.parse(item.date ?? "") || 0;
-    return { ...best, role_indexes, published, source, stable_id: item.stable_id, title, url: item.url, date: item.date, excerpt, product_ids, mentions, priority };
+    return { ...best, role_indexes, direct_role_indexes, published, source, stable_id: item.stable_id, title, url: item.url, date: item.date, excerpt, product_ids, mentions, priority };
   };
 }
 
 type Candidate = NonNullable<ReturnType<ReturnType<typeof ranker>>>;
 function choose(rows: Candidate[]) {
-  const [first, ...rest] = rows.toSorted((a, b) => b.matches - a.matches || b.priority - a.priority || b.published - a.published);
+  const [first, ...rest] = rows.toSorted((a, b) => byRelevance(a, b) || b.priority - a.priority || b.published - a.published);
   const next = rest[0];
   if (!first || !next) return rows;
-  const uncovered = rest.find(c => c.role_indexes.some(i => !first.role_indexes.includes(i)));
+  const uncovered = rest.find(c => c.direct_role_indexes.some(i => !first.direct_role_indexes.includes(i))) ??
+    rest.find(c => c.role_indexes.some(i => !first.role_indexes.includes(i)));
   if (uncovered) return [first, uncovered];
   // An ambiguous mention can still signal repeated coverage. It never identifies a product in the output.
-  const other = rest.find(c => c.matches === next.matches && c.priority === next.priority && !c.mentions.some(id => first.mentions.includes(id)));
+  const other = rest.find(c => byRelevance(c, next) === 0 && c.priority === next.priority && !c.mentions.some(id => first.mentions.includes(id)));
   return [first, other ?? next];
 }
 
@@ -198,14 +230,14 @@ export async function recentOptions(fetcher: Fetcher, products: IndexedProduct[]
     return { ...window, considered: considered[window.source], matched, shown: Math.min(matched, 2) };
   });
   const leads = sources.flatMap(({ source }) => choose(candidates.filter(c => c.source === source))
-    .map(({ stable_id, product_ids, role_indexes, matched_in, title, url, excerpt, date, relevance }, i) => {
+    .map(({ stable_id, product_ids, role_indexes, direct_role_indexes, matched_in, title, url, excerpt, date, relevance }, i) => {
       const ref = `recent.${source}[${i}]`;
       const cite = (field: string, text: string) => {
         const key = ref + "." + field;
         untrusted.push({ source: key, provenance: "documented", text });
         return key;
       };
-      return { source, stable_id, product_ids, role_indexes, matched_in, relevance, ref, title_ref: cite("title", title), url_ref: cite("url", url),
+      return { source, stable_id, product_ids, role_indexes, direct_role_indexes, matched_in, relevance, ref, title_ref: cite("title", title), url_ref: cite("url", url),
         excerpt_ref: excerpt ? cite("excerpt", excerpt) : null, date_ref: date ? cite("date", date) : null };
     }));
   return { sources, leads, actions, untrusted };
