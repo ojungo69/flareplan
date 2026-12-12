@@ -1,6 +1,6 @@
 import sax from "sax";
 import { z } from "zod";
-import type { Fetcher } from "../../core/io.ts";
+import { type Fetcher, readInOrder } from "../../core/io.ts";
 import { digestText } from "../../core/canonical.ts";
 import { markdownBody, wholeTokenPrefix } from "./publication-body.ts";
 import { EXCERPT_WINDOW, type Publication, publicationMetadata } from "./publication-formats.ts";
@@ -74,7 +74,7 @@ function timestamp(value: string): number | null {
 
 function article(body: string, url: string): Publication {
   const metadata = publicationMetadata(body);
-  if (!metadata || metadata.fields.url !== url) return bad();
+  if (metadata?.fields.url !== url) return bad();
   const m = metadata.fields;
   if (typeof m.headline !== "string" || !m.headline.trim() || m.headline.length > 2000 || typeof m.description !== "string" ||
     typeof m.datePublished !== "string" || timestamp(m.datePublished) === null) return bad();
@@ -130,30 +130,35 @@ function addLocators(sitemap: Sitemap, locators: Map<string, number | null>, cou
   }
 }
 
+function compareUrls(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 async function inventory(fetcher: Fetcher, counts: ReadCounts, archive: BlogArchive) {
   const locators = new Map<string, number | null>();
   const map = await readPage(fetcher, counts, "blog_sitemap_index", INDEX, body => parseSitemap(body, true));
   if (!map) return locators;
   const seen = new Set<string>();
-  for (const url of shardUrls(map, archive, counts)) {
+  await readInOrder(shardUrls(map, archive, counts).values(), async url => {
     const part = await readPage(fetcher, counts, "blog_sitemap_shard", url, body => parseSitemap(body, false));
-    if (!part) continue;
-    const fingerprint = digestText(part.rows.map(row => row.loc).sort().join("\n"));
+    if (!part) return;
+    const fingerprint = digestText(part.rows.map(row => row.loc).sort(compareUrls).join("\n"));
     if (seen.has(fingerprint)) {
       issue(counts, "blog_sitemap_shard", "repeated_page");
-      continue;
+      return;
     }
     seen.add(fingerprint);
     archive.shards_read++;
     addLocators(part, locators, counts);
-  }
+  });
   archive.sitemaps_complete = archive.shards_read > 0 && !counts.issues.some(i => i.surface === "blog_sitemap_index" || i.surface === "blog_sitemap_shard");
   if (archive.sitemaps_complete) archive.english_urls = locators.size;
   return locators;
 }
 
 function articleSelection(locators: Map<string, number | null>, feedUrls: ReadonlySet<string>, term: string, page: number) {
-  const candidates = [...locators].filter(([url]) => !feedUrls.has(url)).sort(([a, am], [b, bm]) => (bm ?? -1) - (am ?? -1) || (a < b ? -1 : 1));
+  const candidates = [...locators].filter(([url]) => !feedUrls.has(url)).sort(([a, am], [b, bm]) => (bm ?? -1) - (am ?? -1) || compareUrls(a, b));
   const recent = candidates.slice(0, RECENT_ARTICLES);
   const phrase = term.toLowerCase().trim().replace(/[\s._-]+/g, " ");
   const rest = candidates.slice(RECENT_ARTICLES);
@@ -178,11 +183,13 @@ export async function readBlogArchive(fetcher: Fetcher, counts: ReadCounts, feed
   archive.next_page = nextPage;
   archive.articles_requested = selected.length;
   const records: Publication[] = [];
-  for (let at = 0; at < selected.length; at += 3) {
-    const batch = await Promise.all(selected.slice(at, at + 3).map(([url]) =>
+  const batchSize = 3;
+  const offsets = Array.from({ length: Math.ceil(selected.length / batchSize) }, (_, i) => i * batchSize);
+  await readInOrder(offsets.values(), async at => {
+    const batch = await Promise.all(selected.slice(at, at + batchSize).map(([url]) =>
       readPage(fetcher, counts, "blog_article", url, body => article(body, url))));
     for (const record of batch) if (record) records.push(record);
-  }
+  });
   archive.articles_read = records.length;
   if (archive.english_urls !== null) archive.articles_unread = candidates.length - records.length;
   return { archive, records };

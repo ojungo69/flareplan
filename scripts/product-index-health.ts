@@ -51,12 +51,12 @@ function publicationTime(date: string): number {
   const iso = /^(\d{4}-\d\d-(\d\d))(?=T|$)/.exec(date);
   if (iso) {
     const day = new Date(iso[1] + "T00:00:00Z");
-    return day.getUTCDate() === Number(iso[2]) ? Date.parse(date) : NaN;
+    return day.getUTCDate() === Number(iso[2]) ? Date.parse(date) : Number.NaN;
   }
   const named = /\b(?:(\d{1,2}) [A-Z][a-z]{2} \d{4}|[A-Z][a-z]{2} (\d{1,2}), \d{4})\b/.exec(date);
-  if (!named) return NaN;
+  if (!named) return Number.NaN;
   const midnight = new Date(named[0] + " 00:00:00 GMT");
-  if (midnight.getUTCDate() !== Number(named[1] ?? named[2])) return NaN;
+  if (midnight.getUTCDate() !== Number(named[1] ?? named[2])) return Number.NaN;
   return date === named[0] ? midnight.getTime() : Date.parse(date);
 }
 

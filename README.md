@@ -12,7 +12,7 @@ FlarePlan runs locally as a **plugin for Codex, Claude Code, Grok Build or Antig
 
 ## Install
 
-Use Node.js 22.18 or later. To run the plugins directly from this release, clone the public tag and expose its two launchers in the terminal that will start your agent. The checkout needs pnpm, at the version declared in `package.json`.
+Use Node.js 22.18 or later. To run the plugins directly from this release, clone the public tag and expose its two launchers in the terminal that will start your agent. This tag uses pnpm 12.28.0, as pinned in `package.json`.
 
 ```sh
 git clone --depth 1 --branch v0.4.0 https://github.com/ojungo69/flareplan.git

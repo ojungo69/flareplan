@@ -67,7 +67,7 @@ function articleLines(input: string, title: string): { paragraphs: string[]; end
 
 /** Official Markdown sometimes places the title only in front matter and starts the body with navigation links. */
 export function markdownBody(markdown: string, title: string): BodyText {
-  let input = markdown.slice(0, BODY_INPUT_LIMIT).replace(/\r\n/g, "\n");
+  let input = markdown.slice(0, BODY_INPUT_LIMIT).replaceAll("\r\n", "\n");
   if (input.startsWith("---\n")) {
     const end = input.indexOf("\n---\n", 3);
     if (end === -1) return { text: "", truncated: true };

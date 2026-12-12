@@ -12,7 +12,7 @@ FlarePlan は、プロジェクトの要件から Cloudflare のサービスを�
 
 ## インストール
 
-Node.js 22.18 以降と、`package.json` に記載したバージョンの pnpm を使います。公開タグから直接使うには、エージェントを起動するターミナルで次を実行します。
+このタグは Node.js 22.18 以降と pnpm 12.28.0 で使えます。公開タグから直接使うには、エージェントを起動するターミナルで次を実行します。
 
 ```sh
 git clone --depth 1 --branch v0.4.0 https://github.com/ojungo69/flareplan.git

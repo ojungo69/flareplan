@@ -1,5 +1,5 @@
 import { digestText } from "../../core/canonical.ts";
-import type { Fetcher } from "../../core/io.ts";
+import { type Fetcher, readInOrder } from "../../core/io.ts";
 import { shownText, UNTRUSTED_TEXT_MAX } from "../../core/output.ts";
 import { escapeRe } from "../../core/redact.ts";
 import { type BlogArchive, readBlogArchive } from "./blog-archive.ts";
@@ -132,16 +132,16 @@ function publicationPage(body: string, parse: (body: string) => RecordRead[], ch
 
 async function changelogArchive(fetcher: Fetcher, window: SourceWindow, pattern: RegExp | null, seen: Seen, offset: number): Promise<ChangelogArchive> {
   const archive: ChangelogArchive = { kind: "changelog_pages", page_limit: CHANGELOG_PAGES, pages_requested: 0, pages_read: 0 };
-  for (let i = 2; i <= CHANGELOG_PAGES; i++) {
+  const urls = Array.from({ length: CHANGELOG_PAGES - 1 }, (_, i) => CHANGELOG + (i + 2) + "/");
+  await readInOrder(urls.values(), async url => {
     archive.pages_requested++;
-    const url = CHANGELOG + i + "/";
     const page = await readPage(fetcher, window, "changelog_page", url, body => publicationPage(body, changelogEntries, url));
-    if (!page) continue;
+    if (!page) return;
     const added = collect(window, page.records, pattern, seen, "changelog_page", offset);
     if (!added && page.records.some(r => r && seen.keys.has(r.key))) issue(window, "changelog_page", "repeated_page");
     else if (!page.complete) issue(window, "changelog_page", "incomplete_page");
     else archive.pages_read++;
-  }
+  });
   return archive;
 }
 
