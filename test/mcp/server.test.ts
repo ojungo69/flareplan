@@ -63,6 +63,21 @@ async function refused(client: Client, name: string, args: Record<string, unknow
 }
 
 describe("local MCP stdio", () => {
+  it("rechecks public catalog sources only with network access and a query", async () => {
+    const request = { products: ["d1"], query: "prevent double booking", verify: true };
+    const offline = await connect();
+    expect((await call(offline, "compare", request)).e.errors[0]?.code).toBe("E_NOT_ALLOWED");
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    const online = await connect(["--allow-network"]);
+    expect((await call(online, "compare", { products: ["d1"], verify: true })).e.errors[0]?.code).toBe("E_VALIDATION");
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    const { e } = await call(online, "compare", request);
+    expect(e.results[0]).toMatchObject({ items: [{ slug: "d1", fit: "not_assessed", catalog_check: {
+      facts: expect.arrayContaining([expect.objectContaining({ freshness: "unavailable", quote_ref: null })]),
+    } }] });
+    expect(await readdir(tmp)).not.toContain("state");
+  });
+
   it("shows the inferred storage lead in Japanese before opening a project", async () => {
     const client = await connect();
     const { e } = await call(client, "products", { query: "画像を保存したい", limit: 1 });
@@ -76,7 +91,7 @@ describe("local MCP stdio", () => {
   it.each([false, true])("lists and calls a catalog without a workspace (modern = %s)", async (modern) => {
     const client = await connect([], modern);
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["flareplan_compare", "flareplan_products"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["flareplan_compare", "flareplan_products", "flareplan_recommend"]);
     expect(tools.find((tool) => tool.name === "flareplan_products")?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
     const products = await call(client, "products", { query: "r2", limit: 3 });
     expect(products.error).toBe(false);
@@ -84,6 +99,15 @@ describe("local MCP stdio", () => {
     expect(JSON.stringify(products.e).toLowerCase()).toContain("snapshot");
     const comparison = await call(client, "compare", { products: ["r2", "workers"] });
     expect(comparison.error).toBe(false);
+    const recommendation = await call(client, "recommend", { query: "run generated JavaScript in isolation", workers_plan: "free" });
+    expect(recommendation.error).toBe(false);
+    expect(recommendation.e.results[0]).toMatchObject({ profile: { workers_plan: "free", project: null } });
+    const roles = await call(client, "recommend", { query: "Handle two responsibilities", roles: ["object storage", "image transformation"] });
+    expect(roles.e.results[0]).toMatchObject({ role_searches: [{ index: 0 }, { index: 1 }] });
+    await refused(client, "flareplan_recommend", { query: "test", roles: ["a,b"] });
+    await refused(client, "flareplan_recommend", { query: "test", project: true });
+    await refused(client, "flareplan_recommend", { query: "test", repo });
+    await refused(client, "flareplan_recommend", { query: "test", archive: true });
     expect(JSON.stringify(comparison.e.results)).toContain("workers");
     expect(await readdir(repo)).toEqual([]);
     expect(await readdir(tmp)).not.toContain("attempted-network");
@@ -137,9 +161,38 @@ describe("local MCP stdio", () => {
     expect(started.stderr).toContain("--allow-network");
   });
 
+  it("can pin a read-only advisor without any ledger or project administration tools", async () => {
+    await expect(startupOptions(["--repo", repo, "--advice-repo", repo])).rejects.toThrow("Unknown or repeated option");
+    await expect(startupOptions(["--advice-repo", repo, "--repo", repo])).rejects.toThrow("Unknown or repeated option");
+    const client = await connect(["--advice-repo", repo]);
+    const { tools } = await client.listTools();
+    expect(tools.map(t => t.name).sort()).toEqual(["flareplan_compare", "flareplan_products", "flareplan_recommend"]);
+    expect(tools.every(t => t.annotations?.readOnlyHint)).toBe(true);
+    await refused(client, "flareplan_start", { requirement: "a task" });
+    await refused(client, "flareplan_recommend", { project: true, query: "a task", repo: tmp });
+    const inputs = join(repo, ".flareplan", "inputs");
+    await mkdir(inputs, { recursive: true });
+    await writeFile(join(inputs, "profile.yaml"), "version: 1\nworkers_plan: free\n");
+    const goal = { query: "replay retained events", ga_only: true };
+    expect((await call(client, "recommend", goal)).e.results[0]).toMatchObject({ profile: { project: null, workers_plan: null } });
+    const checked = await call(client, "recommend", { ...goal, project: true });
+    expect(checked.e.results[0]).toMatchObject({ ga_requested: true, profile: { workers_plan: "free", workers_plan_source: "profile" } });
+    expect(await readdir(tmp)).not.toContain("state");
+    expect(await readdir(join(repo, ".flareplan"))).toEqual(["inputs"]);
+    await rename(repo, join(tmp, "old-project"));
+    await mkdir(repo);
+    await refused(client, "flareplan_recommend", { ...goal, project: true });
+    expect(await readdir(repo)).toEqual([]);
+  });
+
   it("pins the workspace and closes every account, process and user-only route", async () => {
     const client = await connect(["--repo", repo]);
     const { tools } = await client.listTools();
+    const advice = await call(client, "recommend", { query: "prevent a double booking", project: true });
+    expect(advice.error).toBe(false);
+    expect(advice.e.results[0]).toMatchObject({ profile: { project: { config: "unavailable" } } });
+    expect(await readdir(repo)).toEqual([]);
+    expect(await readdir(tmp)).not.toContain("state");
     const names = tools.map((tool) => tool.name);
     expect(names).toEqual(expect.arrayContaining(["flareplan_start", "flareplan_discover", "flareplan_answer", "flareplan_status", "flareplan_next", "flareplan_explain", "flareplan_changes", "flareplan_draft", "flareplan_save", "flareplan_submit"]));
     expect(names).not.toEqual(expect.arrayContaining(["flareplan_record_source"]));
@@ -164,10 +217,47 @@ describe("local MCP stdio", () => {
       expect(denied.e.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED" });
       expect(denied.e.errors[0]!.expected).toContain("--allow-network");
     }
+    const denied = await call(client, "changes", { refresh_sources: true });
+    expect(denied.e.errors[0]).toMatchObject({ code: "E_NOT_ALLOWED" });
+    expect(denied.e.errors[0]!.expected).toContain("--allow-network");
     const changes = await call(client, "changes", {});
     expect(changes.e.results.at(-1)).toMatchObject({ directory: { status: "offline" } });
     expect(await readdir(tmp)).not.toContain("attempted-network");
   });
+
+  it("rechecks a recorded rejection over stdio after a fresh server starts", async () => {
+    await cp(fileURLToPath(new URL("../../fixtures/workers/booking-kv", import.meta.url)), repo, { recursive: true });
+    const args = ["--repo", repo, "--allow-network"];
+    const first = await connect(args);
+    const key = "booking-write-path";
+    const draft = await call(first, "draft", { key });
+    const row = draft.e.results[0] as { digest: string };
+    const reviewed = await call(first, "submit", { key, expect_digest: row.digest });
+    expect(reviewed.e.errors).toEqual([]);
+    await first.close();
+
+    const how = "https://developers.cloudflare.com/kv/concepts/how-kv-works/";
+    const second = await connect(args, false, { [how]: "# Current guidance\n\nThe previous text has been withdrawn." });
+    const impact = await call(second, "changes", { refresh_sources: true });
+    expect(impact.e.errors).toEqual([]);
+    expect(impact.e.results.at(-1)).toMatchObject({ source_refresh: { facts: expect.arrayContaining([
+      expect.objectContaining({ id: "SF-kv-no-atomic", freshness: "stale" }),
+    ]) } });
+    expect(impact.e.results).toContainEqual(expect.objectContaining({
+      trigger: { fact_changed: "SF-kv-no-atomic" }, previous_reason: "単一の勝者を保証できない。",
+    }));
+    await second.close();
+
+    const third = await connect(["--repo", repo]);
+    const original = (reviewed.e.results[0] as { decision: { id: string; revision: string } }).decision;
+    const explained = await call(third, "explain", { decision: original.id });
+    expect(explained.e.results[0]).toMatchObject({ decision: { id: original.id, revision: original.revision } });
+    const persisted = await call(third, "changes", {});
+    expect(persisted.e.results.at(-1)).not.toHaveProperty("source_refresh");
+    expect(persisted.e.results).toContainEqual(expect.objectContaining({
+      trigger: { fact_changed: "SF-kv-no-atomic" }, previous_reason: "単一の勝者を保証できない。",
+    }));
+  }, 30_000);
 
   it("exposes the source tools only with both permissions and still checks URLs", async () => {
     const client = await connect(["--repo", repo, "--allow-network"]);

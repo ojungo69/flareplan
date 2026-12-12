@@ -1,0 +1,201 @@
+{
+  "workers": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Workers Free and Paid have separate account limits for deployed Workers.",
+    "fact_ids": ["SF-plan-workers-plans", "SF-plan-workers-count"]
+  },
+  "kv": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Workers Free and Paid both include KV.",
+    "fact_ids": ["SF-plan-kv"]
+  },
+  "d1": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Cloudflare lists D1 on Workers Free and Paid.",
+    "fact_ids": ["SF-plan-d1"]
+  },
+  "queues": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Cloudflare lists Queues on Workers Free and Paid.",
+    "fact_ids": ["SF-plan-queues", "SF-plan-queues-plans"]
+  },
+  "durable-objects": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "SQLite-backed Durable Objects are listed on both Workers plans. Free supports only this storage backend.",
+    "fact_ids": ["SF-plan-do-free", "SF-plan-do-paid"]
+  },
+  "workflows": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Workers Free and Paid both include Workflows.",
+    "fact_ids": ["SF-plan-workflows"]
+  },
+  "hyperdrive": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Workers Free and Paid both include Hyperdrive.",
+    "fact_ids": ["SF-plan-hyperdrive"]
+  },
+  "vectorize": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Workers Free and Paid each include a Vectorize allowance.",
+    "fact_ids": ["SF-plan-vectorize"]
+  },
+  "workers-ai": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Workers AI lists both plans. Some models need Workers Paid or prepaid AI Gateway credits.",
+    "fact_ids": ["SF-plan-workers-ai", "SF-plan-workers-ai-models", "SF-plan-workers-ai-credits"]
+  },
+  "browser-run": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Browser Run lists both Workers plans, with limits set by the Workers tier.",
+    "fact_ids": ["SF-plan-browser", "SF-plan-browser-plans"]
+  },
+  "email-service": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Both Workers plans list sending and routing. Free limits outbound mail to verified destination addresses.",
+    "fact_ids": ["SF-plan-email", "SF-plan-email-free"]
+  },
+  "artifacts": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "Cloudflare lists Artifacts for all plans, including both Workers tiers.",
+    "fact_ids": ["SF-plan-artifacts"]
+  },
+  "workers-vpc": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "All Workers plans include Workers VPC during its beta.",
+    "fact_ids": ["SF-plan-workers-vpc"]
+  },
+  "ai-search": {
+    "scope": "workers",
+    "free": "listed",
+    "paid": "listed",
+    "condition": "AI Search lists all plans and sets limits by Workers tier.",
+    "fact_ids": ["SF-plan-ai-search", "SF-plan-ai-search-plans", "SF-status-ai-search"]
+  },
+  "dynamic-workers": {
+    "scope": "workers",
+    "free": "plan_change",
+    "paid": "listed",
+    "condition": "Using Dynamic Workers currently requires Workers Paid.",
+    "fact_ids": ["SF-plan-dynamic-workers"]
+  },
+  "containers": {
+    "scope": "workers",
+    "free": "plan_change",
+    "paid": "listed",
+    "condition": "Running Containers on Cloudflare requires Workers Paid.",
+    "fact_ids": ["SF-plan-containers"]
+  },
+  "sandbox": {
+    "scope": "workers",
+    "free": "plan_change",
+    "paid": "listed",
+    "condition": "Cloudflare Sandboxes running in Containers require Workers Paid.",
+    "fact_ids": ["SF-plan-sandbox", "SF-plan-sandbox-container", "SF-plan-containers"]
+  },
+  "k2": {
+    "scope": "workers",
+    "free": "plan_change",
+    "paid": "listed",
+    "condition": "K2 is in public beta and requires Workers Paid. Workers Free is excluded.",
+    "fact_ids": ["SF-plan-k2", "SF-plan-k2-free"]
+  },
+  "basin-pipelines": {
+    "scope": "workers",
+    "free": "unverified",
+    "paid": "listed",
+    "condition": "Cloudflare lists Basin Pipelines on Workers Paid. Free access is unconfirmed.",
+    "fact_ids": ["SF-plan-basin-pipelines"]
+  },
+  "waiting-room": {
+    "scope": "zone",
+    "free": "plan_change",
+    "pro": "plan_change",
+    "business": "listed",
+    "enterprise": "listed",
+    "condition": "Business and Enterprise zones include one basic waiting room. Free and Pro zones do not support Waiting Room.",
+    "fact_ids": ["SF-plan-waiting-room-plans", "SF-plan-waiting-room", "SF-plan-waiting-room-basic"]
+  },
+  "spectrum": {
+    "scope": "zone",
+    "free": "plan_change",
+    "pro": "additional_purchase",
+    "business": "additional_purchase",
+    "enterprise": "listed",
+    "condition": "Spectrum is unavailable on Free and costs extra on Pro and Business. Enterprise lists Spectrum, with a paid add-on required for custom TCP or UDP applications.",
+    "fact_ids": ["SF-plan-spectrum-plans", "SF-plan-spectrum", "SF-plan-spectrum-custom"]
+  },
+  "load-balancing": {
+    "scope": "separate",
+    "state": "additional_purchase",
+    "condition": "Standard activation of the Load Balancing add-on requires a billing profile and payment confirmation. Enterprise preview terms are outside this check.",
+    "fact_ids": ["SF-plan-load-balancing", "SF-plan-load-balancing-payment"]
+  },
+  "cache/advanced-configuration/cache-reserve": {
+    "scope": "separate",
+    "state": "additional_purchase",
+    "condition": "Cache Reserve needs its own paid plan.",
+    "fact_ids": ["SF-plan-cache-reserve"]
+  },
+  "r2": {
+    "scope": "separate",
+    "state": "listed",
+    "condition": "R2 requires a separate subscription with a free monthly allowance.",
+    "fact_ids": ["SF-plan-r2", "SF-plan-r2-free"]
+  },
+  "images": {
+    "scope": "separate",
+    "state": "listed",
+    "condition": "Images has its own Free tier by default. Images Paid covers transformations and hosted storage.",
+    "fact_ids": ["SF-plan-images-free", "SF-plan-images-paid"]
+  },
+  "turnstile": {
+    "scope": "separate",
+    "state": "listed",
+    "condition": "Turnstile has standalone Free and Enterprise plans.",
+    "fact_ids": ["SF-plan-turnstile", "SF-plan-turnstile-plans", "SF-plan-turnstile-independent"]
+  },
+  "ai-gateway": {
+    "scope": "separate",
+    "state": "listed",
+    "condition": "Cloudflare lists AI Gateway on all plans. This covers gateway access only.",
+    "fact_ids": ["SF-plan-ai-gateway"]
+  },
+  "basin-catalog": {
+    "scope": "separate",
+    "state": "listed",
+    "condition": "Basin Catalog requires an active R2 subscription and a linked payment card.",
+    "fact_ids": ["SF-plan-basin-catalog-subscription", "SF-plan-basin-catalog-card"]
+  },
+  "basin-sql": {
+    "scope": "separate",
+    "state": "listed",
+    "condition": "Basin SQL requires an active R2 subscription and a linked payment card.",
+    "fact_ids": ["SF-plan-basin-sql-subscription", "SF-plan-basin-sql-card"]
+  }
+}

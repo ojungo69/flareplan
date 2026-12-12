@@ -18,6 +18,7 @@ import { next } from "./next.ts";
 import { obligation } from "./obligation.ts";
 import { products } from "./products.ts";
 import { proposal } from "./proposal.ts";
+import { recommend } from "./recommend.ts";
 import { report } from "./report.ts";
 import { req } from "./req.ts";
 import { review } from "./review.ts";
@@ -29,7 +30,7 @@ import { trust } from "./trust.ts";
 /** The command table (spec §13.1): the first CLI word selects the command. Each verb lives in its own file, so
  * CLI commands and the stdio MCP adapter use the same implementations. */
 const TABLE = {
-  help, start, init, inspect, discover, products, catalog, req, proposal, review, check, attest, sources, facts, changes, change, cost, next, explain, "explain-code": explainCode, report, doctor, decision, obligation, suppress, trust,
+  help, start, init, inspect, discover, products, recommend, catalog, req, proposal, review, check, attest, sources, facts, changes, change, cost, next, explain, "explain-code": explainCode, report, doctor, decision, obligation, suppress, trust,
 } satisfies Record<string, Command>;
 export const COMMANDS: Readonly<Record<string, Command>> = TABLE;
 

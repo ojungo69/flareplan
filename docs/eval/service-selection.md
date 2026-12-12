@@ -1,0 +1,111 @@
+# Service selection study
+
+The most useful improvement in these checks was to **split a complex request into short, product-neutral jobs**.
+On 16 additional requests, one conditional design named all the expected services in 4 cases using the original
+wording and 11 when an agent also supplied the jobs. These counts measure candidate discovery. They cannot
+establish whether a deployment is safe, affordable or the best design.
+
+## What did an agent choose?
+
+We ran a small paired study of [12 requests](../../evals/selection/scenarios.json), six in English and six in
+Japanese. Both conditions used the official Cloudflare skill, Docs MCP and isolated public `cf docs search`.
+Both could consult the official documentation, Blog, Changelog and public CLI command search. Docs MCP
+sometimes returned no usable passages. The agents could look up the primary pages directly.
+The second condition also received the output of the FlarePlan release candidate's `recommend --archive`
+for the original request, existing product IDs and Workers plan when known.
+
+| Measure | Official tools | Official tools plus FlarePlan |
+| --- | ---: | ---: |
+| Accepted primary product | 12/12 | 12/12 |
+| Correct keep, add, conditional or partial decision | 12/12 | 12/12 |
+| All required fit details | 12/12 | 12/12 |
+| All specified risks or limits | 11/12 | 12/12 |
+| Required plan checks | 12/12 | 12/12 |
+| Direct evidence for choice and constraint | 12/12 | 12/12 |
+| Listed unsupported claims | 0 | 0 |
+| Weighted points | 118/120 | 120/120 |
+
+Both sets of blinded reviewers arrived at these totals. The only scoring difference was the standard maximum
+retention period in the event-replay scenario. Both answers chose K2, handled repeated delivery and called
+for at least 14 days of retention. The assisted response also stated the 30-day standard maximum.
+See [K2 limits](https://developers.cloudflare.com/k2/platform/limits/) and [delivery guarantees](https://developers.cloudflare.com/k2/reference/delivery-guarantees/).
+
+**This does not demonstrate superiority over the official tools.** In that case the frozen FlarePlan output
+did not even list K2. The agent found it using the same public resources available to the other condition.
+The difference could be normal variation. The starting model already chose the expected primary service in
+every case. Both prompts explicitly encouraged recent alternatives. Neither condition used an account.
+
+We kept the original scores after improving the tool. Only four initial reports contained an accepted primary
+product inside a proposed design. Reviewing the misses led to more precise role detection, prerequisite checks,
+feature-specific evidence and checks of existing resources before proposing additions. We also corrected
+incidental article matches. Current behavior on those 12 public requests is development feedback.
+
+### Per-case points
+
+| Case | Main question | Official | Assisted |
+| --- | --- | ---: | ---: |
+| S01 | Keep an existing global text store | 10 | 10 |
+| S02 | Provision private Git remotes | 10 | 10 |
+| S03 | Process uploads with retries | 10 | 10 |
+| S04 | Control admission for an event | 10 | 10 |
+| S05 | Reuse connections while preserving fresh reads | 10 | 10 |
+| S06 | Ingest and query Iceberg tables | 10 | 10 |
+| S07 | Recover from a bad database import | 10 | 10 |
+| S08 | Replay retained events for independent readers | 8 | 10 |
+| S09 | Check video processing and caption limitations | 10 | 10 |
+| S10 | Wait for approval and resume a process | 10 | 10 |
+| S11 | Make website search discoverable to agents | 10 | 10 |
+| S12 | Permit direct, temporary uploads | 10 | 10 |
+
+The average within-pair difference was +0.17 points on a ten-point scale. We ran one session per condition
+and scenario, with fresh instances of the same model. We alternated which condition went first by scenario.
+Both had the same instructions and a requested budget of four minutes and nine public lookup calls.
+The assisted reports involved additional retrieval across 141 distinct public URLs shared across the 12 runs.
+The word and lookup budgets were instructions to agents. We did not measure or equalize total tokens, latency
+or network cost. All projects were synthetic. The procedure and [scoring records](../../evals/selection/README.md)
+are public. Replaying a recorded evaluation cannot predict how another agent will use the plugin.
+
+## Can the tool surface the right combination?
+
+The offline checks use two different sets of 16 requests. Each has eight Japanese and eight English requests.
+A listing hit requires all target roles in the first five products. A design hit requires them together in
+one option. We do not pool products from different options. These measures check coverage only.
+Merely retaining an existing product in the baseline does not earn a design hit.
+
+| Input and timing | First five | One design | Existing service retained without additions | Input errors |
+| --- | ---: | ---: | ---: | ---: |
+| First set, original run before review | 12/16 | 4/16 | 1/4 | 0 |
+| First set, after reviewing its misses | 15/16 | 15/16 | 4/4 | 0 |
+| First set, revised tool plus role phrases | 15/16 | 15/16 | 4/4 | 0 |
+| Additional set, original requests | 10/16 | 4/16 | 2/4 | 0 |
+| Additional set, requests plus role phrases | 14/16 | 11/16 | 3/4 | 0 |
+
+The first set exposed long requests where a familiar background service crowded out the intended job.
+We used those examples to improve the software, so the revised first-set numbers are regression checks.
+The remaining miss is p08. The frozen target was the Cloudflare One root. The tool chose the more specific
+Access policies entry. We kept the original exact-ID rule.
+
+A separate author wrote the [additional requests](../../evals/selection/transfer.json) without the implementation,
+prior questions or answer labels. The author saw some earlier aggregate results in the session context.
+A fresh agent received only the request, existing services and plan fields, and wrote
+[short role phrases](../../evals/selection/transfer-roles.json) without the expected products or rankings.
+The role-assisted run supplements the original unmodified-request protocol. The original runs on the frozen
+candidate were 10/16 and 4/16. The first role-assisted run was 15/16 and 11/16. After isolating role boundaries
+and fixing scope handling, the listing count fell by one. The table uses the release implementation.
+
+| Additional set | Original first five | With roles | Original designs | With roles |
+| --- | ---: | ---: | ---: | ---: |
+| Japanese | 5/8 | 7/8 | 2/8 | 6/8 |
+| English | 5/8 | 7/8 | 2/8 | 5/8 |
+| Existing service sufficient | 4/4 | 4/4 | 2/4 | 3/4 |
+| Different or specialized service | 2/4 | 4/4 | 1/4 | 4/4 |
+| Multiple services required | 2/4 | 3/4 | 1/4 | 3/4 |
+| Networking, security and identity | 2/4 | 3/4 | 0/4 | 1/4 |
+
+The last category remains difficult. In the additional set, six original requests and eight role-assisted
+requests produced an explicit referral for further research. A referral can coexist with a partial design and
+earns no independent credit. Missing results count as misses. Finding a proposal leaves account checks,
+interoperability, deployment safety, pricing, regional availability and limits open.
+
+For coverage of the live indexes and Blog windows, see the [public source audit](product-coverage.md).
+For the earlier six-task study of review quality, see the [B/C comparison](bc-comparison.md).

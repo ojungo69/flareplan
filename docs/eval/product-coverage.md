@@ -32,24 +32,74 @@ a follow-up Action for every listing-only result.
 [global documentation index](https://developers.cloudflare.com/llms.txt),
 [commercial portfolio](https://www.cloudflare.com/products/).
 
-## Finding a product from a requirement
+### Check the cited facts
 
-On December 12 we searched the same 217-entry snapshot with the v0.4.0 search and the updated search.
-For each capability, we combined its English and Japanese lexicon entries, removed duplicates within that
-capability and looked for at least one corresponding product URL in the first five results. We used the
-updated set of 205 expressions for both runs, including two new Japanese variants. The tagged version found
-a match for 77 expressions and the updated version for 205. The regression runs in
-[`test/discover/catalog.test.ts`](../../test/discover/catalog.test.ts).
+On December 12 at 19:09 UTC, the combined check confirmed 150 distinct quotations across 95 source URLs.
+The 31 products with documented capabilities, gaps or recorded stages cite 101 passages. The 29 products
+with plan mappings cite 51 passages. Three are shared. One more citation covers an integration example. The check compared both passage and context. Two D1 quotes include a text-style selector on an external-link arrow. The displayed version of
+the arrow omits the selector and carries `link_marker_normalized: true`. The original text is still compared
+to the source.
 
-This checks whether the search can retrieve its own catalog entries. It does not measure how often an agent
-chooses a suitable architecture for a new project. The [single-session comparison](bc-comparison.md) tested
-that earlier review workflow with a different protocol.
+`node scripts/product-index-health.ts --evidence` now runs this check alongside the listing probe. The JSON
+artifact reports the number confirmed and lists the IDs and states of any pending citations. A failure to
+confirm one of these passages requires investigation even if all the index pages can be read. This check
+covers product references, plan conditions and the integration examples in [the design list](../../src/discover/choices.ts).
+It leaves the project ledger untouched.
 
-In a live search for `同じ予約枠の二重予約を防ぐ`, the tag returned 29 listings without D1 or Durable Objects.
-The updated search returned D1, Durable Objects and R2 with different conditions. The R2 hint concerns
-creating a key only if it does not already exist. The live comparison of D1, KV and Durable Objects found no
-matching excerpts for that query. All three results kept `fit: "not_assessed"` and an action to inspect the
-documentation.
+For the separate study of architecture choices and the role-by-role lookup, see the
+[service selection study](service-selection.md).
+
+## Shortlist quality
+
+Run `pnpm eval:shortlist` from the checkout. It searches the same 217 listing IDs offline, prints
+the first five matches and gives the exact position of the first expected ID. One request counts at most
+once, including cases with two acceptable products. A product family and a child service have different IDs.
+
+| Input to search | Requests | First result | First three | First five |
+| --- | ---: | ---: | ---: | ---: |
+| Development requests, v0.4.0 | 24 | 1 | 2 | 3 |
+| Development requests, 89c1d03 | 24 | 4 | 5 | 5 |
+| Development requests, v0.5.0 | 24 | 14 | 21 | 21 |
+| Independent requests, v0.4.0 | 28 | 1 | 2 | 3 |
+| Independent requests, 89c1d03 | 28 | 3 | 5 | 6 |
+| Independent requests, v0.5.0 | 28 | 13 | 18 | 20 |
+| Short English topics for the same 28, v0.5.0 | 28 | 18 | 19 | 22 |
+
+The [development sample](../../evals/shortlist/development.json) was written separately from the initial
+implementation. We saw its misses and used them to improve search vocabulary. The second author wrote the
+[independent sample](../../evals/shortlist/independent.json) without access to the vocabulary, code, earlier
+sample or rankings. Both are public synthetic workloads. The second sample has 14 English and 14 Japanese
+requests. It covers 28 distinct targets, including 11 outside the development sample. A matching ID was in the
+first five for 11 English and nine Japanese requests. The workloads differ by language.
+
+A separate agent saw just the 28 requests and wrote one short [English topic](../../evals/shortlist/topics.json)
+for each. A hit appeared in either list for 24 of 28. This can require inspecting ten entries. Four requests
+still missed their exact targets in both searches, involving private interconnect, a WebRTC relay, shared
+secrets and bulk redirects. The relay search returned the more specific `realtime/turn` first. The target
+remained `realtime`, so it counted as a miss. See the [label sources](../../evals/shortlist/README.md).
+
+We compared the search modules from [v0.4.0](https://github.com/ojungo69/flareplan/tree/v0.4.0)
+and [89c1d03](https://github.com/ojungo69/flareplan/tree/89c1d03b06f64ce05945cc2e0c2138b3f2ff27f4)
+using the same listing snapshot. These are retrieval checks. They do not measure architecture quality, agent
+reasoning, the percentage of supported Cloudflare products or an advantage over Cloudflare's official tools.
+
+## From a lead to evidence
+
+The package includes English and Japanese workload phrases for all 217 listing IDs. The live listing indexes
+remain searchable for newly added products. The reviewed capability catalog covers 31 products and 44
+capabilities. Its [vocabulary regression](../../test/discover/catalog.test.ts) checks 587 expressions, counting
+duplicates once per capability. That test checks the tool's own vocabulary independently of the samples above.
+
+For the requirement `同じ予約枠の二重予約を防ぐ`, a live v0.5.0 comparison with `--verify` checked nine
+citations for KV, D1, Durable Objects and R2. The product overviews alone yielded no direct excerpt for the
+Japanese phrase. The cited guides still contained all nine passages in context. These covered a documented
+gap in KV, a conditional D1 write, coordination with a Durable Object and conditional writes to an R2 key.
+All results retained `fit: "not_assessed"`.
+
+The [MCP restart test](../../test/mcp/server.test.ts) records the booking decision, starts a fresh server
+with an altered source fixture, and reads the impact again offline in a third process. It verifies that the
+decision's original reason for rejecting KV travels with the impact. In a separate fixture, the source still
+contains the quote but its context has changed. That case asks for review without asserting the product changed.
 
 ## Blog and release announcements
 
@@ -61,3 +111,33 @@ The same request read 100 Developer Changelog entries across four pages and exam
 
 
 With the query `Workers`, the second Blog archive page read 24 more articles and matched seven. The first five matches and the two at publication offset 5 were available separately. The Blog reported a third archive page. A separate regression followed every continuation of a fixed 57-article fixture through both the CLI and stdio MCP and compared the returned stable IDs.
+
+### Announcements for separate jobs
+
+On December 12 UTC the 0.5.0 release candidate searched from a Japanese request to investigate
+new approaches for a development environment. The original sentence named no product.
+We passed `isolated shell execution` and `packfiles` as separate roles and enabled `--archive`.
+It considered 37 Blog entries, 100 Changelog entries and the first 50 of 500 Wrangler releases.
+Both Blog results matched in the body. The [Git storage article](https://blog.cloudflare.com/scaling-artifacts-to-40-million-repos/)
+matched role 1 and [the Sandboxes announcement](https://blog.cloudflare.com/sandbox-ga/) matched role 0.
+
+During development a Linux article about sandboxing appeared as a product match. Product names now use
+exact word boundaries. Matching roles can still use word variants such as `packfile` for `packfiles`.
+The example demonstrates retrieval. Neither excerpt established the compatibility of the two services.
+
+### Project constraint example
+
+A development check used the request `ビルド環境を使い捨てにして、作業の履歴だけ残したい。`
+with an existing Worker. With no role phrases the report had no proposed design. When we specified
+`isolated code execution` and `Git repositories`, it proposed Sandbox and Artifacts together. Those
+roles introduce a specific interpretation of “history.” Confirm whether the user needs a Git repository
+or only a build log. The original sentence alone does not require Git.
+
+We replayed the three conditions against a shared, in-memory set of 53 public URLs on December 12 UTC.
+The two role-assisted reports each contained 14 current references. Workers Free led to a plan change for
+Sandbox. Workers Paid removed that change. Neither run verified account entitlements. We used the initial
+miss to improve role recognition. This is a regression example outside the independent study.
+
+The [general availability announcement](https://developers.cloudflare.com/changelog/post/2026-04-13-containers-sandbox-ga/)
+covers the products. A [sandbox container](https://developers.cloudflare.com/sandbox/#containers) uses the [Durable Object scheduling policy](https://developers.cloudflare.com/containers/configuration/scheduling-policy/), which is in public beta. The [integration example](https://developers.cloudflare.com/artifacts/examples/sandbox-sdk-artifacts/)
+illustrates a particular SDK workflow. These are three separate questions.

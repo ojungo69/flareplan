@@ -1,0 +1,348 @@
+[
+  {
+    "id": "p01",
+    "language": "en",
+    "category": "keep",
+    "query": "Our word-game app already reads a small JSON file by locale key from a global store. The editor revises the welcome hint on Fridays. The app opens a few thousand times a day, and it’s fine if some players briefly see last week’s hint. Scores and purchases live elsewhere. Can we put the hint in the same store and stay on the free plan without adding a database?",
+    "workers_plan": "free",
+    "zone_plan": "unknown",
+    "existing": [
+      "kv"
+    ],
+    "required": [
+      [
+        "kv"
+      ]
+    ],
+    "rationale": "The hint is small, keyed by locale and read much more often than it changes. KV can reuse the existing lookup path because delayed propagation is acceptable. Total account usage still matters for the free tier.",
+    "sources": [
+      "https://developers.cloudflare.com/kv/concepts/how-kv-works/",
+      "https://developers.cloudflare.com/kv/platform/pricing/"
+    ]
+  },
+  {
+    "id": "p02",
+    "language": "ja",
+    "category": "alternative",
+    "query": "試作品の貸し出し申請は Workers で受け取り、D1 に受付番号を記録しています。次は在庫照会の後、担当者が承認ボタンを押すまで最長3日待ってから発送を依頼したいです。配送会社の API が一時停止したらその工程だけ再試行したい。進捗を毎分ポーリングする仕組みを自作せずに済みますか。",
+    "workers_plan": "paid",
+    "zone_plan": "pro",
+    "existing": [
+      "workers",
+      "d1"
+    ],
+    "required": [
+      [
+        "workflows"
+      ]
+    ],
+    "rationale": "Workflows can checkpoint the completed lookup, pause for an approval event and retry a later dispatch step. The carrier request still needs an idempotency strategy.",
+    "sources": [
+      "https://developers.cloudflare.com/workflows/"
+    ]
+  },
+  {
+    "id": "p03",
+    "language": "ja",
+    "category": "combination",
+    "query": "博物館の解説文から、来館者の質問と言い回しが違っても意味が近い展示を3件返したいです。自前の分かち書きと展示IDは維持します。文章を埋め込みに変換するモデルをクラウドで実行し、その数値を直接登録・更新できる近傍検索用の索引も必要です。どちらも Cloudflare に置きたい。既存の Workers と、開館時間を返す KV はそのまま使います。回答文の生成やサイト巡回は不要です。",
+    "workers_plan": "paid",
+    "zone_plan": "pro",
+    "existing": [
+      "workers",
+      "kv"
+    ],
+    "required": [
+      [
+        "workers-ai"
+      ],
+      [
+        "vectorize"
+      ]
+    ],
+    "rationale": "Workers AI supplies hosted embedding inference. Vectorize lets the app write its own vectors and query similar items while retaining control of exhibit IDs and text preparation.",
+    "sources": [
+      "https://developers.cloudflare.com/vectorize/get-started/embeddings/",
+      "https://developers.cloudflare.com/workers-ai/",
+      "https://developers.cloudflare.com/vectorize/"
+    ]
+  },
+  {
+    "id": "p04",
+    "language": "en",
+    "category": "breadth",
+    "query": "At noon our pottery festival releases workshop slots on a proxied hostname. The booking server can handle only a few hundred people at a time. They are real visitors. Let excess visitors keep their place in line and see an estimated wait, then admit more as people leave. We have a Business zone and one weekend to set this up without touching checkout.",
+    "workers_plan": "unknown",
+    "zone_plan": "business",
+    "existing": [
+      "dns"
+    ],
+    "required": [
+      [
+        "waiting-room"
+      ]
+    ],
+    "rationale": "Waiting Room limits visitor admission before traffic reaches the origin and can display estimated wait times. This is a capacity problem affecting legitimate visitors.",
+    "sources": [
+      "https://developers.cloudflare.com/waiting-room/"
+    ]
+  },
+  {
+    "id": "p05",
+    "language": "en",
+    "category": "alternative",
+    "query": "Workers handles our parts counter, with KV for display labels and R2 for manuals. A round trip to start each new PostgreSQL connection in a distant region is slowing down sales. The existing database must stay in place, and stock checks must always reach it. Can we pool connections across requests while keeping SQL result caching off?",
+    "workers_plan": "paid",
+    "zone_plan": "business",
+    "existing": [
+      "workers",
+      "kv",
+      "r2"
+    ],
+    "required": [
+      [
+        "hyperdrive"
+      ]
+    ],
+    "rationale": "Hyperdrive pools connections to the existing regional PostgreSQL server. Disabling query caching keeps stock reads on the database while retaining pooling.",
+    "sources": [
+      "https://developers.cloudflare.com/hyperdrive/",
+      "https://developers.cloudflare.com/hyperdrive/concepts/query-caching/"
+    ]
+  },
+  {
+    "id": "p06",
+    "language": "ja",
+    "category": "keep",
+    "query": "市民楽団の静的サイトはすでに GitHub と連携して公開しています。次回公演の告知を同じリポジトリ内のブランチからプルリクエストにしたら、本番を変えずに団員が確認できるプレビュー用の URL がほしいです。公開リンクで構いません。今のホスティングを使い続けて、別の検証サーバーは増やさずにできますか。",
+    "workers_plan": "free",
+    "zone_plan": "free",
+    "existing": [
+      "pages"
+    ],
+    "required": [
+      [
+        "pages"
+      ]
+    ],
+    "rationale": "Pages already provides preview deployments for same-repository pull requests on a connected GitHub project. The group accepts a public preview and has no reason to migrate.",
+    "sources": [
+      "https://developers.cloudflare.com/pages/configuration/preview-deployments/"
+    ]
+  },
+  {
+    "id": "p07",
+    "language": "en",
+    "category": "combination",
+    "query": "A survey crew uploads 40 MB map tiles in bursts. We need a new private object store that accepts ordinary S3 PUT and GET, plus a durable buffer of object-created notices. An existing lab machine will pull those notices over HTTP when it has room to process another tile. It can handle duplicates. We cannot run a public callback endpoint or repeatedly list the bucket.",
+    "workers_plan": "paid",
+    "zone_plan": "unknown",
+    "existing": [],
+    "required": [
+      [
+        "r2"
+      ],
+      [
+        "queues"
+      ]
+    ],
+    "rationale": "R2 holds the original tiles and can emit creation events to Queues. An external HTTP pull consumer can request notices at its own pace without exposing an inbound endpoint.",
+    "sources": [
+      "https://developers.cloudflare.com/r2/api/s3/api/",
+      "https://developers.cloudflare.com/r2/buckets/event-notifications/",
+      "https://developers.cloudflare.com/queues/"
+    ]
+  },
+  {
+    "id": "p08",
+    "language": "ja",
+    "category": "breadth",
+    "query": "社内の校正ツールは Cloudflare の DNS でプロキシ済みのホスト名から利用しています。編集部のメンバーだけが会社の Okta でサインインしてから画面を開けるようにしたいです。個別のアカウント管理や VPN の配布は避けたい。アプリの手前で所属グループを判定する方法はありますか。",
+    "workers_plan": "unknown",
+    "zone_plan": "pro",
+    "existing": [
+      "dns"
+    ],
+    "required": [
+      [
+        "cloudflare-one"
+      ]
+    ],
+    "rationale": "Cloudflare One documents Access for a self-hosted web application and supports identity provider groups such as Okta groups in policy rules. The origin must enforce the protected route.",
+    "sources": [
+      "https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/",
+      "https://developers.cloudflare.com/cloudflare-one/access-controls/policies/"
+    ]
+  },
+  {
+    "id": "p09",
+    "language": "ja",
+    "category": "keep",
+    "query": "印刷所の作業用 ZIP を置いている既存のバケットで、入稿から90日を過ぎたファイルを順次自動削除したいです。消える時刻は厳密でなくて大丈夫です。保管義務のある原本は別の場所にあります。削除用の定期ジョブを運用する余裕がないので、今のオブジェクトストレージの設定で対応できますか。",
+    "workers_plan": "unknown",
+    "zone_plan": "unknown",
+    "existing": [
+      "r2"
+    ],
+    "required": [
+      [
+        "r2"
+      ]
+    ],
+    "rationale": "R2 lifecycle rules can expire objects by age. The allowed delay accommodates asynchronous removal, and a separate scheduled process would duplicate a bucket feature.",
+    "sources": [
+      "https://developers.cloudflare.com/r2/buckets/object-lifecycles/"
+    ]
+  },
+  {
+    "id": "p10",
+    "language": "en",
+    "category": "combination",
+    "query": "We use Workers to route requests for a dance competition. Judges in each hall need a single coordinator that orders their edits and broadcasts score changes over WebSockets to the hall display. After each round, staff need a separate shared serverless SQLite database for SQL joins across all halls, performers and final results, even when no hall is active. A short reporting delay is fine. We already handle sign-in.",
+    "workers_plan": "paid",
+    "zone_plan": "pro",
+    "existing": [
+      "workers"
+    ],
+    "required": [
+      [
+        "durable-objects"
+      ],
+      [
+        "d1"
+      ]
+    ],
+    "rationale": "A Durable Object per hall can coordinate connected judges and displays. D1 provides a separate relational dataset for cross-hall queries. Application code must publish finalized results to that dataset.",
+    "sources": [
+      "https://developers.cloudflare.com/durable-objects/best-practices/websockets/",
+      "https://developers.cloudflare.com/durable-objects/",
+      "https://developers.cloudflare.com/d1/"
+    ]
+  },
+  {
+    "id": "p11",
+    "language": "en",
+    "category": "breadth",
+    "query": "Our parcel tracking site already has DNS here and identical HTTPS origins in two regions. If one origin stops returning the expected status and body on its health probe, new traffic should go to the other automatically. The operations team can pay for an add-on. They want to retire the manual record edits without changing the application or buying another origin.",
+    "workers_plan": "unknown",
+    "zone_plan": "pro",
+    "existing": [
+      "dns"
+    ],
+    "required": [
+      [
+        "load-balancing"
+      ]
+    ],
+    "rationale": "Load Balancing combines active endpoint monitoring with failover. The operators need traffic steering as well as health information and have allowed for an add-on.",
+    "sources": [
+      "https://developers.cloudflare.com/load-balancing/"
+    ]
+  },
+  {
+    "id": "p12",
+    "language": "ja",
+    "category": "alternative",
+    "query": "料理教室の会員サイトは Pages、配布用のレシピは R2 です。今度は講師が撮った動画を1本アップロードするだけで、視聴者の回線に合わせて再生中に画質が切り替わるようにしたいです。録画は最大1080pで、会員にだけ有効期限付きの再生リンクを発行します。利用料は払えますが、動画の変換サーバーは管理できません。",
+    "workers_plan": "paid",
+    "zone_plan": "pro",
+    "existing": [
+      "pages",
+      "r2"
+    ],
+    "required": [
+      [
+        "stream"
+      ]
+    ],
+    "rationale": "Stream handles encoding and adaptive playback for uploaded lessons and supports signed viewing links. The existing membership system can control when links are issued.",
+    "sources": [
+      "https://developers.cloudflare.com/stream/",
+      "https://developers.cloudflare.com/stream/viewing-videos/securing-your-stream/"
+    ]
+  },
+  {
+    "id": "p13",
+    "language": "ja",
+    "category": "combination",
+    "query": "工房の作品台帳に写真を追加します。撮影ソフトが S3 API で JPEG の原本を直接読み書きできる非公開のバケットが必要です。既存の Workers で閲覧権限を確認した後、原本のバイト列から幅320pxの透かし入り WebP をその場で返したいです。元画像の公開 URL は作れません。画像変換はマネージド機能に任せたいです。",
+    "workers_plan": "paid",
+    "zone_plan": "business",
+    "existing": [
+      "workers"
+    ],
+    "required": [
+      [
+        "r2"
+      ],
+      [
+        "images"
+      ]
+    ],
+    "rationale": "R2 provides the S3-compatible bucket for the originals. The Images binding can resize and watermark bytes read by the existing Worker and output WebP without a public source URL.",
+    "sources": [
+      "https://developers.cloudflare.com/r2/api/s3/api/",
+      "https://developers.cloudflare.com/images/optimization/binding/"
+    ]
+  },
+  {
+    "id": "p14",
+    "language": "en",
+    "category": "keep",
+    "query": "Our bike library already keeps members, bicycles and loans in one small managed SQLite database. The existing admin application needs one new report that joins those tables and counts late returns by branch once a week. Staff open it on demand and can wait a few seconds. Do we need another service if we want to keep the data in place?",
+    "workers_plan": "free",
+    "zone_plan": "free",
+    "existing": [
+      "d1"
+    ],
+    "required": [
+      [
+        "d1"
+      ]
+    ],
+    "rationale": "D1 supports ordinary relational queries on the existing tables. A modest on-demand report needs no separate reporting store or scheduled export.",
+    "sources": [
+      "https://developers.cloudflare.com/d1/",
+      "https://developers.cloudflare.com/d1/sql-api/sql-statements/"
+    ]
+  },
+  {
+    "id": "p15",
+    "language": "ja",
+    "category": "breadth",
+    "query": "保護猫の譲渡会の問い合わせフォームに自動投稿が増えました。サイトは他社のホスティングのままで、DNS も移せません。フォームに小さなボット対策用のウィジェットを埋め込み、送信時には受け取ったトークンを既存のサーバーで検証したいです。利用者に写真を選ばせるパズルは避けたいです。",
+    "workers_plan": "unknown",
+    "zone_plan": "unknown",
+    "existing": [],
+    "required": [
+      [
+        "turnstile"
+      ]
+    ],
+    "rationale": "Turnstile can be embedded on a site hosted elsewhere without moving traffic to the Cloudflare proxy. The existing backend can perform the required server-side token check.",
+    "sources": [
+      "https://developers.cloudflare.com/turnstile/",
+      "https://developers.cloudflare.com/turnstile/get-started/server-side-validation/"
+    ]
+  },
+  {
+    "id": "p16",
+    "language": "en",
+    "category": "alternative",
+    "query": "Our release checklist needs a screenshot and a PDF of the same public timetable after its JavaScript charts render. The build runner already saves artifacts. I can make two HTTP requests per release, but the runner cannot install Chromium or launch containers. Is there a hosted headless browser option that works without deploying another app?",
+    "workers_plan": "free",
+    "zone_plan": "unknown",
+    "existing": [],
+    "required": [
+      [
+        "browser-run"
+      ]
+    ],
+    "rationale": "Browser Run offers hosted Chrome and HTTP actions for screenshots and PDFs of rendered pages. The existing build runner can retain both outputs.",
+    "sources": [
+      "https://developers.cloudflare.com/browser-run/",
+      "https://developers.cloudflare.com/browser-run/quick-actions/screenshot-endpoint/",
+      "https://developers.cloudflare.com/browser-run/quick-actions/pdf-endpoint/"
+    ]
+  }
+]

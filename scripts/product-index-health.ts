@@ -1,4 +1,9 @@
 import { pathToFileURL } from "node:url";
+import { checkSeedFacts } from "../src/collect/sources/facts.ts";
+import { allPlanFactIds } from "../src/discover/plan-access.ts";
+import { loadCatalog } from "../src/discover/catalog.ts";
+import { designExamples } from "../src/discover/choices.ts";
+import { verifiedPassage } from "../src/discover/catalog-check.ts";
 import { httpFetcher } from "../src/collect/sources/fetcher.ts";
 import { readPublicationWindows, type SourceWindow } from "../src/collect/sources/publications.ts";
 import { readInOrder, type Fetcher } from "../src/core/io.ts";
@@ -7,6 +12,25 @@ import { researchProduct } from "../src/discover/product-research.ts";
 import { readProductIndex, type ProductIndex } from "../src/discover/product-index.ts";
 
 import { indexHealth } from "../src/discover/listing-changes.ts";
+
+/** Recheck claims, gaps, stages, plan conditions and integration examples from the same public pages. */
+export async function auditCatalog(fetcher: Fetcher, now: string) {
+  const { products, capabilities } = loadCatalog();
+  const ids = new Set(products.flatMap(p => [...p.capabilities, ...p.gaps ?? [], p.status].flatMap(c => c.fact_ids)));
+  for (const example of designExamples) ids.add(example.id);
+  const planFacts = allPlanFactIds();
+  for (const id of planFacts) ids.add(id);
+  const checks = await checkSeedFacts(ids, fetcher, now);
+  const unconfirmed = [...ids].flatMap(id => {
+    const check = checks.get(id);
+    if (verifiedPassage(check?.fact)) return [];
+    return [{ id, freshness: check?.fact.freshness ?? "unavailable", needs_review: check?.fact.needs_review ?? false, reason: check?.reason }];
+  });
+  return {
+    healthy: ids.size > 0 && !unconfirmed.length, products: products.length, capabilities: capabilities.length,
+    plan_references: planFacts.length, checked: ids.size, confirmed: ids.size - unconfirmed.length, unconfirmed,
+  };
+}
 
 /** Exercise the same bounded source reader as products compare. Record coverage without copying page content. */
 export async function auditResearch(fetcher: Fetcher, index: ProductIndex, now: string) {
@@ -98,9 +122,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     readPublicationWindows(fetcher, "", { archive: true }),
   ]);
   const report = indexHealth(snapshot, live);
-  const evidence = process.argv.includes("--evidence") ? await auditResearch(fetcher, live, now) : undefined;
+  const full = process.argv.includes("--evidence");
+  const evidence = full ? await auditResearch(fetcher, live, now) : undefined;
+  const catalog = full ? await auditCatalog(fetcher, now) : undefined;
   const publications = publicationHealth(windows);
-  const healthy = report.healthy && publications.healthy;
-  process.stdout.write(JSON.stringify({ ...report, sources: report.sources.map(monitoredIndexSource), healthy, indexes_healthy: report.healthy, checked_at: now, publications, evidence }, null, 2) + "\n");
+  const healthy = report.healthy && publications.healthy && (catalog?.healthy ?? true);
+  process.stdout.write(JSON.stringify({ ...report, sources: report.sources.map(monitoredIndexSource), healthy, indexes_healthy: report.healthy, checked_at: now, publications, evidence, catalog }, null, 2) + "\n");
   if (!healthy) process.exitCode = 1;
 }

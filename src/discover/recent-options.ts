@@ -1,0 +1,205 @@
+import { wholeTokenPrefix } from "../collect/sources/publication-body.ts";
+import { type PublicationText, readPublicationWindows, type SourceWindow } from "../collect/sources/publications.ts";
+import { redactSourceText } from "../collect/sources/public-text.ts";
+import { makeAction } from "../core/actions.ts";
+import type { Fetcher } from "../core/io.ts";
+import { untrustedText, UNTRUSTED_TEXT_MAX } from "../core/output.ts";
+import { escapeRe } from "../core/redact.ts";
+import type { Action, Untrusted } from "../core/schema/actions.ts";
+import { loadCatalog } from "./catalog.ts";
+import { englishKeyword, loadLexicon, requestedText } from "./lexicon.ts";
+import type { IndexedProduct } from "./product-index.ts";
+import { goalQuery } from "./goal.ts";
+import { workloadMatches } from "./workload-terms.ts";
+
+const noise = new Set((
+  "add after allow already also api app application available before build can case change " +
+  "check client cloud code content could create customer customers data deploy developer different each " +
+  "enable end example existing feature free ga generate generated get help include includes independent " +
+  "just keep known like list make manage multiple must need needs new now number " +
+  "one only option page paid plan project provide public queries query receive redacted release " +
+  "require requires role run running same see send separate service set should side still " +
+  "support system table tables through type update use user users want way web without " +
+  "worker workers would"
+).split(" "));
+const weak = /^(?:objects?|requests?|files?|independent|events?|customers|at the same time|roll back|exactly one|concurrent(?:ly)?)$/i;
+const announcement = /\b(?:new|introduc\w+|announc\w+|launch\w*|preview|beta|available|availability)\b/i;
+const revision = /\b(?:deprecat\w+|breaking|remov\w+|migration|support\w*|limit\w*|pricing)\b/i;
+type Source = SourceWindow["source"];
+type Options = { archive: boolean; current: string[]; shortlist: string[]; topics?: string[]; roles?: string[] };
+
+// Preserve case and whole names. A documentation and a commercial listing can share a name.
+function productNames(products: IndexedProduct[]) {
+  const tokens = (s: string) => " " + s.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+  const names = new Map<string, Set<string>>();
+  for (const p of products) {
+    for (const label of [p.name, ...p.aliases]) {
+      const name = tokens(label);
+      if (name.length < 4 || noise.has(name.toLowerCase().trim()) || name.trim() === "AI") continue;
+      const slugs = names.get(name) ?? new Set<string>();
+      names.set(name, slugs.add(p.slug));
+    }
+  }
+  const longestFirst = [...names].sort(([a], [b]) => b.length - a.length);
+  return (title: string, excerpt: string) => {
+    let remaining = tokens(title) + tokens(excerpt);
+    const ids = new Set<string>();
+    const mentions = new Set<string>();
+    for (const [name, slugs] of longestFirst) {
+      if (!remaining.includes(name)) continue;
+      remaining = remaining.replaceAll(name, " | ");
+      for (const id of slugs) {
+        mentions.add(id);
+        if (slugs.size === 1) ids.add(id);
+      }
+    }
+    return { product_ids: [...ids].slice(0, 3), mentions: [...mentions] };
+  };
+}
+
+function articlePhrase(topics: Set<string>, text: string) {
+  if (!topics.size) return;
+  for (const [url, { score, term }] of workloadMatches(text)) {
+    if (!topics.has(url) || score < 5 || weak.test(term)) continue;
+    const hit = englishKeyword(term).exec(text);
+    if (hit) return hit;
+  }
+}
+
+// Prefer an explicit phrase or product name over separate words scattered across a long post.
+function taskPatterns(terms: ReturnType<typeof goalQuery>) {
+  const words = [...terms.terms].filter(w => !noise.has(w) && /^(?:[a-z][a-z0-9]{2,}|[a-z]\d|kv)$/i.test(w));
+  const phrases = new Set<string>();
+  if (words.length === 1 && terms.terms.size <= 3 && words[0]!.length > 3) phrases.add(words[0]!);
+  for (const pair of terms.phrase.matchAll(/\b([a-z0-9]{2,})[ -](?=([a-z0-9]{2,})\b)/g)) {
+    const [a, b] = [pair[1]!, pair[2]!];
+    const included = (word: string) => words.includes(word) || words.includes(word.replace(/s$/, ""));
+    if (included(a) && included(b)) phrases.add(a + " " + b);
+  }
+  const lexicon = loadLexicon();
+  for (const cap of terms.capabilities) {
+    for (const name of lexicon[cap]!.en) if ((name.includes(" ") || /^(?:screenshot|thumbnail|transcode|websocket|embedding)s?$/i.test(name)) && !weak.test(name)) phrases.add(name);
+  }
+  return [...phrases].filter(p => !weak.test(p)).slice(0, 64).map(englishKeyword);
+}
+
+function productPatterns(subjects: string[]) {
+  const names = new Map(loadCatalog().products.map(p => [p.id, p.name]));
+  return subjects.flatMap(id => {
+    const label = names.get(id);
+    if (!label || id === "workers") return [];
+    // Keep the case of short product names. A model version like d1.3 is unrelated to D1.
+    return [new RegExp(`(?<![a-zA-Z0-9])${escapeRe(label)}(?![a-zA-Z0-9]|\\.\\d)`)];
+  });
+}
+
+function describesChange(hit: RegExpExecArray) {
+  const before = hit.input.slice(Math.max(0, hit.index - 60), hit.index);
+  const after = hit.input.slice(hit.index + hit[0].length, hit.index + hit[0].length + 70);
+  return /(?:introduc\w+|launched|announc\w+|new in|releas\w+) (?:cloudflare )?$/i.test(before) ||
+    /^ (?:now |adds? |supports? |is (?:generally )?available|is in beta|introduc|launch|releas|will (?:no longer|support))/i.test(after);
+}
+
+// A clipped word must not turn into a product or role when the agent's visible excerpt is searched again.
+function passage(text: string, at = 0) {
+  let start = Math.max(0, at - 70);
+  while (start > 0 && start < at && !/\s/u.test(text[start - 1]!)) start++;
+  return untrustedText(wholeTokenPrefix(text.slice(start), UNTRUSTED_TEXT_MAX).trim());
+}
+
+function taskMatch(query: string, subjects: string[]) {
+  const { t, tight } = requestedText(redactSourceText(query));
+  const terms = goalQuery(t.replaceAll(" ", "") === tight ? t : tight);
+  const patterns = taskPatterns(terms);
+  const topics = new Set([...terms.workloads].filter(([, hit]) => hit.score >= 5).map(([url]) => url));
+  const roles = productPatterns(subjects);
+  const needsTranslation = !subjects.length && /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(t);
+  return (text: string, body: boolean) => {
+    if (!text) return;
+    const role = roles.map(pattern => pattern.exec(text)).find(hit => hit && (!body || describesChange(hit)));
+    const phrases = patterns.map(pattern => pattern.exec(text)).filter(hit => hit !== null);
+    if (!phrases.length && !role && needsTranslation) {
+      const phrase = articlePhrase(topics, text);
+      if (phrase) phrases.push(phrase);
+    }
+    const best = role ?? phrases.sort((a, b) => b[0].length - a[0].length)[0];
+    if (!best) return;
+    const excerpt = passage(text, best.index);
+    const visible = new Set(phrases.map(h => h[0]).filter(term => excerpt.includes(term))).size;
+    return { excerpt, relevance: visible ? "workload" : "product", matches: visible + Number(!!role && excerpt.includes(role[0])) };
+  };
+}
+
+function ranker(products: IndexedProduct[], query: string, options: Options) {
+  const roles = (options.roles ?? []).map(phrase => taskMatch(phrase, []));
+  const searches = [taskMatch(query, options.topics ?? []), ...roles];
+  const identify = productNames(products);
+  const familiar = new Set([...options.current, ...options.shortlist]);
+  return (source: Source, item: PublicationText) => {
+    const best = (["title", "excerpt", "body"] as const).flatMap(matched_in => searches.flatMap(match => {
+      const hit = match(item[matched_in], matched_in === "body");
+      return hit?.matches ? [{ ...hit, matched_in }] : [];
+    })).sort((a, b) => b.matches - a.matches)[0];
+    if (!best) return;
+    const title = passage(item.title);
+    const excerpt = best.matched_in === "title" && item.title.length <= UNTRUSTED_TEXT_MAX ? passage(item.excerpt || item.body) : best.excerpt;
+    // A match elsewhere in a long article cannot substantiate the excerpt shown to the agent.
+    const role_indexes = roles.flatMap((match, i) => match(title, false)?.matches || match(excerpt, true)?.matches ? [i] : []);
+    const { product_ids, mentions } = identify(title, excerpt);
+    const alternative = !mentions.some(id => familiar.has(id)) || product_ids.some(id => !familiar.has(id));
+    const summary = title + " " + excerpt;
+    const priority = Number(alternative) * 2 + Number(announcement.test(summary) || revision.test(summary));
+    const published = Date.parse(item.date ?? "") || 0;
+    return { ...best, role_indexes, published, source, stable_id: item.stable_id, title, url: item.url, date: item.date, excerpt, product_ids, mentions, priority };
+  };
+}
+
+type Candidate = NonNullable<ReturnType<ReturnType<typeof ranker>>>;
+function choose(rows: Candidate[]) {
+  const [first, ...rest] = rows.sort((a, b) => b.matches - a.matches || b.priority - a.priority || b.published - a.published);
+  const next = rest[0];
+  if (!first || !next) return rows;
+  const uncovered = rest.find(c => c.role_indexes.some(i => !first.role_indexes.includes(i)));
+  if (uncovered) return [first, uncovered];
+  // An ambiguous mention can still signal repeated coverage. It never identifies a product in the output.
+  const other = rest.find(c => c.matches === next.matches && c.priority === next.priority && !c.mentions.some(id => first.mentions.includes(id)));
+  return [first, other ?? next];
+}
+
+/** Rank within each source before applying the output bound. Publication dates never establish launch dates. */
+export async function recentOptions(fetcher: Fetcher, products: IndexedProduct[], query: string, options: Options) {
+  const rank = ranker(products, query, options);
+  const candidates: Candidate[] = [];
+  const considered = { blog: 0, changelog: 0, wrangler: 0 };
+  const archiveTopics = [...(options.topics ?? []), ...(options.roles ?? []).map(redactSourceText)];
+  const windows = await readPublicationWindows(fetcher, "", { archive: options.archive, archiveTopics }, (source, item) => {
+    // Older CLI changelogs can describe the opposite of current behavior. Keep the full counts visible.
+    if (source === "wrangler" && considered.wrangler >= 50) return;
+    considered[source]++;
+    const candidate = rank(source, item);
+    if (candidate) candidates.push(candidate);
+  });
+  const untrusted: Untrusted[] = [];
+  const actions: Action[] = [];
+  const sources = windows.map(({ items, next_offset, ...window }) => {
+    if (window.status !== "ok") actions.push(makeAction("recommend/updates/" + window.source, {
+      kind: "fetch_source", actor: "agent", template: "updates.source-unread", params: { source: window.source, reason: window.reason! },
+      argv: ["recommend", "--query", "<same requirement>", ...(options.archive ? ["--archive"] : [])],
+      doneWhen: "the named publication source reports ok for the same search after access is restored or the reader is updated",
+    }));
+    const matched = candidates.filter(c => c.source === window.source).length;
+    return { ...window, considered: considered[window.source], matched, shown: Math.min(matched, 2) };
+  });
+  const leads = sources.flatMap(({ source }) => choose(candidates.filter(c => c.source === source))
+    .map(({ stable_id, product_ids, role_indexes, matched_in, title, url, excerpt, date, relevance }, i) => {
+      const ref = `recent.${source}[${i}]`;
+      const cite = (field: string, text: string) => {
+        const key = ref + "." + field;
+        untrusted.push({ source: key, provenance: "documented", text });
+        return key;
+      };
+      return { source, stable_id, product_ids, role_indexes, matched_in, relevance, ref, title_ref: cite("title", title), url_ref: cite("url", url),
+        excerpt_ref: excerpt ? cite("excerpt", excerpt) : null, date_ref: date ? cite("date", date) : null };
+    }));
+  return { sources, leads, actions, untrusted };
+}

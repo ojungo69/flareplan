@@ -22,9 +22,15 @@ const sources = [
 const CHANGELOG_PAGES = 4;
 type Source = (typeof sources)[number]["source"];
 type MatchField = "title" | "excerpt" | "body" | null;
+export type PublicationText = Pick<Publication, "title" | "url" | "excerpt" | "date"> & { stable_id: string; body: string };
+interface Search {
+  pattern: RegExp | null;
+  offset: number;
+  visit?: (source: Source, text: PublicationText) => void;
+}
 
 interface ChangelogArchive { kind: "changelog_pages"; page_limit: number; pages_requested: number; pages_read: number }
-export interface PublicationOptions { archive?: boolean; archivePage?: number; publicationOffset?: number }
+export interface PublicationOptions { archiveTopics?: string[]; archive?: boolean; archivePage?: number; publicationOffset?: number }
 export interface SourceWindow extends ReadCounts {
   source: Source;
   status: ReadStatus;
@@ -100,7 +106,22 @@ function unique(window: SourceWindow, raw: RecordRead, seen: Seen, surface: Surf
   return record;
 }
 
-function collect(window: SourceWindow, records: RecordRead[], pattern: RegExp | null | undefined, seen: Seen, surface: Surface, offset: number): number {
+function showMatch(window: SourceWindow, record: Publication, search: Search) {
+  const body = bodyForSearch(window, record);
+  const hit = match(record, search.pattern, body);
+  if (!hit) return;
+  window.matched++;
+  const show = window.matched > search.offset && window.items.length < DISPLAY_LIMIT;
+  if (!show && !search.visit) return;
+  const id = digestText(window.source + "\n" + record.key);
+  // The original RSS-based id remains usable. Its stable_id also identifies the article after it ages out of RSS.
+  const stable_id = window.source === "blog" ? digestText("blog\n" + record.url) : id;
+  const { title, url, date, excerpt } = record;
+  search.visit?.(window.source, { stable_id, title, url, date, excerpt, body });
+  if (show) window.items.push({ id, stable_id, title, url, excerpt: hit.excerpt, date, matched_in: hit.field });
+}
+
+function collect(window: SourceWindow, records: RecordRead[], search: Search | undefined, seen: Seen, surface: Surface): number {
   const remaining = surface === "blog_article" ? records.length : SCAN_LIMIT - window.examined;
   if (records.length > remaining) window.scan_limited = true;
   let added = 0;
@@ -109,15 +130,8 @@ function collect(window: SourceWindow, records: RecordRead[], pattern: RegExp | 
     const record = unique(window, raw, seen, surface);
     if (!record) continue;
     added++;
-    if (pattern === undefined) continue;
-    const hit = match(record, pattern, bodyForSearch(window, record));
-    if (!hit) continue;
-    window.matched++;
-    if (window.matched <= offset || window.items.length >= DISPLAY_LIMIT) continue;
-    const id = digestText(window.source + "\n" + record.key);
-    // The original RSS-based id remains usable. Its stable_id also identifies the article after it ages out of RSS.
-    const stable_id = window.source === "blog" ? digestText("blog\n" + record.url) : id;
-    window.items.push({ id, stable_id, title: record.title, url: record.url, excerpt: hit.excerpt, date: record.date, matched_in: hit.field });
+    if (!search) continue;
+    showMatch(window, record, search);
   }
   return added;
 }
@@ -130,14 +144,14 @@ function publicationPage(body: string, parse: (body: string) => RecordRead[], ch
   return { records, complete: !changelogUrl || metadata !== null };
 }
 
-async function changelogArchive(fetcher: Fetcher, window: SourceWindow, pattern: RegExp | null, seen: Seen, offset: number): Promise<ChangelogArchive> {
+async function changelogArchive(fetcher: Fetcher, window: SourceWindow, search: Search, seen: Seen): Promise<ChangelogArchive> {
   const archive: ChangelogArchive = { kind: "changelog_pages", page_limit: CHANGELOG_PAGES, pages_requested: 0, pages_read: 0 };
   const urls = Array.from({ length: CHANGELOG_PAGES - 1 }, (_, i) => CHANGELOG + (i + 2) + "/");
   await readInOrder(urls.values(), async url => {
     archive.pages_requested++;
     const page = await readPage(fetcher, window, "changelog_page", url, body => publicationPage(body, changelogEntries, url));
     if (!page) return;
-    const added = collect(window, page.records, pattern, seen, "changelog_page", offset);
+    const added = collect(window, page.records, search, seen, "changelog_page");
     if (!added && page.records.some(r => r && seen.keys.has(r.key))) issue(window, "changelog_page", "repeated_page");
     else if (!page.complete) issue(window, "changelog_page", "incomplete_page");
     else archive.pages_read++;
@@ -150,9 +164,10 @@ function status(window: SourceWindow, primaryExamined = 0): ReadStatus {
   return window.examined || primaryExamined ? "partial" : "unavailable";
 }
 
-export function readPublicationWindows(fetcher: Fetcher, term: string, options: PublicationOptions = {}): Promise<SourceWindow[]> {
-  const pattern = term ? new RegExp(escapeRe(term), "iu") : null;
+/** A visitor sees sanitized matches before display pagination, never raw RSS, keys or markup. */
+export function readPublicationWindows(fetcher: Fetcher, term: string, options: PublicationOptions = {}, visit?: Search["visit"]): Promise<SourceWindow[]> {
   const offset = options.publicationOffset ?? 0;
+  const search = { pattern: term ? new RegExp(escapeRe(term), "iu") : null, offset, visit };
   const archivePage = options.archivePage ?? 1;
   return Promise.all(sources.map(async ({ source, url, parse }) => {
     const window: SourceWindow = {
@@ -166,18 +181,18 @@ export function readPublicationWindows(fetcher: Fetcher, term: string, options: 
     // Later Blog pages still verify RSS and exclude its URLs. Only this archive page contributes matches.
     const primary = options.archive && source === "blog" && archivePage > 1 ? { ...window, items: [] } : window;
     if (page) {
-      collect(primary, page.records, primary === window ? pattern : undefined, seen, "primary", offset);
+      collect(primary, page.records, primary === window ? search : undefined, seen, "primary");
       if (!page.complete) issue(window, "primary", "incomplete_page");
     }
     window.primary_status = status(primary);
     window.primary_examined = primary.examined;
     window.primary_scan_limited = primary.scan_limited;
     window.scan_limited = primary.scan_limited;
-    if (options.archive && source === "changelog") window.archive = await changelogArchive(fetcher, window, pattern, seen, offset);
+    if (options.archive && source === "changelog") window.archive = await changelogArchive(fetcher, window, search, seen);
     if (options.archive && source === "blog") {
-      const extended = await readBlogArchive(fetcher, window, seen.urls, term, archivePage);
+      const extended = await readBlogArchive(fetcher, window, seen.urls, options.archiveTopics ?? term, archivePage);
       window.archive = extended.archive;
-      collect(window, extended.records, pattern, seen, "blog_article", offset);
+      collect(window, extended.records, search, seen, "blog_article");
     }
     window.status = status(window, window.primary_examined);
     if (offset + window.items.length < window.matched) window.next_offset = offset + window.items.length;

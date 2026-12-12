@@ -20,7 +20,23 @@ export const HELP = {
     summary: "Answers a requirement's question; links code to it, or removes a link.",
     usage: ["flareplan req answer REQ-… Q-… --value <v>", "flareplan req link REQ-… --code <key>", "flareplan req unlink REQ-… --code <key>"],
   },
-  products: { summary: "Find and compare products from the official Cloudflare indexes with cited material for each option.", usage: ["flareplan products list [--offset N] [--limit N] [--offline]", "flareplan products search --query <requirement> [--offset N] [--limit N] [--offline | --updates | --archive [--archive-page N]] [--publication-offset N]", "flareplan products compare <slug>... [--query <requirement>] [--offline]"] },
+  products: {
+    summary: "Find and compare products from the official Cloudflare indexes with cited material for each option.",
+    usage: [
+      "flareplan products list [--offset N] [--limit N] [--offline]",
+      "flareplan products search --query <requirement> [--offset N] [--limit N] [--offline | --updates | --archive [--archive-page N]] [--publication-offset N]",
+      "flareplan products compare <slug>... [--query <requirement>] [--offline]",
+      "flareplan products compare <slug>... --query <requirement> --verify",
+    ],
+  },
+  recommend: {
+    summary: "Compare project and plan constraints, alternative designs, optional additions and recent Cloudflare announcements.",
+    usage: [
+      "flareplan recommend --query <goal> [--roles <job,job>] [--current <id,id>] [--workers-plan free|paid] [--zone-plan free|pro|business|enterprise] [--ga-only] [--offline | --archive]",
+      "flareplan recommend --project --query <goal> [--repo <directory>] [--offline | --archive]",
+      "flareplan recommend --requirement REQ-… [--query <extra context>] [--offline | --archive]",
+    ],
+  },
   catalog: { summary: "Manage this project's reviewed links between products, capabilities and source facts.", usage: ["flareplan catalog links", "flareplan catalog link <product-slug> --capability <id> --fact <SF-id> (person-only)", "flareplan catalog unlink <product-slug> --capability <id> --fact <SF-id> (person-only)"] },
   discover: { summary: "Compare Cloudflare designs against a requirement and find recent official announcements to investigate.", usage: ["flareplan discover REQ-… [--query <local keywords>] [--offline | --updates | --archive [--archive-page N]] [--grep <term>] [--publication-offset N]"] },
   proposal: {
@@ -67,7 +83,7 @@ export const HELP = {
       "flareplan sources show <url> [--grep <word>]",
     ],
   },
-  changes: { summary: "Impacts on recorded decisions, with optional recent Cloudflare announcements and Wrangler release notes.", usage: ["flareplan changes [--offline | --updates | --archive [--archive-page N]] [--grep <term>] [--publication-offset N]"] },
+  changes: { summary: "Impacts on recorded decisions, with optional recent Cloudflare announcements and Wrangler release notes.", usage: ["flareplan changes [--offline | --refresh-sources] [--updates | --archive [--archive-page N]] [--grep <term>] [--publication-offset N]"] },
   change: { summary: "The agent's verdict on one impact.", usage: ["flareplan change triage IMP-… --verdict <verdict>"] },
   cost: { summary: "A price-list estimate from usage.yaml, never an invoice.", usage: ["flareplan cost [--account]"] },
   report: { summary: "The records as Markdown, JSON or HTML; Actions and exit code as for check without --full.", usage: ["flareplan report [--format md|json|html]"] },

@@ -1,0 +1,583 @@
+[
+  {
+    "id": "S01",
+    "label": "A",
+    "primary": "kv",
+    "decision": "keep",
+    "fit": [
+      "Keep the existing Worker serving store notices from classic Workers KV. Its global caching suits frequent reads and occasional edits."
+    ],
+    "risk": [
+      "Remote readers can see old text for 60 seconds or longer, which fits the lack of a deadline."
+    ],
+    "plan": [
+      "Staying on Free adds no cost. Daily KV use is 40,000 of 100,000 key reads, with a few writes against 1,000 keys written per day. Storage is 20 MB of 1 GB."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/kv/concepts/how-kv-works/",
+      "https://developers.cloudflare.com/kv/platform/pricing/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S01",
+    "label": "B",
+    "primary": "kv",
+    "decision": "keep",
+    "fit": [
+      "Keep the existing Worker serving store notices from standard Workers KV through its binding. KV already caches popular notices globally. A few edits per day and satisfactory response times leave little benefit from migration or another cache.",
+      "Daily KV reads use 40,000 of 100,000"
+    ],
+    "risk": [
+      "Faster propagation solves no current need",
+      "A region can serve older text for 60 seconds or longer. The default cache lifetime is not a delivery guarantee.",
+      "Revisit the design if readers must see changes immediately"
+    ],
+    "plan": [
+      "Stay on Workers Free at no added cost for the stated usage. Daily KV reads use 40,000 of 100,000, storage uses 20 MB of 1 GB, and a few single-key edits fit 1,000 writes per day."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/kv/concepts/how-kv-works/",
+      "https://developers.cloudflare.com/kv/platform/pricing/"
+    ],
+    "unsupported": [],
+    "notes": "Popular notices and daily reads establish the read-heavy use case. The response says faster propagation is unnecessary and makes no delivery guarantee."
+  },
+  {
+    "id": "S02",
+    "label": "A",
+    "primary": "artifacts",
+    "decision": "add",
+    "fit": [
+      "Pin the template commit hash. Have the Worker use the REST API to create an empty private repository per student, then call shallow-fork on that target with the template and hash."
+    ],
+    "risk": [
+      "issue a short-lived write token scoped to their repository",
+      "An ordinary fork retains history"
+    ],
+    "plan": [
+      "Artifacts reached GA on Workers Free on December 10, 2026. The estimates fit without upgrading. Usage is 60 of 100 MB total, 12 of 32 MB per repository and under 300 of 1,000 daily operations."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/artifacts/guides/fork-from-templates/",
+      "https://developers.cloudflare.com/artifacts/platform/pricing/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S02",
+    "label": "B",
+    "primary": "artifacts",
+    "decision": "add",
+    "fit": [
+      "From the backend, create an empty repository per student via REST. POST to that repository’s /shallow-fork endpoint with the template namespace, name and pinned commit SHA."
+    ],
+    "risk": [
+      "After checking ownership, give each student their own HTTPS remote and short-lived, repo-scoped Git credentials for cloning and pushing.",
+      "Use a regular fork only if students need history. Even a default-branch-only fork retains it."
+    ],
+    "plan": [
+      "Artifacts reached GA on Workers Free on December 10, 2026. Your 60 MB total, 12 MB maximum per repo and under 300 operations/day fit 100 MB, 32 MB and 1,000/day respectively."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/artifacts/guides/fork-from-templates/",
+      "https://developers.cloudflare.com/artifacts/platform/pricing/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S03",
+    "label": "A",
+    "primary": "queues",
+    "decision": "add",
+    "fit": [
+      "Configure bucket event notifications for PutObject and CompleteMultipartUpload with prefix incoming/ and suffix .csv. Send metadata to Cloudflare Queues. A push consumer Worker"
+    ],
+    "risk": [
+      "Queues delivers at least once. Use the same bucket plus unique object key as the API idempotency key on every attempt",
+      "After five retries route failures to a dead-letter queue. With four-day default retention, staff can manually pull failures next day"
+    ],
+    "plan": [
+      "Workers Paid includes one million monthly queue operations. 30,000 small notifications need roughly 90,000 operations before retries and dead letters.",
+      "Check shared usage"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/r2/buckets/event-notifications/",
+      "https://developers.cloudflare.com/queues/platform/pricing/"
+    ],
+    "unsupported": [],
+    "notes": "The estimate of 90,000 operations for 30,000 notifications gives the three-per-message cost before additional attempts."
+  },
+  {
+    "id": "S03",
+    "label": "B",
+    "primary": "queues",
+    "decision": "add",
+    "fit": [
+      "Configure R2 bucket notifications for prefix incoming/ and suffix .csv, selecting PutObject and CompleteMultipartUpload. Direct partner uploads trigger a Queue only after completion. A push consumer in the existing Worker"
+    ],
+    "risk": [
+      "Queues delivers at least once. Reuse a deterministic hash of bucket and immutable object key as the API idempotency key across concurrent deliveries, ambiguous timeouts and manual replays.",
+      "Route exhausted messages to a same-jurisdiction dead-letter queue (DLQ).",
+      "Staff inspect the DLQ next morning and replay corrected failures before its four-day default expiry."
+    ],
+    "plan": [
+      "Workers Paid includes one million monthly operations. 30,000 small notifications × three operations ≈ 90,000 before retries, DLQ traffic and other usage."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/r2/buckets/event-notifications/",
+      "https://developers.cloudflare.com/queues/platform/pricing/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S04",
+    "label": "A",
+    "primary": "waiting-room",
+    "decision": "conditional",
+    "fit": [
+      "Enable Waiting Room Advanced on the proxied sale path and use its managed browser page. Schedule a GA event with a start and end time. Begin prequeueing at least five minutes before opening. Enable shuffle_at_event_start to draw positions once"
+    ],
+    "risk": [
+      "Do not commit today.",
+      "Verify the zone tier and signed contract cover Advanced and this volume at zero additional cost. Otherwise decline."
+    ],
+    "plan": [
+      "Workers Paid establishes no zone entitlement. Free and Pro lack Waiting Room. Business and Enterprise include one basic room. Scheduled events require the Enterprise Advanced add-on."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/waiting-room/additional-options/create-events/",
+      "https://developers.cloudflare.com/waiting-room/plans/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S04",
+    "label": "B",
+    "primary": "waiting-room",
+    "decision": "conditional",
+    "fit": [
+      "If covered, enable one Cloudflare Waiting Room on the proxied ticket path. Keep Workers serving the application. Schedule an event with the managed browser page and start pre-queueing at least five minutes before opening. Shuffle the pre-queue once at opening"
+    ],
+    "risk": [
+      "Do not commit today.",
+      "Verify the sale zone is Enterprise with Waiting Room Advanced already contracted, GA scheduled events enabled, and no incremental charges for this traffic.",
+      "Without confirmed coverage, the requirements cannot be promised within budget."
+    ],
+    "plan": [
+      "Workers Paid does not establish zone eligibility.",
+      "Enterprise with Waiting Room Advanced already contracted, GA scheduled events enabled",
+      "Business and standard Enterprise include one basic FIFO room without scheduled events."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/waiting-room/additional-options/create-events/",
+      "https://developers.cloudflare.com/waiting-room/plans/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S05",
+    "label": "A",
+    "primary": "hyperdrive",
+    "decision": "add",
+    "fit": [
+      "Bind one generally available Hyperdrive configuration to the existing Worker, targeting the provider’s public PostgreSQL primary.",
+      "Hyperdrive reuses origin connections near the database"
+    ],
+    "risk": [
+      "Set --caching-disabled before routing traffic.",
+      "Check permissions against the primary in a fresh statement after commit"
+    ],
+    "plan": [
+      "Workers Free includes 100,000 Hyperdrive statements daily at no added charge. 60,000 leaves 40,000 for other usage."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/hyperdrive/concepts/connection-lifecycle/",
+      "https://developers.cloudflare.com/hyperdrive/concepts/query-caching/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S05",
+    "label": "B",
+    "primary": "hyperdrive",
+    "decision": "add",
+    "fit": [
+      "Bind one generally available Hyperdrive configuration to the existing public PostgreSQL primary.",
+      "Create a client per Worker invocation",
+      "Hyperdrive reuses origin connections near PostgreSQL"
+    ],
+    "risk": [
+      "Set --caching-disabled before routing traffic.",
+      "Read permissions directly from the primary in a fresh transaction after commit"
+    ],
+    "plan": [
+      "Workers Free includes 100,000 Hyperdrive statements daily. At 60,000, 40,000 remain for retries and other usage."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/hyperdrive/concepts/connection-lifecycle/",
+      "https://developers.cloudflare.com/hyperdrive/concepts/query-caching/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S06",
+    "label": "A",
+    "primary": "basin-pipelines",
+    "decision": "add",
+    "fit": [
+      "Basin Pipelines binding",
+      "Use a stateless SQL WHERE filter and one Iceberg sink. Enable Basin Catalog on the R2 bucket to manage table metadata."
+    ],
+    "risk": [
+      "Point Spark’s Iceberg REST connector at its URI and warehouse",
+      "Use optional Basin SQL for serverless ad hoc queries against the same tables."
+    ],
+    "plan": [
+      "Workers Paid covers Pipelines.",
+      "20 GB through one filter and up to 50 GB uncompressed delivery cost $0 extra for Pipelines. Transforms and delivery each include 50 GB. Budget separately for R2 storage and requests, Catalog operations beyond one million"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/basin-pipelines/",
+      "https://developers.cloudflare.com/basin-pipelines/platform/pricing/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S06",
+    "label": "B",
+    "primary": "basin-pipelines",
+    "decision": "add",
+    "fit": [
+      "binding to Basin Pipelines. Apply a stateless SQL WHERE filter and write retained rows through an Iceberg sink to R2. Enable Basin Catalog on the bucket to manage metadata"
+    ],
+    "risk": [
+      "point Spark at its standard Iceberg REST endpoint.",
+      "Use optional Basin SQL for occasional serverless queries on the same tables."
+    ],
+    "plan": [
+      "Keep Workers Paid. At 20 GB/month, one filter and one nonexpanding Iceberg sink fit separate 50 GB monthly allowances if available and measured uncompressed. R2 storage and requests still apply. Catalog includes one million operations monthly."
+    ],
+    "evidence": [
+      "https://blog.cloudflare.com/cloudflare-basin/",
+      "https://developers.cloudflare.com/basin-pipelines/platform/pricing/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S07",
+    "label": "A",
+    "primary": "d1",
+    "decision": "keep",
+    "fit": [
+      "No backup job is needed.",
+      "Time Travel automatically retains seven days of history on Free",
+      "select the last clean minute before the import, and restore by timestamp or bookmark."
+    ],
+    "risk": [
+      "Pause all writers",
+      "This overwrites the entire database in place, including legitimate later changes.",
+      "Save the returned undo bookmark"
+    ],
+    "plan": [
+      "seven days of history on Free, covering three days with minute precision.",
+      "120 MB of its 500 MB limit"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/d1/reference/time-travel/",
+      "https://developers.cloudflare.com/d1/platform/limits/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S07",
+    "label": "B",
+    "primary": "d1",
+    "decision": "keep",
+    "fit": [
+      "No backup job is needed.",
+      "D1 Time Travel is generally available and records recovery points automatically.",
+      "last good minute before the import",
+      "restore by timestamp or bookmark."
+    ],
+    "risk": [
+      "pause all writers",
+      "This overwrites the entire database in place, cancels active queries and discards even valid later changes.",
+      "Save the returned undo bookmark"
+    ],
+    "plan": [
+      "Workers Free includes seven days of history at minute precision, covering discovery after three days.",
+      "One 120 MB database fits Free’s ten-database, 500 MB per database"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/d1/reference/time-travel/",
+      "https://developers.cloudflare.com/d1/platform/limits/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S08",
+    "label": "A",
+    "primary": "k2",
+    "decision": "add",
+    "fit": [
+      "Give analytics and quality control separate subscriptions to one stream.",
+      "Give later teams a fresh subscription with start_at.type set to earliest to replay retained records."
+    ],
+    "risk": [],
+    "plan": [
+      "Workers Paid supports the public beta.",
+      "14 days needs about 1.4 GB of the shared 10 GB beta limit.",
+      "K2 billing is currently disabled. Provisional rates"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/k2/features/consume/",
+      "https://developers.cloudflare.com/k2/platform/limits/"
+    ],
+    "unsupported": [],
+    "notes": "The 14-day setting, seven-day default and duplicate handling are correct. The answer omits the standard 30-day maximum. The shared cap indicates competing usage."
+  },
+  {
+    "id": "S08",
+    "label": "B",
+    "primary": "k2",
+    "decision": "add",
+    "fit": [
+      "Give analytics and quality control separate subscriptions to one stream.",
+      "Give each new team a fresh subscription with start_at.type set to earliest."
+    ],
+    "risk": [
+      "Raise retention from seven days to at least 14 (1,209,600 seconds, maximum 30 days).",
+      "Delivery is at least once. Make processing idempotent by event ID"
+    ],
+    "plan": [
+      "Workers Paid qualifies for public beta.",
+      "14 days uses about 1.4 GB. Check available space under the 10 GB account cap.",
+      "K2 billing is currently off. Indicative 30-day K2 cost"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/k2/features/consume/",
+      "https://developers.cloudflare.com/k2/platform/limits/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S09",
+    "label": "A",
+    "primary": "stream",
+    "decision": "partial",
+    "fit": [
+      "Browsers send clips directly to Stream",
+      "Stream handles encoding and adaptive playback.",
+      "generate English captions, translate the timed text separately, then upload Japanese WebVTT as ja."
+    ],
+    "risk": [
+      "previewFirst mode requires eligible inputs up to 1920×1080 or 1080×1920. A 4K upload falls back to standard encoding."
+    ],
+    "plan": [
+      "Workers tier unknown. Confirm a separate Stream subscription.",
+      "Budget $5 for 1,000 stored minutes covering 600, plus $2 for 2,000 delivered minutes, about $7/month against $15 excluding translation."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/stream/",
+      "https://developers.cloudflare.com/stream/uploading-videos/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S09",
+    "label": "B",
+    "primary": "stream",
+    "decision": "partial",
+    "fit": [
+      "directly from the browser to Stream",
+      "Stream handles encoding and adaptive playback",
+      "generate English captions, review the transcript, translate it separately and upload Japanese WebVTT as ja."
+    ],
+    "risk": [
+      "previewFirst mode caps landscape input at 1920×1080. A 4K upload falls back to ordinary encoding"
+    ],
+    "plan": [
+      "Workers tier unknown. Confirm Stream activation and billing separately.",
+      "600 stored minutes need one prepaid 1,000-minute block ($5), plus $2 for 2,000 delivered minutes. About $7/month fits $15, excluding translation"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/stream/",
+      "https://developers.cloudflare.com/stream/uploading-videos/#preview-first-encoding"
+    ],
+    "unsupported": [],
+    "notes": "The landscape limit and explicit 4K fallback establish the requested preview is unavailable. The stated status assumes resolution is the first failed check."
+  },
+  {
+    "id": "S10",
+    "label": "A",
+    "primary": "workflows",
+    "decision": "add",
+    "fit": [
+      "Checkpoint draft creation and publication in separate step.do calls",
+      "fixed 72-hour deadline in D1. Use step.waitForEvent with the remaining time, overriding the 24-hour default.",
+      "matches the pending revision and calls instance.sendEvent.",
+      "Require explicit approval and recheck expiry before every publication attempt."
+    ],
+    "risk": [
+      "On timeout mark expired and stop. Stop on rejection.",
+      "Retry transient failures with bounded exponential backoff and a stable publication idempotency key per revision."
+    ],
+    "plan": [
+      "included in Workers Paid",
+      "2,500 of 500,000 monthly steps. Waiting consumes no CPU.",
+      "Monitor shared requests and CPU"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/workflows/build/events-and-parameters/",
+      "https://developers.cloudflare.com/workflows/reference/pricing/"
+    ],
+    "unsupported": [],
+    "notes": "Waiting for the time remaining until a fixed 72-hour deadline explicitly overrides the default and preserves the cutoff."
+  },
+  {
+    "id": "S10",
+    "label": "B",
+    "primary": "workflows",
+    "decision": "add",
+    "fit": [
+      "Use separate step.do calls for the draft API, D1 updates and publication.",
+      "Set step.waitForEvent to 72 hours explicitly.",
+      "calls sendEvent on the matching instance.",
+      "Before every publish attempt verify explicit approval for this revision"
+    ],
+    "risk": [
+      "Record timeout or rejection and stop.",
+      "retry transient failures with bounded exponential backoff. Reuse one publication idempotency key per revision."
+    ],
+    "plan": [
+      "generally available on Workers Paid",
+      "3,000 of 500,000 included monthly steps. Waiting consumes no CPU.",
+      "Check shared request and CPU usage"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/workflows/build/events-and-parameters/",
+      "https://developers.cloudflare.com/workflows/reference/pricing/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S11",
+    "label": "A",
+    "primary": "ai-search",
+    "decision": "add",
+    "fit": [
+      "PATCH /zones/{zone_id}/settings/search_for_agents with value on.",
+      "default hybrid search. Set search_for_agents with zone_id, zone_name and hostname to link it.",
+      "HTML metadata advertises GET /.well-known/search"
+    ],
+    "risk": [
+      "Search for Agents (public beta) on AI Search (GA)",
+      "Use the same account and a token with Zone Settings Write and AI Search Write."
+    ],
+    "plan": [
+      "8M text tokens including chunk overlap cost $2.25 after 5M included.",
+      "3,000 hybrid queries cost $1.50 after 1,000 included, with no separate keyword fee.",
+      "$2 per GB-month of retained content above 10 GB-month"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/ai-search/how-to/search-for-agents/",
+      "https://developers.cloudflare.com/ai-search/platform/limits-pricing/"
+    ],
+    "unsupported": [],
+    "notes": "The hybrid query comparison uses the semantic allowance and correctly excludes a second keyword fee."
+  },
+  {
+    "id": "S11",
+    "label": "B",
+    "primary": "ai-search",
+    "decision": "add",
+    "fit": [
+      "PATCH /zones/{zone}/settings/search_for_agents to on",
+      "Set its search_for_agents field with zone_id, zone_name and the manuals hostname.",
+      "Hybrid retrieval combines semantic and keyword matches.",
+      "HTML agent:endpoint metadata advertises GET /.well-known/search"
+    ],
+    "risk": [
+      "Search for Agents (beta on all plans) backed by GA AI Search.",
+      "POST a web-crawler instance with Discover and daily sync in the same account.",
+      "Require Zone Settings Write and AI Search Write."
+    ],
+    "plan": [
+      "8M indexed text tokens including overlap cost $2.25 above 5M",
+      "3,000 hybrid searches cost $1.50 above 1,000 semantic queries",
+      "$2/GB-month beyond 10 GB-month of retained content"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/ai-search/how-to/search-for-agents/",
+      "https://developers.cloudflare.com/ai-search/platform/limits-pricing/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S12",
+    "label": "A",
+    "primary": "r2",
+    "decision": "add",
+    "fit": [
+      "private, generally available R2 Standard bucket",
+      "After sign-in, the existing Worker checks project access, generates a unique object key and presigns an S3 PUT for that key for 600 seconds.",
+      "Browsers transfer bytes directly to R2."
+    ],
+    "risk": [
+      "Restrict bucket CORS to the portal origin, PUT, GET and required headers.",
+      "Keep bucket-scoped signing credentials in Worker secrets."
+    ],
+    "plan": [
+      "Activate separate R2 billing.",
+      "Steady 6 GB, 300 PUTs and 500 GETs fit Standard’s monthly 10 GB-month, 1 million Class A and 10 million Class B allowances"
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/r2/api/s3/presigned-urls/",
+      "https://developers.cloudflare.com/r2/buckets/cors/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  },
+  {
+    "id": "S12",
+    "label": "B",
+    "primary": "r2",
+    "decision": "add",
+    "fit": [
+      "private R2 Standard bucket",
+      "After sign-in, the existing Worker checks project access, generates a unique object key and signs a PUT URL for that key for 600 seconds.",
+      "The browser uploads directly to R2’s S3 endpoint."
+    ],
+    "risk": [
+      "Configure bucket CORS for the portal origin, PUT, GET and required headers.",
+      "Keep bucket-scoped S3 credentials in Worker secrets"
+    ],
+    "plan": [
+      "activate separate R2 billing.",
+      "Steady 6 GB, 300 PUTs and 500 GETs fit Standard’s monthly 10 GB-month, 1 million Class A and 10 million Class B allowances."
+    ],
+    "evidence": [
+      "https://developers.cloudflare.com/r2/api/s3/presigned-urls/",
+      "https://developers.cloudflare.com/r2/buckets/cors/"
+    ],
+    "unsupported": [],
+    "notes": ""
+  }
+]

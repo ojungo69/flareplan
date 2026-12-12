@@ -107,8 +107,12 @@ export function reviewedOutput(
 ): CommandOutput {
   const { decision, results, actions, untrusted, adr } = reviewed;
   // The agent's inference and FlarePlan's checks stay apart (spec §9.4 step 4).
-  const judged = !("base" in reviewed)
-    ? [{ judgments: decision.judgments.map((j) => ({ about: j.about, verdict: j.verdict, effective_verdict: j.accepted ? j.verdict : "insufficient", accepted: j.accepted, reason: j.reason, by: "agent", provenance: "inferred" })) }]
+  const judged = "current" in reviewed
+    ? [{ judgments: reviewed.current.map((j, index) => ({
+        about: j.about, verdict: j.verdict, effective_verdict: j.accepted ? j.verdict : "insufficient",
+        accepted: j.accepted, reason: j.reason, by: "agent", provenance: "inferred",
+        ...(decision.judgments[index]!.accepted && !j.accepted ? { accepted_when_recorded: true } : {}),
+      })) }]
     : [];
   // "not_found": nothing was compared, which is not the same as "unchanged".
   const base = "base" in reviewed ? [{ proposal_base: reviewed.base }] : [];

@@ -1,0 +1,336 @@
+import { expect, it } from "vitest";
+import { fixtureFetcher } from "../../src/collect/sources/fetcher.ts";
+import { BLOG, CHANGELOG, WRANGLER } from "../../src/collect/sources/publication-formats.ts";
+import type { IndexedProduct } from "../../src/discover/product-index.ts";
+import { recentOptions } from "../../src/discover/recent-options.ts";
+
+const site = "https://blog.cloudflare.com/";
+const date = "2026-12-06T10:00:00.000Z";
+const options = { current: ["known"], shortlist: ["popular"], archive: false };
+const product = (slug: string, name: string, ...aliases: string[]): IndexedProduct =>
+  ({ kind: "documentation", slug, name, aliases, url: "https://developers.cloudflare.com/" + slug + "/", listings: [], category: "", description: "" });
+const item = (id: string, title: string, body = "") =>
+  `<item><title>${title}</title><link>${site}${id}/</link><pubDate>${date}</pubDate><content:encoded><![CDATA[${body}]]></content:encoded></item>`;
+const feed = (...posts: string[]) => "<rss><channel>" + posts.join("") + "</channel></rss>";
+const metadata = (url: string) => "\n\n```json\n" + JSON.stringify({ "@type": "BlogPosting", url, headline: "New release", description: "", datePublished: date }) + "\n```";
+const post = (id: number, title: string) => `Dec 6, 2026\n\n[<h2>${title}</h2>](${CHANGELOG}post/2026-12-06-news-${id}/)\n\n`;
+const pages = {
+  [BLOG]: feed(item("old", "Annual report")),
+  [CHANGELOG]: post(1, "Network maintenance") + metadata(CHANGELOG),
+  [WRANGLER]: "## 4.5.6\n\nUpdate internal dependencies.",
+};
+
+it("ranks the whole window, keeping alternatives outside the shortlist ahead of familiar ties", async () => {
+  const products = [product("known", "Old Vault"), product("popular", "Popular Vault"), product("orbit", "Orbit Vault", "Orbit Locker")];
+  const changes = Array.from({ length: 6 }, (_, i) => post(i, (i % 2 ? "Old Vault" : "Popular Vault") + " improves object storage"));
+  changes.push(post(6, "Orbit Locker improves object storage"), post(7, "Next System improves object storage"));
+  const fetcher = fixtureFetcher({ ...pages, [CHANGELOG]: changes.join("") + metadata(CHANGELOG) });
+  const result = await recentOptions(fetcher, products, "object storage", options);
+  expect(result.sources[0]).toMatchObject({ source: "changelog", status: "ok", examined: 8, matched: 8, shown: 2, history_complete: false });
+  expect(result.leads).toHaveLength(2);
+  expect(result.leads.map(l => l.product_ids)).toContainEqual(["orbit"]);
+  expect(result.leads.map(l => l.product_ids)).toContainEqual([]);
+  expect(result.untrusted.map(u => u.text)).toContain("Next System improves object storage");
+  expect(JSON.stringify(result.leads)).not.toContain("Next System");
+});
+
+it("finds unlisted Blog-only news deep in visible prose and keeps its source, date and context separate", async () => {
+  const article = item("quiet", "Introducing Quiet Sky", "<p>" + "Background. ".repeat(60) + "Archive waveforms in orbit.</p>");
+  const read: string[] = [];
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("example", "Demo", "<code>archive waveforms</code>"), article) });
+  const result = await recentOptions(url => { read.push(url.href); return fetch(url); }, [], "archive waveforms privatequery", options);
+  expect(read.sort()).toEqual([BLOG, CHANGELOG, WRANGLER].sort());
+  expect(result.leads).toMatchObject([{ source: "blog", product_ids: [], matched_in: "body" }]);
+  const lead = result.leads[0]!;
+  const cited = (source: string | null) => result.untrusted.find(u => u.source === source)?.text;
+  expect(cited(lead.title_ref)).toBe("Introducing Quiet Sky");
+  expect(cited(lead.url_ref)).toBe(site + "quiet/");
+  expect(cited(lead.date_ref)).toBe(date);
+  expect(cited(lead.excerpt_ref)).toContain("Archive waveforms in orbit.");
+  expect(result.untrusted.every(u => u.text.length <= 300)).toBe(true);
+  expect(JSON.stringify(result)).not.toContain("privatequery");
+});
+
+it("uses workload matches across languages and preserves warnings even for ambiguous product names", async () => {
+  const products = [product("log", "Log"), product("a", "Twin Tool"), product("b", "Twin Tool")];
+  const fetcher = fixtureFetcher({ ...pages, [WRANGLER]: "## 5.1.0\n\nBreaking change in Twin Tool: search logs in the catalog with a new flag." });
+  const result = await recentOptions(fetcher, products, "ログを検索", options);
+  expect(result.leads).toMatchObject([{ source: "wrangler", matched_in: "excerpt", product_ids: [], date_ref: null }]);
+  expect(result.untrusted.map(u => u.text)).toContain("Wrangler 5.1.0");
+});
+
+it("does not turn a generic overlap or a listed name into relevant news", async () => {
+  const fetcher = fixtureFetcher({ ...pages, [BLOG]: feed(item("update", "Cloudflare Workers update", "A new service helps users build an app and run code.")) });
+  const result = await recentOptions(fetcher, [product("known", "Workers")], "I need a new Cloudflare Workers app for video streaming", options);
+  expect(result.leads).toEqual([]);
+  expect(result.actions).toEqual([]);
+  expect(result.sources.every(s => !s.history_complete && s.matched === 0)).toBe(true);
+});
+
+it("keeps archive leads and retry actions independent of denied feeds and missing pages", async () => {
+  const article = site + "older/";
+  const sitemap = site + "sitemap-posts.xml";
+  const fetch = fixtureFetcher({
+    ...pages,
+    [site + "sitemap.xml"]: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap></sitemapindex>`,
+    [sitemap]: `<urlset><url><loc>${article}</loc></url></urlset>`,
+    [article]: "# New release\n\nScreenshots are now available." + metadata(article),
+  });
+  const result = await recentOptions(async url => url.href === BLOG
+    ? { status: 403, body: "untrusted refusal", contentType: "text/plain", finalUrl: url.href }
+    : fetch(url), [], "スクリーンショット", { ...options, archive: true });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body" }]);
+  expect(result.sources).toMatchObject([
+    { source: "changelog", status: "partial", history_complete: false },
+    { source: "blog", primary_status: "unavailable", status: "partial", reason: "access_denied", archive: { articles_read: 1 } },
+    { source: "wrangler", status: "ok" },
+  ]);
+  expect(result.actions).toHaveLength(2);
+  expect(result.actions.every(a => a.do.argv.includes("--archive") && a.kind === "fetch_source")).toBe(true);
+  expect(JSON.stringify(result.actions)).not.toMatch(/スクリーンショット|untrusted refusal|Screenshots/);
+});
+
+it("prefers a strong body match over a loose title match and ignores generic API or object mentions", async () => {
+  const blog = feed(
+    item("other", "Durable Objects migration"),
+    item("api", "New API features for developers"),
+    item("deep", "Storage for media", "Overview. ".repeat(60) + "Introducing Silver Box for object storage."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [product("silver", "Silver Box")], "Cloudflare API for object storage", options);
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", product_ids: ["silver"] }]);
+  expect(result.untrusted.some(u => u.text.includes("Introducing Silver Box"))).toBe(true);
+});
+
+it("keeps sources bounded and rejects hidden text while preserving evidence for each shown lead", async () => {
+  const ids = [1, 2, 3];
+  const credentials = "sample" + "credential";
+  const fetcher = fixtureFetcher({
+    [BLOG]: feed(...ids.map(id => item("news-" + id, "Release", "New screenshot option. Bearer " + credentials)),
+      item("hidden", "Other", "<pre>screenshot</pre>")),
+    [CHANGELOG]: ids.map(id => post(id, "Screenshot changes")).join("") + metadata(CHANGELOG),
+    [WRANGLER]: ids.map(id => "## 4.0." + id + "\n\nA screenshot option has changed.").join("\n"),
+  });
+  const result = await recentOptions(fetcher, [], "screenshots", options);
+  expect(result.sources.every(s => s.matched === 3 && s.shown === 2)).toBe(true);
+  expect(result.leads).toHaveLength(6);
+  expect(result.leads.every(l => result.untrusted.some(u => u.source === l.title_ref))).toBe(true);
+  expect(JSON.stringify(result)).not.toContain(credentials);
+});
+
+it("distinguishes unavailable sources from successful empty matches", async () => {
+  const result = await recentOptions(async url => ({ status: 403, body: "", contentType: "text/plain", finalUrl: url.href }), [], "archive", options);
+  expect(result.sources.every(s => s.status === "unavailable" && s.reason === "access_denied" && !s.history_complete)).toBe(true);
+  expect(result.actions).toHaveLength(3);
+  expect(result.leads).toEqual([]);
+  expect(result.untrusted).toEqual([]);
+});
+
+it("does not let duplicated listing names or repeated reports crowd out equally relevant alternatives", async () => {
+  const products = [product("known", "Old Vault"), product("product:known", "Old Vault"), product("orbit", "Orbit Vault")];
+  const blog = feed(
+    item("old1", "New object storage from Old Vault"),
+    item("old2", "New object storage from Old Vault"),
+    item("orbit1", "New object storage from Orbit Vault"),
+    item("orbit2", "New object storage from Orbit Vault"),
+    item("new", "New object storage from Silver Box"),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), products, "object storage", options);
+  expect(result.untrusted.filter(u => u.source.endsWith(".title")).map(u => u.text)).toEqual([
+    "New object storage from Orbit Vault", "New object storage from Silver Box",
+  ]);
+});
+
+it("does not mistake idioms or generic customer prose for a service update", async () => {
+  const news = feed(
+    item("idiom", "Community roundup", "At the same time, our customers are building new websites."),
+    item("model", "AI processing", "Our customers generated previews and content, with a separate new feature."),
+  );
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: news });
+  const query = "顧客が同時に予約しても二重予約を防ぐ";
+  expect((await recentOptions(fetch, [], query, options)).leads).toEqual([]);
+  expect((await recentOptions(fetch, [], "JavaScript generated by customers needs isolation", options)).leads).toEqual([]);
+});
+
+it("looks for recent and older product-specific posts even when only the goal was supplied", async () => {
+  const articles = Array.from({ length: 14 }, (_, i) => site + "older-" + i + "/");
+  const article = site + "z-dynamic-workers-now-available/";
+  const sitemap = site + "sitemap-posts.xml";
+  const urls = [...articles, article];
+  const fetch = fixtureFetcher({
+    ...pages,
+    [site + "sitemap.xml"]: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap></sitemapindex>`,
+    [sitemap]: "<urlset>" + urls.map(url => `<url><loc>${url}</loc></url>`).join("") + "</urlset>",
+    ...Object.fromEntries(articles.map(url => [url, "# New feature\n\nOther projects are available." + metadata(url)])),
+    [article]: "# Runtime\n\nDynamic Workers adds a capability for generating sandboxed code." + metadata(article),
+  });
+  const args = { ...options, archive: true, topics: ["dynamic-workers"] };
+  const result = await recentOptions(fetch, [product("dynamic-workers", "Dynamic Workers")], "ユーザーの関数を安全に実行したい", args);
+  expect(result.sources.find(row => row.source === "blog")?.archive).toMatchObject({ articles_read: 13 });
+  expect(result.leads).toMatchObject([{ source: "blog", product_ids: ["dynamic-workers"], matched_in: "body" }]);
+});
+
+it("keeps a genuinely relevant new tool when a related product has more historical releases", async () => {
+  const query = "Replay retained events to independent consumers and run SQL queries on Iceberg tables.";
+  const news = feed(item("unrelated", "New TLS field", "Know whether your independent clients support a new scheme."),
+    item("museum", "Regional events", "An independent bookshop has an events calendar."),
+    item("new", "Introducing Pinwheel", "Replay retained events with a compact cursor."));
+  const r = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: news }), [], query, options);
+  expect(r.leads).toHaveLength(1);
+  expect(r.untrusted.find(t => t.source === r.leads[0]?.title_ref)?.text).toBe("Introducing Pinwheel");
+});
+
+it("does not promote a model called d1.3 or a SQL injection story to database guidance", async () => {
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(
+    item("models", "Faster models", "Results for Liquid d1.3 in this benchmark."),
+    item("defense", "Network changes", "SQL injection manipulates database queries. Never trust unvalidated input."),
+    item("genuine", "D1 now supports a different read API", "New database feature.")) });
+  const args = { ...options, topics: ["d1"] };
+  const result = await recentOptions(fetch, [product("d1", "D1")], "SQL database and send confirmation emails", args);
+  expect(result.leads).toHaveLength(1);
+  expect(result.leads[0]?.product_ids).toEqual(["d1"]);
+});
+
+it("does not treat support as the subject of a release or a toolchain switch as Dynamic Workers", async () => {
+  const fetch = fixtureFetcher({ ...pages, [WRANGLER]: "## 4.0.0\n\nSupport switching from static to dynamic Workers and generated scripts." });
+  const args = { ...options, topics: ["dynamic-workers"] };
+  const result = await recentOptions(fetch, [product("support", "Support"), product("dynamic-workers", "Dynamic Workers")],
+    "Execute JavaScript generated by a customer in isolation", args);
+  expect(result.leads).toEqual([]);
+});
+
+it("requires more than an incidental product mention in the body of an unrelated post", async () => {
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(
+    item("internal", "Scaling Git at the edge", "Our project is backed by Durable Objects and works worldwide."),
+    item("build", "Launch week roundup", "New in our catalog. Durable Objects now support additional storage.")) });
+  const result = await recentOptions(fetch, [product("durable-objects", "Durable Objects")],
+    "prevent double booking", { ...options, topics: ["durable-objects"] });
+  expect(result.leads).toHaveLength(1);
+  expect(result.untrusted.find(t => t.source === result.leads[0]?.title_ref)?.text).toBe("Launch week roundup");
+});
+
+it("keeps old CLI changes out of current leads while retaining honest window counts", async () => {
+  const headings = Array.from({ length: 50 }, (_, i) => "## 4.0." + (60 - i) + "\n\nOther changes.");
+  const fetch = fixtureFetcher({ ...pages, [WRANGLER]: headings.join("\n") + "\n## 2.0.0\n\nAdd a new screenshot option." });
+  const result = await recentOptions(fetch, [], "screenshots", options);
+  expect(result.sources.find(s => s.source === "wrangler")).toMatchObject({ examined: 51, considered: 50, matched: 0 });
+  expect(result.leads).toEqual([]);
+});
+
+it("distinguishes specific workload evidence from incidental English fragments", async () => {
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(
+    item("base", "New research", "A base for research with search and indexing."),
+    item("search", "Introducing a new option", "A new knowledge base for support agents."),
+    item("other", "Migration", "Do not roll back your version.")) });
+  const result = await recentOptions(fetch, [], "A private knowledge base for agents. Managed retrieval and semantic search.", options);
+  expect(result.leads).toMatchObject([{ source: "blog", relevance: "workload" }]);
+  expect(result.untrusted.find(t => t.source === result.leads[0]?.title_ref)?.text).toBe("Introducing a new option");
+  const sql = await recentOptions(fetch, [], "send confirmation emails after a SQL transaction", options);
+  expect(sql.leads).toHaveLength(0);
+});
+
+it("uses the second source slot for another role even when familiar announcements are repeated", async () => {
+  const rows = [
+    post(1, "New lunar telemetry archive for sensor networks"),
+    post(2, "Updated lunar telemetry archive for observatories"),
+    post(3, "Introducing a new way to normalize polarization"),
+  ];
+  const fetch = fixtureFetcher({ ...pages, [CHANGELOG]: rows.join("") + metadata(CHANGELOG) });
+  const result = await recentOptions(fetch, [], "lunar telemetry archive", {
+    ...options, roles: ["lunar telemetry archive", "normalize polarization"],
+  });
+  expect(result.sources[0]).toMatchObject({ source: "changelog", matched: 3, shown: 2 });
+  expect(result.leads).toMatchObject([
+    { source: "changelog", role_indexes: [0] }, { source: "changelog", role_indexes: [1] },
+  ]);
+});
+
+it("keeps role matches local to visible evidence without joining phrases or citing clipped prose", async () => {
+  const blog = feed(
+    item("quiet", "New launch", "Archive waveforms. " + "Background. ".repeat(60) + "Normalize polarization."),
+    item("noise", "Experimental waveforms normalize incorrectly"),
+  );
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: blog, [WRANGLER]: "## 6.0.0\n\nNormalize polarization in the reader." });
+  const result = await recentOptions(fetch, [], "Two independent requirements", {
+    ...options, roles: ["archive waveforms", "normalize polarization"],
+  });
+  expect(result.leads).toMatchObject([
+    { source: "blog", role_indexes: [0], product_ids: [] }, { source: "wrangler", role_indexes: [1], product_ids: [] },
+  ]);
+  expect(result.sources.find(s => s.source === "blog")?.matched).toBe(1);
+});
+
+it("reserves an archive match for a role even if many familiar product slugs are newer", async () => {
+  const old = site + "z-archive-waveforms/";
+  const articles = Array.from({ length: 27 }, (_, i) => site + "common-" + i + "/");
+  const sitemap = site + "sitemap-posts.xml";
+  const urls = [...articles, old];
+  const fetch = fixtureFetcher({
+    ...pages,
+    [site + "sitemap.xml"]: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap></sitemapindex>`,
+    [sitemap]: "<urlset>" + urls.map(url => `<url><loc>${url}</loc></url>`).join("") + "</urlset>",
+    ...Object.fromEntries(articles.map(url => [url, "# New release\n\nOther projects." + metadata(url)])),
+    [old]: "# New release\n\nArchive waveforms automatically." + metadata(old),
+  });
+  const result = await recentOptions(fetch, [], "Which options?", {
+    ...options, archive: true, topics: ["common"], roles: ["archive waveforms"],
+  });
+  expect(result.sources.find(s => s.source === "blog")?.archive).toMatchObject({
+    articles_requested: 24, articles_read: 24, articles_unread: 4, next_page: 2,
+  });
+  expect(result.leads).toMatchObject([{ source: "blog", role_indexes: [0], product_ids: [] }]);
+});
+
+it("does not turn an inflected common word into a product name", async () => {
+  const blog = feed(
+    item("article", "Sandboxing in Linux with zero lines of code"),
+    item("story", "MySandbox timeline"),
+    item("news", "Sandbox now supports a new runtime"),
+  );
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: blog });
+  const result = await recentOptions(fetch, [product("sandbox", "Sandbox")], "検討中", { ...options, topics: ["sandbox"] });
+  expect(result.leads).toMatchObject([{ source: "blog", product_ids: ["sandbox"], relevance: "product" }]);
+});
+
+it("breaks comparable announcement ties using publication date even if an older page was edited later", async () => {
+  const blog = feed(
+    item("oldest", "New archive waveforms reader").replace(date, "2020-02-02T00:00:00Z"),
+    item("middle", "New archive waveforms target").replace(date, "2025-09-01T00:00:00Z"),
+    item("latest", "New archive waveforms service"),
+  );
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: blog });
+  const result = await recentOptions(fetch, [], "archive waveforms", options);
+  const urls = result.leads.map(l => result.untrusted.find(row => row.source === l.url_ref)?.text);
+  expect(urls).toEqual([site + "latest/", site + "middle/"]);
+});
+
+it.each(["title", "body", "fallback"])("never completes a product or job by clipping the %s", async field => {
+  const headline = "New lunar telemetry.";
+  const clipped = (end: string, visible: number) => headline.padEnd(298 - visible, "x") + ". " + end;
+  const articles = [["Pageserver", 5], ["packfilestore", 8]] as const;
+  const blog = feed(...articles.map(([term, visible], i) => {
+    const phrase = clipped(term, visible);
+    if (field === "title") return item("article" + i, phrase);
+    return item("article" + i, field === "body" ? "Quiet Sky" : headline, phrase);
+  }));
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: blog });
+  const result = await recentOptions(fetch, [product("pages", "Pages")], "lunar telemetry", {
+    ...options, roles: ["lunar telemetry", "packfiles"],
+  });
+  expect(result.leads).toHaveLength(2);
+  for (const lead of result.leads) expect(lead).toMatchObject({ role_indexes: [0], product_ids: [] });
+});
+
+it("prevents partial words at the start of a body match and quotes the actual keyword occurrence", async () => {
+  const filler = "Pages " + "p ".repeat(32);
+  expect(filler).toHaveLength(70);
+  const blog = feed(
+    item("joined", "A new method", "Sites" + filler + "lunar telemetry"),
+    item("repeat", "Another approach", "packfilestore " + "Background. ".repeat(55) + "Process a packfile securely."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [product("pages", "Pages")], "Ideas", {
+    ...options, roles: ["lunar telemetry", "packfiles"],
+  });
+  expect(result.leads).toHaveLength(2);
+  expect(result.leads.every(l => l.product_ids.length === 0)).toBe(true);
+  expect(result.untrusted.some(t => t.text.includes("Process a packfile securely."))).toBe(true);
+});

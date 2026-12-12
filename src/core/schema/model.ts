@@ -48,6 +48,7 @@ export const CapabilityClaim = z.object({
   product: z.string(),
   capability: z.string(),
   condition: z.string().nullable(),
+  preview_stage: z.enum(["beta", "private-beta"]).optional(),
   fact_ids: z.array(SfId),
 });
 export type CapabilityClaim = z.infer<typeof CapabilityClaim>;

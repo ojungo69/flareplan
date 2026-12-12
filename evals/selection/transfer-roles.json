@@ -1,0 +1,55 @@
+{
+  "t01": [
+    "Expire stored objects by age and key prefix"
+  ],
+  "t02": [
+    "Read-heavy key-value lookups with eventual consistency"
+  ],
+  "t03": [
+    "Square image cropping and proportional downscaling"
+  ],
+  "t04": [
+    "Hibernate idle WebSocket sessions while preserving connections"
+  ],
+  "t05": [
+    "SQL connection pooling for fresh database reads"
+  ],
+  "t06": [
+    "Dynamic regional feature rollouts with stable account targeting"
+  ],
+  "t07": [
+    "Language model routing with automatic provider failover",
+    "Track token usage across model requests"
+  ],
+  "t08": [
+    "Durable workflows with external events and step retries"
+  ],
+  "t09": [
+    "Background job queue with retries and dead-letter handling",
+    "Browser screenshots after JavaScript rendering"
+  ],
+  "t10": [
+    "Video encoding and adaptive bitrate streaming",
+    "Presigned download links for private object storage"
+  ],
+  "t11": [
+    "Run text embedding model inference",
+    "Vector similarity search with ID-based index updates"
+  ],
+  "t12": [
+    "Serverless form handler alongside static pages",
+    "Embedded bot detection with server-side token validation"
+  ],
+  "t13": [
+    "FIFO visitor queue with estimated wait times"
+  ],
+  "t14": [
+    "TCP reverse proxy with DDoS protection"
+  ],
+  "t15": [
+    "HTTP health checks with automatic failover and failback"
+  ],
+  "t16": [
+    "Publish private HTTP service through outbound tunnel"
+  ]
+}
