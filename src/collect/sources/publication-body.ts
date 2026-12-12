@@ -6,7 +6,7 @@ import { redactSourceText } from "./public-text.ts";
 
 export const BODY_LIMIT = 16_000;
 export const BODY_INPUT_LIMIT = 128 * 1024;
-const invisible = new RegExp(`(?![\\t\\n\\r])[${UNSAFE_CHARS}]`, "gu");
+const invisible = new RegExp(String.raw`(?![\t\n\r])[${UNSAFE_CHARS}]`, "gu");
 
 export interface BodyText { text: string; truncated: boolean }
 
