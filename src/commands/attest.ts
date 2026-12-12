@@ -1,11 +1,10 @@
 import { FlareplanError } from "../core/errors.ts";
-import { containsHomePath } from "../core/paths.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import { type AttestOutcome, attest as attestObligation, followUp, RemoteBindingRefusal, remoteAllowedUntrusted, testLabel } from "../protocol/attest.ts";
 import { refreshAdr } from "../protocol/review.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
 
-const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding|OBL-…|token>[,…]]";
+const USAGE = "flareplan attest <OBL-…> [--allow-remote <binding|key-path|OBL-…|token>[,…]]";
 
 /** flareplan attest OBL: runs the obligation's registered test and records the run (spec §9.5). CLI only, never MCP. */
 export const attest: Command = (argv, ctx) =>
@@ -40,15 +39,9 @@ export const attest: Command = (argv, ctx) =>
     const missingDeps = out.stale_deps ? [...new Set(out.stale_deps.missing)] : [];
     const changedDeps = out.stale_deps ? [...new Set(out.stale_deps.changed)] : [];
     const untrusted: Untrusted[] = [
-      ...uniqueGaps.flatMap((g, i) =>
-        containsHomePath(g) ? [] : [{ source: `${out.decision.id}#scan_gaps[${i}]`, provenance: "observed" as const, text: g }],
-      ),
-      ...missingDeps.flatMap((p, i) =>
-        containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.missing[${i}]`, provenance: "observed" as const, text: p }],
-      ),
-      ...changedDeps.flatMap((p, i) =>
-        containsHomePath(p) ? [] : [{ source: `${out.decision.id}#stale_deps.changed[${i}]`, provenance: "observed" as const, text: p }],
-      ),
+      ...uniqueGaps.map((text, i): Untrusted => ({ source: `${out.decision.id}#scan_gaps[${i}]`, provenance: "observed", text })),
+      ...missingDeps.map((text, i): Untrusted => ({ source: `${out.decision.id}#stale_deps.missing[${i}]`, provenance: "observed", text })),
+      ...changedDeps.map((text, i): Untrusted => ({ source: `${out.decision.id}#stale_deps.changed[${i}]`, provenance: "observed", text })),
       ...(out.code_untrusted ?? []),
       // The summary and the record show the binding names the run was allowed to reach.
       ...remoteAllowedUntrusted(o.id, run.remote_allowed),

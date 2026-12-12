@@ -1,177 +1,187 @@
-import sax from "sax";
 import { digestText } from "../../core/canonical.ts";
-import { FlareplanError } from "../../core/errors.ts";
-import type { Fetcher } from "../../core/io.ts";
-import { shownText } from "../../core/output.ts";
+import { type Fetcher, readInOrder } from "../../core/io.ts";
+import { shownText, UNTRUSTED_TEXT_MAX } from "../../core/output.ts";
+import { escapeRe } from "../../core/redact.ts";
+import { type BlogArchive, readBlogArchive } from "./blog-archive.ts";
+import { BODY_LIMIT } from "./publication-body.ts";
+import {
+  BLOG, blogItems, CHANGELOG, changelogHeading, cleanText, DISPLAY_LIMIT, type Publication, publicationMetadata, type RecordRead,
+  SCAN_LIMIT, sections, WRANGLER, wranglerHeading,
+} from "./publication-formats.ts";
+import { issue, type ReadCounts, type ReadReason, readPage, type ReadStatus, type Surface } from "./publication-read.ts";
 import { isShareableSourceText, redactSourceText } from "./public-text.ts";
-import { fetchPage } from "./fetcher.ts";
-import { HIDDEN, markdownLines, toPlainText } from "./markdown.ts";
 
-const CHANGELOG = "https://developers.cloudflare.com/changelog/";
-const BLOG = "https://blog.cloudflare.com/rss/";
-const WRANGLER = "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/CHANGELOG.md";
-export const SCAN_LIMIT = 500;
-export const DISPLAY_LIMIT = 5;
-const EXCERPT_WINDOW = 4000;
+export { DISPLAY_LIMIT, SCAN_LIMIT } from "./publication-formats.ts";
 
-interface Publication {
-  key: string;
-  title: string;
-  url: string;
-  excerpt: string;
-  date?: string;
-}
-type RecordRead = Publication | null;
-type Heading = (line: string, previous: string) => RecordRead | undefined;
-
-// The raw source stays outside Actions and findings. Limit links to article paths on the source's own site.
-const blogLink = /^https:\/\/blog\.cloudflare\.com\/(?:[a-z0-9][a-z0-9._-]*\/){1,5}$/i;
-const changelogLink = /^https:\/\/developers\.cloudflare\.com\/changelog\/post\/[a-z0-9][a-z0-9-]*\/$/;
-const cleanText = (text: string) => toPlainText(text).replace(HIDDEN, "").replace(/\s+/g, " ").trim();
-
-function changelogHeading(line: string, previous: string): RecordRead | undefined {
-  if (!line.startsWith("[<h2>")) return undefined;
-  const link = /^\[<h2>(.{1,1000})<\/h2>\]\(([^)\s]{1,300})\)$/.exec(line);
-  if (!link || !changelogLink.test(link[2]!)) return null;
-  const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/.test(previous) ? previous : undefined;
-  return { title: link[1]!, url: link[2]!, key: link[2]!, excerpt: "", date };
-}
-
-function wranglerHeading(line: string): RecordRead | undefined {
-  if (!/^## \d/.test(line)) return undefined;
-  const release = /^## (\d+\.\d+\.\d+(?:[-+][a-z0-9.+-]{1,64})?)( \[DEPRECATED\])?$/i.exec(line);
-  return release ? { title: "Wrangler " + release[1] + (release[2] ?? ""), url: WRANGLER, key: release[1]!, excerpt: "" } : null;
-}
-
-/** A heading owns only the lines up to the next entry. One extra record signals the scan limit. */
-function sections(body: string, heading: Heading): RecordRead[] {
-  const records: RecordRead[] = [];
-  let current: RecordRead = null;
-  let previous = "";
-  for (const { line, code } of markdownLines(body)) {
-    if (code) continue;
-    const trimmed = line.trimEnd();
-    const next = heading(trimmed, previous);
-    if (trimmed) previous = trimmed;
-    if (next !== undefined) {
-      records.push(next);
-      if (records.length > SCAN_LIMIT) break;
-      current = next;
-    } else if (current && current.excerpt.length < EXCERPT_WINDOW) {
-      current.excerpt += line.slice(0, EXCERPT_WINDOW - current.excerpt.length) + "\n";
-    }
-  }
-  return records;
-}
-
-/** RSS text and CDATA are data. Only direct fields of channel/item are read, even if an article embeds XML. */
-function blogItems(body: string): RecordRead[] {
-  const records: RecordRead[] = [];
-  const stack: string[] = [];
-  let fields: Map<string, string> | null = null;
-  const options = { position: false, strictEntities: true };
-  const parser = sax.parser(true, options);
-  const reject = () => { throw new Error("unsupported feed"); };
-  parser.ondoctype = reject;
-  parser.onerror = reject;
-  parser.onopentag = ({ name }) => {
-    stack.push(name);
-    if (stack.length > 64) reject();
-    if (stack.length === 3 && stack[0] === "rss" && stack[1] === "channel" && name === "item" && records.length <= SCAN_LIMIT) fields = new Map();
-  };
-  const text = (value: string) => {
-    const key = stack[3];
-    if (!fields || stack.length !== 4 || !key || !["title", "link", "guid", "description", "pubDate"].includes(key)) return;
-    const previous = fields.get(key) ?? "";
-    fields.set(key, previous + value.slice(0, EXCERPT_WINDOW - previous.length));
-  };
-  parser.ontext = text;
-  parser.oncdata = text;
-  parser.onclosetag = () => {
-    if (fields && stack.length === 3) {
-      const title = fields.get("title")?.trim();
-      const url = fields.get("link")?.trim();
-      const valid = title && url && url.length <= 300 && blogLink.test(url);
-      records.push(valid ? { title, url, key: fields.get("guid")?.trim() || url, excerpt: fields.get("description") ?? "", date: fields.get("pubDate")?.trim() } : null);
-      fields = null;
-    }
-    stack.pop();
-  };
-  parser.write(body).close();
-  return records;
-}
-
+const changelogEntries = (body: string) => sections(body, changelogHeading);
 const sources = [
-  { source: "changelog", url: CHANGELOG, parse: (body: string) => sections(body, changelogHeading) },
+  { source: "changelog", url: CHANGELOG, parse: changelogEntries },
   { source: "blog", url: BLOG, parse: blogItems },
   { source: "wrangler", url: WRANGLER, parse: (body: string) => sections(body, wranglerHeading) },
 ] as const;
+const CHANGELOG_PAGES = 4;
+type Source = (typeof sources)[number]["source"];
+type MatchField = "title" | "excerpt" | "body" | null;
 
-interface SourceWindow {
-  source: (typeof sources)[number]["source"];
-  status: "ok" | "partial" | "unavailable";
-  reason?: "fetch_failed" | "size_limit" | "unreadable_format" | "unreadable_entries";
+interface ChangelogArchive { kind: "changelog_pages"; page_limit: number; pages_requested: number; pages_read: number }
+export interface PublicationOptions { archive?: boolean; archivePage?: number; publicationOffset?: number }
+export interface SourceWindow extends ReadCounts {
+  source: Source;
+  status: ReadStatus;
+  primary_status: ReadStatus;
+  primary_examined: number;
+  primary_scan_limited: boolean;
+  reason?: ReadReason;
+  history_complete: false;
   examined: number;
   skipped: number;
   matched: number;
+  next_offset: number | null;
   scan_limited: boolean;
-  items: { id: string; title: string; url: string; excerpt: string; date?: string }[];
+  archive?: BlogArchive | ChangelogArchive;
+  body_search?: { character_limit: number; records_with_body: number; truncated_bodies: number; withheld_bodies: number };
+  items: { id: string; stable_id: string; title: string; url: string; excerpt: string; date?: string; matched_in: MatchField }[];
+}
+
+function safeText(text: string): string {
+  const plain = redactSourceText(text);
+  return isShareableSourceText(plain) ? plain : "";
 }
 
 function readable(record: RecordRead): Publication | null {
   if (!record) return null;
-  const title = redactSourceText(cleanText(record.title));
-  if (!title || !isShareableSourceText(title) || !isShareableSourceText(record.url) || shownText(record.url) !== record.url) return null;
-  const plain = redactSourceText(cleanText(record.excerpt));
-  const excerpt = isShareableSourceText(plain) ? plain : "";
+  const title = safeText(cleanText(record.title));
+  if (!title || !isShareableSourceText(record.url) || shownText(record.url) !== record.url) return null;
+  const excerpt = safeText(cleanText(record.excerpt));
   const date = record.date && record.date.length <= 64 && isShareableSourceText(record.date) ? record.date : undefined;
   return { ...record, title, excerpt, date };
 }
 
-function collect(window: SourceWindow, records: RecordRead[], term: string): void {
-  const seen = new Set<string>();
-  window.scan_limited = records.length > SCAN_LIMIT;
-  for (const raw of records.slice(0, SCAN_LIMIT)) {
-    window.examined++;
-    const record = readable(raw);
-    if (!record) {
-      window.skipped++;
-      continue;
-    }
-    if (seen.has(record.key)) continue;
-    seen.add(record.key);
-    const { title, excerpt, url, date } = record;
-    const at = excerpt.toLowerCase().indexOf(term);
-    if (!title.toLowerCase().includes(term) && at < 0) continue;
-    window.matched++;
-    if (window.items.length < DISPLAY_LIMIT) {
-      const id = digestText(window.source + "\n" + record.key);
-      window.items.push({ id, title, url, excerpt: excerpt.slice(Math.max(0, at - 70)), date });
-    }
+function match(record: Publication, pattern: RegExp | null, body: string): { field: MatchField; excerpt: string } | null {
+  if (!pattern) return { field: null, excerpt: record.excerpt || body };
+  for (const [field, text] of [["title", record.title], ["excerpt", record.excerpt], ["body", body]] as const) {
+    const hit = pattern.exec(text);
+    if (!hit) continue;
+    if (field === "title" && pattern.test(shownText(text))) return { field, excerpt: record.excerpt };
+    const context = Math.min(70, UNTRUSTED_TEXT_MAX - hit[0].length);
+    const start = Math.max(0, hit.index - context);
+    const excerpt = shownText(text.slice(start, start + UNTRUSTED_TEXT_MAX));
+    if (pattern.test(excerpt)) return { field, excerpt };
   }
-  if (window.skipped > 0) {
-    window.status = "partial";
-    window.reason = "unreadable_entries";
-  }
+  return null;
 }
 
-export function readPublicationWindows(fetcher: Fetcher, term: string): Promise<SourceWindow[]> {
+function bodyForSearch(window: SourceWindow, record: Publication): string {
+  const stats = window.body_search;
+  if (!stats || !record.body) return "";
+  if (record.body.truncated) stats.truncated_bodies++;
+  const text = safeText(record.body.text);
+  if (text) stats.records_with_body++;
+  else if (record.body.text) stats.withheld_bodies++;
+  return text;
+}
+
+interface Seen { keys: Set<string>; urls: Set<string> }
+
+function unique(window: SourceWindow, raw: RecordRead, seen: Seen, surface: Surface): Publication | null {
+  const record = readable(raw);
+  if (!record) {
+    window.skipped++;
+    issue(window, surface, "unreadable_entries");
+    return null;
+  }
+  if (window.source === "blog" && seen.urls.has(record.url)) return null;
+  if (seen.keys.has(record.key)) {
+    if (window.source !== "blog") return null;
+    issue(window, surface, "duplicate_id");
+  }
+  seen.keys.add(record.key);
+  seen.urls.add(record.url);
+  return record;
+}
+
+function collect(window: SourceWindow, records: RecordRead[], pattern: RegExp | null | undefined, seen: Seen, surface: Surface, offset: number): number {
+  const remaining = surface === "blog_article" ? records.length : SCAN_LIMIT - window.examined;
+  if (records.length > remaining) window.scan_limited = true;
+  let added = 0;
+  for (const raw of records.slice(0, remaining)) {
+    window.examined++;
+    const record = unique(window, raw, seen, surface);
+    if (!record) continue;
+    added++;
+    if (pattern === undefined) continue;
+    const hit = match(record, pattern, bodyForSearch(window, record));
+    if (!hit) continue;
+    window.matched++;
+    if (window.matched <= offset || window.items.length >= DISPLAY_LIMIT) continue;
+    const id = digestText(window.source + "\n" + record.key);
+    // The original RSS-based id remains usable. Its stable_id also identifies the article after it ages out of RSS.
+    const stable_id = window.source === "blog" ? digestText("blog\n" + record.url) : id;
+    window.items.push({ id, stable_id, title: record.title, url: record.url, excerpt: hit.excerpt, date: record.date, matched_in: hit.field });
+  }
+  return added;
+}
+
+function publicationPage(body: string, parse: (body: string) => RecordRead[], changelogUrl?: string) {
+  const metadata = changelogUrl ? publicationMetadata(body) : null;
+  if (metadata && metadata.fields.url !== changelogUrl) throw new Error("different Changelog page");
+  const records = parse(metadata ? body.slice(0, metadata.start) : body);
+  if (!records.length) throw new Error("no publication headings");
+  return { records, complete: !changelogUrl || metadata !== null };
+}
+
+async function changelogArchive(fetcher: Fetcher, window: SourceWindow, pattern: RegExp | null, seen: Seen, offset: number): Promise<ChangelogArchive> {
+  const archive: ChangelogArchive = { kind: "changelog_pages", page_limit: CHANGELOG_PAGES, pages_requested: 0, pages_read: 0 };
+  const urls = Array.from({ length: CHANGELOG_PAGES - 1 }, (_, i) => CHANGELOG + (i + 2) + "/");
+  await readInOrder(urls.values(), async url => {
+    archive.pages_requested++;
+    const page = await readPage(fetcher, window, "changelog_page", url, body => publicationPage(body, changelogEntries, url));
+    if (!page) return;
+    const added = collect(window, page.records, pattern, seen, "changelog_page", offset);
+    if (!added && page.records.some(r => r && seen.keys.has(r.key))) issue(window, "changelog_page", "repeated_page");
+    else if (!page.complete) issue(window, "changelog_page", "incomplete_page");
+    else archive.pages_read++;
+  });
+  return archive;
+}
+
+function status(window: SourceWindow, primaryExamined = 0): ReadStatus {
+  if (!window.issues.length) return "ok";
+  return window.examined || primaryExamined ? "partial" : "unavailable";
+}
+
+export function readPublicationWindows(fetcher: Fetcher, term: string, options: PublicationOptions = {}): Promise<SourceWindow[]> {
+  const pattern = term ? new RegExp(escapeRe(term), "iu") : null;
+  const offset = options.publicationOffset ?? 0;
+  const archivePage = options.archivePage ?? 1;
   return Promise.all(sources.map(async ({ source, url, parse }) => {
-    const window: SourceWindow = { source, status: "ok", examined: 0, skipped: 0, matched: 0, scan_limited: false, items: [] };
-    let body: string;
-    try {
-      body = (await fetchPage(fetcher, url)).body;
-    } catch (error) {
-      const tooLarge = error instanceof FlareplanError && error.info.got === "too_large";
-      return { ...window, status: "unavailable", reason: tooLarge ? "size_limit" : "fetch_failed" };
+    const window: SourceWindow = {
+      source, status: "ok", primary_status: "ok", primary_examined: 0, primary_scan_limited: false, history_complete: false,
+      examined: 0, skipped: 0, matched: 0, next_offset: null, scan_limited: false,
+      pages_requested: 0, pages_read: 0, issues: [], items: [],
+    };
+    if (source === "blog") window.body_search = { character_limit: BODY_LIMIT, records_with_body: 0, truncated_bodies: 0, withheld_bodies: 0 };
+    const seen: Seen = { keys: new Set(), urls: new Set() };
+    const page = await readPage(fetcher, window, "primary", url, body => publicationPage(body, parse, source === "changelog" ? url : undefined));
+    // Later Blog pages still verify RSS and exclude its URLs. Only this archive page contributes matches.
+    const primary = options.archive && source === "blog" && archivePage > 1 ? { ...window, items: [] } : window;
+    if (page) {
+      collect(primary, page.records, primary === window ? pattern : undefined, seen, "primary", offset);
+      if (!page.complete) issue(window, "primary", "incomplete_page");
     }
-    try {
-      const records = parse(body);
-      if (records.length === 0) return { ...window, status: "unavailable", reason: "unreadable_format" };
-      collect(window, records, term.toLowerCase());
-      return window;
-    } catch {
-      return { ...window, status: "unavailable", reason: "unreadable_format" };
+    window.primary_status = status(primary);
+    window.primary_examined = primary.examined;
+    window.primary_scan_limited = primary.scan_limited;
+    window.scan_limited = primary.scan_limited;
+    if (options.archive && source === "changelog") window.archive = await changelogArchive(fetcher, window, pattern, seen, offset);
+    if (options.archive && source === "blog") {
+      const extended = await readBlogArchive(fetcher, window, seen.urls, term, archivePage);
+      window.archive = extended.archive;
+      collect(window, extended.records, pattern, seen, "blog_article", offset);
     }
+    window.status = status(window, window.primary_examined);
+    if (offset + window.items.length < window.matched) window.next_offset = offset + window.items.length;
+    if (window.issues.length) window.reason = window.issues[0]!.reason;
+    return window;
   }));
 }

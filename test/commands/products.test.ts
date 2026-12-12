@@ -61,6 +61,120 @@ it("searches descriptions and category names locally before initialization, incl
   expect((await run(["search", "--query", "recovery"])).result.items.map((p) => p.slug)).toContain("research");
 });
 
+it.each(["同じ予約枠の二重予約を防ぐ", "prevent double booking", "prevent double bookings", "avoid double-bookings"])("finds conditional catalog leads for %s before initialization", async (query) => {
+  const first = await run(["search", "--query", query, "--limit", "2", "--offline"]);
+  const next = await run(["search", "--query", query, "--offset", "2", "--limit", "1", "--offline"]);
+  expect(first.requests).toEqual([]);
+  expect(first.result.next_offset).toBe(2);
+  expect([...first.result.items, ...next.result.items].map(p => p.slug).sort()).toEqual(["d1", "durable-objects", "r2"]);
+  const comparison = await run(["compare", "d1", "kv", "--query", query, "--offline"]);
+  const [d1, kv] = comparison.result.items;
+  expect(d1).toMatchObject({
+    evidence: "listing_only", fit: "not_assessed", listing_matches: [],
+    catalog_hint: {
+      source: "packaged_catalog", provenance: "inferred", checked_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      claims: [{
+        capability: "single-winner", condition_ref: "products[0].catalog_hint.claims[0].condition",
+        facts: expect.arrayContaining([expect.objectContaining({
+          id: "SF-d1-conditional-update", fetched_at: expect.any(String), url_ref: "products[0].catalog_hint.claims[0].facts[0].url",
+        })]),
+      }],
+    },
+  });
+  expect(comparison.env.untrusted.find(u => u.source === "products[0].catalog_hint.claims[0].condition")).toMatchObject({
+    provenance: "inferred", text: expect.stringContaining("conditional UPDATE"),
+  });
+  const link = docs + "/d1/best-practices/query-d1/";
+  expect(comparison.env.untrusted).toContainEqual({
+    source: "products[0].catalog_hint.claims[0].facts[0].url", provenance: "documented", text: link,
+  });
+  expect(JSON.stringify(comparison.env.results)).not.toContain(link);
+  expect(kv).not.toHaveProperty("catalog_hint");
+  expect(comparison.env.actions).toHaveLength(2);
+});
+
+it("keeps a dated catalog source separate from the result of a live comparison", async () => {
+  const { env, result } = await run(["compare", "d1", "--query", "double booking"], fixtureFetcher({
+    ...pages,
+    [dir]: `[**D1** Managed database](${docs}/d1/)`,
+    [docs + "/d1/"]: "# D1\n\nCreate and manage databases.",
+    [docs + "/d1/llms.txt"]: "# D1",
+  }));
+  expect(result.items[0]).toMatchObject({
+    evidence: "no_matching_excerpts", fit: "not_assessed", matched_excerpts: 0,
+    catalog_hint: { source: "packaged_catalog", provenance: "inferred" },
+  });
+  expect(env.actions.some(action => action.why.template === "products.inspect-documentation")).toBe(true);
+});
+
+it.each([
+  ["KVで二重予約を防ぐ", "kv"],
+  ["Workers KVで二重予約を防ぐ", "kv"],
+  ["Workersで画像を保存", "workers"],
+])("keeps the named product near the top for %s, even when it has no matching claim", async (query, slug) => {
+  const { result } = await run(["search", "--query", query, "--limit", "5", "--offline"]);
+  expect(result.items.map(p => p.slug)).toContain(slug);
+  expect(result.items.find(p => p.slug === slug)).not.toHaveProperty("catalog_hint");
+});
+
+it.each([
+  ["Workersでコンテナを実行する", "workers"],
+  ["product:workersでコンテナを実行する", "product:workers"],
+  ["basin-sqlを検索", "basin-sql"],
+  ["product:queuesを検索", "product:queues"],
+  ["product:workflowsを検索", "product:workflows"],
+  ["cloudflare-one/email-securityでメールを守る", "cloudflare-one/email-security"],
+  ["WorkersでAI Gatewayを使う", "ai-gateway"],
+  ["WorkersでWebのAI Searchを作成", "ai-search"],
+])("recognizes the contiguous ID or name in %s", async (query, slug) => {
+  const { result } = await run(["search", "--query", query, "--offline"]);
+  expect(result.items[0]?.slug).toBe(slug);
+  if (query.includes("コンテナ")) expect(result.items.map(p => p.slug)).toContain("containers");
+});
+
+it("keeps literal new products, omits unlisted providers, and does not transfer a hint by name or sales slug", async () => {
+  const listing = {
+    [dir]: `[**D1** Managed database](${docs}/d1/)
+[**D1** Supports concurrent updates](${docs}/new-concurrency/)
+[**Time** One time service](${docs}/time/)`,
+    [llms]: `## Storage\n- [D1](${docs}/d1/llms.txt): Managed database`,
+    [marketIndex]: "Storage\n[**D1**Handles concurrent claims](/products/d1/)",
+  };
+  const { result, requests } = await run(["search", "--query", "二重予約を防ぐ"], fixtureFetcher(listing));
+  expect(requests.toSorted()).toEqual([dir, llms, marketIndex].toSorted());
+  expect(result.items.map(p => p.slug)).toEqual(["d1", "new-concurrency", "product:d1"]);
+  expect(result.items[0]).toMatchObject({ listing_matches: [], catalog_hint: { provenance: "inferred" } });
+  for (const item of result.items.slice(1)) {
+    expect(item).not.toHaveProperty("catalog_hint");
+    expect(item.listing_matches.length).toBeGreaterThan(0);
+  }
+});
+
+it("prefers a newly listed exact product name to a catalog lead and groups translated phrases", async () => {
+  const listing = {
+    ...pages,
+    [dir]: `[**D1** Managed database](${docs}/d1/)
+[**Double Booking** Used by event organizers](${docs}/event-tool/)
+[**Scheduler** Only one of them may succeed](${docs}/scheduler/)
+[**Clocks** One clock tells the time](${docs}/clocks/)`,
+  };
+  const exact = await run(["search", "--query", "Double Booking"], fixtureFetcher(listing));
+  expect(exact.result.items[0]?.slug).toBe("event-tool");
+  const translated = await run(["search", "--query", "二重予約"], fixtureFetcher(listing));
+  expect(translated.result.items.map(p => p.slug)).toContain("scheduler");
+  expect(translated.result.items.map(p => p.slug)).not.toContain("clocks");
+  expect((await run(["search", "--query", "time"], fixtureFetcher(listing))).result.items.map(p => p.slug)).toContain("clocks");
+});
+
+it("quotes the translated phrase even at the end of a long paragraph", async () => {
+  const text = "The time is recorded for each operation in the archive ".repeat(10) + "where only one of them may succeed.";
+  const { result, env } = await run(["compare", "research/vault", "--query", "二重予約"], fixtureFetcher({
+    ...pages, [vault]: "# Future Vault\n\n" + text, [root + "llms.txt"]: "# Guides",
+  }));
+  const quote = result.items[0]?.excerpts[0]?.quote_ref;
+  expect(env.untrusted.find(u => u.source === quote)?.text).toContain("only one of them");
+});
+
 it("offers every offline listing through stable pages with source dates and zero requests", async () => {
   const first = await run(["list", "--offline", "--limit", "60"]);
   expect(first.exit).toBe(0);
@@ -112,6 +226,8 @@ it.each([
   ["compare", "research/../secrets"], ["compare", "research", "--limit", "1"],
   ["list", "--limit", "0"], ["list", "--limit", "999999"], ["list", "--offset", "2x"],
   ["list", "--query", "archive"], ["list", "extra"],
+  ["search", "--query", "vault", "--archive-page", "2"], ["list", "--publication-offset", "0"],
+  ["search", "--query", "vault", "--archive", "--archive-page", "0"], ["search", "--query", "vault", "--updates", "--publication-offset", "-1"],
 ])("rejects %j before fetching", async (...args) => {
   const { exit, env, requests } = await run(args);
   expect(exit).toBe(2);
@@ -441,4 +557,29 @@ it.each([["LF", "\n"], ["CRLF", "\r\n"]])("drops only the unfinished paragraph a
   }));
   expect(result.items[0]).toMatchObject({ pages: [expect.objectContaining({ role: "overview", scan_limited: true }), expect.any(Object)] });
   expect(env.untrusted.filter((u) => u.source.endsWith(".quote")).map((u) => u.text)).toEqual([complete]);
+});
+
+it("searches the selected archive through products, with bounded source coverage and a retry for the original mode", async () => {
+  const { env, requests, exit } = await run(["search", "--query", "vault", "--archive", "--archive-page", "2", "--publication-offset", "5"]);
+  expect(exit).toBe(4);
+  expect(env.state).toBe("needs_input");
+  expect(env.results[0]).toMatchObject({ offset: 0, updates: { scope: "recent_publications", mode: "archive", offset: 5, scan_limit: 500, primary_scan_limit: 500,
+    sources: expect.arrayContaining([expect.objectContaining({ source: "blog", history_complete: false, fetched_at: null, archive: expect.objectContaining({ kind: "blog_sitemaps", page: 2, shards_listed: null }) })]) } });
+  expect(requests).toContain("https://blog.cloudflare.com/sitemap.xml");
+  expect(env.actions.some(a => a.why.template === "updates.source-unread" && a.do.argv.includes("--archive"))).toBe(true);
+  const offline = await run(["search", "--query", "vault", "--offline", "--archive"]);
+  expect(offline.env.errors[0]?.code).toBe("E_VALIDATION");
+  expect(offline.requests).toEqual([]);
+});
+
+it("publishes the full matching text even late in a title or near the excerpt display cap", async () => {
+  const term = "long phrase ".repeat(24) + "meaning";
+  const padded = "ordinary ".repeat(50) + term + " near the end";
+  const blog = "https://blog.cloudflare.com/";
+  const rss = `<rss><channel><item><title>${padded}</title><link>${blog}long-title/</link></item><item><title>Short title</title><link>${blog}long-body/</link><content:encoded><![CDATA[<p>${padded}</p>]]></content:encoded></item></channel></rss>`;
+  const { env } = await run(["search", "--query", term, "--updates"], fixtureFetcher({ ...pages, [blog + "rss/"]: rss }));
+  const quoted = env.untrusted.filter(row => row.source.startsWith("updates.blog") && row.source.endsWith(".excerpt"));
+  expect(quoted).toHaveLength(2);
+  expect(quoted.every(row => row.text.toLowerCase().includes(term))).toBe(true);
+  expect(env.untrusted.find(row => row.source === "updates.blog[0].title")?.text).toMatch(/^ordinary /);
 });

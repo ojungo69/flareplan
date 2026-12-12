@@ -63,6 +63,16 @@ async function refused(client: Client, name: string, args: Record<string, unknow
 }
 
 describe("local MCP stdio", () => {
+  it("shows the inferred storage lead in Japanese before opening a project", async () => {
+    const client = await connect();
+    const { e } = await call(client, "products", { query: "画像を保存したい", limit: 1 });
+    expect(e.results[0]).toMatchObject({
+      items: [{ slug: "r2", catalog_hint: { provenance: "inferred", claims: [{ capability: "object-storage", condition_ref: null }] } }],
+    });
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    expect(await readdir(tmp)).not.toContain("state");
+  });
+
   it.each([false, true])("lists and calls a catalog without a workspace (modern = %s)", async (modern) => {
     const client = await connect([], modern);
     const { tools } = await client.listTools();
@@ -97,6 +107,21 @@ describe("local MCP stdio", () => {
     expect(searched.e.actions.length).toBeGreaterThan(0);
     expect(await readdir(tmp)).toContain("attempted-network");
     expect(await readdir(tmp)).not.toContain("state");
+  });
+
+  it("routes archive searches through network-enabled MCP and refuses them offline", async () => {
+    const offline = await connect([]);
+    const refused = await call(offline, "products", { query: "vault", archive: true });
+    expect(refused.e.errors[0]?.code).toBe("E_NOT_ALLOWED");
+    const client = await connect(["--allow-network"]);
+    const filters = { query: "vault", archive: true, archive_page: 2, publication_offset: 5 };
+    const expected = { updates: { mode: "archive", offset: 5, sources: expect.arrayContaining([expect.objectContaining({ source: "blog", archive: expect.objectContaining({ page: 2 }) })]) } };
+    expect((await call(client, "products", filters)).e.results[0]).toMatchObject(expected);
+    const workspace = await connect(["--allow-network", "--repo", repo]);
+    const started = await call(workspace, "start", { requirement: "Store releases" });
+    const { requirement } = started.e.results[0] as { requirement: string };
+    expect((await call(workspace, "discover", { ...filters, requirement })).e.results.at(-1)).toMatchObject(expected);
+    expect((await call(workspace, "changes", filters)).e.results.at(-1)).toMatchObject(expected);
   });
 
   it("rejects duplicate startup options before resolving a repository", async () => {

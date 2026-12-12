@@ -19,7 +19,7 @@ const pages = {
   [PORTFOLIO]: "Compute\n\n[**Example Edge**Sample computing](/products/example-edge/)",
   [IDX]: "## Storage\n- [Workers KV](https://developers.cloudflare.com/kv/llms.txt): Key-value storage",
   [DIR]: "[**Workers KV** Key-value storage](https://developers.cloudflare.com/kv/)",
-  [CHANGES]: "[<h2>Sample storage now supports retention</h2>](https://developers.cloudflare.com/changelog/post/2026-12-01-sample-retention/)\n\nA longer retention option is available.",
+  [CHANGES]: "[<h2>Sample storage now supports retention</h2>](https://developers.cloudflare.com/changelog/post/2026-12-01-sample-retention/)\n\nA longer retention option is available.\n\n```json\n" + JSON.stringify({ "@type": "BlogPosting", url: CHANGES }) + "\n```",
   [BLOG]: feed(blogItem("sample-launch", "<![CDATA[Announcing Sample Vault]]>") + blogItem("sample-launch", "Duplicate title")),
   [RELEASES]: "# wrangler\n\n## 4.3.0\n\n### Minor Changes\n\n- Add a sample vault binding option.\n\n## 4.2.0\n\n- Improve logging.",
 };
@@ -120,4 +120,21 @@ it("counts a bounded release window and a literal search with no match", async (
 it("rejects unsupported RSS declarations while preserving the other results", async () => {
   const { result } = await run("discover", ["--updates"], { ...pages, [BLOG]: "<!DOCTYPE rss>" + feed(blogItem("news", "Sample")).replace(/^<\?xml[^>]*>/, "") });
   expect(result.updates!.sources.map((s) => s.status)).toEqual(["ok", "unavailable", "ok"]);
+});
+
+it.each(["changes", "discover"] as const)("%s keeps archive retry flags and the local term out of Actions", async cmd => {
+  const { env, result, requests } = await run(cmd, ["--archive", "--archive-page", "2", "--publication-offset", "5", "--grep", "sample vault"]);
+  expect(requests).toContain("https://developers.cloudflare.com/changelog/4/");
+  expect(result.updates).toMatchObject({ mode: "archive", offset: 5, sources: expect.arrayContaining([expect.objectContaining({ source: "blog", primary_status: "ok", status: "partial", archive: expect.objectContaining({ page: 2 }) })]) });
+  const action = env.actions.find(a => a.why.template === "updates.source-unread");
+  expect(action?.do.argv).toContain("--archive");
+  expect(action?.do.argv).toEqual(expect.arrayContaining(["--archive-page", "2", "--publication-offset", "5"]));
+  expect(JSON.stringify(action)).not.toContain("sample vault");
+});
+
+it("returns the remainder of each source's five displayed matches for a recent lookup", async () => {
+  const items = Array.from({ length: 8 }, (_, i) => blogItem("sample-" + i, "Sample " + i)).join("");
+  const { result, env } = await run("discover", ["--grep", "sample", "--publication-offset", "5"], { ...pages, [BLOG]: feed(items) });
+  expect(result.updates?.sources[1]).toMatchObject({ matched: 8, next_offset: null });
+  expect(env.untrusted.filter(u => u.source.startsWith("updates.blog") && u.source.endsWith(".title")).map(u => u.text)).toEqual(["Sample 5", "Sample 6", "Sample 7"]);
 });

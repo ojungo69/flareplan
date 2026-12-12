@@ -1,17 +1,19 @@
+import { isShareableSourceUrl } from "../collect/sources/public-text.ts";
 import { makeAction } from "../core/actions.ts";
 import { FlareplanError } from "../core/errors.ts";
 import type { Fetcher } from "../core/io.ts";
 import { type EnvelopeParts, shownAsIs } from "../core/output.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
+import { loadSeedFacts } from "../discover/catalog.ts";
 import { indexHealth } from "../discover/listing-changes.ts";
 import { isProductId, productHomeUrl } from "../discover/product-id.ts";
 import { INDEX_SOURCES, type IndexedProduct, type ProductIndex, readProductIndex } from "../discover/product-index.ts";
 import { RESEARCH_LIMITS, researchProduct } from "../discover/product-research.ts";
 import { localQuery, type LocalQuery, relevance, searchProducts } from "../discover/product-search.ts";
-import { type Command, type Flags, runCommand } from "./context.ts";
-import { publicationResults } from "./publications.ts";
+import { type Command, runCommand, unsignedFlag } from "./context.ts";
+import { publicationFlags, publicationOptions, publicationResults } from "./publications.ts";
 
-export const productFlags = { updates: "boolean", offline: "boolean", query: "string", offset: "string", limit: "string" } as const;
+export const productFlags = { ...publicationFlags, offline: "boolean", query: "string", offset: "string", limit: "string" } as const;
 export interface SearchOptions {
   query?: string;
   offline?: boolean;
@@ -35,9 +37,26 @@ function sourceActions(index: ProductIndex): Action[] {
   }));
 }
 
-function reference(untrusted: Untrusted[], source: string, text: string): string {
-  untrusted.push({ source, text, provenance: "documented" });
+function reference(untrusted: Untrusted[], source: string, text: string, provenance: Untrusted["provenance"] = "documented"): string {
+  untrusted.push({ source, text, provenance });
   return source;
+}
+
+function catalogHint(query: LocalQuery, url: string, prefix: string, untrusted: Untrusted[]) {
+  const hint = query.hints.get(url);
+  if (!hint) return undefined;
+  const claims = hint.capabilities.map(({ capability, condition, fact_ids }, i) => {
+    const key = `${prefix}.catalog_hint.claims[${i}]`;
+    const condition_ref = condition === null ? null : reference(untrusted, key + ".condition", condition, "inferred");
+    const facts = fact_ids.map((id, j) => {
+      const fact = loadSeedFacts().find(f => f.id === id);
+      const url_ref = fact && isShareableSourceUrl(fact.url) && shownAsIs(fact.url)
+        ? reference(untrusted, `${key}.facts[${j}].url`, fact.url) : null;
+      return { id, fetched_at: fact?.fetched_at ?? null, url_ref };
+    });
+    return { capability, condition_ref, facts };
+  });
+  return { source: "packaged_catalog", provenance: "inferred", checked_at: hint.checked_at, claims };
 }
 
 function productItem(p: IndexedProduct, row: number, untrusted: Untrusted[], query: LocalQuery) {
@@ -64,7 +83,8 @@ function productItem(p: IndexedProduct, row: number, untrusted: Untrusted[], que
   }));
   const page_ref = ref("url", p.url);
   const page = p.kind === "commercial" ? { commercial_page_ref: page_ref } : { docs_ref: page_ref };
-  return { slug: p.slug, kind: p.kind, name_ref, description_ref, category_ref, page_ref, ...page, listing_count: p.listings.length, listing_matches, listings };
+  const catalog_hint = catalogHint(query, p.url, prefix, untrusted);
+  return { slug: p.slug, kind: p.kind, name_ref, description_ref, category_ref, page_ref, ...page, listing_count: p.listings.length, listing_matches, listings, catalog_hint };
 }
 
 function scopeSummary(index: ProductIndex): string {
@@ -191,7 +211,7 @@ async function comparisonParts(fetcher: Fetcher, slugs: string[], options: Searc
     const product = products.get(slug);
     const research = product && !options.offline ? await researchProduct(fetcher, product, index, terms, options.now) : undefined;
     const news = research?.search_news && product ? await publicationResults({ now: options.now, fetcher: publicationFetcher }, product.name,
-      ["products", "search", "--query", "<official product name>"], `products[${row}].recent_publications`) : undefined;
+      ["products", "search", "--query", "<official product name>"], { prefix: `products[${row}].recent_publications` }) : undefined;
     return { slug, product, research, news };
   }));
   const absent = slugs.some(slug => !products.has(slug)) ? await missingListingScope(index, fetcher, options.now) : undefined;
@@ -226,16 +246,11 @@ async function comparisonParts(fetcher: Fetcher, slugs: string[], options: Searc
   };
 }
 
-function numberFlag(flags: Flags, key: "offset" | "limit") {
-  const value = flags[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || !/^\d+$/.test(value)) throw invalid("--" + key, "an unsigned decimal integer");
-  return Number(value);
-}
-
 export const products: Command = (argv, ctx) => runCommand(ctx, "products", argv, productFlags, async ({ flags, positionals: [sub, ...args] }) => {
   if (!["list", "search", "compare"].includes(sub ?? "")) throw invalid("argv", "products list, search, or compare");
-  if (flags.updates && (sub !== "search" || flags.offline)) throw invalid("--updates", "use products search --query <term> --updates online, or omit --updates for an offline search");
+  const news = flags.updates || flags.archive;
+  const publications = publicationOptions(flags);
+  if (news && (sub !== "search" || flags.offline)) throw invalid(flags.archive ? "--archive" : "--updates", "use online products search with a local query to read official announcements");
   const options = { offline: flags.offline === true, now: ctx.now, query: queryOf(typeof flags.query === "string" ? flags.query : undefined, sub === "search") };
   if (sub === "compare") {
     if (flags.limit !== undefined || flags.offset !== undefined) throw invalid("argv", "pagination only for list and search");
@@ -245,9 +260,9 @@ export const products: Command = (argv, ctx) => runCommand(ctx, "products", argv
     return { parts: await comparisonParts(ctx.fetcher, args, options) };
   }
   if (args.length || (sub === "list" && options.query)) throw invalid("argv", "products list or products search --query <term>");
-  const parts = await productSearchParts(ctx.fetcher, { ...options, offset: numberFlag(flags, "offset"), limit: numberFlag(flags, "limit") });
-  if (flags.updates) {
-    const updates = await publicationResults(ctx, options.query!, ["products", "search", "--query", "<requirement keywords>"]);
+  const parts = await productSearchParts(ctx.fetcher, { ...options, offset: unsignedFlag(flags, "offset"), limit: unsignedFlag(flags, "limit") });
+  if (news) {
+    const updates = await publicationResults(ctx, options.query!, ["products", "search", "--query", "<requirement keywords>"], publications);
     Object.assign(parts.results[0] as object, updates.fields);
     parts.actions.push(...updates.actions);
     parts.untrusted!.push(...updates.untrusted);

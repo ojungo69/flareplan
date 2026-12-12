@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,6 +45,24 @@ const MADR = [
 ];
 
 describe("renderMadr", () => {
+  it("protects context, assumptions and legacy code keys in the Markdown and YAML (#16)", () => {
+    const token = createHash("sha256").update("fixture-madr").digest("base64url").slice(0, 40);
+    const divided = token.slice(0, 20) + "\t" + token.slice(20);
+    const key = "env.use:src/index.ts#$u002fUsers$u002ffixture-user";
+    const d = { ...decision(), context: "Context Bearer " + divided, drivers: ["/Users/fixture-home"] };
+    const m = model(d);
+    m.requirements[0]!.input.assumptions = ["/home/fixture-assumption"];
+    m.requirements[0]!.input.links = { code: [key] };
+    const result = CheckResult.parse({ ...json("schema/CheckResult.json"), subject: key });
+    const rendered = renderMadr(d, m, "en", [result]);
+    const { front, body } = split(rendered);
+    expect(rendered.includes(token.slice(-10))).toBe(false);
+    expect(rendered).not.toMatch(/fixture-(?:user|home|assumption)/);
+    expect(front).toMatchObject({ flareplan: { results: [{ status: result.status }] } });
+    expect(body).toContain("Context Bearer &lt;redacted&gt;");
+    expect(body).toContain(result.rule);
+  });
+
   it("follows the MADR 4 heading order, with one Pros and Cons subsection per option", () => {
     const d = decision();
     const { body } = split(renderMadr(d, model(d), "en", []));

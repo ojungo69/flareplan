@@ -96,11 +96,13 @@ Generate the snapshot with the UTC retrieval date and review the diff before rep
 node scripts/product-index.ts YYYY-MM-DD fixtures/docs/product-index/directory.md fixtures/docs/product-index/llms.txt > product-index.new.json
 ```
 
-The daily Live product index workflow records changes relative to the packaged snapshot and flags source failures,
-partial parses, or a drop below 75% of a source's previous size. A listing disappearing calls for investigation.
-The published report leaves disappearances unknown when coverage is uncertain.
-Run the same check locally with `node scripts/product-index-health.ts`. Add `--evidence` for the weekly, bounded
-read of all listed products. The report counts direct excerpts and related evidence separately.
+The daily Live product index workflow checks the three product indexes and the official announcement archives. Its
+summary shows the status of each source and the Blog sitemap and article counts. The summary distinguishes the run time from the newest dated returned sample. The JSON artifact records the read
+limits and any failed sources. A fall below 75% of the dated English Blog URL count also calls for review. A listing disappearing calls for investigation. A healthy run covers what it read.
+
+Run `node scripts/product-index-health.ts` with the dependencies installed to repeat the same check. Add
+`--evidence` for the weekly probe of direct and related evidence across the listed products. Both modes check
+the Blog feed, article sitemaps and a bounded article sample, Developer Changelog pages and Wrangler releases.
 
 The public documentation captures in `fixtures/docs/product-index/` are dated research inputs. Their
 published source URLs let maintainers reproduce the snapshot. The Cloudflare Docs licensing and the commercial
@@ -130,9 +132,8 @@ comment, issue or pull request.
 
 ## Releasing (maintainers)
 
-1. On a branch, set the new version in all three places: `version` in `package.json`, `version` in
-   `plugin/.claude-plugin/plugin.json` and `VERSION` in `src/core/output.ts` (`test/version.test.ts` fails if they
-   differ). Both READMEs show a real envelope with the version in it: `test/readme-example.test.ts` fails until the new
+1. On a branch, update the CLI version in `src/core/output.ts`, the npm manifest and each native plugin manifest
+   listed in `test/version.test.ts`. The test compares every distribution with the CLI. Both READMEs show a real envelope with the version in it: `test/readme-example.test.ts` fails until the new
    output is copied into them. In `CHANGELOG.md`, turn `Unreleased` into that version with today's date, and update
    the links at its end: `[Unreleased]` compares `v<version>...HEAD`, and a new `[<version>]` line compares
    `v<previous version>...v<version>`. Open a pull request and merge it once it meets the merge criteria.

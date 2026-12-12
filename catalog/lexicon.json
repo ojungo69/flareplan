@@ -9,7 +9,7 @@
   },
   "object-storage": {
     "en": ["file upload", "uploaded files", "large files", "blob", "object storage", "store images"],
-    "ja": ["ファイルの保存", "アップロード", "画像の保存", "オブジェクトストレージ", "大きなファイル"]
+    "ja": ["ファイルの保存", "ファイルを保存", "アップロード", "画像の保存", "画像を保存", "オブジェクトストレージ", "大きなファイル"]
   },
   "strong-consistency": {
     "en": ["strong consistency", "strongly consistent", "read your own writes", "read-your-writes", "always the latest", "stale read"],

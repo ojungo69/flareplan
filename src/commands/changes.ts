@@ -5,6 +5,7 @@ import { isMainSubject } from "../rules/binding-declared-vs-used.ts";
 import { configSubjectsUntrusted, pushUnlisted } from "../rules/config-untrusted.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { printEnvelope } from "../core/output.ts";
+import { redactField } from "../core/redact.ts";
 import type { Action, Envelope, Untrusted } from "../core/schema/actions.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { ChangeImpact } from "../core/schema/records.ts";
@@ -16,7 +17,7 @@ import { directoryView, indexHealth, type DirectoryState } from "../discover/lis
 import { readProductIndex } from "../discover/product-index.ts";
 import { unclassifiedProducts } from "../discover/discover.ts";
 import { type Command, runCommand, stateRootFor } from "./context.ts";
-import { publicationFlags, publicationQuery, publicationResults } from "./publications.ts";
+import { publicationFlags, publicationOptions, publicationQuery, publicationResults } from "./publications.ts";
 import { VERDICTS } from "./change.ts";
 
 /**
@@ -24,9 +25,10 @@ import { VERDICTS } from "./change.ts";
  * decisions, and lists Directory products the catalog does not know. No semantic judgement; it runs unattended.
  */
 export const changes: Command = (argv, ctx) =>
-  runCommand(ctx, "changes", argv, { ...publicationFlags, offline: "boolean" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "changes", argv, { ...publicationFlags, grep: "string", offline: "boolean" }, async ({ flags, positionals }) => {
     if (positionals.length > 0) throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "no arguments", got: positionals.join(" ").slice(0, 80) });
     const query = publicationQuery(flags);
+    const options = publicationOptions(flags);
     const offline = flags.offline === true;
     if (offline && query !== undefined) throw new FlareplanError("E_VALIDATION", { path: "--offline", expected: "run changes online to read current announcements" });
     const root = await stateRootFor(flags, ctx);
@@ -42,7 +44,7 @@ export const changes: Command = (argv, ctx) =>
     const created = await computeImpacts(root, model, ctx.now, results, deferredRules);
     const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
     const [index, snapshot, publications] = await Promise.all([
-      readProductIndex(ctx.fetcher, { offline, now: ctx.now }), readProductIndex(ctx.fetcher, { offline: true, now: ctx.now }), publicationResults(ctx, query, ["changes"]),
+      readProductIndex(ctx.fetcher, { offline, now: ctx.now }), readProductIndex(ctx.fetcher, { offline: true, now: ctx.now }), publicationResults(ctx, query, ["changes"], options),
     ]);
     const { state, entries } = directoryView(index);
     const listing_changes = { baseline_at: snapshot.sources[0]!.as_of, ...indexHealth(snapshot, index) };
@@ -111,7 +113,7 @@ function renderChanges(env: Envelope): string {
   for (const r of env.results as (ChangeImpact | { directory: DirectoryState })[]) {
     if (!("trigger" in r) || !("rule_status_changed" in r.trigger)) continue;
     const { rule, subject, from, to } = r.trigger.rule_status_changed;
-    if (subject !== undefined) lines.push(`${r.id} ${rule} on ${subject}: ${from} → ${to}`.replace(UNSAFE, ""));
+    if (subject !== undefined) lines.push(`${r.id} ${redactField(rule)} on ${redactField(subject)}: ${from} → ${to}`.replace(UNSAFE, ""));
   }
   return lines.join("\n");
 }

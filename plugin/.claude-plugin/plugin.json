@@ -1,6 +1,6 @@
 {
   "name": "flareplan",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Compare Cloudflare services against project requirements using current evidence and track changes to the decision",
   "author": {
     "name": "The FlarePlan authors"
@@ -15,6 +15,7 @@
     "adr",
     "design-decisions"
   ],
+  "hooks": "./hooks/claude.json",
   "network": {
     "hosts": [
       "developers.cloudflare.com",

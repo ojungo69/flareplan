@@ -6,6 +6,27 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Recheck the selected Vitest configuration and the registered test's local imports before accepting an approval
+  and around both runs. Refuse unsupported inputs and ambiguous paths. Existing approval tokens must be renewed.
+  Validate negative-control variables before recording the obligation. Manual approval of an unknown configuration
+  key now requires its full path.
+- Surface unresolved binding reads across files and withhold a D1 conditional-update mitigation when a trigger
+  may undo it.
+- Keep diagnostic text scoped to the output that displays it. Mask split credentials and home paths before
+  clipping or formatting text, including older records and reports.
+
+- Product search can find candidates for requirements such as preventing double bookings, even when a product's short description omits the requirement. Search and comparison report inferred catalog hints with conditions and dated source links. Japanese phrases keep their English translations together, and product IDs next to Japanese particles remain searchable.
+
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- Install the FlarePlan research skill and its local MCP tools through the native plugin managers in Codex, Claude Code, Grok Build and Antigravity. A tagged source checkout also supplies both executables without a global install.
+- `--updates` searches visible article prose in Cloudflare Blog RSS. `--archive` includes official Blog article sitemaps, selected article pages and additional Developer Changelog pages. Results identify why an article matched and how much of each source was read. Continue through the Blog archive with `--archive-page` and page through matching items with `--publication-offset`.
+- The daily public check measures the announcement sources alongside the product indexes, and publishes a coverage summary and a JSON artifact.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -368,7 +389,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ojungo69/flareplan/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ojungo69/flareplan/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ojungo69/flareplan/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ojungo69/flareplan/releases/tag/v0.1.0

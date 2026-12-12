@@ -10,6 +10,15 @@ describe("renderSummary of check", () => {
   const row = (subject: string, ...actions: Action[]) =>
     result(bindingDeclaredVsUsed, { subject, status: "unknown", freshness: "current", provenance: "observed", severity: "high", message: "Used in code but not declared.", evidence: [{ type: "config", file: "wrangler.jsonc", path: "." }], scope: { examined: [], not_examined: [] }, actions });
 
+  it("protects legacy code subjects in the check summary and keeps every result axis", () => {
+    const subject = "env.use:src/index.ts#$u002fUsers$u002ffixture-user";
+    const ask = makeAction("fixture", { kind: "ask_user", actor: "user", template: "binding_undeclared", argv: ["check"], doneWhen: "the binding is declared" });
+    const { envelope } = buildEnvelope("check", { results: [row(subject, ask)], actions: [ask], errors: [], summary: "check" });
+    const summary = renderSummary(envelope);
+    expect(summary).not.toContain("fixture-user");
+    expect(summary).toContain("| <redacted> | unknown | current | observed | high |");
+  });
+
   // Decision 16: an Action names its config entry by position only, so two Actions can read alike. The ID tells them
   // apart in Next and ties each to its result's row.
   it("shows each Action's ID in Next and in its result's row", () => {
