@@ -603,6 +603,13 @@ const missingConfig = (m: Model) => new RemoteBindingRefusal([{
   code: "E_REMOTE_BINDING", path: "flareplan.yaml#config", expected: READABLE_CONFIG, got: "config_unresolved", fix: configQuestion(m.settings, m),
 }], []);
 
+/** A literal dotted key can spell a nested path or coincide with a binding. Only a token disambiguates those. */
+function missingNameGrants(touched: readonly Reach[], allow: ReadonlySet<string>): Reach[] {
+  const counts = new Map<string, number>();
+  for (const t of touched) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
+  return touched.filter(t => TOKEN.test(t.name) || !allow.has(t.name) || (t.reach === "unknown_key" && counts.get(t.name) !== 1));
+}
+
 /**
  * The bindings a run would reach on real resources: every remote one, every one that may be remote, every key
  * FlarePlan does not know, and with `--remote` every binding (spec §9.5); and a level-2 or level-3 obligation, whose
@@ -636,12 +643,9 @@ export function remoteRefusal(m: Model, argv: readonly string[], allow: Readonly
     return new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: "argv", expected: REMOTE_NOT_NEEDED, got: "token_changed", fix }], []);
   }
   const token = reachToken(config, touched, argv, obligation, level, registered);
-  const changed = tokens.length > 0 && !tokens.includes(token);
-  // A literal dotted key can spell the path of a nested key, or coincide with a binding. Only the token disambiguates.
-  const counts = new Map<string, number>();
-  for (const t of touched) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
-  const missing = tokens.includes(token) ? [] : touched.filter((t) =>
-    TOKEN.test(t.name) || !allow.has(t.name) || (t.reach === "unknown_key" && counts.get(t.name) !== 1));
+  if (tokens.includes(token)) return null;
+  const changed = tokens.length > 0;
+  const missing = missingNameGrants(touched, allow);
   if (!changed && missing.length === 0) return null;
   // A line output clips, cleans or redacts, one that spells a home path, or one whose target the model does not keep in
   // full does not show what the token allows: the person reads it in the config.
@@ -990,15 +994,16 @@ export async function attest(root: StateRoot, obligationId: string, opts: { now:
   const testText = await registeredTest(root, d, o);
   if (!m.config) throw missingConfig(m);
   const inputs = await runInputs(root.repo, node ? null : runner, m.config.file, o.test.file, testText);
-  if (typeof inputs === "string") {
-    const expected = inputs === "config"
+  if ("problem" in inputs) {
+    const { problem, path } = inputs;
+    const expected = problem === "config"
       ? "Use a single static Vitest config under its root without custom modules, plugins, project selectors or Miniflare overrides. For a Workers pool, set a literal wrangler.configPath matching FlarePlan's config."
-      : "Use readable JS, TS or JSON files inside the repository, with literal relative imports and one target per path. Remove computed imports, aliases, automatic mocks, custom environment directives, module loaders, links and secret files.";
-    const fix = makeAction(`attest:${o.id}:${inputs}-unresolved`, {
-      kind: "ask_user", actor: "user", blocking: [o.id], template: `attest_${inputs}_unresolved`,
+      : "Use readable JS, TS or JSON files and package.json manifests inside the repository, with literal relative imports and one target per path. Remove computed imports, aliases, automatic mocks, custom environment directives, module loaders, links and secret files.";
+    const fix = makeAction(`attest:${o.id}:${problem}-unresolved`, {
+      kind: "ask_user", actor: "user", blocking: [o.id], template: `attest_${problem}_unresolved`,
       argv: ["attest", o.id], doneWhen: expected,
     });
-    throw new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: inputs === "config" ? "config.json#runners" : "test.file", expected, got: "config_unresolved", fix }], []);
+    throw new RemoteBindingRefusal([{ code: "E_REMOTE_BINDING", path: shownErrorPath(path), expected, got: "config_unresolved", fix }], []);
   }
   // Vitest looks up a relative --config as a module and can prefer a file above --root. Pin the one we read.
   const runArgv = [...argv];

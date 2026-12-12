@@ -104,9 +104,30 @@ describe("flareplan obligation waive", () => {
     const result = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
     expect(result.exit).toBe(0);
     const stored = await readDecision(s, decision.id);
-    expect(stored.obligations[0]!.waived_reason === "covered elsewhere Bearer <redacted>").toBe(true);
+    expect(stored.obligations[0]!.waived_reason).toBe("covered elsewhere Bearer <redacted>");
     const explained = await run(s, ["explain", decision.id]);
     expect(JSON.stringify([result.env, explained.env]).includes(key.slice(-10))).toBe(false);
+  });
+
+  it("keeps adjacent short credentials out of the waiver and its explanation", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const reason = "old Bearer " + "Ax9F".repeat(5) + "\nBearer " + "qP5b".repeat(5) + "\nNext instruction";
+    const result = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+    expect(result.exit).toBe(0);
+    const stored = await readDecision(s, decision.id);
+    const expected = "old Bearer <redacted> Bearer <redacted> Next instruction";
+    expect(stored.obligations[0]!.waived_reason).toBe(expected);
+    const explained = await run(s, ["explain", decision.id]);
+    for (const out of [result.raw, explained.raw]) {
+      expect(out).toContain(expected);
+      expect(out).not.toContain("qP5b");
+    }
+    const entry = { id: "sup-0123456789ab", decision: decision.id, reason, created_at: NOW, expires_at: "2026-12-20" };
+    await writeFile(join((await s.root()).root, "suppressions.json"), JSON.stringify({ suppressions: [entry] }));
+    const preview = await withTty(true, () => run(s, ["suppress", "migrate"]));
+    expect(preview.exit).toBe(4);
+    expect(preview.env.untrusted.map((u) => u.text).join("")).toContain(expected);
+    expect(preview.raw).not.toContain("qP5b");
   });
 
   it("requires a reason", async () => {
@@ -127,7 +148,7 @@ describe("flareplan obligation waive", () => {
     expect(result.exit).toBe(0);
     const stored = await readDecision(s, decision.id);
     const expected = "review by <redacted> account_id=<account> project <account> KV " + namespace;
-    expect(stored.obligations[0]!.waived_reason === expected).toBe(true);
+    expect(stored.obligations[0]!.waived_reason).toBe(expected);
     const explained = await run(s, ["explain", decision.id]);
     for (const output of [result.raw, explained.raw]) {
       expect(output.includes(expected)).toBe(true);

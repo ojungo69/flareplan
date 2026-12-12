@@ -42,7 +42,8 @@ export function codeSnapshotReexportUntrusted(code: CodeSnapshot | null | undefi
   for (const u of snapshotReexports.get(code) ?? []) {
     if (entryPath !== undefined && u.entry !== entryPath) continue;
     if (containsHomePath(u.specifier)) continue;
-    const source = `code ${u.file}${u.line !== null ? `:${u.line}` : ""}#unresolved_reexport`;
+    const location = u.line === null ? u.file : `${u.file}:${u.line}`;
+    const source = `code ${location}#unresolved_reexport`;
     const text = u.specifier;
     const key = `${source}\0${text}`;
     if (seen.has(key)) continue;

@@ -104,7 +104,8 @@ function claimLines(claims: readonly Claim[], t: (typeof LABELS)[MadrLang], clea
   const label = { supports: t.good, contradicts: t.bad, insufficient: t.neutral };
   return claims.map((c) => {
     const refs = c.evidence.map((e) => ("fact" in e ? e.fact : "code" in e ? e.code : e.observation));
-    return `- ${label[c.verdict]}: ${md(clean(c.text))} (${c.about}${refs.length > 0 ? `; ${refs.map((r) => code(clean(r))).join(", ")}` : ""})`;
+    const sources = refs.length > 0 ? `; ${refs.map(r => code(clean(r))).join(", ")}` : "";
+    return `- ${label[c.verdict]}: ${md(clean(c.text))} (${c.about}${sources})`;
   });
 }
 
@@ -205,15 +206,18 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
 
   out.push("## Context and Problem Statement", "", prose(d.context), "", `${t.requirements}:`, "");
   for (const { id, r } of reqs) out.push(r ? `- ${id} (${r.input.priority}): ${prose(r.input.title)}: ${prose(r.input.statement)}` : `- ${id}: ${t.missing}`);
-  out.push("", "## Decision Drivers", "", ...(d.drivers.length > 0 ? d.drivers.map((x) => `- ${prose(x)}`) : [`- ${t.none}`]), "");
-  out.push("## Considered Options", "", ...d.candidates.map((c) => `- ${prose(c.title)} (${inline(c.key)}, ${c.kind}${c.products.length > 0 ? `: ${c.products.map(prose).join(", ")}` : ""})`), "");
-
-  out.push("## Decision Outcome", "");
+  const options = d.candidates.map((c) => {
+    const products = c.products.length > 0 ? `: ${c.products.map(prose).join(", ")}` : "";
+    return `- ${prose(c.title)} (${inline(c.key)}, ${c.kind}${products})`;
+  });
   const why = supports.length > 0 ? `, ${t.because}: ${supports.map((c) => prose(c.text)).join(" ")}` : "";
-  out.push(`${t.chosen}: "${prose(selected?.title ?? d.selected)}" (${inline(d.selected)})${why}`, "", t.agent, "");
-  out.push("### Consequences", "", ...claimLines(selected?.claims ?? [], t, clean), "");
-
-  out.push("### Confirmation", "", `${t.checks}:`, "");
+  out.push(
+    "", "## Decision Drivers", "", ...(d.drivers.length > 0 ? d.drivers.map((x) => `- ${prose(x)}`) : [`- ${t.none}`]), "",
+    "## Considered Options", "", ...options, "",
+    "## Decision Outcome", "", `${t.chosen}: "${prose(selected?.title ?? d.selected)}" (${inline(d.selected)})${why}`, "", t.agent, "",
+    "### Consequences", "", ...claimLines(selected?.claims ?? [], t, clean), "",
+    "### Confirmation", "", `${t.checks}:`, "",
+  );
   if (!mine) out.push(t.notChecked);
   else if (mine.length === 0) out.push(t.noChecks);
   else {
@@ -230,7 +234,8 @@ export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: read
   out.push("", `${t.judgments}:`, "");
   if (d.judgments.length === 0) out.push(`- ${t.noJudgments}`);
   for (const j of d.judgments) {
-    out.push(`- ${j.about.requirement} / ${inline(j.about.candidate)}: ${j.verdict}, ${j.accepted ? t.accepted : `${t.notAccepted} (${prose(j.reason ?? "")})`}: ${prose(j.reasoning)}`);
+    const acceptance = j.accepted ? t.accepted : `${t.notAccepted} (${prose(j.reason ?? "")})`;
+    out.push(`- ${j.about.requirement} / ${inline(j.about.candidate)}: ${j.verdict}, ${acceptance}: ${prose(j.reasoning)}`);
   }
   out.push("");
 

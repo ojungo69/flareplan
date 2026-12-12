@@ -1,5 +1,5 @@
 // Parser-only child for attest. No project file is loaded as a module, including Vitest configuration.
-import { parseSync, type Program, Visitor } from "oxc-parser";
+import { type ImportDeclaration, parseSync, type Program, type Statement, Visitor } from "oxc-parser";
 import { keyName, literalString, memberName, type N, unwrap } from "../collect/code/ast.ts";
 
 function unresolved(): never {
@@ -30,6 +30,15 @@ function vitestBindings(program: Program) {
     : n.type === "MemberExpression" && n.object.type === "MetaProperty" && n.object.meta.name === "import" && memberName(n) === "vitest";
   const api = (n: N) => n.type === "Identifier" ? apis.has(n.name)
     : n.type === "MemberExpression" && namespace(unwrap(n.object)) && VITEST_APIS.has(memberName(n) ?? "");
+  const bindProperty = (p: N, source: N) => {
+    if (p.type !== "Property") unresolved();
+    const key = keyName(p.key, p.computed) ?? unresolved();
+    if (api(source) && (AUTO_MOCKS.has(key) || key === "importActual")) unresolved();
+    if (namespace(source) && VITEST_APIS.has(key)) {
+      if (p.value.type !== "Identifier") unresolved();
+      apis.add(p.value.name);
+    }
+  };
   const bind = (target: N, source: N) => {
     if (!api(source) && !namespace(source)) return;
     if (target.type === "Identifier") {
@@ -37,15 +46,7 @@ function vitestBindings(program: Program) {
       return;
     }
     if (target.type !== "ObjectPattern") unresolved();
-    for (const p of target.properties) {
-      if (p.type !== "Property") unresolved();
-      const key = keyName(p.key, p.computed) ?? unresolved();
-      if (api(source) && (AUTO_MOCKS.has(key) || key === "importActual")) unresolved();
-      if (namespace(source) && VITEST_APIS.has(key)) {
-        if (p.value.type !== "Identifier") unresolved();
-        apis.add(p.value.name);
-      }
-    }
+    for (const p of target.properties) bindProperty(p, source);
   };
   // A function using an alias can appear before the declaration of that alias.
   new Visitor({
@@ -55,10 +56,18 @@ function vitestBindings(program: Program) {
   return { api, namespace };
 }
 
+const nodeModule = (n: N) => (n.type === "Identifier" && n.name === "module")
+  || (memberName(n) === "mainModule" && n.object.type === "Identifier" && n.object.name === "process");
+const loaderObject = (n: N) => nodeModule(n) || (n.type === "Identifier" && ["global", "globalThis"].includes(n.name));
+
 /** Load only explicit runtime edges. Inline type specifiers can still cause a module to load. */
 function importsOf(program: Program): string[] {
   const imports = new Set<string>();
   const directRequires = new Set<number>();
+  // An uncomputed method or property key names the object's own member, not a reference to the Node loader.
+  const ordinaryKey = (n: N) => {
+    if (!n.computed && !n.shorthand && n.key.type === "Identifier" && n.key.name === "require") directRequires.add(n.key.start);
+  };
   const directActual = new Set<number>();
   const vitest = vitestBindings(program);
   const add = (node: N | undefined, staticImport = false) => {
@@ -68,6 +77,11 @@ function importsOf(program: Program): string[] {
     imports.add(spec);
   };
   new Visitor({
+    ObjectExpression(n) { for (const p of n.properties) if (p.type === "Property") ordinaryKey(p); },
+    MethodDefinition: ordinaryKey,
+    PropertyDefinition: ordinaryKey,
+    VariableDeclarator(n) { if (n.init && nodeModule(unwrap(n.init))) unresolved(); },
+    AssignmentExpression(n) { if (nodeModule(unwrap(n.right))) unresolved(); },
     ImportDeclaration(n) {
       if (n.importKind !== "type") add(n.source, true);
     },
@@ -85,8 +99,10 @@ function importsOf(program: Program): string[] {
       const call = unwrap(n.callee);
       const name = call.type === "Identifier" ? call.name : memberName(call);
       if (name === "createRequire") unresolved();
-      if (name === "require") directRequires.add(call.type === "Identifier" ? call.start : call.property.start);
-      if (name === "require") add(n.arguments[0]);
+      if (name === "require" && (call.type === "Identifier" || loaderObject(unwrap(call.object)))) {
+        directRequires.add(call.start);
+        add(n.arguments[0]);
+      }
       if (name === "importActual" && call.type === "MemberExpression" && vitest.api(unwrap(call.object))) {
         directActual.add(call.start);
         add(n.arguments[0]);
@@ -99,6 +115,11 @@ function importsOf(program: Program): string[] {
     MemberExpression(n) {
       const object = unwrap(n.object);
       const name = memberName(n);
+      if (name === "require") {
+        if (loaderObject(object) && !directRequires.has(n.start)) unresolved();
+        if (!n.computed) directRequires.add(n.property.start);
+      }
+      if (nodeModule(object) && name === null) unresolved();
       // Automatic mocks can load __mocks__ files outside the requested module's import closure.
       if (vitest.api(object) && (name === null || AUTO_MOCKS.has(name) || (name === "importActual" && !directActual.has(n.start)))) unresolved();
       if (vitest.namespace(object) && name === null) unresolved();
@@ -152,6 +173,17 @@ const TEST_OPTIONS = new Set([
   "pool", "poolOptions", "environment", "deps",
 ]);
 
+/** A legacy Workers template prebundles a bare package with deps.optimizer.ssr.include. */
+function checkPrebundle(deps: N): void {
+  let n = deps;
+  for (const key of ["optimizer", "ssr", "include"]) {
+    const fields = properties(n);
+    if (fields.size !== 1) unresolved();
+    n = fields.get(key) ?? unresolved();
+  }
+  if (n.type !== "ArrayExpression" || n.elements.some((e: N) => !/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(literalString(e) ?? ""))) unresolved();
+}
+
 function checkOptions(test: Map<string, N>): void {
   for (const key of test.keys()) if (!TEST_OPTIONS.has(key)) unresolved();
   const environment = test.get("environment");
@@ -161,44 +193,48 @@ function checkOptions(test: Map<string, N>): void {
       if (!["workers", "singleWorker", "isolatedStorage"].includes(key)) unresolved();
     }
   }
-  // A legacy Workers template prebundles a bare package with deps.optimizer.ssr.include.
-  if (test.has("deps")) {
-    let n = test.get("deps")!;
-    for (const key of ["optimizer", "ssr", "include"]) {
-      const fields = properties(n);
-      if (fields.size !== 1) unresolved();
-      n = fields.get(key) ?? unresolved();
-    }
-    if (n.type !== "ArrayExpression" || n.elements.some((e: N) => !/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(literalString(e) ?? ""))) unresolved();
-  }
+  const deps = test.get("deps");
+  if (deps) checkPrebundle(deps);
 }
 
 /** A known helper means the named import from its actual package, including a local alias. */
-function poolPath(program: Program): string | null {
+function registerConfigHelper(n: ImportDeclaration, helpers: Map<string, string>): void {
+  if (n.importKind === "type") return;
+  const helper = HELPERS.get(n.source.value);
+  if (!helper || !n.specifiers.length) unresolved();
+  for (const spec of n.specifiers) {
+    if (spec.type !== "ImportSpecifier" || spec.importKind === "type" || keyName(spec.imported, false) !== helper || helpers.has(spec.local.name)) unresolved();
+    helpers.set(spec.local.name, helper);
+  }
+}
+
+function configExport(n: Statement): N {
+  if (n.type === "ExportDefaultDeclaration") return unwrap(n.declaration);
+  if (n.type !== "ExpressionStatement" || n.expression.type !== "AssignmentExpression") unresolved();
+  const { operator, left, right } = n.expression;
+  if (operator !== "=" || left.type !== "MemberExpression" || memberName(left) !== "exports" || left.object.type !== "Identifier" || left.object.name !== "module") unresolved();
+  return unwrap(right);
+}
+
+/** Only known imports and a single ES or CommonJS export can contribute to the configuration. */
+function configModule(program: Program) {
   const helpers = new Map<string, string>();
   let root: N | undefined;
   for (const n of program.body) {
-    if (n.type === "ImportDeclaration") {
-      if (n.importKind === "type") continue;
-      const helper = HELPERS.get(n.source.value);
-      if (!helper || !n.specifiers.length) unresolved();
-      for (const spec of n.specifiers) {
-        if (spec.type !== "ImportSpecifier" || spec.importKind === "type" || keyName(spec.imported, false) !== helper || helpers.has(spec.local.name)) unresolved();
-        helpers.set(spec.local.name, helper);
-      }
-    } else if (n.type === "ExportDefaultDeclaration" && !root) root = unwrap(n.declaration);
-    else if (n.type === "ExpressionStatement" && !root && n.expression.type === "AssignmentExpression") {
-      const { operator, left, right } = n.expression;
-      if (operator !== "=" || left.type !== "MemberExpression" || memberName(left) !== "exports" || left.object.type !== "Identifier" || left.object.name !== "module") unresolved();
-      root = unwrap(right);
-    } else if (n.type !== "EmptyStatement") unresolved();
+    if (n.type === "EmptyStatement") continue;
+    if (n.type === "ImportDeclaration") registerConfigHelper(n, helpers);
+    else if (root) unresolved();
+    else root = configExport(n);
   }
   if (!root) unresolved();
   const call = (n: N) => n.type === "CallExpression" && n.callee.type === "Identifier" && n.arguments.length === 1 && !n.optional
     ? helpers.get(n.callee.name) : undefined;
   const helper = call(root);
   if (helper === "defineConfig" || helper === "defineWorkersConfig") root = unwrap(root.arguments[0]);
-  const config = properties(root);
+  return { config: properties(root), helper, call };
+}
+
+function testOptions(config: Map<string, N>): Map<string, N> {
   for (const [k, v] of config) {
     if (k === "plugins") continue;
     if (k !== "test" && k !== "esbuild") unresolved();
@@ -207,6 +243,12 @@ function poolPath(program: Program): string | null {
   }
   const test = config.has("test") ? properties(config.get("test")!) : new Map<string, N>();
   checkOptions(test);
+  return test;
+}
+
+function poolPath(program: Program): string | null {
+  const { config, helper, call } = configModule(program);
+  const test = testOptions(config);
   const pool = test.has("pool") ? literalString(test.get("pool")) : undefined;
   const plugin = config.get("plugins");
   if (plugin && plugin.type !== "ArrayExpression") unresolved();

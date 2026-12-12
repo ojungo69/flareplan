@@ -233,13 +233,15 @@ function importedCallee(callee: N, ctx: Ctx) {
   if (typeof spec !== "string") return null;
   if (/^[a-z][a-z0-9+.-]*:/i.test(spec)) return;
   if (!/^\.\.?(?:\/|$)/.test(spec)) return null;
-  if (base === callee && site.type === "ImportSpecifier") return { spec, imported: keyName(site.imported, false) };
-  if (base === callee && site.type === "ImportDefaultSpecifier") return { spec, imported: "default" };
-  if ((site.type === "ImportNamespaceSpecifier" || site.type === "ImportExpression") &&
-      callee.type === "MemberExpression" && handoffValue(callee.object) === base) {
-    return { spec, imported: memberName(callee) };
-  }
-  return null;
+  const imported = importedName(callee, base, site);
+  return imported ? { spec, imported } : null;
+}
+
+function importedName(callee: N, base: N, site: N): string | null {
+  if (base === callee && site.type === "ImportSpecifier") return keyName(site.imported, false);
+  if (base === callee && site.type === "ImportDefaultSpecifier") return "default";
+  if (site.type !== "ImportNamespaceSpecifier" && site.type !== "ImportExpression") return null;
+  return callee.type === "MemberExpression" && handoffValue(callee.object) === base ? memberName(callee) : null;
 }
 
 function seesEnvParameter(local: N, index: number, ctx: Ctx): boolean {

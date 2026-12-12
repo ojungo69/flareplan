@@ -10,7 +10,7 @@ import { posix } from "node:path";
  */
 export const UNSAFE_CHARS = String.raw`\p{Cc}\p{Cf}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}`;
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
-const UNSAFE_NO_WS = new RegExp(`(?![\\t\\n\\r])[${UNSAFE_CHARS}]`, "gu");
+const UNSAFE_NO_WS = new RegExp(String.raw`(?![\t\n\r])[${UNSAFE_CHARS}]`, "gu");
 /** The text output shows for `value`: line breaks as spaces, hidden characters dropped (core/output.ts). */
 const shownForm = (value: string) => value.replace(/[\t\n\r]+/g, " ").replace(UNSAFE, "");
 /** The text the Markdown and HTML reports show for `value`: every hidden character as a space (report/report.ts). */
@@ -24,6 +24,9 @@ function oneSlash(value: string, runs?: Set<number>): string {
     return "/";
   });
 }
+
+/** Collapse runs before trimming a single trailing separator or building a path matcher. */
+export const normalizeHome = (home: string): string => oneSlash(home).replace(/\/$/, "");
 
 // What may follow a home: the end, a separator, a space or a closing delimiter; `/rooted` is no home.
 const HOME_END = String.raw`(?=$|[\/\s"'=,:;#(){}[\]<>|])`;
@@ -82,7 +85,7 @@ export function hidesHomePath(value: string): boolean {
   if (holdsHomePath(value)) return true;
   if (!value.includes("$")) return false;
   const visible = value.replace(UNSAFE, "");
-  return holdsHomePath(visible.replace(/\$u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))));
+  return holdsHomePath(visible.replace(/\$u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16))));
 }
 
 /**
@@ -108,7 +111,7 @@ function holdsAsWritten(value: string, key: boolean, rawHome: string): boolean {
     AFTER_SEPARATOR_RUN.lastIndex = start;
     if (AFTER_SEPARATOR_RUN.test(norm)) return true;
   }
-  const home = oneSlash(rawHome).replace(/\/$/, "").toLowerCase();
+  const home = normalizeHome(rawHome).toLowerCase();
   if (home.length <= 1 || /^[a-z]:$/.test(home)) return false;
   const before = key ? KEY_BEFORE_HOME : BEFORE_HOME;
   return homeAt(norm, home, before, runs);

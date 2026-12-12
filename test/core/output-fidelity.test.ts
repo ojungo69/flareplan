@@ -20,8 +20,8 @@ describe("secrets separated by control characters (#28)", () => {
     const hex = createHash("sha256").update("fixture contextual hex").digest("hex").slice(0, 40);
     const input = "CF_API_KEY=" + hex.slice(0, 20) + "\n" + hex.slice(20) + "\n" + line;
     const { json, result } = show(input);
-    expect(result.value === "CF_API_KEY=<redacted>\n" + line).toBe(true);
-    expect(json.untrusted[0]!.text === "CF_API_KEY=<redacted> " + line).toBe(true);
+    expect(result.value).toBe("CF_API_KEY=<redacted>\n" + line);
+    expect(json.untrusted[0]!.text).toBe("CF_API_KEY=<redacted> " + line);
   });
 
   it.each(["GET /item", "README.md", "NEXT_STEP"])("keeps a line starting with %s after a split prefixed key", (line) => {
@@ -29,11 +29,86 @@ describe("secrets separated by control characters (#28)", () => {
       const input = prefix + key.slice(0, 20) + "\t" + key.slice(20) + "\n" + line;
       const expected = (prefix === "sk-" ? "" : prefix) + "<redacted>\n" + line;
       const { json, result } = show(input);
-      expect(result.value === expected).toBe(true);
-      expect(json.untrusted[0]!.text === expected.replace("\n", " ")).toBe(true);
+      expect(result.value).toBe(expected);
+      expect(json.untrusted[0]!.text).toBe(expected.replace("\n", " "));
     }
   });
   const jwt = [Buffer.from('{"alg":"test"}').toString("base64url"), "data", key].join(".");
+  it.each(["\n", "\r\n", "\t"])("keeps neighbouring labels after short credentials (%j)", (separator) => {
+    const hex = createHash("sha256").update("adjacent header fixture").digest("hex").slice(0, 40);
+    const lines = [
+      "old Bearer " + "Ax9F".repeat(5), "Bearer " + "qP5b".repeat(5), "sk-" + key.slice(0, 20),
+      "X-Auth-Key: " + hex, "Bearer " + key.slice(0, 15), "CF_API_KEY=" + hex,
+      "Bearer " + key.slice(0, 15), "CLOUDFLARE_API_TOKEN=" + hex, "Bearer " + key.slice(0, 15),
+      jwt.slice(0, -20), "cfut_" + "Xy".repeat(20), "Next instruction",
+    ];
+    const expected = [
+      "old Bearer <redacted>", "Bearer <redacted>", "<redacted>", "X-Auth-Key: <redacted>",
+      "Bearer <redacted>", "CF_API_KEY=<redacted>", "Bearer <redacted>", "CLOUDFLARE_API_TOKEN=<redacted>",
+      "Bearer <redacted>", "<redacted>", "<redacted>", "Next instruction",
+    ];
+    const input = lines.join(separator);
+    const { result, json, textOut } = show(input);
+    expect(result.value).toBe(expected.join(separator));
+    expect(result[expected.join(separator)]).toBe(1);
+    expect(json.untrusted[0]!.text).toBe(expected.join(" "));
+    expect(textOut).toContain(expected.join(" "));
+    expect(cleanStoredReason(input)).toBe(expected.join(" "));
+  });
+
+  it.each(["Next instruction", "GET /item", "README.md", "NEXT_STEP"])("preserves %s after a short bearer", (line) => {
+    const input = "Bearer short-secret\n" + line;
+    expect(show(input).result.value).toBe("Bearer <redacted>\n" + line);
+    expect(cleanStoredReason(input)).toBe("Bearer <redacted> " + line);
+  });
+
+  it.each(["\n", "\r\n", "\t", "\u200b"])("does not split a known token before its shortest complete body (%#)", separator => {
+    const short = "sk-" + "Ax9".repeat(5) + "QZ123";
+    const token = "cfut_" + "Xy".repeat(15) + "ABCDE12345";
+    const cases = [
+      ["", short], ["Bearer ", short], ["Bearer ", token], ["Bearer ", token + "A1B2C3D4"],
+      ["Bearer ", "cfk_" + "A9".repeat(20)], ["Bearer ", "cfat_" + "A9".repeat(20) + "1A2B3C4D"],
+    ] as const;
+    for (const [label, value] of cases) {
+      const left = [];
+      for (let pos = 1; pos < value.length; pos++) {
+        const input = label + value.slice(0, pos) + separator + value.slice(pos) + "\nNext instruction";
+        if (redactField(input) !== label + "<redacted>\nNext instruction") left.push(pos);
+      }
+      expect(left, value.slice(0, 3)).toEqual([]);
+    }
+  });
+
+  it.each(["Bearer cfut_" + "Xy".repeat(17), "Bearer sk-" + "Xy".repeat(7), "sk-" + "Xy".repeat(7)])(
+    "does not borrow a following credential label to complete a short value (%#)", value => {
+      const input = value + "\nBearer " + "aQx9".repeat(5);
+      expect(redactField(input)).toBe((value.startsWith("Bearer") ? "Bearer " : "") + "<redacted>\nBearer <redacted>");
+    },
+  );
+
+  it("keeps a short word inside a credential when the pieces make its 40-character body", () => {
+    for (const tail of ["next", "ABC", "Token", "eyJfragment", "sk-fragment", "cfut_fragment", "BearerFragment"]) {
+      const input = "Bearer " + key.slice(0, 40 - tail.length) + "\n" + tail + "\nNext instruction";
+      expect(show(input).result.value).toBe("Bearer <redacted>\nNext instruction");
+    }
+  });
+
+  it("separates complete credential labels even across invisible controls", () => {
+    const input = "Bearer " + key.slice(0, 15) + "\u200bBearer " + key.slice(-20);
+    expect(show(input).result.value).toBe("Bearer <redacted>\u200bBearer <redacted>");
+    expect(cleanStoredReason(input)).not.toContain(key.slice(-10));
+  });
+
+  it("keeps the authorization header even when its name would complete a 40-character body", () => {
+    const input = "Bearer " + key.slice(0, 27) + "\nAuthorization: Bearer " + key.slice(0, 20);
+    expect(show(input).result.value).toBe("Bearer <redacted>\nAuthorization: Bearer <redacted>");
+  });
+
+  it("does not expose a final fragment that merely spells Bearer", () => {
+    const input = "Bearer " + key.slice(0, 34) + "\nBearer";
+    expect(show(input).result.value).toBe("Bearer <redacted>");
+  });
+
   it.each([
     ["bare, between words", "", key, 15],
     ["Bearer", "Authorization: Bearer ", key, 20],
@@ -46,10 +121,10 @@ describe("secrets separated by control characters (#28)", () => {
       const value = "word\n" + prefix + split + "\nnext\titem";
       const expected = "word\n" + prefix + "<redacted>\nnext\titem";
       const { json, textOut, result } = show(value);
-      expect(result.value === expected).toBe(true);
+      expect(result.value).toBe(expected);
       expect(result[expected]).toBe(1);
-      expect(json.errors[0]!.path === expected).toBe(true);
-      expect(json.untrusted[0]!.text === expected.replace(/[\t\n]/g, " ")).toBe(true);
+      expect(json.errors[0]!.path).toBe(expected);
+      expect(json.untrusted[0]!.text).toBe(expected.replace(/[\t\n]/g, " "));
       expect(textOut.includes(expected.replace(/[\t\n]/g, " "))).toBe(true);
       expect(jsonShowsAsIs(value)).toBe(false);
     }
@@ -63,7 +138,7 @@ describe("secrets separated by control characters (#28)", () => {
     const split = key.slice(0, 20) + "\t" + key.slice(20);
     const input = [plain, split, "fixture-\nknown", "end"].join("\n");
     const { result } = show(input, [], { accountIds: [], canaries: [marker] });
-    expect(result.value === [plain, "<redacted>", "<redacted>", "end"].join("\n")).toBe(true);
+    expect(result.value).toBe([plain, "<redacted>", "<redacted>", "end"].join("\n"));
   });
 
   it.each([key, "sk-" + key, jwt, "cfut_" + "Ab".repeat(20) + "1234abcd"])("redacts more than two fragments independently", (value) => {
@@ -72,32 +147,32 @@ describe("secrets separated by control characters (#28)", () => {
     const input = "prior\n" + split + "\nnext\nBearer " + another + "\nend";
     const expected = "prior\n<redacted>\nnext\nBearer <redacted>\nend";
     const { json, result } = show(input);
-    expect(result.value === expected).toBe(true);
-    expect(json.untrusted[0]!.text === expected.replaceAll("\n", " ")).toBe(true);
+    expect(result.value).toBe(expected);
+    expect(json.untrusted[0]!.text).toBe(expected.replaceAll("\n", " "));
   });
 
   it("keeps a following line when the previous one already holds a complete secret", () => {
     const input = "Bearer " + key + "\nnext\n" + jwt + "\nend";
-    expect(show(input).result.value === "Bearer <redacted>\nnext\n<redacted>\nend").toBe(true);
+    expect(show(input).result.value).toBe("Bearer <redacted>\nnext\n<redacted>\nend");
   });
 
   it("keeps each adjacent credential and its own label independent", () => {
     const split = key.slice(0, 20) + "\t" + key.slice(20);
     const input = ["eyJincomplete", "sk-" + split, "Bearer " + key, jwt, "Bearer " + split].join("\n");
     const expected = ["eyJincomplete", "<redacted>", "Bearer <redacted>", "<redacted>", "Bearer <redacted>"].join("\n");
-    expect(show(input).result.value === expected).toBe(true);
+    expect(show(input).result.value).toBe(expected);
   });
 
   it("masks the complete credential before storing a reason", () => {
     const split = key.slice(0, 20) + "\t" + key.slice(20);
-    expect(cleanStoredReason("because Bearer " + split) === "because Bearer <redacted>").toBe(true);
+    expect(cleanStoredReason("because Bearer " + split)).toBe("because Bearer <redacted>");
   });
 
   it("handles runs of adjacent prefixed tokens in one pass", () => {
     const input = ("sk-" + key + "\n").repeat(8000);
     const start = performance.now();
     const rendered = redactField(input, (s) => redactOutput(s, { accountIds: [] }));
-    expect(rendered === "<redacted>\n".repeat(8000)).toBe(true);
+    expect(rendered).toBe("<redacted>\n".repeat(8000));
     expect(performance.now() - start).toBeLessThan(1000);
   });
 
@@ -129,7 +204,7 @@ describe("secrets separated by control characters (#28)", () => {
     const leaked: number[] = [];
     for (const [index, result] of shown.entries()) {
       if (result.CF_API_KEY !== "<redacted>" || result.CLOUDFLARE_API_TOKEN !== "<redacted>" || result["x-auth-key"] !== "<redacted>\ncheck") leaked.push(index + 1);
-      expect(result.commit === sha).toBe(true);
+      expect(result.commit).toBe(sha);
     }
     expect(leaked).toEqual([]);
   });

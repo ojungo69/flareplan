@@ -40,7 +40,102 @@ describe("attest checks the runner's config and local inputs before accepting pr
       fix: { actor: "user", do: { argv: ["flareplan", "attest", id] } },
     });
     expect(JSON.stringify(env)).not.toContain("other.jsonc");
+    return env.errors[0]!;
   }
+
+  it("shows the selected Vitest config for invalid settings and the runner for an invalid selection", async () => {
+    const { obligation } = await seedDecision(s);
+    await write(config, pool(other));
+    expect((await unresolved(obligation.id)).path).toBe(config);
+    await writeUserConfig(s, { vitest: [...RUNNERS.vitest, "--config", "missing.ts"] });
+    expect((await unresolved(obligation.id)).path).toBe("config.json#runners");
+    await writeUserConfig(s, { vitest: [...RUNNERS.vitest, "--root", "suite"] });
+    await mkdir(join(s.repo, "suite"));
+    await write("suite/vite.config.mjs", "export default computeConfig()");
+    expect((await unresolved(obligation.id)).path).toBe("suite/vite.config.mjs");
+  });
+
+  it("does not mistake local require methods for Node loaders", async () => {
+    const { obligation } = await seedDecision(s, { testText: `
+      const validator = { require(value) { return value } };
+      validator.require(123);
+      class Check { require(value) { return value } }
+      new Check().require("not-a-dependency");
+    ` });
+    expect((await run(s, ["attest", obligation.id], runner())).exit).toBe(0);
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    "module.require(name)", 'const load = module["require"]; load("./helper.js")',
+    'const alias = module; alias.require("./helper.js")', 'const { require: load } = module; load("./helper.js")',
+  ])("refuses an opaque Node loader (#%#)", async (testText) => {
+    const { obligation } = await seedDecision(s, { runner: "node-test", file: "run.test.cjs", testText });
+    await write("helper.js", "module.exports = 1");
+    await unresolved(obligation.id);
+  });
+
+  it.each(["require", "module.require", 'module["require"]'])("binds the package scope of a helper loaded with %s", async (load) => {
+    const { obligation } = await seedDecision(s, {
+      runner: "node-test", file: "run.test.cjs", testText: `${load}("./lib/sub/helper.js")`, obligation: { level: 2 },
+    });
+    await mkdir(join(s.repo, "lib/sub"), { recursive: true });
+    await write("lib/sub/helper.js", "module.exports = 1");
+    await write("lib/package.json", '{"type":"commonjs"}');
+    const node = fakeRunner({ main: "node-pass", control: "node-fail" }, calls);
+    const first = await run(s, ["attest", obligation.id], node);
+    const argv = first.env.errors[0]!.fix!.do.argv.slice(1);
+    expect(argv).toContain("--allow-remote");
+    // The nearest package.json shields this helper from a more distant one.
+    await write("package.json", '{"type":"module"}');
+    expect((await run(s, argv, node)).exit).toBe(0);
+    await write("lib/package.json", '{"type":"module"}');
+    const edited = await run(s, argv, node);
+    expect(edited.env.errors[0]).toMatchObject({ got: "token_changed" });
+    await write("lib/sub/package.json", '{"type":"module"}');
+    const nearer = await run(s, edited.env.errors[0]!.fix!.do.argv.slice(1), node);
+    expect(nearer.env.errors[0]).toMatchObject({ got: "token_changed" });
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each(["js", "ts"])("binds a new root package.json for a .%s test entry", async ext => {
+    const { obligation } = await seedDecision(s, {
+      runner: "node-test", file: `suite/run.test.${ext}`, testText: "export {}", obligation: { level: 2 },
+    });
+    const first = await run(s, ["attest", obligation.id], runner());
+    const argv = first.env.errors[0]!.fix!.do.argv.slice(1);
+    expect(argv).toContain("--allow-remote");
+    await write("package.json", '{"type":"module"}');
+    const edited = await run(s, argv, runner());
+    expect(edited.env.errors[0]).toMatchObject({ got: "token_changed" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each(["package.json", "suite/package.json"])("withholds proof if %s changes the package scope during execution", async file => {
+    const { decision, obligation } = await seedDecision(s, { file: "suite/run.test.js", testText: "export {}" });
+    await write("package.json", '{"type":"module"}');
+    const exec = runner();
+    const edit: ExecFn = async (command, args, opts) => {
+      await write(file, '{"type":"commonjs"}');
+      return exec(command, args, opts);
+    };
+    const { env } = await run(s, ["attest", obligation.id], edit);
+    expect(env.errors[0]).toMatchObject({ code: "E_REVISION_CONFLICT", got: "changed_or_unreadable" });
+    expect(calls).toHaveLength(1);
+    expect((await readDecision(s, decision.id)).obligations[0]!.last_run).toBeNull();
+  });
+
+  it.each(["symlink", "hard link", "oversized", "directory"])("refuses a package scope with a %s in place of its manifest", async kind => {
+    const { obligation } = await seedDecision(s, { file: "suite/run.test.js" });
+    const target = join(s.repo, "suite/package.json");
+    const original = join(s.repo, "package.json");
+    await write("package.json", "{}");
+    if (kind === "symlink") await symlink(original, target);
+    else if (kind === "hard link") await link(original, target);
+    else if (kind === "directory") await mkdir(target);
+    else await writeFile(target, " ".repeat(1024 * 1024 + 1));
+    await unresolved(obligation.id);
+  });
 
   it("review: asks for the missing Wrangler selection before comparing a valid Vitest path", async () => {
     const { obligation } = await seedDecision(s);

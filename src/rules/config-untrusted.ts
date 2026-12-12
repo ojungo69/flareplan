@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { codeSnapshotUntrusted, migrationsDirOf, scannedMigrationsDir, shownScopeItem } from "../collect/code/snapshot.ts";
-import { shownText } from "../core/output.ts";
+import { type Known, untrustedText } from "../core/output.ts";
 import { containsHomePath, showsHomePath } from "../core/paths.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import type { CodeSnapshot } from "../core/schema/code.ts";
@@ -32,9 +32,8 @@ const listedPath = (file: string, key: string, raw: string): string | null => {
 };
 
 /** Appends each entry whose text `out` does not list yet, in order: the first entry of a text wins. */
-export function pushUnlisted(out: Untrusted[], entries: readonly Untrusted[]): Untrusted[] {
-  // Compare what the reader sees. Preserve the original for the final account-aware redaction.
-  const key = (u: Untrusted) => shownText(u.text);
+export function pushUnlisted(out: Untrusted[], entries: readonly Untrusted[], known?: Known): Untrusted[] {
+  const key = (u: Untrusted) => untrustedText(u.text, known);
   const listed = new Set(out.map(key));
   for (const u of entries) {
     const text = key(u);

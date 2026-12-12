@@ -18,7 +18,7 @@ export interface EnvelopeParts {
 
 // Controls, bidi, zero-width, tag and unassigned characters, astral ones included (spec §13.2).
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
-type Known = Parameters<typeof redactOutput>[1];
+export type Known = Parameters<typeof redactOutput>[1];
 type Redact = (s: string) => string;
 const NO_KNOWN_SECRETS: Known = { accountIds: [] };
 
@@ -43,6 +43,11 @@ function clean(s: string, max: number, redact: Redact): string {
 
 /** The most characters an untrusted[] entry shows of its text. */
 export const UNTRUSTED_TEXT_MAX = 300;
+
+/** Use the final account-aware display form when deduplicating configuration diagnostics. */
+export function untrustedText(value: string, known: Known = NO_KNOWN_SECRETS): string {
+  return clean(value, UNTRUSTED_TEXT_MAX, s => redactOutput(s, known));
+}
 
 // Without the run's known account IDs, any run of 32 hex digits could be hidden.
 const mayBeHidden = (s: string) => /[0-9a-f]{32}/i.test(s);
@@ -118,7 +123,7 @@ export function buildEnvelope(
   const redact = (s: string) => redactOutput(s, opts.known ?? NO_KNOWN_SECRETS);
   const untrusted = new Map<string, Untrusted>();
   for (const u of parts.untrusted ?? []) {
-    const entry = { source: clean(u.source, 200, redact), provenance: u.provenance, text: clean(u.text, UNTRUSTED_TEXT_MAX, redact) };
+    const entry = { source: clean(u.source, 200, redact), provenance: u.provenance, text: untrustedText(u.text, opts.known) };
     untrusted.set(JSON.stringify(entry), entry);
   }
   const envelope: Envelope = {

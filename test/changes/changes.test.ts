@@ -651,7 +651,7 @@ describe("commands", () => {
       expect(shown).toContain("contact <redacted> account_id=<account> project <account>");
       expect(shown).toContain(JSON.stringify(plain));
       expect(preview.results[0].digest).toBe(digestText(text));
-      expect(await readFile(file, "utf8") === text).toBe(true);
+      expect(digestText(await readFile(file, "utf8"))).toBe(preview.results[0].digest);
     } finally {
       tty.mockRestore();
     }

@@ -13,7 +13,7 @@ const Adr = z.object({ adr: z.string() });
 const Base = z.object({ proposal_base: z.string() });
 
 // One escaper for every table cell: no line breaks or controls, and a pipe cannot end the cell.
-const cell = (s: string) => redactField(s).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replaceAll("\\", "\\\\").replaceAll("|", "\\|");
+const cell = (s: string) => redactField(s).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/[\\|]/g, String.raw`\$&`);
 
 /** Human-readable view of a check or review envelope. The status axes stay in separate columns (spec §6.5). */
 export function renderSummary(env: Envelope): string {
