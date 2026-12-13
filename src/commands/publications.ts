@@ -23,11 +23,12 @@ export function publicationQuery(flags: Flags): string | undefined {
 }
 
 /** Publications are research leads. Only references and counts enter results, and only source enums enter Actions. */
-export async function publicationResults(ctx: Pick<CommandContext, "now" | "fetcher">, term: string | undefined, retry: string[], options: PublicationOptions & { prefix?: string } = {}) {
+export async function publicationResults(ctx: Pick<CommandContext, "now" | "fetcher">, term: string | undefined, retry: string[],
+  options: PublicationOptions & { prefix?: string } = {}, visit?: Parameters<typeof readPublicationWindows>[3]) {
   const actions: Action[] = [];
   const untrusted: Untrusted[] = [];
   if (term === undefined) return { fields: {}, actions, untrusted, summary: "" };
-  const windows = await readPublicationWindows(ctx.fetcher, term, options);
+  const windows = await readPublicationWindows(ctx.fetcher, term, options, visit);
   const prefix = options.prefix ?? "updates";
   const retryFlags = [options.archive ? "--archive" : "--updates"];
   if (options.archivePage !== undefined) retryFlags.push("--archive-page", String(options.archivePage));

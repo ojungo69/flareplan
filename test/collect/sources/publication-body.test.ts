@@ -1,5 +1,46 @@
 import { expect, it } from "vitest";
 import { markdownBody, rssBody } from "../../../src/collect/sources/publication-body.ts";
+
+it.each(["markdown", "html"])("counts visible text for %s anchors after long link targets", kind => {
+  const url = "https://developers.cloudflare.com/orbit/";
+  const label = "Orbit Vault";
+  const before = ("[More](https://example.invalid/" + "a".repeat(550) + ") ").repeat(31);
+  const link = kind === "html" ? '<a href="' + url + '">' + label + '</a>' : "[" + label + "](" + url + ")";
+  const article = "# Feature\n\n" + before + "Read " + link + " for details.";
+  const result = markdownBody(article, "Feature");
+  expect(result.text.length).toBeLessThan(300);
+  expect(result.links).toEqual([{ url, label, start: result.text.indexOf(label) }]);
+});
+
+it("keeps the Markdown and HTML anchor budget shared and ignores hidden or quoted markup", () => {
+  const url = "https://developers.cloudflare.com/";
+  const links = Array.from({ length: 45 }, (_, i) =>
+    i % 2 ? "[Product](" + url + i + "/)" : '<a href="' + url + i + '/">Service</a>');
+  const hidden = '<a href="' + url + 'hidden/">Product</a>';
+  const article = "# Feature\n\nSample: `" + hidden + "` <span hidden>" + hidden + "</span> " + links.join(" ");
+  const result = markdownBody(article, "Feature");
+  expect(result.links?.map(l => l.url)).toEqual(links.slice(0, 32).map((_, i) => url + i + "/"));
+});
+
+const vault = "https://developers.cloudflare.com/orbit/";
+it.each([
+  "**[Orbit Vault](" + vault + ")**", "[**Orbit Vault**](" + vault + ")",
+  "*[Orbit Vault](" + vault + ")*", "[*Orbit Vault*](" + vault + ")",
+  '**<a href="' + vault + '">Orbit Vault</a>**', '<a href="' + vault + '">**Orbit Vault**</a>',
+  "_**[Orbit Vault](" + vault + ")**_",
+])("preserves the actual position of an emphasized visible anchor in %s", link => {
+  const body = markdownBody("# Release\n\nOrbit Vault is named twice. Now use " + link + " for the requested job.", "Release");
+  expect(body.links).toEqual([{ label: "Orbit Vault", url: vault, start: body.text.lastIndexOf("Orbit Vault") }]);
+});
+
+it("keeps documentation links from visible Markdown prose within the bounded article", () => {
+  const url = "https://developers.cloudflare.com/orbit/";
+  const link = "[Orbit Vault](" + url + ")";
+  const body = markdownBody("# Feature\n\nHere is " + link + ".\n\n## Related tags\n\nIgnore " + link, "Feature");
+  expect(body).toMatchObject({ links: [{ label: "Orbit Vault", url }] });
+  const ignored = markdownBody("# Feature\n\nCode: `" + link + "`\n\n~~~md\n" + link + "\n~~~\n", "Feature");
+  expect(ignored).not.toHaveProperty("links");
+});
 import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
 import { readPublicationWindows } from "../../../src/collect/sources/publications.ts";
 

@@ -30,7 +30,7 @@ export const HELP = {
     ],
   },
   recommend: {
-    summary: "Compare Cloudflare designs and recent alternatives against project and plan constraints. Use --roles for separate jobs that one design must cover.",
+    summary: "Compare Cloudflare designs and recent alternatives against project and plan constraints. Use --roles for separate jobs and --archive for launch research.",
     usage: [
       "flareplan recommend --query <goal> [--roles <job,job>] [--current <id,id>] [--workers-plan free|paid] [--zone-plan free|pro|business|enterprise] [--ga-only] [--offline | --archive]",
       "flareplan recommend --project --query <goal> [--repo <directory>] [--offline | --archive]",
@@ -84,7 +84,7 @@ export const HELP = {
     ],
   },
   changes: {
-    summary: "Impacts on recorded decisions, with optional recent Cloudflare announcements and Wrangler release notes.",
+    summary: "Recheck recorded decisions. Use --updates to match announcements to choices and requirements separately from confirmed impacts.",
     usage: [
       "flareplan changes --offline",
       "flareplan changes [--refresh-sources]",

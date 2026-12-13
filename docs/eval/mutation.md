@@ -37,5 +37,8 @@ an unmutated copy.
 | `unchecked-page-promoted` | a document the reader flagged for review appears in a role comparison | `test/commands/recommend.test.ts` | killed |
 | `listing-treated-as-capability` | a product name match supplies the same support as a documented capability | `test/commands/recommend.test.ts` | killed |
 | `partial-example-applies` | an integration example for two products is attached to a design that uses only one | `test/commands/role-comparisons.test.ts` | killed |
+| `incidental-product-attributed` | an unrelated documentation link in a Blog post identifies the product for a different job | `test/commands/recommend.test.ts` | killed |
+| `inactive-decision-notified` | a superseded decision still receives release review prompts | `test/commands/service-updates.test.ts` | killed |
+| `unread-conditions-trusted` | a partial or suspicious page can supply an apparent release or pricing condition | `test/commands/recommend.test.ts` | killed |
 
-Killed: 27 of 27.
+Killed: 30 of 30.

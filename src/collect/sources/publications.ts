@@ -3,13 +3,14 @@ import { type Fetcher, readInOrder } from "../../core/io.ts";
 import { shownText, UNTRUSTED_TEXT_MAX } from "../../core/output.ts";
 import { escapeRe } from "../../core/redact.ts";
 import { type BlogArchive, readBlogArchive } from "./blog-archive.ts";
-import { BODY_LIMIT } from "./publication-body.ts";
+import { BODY_LIMIT, type PublicationLink, wholeTokenPrefix } from "./publication-body.ts";
 import {
   BLOG, blogItems, CHANGELOG, changelogHeading, cleanText, DISPLAY_LIMIT, type Publication, publicationMetadata, type RecordRead,
   SCAN_LIMIT, sections, WRANGLER, wranglerHeading,
 } from "./publication-formats.ts";
 import { issue, type ReadCounts, type ReadReason, readPage, type ReadStatus, type Surface } from "./publication-read.ts";
 import { isShareableSourceText, redactSourceText } from "./public-text.ts";
+import { emptyRange, recordDay } from "./publication-time.ts";
 
 export { DISPLAY_LIMIT, SCAN_LIMIT } from "./publication-formats.ts";
 
@@ -22,7 +23,9 @@ const sources = [
 const CHANGELOG_PAGES = 4;
 type Source = (typeof sources)[number]["source"];
 type MatchField = "title" | "excerpt" | "body" | null;
-export type PublicationText = Pick<Publication, "title" | "url" | "excerpt" | "date"> & { stable_id: string; body: string };
+export type PublicationText = Pick<Publication, "title" | "url" | "excerpt" | "date"> & {
+  stable_id: string; body: string; links: PublicationLink[];
+};
 interface Search {
   pattern: RegExp | null;
   offset: number;
@@ -39,6 +42,7 @@ export interface SourceWindow extends ReadCounts {
   primary_scan_limited: boolean;
   reason?: ReadReason;
   history_complete: false;
+  date_range?: ReturnType<typeof emptyRange>;
   examined: number;
   skipped: number;
   matched: number;
@@ -54,16 +58,25 @@ function safeText(text: string): string {
   return isShareableSourceText(plain) ? plain : "";
 }
 
-function readable(record: RecordRead): Publication | null {
+// A Changelog tag row consists entirely of product badges immediately below the heading.
+function tags(excerpt: string) {
+  const line = excerpt.trimStart().split("\n", 1)[0]!;
+  const badge = /\[([^\][\r\n]{1,200})\]\(([^()\s]{1,300})\)/g;
+  if (line.replace(badge, "").trim()) return [];
+  return [...line.matchAll(badge)].map(hit => ({ label: hit[1]!, url: hit[2]! }));
+}
+
+type Readable = Publication & { tags: PublicationLink[] };
+function readable(record: RecordRead, source: Source): Readable | null {
   if (!record) return null;
   const title = safeText(cleanText(record.title));
   if (!title || !isShareableSourceText(record.url) || shownText(record.url) !== record.url) return null;
   const excerpt = safeText(cleanText(record.excerpt));
   const date = record.date && record.date.length <= 64 && isShareableSourceText(record.date) ? record.date : undefined;
-  return { ...record, title, excerpt, date };
+  return { ...record, title, excerpt, date, tags: source === "changelog" && excerpt ? tags(record.excerpt) : [] };
 }
 
-function match(record: Publication, pattern: RegExp | null, body: string): { field: MatchField; excerpt: string } | null {
+function match(record: Publication, pattern: RegExp | null, body: string): { field: MatchField; excerpt: string; completeWords?: string } | null {
   if (!pattern) return { field: null, excerpt: record.excerpt || body };
   for (const [field, text] of [["title", record.title], ["excerpt", record.excerpt], ["body", body]] as const) {
     const hit = pattern.exec(text);
@@ -72,7 +85,12 @@ function match(record: Publication, pattern: RegExp | null, body: string): { fie
     const context = Math.min(70, UNTRUSTED_TEXT_MAX - hit[0].length);
     const start = Math.max(0, hit.index - context);
     const excerpt = shownText(text.slice(start, start + UNTRUSTED_TEXT_MAX));
-    if (pattern.test(excerpt)) return { field, excerpt };
+    if (pattern.test(excerpt)) {
+      // Preserve literal searches inside long tokens, but never use a clipped fragment as a product ID.
+      const whole = wholeTokenPrefix(text.slice(start), UNTRUSTED_TEXT_MAX);
+      const completeWords = start && !/\s/u.test(text[start - 1]!) ? whole.replace(/^\S+/, "") : whole;
+      return { field, excerpt, completeWords: completeWords.trim() };
+    }
   }
   return null;
 }
@@ -89,8 +107,8 @@ function bodyForSearch(window: SourceWindow, record: Publication): string {
 
 interface Seen { keys: Set<string>; urls: Set<string> }
 
-function unique(window: SourceWindow, raw: RecordRead, seen: Seen, surface: Surface): Publication | null {
-  const record = readable(raw);
+function unique(window: SourceWindow, raw: RecordRead, seen: Seen, surface: Surface): Readable | null {
+  const record = readable(raw, window.source);
   if (!record) {
     window.skipped++;
     issue(window, surface, "unreadable_entries");
@@ -106,7 +124,7 @@ function unique(window: SourceWindow, raw: RecordRead, seen: Seen, surface: Surf
   return record;
 }
 
-function showMatch(window: SourceWindow, record: Publication, search: Search) {
+function showMatch(window: SourceWindow, record: Readable, search: Search) {
   const body = bodyForSearch(window, record);
   const hit = match(record, search.pattern, body);
   if (!hit) return;
@@ -117,7 +135,8 @@ function showMatch(window: SourceWindow, record: Publication, search: Search) {
   // The original RSS-based id remains usable. Its stable_id also identifies the article after it ages out of RSS.
   const stable_id = window.source === "blog" ? digestText("blog\n" + record.url) : id;
   const { title, url, date, excerpt } = record;
-  search.visit?.(window.source, { stable_id, title, url, date, excerpt, body });
+  const links = window.source === "blog" && body && body === record.body?.text ? record.body.links : record.tags;
+  search.visit?.(window.source, { stable_id, title, url, date, excerpt: hit.completeWords ?? excerpt, body, links: links ?? [] });
   if (show) window.items.push({ id, stable_id, title, url, excerpt: hit.excerpt, date, matched_in: hit.field });
 }
 
@@ -130,6 +149,7 @@ function collect(window: SourceWindow, records: RecordRead[], search: Search | u
     const record = unique(window, raw, seen, surface);
     if (!record) continue;
     added++;
+    if (window.date_range) recordDay(window.date_range, record.date);
     if (!search) continue;
     showMatch(window, record, search);
   }
@@ -173,7 +193,7 @@ export function readPublicationWindows(fetcher: Fetcher, term: string, options: 
     const window: SourceWindow = {
       source, status: "ok", primary_status: "ok", primary_examined: 0, primary_scan_limited: false, history_complete: false,
       examined: 0, skipped: 0, matched: 0, next_offset: null, scan_limited: false,
-      pages_requested: 0, pages_read: 0, issues: [], items: [],
+      pages_requested: 0, pages_read: 0, issues: [], items: [], date_range: emptyRange(),
     };
     if (source === "blog") window.body_search = { character_limit: BODY_LIMIT, records_with_body: 0, truncated_bodies: 0, withheld_bodies: 0 };
     const seen: Seen = { keys: new Set(), urls: new Set() };

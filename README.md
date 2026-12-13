@@ -124,6 +124,11 @@ response with exit 0 while keeping every Action and its state.
 
 ### Sources and limits
 
+Look at [launch investigations](docs/mcp-clients.md#follow-a-launch-into-a-comparison) to see which job a new
+service might change, which products to keep and which conditions still need checking. For a saved project,
+`flareplan changes --updates --json` also searches for news about options you previously passed over.
+The results include the publication dates covered by the sample. A successful read can return old articles.
+
 | Question | Sources and limits |
 | --- | --- |
 | What products can I compare? | Each online search reads the Docs Directory, developers' index and commercial portfolio. A newly listed entry can become a candidate before FlarePlan's next release. `--offline` uses a dated snapshot. |
@@ -410,7 +415,7 @@ shortened to one of its six results and one of its four Actions:
 | What | Result | Details |
 |---|---|---|
 | The 12 dev cases of the spec | 12 of 12 pass | `evals/dev`, `pnpm eval:dev` |
-| Mutation of the honesty rules | 27 of 27 mutants caught | `docs/eval/mutation.md` |
+| Mutation of the honesty rules | 30 of 30 mutants caught | `docs/eval/mutation.md` |
 | False positives on 12 official Cloudflare templates | fail 0 of 50, critical 0 of 50 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |

@@ -125,6 +125,11 @@ it("reports the primary scan budget separately from archive reads and retains it
   const continuation = { ...pages, [rss]: feed(501), [shard]: sitemap(olderUrls), [last]: metadata(last, "Independent announcement", "") };
   const second = await research("independent announcement", continuation, { archive: true, archivePage: 2 });
   expect(second.blog).toMatchObject({ examined: 1, primary_examined: 500, primary_scan_limited: true, scan_limited: true, matched: 1, items: [{ url: last }] });
+  const next = await research("independent announcement", {
+    ...continuation, [rss]: base[rss]!.replace("</item>", "<pubDate>2026-12-13</pubDate></item>"),
+  }, { archive: true, archivePage: 2 });
+  expect(next.blog).toMatchObject({ examined: 1, matched: 1, items: [{ url: last }],
+    date_range: { dated: 2, newest_day: "2026-12-13", oldest_day: "2026-10-03" } });
 });
 
 it("uses real calendar dates for sitemap lastmod and article publication, including leap days across a timezone boundary", async () => {

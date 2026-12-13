@@ -6,6 +6,24 @@ import { dependencies, distinctAdditions, listingKey, matchingAdditions, type ro
 type Alternatives = ReturnType<typeof compareDesigns>;
 type Roles = ReturnType<typeof roleEvidence>;
 type Leads = Awaited<ReturnType<typeof recentOptions>>["leads"];
+
+// A secondary reference to an excluded product does not invalidate a different named provider.
+export function leadSubject(lead: Leads[number]) {
+  if (lead.unresolved_tags) return null;
+  const named = lead.product_links.filter(link => link.title_subject);
+  if (named.length === 1) return named[0]!.product;
+  const tags = lead.product_links.filter(link => link.kind === "changelog_tag");
+  const ids = tags.length ? tags.map(l => l.product) : [...new Set([
+    ...lead.product_ids, ...lead.product_links.filter(l => l.in_passage).map(l => l.product),
+  ])];
+  return ids.length === 1 ? ids[0]! : null;
+}
+
+export function allowedLead(lead: Leads[number], omit: Set<string>) {
+  const product = leadSubject(lead);
+  return product ? !omit.has(product) : !lead.product_ids.some(id => omit.has(id));
+}
+
 type Path = Alternatives["baseline"];
 type Source = { url_ref: string; quote_ref: string };
 type Reading = {
@@ -83,13 +101,18 @@ function keepProducts(reference: Reference | undefined, roles: Roles, focus: Rol
 }
 
 // A role phrase cannot override an explicit exclusion, even before a new listing has capability claims.
-function excluded(role: Roles[number], omit: Set<string>) {
+function excluded(terms: Context["searches"][number]["terms"]) {
+  const { omit, capabilities } = terms;
   if (!omit.size) return false;
-  if (role.required_products.some(id => omit.has(id))) return true;
-  return role.inferred_capabilities.some(cap => {
+  if (dependencies(capabilities).some(d => omit.has(d.product))) return true;
+  return [...capabilities].some(cap => {
     const providers = loadCatalog().products.filter(p => p.capabilities.some(c => c.capability === cap));
     return providers.length > 0 && providers.every(p => omit.has(p.id));
   });
+}
+
+export function canInvestigate(terms: Context["searches"][number]["terms"]) {
+  return !terms.declinedEmbedding && !terms.declinedModel && !excluded(terms);
 }
 
 function documents(role: Roles[number], context: Context, known: string[]) {
@@ -113,11 +136,11 @@ function comparisons(roles: Roles, reference: Reference | undefined, current: st
   return roles.flatMap(role => {
     const { terms, new_listings } = context.searches[role.index]!;
     const { omit } = terms;
-    if (terms.declinedEmbedding || terms.declinedModel || excluded(role, omit)) return [];
+    if (!canInvestigate(terms)) return [];
     const supported_alternatives = role.supported_by.filter(id => !inReference(id));
     const fresh = distinctAdditions(new_listings, known);
     const announcement_refs = leads.filter(lead => lead.direct_role_indexes.includes(role.index) &&
-      !lead.product_ids.some(id => omit.has(id))).map(lead => lead.ref);
+      allowedLead(lead, omit)).map(lead => lead.ref);
     const documentation_matches = documents(role, context, known);
     if (!supported_alternatives.length && !fresh.length && !announcement_refs.length && !documentation_matches.length) return [];
     return [{

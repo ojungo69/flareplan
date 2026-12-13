@@ -1,4 +1,7 @@
 import { readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { resolveStateRoot } from "../../src/core/paths.ts";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { changes } from "../../src/commands/changes.ts";
 import { discover } from "../../src/commands/discover.ts";
@@ -6,6 +9,7 @@ import type { Fetcher } from "../../src/core/io.ts";
 import { Envelope } from "../../src/core/schema/actions.ts";
 import { loadCatalog } from "../../src/discover/catalog.ts";
 import { BOOKING_KV, NOW, PROPOSAL, sandbox } from "../cli/helpers.ts";
+import { seedDecision } from "../protocol/helpers-15b.ts";
 
 const DIR = "https://developers.cloudflare.com/directory/";
 const IDX = "https://developers.cloudflare.com/llms.txt";
@@ -46,6 +50,167 @@ async function run(cmd: "discover" | "changes", args: string[], listing: Record<
 }
 
 const kvHow = "https://developers.cloudflare.com/kv/concepts/how-kv-works/";
+
+function announcement(n: number, title: string, body: string) {
+  return `Dec 7, 2026\n\n[<h2>${title}</h2>](${CHANGES}post/2026-12-07-case-${n}/)\n\n${body}\n\n`;
+}
+
+const prior = Array.from({ length: 6 }, (_, i) => announcement(i, "Separate work " + i, "A new form.")).join("");
+const example = () => ({ ...box, home: join(box.base, "home"), root: () => resolveStateRoot({ repo: box.repo }) });
+const end = "\n\n```json\n" + JSON.stringify({ "@type": "BlogPosting", url: CHANGES }) + "\n```";
+const coverage = {
+  ...pages,
+  [DIR]: pages[DIR] + "\n[**D1** SQL database](https://developers.cloudflare.com/d1/)",
+  [CHANGES]: prior + announcement(7, "New prices and limits", "[D1](https://developers.cloudflare.com/d1/)") +
+    announcement(8, "Now generally available", "[Workers KV](https://developers.cloudflare.com/kv/)") + end,
+  [BLOG]: feed(blogItem("unlisted", "Introducing a new option for conditional writes")),
+};
+
+it("reviews saved choices, deferred alternatives and new approaches beyond the normal news window", async () => {
+  const { decision } = await seedDecision(example(), { decision: { status: "accepted" } });
+  const { result, env, requests } = await run("changes", ["--updates"], coverage);
+  expect(result.updates?.sources[0]!.items).toHaveLength(5);
+  expect(result).toMatchObject({ decision_updates: {
+    decisions: 1, history_complete: false,
+    sources: [
+      { source: "changelog", matched: 2, next_offset: null, items: [
+        { decision: decision.id, decision_status: "accepted", selected: ["d1"], rejected: [], review_topics: ["pricing", "limits"], timing: "future_date" },
+        { decision: decision.id, selected: [], rejected: ["kv"], review_topics: ["availability"] },
+      ] },
+      { source: "blog", matched: 1, items: [{ decision: decision.id, selected: [], rejected: [], capabilities: ["atomic-conditional-write"] }] },
+      { source: "wrangler", matched: 0 },
+    ],
+  } });
+  expect(env.untrusted).toContainEqual(expect.objectContaining({ source: "decision_updates.changelog[0].title", text: "New prices and limits" }));
+  expect(JSON.stringify(result)).not.toContain("New prices and limits");
+  expect(env.actions).toContainEqual(expect.objectContaining({ kind: "review_decision", why: expect.objectContaining({ template: "changes.review-update" }) }));
+  expect(JSON.stringify(env.actions)).not.toContain("New prices and limits");
+  expect(requests.filter(url => url === CHANGES)).toHaveLength(1);
+  expect(requests.join(" ")).not.toContain("booking");
+  const plain = await run("changes", [], coverage);
+  expect(plain.result).not.toHaveProperty("decision_updates");
+  expect(plain.env.results.slice(0, -1)).toEqual(env.results.slice(0, -1));
+});
+
+it("paginates decision matches separately, respects search terms and excludes inactive decisions", async () => {
+  const { decision } = await seedDecision(example());
+  await seedDecision(example(), { key: "retired", decision: { status: "superseded" } });
+  const articles = Array.from({ length: 6 }, (_, i) => blogItem("article-" + i, "D1 adds a new index mode " + i)).join("");
+  const live = { ...coverage, [BLOG]: feed(articles) };
+  const first = await run("changes", ["--updates", "--grep", "index mode"], live);
+  expect(first.result).toMatchObject({ decision_updates: { decisions: 1, sources: [
+    { matched: 0 }, { source: "blog", matched: 6, next_offset: 5 }, { matched: 0 },
+  ] } });
+  const rest = await run("changes", ["--updates", "--grep", "index mode", "--publication-offset", "5"], live);
+  expect(rest.result).toMatchObject({ decision_updates: { sources: [{ matched: 0 }, {
+    source: "blog", next_offset: null, items: [{ decision: decision.id, decision_status: "proposed", selected: ["d1"] }],
+  }, { matched: 0 }] } });
+  expect(rest.env.untrusted.some(u => u.source === "decision_updates.blog[0].title" && u.text.endsWith("mode 5"))).toBe(true);
+  expect(rest.requests.join(" ")).not.toContain("mode");
+});
+
+it("leaves coverage open when a feed is unavailable and does not attribute a passing reference to a decision", async () => {
+  await seedDecision(example());
+  const live = { ...coverage, [BLOG]: "missing", [CHANGES]: prior + announcement(8, "Experimental mode", "Also see [D1](https://developers.cloudflare.com/d1/).") + end };
+  const { result, env } = await run("changes", ["--updates"], live);
+  expect(result).toMatchObject({ decision_updates: { sources: [
+    { source: "changelog", matched: 0 }, { source: "blog", status: "unavailable", items: [] }, { matched: 0 },
+  ] } });
+  expect(env.actions.some(a => a.why.template === "updates.source-unread")).toBe(true);
+  expect(env.actions.some(a => a.why.template === "changes.review-update")).toBe(false);
+});
+
+it("does not reopen D1 for a dotted model version or a longer product name", async () => {
+  await seedDecision(example());
+  const sample = feed(blogItem("model", "Model D1.3 is generally available") + blogItem("engine", "D1Plus deprecation"));
+  const { result } = await run("changes", ["--updates"], { ...coverage, [BLOG]: sample });
+  expect(result).toMatchObject({ decision_updates: { sources: [{}, { matched: 0 }, {}] } });
+});
+
+it("does not override an unresolved tag with a title alone or discard the requirement phrase", async () => {
+  await seedDecision(example());
+  const tag = "[D1](https://developers.cloudflare.com/mismatch/)";
+  const live = { ...coverage, [CHANGES]: announcement(10, "D1 now supports lunar telemetry", tag) +
+    announcement(11, "D1 adds conditional writes", tag) + end };
+  const { result } = await run("changes", ["--updates"], live);
+  expect(result).toMatchObject({ decision_updates: { sources: [
+    { matched: 1, items: [{ selected: [], capabilities: ["atomic-conditional-write"] }] }, {}, {},
+  ] } });
+});
+
+it.each(["D1.3", "D1x"])("does not create a D1 update at the edge of a filtered %s excerpt", async label => {
+  await seedDecision(example());
+  const text = ("Release details " + "Background. ".repeat(30)).slice(0, 297) + " " + label + " was introduced.";
+  const { result } = await run("changes", ["--grep", "Release"], { ...coverage, [RELEASES]: "## 4.3.1\n\n" + text });
+  expect(result).toMatchObject({ decision_updates: { sources: [{}, {}, { matched: 0 }] } });
+  expect(result.updates?.sources[2]?.matched).toEqual(1);
+});
+
+it("checks the official link in the Blog lead when two listings share a name", async () => {
+  await seedDecision(example());
+  const linked = blogItem("pricing", "New pricing for D1").replace("</item>",
+    '<content:encoded><![CDATA[<p><a href="https://developers.cloudflare.com/d1/">D1</a> has new prices.</p>]]></content:encoded></item>');
+  const { result } = await run("changes", ["--updates"], {
+    ...coverage, [PORTFOLIO]: "Data\n\n[**D1**Database](/products/d1/)", [BLOG]: feed(linked),
+  });
+  expect(result).toMatchObject({ decision_updates: { sources: [{}, { items: [
+    { selected: ["d1"], product_links: [{ kind: "blog_link", product: "d1", in_passage: true }] },
+  ] }, {}] } });
+});
+
+it("keeps the anchor inside a filtered Blog passage deep in the article", async () => {
+  await seedDecision(example());
+  const deep = blogItem("late", "New updates").replace("</item>",
+    "<content:encoded><![CDATA[" + "<p>Background.</p>".repeat(50) +
+    '<p><a href="https://developers.cloudflare.com/d1/">D1</a> has new pricing.</p>]]></content:encoded></item>');
+  const { result } = await run("changes", ["--grep", "pricing"], {
+    ...coverage, [PORTFOLIO]: "Data\n\n[**D1**Database](/products/d1/)", [BLOG]: feed(deep),
+  });
+  expect(result).toMatchObject({ decision_updates: { sources: [{}, { items: [
+    { selected: ["d1"], product_links: [{ kind: "blog_link", product: "d1", in_passage: true }] },
+  ] }, {}] } });
+});
+
+it("discards impossible RSS and ISO time-zone offsets without discarding the article", async () => {
+  const dates = ["Tue, 24 Nov 2026 07:00:01 +9999", "Tue, 24 Nov 2026 07:00:01 +2460", "2026-12-06T01:01:00+24:60"];
+  const rows = dates.map((day, i) => blogItem("date-" + i, "D1 review " + i).replace("</item>", "<pubDate>" + day + "</pubDate></item>"));
+  const { result } = await run("changes", ["--updates"], { ...coverage, [BLOG]: feed(rows.join("")) });
+  expect(result.updates?.sources[1]).toMatchObject({
+    matched: dates.length, date_range: { dated: 0, undated: dates.length, oldest_day: null, newest_day: null },
+  });
+});
+
+it("finds a saved product after four other names and cites the link that triggered the review", async () => {
+  await seedDecision(example());
+  const names = ["Lunar Telemetry", "Galaxy Relay", "Launch Control", "Metal Storage", "D1"];
+  const labels = names.map((name, i) => "[" + name + "](https://developers.cloudflare.com/" + (i === 4 ? "d1" : "new-" + i) + "/)");
+  const directory = labels.map((link, i) => link.replace(names[i]!, "**" + names[i]! + "** Records")).join("\n");
+  const { result, env } = await run("changes", ["--updates"], {
+    ...coverage, [DIR]: directory,
+    [BLOG]: feed(blogItem("many", "New options for " + names.join(" and "))),
+    [CHANGES]: announcement(9, "New prices", labels.join(" ")) + end,
+    [RELEASES]: "## 8.0.0\n\nUpdates for " + names.join(", "),
+  });
+  expect(result).toMatchObject({ decision_updates: { sources: [
+    { matched: 1, items: [{ selected: ["d1"], product_links: [expect.objectContaining({ product: "d1" })] }] },
+    { matched: 1, items: [{ selected: ["d1"] }] }, { matched: 1, items: [{ selected: ["d1"] }] },
+  ] } });
+  expect(env.untrusted.some(u => u.source.startsWith("decision_updates.changelog") && u.text === "https://developers.cloudflare.com/d1/")).toBe(true);
+});
+
+it("recognizes specific requirement phrases even alongside broad terms from the same capability", async () => {
+  const file = join(box.repo, ".flareplan/inputs/requirements/no-double-booking.yaml");
+  await writeFile(file, readFileSync(file, "utf8").replace(
+    "[single-winner, atomic-conditional-write]", "[sql-relational, managed-retrieval, ai-inference]"));
+  await seedDecision(example());
+  const entries = ["SQL support for foreign keys", "Launch a RAG knowledge base", "A new language model helps summarize documents"];
+  const { result } = await run("changes", ["--updates"], {
+    ...coverage, [BLOG]: feed(entries.map((s, i) => blogItem("specific-" + i, s)).join("")),
+  });
+  expect(result).toMatchObject({ decision_updates: { sources: [{}, { matched: 3, items: [
+    { capabilities: ["sql-relational"] }, { capabilities: ["managed-retrieval"] }, { capabilities: ["ai-inference"] },
+  ] }, {}] } });
+});
 const readDoc = (name: string) => readFileSync(new URL(`../../fixtures/docs/raw/consistency-semantics--${name}.md`, import.meta.url), "utf8");
 const originals = {
   ...pages,
@@ -53,6 +218,27 @@ const originals = {
   "https://developers.cloudflare.com/kv/api/write-key-value-pairs/": readDoc("kv-write"),
   "https://developers.cloudflare.com/d1/best-practices/query-d1/": readDoc("d1-query"),
 };
+
+it("reports valid publication days over the examined source before filtering or pagination", async () => {
+  const dated = ["2026-12-01", "2026-02-29", "Tue, 24 Nov 2026 07:00:01 GMT", "invalid", "2026-12-04T21:15:00-04:00",
+    "2026-12-04T23:00:00Z", "2026-12-06"].map((day, i) =>
+      blogItem("date-" + i, "Review " + i).replace("</item>", "<pubDate>" + day + "</pubDate></item>")).join("");
+  const { result } = await run("changes", ["--updates", "--grep", "unmatched"], { ...pages, [BLOG]: feed(dated) });
+  expect(result.updates?.sources[1]).toMatchObject({
+    matched: 0, date_range: { dated: 5, undated: 2, oldest_day: "2026-11-24", newest_day: "2026-12-06" },
+  });
+  expect(result.updates?.sources[2]).toMatchObject({ date_range: { dated: 0, undated: 2, oldest_day: null, newest_day: null } });
+});
+
+it("distinguishes pre-existing information from later announcements without asserting impact", async () => {
+  await seedDecision(example());
+  const dated = ["2026-12-02", "Dec 6, 2026", "unknown"].map((day, i) =>
+    blogItem("entry-" + i, "D1 update " + i).replace("</item>", "<pubDate>" + day + "</pubDate></item>")).join("");
+  const { result } = await run("changes", ["--updates"], { ...coverage, [BLOG]: feed(dated) });
+  expect(result).toMatchObject({ decision_updates: { sources: [{}, { items: [
+    { timing: "before_revision" }, { timing: "same_day" }, { timing: "undated" },
+  ] }, {}] } });
+});
 
 it("reopens a rejected option after the quote disappears and keeps one impact across retries", async () => {
   expect((await box.run(["review", PROPOSAL, "--json"])).env?.ok).toBe(true);

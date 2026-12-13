@@ -20,6 +20,104 @@ const pages = {
   [WRANGLER]: "## 4.5.6\n\nUpdate internal dependencies.",
 };
 
+const orbit = product("orbit", "Orbit Vault");
+const twin: IndexedProduct = { ...orbit, kind: "commercial", slug: "product:orbit", url: "https://www.cloudflare.com/products/orbit/" };
+
+it.each([["D1.3", false], ["D1", false], ['<a href="https://developers.cloudflare.com/d1/">D1</a>', true]] as const)(
+  "resolves the actual anchor, not another occurrence of the label %#", async (reference, linked) => {
+    const d1 = product("d1", "D1");
+    const body = '<p><a href="' + d1.url + '">D1</a> is a database.</p>' + "Background. ".repeat(40) +
+      "<p>The new model " + reference + " can archive waveforms.</p>";
+    const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: feed(item("model", "A new model", body)) }),
+      [d1], "archive waveforms", options);
+    expect(result.leads[0]?.product_links).toMatchObject([{ product: "d1", in_passage: linked }]);
+    if (reference === "D1.3") expect(result.leads[0]?.product_ids).toEqual([]);
+  });
+
+it("uses official Changelog product tags to distinguish duplicate names and preserve visible review topics", async () => {
+  const entry = post(3, "New lunar telemetry prices and request limits") +
+    "[Orbit Vault](" + orbit.url + ") [Other Store](https://developers.cloudflare.com/other/)\n\n" +
+    "The public beta now includes a new integration.\n";
+  const result = await recentOptions(fixtureFetcher({ ...pages, [CHANGELOG]: entry + metadata(CHANGELOG) }),
+    [twin, orbit, product("other", "Other Store")], "lunar telemetry", options);
+  const lead = result.leads[0]!;
+  expect(lead).toMatchObject({
+    product_ids: ["orbit", "other"], product_links: [
+      { product: "orbit", kind: "changelog_tag", url_ref: "recent.changelog[0].links[0].url" },
+      { product: "other", kind: "changelog_tag" },
+    ],
+    review_topics: expect.arrayContaining(["pricing", "limits", "availability", "integration"]),
+  });
+  expect(result.untrusted).toContainEqual({ source: "recent.changelog[0].links[0].url", text: orbit.url, provenance: "documented" });
+  expect(JSON.stringify(lead)).not.toContain(orbit.url);
+});
+
+it("prioritizes the anchored passage before limiting other related reading", async () => {
+  const others = ["Lunar One", "Galaxy Relay", "Launch Control", "Metal Storage"].map((name, i) => product("other-" + i, name));
+  const body = others.map(p => '<a href="' + p.url + '">' + p.name + "</a>").join(" ") + " Background.".repeat(55) +
+    '<p><a href="' + orbit.url + '">Orbit Vault</a> can archive waveforms.</p>' + "Background. ".repeat(50) +
+    '<p><a href="' + orbit.url + '">Cloudflare Orbit Vault</a></p>';
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: feed(item("launch", "A launch", body)) }),
+    [orbit, twin, ...others], "archive waveforms", options);
+  expect(result.leads[0]?.product_links[0]).toMatchObject({ product: "orbit", in_passage: true });
+  expect(result.leads[0]?.product_links).toHaveLength(4);
+});
+
+it.each([
+  "[Orbit Vault](https://developers.cloudflare.com/orbit/?ref=x)",
+  "[Orbit Vault](https://developers.cloudflare.com/orbit/guide/)",
+  "[Different Name](" + orbit.url + ")",
+  "[Orbit Vault](https://elsewhere.invalid/orbit/)",
+  "More information from [Orbit Vault](" + orbit.url + ")",
+  "A paragraph.\n\n[Orbit Vault](" + orbit.url + ")",
+])("does not treat unrelated or malformed links as Changelog tags in %s", async body => {
+  const fetch = fixtureFetcher({ ...pages, [CHANGELOG]: post(1, "New lunar telemetry") + body + metadata(CHANGELOG) });
+  const result = await recentOptions(fetch, [orbit, twin], "lunar telemetry", options);
+  expect(result.leads[0]).toMatchObject({ product_ids: [], product_links: [] });
+});
+
+it("retains a visible Blog product reference without asserting that it provides the announced feature", async () => {
+  const link = '<a href="' + orbit.url + '">Cloudflare Orbit Vault</a>';
+  const body = "<p>We also use " + link + ".</p>" + "<p>Background.</p>".repeat(40) +
+    "<p>New lunar telemetry with pricing details.</p>";
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("both", "Research results", body)) });
+  const result = await recentOptions(fetch, [orbit, twin], "lunar telemetry", options);
+  expect(result.leads).toMatchObject([{
+    source: "blog", product_ids: [], product_links: [{ product: "orbit", kind: "blog_link" }], review_topics: ["pricing"],
+  }]);
+  expect(result.untrusted.some(u => u.text === "Cloudflare Orbit Vault")).toBe(true);
+});
+
+it.each([
+  '<span hidden><a href="' + orbit.url + '">Orbit Vault</a></span>',
+  '<a href="' + orbit.url + '"><code>Orbit Vault</code></a>',
+  '<a href="' + orbit.url + '">Another Product</a>',
+  '<a href="' + orbit.url + '?topic=hidden">Orbit Vault</a>',
+  "Extra. ".repeat(2500) + '<a href="' + orbit.url + '">Orbit Vault</a>',
+])("ignores Blog anchors outside the displayed article or indexed product scope %#", async body => {
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("other", "New lunar telemetry", "Orbit Vault. " + body)) });
+  const result = await recentOptions(fetch, [twin, orbit], "lunar telemetry", options);
+  expect(result.leads[0]).toMatchObject({ product_ids: [], product_links: [] });
+});
+
+it("retains direct matches for all four jobs even when the other jobs have more articles", async () => {
+  const roles = ["polarization calibration", "lunar telemetry", "meteor showers", "orbital decay"];
+  const entries = [...roles, ...roles.slice(0, 2)].map((role, i) => post(i, "New support for " + role));
+  const fetch = fixtureFetcher({ ...pages, [CHANGELOG]: entries.join("") + metadata(CHANGELOG) });
+  const result = await recentOptions(fetch, [], "Satellite data", { ...options, roles });
+  expect(result.sources[0]).toMatchObject({ matched: 6, shown: 4 });
+  expect(result.leads.flatMap(l => l.direct_role_indexes).sort()).toEqual([0, 1, 2, 3]);
+});
+
+it("does not spend a role's last slot on a broad match to the overall request", async () => {
+  const roles = ["polarization calibration", "lunar telemetry", "meteor showers", "orbital decay"];
+  const query = "solar reflection alignment";
+  const entries = [query, ...roles].map((role, i) => post(i, "New support for " + role));
+  const fetch = fixtureFetcher({ ...pages, [CHANGELOG]: entries.join("") + metadata(CHANGELOG) });
+  const result = await recentOptions(fetch, [], query, { ...options, roles });
+  expect(result.leads.flatMap(l => l.direct_role_indexes).sort()).toEqual([0, 1, 2, 3]);
+});
+
 it("ranks the whole window, keeping alternatives outside the shortlist ahead of familiar ties", async () => {
   const products = [product("known", "Old Vault"), product("popular", "Popular Vault"), product("orbit", "Orbit Vault", "Orbit Locker")];
   const changes = Array.from({ length: 6 }, (_, i) => post(i, (i % 2 ? "Old Vault" : "Popular Vault") + " improves object storage"));

@@ -178,7 +178,9 @@ export function citePages(research: Research | undefined, row: number, untrusted
         url_ref: source.url_ref, ...(ex.requested !== ex.url ? { requested_url_ref: source.requested_url_ref } : {}), fetched_at: ex.fetched_at };
     });
   }
-  return { pages, excerpts: cite(research?.excerpts ?? [], "excerpts"), related_excerpts: cite(research?.related_excerpts ?? [], "related_excerpts") };
+  const conditions = research?.condition_excerpts ?? [];
+  const condition_excerpts = cite(conditions, "condition_excerpts").map((row, i) => ({ ...row, topics: conditions[i]!.topics }));
+  return { pages, excerpts: cite(research?.excerpts ?? [], "excerpts"), related_excerpts: cite(research?.related_excerpts ?? [], "related_excerpts"), condition_excerpts };
 }
 
 /** Share a response when the overview, a catalog fact or two news lookups need the same source. */

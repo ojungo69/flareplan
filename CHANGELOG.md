@@ -6,6 +6,23 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Follow a new Cloudflare announcement into a comparison. `emerging.investigations` connects each
+  matching job to product pages, supporting components and conditions worth checking.
+- Use the official Changelog tags and visible Blog links to distinguish similarly named services.
+  Keep ambiguous announcements for research without guessing a provider.
+- See pricing, availability, limit, integration and migration passages in `condition_excerpts` even
+  for a service outside the capability catalog. These passages cannot establish account eligibility.
+- Compare saved decisions with relevant announcements in `changes --updates`. The new
+  `decision_updates` results include the timing relative to a decision revision. They do not
+  change that decision or create a persistent impact.
+
+### Changed
+
+- Show up to four articles from one source when independent jobs would otherwise lose a direct
+  match. Report the publication days covered by the sample separately from the retrieval time.
+
 ## [0.6.0] - 2026-12-13
 
 ### Added

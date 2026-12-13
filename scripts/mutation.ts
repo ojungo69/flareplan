@@ -259,6 +259,30 @@ export const MUTATIONS: Mutation[] = [
     replace: "e.products.some(id => option.products.includes(id))",
     killers: ["test/commands/role-comparisons.test.ts"],
   },
+  {
+    id: "incidental-product-attributed",
+    what: "an unrelated documentation link in a Blog post identifies the product for a different job",
+    file: "src/discover/role-comparisons.ts",
+    find: "lead.product_links.filter(l => l.in_passage).map",
+    replace: "lead.product_links.map",
+    killers: ["test/commands/recommend.test.ts"],
+  },
+  {
+    id: "inactive-decision-notified",
+    what: "a superseded decision still receives release review prompts",
+    file: "src/changes/decision-updates.ts",
+    find: 'd.status === "accepted" || d.status === "proposed"',
+    replace: "true",
+    killers: ["test/commands/service-updates.test.ts"],
+  },
+  {
+    id: "unread-conditions-trusted",
+    what: "a partial or suspicious page can supply an apparent release or pricing condition",
+    file: "src/discover/product-research.ts",
+    find: "page.suspicious_content !== false || hits.length",
+    replace: "hits.length",
+    killers: ["test/commands/recommend.test.ts"],
+  },
 ];
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
