@@ -82,3 +82,8 @@ The `leading` count checks the first design only. `lost_listing`, `lost_design` 
 identify cases that scored a hit on the unmodified input and missed after the change. Input errors count
 as misses and cause a nonzero exit. Treat these as regression checks on known questions. They cannot
 measure how often a live model would adopt a less familiar product.
+
+`additions_outside_targets` records the case and each first-design product ID outside the union of
+the declared stack and the accepted product IDs. It includes cases with a missing target. The check
+runs after selection. It flags items for inspection, including prerequisites and differences in ID
+granularity. A missing design has no additions and still misses the coverage check.

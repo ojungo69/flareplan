@@ -142,6 +142,19 @@ it("uses an existing requirement, suppresses its private prose and keeps externa
   expect(await readdir(join(dir, ".flareplan"))).toEqual(["inputs"]);
 });
 
+it("keeps an explicitly recorded capability even if its wording suggests an alternative", async () => {
+  const reqs = join(dir, ".flareplan", "inputs", "requirements");
+  await mkdir(reqs, { recursive: true });
+  await writeFile(join(reqs, "nightly.yaml"), JSON.stringify({
+    key: "nightly", title: "Object lifecycle", statement: "Expire old objects. Do we need a scheduled job?",
+    capabilities: ["scheduled-execution"], priority: "must", semantics: {},
+  }));
+  const { result, env } = await run(["--requirement", "REQ-nightly", "--current", "r2", "--offline"]);
+  expect(env.errors).toEqual([]);
+  expect(result).not.toHaveProperty("comparison_only_capabilities");
+  expect(result).toMatchObject({ baseline: { unmapped: expect.arrayContaining(["scheduled-execution"]) } });
+});
+
 it("holds onto a stored requirement's capability even when no phrase restates it", async () => {
   const reqs = join(dir, ".flareplan", "inputs", "requirements");
   await mkdir(reqs, { recursive: true });

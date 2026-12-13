@@ -26,15 +26,26 @@ function alreadyHandled(before: string, after: string) {
     /^の?(?:プロバイダ|サービス|提供元|事業者|api)/.test(after);
 }
 
-export function maskExistingOperations(text: string, excluded: Set<string>) {
+export function maskExistingOperations(text: string, assigned: Set<string>) {
   for (const { name, pattern } of tasks) {
     text = text.replace(pattern, (term: string, index: number) => {
       if (!alreadyHandled(text.slice(Math.max(0, index - 72), index), text.slice(index + term.length))) return term;
-      excluded.add(name === "model-inference" ? "existing-inference" : name);
+      assigned.add(name);
       return " ";
     });
   }
   return text;
+}
+
+export function assignedOnly(text: string, assigned: Set<string>) {
+  return tasks.filter(t => assigned.has(t.name) && text.search(t.pattern) < 0).map(t => t.name);
+}
+
+/** Keep an unknown conjunct in the search. An unmapped job may still be necessary. */
+export function entirelyDeclined(text: string, declined: string[]) {
+  const clauses = text.split(/[.!?;。！？；、&]| (?:and|or|then|before|after|while|plus) |して|および|及び/);
+  const active = clauses.map(part => part.trim()).filter(Boolean);
+  return active.length > 0 && active.every(part => tasks.some(t => declined.includes(t.name) && part.search(t.pattern) >= 0));
 }
 
 // A role is a shorter restatement. It cannot require an operation explicitly declined by the user.
@@ -56,6 +67,10 @@ function independentTask(text: string) {
 }
 
 export function modelWork(caps: Set<string>, text: string, restricted: boolean) {
+  const models = /\b(?:llms?|language models?|model providers?)\b|言語モデル/.test(text);
+  const failover = /\b(?:backup|fallback) provider\b|fail over between (?:llm|model) providers|予備のプロバイダ.{0,8}切り替/;
+  if (models && text.split(/[.!?;。！？；]/).some(sentence => failover.test(sentence) &&
+      /\b(?:models?|llms?|token (?:counts?|usage))\b|言語モデル/.test(sentence))) caps.add("model-gateway");
   if (/(?:メッセージ|文章|テキスト|文書)[をの]分類/.test(text)) caps.add("ai-inference");
   if (!restricted && !caps.has("model-gateway")) return;
   if (independentTask(text)) caps.add("ai-inference");
@@ -63,6 +78,17 @@ export function modelWork(caps: Set<string>, text: string, restricted: boolean) 
 }
 
 interface Part { goal: string; excluded: string[] }
+
+const makeTextVectors = new RegExp(String.raw`\b(?:${createVector}|run )(?:text )?embeddings?\b`, "g");
+
+// Once embedding generation has been declined, words like "model inference" in that
+// same job only describe the refused method. Require a separate task for a second model.
+function otherModelTask(text: string) {
+  const rest = text
+    .replaceAll(makeTextVectors, " ")
+    .replaceAll(/\b(?:inference|host a model)\b|推論/g, " ");
+  return independentTask(rest);
+}
 
 function suppliedEmbeddings(text: string) {
   const scope = text.replaceAll(/\b(?:query and document|document and query) /g, "");
@@ -73,7 +99,7 @@ function suppliedEmbeddings(text: string) {
 const vectorRequests = [
   ["document-embedding-generation", new RegExp(String.raw`${createVector}document embeddings?\b`), /(?:文書|ドキュメント)の埋め込みを(?:生成|作成)/],
   ["query-embedding-generation", new RegExp(String.raw`${createVector}query embeddings?\b`), /(?:クエリ|検索文)の埋め込みを(?:生成|作成)/],
-  ["embedding-generation", /\bembeddings? (?:model )?inference\b|\b(?:generate|compute|run|create) (?:new )?(?:text )?embeddings?\b/,
+  ["embedding-generation", new RegExp(makeTextVectors.source + String.raw`|\bembeddings? (?:model )?(?:inference|generation)\b`),
     /(?:推論|モデル).{0,18}(?:ベクトルに変換|埋め込みを(?:生成|作成))/],
 ] as const;
 
@@ -96,14 +122,7 @@ export function embeddingPolicy(parts: Part[]) {
     if (noInference) caps.delete("ai-inference");
     if (!requests(text).length && !suppliedEmbeddings(text)) return;
     if (allowed(text)) caps.add("ai-inference");
-    else if (requests(text).length) {
-      // Remove the declined operation, including its model descriptor. A separate task may still run.
-      const rest = text
-        .replaceAll(/\bgenerate text embeddings?\b/g, " ")
-        .replaceAll(/\bembeddings? (?:model )?inference\b/g, " ")
-        .replaceAll(/(?:推論|モデル)[^。、]{0,18}(?:ベクトルに変換|埋め込みを(?:生成|作成))/g, " ");
-      if (!independentTask(rest)) caps.delete("ai-inference");
-    }
+    else if (requests(text).length && !otherModelTask(text)) caps.delete("ai-inference");
     if (!/similarity|search|nearest|\bindex|retrieval|索引|類似|検索|インデックス/.test(text)) caps.delete("vector-similarity-search");
   }
   return { suppliedVectors, refine, declined: (text: string) => requests(text).length > 0 && !allowed(text) };

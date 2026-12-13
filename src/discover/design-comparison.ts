@@ -1,4 +1,5 @@
 import type { adviceEvidence } from "./advice-evidence.ts";
+import { loadCatalog } from "./catalog.ts";
 import { combineRoles, dependencies, supportsRole } from "./role-search.ts";
 import { examplesFor, type designs } from "./choices.ts";
 
@@ -6,8 +7,18 @@ type Option = ReturnType<typeof designs>[number];
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 type Product = Products[number];
 
+// A second store cannot supply an atomicity or consistency guarantee to a KV lookup.
+// Leave the job open until the agent separates an independent, stale-tolerant cache.
+export function requiresSeparateLookup(required: ReadonlySet<string>) {
+  if (!required.has("key-value")) return false;
+  const kv = loadCatalog().products.find(p => p.id === "kv");
+  return !!kv?.gaps?.some(g => required.has(g.capability));
+}
+
 function coverage(slugs: string[], products: Products, required: Set<string>, individual = false) {
+  const separateLookup = requiresSeparateLookup(required);
   const roles = slugs.map(slug => {
+    if (slug === "kv" && separateLookup) return { slug, capabilities: [] };
     const product = products.find(p => p.slug === slug);
     const capabilities = product?.claims.filter(c => c.basis !== "unverified" && c.kind === "capability").map(c => c.capability) ?? [];
     return { slug, capabilities };

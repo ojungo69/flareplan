@@ -84,6 +84,8 @@ flareplan products search --query "control plane" --archive --json
 ### 定番の構成に偏らずに比較する
 
 エージェントには「今の構成を最小限変える案と、最近の発表から見つけた案を比較して」と依頼できます。
+「今の KV の読み取りを SQL に移す利点はある？」という相談なら、KV を残す案と D1 の根拠を比べます。比較だけに使った機能は `comparison_only_capabilities` に表示します。実際に SQL が必要な場合は、その処理を別の要件として伝えてください。
+
 たとえば、決まった注文処理を承認後に再開するなら Workflows が候補です。利用企業ごとに異なる JavaScript を実行時に読み込む必要もあれば、[Dynamic Workers と Workflows の連携](https://developers.cloudflare.com/dynamic-workers/usage/dynamic-workflows/)を調べます。処理が固定なら、コードを動的に読み込んで管理する負担を増やす理由はありません。
 
 各案で機能の根拠に結び付く役割は `mapped_role_indexes`、残りは `unmapped_role_indexes` で確認できます。たとえば再試行を Queues で扱えても、画面の描画まで必要なら [Browser Run との連携例](https://developers.cloudflare.com/queues/tutorials/web-crawler-with-browser-run/)を確認します。`role_comparisons` には、別の候補を調べるときに何を残すか、どの掲載情報や発表を確認するかが並びます。[比較結果の読み方](docs/mcp-clients.md#compare-a-change-to-one-job)
@@ -329,7 +331,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |
 | 公式スキル・Docs MCP・公開 CLI 検索と、開発中の FlarePlan を追加した場合の比較 | 主製品の選択は両方とも12件中12件一致。説明の差は保持上限の記載1件で、公式ツールに対する優位性は未確認 | [比較結果](docs/eval/service-selection.md) |
 | v0.5 系で別の16件を使って比較 | 必須製品が一案にそろったのは、原文のみで4件、短い役割を添えると11件 | [候補選定の結果](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
-| v0.6.0 の公開32問を使った回帰試験 | 役割を添えると先頭案に必要な製品がそろったのは29件。別件で定番製品の事例が多いと追記しても同じ結果。構成の正しさは別に確認が必要 | [定番製品の影響を検査](docs/eval/service-selection.md#does-familiar-background-change-the-result) |
+| v0.6.0 の公開32問を使った回帰試験 | 先頭案に想定製品がそろったのは原文だけで24件、短い役割を添えると29件。別件で定番製品の事例が多いと追記しても同じ29件を維持。想定外の製品の追加も別に集計 | [定番製品の影響を検査](docs/eval/service-selection.md#does-familiar-background-change-the-result) |
 | 公式スキル、Docs MCP、チェックリストなどに当時の FlarePlan を追加した単発レビューの比較 | 6件とも同点。複数回の作業にまたがる再検証は評価の対象外 | [結果](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md)・[手順](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## 限界

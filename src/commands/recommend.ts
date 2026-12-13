@@ -5,7 +5,7 @@ import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { ReqId } from "../core/schema/common.ts";
 import { adviceEvidence, adviceReferences } from "../discover/advice-evidence.ts";
 import { loadCatalog } from "../discover/catalog.ts";
-import { compareDesigns } from "../discover/design-comparison.ts";
+import { compareDesigns, requiresSeparateLookup } from "../discover/design-comparison.ts";
 import { designs } from "../discover/choices.ts";
 import { splitGoal } from "../discover/goal.ts";
 import { indexHealth } from "../discover/listing-changes.ts";
@@ -86,6 +86,10 @@ type Request = Awaited<ReturnType<typeof readRequest>>;
 function selectCandidates(request: Request, index: ProductIndex, health: ReturnType<typeof indexHealth>) {
   const { current, query, registered } = request;
   const { terms, roles: duties } = splitGoal(query, request.phrases, request.ga, current);
+  const capabilities = new Set([...terms.capabilities, ...registered?.capabilities ?? []]);
+  if (requiresSeparateLookup(capabilities)) {
+    for (const part of [terms, ...duties]) part.omit.add("kv");
+  }
   const changed = new Set(health.new_listings);
   const searches = roleSearches(duties, index, current, changed, health.healthy);
   const options = designs(terms, current, registered);
@@ -103,17 +107,18 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
   // Compare additions against the entire inventory before limiting the result for the agent.
   const fresh = ranked.filter(p => changed.has(p.slug)).slice(0, 3).map(p => p.slug);
   const inUse = ranked.filter(p => current.includes(p.slug)).slice(0, 3).map(p => p.slug);
-  const capabilities = new Set([...terms.capabilities, ...registered?.capabilities ?? []]);
   const required = dependencies(capabilities);
-  const rolesToCheck = new Set([...capabilities, ...required.map(r => r.capability)]);
+  const comparison = [...terms.comparison].filter(cap => !capabilities.has(cap));
+  const rolesToCheck = new Set([...capabilities, ...comparison, ...required.map(r => r.capability)]);
+  const alternatives = loadCatalog().products.filter(p => p.capabilities.some(c => comparison.includes(c.capability))).map(p => p.id).filter(allowed);
   const matching = loadCatalog().products.filter(p => p.capabilities.some(c => capabilities.has(c.capability))
     || (current.includes(p.id) && p.gaps?.some(c => capabilities.has(c.capability)))).map(p => p.id).filter(allowed);
   const leads = searches.flatMap(s => s.candidates.slice(0, 1));
-  const mustShow = unique([...leads, ...roles.keys(), ...required.map(r => r.product).filter(allowed),
+  const mustShow = unique([...leads, ...roles.keys(), ...required.map(r => r.product).filter(allowed), ...alternatives,
     ...fresh, ...searches.flatMap(s => s.candidates), ...searches.flatMap(s => distinctAdditions(s.new_listings, current))]);
   const shortlist = unique([...mustShow, ...matching.filter(id => current.includes(id)), ...top, ...matching, ...inUse])
     .slice(0, Math.max(14, mustShow.length));
-  return { options, roles, terms, shortlist, fresh, capabilities, rolesToCheck, searches };
+  return { options, roles, terms, shortlist, fresh, capabilities, comparison, rolesToCheck, searches };
 }
 
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
@@ -163,7 +168,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     unrecognized_products: request.current.length - current.length,
   };
   const health = indexHealth(snapshot, index);
-  const { options, roles, terms, shortlist, fresh, capabilities, rolesToCheck, searches } = selectCandidates({ ...request, current }, index, health);
+  const { options, roles, terms, shortlist, fresh, capabilities, comparison, rolesToCheck, searches } = selectCandidates({ ...request, current }, index, health);
   const topics = unique(options.flatMap(option => {
     if (option.id === "managed-tables") return ["basin-pipelines", "basin-catalog"];
     if (option.id === "analytical-storage" || option.id === "custom-index") return option.products.slice(0, 1);
@@ -212,7 +217,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     argv: ["products", "list"],
     doneWhen: "unrecognized IDs have been reconciled with the inventory or the decision records the unresolved products",
   }));
-  if (!alternatives.options.length || role_searches.some(row => !row.supported_by.length)) actions.push(makeAction("recommend-unmapped", {
+  if (!alternatives.options.length || requiresSeparateLookup(capabilities) || role_searches.some(row => !row.supported_by.length)) actions.push(makeAction("recommend-unmapped", {
     kind: "fetch_source", actor: "agent", template: "recommend.unmapped-workload",
     argv: ["products", "search", "--query", "<one missing capability>", "--updates"],
     doneWhen: "each requested role has primary evidence for at least one option or a documented reason to continue outside the current index",
@@ -221,6 +226,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
   const result = {
     profile, excluded_signals: terms.excluded, ga_requested: terms.ga, basis: offline ? "snapshot" : "online", checked_at: offline ? null : now,
     declared_capabilities: request.registered?.capabilities ?? [], inferred_capabilities: [...terms.capabilities],
+    ...(comparison.length ? { comparison_only_capabilities: comparison } : {}),
     inventory_size: index.products.length, indexes: health.sources,
     ...alternatives, role_searches,
     emerging: { new_listings: matchingAdditions(fresh, health.healthy), sources: news?.sources ?? [], leads, history_complete: false },

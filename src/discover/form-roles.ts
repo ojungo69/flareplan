@@ -16,7 +16,7 @@ function declinesBackend(before: string, after: string) {
 
 // A form name may contain modifiers. Stop at conjunctions so a billing backend does not
 // become the handler of an unrelated form elsewhere in the sentence.
-const subject = /^(?:(?!(?:and|or|but|with|for|on|by|to) )[a-z0-9-]+ ){0,4}(?:forms?|submissions?)\b/;
+const subject = /^(?:(?!(?:and|or|but|with|for|on|by|to) )[a-z0-9+-]+ ){0,4}(?:forms?|submissions?)\b/;
 const predicate = /^(?:handles?|receives?|process(?:es)?|accepts?) /;
 const receives = /^[でがは][^。、]{0,16}フォーム[をの](?:受付|処理|受け付け)(?!しない|しません|ない|ません)/;
 
@@ -35,7 +35,7 @@ function formName(clause: string) {
   if (purpose) return purpose[1]!;
   const ja = /([\p{Script=Han}ァ-ヶー]{1,20})フォーム/u.exec(clause);
   if (ja) return ja[1]!;
-  const word = /\b([a-z0-9-]+) forms?\b/.exec(clause)?.[1];
+  const word = /\b([a-z0-9+-]+) forms?\b/.exec(clause)?.[1];
   if (!word || generic.has(word) || predicate.test(word + " ")) return "";
   return word;
 }
@@ -43,13 +43,26 @@ function formName(clause: string) {
 const backend = /\b(?:external|existing|separate) (?:form )?backend\b|(?:外部|既存|別)の?バックエンド/g;
 const pages = /\bpages(?: functions)?\b/g;
 
+// Keep an enumeration like "contact and signup forms" in the same clause. The temporary
+// grouping is local to this parser. Each name still gets an individual assignment.
+function groupNames(text: string) {
+  const list = /\b([a-z0-9-]+(?:, [a-z0-9-]+){0,7}),? (?:and|or) ([a-z0-9-]+)(?= forms?\b)/g;
+  return text.replace(list, (match: string, first: string, last: string) => {
+    const names = [...first.split(", "), last];
+    if (names.some(word => generic.has(word) || predicate.test(word + " "))) return match;
+    return names.join("+");
+  });
+}
+
 function assignments(text: string, handler: RegExp) {
   const forms = new Set<string>();
   for (const clause of text.split(/[.,!?;。！？、；]| (?:and|but|while) /)) {
     for (const hit of clause.matchAll(handler)) {
       const before = clause.slice(0, hit.index).trimEnd().replace(/ (?:an?|the|our)$/, "");
       const after = clause.slice(hit.index + hit[0].length).trimStart();
-      if (handlesForms(before, after)) forms.add(formName(clause));
+      if (handlesForms(before, after)) {
+        for (const name of formName(clause).split("+")) forms.add(name);
+      }
     }
   }
   return forms;
@@ -58,8 +71,9 @@ function assignments(text: string, handler: RegExp) {
 /** A named Pages task can coexist with a different form handled elsewhere. An unnamed
  * external handler remains authoritative if the two jobs cannot be distinguished. */
 export function formPolicy(query: string) {
-  const external = assignments(query, backend);
-  const local = assignments(query, pages);
+  const grouped = groupNames(query);
+  const external = assignments(grouped, backend);
+  const local = assignments(grouped, pages);
   const distinct = new Set([...local].filter(name => name && !external.has(name)));
   const elsewhere = external.size > 0 && (external.has("") || !distinct.size);
   function externalRole(phrase: string) {

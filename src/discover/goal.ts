@@ -1,8 +1,9 @@
 import { localQuery } from "./product-search.ts";
 import { guessCapabilities } from "./lexicon.ts";
-import { imageFlow, imageLimits, maskImageExclusions } from "./image-flow.ts";
-import { createVector, embeddingPolicy, maskExistingOperations, modelWork, operations, requestedOperations } from "./model-work.ts";
+import { imageFlow, imageLimits, maskImageExclusions, requestsImageWork } from "./image-flow.ts";
+import { assignedOnly, createVector, embeddingPolicy, entirelyDeclined, maskExistingOperations, modelWork, operations, requestedOperations } from "./model-work.ts";
 import { formPolicy } from "./form-roles.ts";
+import { checkImplementations } from "./implementation-questions.ts";
 
 // Mask only explicit exclusions, leaving goals such as "never lose messages" and "prevent duplicate writes" intact.
 const code = "(?:javascript|typescript|js|script|code|workflow|worker)";
@@ -17,6 +18,7 @@ const declinedRuntime = new RegExp(runtimeJa + "(?:まない(?!といけ)|まず
 const signals = [
   ["runtime-worker-loading", runtime + "|dynamic workers?|dynamic worker loading", "動的な ?worker|コードの実行時読み込み"],
   ["queue", "queues?|queuing", "キュー|非同期キュー"],
+  ["object-lifecycle", "expire (?:stored |old )?objects?|object expiration|bucket lifecycle", "(?:オブジェクト[のを]|バケットの)?自動削除"],
   ["shell", "shells?|terminals?|native binaries|file ?systems?", "シェル|ターミナル|ネイティブバイナリ"],
   ["video-streaming", "video streaming|streaming video|video playback|transcoding|transcode", "動画配信|動画の配信|トランスコード"],
   ["image-transformation", "(?:image )?(?:resiz(?:e|ing)|crop(?:ping)?|downscal(?:e|ing))|image transformations?|(?:generating )?thumbnails?", "リサイズ|サムネイル|画像変換|トリミング|縮小"],
@@ -40,7 +42,8 @@ function negated(before: string) {
 
 function exclude(text: string) {
   const excluded = new Set<string>();
-  text = maskExistingOperations(text, excluded);
+  const assigned = new Set<string>();
+  text = maskExistingOperations(text, assigned);
   text = maskImageExclusions(text, excluded).replace(declinedRuntime, () => {
     excluded.add("runtime-worker-loading");
     return " ";
@@ -60,7 +63,7 @@ function exclude(text: string) {
     excluded.add(signals[groups.findIndex(Boolean)]![0]);
     return " ";
   });
-  return { goal, excluded: [...excluded] };
+  return { goal, excluded: [...excluded], assigned: assignedOnly(goal, assigned) };
 }
 
 function storesInR2(text: string) {
@@ -92,8 +95,9 @@ function storageRoles(caps: Set<string>, text: string) {
     caps.add("object-event-notifications");
     caps.add("async-messaging");
   }
-  if (storage && /expir(?:ation|e after)|aged? based|auto.{0,10}delet|自動削除|ライフサイクル/.test(text) &&
-    !caps.has("signed-object-upload")) caps.add("object-lifecycle");
+  const expiry = /expir(?:ation|e after|e stored objects?)|aged?[ -]based|auto.{0,10}delet|自動削除|ライフサイクル/.test(text) ||
+    /\d{1,6}日(?:経過|たった|を過ぎ)[^。！？]{0,30}(?:消したい|削除したい)/.test(text);
+  if (storage && expiry && !caps.has("signed-object-upload")) caps.add("object-lifecycle");
 }
 
 function onlyMessageContent(caps: Set<string>, text: string) {
@@ -105,7 +109,7 @@ function onlyMessageContent(caps: Set<string>, text: string) {
 function eventRoles(caps: Set<string>, text: string) {
   if (onlyMessageContent(caps, text)) caps.delete("async-messaging");
   if (/\basync messaging\b/.test(text)) caps.add("async-messaging");
-  const wait = /approval|approve|承認/.test(text) && /resume|pause|wait|待|再開/.test(text);
+  const wait = /approval|approve|承認|校了/.test(text) && /resume|pause|wait|待|再開/.test(text);
   if (wait) caps.add("durable-multistep-execution");
   if (/websockets?|同時編集/.test(text) && /coordinat|serializ|order|room|同じ部屋|順序/.test(text)) caps.add("per-entity-serialization");
   const events = /\bevents?\b|messages?|consumers?|イベント|メッセージ/.test(text);
@@ -115,17 +119,14 @@ function eventRoles(caps: Set<string>, text: string) {
   const line = /visitors?|来客|訪問者/.test(text) && /place in line|estimated wait|admission|待ち時間|入場/.test(text);
   if (line || /virtual queue|queue visitors|waiting (?:room|page)|順番待ち|待合室|待機ページ/.test(text)) caps.add("visitor-admission");
   if (caps.has("visitor-admission") && !/jobs?|messages?|background|メッセージ|非同期処理/.test(text)) caps.delete("async-messaging");
-  const rejectedPolling = /(?:avoid|stop|no|without) (?:regular )?polling|定期(?:的な)?巡回.{0,6}(?:不要|やめ|避け|なし)/.test(text);
-  if ((rejectedPolling || caps.has("visitor-admission") || caps.has("object-lifecycle")) && !/cron|scheduled (?:worker|job)|ジョブ|定期実行/.test(text)) {
+  if (caps.has("visitor-admission") && !/cron|scheduled (?:worker|job)|ジョブ|定期実行/.test(text)) {
     caps.delete("scheduled-execution");
   }
 }
 
 function deliveryRoles(caps: Set<string>, text: string) {
   if (/video|動画/.test(text) && /playback|bitrate|transcod|字幕|画質|再生/.test(text)) caps.add("video-streaming");
-  if (/images?|photos?|jpeg|画像|写真/.test(text) && /resiz|\bcrop(?:s|ped|ping)?\b|downscal|webp|watermark|画像変換|透かし|縮小|トリミング|リサイズ/.test(text)) {
-    caps.add("image-transformation");
-  }
+  if (requestsImageWork(text)) caps.add("image-transformation");
   if (/forms?|フォーム/.test(text) && /spam|bots?|captcha|自動投稿|ボット/.test(text)) caps.add("form-bot-check");
   if (/embedded bot (?:check|detection|protection)/.test(text) && /token (?:verification|validation)/.test(text)) caps.add("form-bot-check");
   if (/ウィジェット|widget/.test(text) && !/vector|ベクトル|類似検索|embedding model/.test(text)) caps.delete("vector-similarity-search");
@@ -205,6 +206,8 @@ const gaJapanese = /(?:ga|正式版|一般提供)のみ|(?:プレビュー|ベ�
 interface Context {
   requireShell?: boolean;
   existingPages?: boolean;
+  existingKV?: boolean;
+  keepObjects?: boolean;
   handlesOnPages?: boolean;
   externalHandler?: boolean;
   embeddings?: ReturnType<typeof embeddingPolicy>;
@@ -214,7 +217,9 @@ function requestPart(text: string, declined: string[] = []) {
   const original = text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
   const part = exclude(original);
   const goal = requestedOperations(part.goal, declined);
-  return { original, ...part, goal, restricted: goal !== part.goal || operations.some(([name]) => part.excluded.includes(name)) };
+  const restricted = goal !== part.goal || !!part.assigned.length || operations.some(([name]) => part.excluded.includes(name));
+  const onlyDeclined = restricted && entirelyDeclined(original, [...declined, ...part.excluded, ...part.assigned]);
+  return { original, ...part, goal, restricted, onlyDeclined };
 }
 
 function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
@@ -222,10 +227,13 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const shell = !excluded.includes("shell") && (context.requireShell || shellCommand(goal));
   const embeddings = context.embeddings ?? embeddingPolicy([part]);
   const externalHandler = !!context.externalHandler || excluded.includes("pages-handler");
+  let comparison = new Set<string>();
   const terms = localQuery(goal, (caps, phrase) => {
     specificRoles(caps, phrase, shell);
     modelWork(caps, phrase, part.restricted);
     embeddings.refine(caps, phrase);
+    if (context.keepObjects) caps.delete("object-lifecycle");
+    comparison = checkImplementations(caps, phrase, !!context.existingKV);
     if (externalHandler) caps.delete("static-site-form-handler");
     else if (context.handlesOnPages || (context.existingPages && /form handler|handle form submissions|フォーム.{0,8}(?:受け付け|受付|処理)/.test(phrase))) {
       caps.add("static-site-form-handler");
@@ -244,9 +252,9 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const database = /\b(postgres(?:ql)?|mysql)\b/.test(goal) || terms.capabilities.has("external-db-acceleration");
   const external = database && /existing|keep|authorit|no migration|移行せず|移行しない|既存|正本/.test(goal);
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
-  return { ...terms, excluded, ga, omit, external, overlaps, shell, imageFlow: imageFlow(goal),
+  return { ...terms, excluded, ga, omit, external, overlaps, shell, comparison, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
-    declinedModel: part.restricted && !terms.capabilities.size, externalHandler };
+    declinedModel: part.onlyDeclined && !terms.capabilities.size, externalHandler };
 }
 
 export function goalQuery(text: string) {
@@ -275,13 +283,15 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const existingPages = current.includes("pages");
   const original = requestPart(query);
   const forms = formPolicy(original.original);
-  const duties = phrases.map(text => requestPart(text, original.excluded));
+  const duties = phrases.map(text => requestPart(text, [...original.excluded, ...original.assigned]));
   const embeddings = embeddingPolicy([original, ...duties]);
-  const goal = parsePart(original, { externalHandler: forms.elsewhere, handlesOnPages: forms.handlesOnPages, existingPages, embeddings });
+  const goal = parsePart(original, { externalHandler: forms.elsewhere, handlesOnPages: forms.handlesOnPages,
+    existingKV: current.includes("kv"), existingPages, embeddings });
   // If a job identifies where the shell runs, a different job can load a Worker independently.
   const requireShell = goal.shell && !duties.some(d => shellCommand(d.goal));
+  const keepObjects = goal.excluded.includes("object-lifecycle") && !goal.capabilities.has("object-lifecycle");
   const roles = duties.map(part => parsePart(part, {
-    existingPages, externalHandler: goal.externalHandler || forms.externalRole(part.original), requireShell, embeddings,
+    existingPages, externalHandler: goal.externalHandler || forms.externalRole(part.original), requireShell, keepObjects, embeddings,
   }));
   const parts = [goal, ...roles];
   const limits = executionLimits(goal, roles);

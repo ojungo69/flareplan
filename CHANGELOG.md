@@ -20,6 +20,7 @@ All notable changes to FlarePlan are recorded here. The format follows
   Basin ingestion and queries, and processing an image before storage or at delivery.
   The catalog now includes form handling on an existing Pages site.
 - Run `pnpm eval:familiarity` to compare results with and without background about familiar services.
+  It also flags new additions outside the target set for separate inspection.
   The [study](docs/eval/service-selection.md) explains the limits of the regression cases.
 
 ### Changed
@@ -27,6 +28,9 @@ All notable changes to FlarePlan are recorded here. The format follows
 - Bring jointly mapped designs forward when they have no known plan change, additional purchase
   or requested release-stage conflict. Preserve partial options and open questions. Check actual
   project fit separately.
+- Keep evidence about a proposed database migration or scheduled scan in view when the request
+  asks whether it is needed. The optional `comparison_only_capabilities` list distinguishes those
+  comparisons from required work.
 - Distinguish model routing, embedding inference and indexing. Keep origin recovery separate from
   unrelated database mentions. Preserve explicit exclusions and the direction of image processing.
 

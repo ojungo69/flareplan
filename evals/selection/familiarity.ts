@@ -22,7 +22,13 @@ export function backgrounds(row: Sample) {
 }
 
 type Hit = Pick<Awaited<ReturnType<typeof examine>>, "id" | "design" | "listing" | "leading" | "failed">;
-export function summarize(before: Hit[], after: Hit[]) {
+/** Inspect additions after the call. A prerequisite outside the target set may be justified. */
+export function outsideTargets(row: Pick<Sample, "required" | "existing">, products: string[]) {
+  const known = new Set([...row.existing, ...row.required.flat()]);
+  return products.filter(id => !known.has(id));
+}
+
+export function summarize(before: Hit[], after: (Hit & { outside?: string[] })[]) {
   assert.deepEqual(before.map(row => row.id), after.map(row => row.id));
   const lost = (key: "design" | "listing" | "leading") =>
     after.filter((row, i) => before[i]![key] && !row[key]).map(row => row.id);
@@ -30,6 +36,7 @@ export function summarize(before: Hit[], after: Hit[]) {
     total: after.length, failed: after.filter(r => r.failed).length,
     listing: after.filter(r => r.listing).length, design: after.filter(r => r.design).length, leading: after.filter(r => r.leading).length,
     lost_listing: lost("listing"), lost_design: lost("design"), lost_leading: lost("leading"),
+    additions_outside_targets: after.filter(row => row.outside?.length).map(row => ({ id: row.id, products: row.outside })),
   };
 }
 
@@ -39,7 +46,10 @@ async function run(withRoles: boolean) {
     return cases.map(row => ({ inputs: backgrounds(row), roles: roles?.[row.id] }));
   });
   const collect = (key: keyof ReturnType<typeof backgrounds>) =>
-    Promise.all(samples.map(({ inputs, roles }) => examine(inputs[key], roles)));
+    Promise.all(samples.map(async ({ inputs, roles }) => {
+      const row = await examine(inputs[key], roles);
+      return { ...row, outside: outsideTargets(inputs[key], row.designs[0] ?? []) };
+    }));
   const clean = await collect("clean");
   return {
     clean: summarize(clean, clean),

@@ -89,7 +89,7 @@ reasoning, the percentage of supported Cloudflare products or an advantage over 
 
 The package includes English and Japanese workload phrases for all 217 listing IDs. The live listing indexes
 remain searchable for newly added products. The reviewed capability catalog covers 31 products and 45
-capabilities. Its [vocabulary regression](../../test/discover/catalog.test.ts) checks 594 expressions, counting
+capabilities. Its [vocabulary regression](../../test/discover/catalog.test.ts) checks 595 expressions, counting
 duplicates once per capability. That test checks the tool's own vocabulary independently of the samples above.
 
 For the requirement `同じ予約枠の二重予約を防ぐ`, a live v0.5.0 comparison with `--verify` checked nine

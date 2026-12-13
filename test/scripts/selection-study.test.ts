@@ -61,3 +61,12 @@ it("counts first-option losses even when the same design appears further down", 
   expect(() => summarize(before, [])).toThrow();
   expect(() => summarize(before, [{ ...after[0]!, id: "B" }])).toThrow();
 });
+
+it("checks for new products outside the targets after selection, independently of coverage", async () => {
+  const { outsideTargets } = await import("../../evals/selection/familiarity.ts");
+  const input = { required: [["r2"], ["d1", "kv"]], existing: ["workers"] };
+  expect(outsideTargets(input, ["kv", "r2", "workers"])).toEqual([]);
+  expect(outsideTargets(input, ["workers", "r2", "d1", "images"])).toEqual(["images"]);
+  expect(outsideTargets(input, ["images"])).toEqual(["images"]);
+  expect(outsideTargets(input, [])).toEqual([]);
+});

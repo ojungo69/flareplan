@@ -16,7 +16,7 @@
     "ja": ["強い整合性", "最新の値", "古い値を読", "書いた直後に読"]
   },
   "atomic-conditional-write": {
-    "en": ["compare-and-set", "compare and swap", "conditional write", "only if it does not exist", "only if not exists", "atomic"],
+    "en": ["compare-and-set", "compare and swap", "compare-and-swap", "conditional write", "only if it does not exist", "only if not exists", "atomic"],
     "ja": ["条件付きの書き込み", "条件付き書き込み", "存在しない場合のみ", "原子的", "アトミック"]
   },
   "single-winner": {

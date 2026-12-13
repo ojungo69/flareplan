@@ -88,6 +88,22 @@ describe("local MCP stdio", () => {
     expect(await readdir(tmp)).not.toContain("state");
   });
 
+  it("keeps migration research separate from a required role in the MCP response", async () => {
+    const client = await connect();
+    const { e, error } = await call(client, "recommend", {
+      query: "今の KV の読み取りを SQL に移す利点はある？", current_products: ["kv"], roles: ["key-value lookup"],
+    });
+    expect(error).toBe(false);
+    expect(e.results[0]).toMatchObject({
+      comparison_only_capabilities: ["sql-relational"], inferred_capabilities: ["key-value"],
+      baseline: { products: ["kv"], unmapped: [] },
+      options: [{ id: "reuse-kv", products: ["kv"], added: [], fit: "not_assessed" }],
+      products: expect.arrayContaining([expect.objectContaining({ slug: "d1" })]),
+    });
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    expect(await readdir(tmp)).not.toContain("state");
+  });
+
   it.each([false, true])("lists and calls a catalog without a workspace (modern = %s)", async (modern) => {
     const client = await connect([], modern);
     const { tools } = await client.listTools();

@@ -239,6 +239,7 @@ ga_only: true
 | `plan_changes`, `purchases`, `access_unresolved` | Which constraints are documented and which still need account-specific evidence? |
 | `products`, `facts`, `research` | Which claim, documented gap, maturity or plan condition can be checked at which URL? Look up references in `untrusted` by `source`. |
 | `emerging` | Which new listings or recent announcements merit independent investigation? Is the match on a workload or just a product name? |
+| `comparison_only_capabilities` | When present, which proposed implementations have supporting material to investigate without making them a requirement? |
 | `actions` | What would confirm a condition or allow a candidate to be deferred? |
 
 ### Compare a change to one job
@@ -271,6 +272,16 @@ performs an operation. For example, if the existing provider translates tickets 
 ask for model routing. Include a separate translation role only if the project needs a new translator.
 An explicitly declined model operation can remain in `unmapped_role_indexes` even when the other jobs have
 a joint option. Natural-language matching is approximate. Clarify ambiguous wording before proposing a change.
+
+For an existing KV lookup, a question about switching to SQL can leave the baseline intact. Look up
+`sql-relational` in the D1 claims for the comparison. Likewise, an object expiration policy can leave
+a scheduled scan as a comparison. The optional field lists capability IDs, and their claims can still
+be unverified. A recorded requirement or a separate explicit job takes precedence.
+
+For a key-value lookup with a required guarantee that the KV catalog lists as a gap, such as strong
+consistency, a second store cannot by itself establish the guarantee for that lookup. The advisor
+leaves the lookup unmapped. Check the authority for the data and its readers. Compare an independent
+cache separately if stale reads are acceptable there.
 
 The advice tool considers the most recent 50 Wrangler release entries, the Blog and Developer Changelog
 windows, and shows up to two matches per source. It searches the original goal and each job separately.

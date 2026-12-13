@@ -120,9 +120,9 @@ See the [input construction and counters](../../evals/selection/README.md#famili
 | --- | ---: | ---: | ---: |
 | 0.5.1, original | 25/32 | 19/32 | 19/32 |
 | 0.5.1, original plus roles | 29/32 | 26/32 | 23/32 |
-| 0.6.0, original | 26/32 | 20/32 | 20/32 |
-| 0.6.0, original with preface or postscript, each | 22/32 | 20/32 | 20/32 |
-| 0.6.0, original with extra current products | 26/32 | 20/32 | 20/32 |
+| 0.6.0, original | 27/32 | 24/32 | 24/32 |
+| 0.6.0, original with preface or postscript, each | 24/32 | 24/32 | 24/32 |
+| 0.6.0, original with extra current products | 27/32 | 24/32 | 24/32 |
 | 0.6.0, original plus roles | 31/32 | 29/32 | 29/32 |
 | 0.6.0, roles with preface, postscript or extra products, each | 31/32 | 29/32 | 29/32 |
 
@@ -130,12 +130,28 @@ For example, the earlier version offered a queue for retrying failed jobs before
 also render a page. The later version shows both jobs together first. Each can still have unresolved
 conditions. The exact-ID misses with roles are p08, t14 and t16. The first uses the narrower Access
 policies ID. The remaining two require network products whose capabilities the catalog does not yet cover.
-Without role phrases, adding background pushes four target IDs out of the first five for t07, t09, t13 and
-t16. There were no input errors in either version. These are changes in discovery and presentation.
+The Japanese photo request in t03 now leads with the existing Images service for a square crop.
+Whether the chosen settings preserve the required aspect ratio and avoid enlarging small photos
+still needs verification. Without role phrases, adding background pushes three target IDs out of the
+first five for t09, t13 and t16. There were no input errors in either version.
+
+### Does the first option introduce other products?
+
+We also counted first designs with at least one product ID outside both the project's current products
+and the accepted IDs. We ran the same evaluator against the tagged 0.5.1 source. With the original stack
+and short roles, 0.5.1 flagged four cases (p08, t02, t07 and t15). The new version flagged one (p08).
+This count includes designs missing an expected product. In p08 the more specific Access policies ID
+counts as an addition even though it is part of the intended service.
+
+In t02 the customer asked about migrating a KV lookup. Keeping SQL available for comparison avoids
+assuming a second database is required. In t07 the customer already has two model providers. The
+failover and reporting requirement leads to AI Gateway. The agent must check the specific providers and
+metrics. In t15 a recurring health check no longer implies running a separate Worker. An extra product
+may be a necessary dependency. A missing design never adds a product and still counts as a coverage miss.
 
 We inspected these cases during development, including the new tests for Pages, images and failover.
 The counts cannot establish accuracy on unseen tasks or a change in the final decision a model would make.
-The check does not penalize extra products and does not test live availability or integration.
+The check reports extra product IDs separately. It does not test live availability or integration.
 The paired agent pilot above remains the comparison with official tools.
 
 For coverage of the live indexes and Blog windows, see the [public source audit](product-coverage.md).

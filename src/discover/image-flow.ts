@@ -1,11 +1,27 @@
 export type Direction = "upload" | "delivery";
 interface Timing { directions: Direction[]; undecided: boolean }
 
-const denial = "(?:do not|don't|never|avoid|without|no(?: need to)?|not)";
-const verb = "(?:resiz(?:e|ing)|transform(?:ing)?|optimiz(?:e|ing)|crop(?:ping)?)";
-const target = "(?:(?:the|some|all) )?(?:(?:original|other|incoming|stored|uploaded) )?(?:images?|photos?|thumbnails?|them)";
-const operation = `(?:image (?:transformations?|resizing|cropping)|${verb}(?: ${target})?)`;
-const action = "(?:リサイズ|画像変換|変換|トリミング|縮小|圧縮)";
+const denial = "(?:do not|don't|never|avoid|without|no(?: need (?:to|for))?|not)";
+const verb = "(?:(?:resiz|optimi[sz]|downscal)(?:e|ing)|(?:transform|compress)(?:ing)?|crop(?:ping)?)";
+const photo = "(?:(?:the|some|all) )?(?:(?:original|other|incoming|stored|uploaded) )?(?:images?|photos?|thumbnails?)";
+const target = "(?:" + photo + "|them)";
+const job = "(?:image (?:transformations?|resizing|cropping|downscaling|compression|optimi[sz]ation)|(?:generat(?:e|ing) )?thumbnails?)";
+const operation = `(?:${job}|${verb}(?: ${target})?)`;
+const action = "(?:リサイズ|画像変換|変換|トリミング|切り抜[きくい]|縮小|圧縮|最適化|サムネイル)";
+const englishOperation = new RegExp(String.raw`\b${operation}\b`);
+const japaneseOperation = new RegExp(action);
+
+function imageOperation(text: string) {
+  return englishOperation.test(text) || japaneseOperation.test(text);
+}
+
+/** Generic operations such as optimizing SQL belong to their own clause. */
+export function requestsImageWork(text: string) {
+  return text.split(/[.!?;。！？；]| (?:and|but) /).some(clause =>
+    /images?|photos?|jpeg|画像|写真/.test(clause) &&
+    (imageOperation(clause) || /\bcrop(?:s|ped)\b|webp|watermark|透かし/.test(clause)));
+}
+
 const decline = "[はがをも]?(?:不要|禁止|不可|しない|しません|せず|する必要はありません)";
 // A second verb may take an unrelated object, such as a receipt or a manifest.
 const transferred = "(?:them|it|(?:the )?(?:(?:resized|processed|converted|transformed) )?(?:images?|photos?|thumbnails?|copies|copy|results?|versions?))";
@@ -15,12 +31,13 @@ const directions = [
   ["upload", storageTime, "(?:保存前|アップロード前|アップロード時)"],
   ["delivery", "(?:on demand|(?:at|on|during) delivery)", "(?:配信時|表示時|リクエスト時)"],
 ] as const;
+const rejected = denial + " " + operation;
 const exclusions = directions.map(([flow, english, japanese]) => ({
   signal: "image-" + flow,
-  english: new RegExp(String.raw`\b${denial} ${operation} ${english}\b`, "g"),
+  english: new RegExp(String.raw`\b(?:${rejected} ${english}|${english},? ${rejected})\b`, "g"),
   japanese: new RegExp(japanese + "(?:には?|の)?(?:画像を)?" + action + decline, "g"),
 }));
-const wholeTransform = new RegExp(String.raw`\b${denial} ${verb} (?:the |original )?(?:images?|photos?|thumbnails?)\b`, "g");
+const wholeTransform = new RegExp(String.raw`\b${denial} (?:${job}|${verb} ${photo})\b`, "g");
 const japaneseTransform = new RegExp("(?:画像|写真)[をの]" + action + decline, "g");
 // Keep timing adjacent to the transformation. Another verb in the sentence can have its own order.
 function englishOrder(timing: string, other: string) {
@@ -52,10 +69,22 @@ const usingOriginal = new RegExp(String.raw`\b(?:${operation}|thumbnails?) from 
 const usingOriginalJa = /(?:保存済みの?(?:原本|画像|写真)(?:を|から)|原本から)(?:直接|取得して|読み込んで)?(?:リサイズ|変換|縮小|圧縮|サムネイル)/;
 const nextTransform = new RegExp(String.raw`[,;、]| (?:and|then|also|while|but) (?=${verb}\b)`);
 
+// Commas can separate a timing modifier from its operation. Start a new step only at
+// another transformation, keeping a following upload attached to the image it moves.
+function transformations(sentence: string) {
+  const steps: string[] = [];
+  for (const part of sentence.split(nextTransform)) {
+    const previous = steps.at(-1);
+    if (!previous || (imageOperation(previous) && imageOperation(part))) steps.push(part.trim());
+    else steps[steps.length - 1] = previous + ", " + part.trim();
+  }
+  return steps;
+}
+
 function deliveryStep(sentence: string) {
   if (atDelivery.test(sentence) || atDeliveryJa.test(sentence)) return true;
   // An original may be the input to a separate transform. Retention alone is not a delivery step.
-  return sentence.split(nextTransform).some(step =>
+  return transformations(sentence).some(step =>
     (usingOriginal.test(step) || usingOriginalJa.test(step)) && !uploadStep(step));
 }
 
@@ -70,7 +99,7 @@ export function imageFlow(text: string): Timing {
   let undecided = false;
   for (const sentence of text.split(/[.!?。！？]/)) {
     if (!/images?|photos?|jpeg|webp|thumbnails?|画像|写真|リサイズ|サムネイル/.test(sentence)) continue;
-    if (!/resiz|transform|optimiz|crop|thumbnail|リサイズ|変換|縮小|圧縮|サムネイル/.test(sentence)) continue;
+    if (!imageOperation(sentence)) continue;
     if (/time to be determined|timing.{0,18}(?:open|unknown|undecided|tbd)|(?:時期|タイミング|処理順).{0,8}(?:未定|未確定|未決定)/.test(sentence)) undecided = true;
     if (uploadStep(sentence)) flows.add("upload");
     if (deliveryStep(sentence)) flows.add("delivery");

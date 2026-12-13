@@ -139,7 +139,8 @@ function storage({ has, current, text }: Need): Design[] {
     "Configure a lifecycle policy on the existing bucket and constrain it to the intended prefix.",
     "Check retention obligations and test scope before any destructive change.",
     "Deletion must be immediate or the policy would also affect retained originals."));
-  const cache = current.includes("kv") && /reads? .{0,28}key|read.heavy|occasional|stale|eventual|読み取り|古い|反映/.test(text);
+  const cache = current.includes("kv") && !has("sql-relational") && (has("key-value") ||
+    /reads? .{0,28}key|read.heavy|occasional|stale|eventual|読み取り|古い|反映/.test(text));
   if (cache && !has("single-winner") && !has("strong-consistency")) out.push(design("reuse-kv", ["kv"],
     "The values are read often and readers can tolerate older values.",
     "Keep the existing distributed key-value store if the freshness requirement permits.",

@@ -107,6 +107,11 @@ rest in `unmapped_role_indexes`. Check the whole design. A queue can retry a job
 can also address a requirement to render a page. Review [role comparisons](docs/mcp-clients.md#compare-a-change-to-one-job)
 to see what to keep while investigating a new service. An announcement or a document match remains a lead.
 
+Keep a proposed implementation out of the required roles. For a lookup on KV, asking whether a move
+to SQL would help can prompt a comparison with D1. The advisor keeps the current lookup in view and
+can list SQL in `comparison_only_capabilities`. If the project also needs relational queries, state that
+as its own requirement.
+
 In a pinned project, add `"project": true` or use a recorded `requirement` ID. From the CLI, add `--project` and
 `--repo /absolute/path/to/project`. No initialization is needed for a static scan. Optional local inputs persist your
 [plan, existing products and usage](docs/mcp-clients.md#read-only-project-advice). A missing plan stays unknown.
@@ -411,7 +416,7 @@ shortened to one of its six results and one of its four Actions:
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |
 | Official skill, Docs MCP and public CLI search with and without an early FlarePlan report | Both selected the expected primary service in 12/12 cases. The difference in completeness was one retention limit. | [Paired results](docs/eval/service-selection.md) |
 | Additional 16 requests, v0.5 series offline | All required products appeared in a single design 4/16 times with the request alone and 11/16 with role phrases. | [Discovery results](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
-| 32 public regression cases in v0.6.0 | With short role phrases, the first design contained the target products in 29/32 cases, including after adding unrelated examples about familiar services. This measures coverage only. | [Familiarity check](docs/eval/service-selection.md#does-familiar-background-change-the-result) |
+| 32 public regression cases in v0.6.0 | The first design contained the target products in 24/32 cases with the request alone and 29/32 with short role phrases. Adding unrelated examples about familiar services preserved the same 29 hits. We report added products separately. | [Familiarity check](docs/eval/service-selection.md#does-familiar-background-change-the-result) |
 | Adding the then-current FlarePlan to official skills, Docs MCP, a checklist and other aids in single-session reviews | All six tasks tied. The study excluded multi-session rechecks. | [Results](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md) and [protocol](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## Limits
