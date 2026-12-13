@@ -87,7 +87,7 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
   const { current, query, registered } = request;
   const { terms, roles: duties } = splitGoal(query, request.phrases, request.ga, current);
   const capabilities = new Set([...terms.capabilities, ...registered?.capabilities ?? []]);
-  if (requiresSeparateLookup(capabilities)) {
+  if (requiresSeparateLookup(capabilities, [terms.phrase, ...duties.map(role => role.phrase)])) {
     for (const part of [terms, ...duties]) part.omit.add("kv");
   }
   const changed = new Set(health.new_listings);
@@ -217,7 +217,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     argv: ["products", "list"],
     doneWhen: "unrecognized IDs have been reconciled with the inventory or the decision records the unresolved products",
   }));
-  if (!alternatives.options.length || requiresSeparateLookup(capabilities) || role_searches.some(row => !row.supported_by.length)) actions.push(makeAction("recommend-unmapped", {
+  if (!alternatives.options.length || terms.omit.has("kv") || role_searches.some(row => !row.supported_by.length)) actions.push(makeAction("recommend-unmapped", {
     kind: "fetch_source", actor: "agent", template: "recommend.unmapped-workload",
     argv: ["products", "search", "--query", "<one missing capability>", "--updates"],
     doneWhen: "each requested role has primary evidence for at least one option or a documented reason to continue outside the current index",

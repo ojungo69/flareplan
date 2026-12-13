@@ -1,5 +1,6 @@
 import type { adviceEvidence } from "./advice-evidence.ts";
 import { loadCatalog } from "./catalog.ts";
+import { separateDatabaseWork } from "./implementation-questions.ts";
 import { combineRoles, dependencies, supportsRole } from "./role-search.ts";
 import { examplesFor, type designs } from "./choices.ts";
 
@@ -9,16 +10,15 @@ type Product = Products[number];
 
 // A second store cannot supply an atomicity or consistency guarantee to a KV lookup.
 // Leave the job open until the agent separates an independent, stale-tolerant cache.
-export function requiresSeparateLookup(required: ReadonlySet<string>) {
+export function requiresSeparateLookup(required: ReadonlySet<string>, parts: string[]) {
   if (!required.has("key-value")) return false;
   const kv = loadCatalog().products.find(p => p.id === "kv");
-  return !!kv?.gaps?.some(g => required.has(g.capability));
+  const conflicts = kv?.gaps?.map(g => g.capability).filter(id => required.has(id)) ?? [];
+  return conflicts.length > 0 && !separateDatabaseWork(parts, conflicts);
 }
 
 function coverage(slugs: string[], products: Products, required: Set<string>, individual = false) {
-  const separateLookup = requiresSeparateLookup(required);
   const roles = slugs.map(slug => {
-    if (slug === "kv" && separateLookup) return { slug, capabilities: [] };
     const product = products.find(p => p.slug === slug);
     const capabilities = product?.claims.filter(c => c.basis !== "unverified" && c.kind === "capability").map(c => c.capability) ?? [];
     return { slug, capabilities };
@@ -82,7 +82,8 @@ function chooseRoles(products: Products, current: string[], required: Set<string
 
 export function compareDesigns(candidates: Option[], products: Products, current: string[], required: Set<string>,
   limits: { groups: string[][]; ga: boolean; omit: Set<string>; partial?: boolean; unconfirmed?: string[]; suppliedVectors?: boolean }) {
-  const baseline = { products: current, ...coverage(current, products, required) };
+  const currentClaims = limits.omit.has("kv") ? products.filter(p => p.slug !== "kv") : products;
+  const baseline = { products: current, ...coverage(current, currentClaims, required) };
   const eligible = products.filter(p => !limits.omit.has(p.slug));
   const pair = chooseRoles(eligible, current, required, limits, baseline.unmapped);
   const options = [...candidates];

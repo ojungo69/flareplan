@@ -235,6 +235,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
     specificRoles(caps, phrase, shell);
     modelWork(caps, phrase, part.restricted);
     embeddings.refine(caps, phrase);
+    if (excluded.includes("image-transformation")) caps.delete("image-transformation");
     if (context.keepObjects) caps.delete("object-lifecycle");
     comparison = checkImplementations(caps, phrase, !!context.existingKV);
     if (externalHandler) caps.delete("static-site-form-handler");

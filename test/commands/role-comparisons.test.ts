@@ -185,6 +185,10 @@ it.each([
   ["Optimize SQL queries. Keep photos in the existing store.", "image-transformation"],
   ["Transform JSON before storage. Also show a photo catalog.", "image-transformation"],
   ["既存の写真を使う。データはCSVに変換する。", "image-transformation"],
+  ["画像を R2 に保存し、SQL を最適化する。", "image-transformation"],
+  ["画像を保管し、JSON を変換する。", "image-transformation"],
+  ["CSV を変換し、写真を保存する。", "image-transformation"],
+  ["画像を保存する一方で、クエリを最適化します。", "image-transformation"],
   ["Save the photos and optimize the SQL queries.", "image-transformation"],
 ])("does not infer a different capability for %s", async (job, absent) => {
   const data = await check(job);
@@ -398,6 +402,12 @@ it.each([
   "今の KV の読み取りを SQL に移す利点はある？",
   "Would moving the existing KV lookup to SQL help?",
   "We read records by key from KV. Do we need a SQL migration?",
+  "Read invoices from KV by key. Is a migration to SQL necessary?",
+  "Read invoices from KV by key. Is a SQL migration required?",
+  "Read invoices from KV by key. Should we migrate the data to SQL?",
+  "Read sessions from KV by key. Should we move invoices to SQL and move sessions to SQL?",
+  "Read sessions from KV by key. Should we move sessions to SQL and move invoices to SQL?",
+  "Read sessions from KV by key. Should we migrate sessions to SQL or switch invoices to SQL?",
   "KV lookup service. Is a migration to SQL necessary?",
   "KV の読み取りを使っています。SQL への移行は必要ですか？",
   "KV reads by key can tolerate stale reads. Should we switch to SQL?",
@@ -418,12 +428,69 @@ it("does not suggest keeping a stale lookup when strong consistency is required"
 });
 
 it.each([
+  ["Keep our key-value session cache in KV; stale reads are acceptable. Use SQL transactions for invoices as an independent job.",
+    "key-value session cache,SQL transactions for invoices"],
+  ["Use SQL transactions for invoices. The separate KV session cache can be stale.",
+    "SQL transactions for invoices,key-value session cache"],
+  ["Store session data in a KV cache. Separately handle payment transactions in SQL.",
+    "key-value session cache,SQL transactions"],
+  ["セッション用の KV キャッシュは古い値を読んでもよい。別の請求処理では SQL トランザクションを使う。",
+    "key-value session cache,SQL transactions"],
+  ["Keep a separate session cache with eventual consistency. The invoice database needs strong consistency.",
+    "key-value session cache,SQL with strong consistency"],
+])("keeps distinct stores when the guarantee is scoped to the other job in %s", async (goal, roles) => {
+  const data = await check(roles, goal, "--current", "kv,d1");
+  expect(data.baseline).toMatchObject({ unmapped: [], mapped_role_indexes: [0, 1], unmapped_role_indexes: [] });
+  expect(data.options[0]).toMatchObject({ id: "existing-roles", products: expect.arrayContaining(["kv", "d1"]),
+    unmapped: [], added: [], mapped_role_indexes: [0, 1], fit: "not_assessed" });
+});
+
+it("does not read an asynchronous job as synchronization between two stores", async () => {
+  const data = await check("key-value session cache,SQL transactions",
+    "セッションは KV キャッシュ。別の請求処理には SQL トランザクションを使う。請求書の発行は非同期。", "--current", "kv,d1");
+  expect(data.baseline).toMatchObject({ unmapped: ["async-messaging"], mapped_role_indexes: [0, 1] });
+});
+
+it.each([
+  ["All key-value reads require strong consistency. Use SQL transactions for independent reports.",
+    "key-value cache with strong consistency,SQL transactions for reports"],
+  ["Our session cache in KV needs atomic compare-and-swap. The separate SQL database handles transactions.",
+    "key-value session cache,SQL transactions"],
+  ["Keep a KV cache for session data. Strong consistency is required. SQL handles a separate report.",
+    "key-value cache,SQL database"],
+  ["An unrelated report is independent. Each KV write requires an atomic transaction in SQL for the same key.",
+    "key-value lookup,SQL transactions"],
+  ["Read records from KV by key. These reads must be strongly consistent with a separate SQL database.",
+    "key-value lookup,SQL with strong consistency"],
+  ["KV からキーで読み取る。同じデータを別の SQL データベースと強い整合性で同期させる。",
+    "key-value lookup,SQL with strong consistency"],
+  ["Read records from KV by key. The same records must have strong consistency across both stores, including a separate SQL database.",
+    "key-value lookup,SQL with strong consistency"],
+  ["Keep a separate session cache in KV. Sync records with our SQL database with strong consistency.",
+    "key-value session cache,SQL with strong consistency"],
+  ["Keep an independent KV cache. Both stores must have strong consistency with our SQL database.",
+    "key-value cache,SQL with strong consistency"],
+  ["Read records from KV. Use a separate SQL database with strong consistency.",
+    "key-value lookup,SQL with strong consistency"],
+])("keeps the lookup unresolved if the guarantee may also apply to it in %s", async (goal, roles) => {
+  const data = await check(roles, goal, "--current", "kv,d1");
+  expect(data.baseline).toMatchObject({ unmapped: expect.arrayContaining(["key-value"]), unmapped_role_indexes: expect.arrayContaining([0]) });
+  expect(data.options.some(o => o.products.includes("kv"))).toBe(false);
+});
+
+it.each([
   "Keep our key-value cache in KV for sessions. Move invoices to SQL.",
   "Move invoices to SQL. Keep our key-value cache in KV for sessions.",
   "Keep our session cache in KV and move invoices to a relational database.",
   "Keep the session cache in KV. Store invoices in SQL.",
   "セッション用の KV は維持します。請求書を SQL へ移行します。",
   "We read sessions from KV by key. Migrate the invoice data to SQL.",
+  "Read sessions from KV by key. Move invoices to SQL. Move credits to SQL.",
+  "Read sessions from KV by key. Move invoices to SQL. Should we also move sessions to SQL?",
+  "Read sessions from KV by key. Read labels from KV by key. Move sessions to SQL. Move invoices to SQL.",
+  "Read sessions from KV by key. Read labels from KV by key. Move invoices to SQL. Move sessions from KV to SQL.",
+  "Read sessions from KV by key. Read labels from KV by key. Move sessions from KV to SQL. Move invoices to SQL.",
+  "Read sessions from KV by key. Read labels from KV by key. Move the sessions from our KV store to SQL.",
   "セッションの読み取りは KV に残す。売上データを SQL に移行する。",
 ])("keeps the source of an independent lookup distinct from a SQL move in %s", async query => {
   const data = await check("", query, "--current", "kv");
@@ -533,6 +600,17 @@ it.each([
   "Read from KV by key. Move these lookups to a relational database.",
   "Move the current KV key-value lookup to SQL.",
   "Read from KV by key. Complete the SQL migration.",
+  "Read invoices from KV by key. The required next step is a migration to SQL.",
+  "Read invoices by key from KV. The next step is the SQL migration.",
+  "KV で請求書を読み取っています。SQL への移行は必要です。",
+  "Read sessions from KV by key. Move invoices to SQL. Move sessions to SQL.",
+  "Read sessions from KV by key. Move sessions to SQL. Move invoices to SQL.",
+  "Read sessions from KV by key. Move invoices to SQL and move sessions to SQL.",
+  "Read sessions from KV by key. Move sessions from KV to SQL.",
+  "Read sessions from KV by key. Move the sessions from our KV store to SQL.",
+  "Read sessions from KV by key. Read labels from KV by key. Move the labels from KV to SQL. Move sessions from KV to SQL.",
+  "Read sessions from KV by key. Should we migrate invoices to SQL? Move sessions to SQL.",
+  "Read sessions from KV by key. Move sessions to SQL. Do we need to migrate invoices to SQL?",
   "Read invoices from KV by key. Move invoices to SQL.",
   "We store invoices in KV. Move invoices to SQL.",
   "We read invoice data from KV by key. Migrate the invoice data to SQL.",
@@ -1057,6 +1135,15 @@ it("does not assume notifications merely because a job uses both storage and a q
 });
 
 it.each([
+  "画像を R2 に保存し、配信時に変換する。",
+  "写真を R2 に入れて、表示時にリサイズする。",
+])("keeps an image operation across a Japanese clause without a new subject in %s", async goal => {
+  const data = await check("", goal, "--current", "r2");
+  expect(data.inferred_capabilities).toContain("image-transformation");
+  expect(data.options[0]?.id).toBe("image-variants");
+});
+
+it.each([
   ["resize images before upload", "resize images on demand"],
   ["resize images on demand", "resize images before upload"],
   ["画像を配信時にリサイズ", "画像をリサイズしてから保存する"],
@@ -1184,6 +1271,8 @@ it.each([
   "Save images in R2 and never compress them.",
   "Store photos in R2 and do not transform them.",
   "Store images in R2 but never crop them.",
+  "Store thumbnails in R2 and avoid transforming them.",
+  "Save a thumbnail in R2 and do not optimize it.",
 ])("does not turn a negated pronoun into a new image requirement for %s", async goal => {
   const data = await check("", goal, "--current", "r2");
   expect(data.inferred_capabilities).not.toContain("image-transformation");

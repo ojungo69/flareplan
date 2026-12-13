@@ -1,28 +1,30 @@
 import { guessCapabilities } from "./lexicon.ts";
 
-const moveTo = /\b(?:mov(?:e|ing)|migrat(?:e|ing|ion)|switch(?:ing)?)\b[^.?;]{0,50}\bto (?:an? )?(?:relational database|sql)\b/;
+const moveTo = /\b(?:mov(?:e|ing)|migrat(?:e|ing|ion)|switch(?:ing)?)\b[^.!?;]{0,50}?\bto (?:an? )?(?:relational database|sql)\b/;
 const migration = new RegExp(moveTo.source + String.raw`|\b(?:sql|relational database) migration\b`);
 const japanese = /(?:sql|リレーショナル(?:データベース|db)?) *[にへ]の?(?:移行|変更|移す)/;
+const migrationEn = new RegExp(migration.source, "g");
+const migrationJa = new RegExp(japanese.source, "g");
 
 // A question about replacing a known lookup is not a requirement to keep two databases.
 // Keep the wording for product discovery and remove only the proposed migration from the
 // capabilities the design has to cover. Independent SQL work still counts.
 function migrationIntent(text: string) {
-  if (!migration.test(text) && !japanese.test(text)) return "none";
+  if (!migration.test(text) && !japanese.test(text)) return { kind: "none", text };
   const question = /\b(?:(?:should|could|would|do) (?:we|i)\b|(?:worth|benefit|advantage)\b|(?:would|could) $)/;
-  const considering = /^(?:すべき|した方|べき|(?:する|は|が)?(?:利点|メリット|必要|価値))/;
+  const considering = /^(?:すべき|した方|べき|(?:する|は|が)?(?:利点|メリット|価値|必要(?:ですか|でしょうか|か)))/;
   const clauses = text.split(/[.!?;。！？；]/);
   const rest = clauses.map(s => {
     const start = s.search(migration);
     const before = s.slice(0, start);
-    if (start >= 0 && (question.test(before) || /\bis (?:an? |the )?$/.test(before))) return s.replace(migration, "");
-    return s.replace(japanese, (term: string, i: number) => considering.test(s.slice(i + term.length)) ? "" : term);
+    if (start >= 0 && (question.test(before) || /^ *is (?:an? |the )?$/.test(before))) return s.replace(migrationEn, "");
+    return s.replace(migrationJa, (term: string, i: number) => considering.test(s.slice(i + term.length)) ? "" : term);
   });
-  if (rest.every((s, i) => s === clauses[i])) return "move";
-  const other = rest.join(" ");
+  const other = rest.join(". ");
+  if (rest.some(s => migration.test(s) || japanese.test(s))) return { kind: "move", text: other };
   const separateSql = /\bjoins?\b|\bsqlite\b|結合/.test(other) ||
     guessCapabilities(other).some(hit => hit.capability === "sql-relational");
-  return separateSql ? "independent" : "compare";
+  return { kind: separateSql ? "independent" : "compare", text: other };
 }
 
 function checkFreshness(caps: Set<string>, text: string) {
@@ -39,8 +41,6 @@ function checkFreshness(caps: Set<string>, text: string) {
   }
 }
 
-const migrationEn = new RegExp(migration.source, "g");
-const migrationJa = new RegExp(japanese.source, "g");
 function withoutRefusals(text: string) {
   const english = text.replace(migrationEn, (term: string, i: number) => {
     const before = text.slice(Math.max(0, i - 60), i).replace(/\b(?:an?|the) $/, "")
@@ -56,42 +56,77 @@ function withoutRefusals(text: string) {
 const store = /\b(?:kv|key[ -]value)\b/;
 const statements = (text: string) => text.split(/[.,!?;。！？；、]| (?:and|but) /);
 
+function scopeOf(text: string) {
+  const caps = new Set(guessCapabilities(text).map(hit => hit.capability));
+  checkFreshness(caps, text);
+  const lookup = store.test(text) || /\b(?:cache|same key)\b|キャッシュ|同じキー/.test(text);
+  const database = /\b(?:sql|d1|database)\b|データベース/.test(text);
+  const distinctJob = /\b(?:independent|separate) (?:[a-z-]+ ){0,2}(?:jobs?|tasks?|cache|work|process|operation)\b/;
+  const separate = distinctJob.test(text) || /\b(?:independently|separately)\b|(?:別の|独立)[^。、]{0,16}(?:処理|ジョブ|キャッシュ)/.test(text);
+  return { caps, lookup, database, separate };
+}
+
+function sharedState(text: string) {
+  const coupling = /\b(?:sync(?!hronous)[a-z]*|replicat[a-z]*|mirror[a-z]*)\b/.test(text);
+  const same = /\b(?:both stores|same (?:keys?|data|records?)|these reads)\b/.test(text);
+  return coupling || same || /(?<!非)同期|同じ(?:データ|キー|レコード)|両方のストア/.test(text);
+}
+
+// An unqualified guarantee might belong to the lookup. Only separate it when the
+// independent jobs are identified and each conflicting requirement names the other store.
+export function separateDatabaseWork(parts: string[], guarantees: string[]) {
+  if (parts.some(sharedState)) return false;
+  const scopes = parts.flatMap(text => text.split(/[.;!?。！？；、]/)).map(scopeOf);
+  if (!scopes.some(s => s.separate && (s.lookup || s.database))) return false;
+  return guarantees.every(id => {
+    const mentions = scopes.filter(s => s.caps.has(id));
+    return mentions.length > 0 && mentions.every(s => s.database && !s.lookup);
+  });
+}
+
 function retainsStore(clause: string) {
   const requested = clause.replace(/\b(?:not|no longer|never|don't) (?:want to )?(?:keep|retain|continue using|stay on)\b/g, " ")
     .replace(/(?:維持|継続)(?:しない|しません|せず)|残さない/g, " ");
   return store.test(clause) && /\b(?:keep|retain|continue using|stay on)\b|残[すし]|維持|継続/.test(requested);
 }
 
+function includesLookup(move: string, source: string) {
+  const object = move.slice(move.indexOf(" ") + 1, move.lastIndexOf(" to "))
+    .replace(/(?:^| )from (?:(?:the|our|existing|workers) ){0,3}kv(?: store)?$/, "")
+    .replace(/^(?:the|our) /, "");
+  if (!object || store.test(object) || /\b(?:these|those|this|that|it|them|lookups?)\b/.test(object)) return true;
+  return object.split(/, | and /).some(name => source.includes(name));
+}
+
+const allMoves = new RegExp(moveTo.source, "g");
 function keptLookup(text: string) {
   const clauses = statements(text);
   if (clauses.some(retainsStore)) return true;
   // An explicit migration source outranks a previously mentioned store. A move of
   // different named records can coexist with an independently described lookup.
-  const move = moveTo.exec(text)?.[0];
-  if (!move || store.test(move) || /\b(?:these|those|this|that|it|them|lookups?)\b/.test(move)) return false;
-  const object = move.slice(move.indexOf(" ") + 1, move.lastIndexOf(" to ")).replace(/^(?:the|our) /, "");
-  if (!object) return false;
-  return clauses.some(s => !migration.test(s) && store.test(s) && !s.includes(object) &&
-    /\b(?:reads?|lookups?|by key|cache|store)\b/.test(s));
+  const moves = text.match(allMoves) ?? [];
+  if (!moves.length) return false;
+  return clauses.some(s => !migration.test(s) && store.test(s) &&
+    /\b(?:reads?|lookups?|by key|cache|store)\b/.test(s) && !moves.some(move => includesLookup(move, s)));
 }
 
 function checkLookup(caps: Set<string>, text: string, compare: Set<string>) {
   if (!/\bkv\b/.test(text) && !caps.has("key-value")) return;
   const rest = withoutRefusals(text);
   if (rest !== text && !guessCapabilities(rest).some(hit => hit.capability === "sql-relational")) caps.delete("sql-relational");
-  const intent = caps.has("sql-relational") ? migrationIntent(rest) : "none";
-  if (intent === "none") {
+  const intent = caps.has("sql-relational") ? migrationIntent(rest) : { kind: "none", text: rest };
+  if (intent.kind === "none") {
     const clauses = text.split(/[.!?;。！？；]/);
     const read = clauses.some(s => store.test(s) && /\b(?:reads?|lookups?|keys?)\b|読み取|キー/.test(s));
     if (!read && !(caps.has("sql-relational") && clauses.some(retainsStore))) return;
   }
-  if (intent === "move" && !keptLookup(rest)) {
+  if (intent.kind === "move" && !keptLookup(intent.text)) {
     // The existing lookup is the source of a migration. A separate role can still require it.
     caps.delete("key-value");
     return;
   }
   caps.add("key-value");
-  if (intent === "compare") {
+  if (intent.kind === "compare") {
     caps.delete("sql-relational");
     compare.add("sql-relational");
   }

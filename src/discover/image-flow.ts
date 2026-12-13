@@ -15,11 +15,12 @@ function imageOperation(text: string) {
   return englishOperation.test(text) || japaneseOperation.test(text);
 }
 
-const visual = /images?|photos?|jpeg|画像|写真/;
+const visual = /images?|photos?|thumbnails?|jpeg|画像|写真|サムネイル/;
 const pronoun = new RegExp(String.raw`\b${verb} (?:them|it)\b`);
 const deniedPronoun = new RegExp(String.raw`\b${denial} ${verb} (?:them|it)\b`, "g");
 const sentences = /[.!?;。！？；]/;
-const connector = / (?:and|but) /;
+const connector = / (?:and|but) |、/;
+const timedJapanese = new RegExp("^ *(?:保存前|アップロード前|配信時|表示時|リクエスト時)(?:には?|の)?" + action);
 
 function imageAntecedent(prefix: string) {
   const clauses = prefix.split(sentences).at(-1)!.split(connector);
@@ -29,10 +30,13 @@ function imageAntecedent(prefix: string) {
 /** Generic operations such as optimizing SQL belong to their own clause.
  * Only resolve a pronoun against the immediately preceding clause in the sentence. */
 export function requestsImageWork(text: string) {
-  return text.split(sentences).some(sentence =>
-    sentence.split(connector).some((clause, i, clauses) =>
-      (pronoun.test(clause) && visual.test(clauses[i - 1] ?? "")) ||
-      (visual.test(clause) && (imageOperation(clause) || /\bcrop(?:s|ped)\b|webp|watermark|透かし/.test(clause)))));
+  return text.split(sentences).some(sentence => {
+    if (visual.test(sentence) && /(?:正方形|円形)[のに]切り抜/.test(sentence)) return true;
+    return sentence.split(connector).some((clause, i, clauses) => {
+      if (visual.test(clauses[i - 1] ?? "") && (pronoun.test(clause) || timedJapanese.test(clause))) return true;
+      return visual.test(clause) && (imageOperation(clause) || /\bcrop(?:s|ped)\b|webp|watermark|透かし/.test(clause));
+    });
+  });
 }
 
 const decline = "[はがをも]?(?:不要|禁止|不可|しない|しません|せず|する必要はありません)";
