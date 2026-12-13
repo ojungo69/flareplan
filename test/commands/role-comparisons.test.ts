@@ -438,6 +438,14 @@ it.each([
     "key-value session cache,SQL transactions"],
   ["Keep a separate session cache with eventual consistency. The invoice database needs strong consistency.",
     "key-value session cache,SQL with strong consistency"],
+  ["Keep our KV session cache. Use SQL transactions for invoices as an independent job. Do not mirror records between stores.",
+    "key-value session cache,SQL transactions for invoices"],
+  ["Do not sync both stores. Use a separate KV cache for sessions. SQL transactions are for invoices.",
+    "key-value session cache,SQL transactions for invoices"],
+  ["Our session cache in KV is independent. Use SQL transactions for invoicing without replicating rows to KV.",
+    "key-value session cache,SQL transactions for invoices"],
+  ["KV はセッションのキャッシュ用に残す。別の請求処理は SQL トランザクションを使う。データは同期しない。",
+    "key-value session cache,SQL transactions for invoices"],
 ])("keeps distinct stores when the guarantee is scoped to the other job in %s", async (goal, roles) => {
   const data = await check(roles, goal, "--current", "kv,d1");
   expect(data.baseline).toMatchObject({ unmapped: [], mapped_role_indexes: [0, 1], unmapped_role_indexes: [] });
@@ -472,6 +480,14 @@ it.each([
     "key-value cache,SQL with strong consistency"],
   ["Read records from KV. Use a separate SQL database with strong consistency.",
     "key-value lookup,SQL with strong consistency"],
+  ["Keep an independent KV cache. Do not mirror invoices. Synchronize session rows with SQL using strong consistency.",
+    "key-value cache,SQL with strong consistency"],
+  ["Keep an independent KV cache. Do not mirror invoices when you synchronize session rows with SQL using strong consistency.",
+    "key-value cache,SQL with strong consistency"],
+  ["Keep an independent KV cache. Do not mirror invoices while synchronizing session rows with SQL using strong consistency.",
+    "key-value cache,SQL with strong consistency"],
+  ["Keep an independent KV cache. Do not sync receipts while mirroring session data to SQL with strong consistency.",
+    "key-value cache,SQL with strong consistency"],
 ])("keeps the lookup unresolved if the guarantee may also apply to it in %s", async (goal, roles) => {
   const data = await check(roles, goal, "--current", "kv,d1");
   expect(data.baseline).toMatchObject({ unmapped: expect.arrayContaining(["key-value"]), unmapped_role_indexes: expect.arrayContaining([0]) });
@@ -610,6 +626,10 @@ it.each([
   "Read sessions from KV by key. Move the sessions from our KV store to SQL.",
   "Read sessions from KV by key. Read labels from KV by key. Move the labels from KV to SQL. Move sessions from KV to SQL.",
   "Read sessions from KV by key. Should we migrate invoices to SQL? Move sessions to SQL.",
+  "Read sessions from KV by key. Should we move invoices to SQL, but after the next maintenance window we must move sessions to SQL.",
+  "Read sessions from KV by key. Should we migrate invoices to SQL, and should we also review plans, but we must move sessions to SQL.",
+  "Read sessions from KV by key. We must switch sessions to SQL but should we move invoices to SQL?",
+  "Read sessions from KV by key. Should we move invoices to SQL and do we have to evaluate costs? We must move sessions to SQL.",
   "Read sessions from KV by key. Move sessions to SQL. Do we need to migrate invoices to SQL?",
   "Read invoices from KV by key. Move invoices to SQL.",
   "We store invoices in KV. Move invoices to SQL.",
@@ -1142,6 +1162,21 @@ it.each([
   expect(data.inferred_capabilities).toContain("image-transformation");
   expect(data.options[0]?.id).toBe("image-variants");
 });
+
+it.each(["画像を R2 に保存し、圧縮する。", "写真を保存し、リサイズする。", "画像を保存し、縮小したい。"])(
+  "keeps the image subject without assuming a time for %s", async goal => {
+    const data = await check("", goal, "--current", "r2");
+    expect(data.inferred_capabilities).toContain("image-transformation");
+    expect(data.options[0]).toMatchObject({ id: "image-processing", products: ["r2", "images"] });
+    expect(data.facts.some(f => f.id.startsWith("SF-r2-images-"))).toBe(false);
+  });
+
+it.each(["画像を R2 に保存し、圧縮しない。", "写真を保存し、リサイズは不要。", "画像を保存し、JSON を圧縮する。"])(
+  "does not infer omitted image work from %s", async goal => {
+    const data = await check("", goal, "--current", "r2");
+    expect(data.inferred_capabilities).not.toContain("image-transformation");
+    expect(data.options.some(o => o.products.includes("images"))).toBe(false);
+  });
 
 it.each([
   ["resize images before upload", "resize images on demand"],

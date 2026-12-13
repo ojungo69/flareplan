@@ -20,7 +20,7 @@ const pronoun = new RegExp(String.raw`\b${verb} (?:them|it)\b`);
 const deniedPronoun = new RegExp(String.raw`\b${denial} ${verb} (?:them|it)\b`, "g");
 const sentences = /[.!?;。！？；]/;
 const connector = / (?:and|but) |、/;
-const timedJapanese = new RegExp("^ *(?:保存前|アップロード前|配信時|表示時|リクエスト時)(?:には?|の)?" + action);
+const implicitJapanese = new RegExp("^ *(?:(?:保存前|アップロード前|配信時|表示時|リクエスト時)(?:には?|の)?)?" + action);
 
 function imageAntecedent(prefix: string) {
   const clauses = prefix.split(sentences).at(-1)!.split(connector);
@@ -33,7 +33,7 @@ export function requestsImageWork(text: string) {
   return text.split(sentences).some(sentence => {
     if (visual.test(sentence) && /(?:正方形|円形)[のに]切り抜/.test(sentence)) return true;
     return sentence.split(connector).some((clause, i, clauses) => {
-      if (visual.test(clauses[i - 1] ?? "") && (pronoun.test(clause) || timedJapanese.test(clause))) return true;
+      if (visual.test(clauses[i - 1] ?? "") && (pronoun.test(clause) || implicitJapanese.test(clause))) return true;
       return visual.test(clause) && (imageOperation(clause) || /\bcrop(?:s|ped)\b|webp|watermark|透かし/.test(clause));
     });
   });
@@ -56,6 +56,7 @@ const exclusions = directions.map(([flow, english, japanese]) => ({
 }));
 const wholeTransform = new RegExp(String.raw`\b${denial} (?:${job}|${verb} ${photo})\b`, "g");
 const japaneseTransform = new RegExp("(?:画像|写真)[をの]" + action + decline, "g");
+const deniedImplicit = new RegExp("、 *" + action + decline, "g");
 // Keep timing adjacent to the transformation. Another verb in the sentence can have its own order.
 function englishOrder(timing: string, other: string) {
   const transform = operation + "(?: from (?:the )?(?:stored )?originals?)?";
@@ -77,7 +78,9 @@ export function maskImageExclusions(text: string, excluded: Set<string>) {
     text = text.replace(english, mask).replace(japanese, mask);
   }
   const maskAll = () => { excluded.add("image-transformation"); return " "; };
-  const masked = text.replace(wholeTransform, maskAll).replace(japaneseTransform, maskAll);
+  const explicit = text.replace(wholeTransform, maskAll).replace(japaneseTransform, maskAll);
+  const masked = explicit.replace(deniedImplicit,
+    (term: string, i: number) => imageAntecedent(explicit.slice(0, i)) ? "、" + maskAll() : term);
   return masked.replace(deniedPronoun, (term: string, i: number) => imageAntecedent(masked.slice(0, i)) ? maskAll() : term);
 }
 

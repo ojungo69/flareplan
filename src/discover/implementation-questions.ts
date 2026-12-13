@@ -6,20 +6,30 @@ const japanese = /(?:sql|リレーショナル(?:データベース|db)?) *[に�
 const migrationEn = new RegExp(migration.source, "g");
 const migrationJa = new RegExp(japanese.source, "g");
 
+// A question can coordinate several choices. New instructions in the same sentence
+// have their own force, even when the earlier move was optional.
+function confirmedMoves(sentence: string) {
+  const question = /\b(?:(?:should|could|would|do) (?:we|i)\b|(?:worth|benefit|advantage)\b|(?:would|could) $)/;
+  const joined = /^[, ]*(?:(?:and|or) (?:then |also )?)?$/;
+  let end = 0;
+  let considering = false;
+  return sentence.replace(migrationEn, (term: string, index: number) => {
+    const before = sentence.slice(end, index);
+    const local = before.split(/,| (?:but|however) /).at(-1)!;
+    considering = question.test(local) || /^ *is (?:an? |the )?$/.test(local) || (considering && joined.test(before));
+    end = index + term.length;
+    return considering ? "" : term;
+  });
+}
+
 // A question about replacing a known lookup is not a requirement to keep two databases.
 // Keep the wording for product discovery and remove only the proposed migration from the
 // capabilities the design has to cover. Independent SQL work still counts.
 function migrationIntent(text: string) {
   if (!migration.test(text) && !japanese.test(text)) return { kind: "none", text };
-  const question = /\b(?:(?:should|could|would|do) (?:we|i)\b|(?:worth|benefit|advantage)\b|(?:would|could) $)/;
   const considering = /^(?:すべき|した方|べき|(?:する|は|が)?(?:利点|メリット|価値|必要(?:ですか|でしょうか|か)))/;
-  const clauses = text.split(/[.!?;。！？；]/);
-  const rest = clauses.map(s => {
-    const start = s.search(migration);
-    const before = s.slice(0, start);
-    if (start >= 0 && (question.test(before) || /^ *is (?:an? |the )?$/.test(before))) return s.replace(migrationEn, "");
-    return s.replace(migrationJa, (term: string, i: number) => considering.test(s.slice(i + term.length)) ? "" : term);
-  });
+  const rest = text.split(/[.!?;。！？；]/).map(confirmedMoves).map(s =>
+    s.replace(migrationJa, (term: string, i: number) => considering.test(s.slice(i + term.length)) ? "" : term));
   const other = rest.join(". ");
   if (rest.some(s => migration.test(s) || japanese.test(s))) return { kind: "move", text: other };
   const separateSql = /\bjoins?\b|\bsqlite\b|結合/.test(other) ||
@@ -62,21 +72,35 @@ function scopeOf(text: string) {
   const lookup = store.test(text) || /\b(?:cache|same key)\b|キャッシュ|同じキー/.test(text);
   const database = /\b(?:sql|d1|database)\b|データベース/.test(text);
   const distinctJob = /\b(?:independent|separate) (?:[a-z-]+ ){0,2}(?:jobs?|tasks?|cache|work|process|operation)\b/;
-  const separate = distinctJob.test(text) || /\b(?:independently|separately)\b|(?:別の|独立)[^。、]{0,16}(?:処理|ジョブ|キャッシュ)/.test(text);
+  const separate = distinctJob.test(text) || /\b(?:cache|kv) is independent\b/.test(text) ||
+    /\b(?:independently|separately)\b|(?:別の|独立)[^。、]{0,16}(?:処理|ジョブ|キャッシュ)/.test(text);
   return { caps, lookup, database, separate };
 }
 
+const sharing = /\b(?:sync(?!hronous)[a-z]*|replicat[a-z]*|mirror[a-z]*)\b/;
+const sharingDenial = /\b(?:not|never|don't|without|avoid|no) (?:need to )?/;
+const sharedRecords = /(?:the )?same (?:keys?|data|records?)/;
+const sharedTarget = "(?: (?:both stores|rows?|records?|data|" + sharedRecords.source + "))?";
+const sharingDestination = /(?: (?:to|into) (?:kv|sql|d1)\b)?/;
+const declinedSharing = new RegExp(sharingDenial.source + sharing.source + sharedTarget + sharingDestination.source, "g");
+
+function requestedSharing(clause: string) {
+  // Match only the declined operation. A later verb in the same clause may require shared state.
+  return clause.replace(declinedSharing, " ")
+    .replace(/(?<!非)同期[はを]?(?:しない(?!といけ|となら)|しません|不要|せず)/g, " ");
+}
+
 function sharedState(text: string) {
-  const coupling = /\b(?:sync(?!hronous)[a-z]*|replicat[a-z]*|mirror[a-z]*)\b/.test(text);
   const same = /\b(?:both stores|same (?:keys?|data|records?)|these reads)\b/.test(text);
-  return coupling || same || /(?<!非)同期|同じ(?:データ|キー|レコード)|両方のストア/.test(text);
+  return sharing.test(text) || same || /(?<!非)同期|同じ(?:データ|キー|レコード)|両方のストア/.test(text);
 }
 
 // An unqualified guarantee might belong to the lookup. Only separate it when the
 // independent jobs are identified and each conflicting requirement names the other store.
 export function separateDatabaseWork(parts: string[], guarantees: string[]) {
-  if (parts.some(sharedState)) return false;
-  const scopes = parts.flatMap(text => text.split(/[.;!?。！？；、]/)).map(scopeOf);
+  const positive = parts.flatMap(text => text.split(/[.;!?。！？；、]/)).map(requestedSharing);
+  if (positive.some(sharedState)) return false;
+  const scopes = positive.map(scopeOf);
   if (!scopes.some(s => s.separate && (s.lookup || s.database))) return false;
   return guarantees.every(id => {
     const mentions = scopes.filter(s => s.caps.has(id));
