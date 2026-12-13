@@ -220,6 +220,12 @@ it.each([
   "Route model requests to our existing image generation provider.",
   "Route model requests. Our chatbot provider already runs inference.",
   "Route model requests. Our existing provider already handles translation.",
+  "Route model requests. Our existing provider handles summarization and translation.",
+  "Route model requests. Our existing provider handles translation and summarization.",
+  "Route model requests. Our existing provider handles transcription, summarization, and translation.",
+  "Use LLM routing. We use our existing service for translation and classification.",
+  "Use LLM routing. Our existing model summarizes and translates the responses.",
+  "言語モデルのリクエストを振り分ける。要約と翻訳は既存サービスが処理します。",
   "Route model requests. No need for inference.",
   "Use LLM routing. Do not run inference.",
   "Route model requests. No new model inference.",
@@ -370,12 +376,26 @@ it("does not route a model because the payment provider has a backup", async () 
 
 it.each([
   "Use LLM routing. Our existing provider handles translation. Summarize customer messages.",
+  "Use LLM routing. Our existing provider handles summarization and we must translate new reports.",
+  "Use LLM routing. Our existing provider handles summarization and translation. Classify incoming messages.",
+  "Use LLM routing. Our existing provider handles translation for invoices and we need to summarize the new reports.",
   "Use LLM routing. Our existing provider runs inference. Also classify new messages.",
   "Route model requests to an existing translation service. Summarize customer messages.",
   "言語モデルのルーティング。要約は既存サービスが処理します。別途メッセージを翻訳する。",
 ])("keeps the independently requested operation in %s", async query => {
   const data = await check("", query);
   expect(data.options[0]).toMatchObject({ products: expect.arrayContaining(["ai-gateway", "workers-ai"]) });
+});
+
+it.each(["summarize invoices", "translate invoices"])("retains the assigned operation for %s in a shared list", async job => {
+  const data = await check(job + ",object storage", "Our existing provider handles summarization and translation of invoices.");
+  expect(data.inferred_capabilities).not.toContain("ai-inference");
+  expect(data.options[0]).toMatchObject({ products: ["r2"], unmapped_role_indexes: [0] });
+});
+
+it("keeps new objects independent of an assigned operation list", async () => {
+  const data = await check("translate messages,object storage", "Our existing provider handles summarization and translation of invoices.");
+  expect(data.options[0]).toMatchObject({ products: expect.arrayContaining(["workers-ai", "r2"]), unmapped_role_indexes: [] });
 });
 
 it("keeps vector search without a new provider when inference is expressly declined", async () => {

@@ -42,17 +42,38 @@ function operationTargets(text: string, term: string, index: number): string[] {
   return subject.split(/,? (?:and|or) |, /).map(s => s.replace(/^(?:of|for) /, "").replace(/^(?:the|our|an?) /, ""));
 }
 
-export function maskExistingOperations(text: string, assigned: Assignments) {
-  for (const { name, pattern } of tasks) {
-    text = text.replace(pattern, (term: string, index: number) => {
-      if (!alreadyHandled(text.slice(Math.max(0, index - 72), index), text.slice(index + term.length))) return term;
-      const targets = assigned.get(name) ?? new Set<string>();
-      for (const target of operationTargets(text, term, index)) targets.add(target);
-      assigned.set(name, targets);
-      return " ";
-    });
+// Parse before masking. A provider may own a list of tasks with a shared object,
+// and the provider name can follow the list in Japanese.
+function operationGroups(text: string) {
+  const mentions = tasks.flatMap(({ name, pattern }) => [...text.matchAll(pattern)].map(hit =>
+    ({ name, start: hit.index, end: hit.index + hit[0].length, term: hit[0] })));
+  const groups: { start: number; end: number; names: string[] }[] = [];
+  for (const item of mentions.sort((a, b) => a.start - b.start)) {
+    const last = groups.at(-1);
+    const parallel = /(?:ion|ence|ing|es)$/.test(item.term) || !/^[a-z]/.test(item.term);
+    if (last && parallel && /^(?:,|and|or|, and|, or|と|および|及び|、)$/.test(text.slice(last.end, item.start).trim())) {
+      last.end = item.end;
+      last.names.push(item.name);
+    } else groups.push({ start: item.start, end: item.end, names: [item.name] });
   }
-  return text;
+  return groups;
+}
+
+export function maskExistingOperations(text: string, assigned: Assignments) {
+  let result = "";
+  let cursor = 0;
+  for (const { start, end, names } of operationGroups(text)) {
+    if (!alreadyHandled(text.slice(Math.max(0, start - 72), start), text.slice(end))) continue;
+    const objects = operationTargets(text, text.slice(start, end), start);
+    for (const name of names) {
+      const targets = assigned.get(name) ?? new Set<string>();
+      for (const target of objects) targets.add(target);
+      assigned.set(name, targets);
+    }
+    result += text.slice(cursor, start) + " ";
+    cursor = end;
+  }
+  return result + text.slice(cursor);
 }
 
 function targetsIn(text: string, pattern: RegExp) {
