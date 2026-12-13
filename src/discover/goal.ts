@@ -1,5 +1,5 @@
 import { localQuery } from "./product-search.ts";
-import { guessCapabilities, loadLexicon } from "./lexicon.ts";
+import { englishKeyword, guessCapabilities, loadLexicon } from "./lexicon.ts";
 import { escapeRe } from "../core/redact.ts";
 import { imageFlow, imageLimits, maskImageExclusions, requestsImageWork } from "./image-flow.ts";
 import {
@@ -23,7 +23,7 @@ const scoped = new Set(["public-web-search", "custom-tcp-proxy", "public-http-tu
   "model-gateway", "identity-aware-access", "transactional-email", "inbound-email", "search-for-agents",
   "signed-object-download", "signed-object-upload", "video-storage", "web-search-routing"]);
 const temporaryDownload = "(?:temporary|expiring|short[- ]lived) (?:s3[- ]compatible )?download (?:links?|urls?)";
-const downloadRequest = new RegExp("\\b" + temporaryDownload + "\\b");
+const downloadRequest = new RegExp(String.raw`\b${temporaryDownload}\b`);
 const signals = [
   ["web-search-routing", "web search gateway|route web search requests", "ウェブ検索用のゲートウェイ|web ?検索のリクエストを中継"],
   ["public-web-search", "(?:(?:public|live|open) )?web search(?:es| api)?|search (?:the )?(?:(?:open|public) web|internet|web)|external search providers?", "(?:公開)?(?:web|ウェブ) ?(?:検索|を検索)|インターネット(?:全体)?(?:を|の)検索|外部検索(?:プロバイダ[ー]?)?"],
@@ -36,7 +36,7 @@ const signals = [
   ["signed-object-upload", "(?:pre[- ]?)?signed (?:put|uploads?)(?: urls?)?", "署名付き ?(?:アップロード|put)(?: ?url)?"],
   ["video-storage", "(?:video )?recordings?|recorded(?: videos?)?|video storage|storage of video|video on demand", "録画|動画の保存"],
   ["browser-automation", "browser automation|automate (?:a |the )?browser|run (?:playwright|puppeteer)", "ブラウザー?[をの]自動操作"],
-  ["custom-tcp-proxy", "(?:(?:custom|public) )?tcp (?:reverse )?proxy|spectrum", "(?:独自)?tcp ?(?:プロキシ|リバースプロキシ)|spectrum"],
+  ["custom-tcp-proxy", "(?:(?:custom|public) )?tcp (?:reverse )?prox(?:y|ies)|spectrum", "(?:独自)?tcp ?(?:プロキシ|リバースプロキシ)|spectrum"],
   ["public-http-tunnel", "(?:cloudflare |outbound )?(?:https? )?tunnel|(?:install|run|operate) (?:an? )?(?:(?:tunnel|outbound) )?connector|outbound connections?", "(?:cloudflare )?tunnel|トンネル|コネクタ(?:を運用|の設置)?|外向き接続"],
   ["runtime-worker-loading", runtime + "|dynamic workers?|dynamic worker loading", "動的な ?worker|コードの実行時読み込み"],
   ["queue", "queues?|queuing", "キュー|非同期キュー"],
@@ -56,18 +56,18 @@ const signals = [
 // Keep explicit refusals in sync with the reviewed vocabulary. Only the outer group selects an operation.
 function signalGroup(id: string, language: "en" | "ja", pattern: string) {
   const terms = scoped.has(id) ? loadLexicon()[id]?.[language] ?? [] : [];
-  const separator = language === "ja" ? " *" : " ";
-  const aliases = terms.map(s => escapeRe(s.normalize("NFKC").toLowerCase()).replaceAll(" ", separator));
-  return "(" + [...aliases.sort((a, b) => b.length - a.length), pattern].join("|") + ")";
+  const aliases = terms.map(s => s.normalize("NFKC").toLowerCase()).sort((a, b) => b.length - a.length)
+    .map(s => language === "en" ? englishKeyword(s).source : [...s.replaceAll(" ", "")].map(escapeRe).join(" ?"));
+  return "(" + [...aliases, pattern].join("|") + ")";
 }
 const groups = signals.map(([id, e, j]) => ({ id, en: signalGroup(id, "en", e), ja: signalGroup(id, "ja", j) }));
-const en = new RegExp("\\b(?:" + groups.map(g => g.en).join("|") + ")\\b", "g");
+const en = new RegExp(String.raw`\b(?:${groups.map(g => g.en).join("|")})\b`, "g");
 const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" + groups.map(g => g.ja).join("|") +
-  ")[はがをも]?(?:不要|禁止|不可|いらない|要らない|必要(?:ない|ありません|なし)|使わない|なしで|しない(?!といけ|となら)|しません)", "g");
+  ") ?[はがをも]? ?(?:不要|禁止|不可|いらない|要らない|必要(?:ない|ありません|なし)|使わない|なしで|しない(?!といけ|となら)|しません)", "g");
 
 // A refused role can imply a second capability. Remove its words before inferring any jobs from it.
 const repeated = new Map<string, RegExp>(groups.filter(g => scoped.has(g.id))
-  .map(g => [g.id, new RegExp("\\b" + g.en + "\\b|" + g.ja, "g")]));
+  .map(g => [g.id, new RegExp(String.raw`\b${g.en}\b|${g.ja}`, "g")]));
 function withoutRepeated(text: string, declined: string[]) {
   for (const id of declined) {
     const pattern = repeated.get(id);

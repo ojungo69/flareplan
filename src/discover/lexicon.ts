@@ -19,7 +19,9 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** English keywords from the packaged lexicon match a whole word or phrase, including a plain suffix. */
 export function englishKeyword(keyword: string): RegExp {
-  return new RegExp(`(?<![a-z0-9])${escape(keyword)}(?:s|es|ed|ings?|ly)?(?![a-z0-9])`, "i");
+  // A consonant before the final y changes the plural of words such as proxy and repository.
+  const phrase = escape(keyword).replace(/([bcdfghjklmnpqrstvwxyz])y$/i, "$1(?:y|ies)");
+  return new RegExp(`(?<![a-z0-9])${phrase}(?:s|es|ed|ings?|ly)?(?![a-z0-9])`, "i");
 }
 
 /** Filter only this occurrence. The same request can ask to save a different file. */

@@ -140,6 +140,8 @@ it.each([
   ["Search our own knowledge base only. Do not search the public web.", "live web search", "web-search"],
   ["インターネット全体の検索は禁止。内部資料のみ利用。", "search the public web", "web-search"],
   ["No custom TCP proxy. We already have a managed service.", "TCP reverse proxy", "spectrum"],
+  ["No custom TCP proxies.", "custom TCP proxy", "spectrum"],
+  ["No TCP proxies.", "TCP reverse proxy", "spectrum"],
   ["No browser automation. Render just one PDF.", "browser automation", "browser-run"],
   ["We cannot run a connector on the origin.", "outbound HTTP tunnel", "tunnel"],
   ["No public TCP reverse proxy. Only private HTTP apps.", "TCP reverse proxy", "spectrum"],
@@ -346,12 +348,24 @@ it("does not attach public HTTP access to a request for an outbound connection a
 it.each([
   ["store recorded video", "video-storage"],
   ["control a browser", "browser-automation"],
+  ["use custom TCP proxies", "custom-tcp-proxy"],
+  ["use TCP reverse proxies", "custom-tcp-proxy"],
+  ["automate browsers", "browser-automation"],
+  ["use remote browser controls", "browser-automation"],
+  ["use web search APIs", "public-web-search"],
+  ["use signed download links", "signed-object-download"],
   ["issue short-lived S3-compatible download links", "signed-object-download"],
 ])("uses the same scope for the requested and declined operation to %s", async (words, capability) => {
   const positive = await recommend(words, []);
   expect(positive.inferred_capabilities).toContain(capability);
   const negative = await recommend("Do not " + words, ["--roles", words]);
   expect(negative.inferred_capabilities).not.toContain(capability);
+});
+
+it.each(["ブラウザ を 自動 操作", "ブラウザーを 自動 操作"])("accepts spaced Japanese aliases only when requested: %s", async words => {
+  expect((await recommend(words, [])).inferred_capabilities).toContain("browser-automation");
+  const r = await recommend(words + "は禁止。", ["--roles", words]);
+  expect(r.inferred_capabilities).not.toContain("browser-automation");
 });
 
 it.each([
