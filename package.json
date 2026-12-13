@@ -1,6 +1,6 @@
 {
   "name": "flareplan",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Choose and combine Cloudflare services for your project and plan, check recent releases and revisit decisions",
   "keywords": [
     "cloudflare",
@@ -11,6 +11,11 @@
     "design-decisions",
     "static-analysis",
     "claude-code",
+    "codex",
+    "grok-build",
+    "antigravity",
+    "bun",
+    "mcp",
     "coding-agents",
     "model-context-protocol",
     "cli"
@@ -32,7 +37,8 @@
   "packageManager": "pnpm@12.28.0",
   "bin": {
     "flareplan": "dist/cli.js",
-    "flareplan-mcp": "dist/mcp.js"
+    "flareplan-mcp": "dist/mcp.js",
+    "flareplan-plugin": "plugin/prepare.mjs"
   },
   "files": [
     "dist/",

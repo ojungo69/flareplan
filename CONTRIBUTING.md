@@ -41,6 +41,12 @@ Also, depending on what you changed:
 | `package.json`, `plugin/`, `catalog/` or the build | `pnpm test:pack` | `pack-smoke: ok` (it packs, installs the tarball and runs it) |
 | the same, when Bun is installed (CI always runs it) | `sh scripts/bun-smoke.sh` | `bun-smoke: ok` (it installs the tarball with Bun and runs it on Bun) |
 
+For distribution changes you can also run `pnpm test:pack pnpm` or `pnpm test:pack yarn` with
+pnpm 12 or Yarn 4 on the search path. The script builds the same release archive with npm and installs it
+in an empty project with the selected manager. The smoke checks cover the linked CLI, the MCP server,
+plugin preparation, a project scan and opt-in hooks. The Bun check uses Bun for the CLI, plugin preparation
+and MCP. Only the Node client simulates unavailable public pages. No Cloudflare account is involved.
+
 CI runs them on every pull request: typecheck, the tests, the dev cases, the build and the package test on Node 22, 24
 and 26, the corpus and the mutation list on Node 26, and the package test on Bun (a pinned version, and the newest
 one in the weekly run). When a number in `docs/eval/` changes, update both READMEs

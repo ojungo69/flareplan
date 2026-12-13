@@ -8,6 +8,11 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Added
 
+- Use one GitHub release archive with npm, pnpm, Bun or Yarn. The new `flareplan-plugin` executable
+  prepares a local copy for coding agents. No global package installation is required.
+- Read ranked options, existing products, uncovered jobs, missing plan evidence and release-stage conflicts
+  directly in the terminal. Use `--lang ja` for Japanese comparison labels. The JSON and MCP results
+  still include the original evidence and its provenance.
 - Compare Web Search API through AI Gateway with retrieval from an existing collection. Keep public
   search, model routing, browser automation and one-page exports separate.
 - Distinguish a public HTTP application behind NAT from a custom TCP proxy. For Spectrum, show the

@@ -4,13 +4,96 @@ The four plugins load a shared `flareplan` skill and a local MCP server. The nat
 research with `--allow-network`. They read public pages from Cloudflare and the Wrangler changelog from
 the official workers-sdk repository. Search phrases and project code stay local.
 
-## Choose the runtime
+## Install a release archive
 
-From a [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.6.0), use Node.js 22.18 or later
+Use the [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.7.0) for a version
+you can pin independently of the npm registry. The archive contains built JavaScript, the service catalog
+and plugin files. Your package manager still downloads dependencies. Use Node.js 22.18 or later for npm,
+pnpm or Yarn. The Bun path runs on Bun alone. The commands below use a macOS or Linux shell.
+
+### Run once
+
+For an interactive CLI, choose **one** of these launchers. The release is fixed so an upgrade is explicit.
+Replace `--version` with `recommend --query "your goal" --archive` to research current public sources.
+One-shot caches can move or disappear. Use a durable install for a plugin or an MCP server.
+
+```sh
+asset="https://github.com/ojungo69/flareplan/releases/download/v0.7.0/flareplan-0.7.0.tgz"
+pnpm dlx --package="$asset" flareplan --version
+bunx --bun --ignore-scripts --package "$asset" flareplan --version
+YARN_ENABLE_SCRIPTS=false yarn dlx -p "flareplan@$asset" flareplan --version
+```
+
+### Download and verify
+
+For npm, or to verify the archive before any installation, download `flareplan-0.7.0.tgz` and
+`SHA256SUMS` from [the release](https://github.com/ojungo69/flareplan/releases/tag/v0.7.0) into a
+**new, empty folder outside your project**. In that folder, check the file and stop if verification fails.
+
+```sh
+if command -v shasum >/dev/null; then
+  shasum -a 256 -c SHA256SUMS
+else
+  sha256sum -c SHA256SUMS
+fi
+```
+
+### Keep a local installation
+
+In that same folder, create an empty package and choose **one** install command. Use a separate
+folder for each upgrade. No global installation or npm login is required. The Yarn example uses the
+`node_modules` linker so the agent can start the server outside the Yarn shell.
+
+```sh
+printf '%s\n' '{"name":"flareplan-tools","private":true}' > package.json
+
+# npm
+npm install --ignore-scripts ./flareplan-0.7.0.tgz
+
+# pnpm 12
+pnpm add --ignore-scripts ./flareplan-0.7.0.tgz
+
+# Yarn 4
+YARN_ENABLE_SCRIPTS=false YARN_NODE_LINKER=node-modules yarn add "flareplan@file:./flareplan-0.7.0.tgz"
+
+# Bun
+bun add --ignore-scripts ./flareplan-0.7.0.tgz
+```
+
+Start the CLI and prepare an installation folder with your chosen runtime. To read a specific project,
+append `--advice-repo /absolute/path/to/project` to the preparation command. Preparation refuses an
+existing destination. It does not write to the client settings.
+
+**Node.js**
+
+```sh
+export PATH="$PWD/node_modules/.bin:$PATH"
+flareplan --version
+PLUGIN_PACKAGE="$PWD/.local-plugins"
+flareplan-plugin "$PLUGIN_PACKAGE"
+```
+
+**Bun**
+
+```sh
+bun run --bun flareplan --version
+PLUGIN_PACKAGE="$PWD/.local-plugins"
+bun run --bun flareplan-plugin "$PLUGIN_PACKAGE"
+```
+
+Continue with [client registration](#register-the-native-plugin) using the same terminal. Keep this
+folder and the chosen runtime in place. The generated files contain machine-specific paths. Keep them
+private. A direct MCP client can instead start the installed `flareplan-mcp` binary. With Bun, point the
+client at the absolute Bun executable and give it the absolute path of `node_modules/flareplan/dist/mcp.js`
+as the first argument. Add `--allow-network` to opt into public research.
+
+## Install from a source tag
+
+From a [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.7.0), use Node.js 22.18 or later
 and pnpm 12.28.0. These commands create an installation folder on this machine. They leave agent settings alone.
 
 ```sh
-git clone --depth 1 --branch v0.6.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.7.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -153,6 +236,12 @@ Antigravity prompts when a tool needs your approval. For a large result it can r
 [Antigravity CLI MCP guide](https://antigravity.google/docs/cli/mcp/)
 
 ## Read-only project advice
+
+In a terminal, `flareplan recommend` shows the options and their design IDs in comparison order.
+The online view gives the source state, the number of announcements examined and the most recent
+publication day seen for each source. A successful read can return an old article. Use `--lang ja`
+for Japanese labels. Add `--json` for the evidence, exact limitations, role comparisons and references.
+MCP clients receive structured results regardless of terminal settings.
 
 The standard plugin works with a description of the task. It has no access to a project.
 To bind the same three tools to a single trusted checkout, prepare a separate local directory and register
@@ -447,6 +536,32 @@ persistent impact or changes the original decision. Check source status, sample 
 title and excerpt, especially when a product name is ambiguous.
 
 ## Verified client versions
+
+### Release candidate 0.7.0 on macOS
+
+We registered the generated plugin with four local clients in isolated profiles. Each profile had
+the expected skill file. An MCP SDK client launched the installed server configuration for each host
+and tested both public research on Node.js and read-only project advice on Bun. A separate call
+used the native Codex app server with the installed plugin. These are integration tests. They do
+not measure which tool a model decides to call.
+
+| Client | Version |
+| --- | --- |
+| Codex CLI | 0.177.4 |
+| Claude Code | 2.1.346 |
+| Grok Build | 1.0.112 |
+| Antigravity CLI | 1.5.30 |
+
+The test used an existing AI Gateway, a public web query, a private collection and a GA-only rule.
+Every configuration returned both roles in one conditional design and flagged the Web Search beta.
+The results included 17 checked citations and readings from the three product indexes. No Cloudflare
+account was read. The synthetic project retained its original files and contents.
+
+Separate empty-project installs used npm 10.9.3, 12.2.2 and 11.21.3 with Node.js 22.18.0, 24.23.0
+and 26.15.0 respectively, pnpm 12.29.0, Yarn 4.19.0 and Bun 1.4.5. The Bun runtime check had no Node
+executable on its search path.
+
+### Earlier client checks
 
 The macOS 0.6.0 candidate check used Codex CLI 0.177.3, Claude Code 2.1.346, Grok Build 1.0.112 and
 Antigravity CLI 1.5.30 in fresh profiles. All four clients loaded the skill, found `r2` through the plugin

@@ -3,6 +3,11 @@
 # installed CLI, MCP server and plugin launcher on a copy of a fixture. Needs network access to install the dependencies.
 # Exits 1 on the first problem it reports.
 set -eu
+manager=${1-npm}
+case "$manager:$#" in
+  npm:0|npm:1|pnpm:1|yarn:1) ;;
+  *) echo 'Usage: sh scripts/pack-smoke.sh [npm|pnpm|yarn]' >&2; exit 2 ;;
+esac
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
@@ -41,7 +46,15 @@ fi
 
 mkdir "$T/app"
 printf '{ "name": "pack-smoke", "private": true }\n' > "$T/app/package.json"
-(cd "$T/app" && npm install --no-audit --no-fund --silent "$tgz") || die "npm install of the tarball failed"
+(
+  cd "$T/app" || exit 1
+  case "$manager" in
+    npm) npm install --ignore-scripts --no-audit --no-fund --silent "$tgz" ;;
+    pnpm) pnpm add --ignore-scripts "$tgz" ;;
+    yarn) YARN_ENABLE_SCRIPTS=false YARN_NODE_LINKER=node-modules yarn add "flareplan@file:$tgz" ;;
+  esac
+) > "$T/install.log" 2>&1 || die "could not install the tarball using $manager"
+echo "Installed with $manager"
 
 version=$(node -p 'require(process.argv[1]).version' "$REPO/package.json")
 want="{\"flareplan\":\"$version\"}"
@@ -57,7 +70,9 @@ mcp_bin="$T/app/node_modules/.bin/flareplan-mcp"
 mkdir "$T/mcp"
 node "$REPO/scripts/mcp-pack-smoke.mjs" "$mcp_bin" "$T/mcp" "$version" || die "the installed MCP stdio smoke failed"
 node "$REPO/scripts/mcp-pack-smoke.mjs" "$T/app/node_modules/flareplan/plugin/scripts/flareplan-mcp" "$T/mcp" "$version" || die "the plugin runtime launcher failed"
-node "$T/app/node_modules/flareplan/plugin/prepare.mjs" "$T/local plugins" || die "the installed plugin preparation failed"
+plugin_bin="$T/app/node_modules/.bin/flareplan-plugin"
+[ -x "$plugin_bin" ] || die "the plugin command is missing or not executable"
+"$plugin_bin" "$T/local plugins" || die "the installed plugin preparation failed"
 node "$REPO/scripts/mcp-pack-smoke.mjs" "$T/local plugins/plugin/mcp.json" "$T/mcp" "$version" \
   "$T/app/node_modules/flareplan/dist/mcp.js" || die "the prepared plugin runtime failed"
 

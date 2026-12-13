@@ -6,6 +6,15 @@ enables public research by default. It can read a single project when explicitly
 `--advice-repo`. Neither mode can call an account API or run the project's code.
 [Installation for each client](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md)
 
+## Install from a release
+
+Use a [verified release archive](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md#install-a-release-archive)
+with npm, pnpm, Yarn or Bun. Keep the runtime in a permanent directory. From that directory use
+`./node_modules/.bin/flareplan-plugin "$PWD/.local-plugins"` on Node.js or
+`bun run --bun flareplan-plugin "$PWD/.local-plugins"` on Bun. Set
+`PLUGIN_PACKAGE="$PWD/.local-plugins"` and register the copy with your chosen client below.
+The plugin points at this installation. A one-shot CLI cache may disappear.
+
 ## Install from a checkout
 
 Use Node.js 22.18 or later. Run these commands at the root of the FlarePlan checkout.

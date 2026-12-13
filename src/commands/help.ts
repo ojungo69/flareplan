@@ -30,7 +30,7 @@ export const HELP = {
     ],
   },
   recommend: {
-    summary: "Compare Cloudflare designs and recent alternatives against project and plan constraints. Use --roles for separate jobs and --archive for launch research.",
+    summary: "Compare designs for your project and plan. Use --roles for separate jobs, --archive for launch research, --lang ja for Japanese labels and --json for evidence.",
     usage: [
       "flareplan recommend --query <goal> [--roles <job,job>] [--current <id,id>] [--workers-plan free|paid] [--zone-plan free|pro|business|enterprise] [--ga-only] [--offline | --archive]",
       "flareplan recommend --project --query <goal> [--repo <directory>] [--offline | --archive]",

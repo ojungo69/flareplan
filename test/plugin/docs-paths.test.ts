@@ -5,6 +5,18 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const doc = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+const { version } = JSON.parse(doc("package.json"));
+
+it.each(["README.md", "README.ja.md", "docs/mcp-clients.md"])("pins package manager examples to the same GitHub asset in %s", file => {
+  const body = doc(file);
+  expect(body).toContain(`https://github.com/ojungo69/flareplan/releases/download/v${version}/flareplan-${version}.tgz`);
+  expect(body).toContain("pnpm dlx --package=");
+  expect(body).toContain("bunx --bun --ignore-scripts --package");
+  expect(body).toContain("yarn dlx -p");
+  expect(body).toContain("npm install --ignore-scripts");
+  expect(body).toContain("flareplan-plugin");
+  expect(body).not.toMatch(/\b(?:npm|npx)\s[^\n]*--allow-remote/);
+});
 const reviewPaths = (file: string) => [...doc(file).matchAll(/flareplan review (?:--\S+ )*(\S+\.json)/g)].map((m) => m[1]!);
 
 // `review` resolves a proposal path against the working directory, and the docs run every command from the repository

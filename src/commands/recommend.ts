@@ -19,6 +19,7 @@ import { dependencies, distinctAdditions, matchingAdditions, researchFocus, role
 import { recentOptions } from "../discover/recent-options.ts";
 import { type Command, type CommandContext, type Flags, runCommand, stateRootFor } from "./context.ts";
 import { citePages, comparisonFetcher, sourceActions } from "./products.ts";
+import { recommendationText } from "../report/recommendation.ts";
 
 export const Recommendation = z.strictObject({
   query: z.string().trim().min(1).max(2000).optional().describe("Local goal and constraints, required unless a recorded requirement is supplied."),
@@ -272,5 +273,10 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     results: [result], actions, untrusted, errors: [],
     summary: (offline ? "Packaged snapshot. " : "Public research. ") + alternatives.options.length + " conditional designs, " + products.length +
       " products to compare, " + leads.length + " announcement leads. Verify eligibility and project fit before adoption.",
-  } };
+  }, render: env => recommendationText(env, alternatives, {
+    leads: unique(checks.flatMap(c => c.product ? [c.product] : [])), unrecognized: profile.unrecognized_products,
+    partial: profile.project?.partial, ja: flags.lang === "ja",
+    sources: result.emerging.sources, indexes: health.sources.filter(s => s.needs_review).map(s => s.source),
+    missing: unresolved.length,
+  }) };
 });
