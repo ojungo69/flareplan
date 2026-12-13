@@ -12,7 +12,10 @@ function stem(word: string): string {
   return word.length > 3 && /[^siu]s$/.test(word) ? word.slice(0, -1) : word;
 }
 function words(text: string): string[] {
-  return (fold(text).match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !stopWords.has(w)).map(stem);
+  return tokensOf(fold(text));
+}
+function tokensOf(normalized: string): string[] {
+  return (normalized.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !stopWords.has(w)).map(stem);
 }
 
 // These describe workloads independently of which products happen to be in the index today.
@@ -64,27 +67,49 @@ export function localQuery(query: string | undefined, refine?: (capabilities: Se
 }
 export type LocalQuery = ReturnType<typeof localQuery>;
 
-export function relevance(text: string, query: LocalQuery): number {
-  if (!query.phrase) return 0;
-  const present = new Set(words(text));
+function indexText(text: string) {
+  const normalized = fold(text);
+  return { text, normalized, present: new Set(tokensOf(normalized)) };
+}
+type Field = ReturnType<typeof indexText>;
+
+// Only index public inventory fields, never queries or page bodies. A changed spelling gets a new key.
+const fields = new Map<string, Field>();
+function listingField(text: string): Field {
+  const cached = fields.get(text);
+  if (cached) return cached;
+  const field = indexText(text);
+  if (fields.size >= 2048) fields.clear();
+  if (text.length <= 512) fields.set(text, field);
+  return field;
+}
+
+function scoreField({ text, normalized, present }: Field, query: LocalQuery): number {
   let score = 0;
   for (const term of query.terms) if (present.has(term)) score++;
   for (const translation of query.translations) if (translation.test(text)) score++;
-  if (query.terms.size > 1 && fold(text).includes(query.phrase)) score += query.terms.size;
+  if (query.terms.size > 1 && normalized.includes(query.phrase)) score += query.terms.size;
   return score;
+}
+
+export function relevance(text: string, query: LocalQuery): number {
+  return query.phrase ? scoreField(indexText(text), query) : 0;
 }
 
 export function searchProducts(products: IndexedProduct[], terms: LocalQuery): IndexedProduct[] {
   if (!terms.phrase) return products;
   const ranked = products.flatMap((product) => {
-    const names = [product.name, product.slug, ...product.aliases];
-    const exact = fold(product.slug) === terms.phrase ? 2 : Number(names.some(n => fold(n) === terms.phrase));
+    const names = [product.slug, product.name, ...product.aliases].map(listingField);
+    const exact = names[0]!.normalized === terms.phrase ? 2 : Number(names.some(n => n.normalized === terms.phrase));
     const hints = terms.hints.get(product.url)?.capabilities.length ?? 0;
     const mentioned = terms.mentions.includes(` ${product.slug} `) || terms.mentions.includes(` ${product.slug.replaceAll("-", " ")} `)
       ? product.slug.length : 0;
-    const name = names.reduce((best, n) => Math.max(best, relevance(n, terms)), 0);
+    const name = names.reduce((best, n) => Math.max(best, scoreField(n, terms)), 0);
     let detail = 0;
-    for (const row of product.listings) detail = Math.max(detail, 2 * relevance(row.description, terms) + relevance(row.category ?? "", terms));
+    for (const row of product.listings) {
+      const description = scoreField(listingField(row.description), terms);
+      detail = Math.max(detail, 2 * description + scoreField(listingField(row.category ?? ""), terms));
+    }
     const score = 3 * name + detail + (terms.workloads.get(product.url)?.score ?? 0);
     return exact || hints || score ? [{ product, exact, hints, mentioned, score }] : [];
   });

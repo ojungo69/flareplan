@@ -19,15 +19,21 @@ export function tally(required: string[][], products: string[], designs: string[
 }
 
 export type Sample = z.infer<typeof sample>;
-export async function examine(row: Sample, roles?: string[]) {
-  const { workers_plan, zone_plan, existing, required, id, language, category } = row;
+export async function responseFor(row: Pick<Sample, "query" | "workers_plan" | "zone_plan" | "existing">, roles?: string[]) {
+  const { workers_plan, zone_plan, existing } = row;
   const flags = ["recommend", "--offline", "--query", row.query, "--json"];
   if (workers_plan !== "unknown") flags.push("--workers-plan", workers_plan);
   if (zone_plan !== "unknown") flags.push("--zone-plan", zone_plan);
   if (existing.length) flags.push("--current", existing.join(","));
   if (roles?.length) flags.push("--roles", roles.join(","));
   let raw = "";
-  await main(flags, { cwd: ".", now: "2026-12-12T17:00:00Z", exec: denied, fetcher: denied, stdout: value => { raw += value; } });
+  const exit = await main(flags, { cwd: ".", now: "2026-12-12T17:00:00Z", exec: denied, fetcher: denied, stdout: value => { raw += value; } });
+  return { exit, raw };
+}
+
+export async function examine(row: Sample, roles?: string[]) {
+  const { existing, required, id, language, category } = row;
+  const { raw } = await responseFor(row, roles);
   const env = Envelope.parse(JSON.parse(raw));
   const result = env.ok && response.safeParse(env.results[0]);
   const evidence = result && result.success ? result.data : undefined;

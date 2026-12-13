@@ -424,7 +424,8 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 対象 | 結果 | 詳細 |
 |---|---|---|
 | 設計書の 12 の開発用ケース | 12 件すべて合格 | `evals/dev`、`pnpm eval:dev` |
-| 正直さの規則のミューテーション | 30 件すべてを検出 | `docs/eval/mutation.md` |
+| 根拠の検証と検索に誤りを入れた試験 | 33件すべてを検出 | [試験内容](docs/eval/mutation.md) |
+| 同じMacで296件をオフライン比較 | 中央値が2.54秒から1.67秒に短縮。Node.js 22・24・26とBunでJSON全文と終了コードが一致。 | [計測条件と再現手順](docs/eval/performance.md) |
 | 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 50 件中 0 件、critical も 50 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |
@@ -452,6 +453,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 ```sh
 pnpm typecheck && pnpm test && pnpm eval:dev
 pnpm eval:familiarity      # 定番製品の背景説明を加えて同じ要望で比較
+node evals/selection/replay.ts  # オフラインの出力全文と終了コードを照合
 pnpm mutation              # ミューテーション試験
 ./scripts/clean-corpus.sh  # 公式テンプレートでの誤検知
 pnpm build                 # dist/

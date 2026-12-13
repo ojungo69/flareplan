@@ -534,7 +534,8 @@ official tools alone and the assisted setup both found the expected primary serv
 | What | Result | Details |
 |---|---|---|
 | The 12 dev cases of the spec | 12 of 12 pass | `evals/dev`, `pnpm eval:dev` |
-| Mutation of the honesty rules | 30 of 30 mutants caught | `docs/eval/mutation.md` |
+| Mutation of evidence and search checks | 33 of 33 deliberate errors detected | [Controls](docs/eval/mutation.md) |
+| 296 offline comparisons on one Mac | Median time fell from 2.54 s to 1.67 s. The full JSON and exit codes matched across Node.js 22, 24, 26 and Bun. | [Performance and replay](docs/eval/performance.md) |
 | False positives on 12 official Cloudflare templates | fail 0 of 50, critical 0 of 50 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |
@@ -566,6 +567,7 @@ official tools alone and the assisted setup both found the expected primary serv
 ```sh
 pnpm typecheck && pnpm test && pnpm eval:dev
 pnpm eval:familiarity      # repeat the same requests with familiar background services
+node evals/selection/replay.ts  # compare complete offline results and exit statuses
 pnpm mutation              # the mutation kill list
 ./scripts/clean-corpus.sh  # false positives on the official templates
 pnpm build                 # dist/

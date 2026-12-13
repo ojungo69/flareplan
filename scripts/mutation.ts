@@ -283,6 +283,31 @@ export const MUTATIONS: Mutation[] = [
     replace: "hits.length",
     killers: ["test/commands/recommend.test.ts"],
   },
+  {
+    id: "changed-listing-reuses-terms",
+    what: "changing only the end of a public listing keeps the old search terms",
+    file: "src/discover/product-search.ts",
+    find: "fields.get(text)",
+    replace: "fields.get(text.slice(0, 10))",
+    also: [{ file: "src/discover/product-search.ts", find: "fields.set(text, field)", replace: "fields.set(text.slice(0, 10), field)" }],
+    killers: ["test/discover/search-index.test.ts"],
+  },
+  {
+    id: "caller-dictionary-replaced",
+    what: "a request ignores changes in a custom vocabulary and reuses the first dictionary",
+    file: "src/discover/lexicon.ts",
+    find: "if (lexicon !== cache) return compile(lexicon);",
+    replace: "",
+    killers: ["test/discover/search-index.test.ts"],
+  },
+  {
+    id: "changed-sitemap-reuses-urls",
+    what: "a changed Blog sitemap returns the previous articles when its XML starts with the same tag",
+    file: "src/collect/sources/blog-archive.ts",
+    find: "const key = digestText(body)",
+    replace: "const key = digestText(body.slice(0, 8))",
+    killers: ["test/collect/sources/publication-archives.test.ts"],
+  },
 ];
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));

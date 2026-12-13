@@ -40,5 +40,8 @@ an unmutated copy.
 | `incidental-product-attributed` | an unrelated documentation link in a Blog post identifies the product for a different job | `test/commands/recommend.test.ts` | killed |
 | `inactive-decision-notified` | a superseded decision still receives release review prompts | `test/commands/service-updates.test.ts` | killed |
 | `unread-conditions-trusted` | a partial or suspicious page can supply an apparent release or pricing condition | `test/commands/recommend.test.ts` | killed |
+| `changed-listing-reuses-terms` | changing only the end of a public listing keeps the old search terms | `test/discover/search-index.test.ts` | killed |
+| `caller-dictionary-replaced` | a request ignores changes in a custom vocabulary and reuses the first dictionary | `test/discover/search-index.test.ts` | killed |
+| `changed-sitemap-reuses-urls` | a changed Blog sitemap returns the previous articles when its XML starts with the same tag | `test/collect/sources/publication-archives.test.ts` | killed |
 
-Killed: 30 of 30.
+Killed: 33 of 33.
