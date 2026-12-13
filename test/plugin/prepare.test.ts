@@ -24,6 +24,25 @@ function run(script: string, ...args: string[]) {
   return result;
 }
 
+it("lets package managers link the existing plugin preparation command", () => {
+  expect(json(join(root, "package.json")).bin["flareplan-plugin"]).toBe("plugin/prepare.mjs");
+  expect(read(prepare)).toMatch(/^#!\/usr\/bin\/env node\r?\n/);
+});
+
+it("uses the selected runtime name for a Codex launcher without env on Windows", () => {
+  // Only exercise manifest generation. Native Windows host discovery is a separate check.
+  for (const runtime of ["node", "bun"]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      Object.defineProperty(process, "platform", { value: "win32" });
+      if (process.argv[2] === "bun") Object.defineProperty(process.versions, "bun", { value: "test" });
+      await import("node:url").then(m => import(m.pathToFileURL(process.argv[1]).href));
+    `, prepare, runtime], { cwd, env: { PATH: "", HOME: cwd }, encoding: "utf8" });
+    expect(result.status).toBe(0);
+    const config = json(join(cwd, runtime, "plugin/mcp.json"));
+    expect(config.mcpServers.flareplan.command).toBe(runtime);
+  }
+});
+
 it("explains the required new directory and rejects extra arguments without writing", () => {
   const help = run(prepare, "--help");
   expect(help.status).toBe(0);

@@ -41,6 +41,12 @@ Also, depending on what you changed:
 | `package.json`, `plugin/`, `catalog/` or the build | `pnpm test:pack` | `pack-smoke: ok` (it packs, installs the tarball and runs it) |
 | the same, when Bun is installed (CI always runs it) | `sh scripts/bun-smoke.sh` | `bun-smoke: ok` (it installs the tarball with Bun and runs it on Bun) |
 
+For distribution changes you can also run `pnpm test:pack pnpm` or `pnpm test:pack yarn` with
+pnpm 12 or Yarn 4 on the search path. The script builds the same release archive with npm and installs it
+in an empty project with the selected manager. The smoke checks cover the linked CLI, the MCP server,
+plugin preparation, a project scan and opt-in hooks. The Bun check uses Bun for the CLI, plugin preparation
+and MCP. Only the Node client simulates unavailable public pages. No Cloudflare account is involved.
+
 CI runs them on every pull request: typecheck, the tests, the dev cases, the build and the package test on Node 22, 24
 and 26, the corpus and the mutation list on Node 26, and the package test on Bun (a pinned version, and the newest
 one in the weekly run). When a number in `docs/eval/` changes, update both READMEs
@@ -150,9 +156,21 @@ comment, issue or pull request.
    names the version in `package.json`, sits on `main` and has a successful CI run, tests and packs the package, and
    stages it on npm. A staged version is not public yet.
 3. Verify the tag against the reviewed commit, the release run and the contents of its `package` artifact.
-   Create a GitHub release from the corresponding section of `CHANGELOG.md`. Include the tagged checkout
-   instructions and a SHA-256 checksum when attaching the tested tarball. Users can install from GitHub
-   immediately. The npm registry is a separate distribution channel.
+   In a new directory containing only the tested `flareplan-<version>.tgz` from that artifact, generate
+   the checksum file. Run the command in that directory so the entry names the tarball without a path.
+
+   ```sh
+   if command -v shasum >/dev/null; then
+     shasum -a 256 flareplan-*.tgz > SHA256SUMS
+   else
+     sha256sum flareplan-*.tgz > SHA256SUMS
+   fi
+   ```
+
+4. Create a GitHub release from the corresponding section of `CHANGELOG.md`. Include the tagged checkout
+   instructions. Attach both the tested tarball and `SHA256SUMS`, then [download and verify the public
+   files](docs/mcp-clients.md#download-and-verify). Users can install from GitHub immediately.
+   The npm registry is a separate distribution channel.
 
 ### Optional npm publication
 

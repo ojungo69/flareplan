@@ -17,7 +17,7 @@ tgz="$T/$(tail -n 1 "$T/name.txt")"
 
 mkdir "$T/app"
 printf '{ "name": "bun-smoke", "private": true }\n' > "$T/app/package.json"
-(cd "$T/app" && bun add "$tgz") > "$T/add.log" 2>&1 || die "bun add failed: $(cat "$T/add.log")"
+(cd "$T/app" && bun add --ignore-scripts "$tgz") > "$T/add.log" 2>&1 || die "bun add failed"
 cli="$T/app/node_modules/flareplan/dist/cli.js"
 [ -f "$cli" ] || die "bun add did not install $cli"
 fp() { bun --bun "$cli" "$@"; }
@@ -40,5 +40,10 @@ node -e '
   const e = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
   if (e.state !== "needs_input" || !e.results.some((r) => r.rule === "kv.atomic-requirement" && r.status === "fail")) process.exit(1);
 ' "$T/check.json" || die "check on Bun did not return needs_input with a failing kv.atomic-requirement result"
+
+mkdir "$T/mcp"
+(cd "$T/app" && bun run --bun flareplan-plugin "$T/local plugins") || die "Bun plugin preparation failed"
+bun --bun "$REPO/scripts/mcp-pack-smoke.mjs" "$T/local plugins/plugin/mcp.json" "$T/mcp" "$version" \
+  "$T/app/node_modules/flareplan/dist/mcp.js" || die "the installed Bun MCP server failed"
 
 echo "bun-smoke: ok (Bun $(bun --version), flareplan $version)"

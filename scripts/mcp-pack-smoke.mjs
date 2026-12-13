@@ -6,17 +6,20 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const [binary, cwd, version, entry] = process.argv.slice(2);
+const bun = !!process.versions.bun;
 const env = { FLAREPLAN_HOME: cwd, HOME: cwd };
 let launch = { command: binary };
 if (entry) {
   const { command, args } = JSON.parse(readFileSync(binary, "utf8")).mcpServers.flareplan;
   const windows = process.platform === "win32";
-  assert.equal(command, windows ? "node" : "env");
+  const runtime = bun ? "bun" : "node";
+  assert.equal(command, windows ? runtime : "env");
   assert.deepEqual(args, [...(windows ? [] : [process.execPath]), realpathSync(entry), "--allow-network"]);
   launch = { command, args };
   env.PATH = windows ? dirname(process.execPath) : "/usr/bin:/bin";
-  // Exercise the generated network-enabled command while keeping the smoke test offline.
-  env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent("globalThis.fetch = async () => new Response(null, { status: 503 });");
+  // Bun does not consume Node's fetch stub. Verify the flag above and run the same path offline.
+  if (bun) launch.args = args.slice(0, -1);
+  else env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent("globalThis.fetch = async () => new Response(null, { status: 503 });");
 }
 const client = new Client({ name: "flareplan-pack-smoke", version: "1" });
 try {
@@ -30,7 +33,7 @@ try {
   assert.equal(choices.profile.workers_plan, "free");
   const script = choices.options.find(option => option.id === "runtime-script");
   assert.deepEqual(script.products, ["dynamic-workers"]);
-  if (entry) {
+  if (entry && !bun) {
     // A live 503 cannot silently restore the packaged eligibility judgment.
     assert.deepEqual(script.access_unresolved, ["dynamic-workers"]);
     assert.deepEqual(script.plan_changes, []);

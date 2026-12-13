@@ -1,8 +1,10 @@
+#!/usr/bin/env node
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
+const runtime = process.versions.bun ? "bun" : "node";
 const read = (file) => readFileSync(join(root, file), "utf8");
 const json = (value) => JSON.stringify(value, null, 2) + "\n";
 
@@ -30,7 +32,7 @@ function bundle(repo) {
     mcp.args = [server, "--allow-network", ...(repo ? ["--advice-repo", repo] : [])];
     // Codex 0.177 ignores absolute command names. Keep the paths as distinct arguments.
     if (file === "plugin/mcp.json") {
-      mcp.command = process.platform === "win32" ? "node" : "env";
+      mcp.command = process.platform === "win32" ? runtime : "env";
       if (mcp.command === "env") mcp.args.unshift(process.execPath);
     }
     files.set(file, json(config));
@@ -38,7 +40,7 @@ function bundle(repo) {
   return files;
 }
 
-const usage = "Usage: node plugin/prepare.mjs <new-directory> [--advice-repo PATH]";
+const usage = "Usage: flareplan-plugin <new-directory> [--advice-repo PATH]";
 const args = process.argv.slice(2);
 const destination = args[0];
 const scoped = args.length === 3 && args[1] === "--advice-repo" && args[2] && !args[2].startsWith("-");
